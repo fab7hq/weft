@@ -166,7 +166,7 @@ impl Session {
             },
             None => None,
         };
-        let steps = item.map(|i| i.steps.len() + i.in_flight);
+        let steps = item.map(|i| steps_of(running, i));
         let gate = weft_core::weave::gate(&running.folder.weave, a, steps, working(running));
         let item = item.map(|i| i.id.clone());
         let held = |why| Staged { id: String::new(), agent: agent.into(), item, from, text, why };
@@ -614,7 +614,17 @@ impl Session {
             if running.queued.is_empty() || working(running) >= limit {
                 return;
             }
-            let Staged { agent, item, from, text, .. } = running.queued.remove(0);
+            let next = running.queued.remove(0);
+            // The gate again: the item may have reached its limit meanwhile.
+            let a = running.folder.agents.iter().find(|a| a.name == next.agent);
+            let item = running.items.iter().find(|i| Some(&i.id) == next.item.as_ref());
+            let steps = item.map(|i| steps_of(running, i));
+            let gate = a.map(|a| weft_core::weave::gate(&running.folder.weave, a, steps, 0));
+            if let Some(weft_core::weave::Gate::Staged(why)) = gate {
+                self.stage_step(at, weave, Staged { why, ..next });
+                continue;
+            }
+            let Staged { agent, item, from, text, .. } = next;
             self.send_step(NOBODY, (at, weave), &agent, (from, item), text, false);
         }
     }
@@ -782,6 +792,13 @@ fn idle_to_close(
 ) -> Vec<u32> {
     let due = |since: &std::time::Instant| now.duration_since(*since) >= IDLE_CLOSE;
     idle.iter().filter(|(p, since)| due(since) && !typed_in.contains(p)).map(|(p, _)| *p).collect()
+}
+
+/// An item's steps as its limit counts them: recorded, being compiled, and
+/// queued.
+fn steps_of(running: &Running, item: &Item) -> usize {
+    let queued = running.queued.iter().filter(|q| q.item.as_ref() == Some(&item.id)).count();
+    item.steps.len() + item.in_flight + queued
 }
 
 /// The weave's agent panes working: each with a step not yet reported, and
@@ -1664,5 +1681,25 @@ mod tests {
         let long = now - super::IDLE_CLOSE;
         let idle = [(3, long), (4, long), (5, now)];
         assert_eq!(super::idle_to_close(&idle, &[4], now), [3], "4 was typed in; 5 is fresh");
+    }
+
+    #[test]
+    fn queued_steps_count_against_their_items_limit() {
+        let weave_md = WEAVE_MD
+            .replace("dial: bounds", "dial: bounds\nlimits:\n  agents: 1\n  steps_per_item: 2");
+        let mut d = Daemon::with_weave(&weave_md);
+        let lead = d.start_demo();
+        d.typed(lead, "weft weave whenever");
+        let ask = |after: Option<String>| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after,
+            text: "Go.".into(),
+        };
+        let item = d.lead_verb(lead, ask(None)).unwrap()["item"].as_str().unwrap().to_string();
+        let second = d.lead_verb(lead, ask(Some(item.clone()))).unwrap();
+        assert_eq!(second["state"], "queued");
+        let third = d.lead_verb(lead, ask(Some(item.clone()))).unwrap();
+        assert_eq!((&third["state"], &third["why"]), (&"staged".into(), &"steps_per_item".into()));
     }
 }
