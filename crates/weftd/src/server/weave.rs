@@ -48,6 +48,13 @@ pub(super) struct Running {
     pub told: serde_json::Value,
     /// When each of its triggers (`on`) is next due, in milliseconds.
     pub next: Vec<Option<i64>>,
+    /// Each item's agent panes restarted after an exit, and the lead's.
+    pub heals: std::collections::HashMap<String, u32>,
+    pub lead_heals: u32,
+    /// When each agent pane with a step at work was last heard from, and
+    /// the panes already told stalled.
+    pub heard: Vec<(u32, std::time::Instant)>,
+    pub stalled: Vec<u32>,
     /// Each watch's last output, and whether it is failing (told once).
     pub last: Vec<Option<String>>,
     pub failing: Vec<bool>,
@@ -471,6 +478,10 @@ impl Session {
         };
         send.sends = Some(ask.clone());
         self.type_it(at, send, true);
+        if let Some(running) = self.projects[at].weaves.iter_mut().find(|w| w.name == weave) {
+            running.heard.retain(|(p, _)| *p != pane);
+            running.heard.push((pane, std::time::Instant::now()));
+        }
         let step = Step { ask: ask.clone(), agent, pane, plans, state: "sending" };
         let p = &mut self.projects[at];
         let Some(running) = p.weaves.iter_mut().find(|w| w.name == weave) else {
@@ -508,6 +519,13 @@ impl Session {
                 Some(false) => "not_the_ask",
                 None => "unproven",
             };
+            if verdict != Some(true) {
+                let (state, pane) = (step.state, step.pane);
+                let id = card_id(running);
+                running
+                    .cards
+                    .push(serde_json::json!({"id": id, "kind": state, "step": ask, "pane": pane}));
+            }
             if verdict == Some(true)
                 && let Some(item) =
                     running.items.iter_mut().find(|i| i.steps.iter().any(|s| s.ask == ask))
@@ -620,6 +638,10 @@ impl Session {
             idle: Vec::new(),
             typed_in: Vec::new(),
             told: serde_json::Value::Null,
+            heals: Default::default(),
+            lead_heals: 0,
+            heard: Vec::new(),
+            stalled: Vec::new(),
             next: kept(&self.projects[at].root, name, "next", |v| v.as_i64()),
             last: kept(&self.projects[at].root, name, "last", |v| v.as_str().map(str::to_string)),
             failing: Vec::new(),
@@ -660,8 +682,15 @@ impl Session {
                 if let Some(prompt) = prompt {
                     self.lead_received(at, weave, prompt);
                 }
-            } else if ended && let Some((item, step)) = step_in(running, pane) {
-                self.report(at, weave, item, step);
+            } else if let Some((item, step)) = step_in(running, pane) {
+                let running = &mut self.projects[at].weaves[weave];
+                running.heard.retain(|(p, _)| *p != pane);
+                running.stalled.retain(|p| *p != pane);
+                if ended {
+                    self.report(at, weave, item, step);
+                } else {
+                    running.heard.push((pane, std::time::Instant::now()));
+                }
             }
             self.deliver(at, weave);
         }
@@ -874,6 +903,144 @@ impl Session {
         self.deliver(at, w);
     }
 
+    /// An agent whose step has had no hook for `stall_after` is put to the
+    /// person and told to the lead; nothing is typed into it.
+    pub(super) fn find_stalls(&mut self, at: usize) {
+        let now = std::time::Instant::now();
+        let p = &mut self.projects[at];
+        for running in &mut p.weaves {
+            let after = running.folder.weave.stall_after;
+            for pane in stalled(&running.heard, &running.stalled, after, now) {
+                running.stalled.push(pane);
+                let Some((item, step)) = step_in(running, pane) else { continue };
+                let (item, step) =
+                    (running.items[item].id.clone(), running.items[item].steps[step].ask.clone());
+                let id = card_id(running);
+                running.cards.push(serde_json::json!({"id": id, "kind": "stalled", "item": item, "step": step, "pane": pane}));
+                let mail = Mail {
+                    id: format!("m-{}", running.mail.len() + 1),
+                    kind: "system",
+                    from: "weft".into(),
+                    item,
+                    step: String::new(),
+                    text: format!(
+                        "the agent in pane {pane} has said nothing for {} min",
+                        after.as_secs() / 60
+                    ),
+                    state: "queued",
+                };
+                append_mail(&p.root, &running.name, &mail);
+                running.mail.push(mail);
+                keep(&p.root, running);
+            }
+        }
+    }
+
+    /// A pane exited. A weave's agent restarts once per item, resuming its
+    /// session in its repo, and its step is typed again only when it never
+    /// arrived; a second exit is put to the person. A lead restarts once
+    /// with its playbook and the weave's state.
+    pub(super) fn weave_pane_exited(&mut self, at: usize, pane: u32) {
+        for weave in 0..self.projects[at].weaves.len() {
+            let running = &self.projects[at].weaves[weave];
+            if running.lead == Some(pane) {
+                self.heal_lead(at, weave);
+                return;
+            }
+            if let Some((item, _)) = step_in(running, pane) {
+                self.heal_agent(at, weave, item, pane);
+                return;
+            }
+        }
+    }
+
+    fn heal_agent(&mut self, at: usize, weave: usize, item: usize, pane: u32) {
+        let p = &self.projects[at];
+        let running = &p.weaves[weave];
+        let id = running.items[item].id.clone();
+        let Some(slot) = p.panes.iter().find(|s| s.map.pane == pane) else { return };
+        let (harness, session) =
+            (slot.map.harness.clone(), slot.map.session.as_ref().map(|b| b.session.clone()));
+        let last = slot.pane.history(10);
+        let healed = running.heals.get(&id).copied().unwrap_or(0);
+        let resume = session.as_deref().and_then(|s| p.harnesses.find(&harness)?.resume_spec(s));
+        let step = running.items[item].steps.iter().rev().find(|s| s.pane == pane);
+        let (agent, unsent) = match step {
+            Some(s) => (s.agent.clone(), (s.state == "sending").then(|| s.ask.clone())),
+            None => return,
+        };
+        let folder = running
+            .folder
+            .agents
+            .iter()
+            .find(|a| a.name == agent)
+            .map_or_else(|| p.root.clone(), |a| work_folder(&p.root, a));
+        let restarted = match (healed, resume) {
+            (0, Some(spec)) => self.spawn_in(NOBODY.0, at, &harness, &spec, session, &folder),
+            _ => None,
+        };
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        let Some(new) = restarted else {
+            let card = card_id(running);
+            running.cards.push(serde_json::json!({"id": card, "kind": "exited", "item": id, "pane": pane, "last": last}));
+            keep(&p.root, running);
+            return;
+        };
+        *running.heals.entry(id).or_default() += 1;
+        for s in running.items[item].steps.iter_mut().filter(|s| s.pane == pane) {
+            s.pane = new;
+        }
+        keep(&p.root, running);
+        if let Some(ask) = unsent {
+            self.retype(at, new, &ask, &harness);
+        }
+    }
+
+    /// Type a step's Ask again, as RingFrame keeps it, into a resumed pane.
+    fn retype(&mut self, at: usize, pane: u32, ask: &str, harness: &str) {
+        let root = self.projects[at].root.clone();
+        let units = self.projects[at].ledger.units();
+        let Some(unit) = units.iter().find(|u| u.ask_id == ask) else { return };
+        let Ok(built) = crate::acts::send(&root, unit, harness) else { return };
+        let mut send = typed_into(pane, "", "");
+        (send.payload, send.how, send.sends) = (built.payload, built.how, Some(ask.to_string()));
+        self.type_it(at, send, true);
+    }
+
+    fn heal_lead(&mut self, at: usize, weave: usize) {
+        let running = &self.projects[at].weaves[weave];
+        let harness = match &running.folder.weave.lead {
+            Lead::Agent(lead) => lead.harness.clone(),
+            Lead::Itself => return,
+        };
+        let restarted = match running.lead_heals {
+            0 => self.start_for(NOBODY.0, at, &harness),
+            _ => None,
+        };
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        let Some(pane) = restarted else {
+            let card = card_id(running);
+            running.cards.push(serde_json::json!({"id": card, "kind": "lead_gone"}));
+            running.lead = None;
+            keep(&p.root, running);
+            return;
+        };
+        running.lead_heals += 1;
+        let snapshot = serde_json::to_string_pretty(&state_value(&running.name, Some(running)))
+            .unwrap_or_default();
+        let prompt = format!(
+            "{}\n\nYou were restarted. The weave's state now (weft weave):\n{snapshot}",
+            lead_prompt(&running.folder)
+        );
+        (running.lead, running.prompt, running.received, running.batch) =
+            (Some(pane), prompt.clone(), false, None);
+        let name = running.name.clone();
+        keep(&p.root, running);
+        self.type_it(at, typed_into(pane, &name, &prompt), true);
+    }
+
     /// Tell the project's clients each weave whose state changed.
     pub(super) fn tell_weaves(&mut self, at: usize) {
         let mut changed = Vec::new();
@@ -974,7 +1141,7 @@ const REPORT_CHARS: usize = 600;
 fn batch_text(running: &Running, queued: &[usize]) -> String {
     let mut text = format!("[weave {}] {} updates\n", running.name, queued.len());
     for m in queued.iter().map(|i| &running.mail[*i]) {
-        if m.kind == "trigger" {
+        if m.kind == "trigger" || m.kind == "system" {
             text.push_str(&format!("- {}: {}\n", m.from, m.text));
             continue;
         }
@@ -1027,6 +1194,17 @@ pub(super) enum By {
     Lead,
     Person,
     Trigger(String),
+}
+
+/// The panes heard from last more than `after` ago and not yet told stalled.
+fn stalled(
+    heard: &[(u32, std::time::Instant)],
+    told: &[u32],
+    after: std::time::Duration,
+    now: std::time::Instant,
+) -> Vec<u32> {
+    let quiet = |since: &std::time::Instant| now.duration_since(*since) >= after;
+    heard.iter().filter(|(p, since)| quiet(since) && !told.contains(p)).map(|(p, _)| *p).collect()
 }
 
 /// The next card's id: `<weave>/c-<n>`.
@@ -1394,6 +1572,8 @@ mod tests {
             let at = dir.path().display();
             let body = format!(
                 "#!/bin/sh\npwd > '{at}/cwd-'\"$WEFT_PANE\"\n\
+                 printf '%s' \"$*\" > '{at}/args-'\"$WEFT_PANE\"\n\
+                 echo $$ > '{at}/pid-'\"$WEFT_PANE\"\n\
                  printf '%s' \"$WEFT_PANE_TOKEN\" > '{at}/token-'\"$WEFT_PANE\"\n\
                  printf 'ready\\n'\nexec tee -a '{at}/typed-'\"$WEFT_PANE\" > /dev/null\n"
             );
@@ -2327,5 +2507,64 @@ mod tests {
         d.signal(d.hook(pane, "helper-1", "turn_ended"));
         until("its report", || d.mail_states().len() == 3);
         assert_eq!(d.state()["cards"], serde_json::json!([]));
+    }
+
+    fn kill(d: &Daemon, pane: u32) {
+        let pid = read_when(&d.dir.path().join(format!("pid-{pane}")), |t| !t.trim().is_empty());
+        let ok = std::process::Command::new("kill").args(["-9", pid.trim()]).status();
+        assert!(ok.unwrap().success());
+    }
+
+    #[test]
+    fn a_killed_agent_is_resumed_once_without_retyping_what_arrived_and_then_put_to_the_person() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "weft weave whenever");
+        let verb = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Fix it.".into(),
+        };
+        let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
+        let pane =
+            |d: &Daemon| d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let first = pane(&d);
+        let prompt =
+            std::fs::read_to_string(d.root.join(format!(".fab7/rf/asks/{step}/prompt.txt")))
+                .unwrap();
+        d.typed(first, "Fix it.");
+        let sent = weft_core::signal::Sent {
+            forward: Some("prompt".into()),
+            prompt: Some(prompt.trim_end().into()),
+            ..d.hook(first, "helper-1", "working")
+        };
+        d.signal(sent);
+        until("delivered", || d.state()["items"][&step]["steps"][0]["state"] == "delivered");
+
+        kill(&d, first);
+        until("resumed in a new pane", || pane(&d) != first);
+        let second = pane(&d);
+        let args = read_when(&d.dir.path().join(format!("args-{second}")), |_| true);
+        assert!(args.contains("--resume helper-1"), "{args}");
+        std::thread::sleep(Duration::from_secs(2));
+        let retyped = std::fs::read_to_string(d.dir.path().join(format!("typed-{second}")))
+            .unwrap_or_default();
+        assert!(!retyped.contains("Fix it."), "a step that arrived is not typed again: {retyped}");
+
+        d.token(second);
+        kill(&d, second);
+        until("put to the person", || {
+            d.state()["cards"].as_array().is_some_and(|c| c.iter().any(|c| c["kind"] == "exited"))
+        });
+        assert_eq!(pane(&d), second, "not restarted twice");
+    }
+
+    #[test]
+    fn a_quiet_agent_is_stalled_once_after_its_time() {
+        let now = std::time::Instant::now();
+        let ten = Duration::from_secs(600);
+        let heard = [(3, now - ten), (4, now - ten), (5, now)];
+        assert_eq!(super::stalled(&heard, &[4], ten, now), [3], "4 was told; 5 spoke just now");
     }
 }

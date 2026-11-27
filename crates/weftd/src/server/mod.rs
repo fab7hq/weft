@@ -1332,6 +1332,7 @@ impl Session {
                 Wake::Exited { project, pane } => {
                     self.clients.broadcast(project, &Out::Exited { pane });
                     self.judge_exited(project, pane);
+                    self.weave_pane_exited(project, pane);
                 }
                 Wake::Judged { project, eval_id, did, seen } => {
                     if !self.projects[project].closed {
@@ -2446,6 +2447,7 @@ impl Session {
             self.look_at_judges(at);
             self.close_idle_weave_panes(at);
             self.wake_weaves(at);
+            self.find_stalls(at);
             self.tell_weaves(at);
             if self.projects[at].ledger.refresh() {
                 let board = self.board_of(at);
