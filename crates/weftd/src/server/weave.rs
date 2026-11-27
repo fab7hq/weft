@@ -367,9 +367,15 @@ impl Session {
         keep(&p.root, running);
     }
 
-    /// The agent's turn ended: what it said last is a report to the lead.
+    /// The agent's turn ended: what it said last is a report to the lead,
+    /// once per step. Its session ending after it is no second report.
     fn report(&mut self, at: usize, weave: usize, item: usize) {
         let p = &self.projects[at];
+        let running = &p.weaves[weave];
+        let last = running.items[item].steps.last().map(|s| s.ask.as_str());
+        if running.mail.iter().any(|m| Some(m.step.as_str()) == last) {
+            return;
+        }
         let (agent, pane) =
             (p.weaves[weave].items[item].agent.clone(), p.weaves[weave].items[item].pane);
         let text = self.last_reply_of(at, pane).unwrap_or_else(|| "(it said nothing)".into());
@@ -1047,6 +1053,13 @@ mod tests {
         };
         d.signal(sent);
         until("both are received", || d.mail_states().values().all(|s| s == "received"));
+
+        // A step is reported once: the pane's session ending is no second report.
+        let first = d.state()["items"][&steps[0]]["pane"].as_u64().unwrap() as u32;
+        d.signal(d.hook(first, "helper-0", "ended"));
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(d.mail_states().len(), 2, "{:?}", d.mail_states());
 
         // A step's whole report, then the item ready for the person.
         let verb = WeaveVerb::State { item: None, step: Some(steps[1].clone()) };
