@@ -14,8 +14,8 @@ use super::{Answer, Session, Waiting, Wake, write_whole};
 /// A weave whose lead is running in this project.
 pub(super) struct Running {
     pub name: String,
-    /// The lead's pane.
-    pub lead: u32,
+    /// The lead's pane; none with `lead: self`.
+    pub lead: Option<u32>,
     /// When it started, as receipts count time.
     pub since: i64,
     /// What was typed into the lead at its start.
@@ -140,11 +140,19 @@ impl Session {
             }
             (WeaveVerb::Stop { folder, name }, _) => self.stop_weave(Path::new(&folder), &name),
             (_, None) => not_a_lead(),
-            (WeaveVerb::Ask { agent, from, after, text }, Some(lead)) => {
-                self.ask_agent((client, call_id), lead, &agent, (from, after), text)
+            (WeaveVerb::Ask { .. }, Some((_, _, false))) => Answer::No(
+                "no_lead_verbs",
+                "a weave with lead: self takes its work from its triggers; its agent may run \
+                 weft ready and weft weave"
+                    .into(),
+            ),
+            (WeaveVerb::Ask { agent, from, after, text }, Some((at, w, true))) => {
+                self.ask_agent((client, call_id), (at, w), &agent, (from, after), text)
             }
-            (WeaveVerb::Ready { item, text }, Some(lead)) => self.ready(lead, &item, text),
-            (WeaveVerb::State { item, step }, Some(lead)) => self.weave_state(lead, item, step),
+            (WeaveVerb::Ready { item, text }, Some((at, w, _))) => self.ready((at, w), &item, text),
+            (WeaveVerb::State { item, step }, Some((at, w, _))) => {
+                self.weave_state((at, w), item, step)
+            }
         }
     }
 
@@ -192,13 +200,13 @@ impl Session {
             }
             weft_core::weave::Gate::Sent => {
                 let Staged { agent, item, from, text, .. } = held("");
-                self.send_step((client, call_id), (at, weave), &agent, (from, item), text, false)
+                self.send_step((client, call_id), (at, weave), &agent, (from, item), text, By::Lead)
             }
         }
     }
 
     /// Compile a step as the lead's Ask and type it, as [`Self::ask_agent`]
-    /// says; confirmed by the person when `by_person` sent it.
+    /// says, as `by` sent it.
     fn send_step(
         &mut self,
         (client, call_id): (u64, u64),
@@ -206,7 +214,7 @@ impl Session {
         agent: &str,
         (from, after): (Option<String>, Option<String>),
         text: String,
-        by_person: bool,
+        by: By,
     ) -> Answer {
         let running = &self.projects[at].weaves[weave];
         let Some(a) = running.folder.agents.iter().find(|a| a.name == agent) else {
@@ -226,13 +234,18 @@ impl Session {
         draft.link = item.and_then(|i| i.steps.last()).map(|s| ("follows".into(), s.ask.clone()));
         let (name, harness) = (running.name.clone(), a.harness.harness.clone());
         let root = self.projects[at].root.clone();
+        let (kind, id) = match &by {
+            By::Trigger(trigger) => ("policy", format!("{name}/{trigger}")),
+            By::Lead | By::Person => ("agent", format!("lead@{name}")),
+        };
         let asker = crate::ringframe::Asker {
-            id: format!("lead@{name}"),
+            kind,
+            id,
             weave: name.clone(),
             from: if after.is_none() { from.clone() } else { None },
             playbook_path: format!(".fab7/weaves/{name}"),
             playbook_commit: playbook_commit(&root, &name),
-            confirmed_by_person: by_person,
+            confirmed_by_person: matches!(by, By::Person),
         };
         let over = self.projects[at].ringframe.clone();
         let title = self.harness_title(at, &harness);
@@ -327,7 +340,7 @@ impl Session {
                     &s.agent,
                     (from, after),
                     s.text,
-                    true,
+                    By::Person,
                 )
             }
             _ => Answer::No("unknown_act", format!("{act} is no answer to a staged step")),
@@ -494,18 +507,30 @@ impl Session {
             Ok(folder) => folder,
             Err(problems) => return Answer::No("weave_unreadable", problems),
         };
-        let Lead::Agent(lead) = &folder.weave.lead else {
-            return Answer::No("no_lead", format!("weave {name} has no lead to start"));
+        let (lead, prompt) = match &folder.weave.lead {
+            Lead::Agent(lead) => {
+                let Some(pane) = self.start_for(client, at, &lead.harness) else {
+                    let why = format!("Weft could not start {}", lead.harness);
+                    return Answer::No("not_started", why);
+                };
+                let prompt = lead_prompt(&folder);
+                self.type_it(at, typed_into(pane, name, &prompt), true);
+                (Some(pane), prompt)
+            }
+            // Its one agent takes each trigger as a new item.
+            Lead::Itself if folder.agents.len() == 1 => (None, String::new()),
+            Lead::Itself => {
+                let why = format!(
+                    "weave {name} has lead: self and {} agents, not one",
+                    folder.agents.len()
+                );
+                return Answer::No("not_one_agent", why);
+            }
         };
-        let Some(pane) = self.start_for(client, at, &lead.harness) else {
-            return Answer::No("not_started", format!("Weft could not start {}", lead.harness));
-        };
-        let prompt = lead_prompt(&folder);
-        self.type_it(at, typed_into(pane, name, &prompt), true);
         let since = crate::turns::now_millis();
         let running = Running {
             name: name.into(),
-            lead: pane,
+            lead,
             since,
             prompt,
             received: false,
@@ -527,7 +552,7 @@ impl Session {
         };
         keep(&self.projects[at].root, &running);
         self.projects[at].weaves.push(running);
-        Answer::Ok(serde_json::json!({"weave": name, "lead": pane}))
+        Answer::Ok(serde_json::json!({"weave": name, "lead": lead}))
     }
 
     /// Close the lead's pane.
@@ -542,7 +567,9 @@ impl Session {
             return Answer::No("not_running", format!("weave {name} is not running here"));
         };
         let running = self.projects[at].weaves.remove(weave);
-        self.close(at, running.lead);
+        if let Some(lead) = running.lead {
+            self.close(at, lead);
+        }
         write_whole(&state_file(&self.projects[at].root, name), state_text(name, None));
         Answer::Ok(serde_json::json!({"weave": name, "stopped": true}))
     }
@@ -555,7 +582,7 @@ impl Session {
         let ended = matches!(sent.state.as_deref(), Some("turn_ended" | "ended"));
         for weave in 0..self.projects[at].weaves.len() {
             let running = &self.projects[at].weaves[weave];
-            if running.lead == pane {
+            if running.lead == Some(pane) {
                 if let Some(prompt) = prompt {
                     self.lead_received(at, weave, prompt);
                 }
@@ -637,7 +664,7 @@ impl Session {
                 continue;
             }
             let Staged { agent, item, from, text, .. } = next;
-            self.send_step(NOBODY, (at, weave), &agent, (from, item), text, false);
+            self.send_step(NOBODY, (at, weave), &agent, (from, item), text, By::Lead);
         }
     }
 
@@ -665,6 +692,7 @@ impl Session {
             let running = &mut p.weaves[weave];
             let on = running.folder.weave.on.clone();
             let fired = weft_core::weave::due(&on, &mut running.next, now);
+            let mut to_send = Vec::new();
             for i in &fired {
                 if let Trigger::Watch { watch, .. } = &on[*i] {
                     let (tx, root, watch) = (self.tx.clone(), p.root.clone(), watch.clone());
@@ -673,6 +701,13 @@ impl Session {
                         let output = run_watch(&root, &watch);
                         let _ = tx.send(Wake::Watched { project: at, weave, trigger, output });
                     });
+                }
+                if let (Trigger::Every { every, say }, None) = (&on[*i], running.lead) {
+                    let agent = running.folder.agents[0].name.clone();
+                    let trigger = format!("every-{}m", every.as_secs() / 60);
+                    let by = By::Trigger(trigger);
+                    to_send.push((agent, say.clone(), by));
+                    continue;
                 }
                 if let Trigger::Every { every, say } = &on[*i] {
                     let mail = Mail {
@@ -690,6 +725,9 @@ impl Session {
             }
             if !fired.is_empty() || running.told.is_null() {
                 keep(&p.root, running);
+            }
+            for (agent, words, by) in to_send {
+                self.send_step(NOBODY, (at, weave), &agent, (None, None), words, by);
             }
             self.deliver(at, weave);
         }
@@ -792,7 +830,8 @@ impl Session {
     /// is at its input and the batch before was received.
     fn deliver(&mut self, at: usize, weave: usize) {
         let running = &self.projects[at].weaves[weave];
-        let lead = running.lead;
+        // With lead: self the mail is the weave's record, typed to no one.
+        let Some(lead) = running.lead else { return };
         let queued: Vec<usize> =
             (0..running.mail.len()).filter(|i| running.mail[*i].state == "queued").collect();
         if queued.is_empty() || running.batch.is_some() {
@@ -814,14 +853,17 @@ impl Session {
         self.type_now(at, typed_into(lead, &name, &batch));
     }
 
-    /// The project and the weave whose lead is this pane, with this pane's
-    /// token.
-    fn lead_of(&self, pane: Option<u32>, token: Option<&str>) -> Option<(usize, usize)> {
+    /// The project and the weave this pane may run verbs for, with this
+    /// pane's token, and whether it is the weave's lead: a `lead: self`
+    /// weave's agent may run `ready` and `weave`, as its lead would.
+    fn lead_of(&self, pane: Option<u32>, token: Option<&str>) -> Option<(usize, usize, bool)> {
         let (pane, token) = (pane?, token.filter(|t| !t.is_empty())?);
         self.projects.iter().enumerate().filter(|(_, p)| !p.closed).find_map(|(at, p)| {
             p.panes.iter().find(|s| s.map.pane == pane && s.token == token)?;
-            let weave = p.weaves.iter().position(|w| w.lead == pane)?;
-            Some((at, weave))
+            let leads = |w: &Running| w.lead == Some(pane);
+            let its_own = |w: &Running| w.lead.is_none() && step_in(w, pane).is_some();
+            let weave = p.weaves.iter().position(|w| leads(w) || its_own(w))?;
+            Some((at, weave, p.weaves[weave].lead.is_some()))
         })
     }
 }
@@ -890,6 +932,14 @@ fn append_mail(root: &Path, name: &str, m: &Mail) {
 
 fn unknown_item(item: &str) -> Answer {
     Answer::No("unknown_item", format!("{item} is no work item of this weave"))
+}
+
+/// Who sent a step: the lead within the bounds, the person from a staged
+/// step, or a trigger of a `lead: self` weave, by its name.
+pub(super) enum By {
+    Lead,
+    Person,
+    Trigger(String),
 }
 
 /// Who waits for the answer to a step sent from the queue: no one.
@@ -1977,5 +2027,51 @@ mod tests {
         let card = &failing.state()["cards"][0];
         assert_eq!((&card["kind"], &card["watch"]), (&"watch_failed".into(), &"exit 3".into()));
         assert!(failing.mail_states().is_empty());
+    }
+
+    #[test]
+    fn each_trigger_of_a_self_weave_makes_a_new_item_and_its_agent_has_no_lead_verbs() {
+        let weave_md = "---\nname: demo\ndescription: Checks on its own\nlead: self\non:\n\
+                        \x20 - every: 1m\n    say: Check the board.\n\
+                        \x20 - every: 2m\n    say: Tidy up.\n---\n";
+        let mut d = Daemon::with_weave(weave_md);
+        let past = crate::turns::now_millis() - 1000;
+        let kept = d.root.join(".fab7/weft/weave/demo/state.json");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        let triggers = serde_json::json!([{"next": past}, {"next": past}]);
+        std::fs::write(
+            &kept,
+            serde_json::json!({"weave": "demo", "triggers": triggers}).to_string(),
+        )
+        .unwrap();
+        let folder = d.folder();
+        let started = d.verb(WeaveVerb::Start { folder, name: "demo".into() }).unwrap();
+        assert_eq!(started["lead"], serde_json::Value::Null, "no lead pane");
+        until("two items", || d.state()["items"].as_object().is_some_and(|i| i.len() == 2));
+        let mut actors: Vec<String> = d
+            .ledger()
+            .iter()
+            .filter(|e| e["type"] == "ask.compiled")
+            .map(|e| {
+                format!(
+                    "{}:{}",
+                    e["actor"]["kind"].as_str().unwrap(),
+                    e["actor"]["id"].as_str().unwrap()
+                )
+            })
+            .collect();
+        actors.sort();
+        assert_eq!(actors, ["policy:demo/every-1m", "policy:demo/every-2m"]);
+
+        let items = d.state()["items"].clone();
+        let (item, first) = items.as_object().unwrap().iter().next().unwrap();
+        let pane = first["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let ask =
+            WeaveVerb::Ask { agent: "helper".into(), from: None, after: None, text: "Hi.".into() };
+        assert_eq!(d.lead_verb(pane, ask), Err("no_lead_verbs".into()));
+        let state = d.lead_verb(pane, WeaveVerb::State { item: None, step: None }).unwrap();
+        assert_eq!(state["weave"]["weave"], "demo");
+        let ready = WeaveVerb::Ready { item: item.clone(), text: "Checked.".into() };
+        assert_eq!(d.lead_verb(pane, ready).unwrap()["item"], item.as_str());
     }
 }

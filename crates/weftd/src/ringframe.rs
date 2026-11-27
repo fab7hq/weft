@@ -139,7 +139,9 @@ pub struct AskDraft {
 /// records of the weave.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Asker {
-    /// `lead@<weave>`.
+    /// `agent` for a lead, `policy` for a trigger.
+    pub kind: &'static str,
+    /// `lead@<weave>`, or `<weave>/<trigger>`.
     pub id: String,
     pub weave: String,
     /// Where the work came from, such as `board:601`: a new item's only.
@@ -226,7 +228,7 @@ impl AskDraft {
             overrides,
             via: "weft",
             actor: asker.map(|a| api::Actor {
-                kind: "agent",
+                kind: a.kind,
                 id: &a.id,
                 authority: "preauthorized",
                 detail: Vec::new(),
