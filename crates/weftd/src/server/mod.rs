@@ -2982,6 +2982,10 @@ impl Session {
             }
             Call::Act { act, unit, pane, text, eval, start, draft } => {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
+                if act.starts_with("weave.") {
+                    let (unit, text) = (unit.as_deref(), text.as_deref());
+                    return Ok(self.weave_act((client, call_id), at, &act, unit, text));
+                }
                 let on = On {
                     unit: unit.as_deref(),
                     pane,

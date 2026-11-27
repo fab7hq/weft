@@ -147,6 +147,8 @@ pub struct Asker {
     /// The weave's folder in the home repo, and its commit there.
     pub playbook_path: String,
     pub playbook_commit: String,
+    /// The person sent this step: they, not the lead, confirm it.
+    pub confirmed_by_person: bool,
 }
 
 /// Sense's answer and the defaults the sheet showed from it.
@@ -229,7 +231,7 @@ impl AskDraft {
                 authority: "preauthorized",
                 detail: Vec::new(),
             }),
-            confirmed_by_person: false,
+            confirmed_by_person: asker.is_some_and(|a| a.confirmed_by_person),
             weave: asker.map(|a| api::WeaveFields {
                 name: &a.weave,
                 from: a.from.as_deref(),

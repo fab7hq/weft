@@ -32,8 +32,10 @@ pub(super) struct Running {
     pub batch: Option<String>,
     /// What waits for the person: items said ready.
     pub cards: Vec<serde_json::Value>,
-    /// Steps the gate put in front of the person, oldest first.
+    /// Steps the gate put in front of the person, oldest first, and how many
+    /// it has staged.
     pub staged: Vec<Staged>,
+    pub next_staged: usize,
 }
 
 /// A lead's step the gate stopped for the person's Send.
@@ -68,6 +70,8 @@ pub(super) struct Item {
     pub from: Option<String>,
     /// Oldest first; each `follows` the one before.
     pub steps: Vec<Step>,
+    /// Steps sent and not yet recorded: the gate counts them as steps.
+    pub in_flight: usize,
     /// `open`, `working` once a step arrived, `ready` once the lead says so.
     pub state: &'static str,
 }
@@ -152,12 +156,36 @@ impl Session {
             },
             None => None,
         };
-        let gate = weft_core::weave::gate(&running.folder.weave, a, item.map(|i| i.steps.len()));
+        let steps = item.map(|i| i.steps.len() + i.in_flight);
+        let gate = weft_core::weave::gate(&running.folder.weave, a, steps);
         if let weft_core::weave::Gate::Staged(why) = gate {
             let item = item.map(|i| i.id.clone());
             let staged = Staged { id: String::new(), agent: agent.into(), item, from, text, why };
             return self.stage_step(at, weave, staged);
         }
+        self.send_step((client, call_id), (at, weave), agent, (from, after), text, false)
+    }
+
+    /// Compile a step as the lead's Ask and type it, as [`Self::ask_agent`]
+    /// says; confirmed by the person when `by_person` sent it.
+    fn send_step(
+        &mut self,
+        (client, call_id): (u64, u64),
+        (at, weave): (usize, usize),
+        agent: &str,
+        (from, after): (Option<String>, Option<String>),
+        text: String,
+        by_person: bool,
+    ) -> Answer {
+        let running = &self.projects[at].weaves[weave];
+        let Some(a) = running.folder.agents.iter().find(|a| a.name == agent) else {
+            return Answer::No(
+                "unknown_agent",
+                format!("no agent {agent} in weave {}", running.name),
+            );
+        };
+        let item = after.as_ref().and_then(|id| running.items.iter().find(|i| i.id == *id));
+        let item_at = item.and_then(|i| running.items.iter().position(|x| x.id == i.id));
         let live = item.and_then(|i| self.live_pane(at, i, agent));
         let earlier = match (item, live) {
             (Some(item), None) => earlier_reports(running, item),
@@ -173,6 +201,7 @@ impl Session {
             from: if after.is_none() { from.clone() } else { None },
             playbook_path: format!(".fab7/weaves/{name}"),
             playbook_commit: playbook_commit(&root, &name),
+            confirmed_by_person: by_person,
         };
         let over = self.projects[at].ringframe.clone();
         let title = self.harness_title(at, &harness);
@@ -189,6 +218,9 @@ impl Session {
                 }
             },
         };
+        if let Some(i) = item_at {
+            self.projects[at].weaves[weave].items[i].in_flight += 1;
+        }
         let mut send = typed_into(pane, &name, "");
         (send.what, send.payload, send.how) =
             (format!("weave {name}: {agent}"), built.payload, built.how);
@@ -218,12 +250,63 @@ impl Session {
         Answer::Later
     }
 
+    /// The person's answer to a staged step (`weave.send`, `weave.edit` with
+    /// new words, `weave.drop`), by its id, `<weave>/st-<n>`.
+    pub(super) fn weave_act(
+        &mut self,
+        (client, call_id): (u64, u64),
+        at: usize,
+        act: &str,
+        id: Option<&str>,
+        text: Option<&str>,
+    ) -> Answer {
+        let found = id.and_then(|id| {
+            let weaves = &self.projects[at].weaves;
+            weaves
+                .iter()
+                .enumerate()
+                .find_map(|(w, r)| Some((w, r.staged.iter().position(|s| s.id == id)?)))
+        });
+        let Some((weave, i)) = found else {
+            return Answer::No("gone", "that step is no longer staged".into());
+        };
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        match (act, text) {
+            ("weave.edit", Some(words)) if !words.trim().is_empty() => {
+                running.staged[i].text = words.to_string();
+                keep(&p.root, running);
+                Answer::nothing()
+            }
+            ("weave.drop", _) => {
+                running.staged.remove(i);
+                keep(&p.root, running);
+                Answer::nothing()
+            }
+            ("weave.send", _) => {
+                let s = running.staged.remove(i);
+                keep(&p.root, running);
+                let (from, after) = (s.from, s.item);
+                self.send_step(
+                    (client, call_id),
+                    (at, weave),
+                    &s.agent,
+                    (from, after),
+                    s.text,
+                    true,
+                )
+            }
+            _ => Answer::No("unknown_act", format!("{act} is no answer to a staged step")),
+        }
+    }
+
     /// Put a step in front of the person: nothing is recorded or typed until
     /// they send it. An item at its step limit stops.
     fn stage_step(&mut self, at: usize, weave: usize, mut staged: Staged) -> Answer {
         let p = &mut self.projects[at];
         let running = &mut p.weaves[weave];
-        staged.id = format!("st-{}", running.staged.len() + 1);
+        running.next_staged += 1;
+        staged.id = format!("{}/st-{}", running.name, running.next_staged);
         if staged.why == "steps_per_item"
             && let Some(item) =
                 running.items.iter_mut().find(|i| Some(&i.id) == staged.item.as_ref())
@@ -250,6 +333,14 @@ impl Session {
         let Stepped { project: at, weave, agent, from, item, mut send, started, compiled, .. } =
             stepped;
         let pane = send.pane;
+        if let Some(found) = self.projects[at]
+            .weaves
+            .iter_mut()
+            .find(|w| w.name == weave)
+            .and_then(|w| w.items.iter_mut().find(|i| Some(&i.id) == item.as_ref()))
+        {
+            found.in_flight = found.in_flight.saturating_sub(1);
+        }
         let ask = match compiled {
             Ok(ask) => ask,
             Err(why) => {
@@ -276,6 +367,7 @@ impl Session {
                     id: ask.clone(),
                     from,
                     steps: vec![step],
+                    in_flight: 0,
                     state: "open",
                 });
                 ask.clone()
@@ -391,6 +483,7 @@ impl Session {
             batch: None,
             cards: Vec::new(),
             staged: Vec::new(),
+            next_staged: 0,
         };
         keep(&self.projects[at].root, &running);
         self.projects[at].weaves.push(running);
@@ -1314,5 +1407,96 @@ mod tests {
         assert!(d.ledger().iter().all(|e| e["type"] != "ask.compiled"), "nothing recorded");
         assert_eq!(d.state()["items"], serde_json::json!({}), "no item until it is sent");
         assert!(!d.dir.path().join(format!("token-{}", lead + 1)).exists(), "no pane started");
+    }
+
+    fn act(act: &str, staged: &serde_json::Value, text: Option<&str>) -> Call {
+        Call::Act {
+            act: act.into(),
+            unit: staged.as_str().map(str::to_string),
+            pane: None,
+            text: text.map(str::to_string),
+            eval: None,
+            start: None,
+            draft: None,
+        }
+    }
+
+    #[test]
+    fn a_staged_step_the_person_sends_is_confirmed_by_them_and_a_dropped_one_leaves_no_ask() {
+        let mut d = Daemon::with_weave(&WEAVE_MD.replace("dial: bounds", "dial: propose"));
+        let lead = d.start_demo();
+        d.typed(lead, "weft weave whenever");
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        let ask = |text: &str| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: text.into(),
+        };
+        let staged = d.lead_verb(lead, ask("Reply OK.")).unwrap()["staged"].clone();
+        assert_eq!(staged, "demo/st-1");
+
+        d.call(act("weave.edit", &staged, Some("Reply OK, edited."))).unwrap();
+        let sent = d.call(act("weave.send", &staged, None)).unwrap();
+        assert_eq!(sent["state"], "sent");
+        let step = sent["step"].as_str().unwrap().to_string();
+        let events: Vec<_> = d.ledger().into_iter().filter(|e| e["id"] == step.as_str()).collect();
+        assert_eq!(
+            (&events[0]["type"], &events[0]["actor"]["id"]),
+            (&"ask.compiled".into(), &"lead@demo".into())
+        );
+        let person =
+            serde_json::json!({"kind": "human", "id": "local-user", "authority": "interactive"});
+        assert_eq!((&events[1]["type"], &events[1]["actor"]), (&"ask.confirmed".into(), &person));
+        let helper = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(helper, "Reply OK, edited.");
+        assert_eq!(d.state()["staged"], serde_json::json!([]));
+
+        let dropped = d.lead_verb(lead, ask("Never mind.")).unwrap()["staged"].clone();
+        let asks = d.ledger().len();
+        d.call(act("weave.drop", &dropped, None)).unwrap();
+        assert_eq!(d.state()["staged"], serde_json::json!([]));
+        assert_eq!(d.ledger().len(), asks, "a dropped step leaves no Ask");
+        assert_eq!(d.call(act("weave.send", &dropped, None)), Err("gone".into()));
+    }
+
+    #[test]
+    fn steps_sent_at_once_count_against_the_items_limit_before_they_are_recorded() {
+        let weave_md =
+            WEAVE_MD.replace("dial: bounds", "dial: bounds\nlimits:\n  steps_per_item: 2");
+        let mut d = Daemon::with_weave(&weave_md);
+        let lead = d.start_demo();
+        d.typed(lead, "weft weave whenever");
+        let token = d.token(lead);
+        let ask = |after: Option<String>| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after,
+            text: "Go.".into(),
+        };
+        let item = d.lead_verb(lead, ask(None)).unwrap()["item"].as_str().unwrap().to_string();
+        // Two next steps at once: the second is answered before the first is recorded.
+        for id in [100, 101] {
+            let call = Call::Weave {
+                pane: Some(lead),
+                token: Some(token.clone()),
+                verb: ask(Some(item.clone())),
+            };
+            weft_proto::send(&mut d.writer, &Line::Call { id, call }.encode()).unwrap();
+        }
+        let mut states = Vec::new();
+        while states.len() < 2 {
+            match d.reader.next() {
+                Ok(Some(Line::Result { id: 100 | 101, result })) => {
+                    states.push(result["state"].as_str().unwrap().to_string())
+                }
+                Ok(Some(_)) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        states.sort();
+        assert_eq!(states, ["sent", "staged"]);
+        assert_eq!(d.state()["items"][&item]["state"], "stopped");
     }
 }
