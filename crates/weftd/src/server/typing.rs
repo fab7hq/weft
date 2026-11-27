@@ -363,6 +363,8 @@ impl Session {
         answer: Result<serde_json::Value, String>,
         tie: Option<String>,
     ) {
+        let verdict = answer.as_ref().ok().map(|v| is_the_ask(v, ask));
+        self.weave_step_received(project, ask, verdict);
         let said = match answer {
             Ok(v) if is_the_ask(&v, ask) => {
                 if let Some(session) = tie {

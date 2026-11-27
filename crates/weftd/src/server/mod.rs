@@ -396,6 +396,8 @@ enum Viewer {
 
 enum Wake {
     Client(UnixStream),
+    /// A lead's step, compiled by RingFrame or refused, ready to type.
+    Stepped(Box<weave::Stepped>),
     /// A client's connection ended, with or without saying Detach.
     Left(u64),
     Request {
@@ -1304,6 +1306,11 @@ impl Session {
                     if let Some(job) = &job {
                         self.end_job(job, ended);
                     }
+                    self.clients.send_to(client, &answer.line(call_id));
+                }
+                Wake::Stepped(stepped) => {
+                    let (client, call_id) = (stepped.client, stepped.call_id);
+                    let answer = self.stepped(*stepped);
                     self.clients.send_to(client, &answer.line(call_id));
                 }
                 Wake::Compiled { client, call_id, project, send, compiled } => {
@@ -3176,7 +3183,9 @@ impl Session {
             }
             // A client leaving is not the session ending. That is the point.
             // What it is done with is when its connection ends (`left`).
-            Call::Weave { pane, token, verb } => return Ok(self.weave(client, pane, token, verb)),
+            Call::Weave { pane, token, verb } => {
+                return Ok(self.weave((client, call_id), pane, token, verb));
+            }
             Call::Detach => {}
             Call::Update { version, program } => return Ok(self.update_to(version, program)),
             Call::Dismiss => {

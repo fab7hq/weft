@@ -135,6 +135,20 @@ pub struct AskDraft {
     pub session: Option<String>,
 }
 
+/// Who asked, when not the person: a weave's lead, and what its step
+/// records of the weave.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Asker {
+    /// `lead@<weave>`.
+    pub id: String,
+    pub weave: String,
+    /// Where the work came from, such as `board:601`: a new item's only.
+    pub from: Option<String>,
+    /// The weave's folder in the home repo, and its commit there.
+    pub playbook_path: String,
+    pub playbook_commit: String,
+}
+
 /// Sense's answer and the defaults the sheet showed from it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SenseShown {
@@ -176,7 +190,12 @@ impl SenseShown {
 }
 
 impl AskDraft {
-    fn request<'a>(&'a self, overrides: &'a Overrides, offered: Vec<String>) -> api::Compile<'a> {
+    fn request<'a>(
+        &'a self,
+        overrides: &'a Overrides,
+        offered: Vec<String>,
+        asker: Option<&'a Asker>,
+    ) -> api::Compile<'a> {
         let result = if self.task == "plan" { "plan" } else { "workspace_change" };
         let by = |s: &SenseShown, f: fn(&SenseShown, &AskDraft) -> api::Chooser| f(s, self);
         let classified_by =
@@ -204,9 +223,19 @@ impl AskDraft {
             links: self.link.iter().map(|(rel, id)| api::Link { rel, id }).collect(),
             overrides,
             via: "weft",
-            actor: None,
+            actor: asker.map(|a| api::Actor {
+                kind: "agent",
+                id: &a.id,
+                authority: "preauthorized",
+                detail: Vec::new(),
+            }),
             confirmed_by_person: false,
-            weave: None,
+            weave: asker.map(|a| api::WeaveFields {
+                name: &a.weave,
+                from: a.from.as_deref(),
+                playbook_path: &a.playbook_path,
+                playbook_commit: &a.playbook_commit,
+            }),
         }
     }
 }
@@ -214,16 +243,27 @@ impl AskDraft {
 /// What Send would type for this Ask, recording nothing.
 pub fn compose(project: &Path, d: &AskDraft, layers: Option<&str>) -> Result<api::Composed, Error> {
     let overrides = overrides(layers)?;
-    api::compose(&workspace(project)?, &d.request(&overrides, Vec::new())).map_err(refused)
+    api::compose(&workspace(project)?, &d.request(&overrides, Vec::new(), None)).map_err(refused)
 }
 
 /// Compile the Ask, confirmed by the person's Send in Weft, and say its id.
 pub fn compile(project: &Path, d: &AskDraft, layers: Option<&str>) -> Result<String, Error> {
+    compile_by(project, d, layers, None)
+}
+
+/// Compile the Ask as `asker` asked and sent it, or as the person did, and
+/// say its id.
+pub fn compile_by(
+    project: &Path,
+    d: &AskDraft,
+    layers: Option<&str>,
+    asker: Option<&Asker>,
+) -> Result<String, Error> {
     let overrides = overrides(layers)?;
     let ws = workspace(project)?;
     let offered = every_practice(&ws, &d.harness, Some(&d.route), &overrides)?;
     let offered = offered.into_iter().map(|r| r.id).collect();
-    let compiled = api::compile(&ws, d.request(&overrides, offered)).map_err(refused)?;
+    let compiled = api::compile(&ws, d.request(&overrides, offered, asker)).map_err(refused)?;
     Ok(compiled.ask_id)
 }
 
