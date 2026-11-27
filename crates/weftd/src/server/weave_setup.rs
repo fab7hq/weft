@@ -132,7 +132,19 @@ impl Session {
         if !write {
             return Answer::Ok(json!({"files": listed, "written": false}));
         }
-        if let Some((path, _)) = files.iter().find(|(path, _)| dir.join(path).exists()) {
+        let linked =
+            [folder.join(".fab7"), folder.join(".fab7/weaves"), dir.clone(), dir.join("agents")]
+                .into_iter()
+                .find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()));
+        if let Some(link) = linked {
+            return Answer::No(
+                "linked",
+                format!("{} is a link: nothing was written", link.display()),
+            );
+        }
+        if let Some((path, _)) =
+            files.iter().find(|(path, _)| std::fs::symlink_metadata(dir.join(path)).is_ok())
+        {
             return Answer::No(
                 "exists",
                 format!("{} is there already: nothing was written", dir.join(path).display()),
@@ -140,8 +152,12 @@ impl Session {
         }
         for (path, text) in &files {
             let file = dir.join(path);
-            let written = std::fs::create_dir_all(file.parent().unwrap_or(&dir))
-                .and_then(|()| std::fs::write(&file, text));
+            // Created, never opened over anything there, a link included.
+            let written = std::fs::create_dir_all(file.parent().unwrap_or(&dir)).and_then(|()| {
+                use std::io::Write;
+                let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&file)?;
+                f.write_all(text.as_bytes())
+            });
             if let Err(e) = written {
                 return Answer::No("not_written", format!("{}: {e}", file.display()));
             }
@@ -359,6 +375,7 @@ fn template_files(
             .into_iter()
             .flatten()
             .flatten()
+            .filter(|e| e.path().is_dir())
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect();
         format!("no template {template}; there are: {}", held.join(", "))
