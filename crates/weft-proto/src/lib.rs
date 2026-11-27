@@ -208,7 +208,8 @@ pub enum Call {
     /// project does once nobody is in it.
     Dismiss,
     /// A weave's verb. A lead's verb names its pane and that pane's
-    /// `$WEFT_PANE_TOKEN`, and needs no `project.open`.
+    /// `$WEFT_PANE_TOKEN`, and needs no `project.open`; `start` and `stop`
+    /// name the folder they were run in.
     Weave {
         pane: Option<u32>,
         token: Option<String>,
@@ -229,6 +230,10 @@ pub enum WeaveVerb {
     Ready { item: String, text: String },
     /// The weave's state; an item's steps; a step's whole last reply.
     State { item: Option<String>, step: Option<String> },
+    /// Run the weave's lead, in the project whose root holds `folder`.
+    Start { folder: String, name: String },
+    /// Stop the weave's lead.
+    Stop { folder: String, name: String },
 }
 
 impl WeaveVerb {
@@ -239,6 +244,12 @@ impl WeaveVerb {
             }
             WeaveVerb::Ready { item, text } => json!({"verb": "ready", "item": item, "text": text}),
             WeaveVerb::State { item, step } => json!({"verb": "state", "item": item, "step": step}),
+            WeaveVerb::Start { folder, name } => {
+                json!({"verb": "start", "folder": folder, "name": name})
+            }
+            WeaveVerb::Stop { folder, name } => {
+                json!({"verb": "stop", "folder": folder, "name": name})
+            }
         }
     }
 
@@ -248,6 +259,8 @@ impl WeaveVerb {
             "ask" => WeaveVerb::Ask { agent: s("agent")?, from: s("from"), text: s("text")? },
             "ready" => WeaveVerb::Ready { item: s("item")?, text: s("text")? },
             "state" => WeaveVerb::State { item: s("item"), step: s("step") },
+            "start" => WeaveVerb::Start { folder: s("folder")?, name: s("name")? },
+            "stop" => WeaveVerb::Stop { folder: s("folder")?, name: s("name")? },
             _ => return None,
         })
     }
@@ -1312,6 +1325,16 @@ mod tests {
                 pane: Some(2),
                 token: Some("t0k".into()),
                 verb: WeaveVerb::State { item: None, step: Some("ask_2".into()) },
+            },
+            Call::Weave {
+                pane: None,
+                token: None,
+                verb: WeaveVerb::Start { folder: "/home/me/work".into(), name: "delivery".into() },
+            },
+            Call::Weave {
+                pane: None,
+                token: None,
+                verb: WeaveVerb::Stop { folder: "/home/me/work".into(), name: "delivery".into() },
             },
             Call::RemoteView { view: json!({"state": "off"}) },
             Call::Remote { act: json!({"act": "allow", "device": "d_1", "yes": true}) },

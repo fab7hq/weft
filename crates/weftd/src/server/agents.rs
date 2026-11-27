@@ -820,6 +820,9 @@ impl Session {
             }
             return;
         }
+        if let (Some(at), Some(pane)) = (at, sent.pane) {
+            self.weave_heard(at, pane, &sent);
+        }
         let answered = at.and_then(|at| self.answers_a_send(at, &sent));
         // A turn that ended with nothing received: the send's wait is over.
         if answered.is_none()
