@@ -32,6 +32,12 @@ pub struct Request<'a> {
     pub overrides: &'a Overrides,
     /// The tool the person sent it from, whose dialog confirmed it.
     pub via: &'a str,
+    /// Who asked, as an event's actor. `None` is the person.
+    pub actor: Option<Value>,
+    /// The person sent an agent's step: they, not the agent, confirm it.
+    pub confirmed_by_person: bool,
+    /// `weave`, `playbook` and maybe `from`, added to `ask.compiled`'s data.
+    pub weave: Option<Value>,
 }
 
 const CLASSIFIED: [&str; 3] = ["task", "result", "effects"];
@@ -196,7 +202,7 @@ pub fn compile(ws: &Workspace, req: Request<'_>) -> Result<Value, AskError> {
     let (baselines, unreadable) = crate::evidence::baselines(ws, &[&words, &composed]);
     limitations.extend(unreadable);
     let ids_of = |list: &[Value]| list.iter().map(|e| str_of(e, "id")).collect::<Vec<_>>();
-    let data = json!({
+    let mut data = json!({
         "title": crate::ask::requested_title(source),
         "classification": classification,
         "classified_by": req.classified_by,
@@ -223,13 +229,23 @@ pub fn compile(ws: &Workspace, req: Request<'_>) -> Result<Value, AskError> {
         },
         "base_commit": head(ws), "baselines": baselines,
     });
+    if let (Some(data), Some(Value::Object(weave))) = (data.as_object_mut(), &req.weave) {
+        data.extend(weave.clone());
+    }
     let person = json!({"kind": "human", "id": "local-user", "authority": "interactive"});
-    let compiled = event("ask.compiled", &ask_id, &person, data, &req.links);
+    let asker = req.actor.clone().unwrap_or_else(|| person.clone());
+    let confirmer = if req.confirmed_by_person { person } else { asker.clone() };
+    let by = if confirmer["kind"] == "human" {
+        "person"
+    } else {
+        confirmer["kind"].as_str().unwrap_or_default()
+    };
+    let compiled = event("ask.compiled", &ask_id, &asker, data, &req.links);
     let confirmed = event(
         "ask.confirmed",
         &ask_id,
-        &person,
-        json!({"confirmation": {"by": "person", "via": req.via, "observed_by": req.via}}),
+        &confirmer,
+        json!({"confirmation": {"by": by, "via": req.via, "observed_by": req.via}}),
         &[],
     );
     schema::validate_event(&compiled)?;
@@ -276,6 +292,9 @@ mod tests {
             links: Vec::new(),
             overrides: over,
             via: "weft",
+            actor: None,
+            confirmed_by_person: false,
+            weave: None,
         }
     }
 

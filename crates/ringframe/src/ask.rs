@@ -739,6 +739,10 @@ fn summary(ws: &Workspace, ask_id: &str, rec: &AskRecord, sealed: &BTreeSet<Stri
         "prompt_path": ws.rf_dir().join(str_of(&d["prompt"], "path")).to_string_lossy(),
         "delivery": rec.delivery.as_ref().map_or(Value::Null, |e| e["data"]["state"].clone()),
         "submission": submission_grade(rec),
+        "weave": d.get("weave").cloned().unwrap_or(Value::Null),
+        "from": d.get("from").cloned().unwrap_or(Value::Null),
+        "playbook": d.get("playbook").cloned().unwrap_or(Value::Null),
+        "plan": d["compiler"].get("plan").cloned().unwrap_or(Value::Null),
     })
 }
 
@@ -805,6 +809,9 @@ mod tests {
                 links,
                 overrides: &config::Overrides::default(),
                 via: "weft",
+                actor: None,
+                confirmed_by_person: false,
+                weave: None,
             },
         )
     }

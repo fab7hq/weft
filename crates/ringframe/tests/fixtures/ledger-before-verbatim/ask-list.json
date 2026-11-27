@@ -36,7 +36,11 @@
       },
       "prompt_path": "/fixture/repo/.fab7/rf/asks/ask_01M5N0Z16JC1G39QG7JDV11EHH/prompt.txt",
       "delivery": null,
-      "submission": "unobserved"
+      "submission": "unobserved",
+      "weave": null,
+      "from": null,
+      "playbook": null,
+      "plan": null
     },
     {
       "id": "ask_01M5N0Z1AZ1Q0NTZE2BPPJE7W5",
@@ -74,7 +78,11 @@
       },
       "prompt_path": "/fixture/repo/.fab7/rf/asks/ask_01M5N0Z1AZ1Q0NTZE2BPPJE7W5/prompt.txt",
       "delivery": null,
-      "submission": "unobserved"
+      "submission": "unobserved",
+      "weave": null,
+      "from": null,
+      "playbook": null,
+      "plan": null
     },
     {
       "id": "ask_01M5N0Z1FNMM1RWHKWR4MGSGNG",
@@ -112,7 +120,11 @@
       },
       "prompt_path": "/fixture/repo/.fab7/rf/asks/ask_01M5N0Z1FNMM1RWHKWR4MGSGNG/prompt.txt",
       "delivery": null,
-      "submission": "unobserved"
+      "submission": "unobserved",
+      "weave": null,
+      "from": null,
+      "playbook": null,
+      "plan": null
     }
   ]
 }

@@ -158,6 +158,9 @@ fn confirm_ask_with(ws: &Workspace, words: &[u8], capability: &str, links: Vec<V
             links,
             overrides: &crate::config::Overrides::default(),
             via: "weft",
+            actor: None,
+            confirmed_by_person: false,
+            weave: None,
         },
     )
     .unwrap()

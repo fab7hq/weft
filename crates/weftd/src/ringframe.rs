@@ -204,6 +204,9 @@ impl AskDraft {
             links: self.link.iter().map(|(rel, id)| api::Link { rel, id }).collect(),
             overrides,
             via: "weft",
+            actor: None,
+            confirmed_by_person: false,
+            weave: None,
         }
     }
 }

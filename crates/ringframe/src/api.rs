@@ -70,14 +70,19 @@ impl From<SealError> for Error {
     }
 }
 
-/// The person acting, as the CLI records one who names no actor.
 /// What an event's actor may add to its kind and id, as `KEY=VALUE`.
 pub const ACTOR_DETAILS: [&str; 5] = ["harness", "session", "model", "worktree", "branch"];
 
-/// The person, with what the caller adds of [`ACTOR_DETAILS`]; any other key
-/// or an empty value is left out.
+/// The person, as the CLI records one who names no actor, with what the
+/// caller adds of [`ACTOR_DETAILS`].
 fn person(detail: &[(String, String)]) -> Value {
-    let mut actor = json!({"kind": "human", "id": "local-user", "authority": "interactive"});
+    actor_value("human", "local-user", "interactive", detail)
+}
+
+/// An event's actor; a detail key not in [`ACTOR_DETAILS`] or an empty
+/// value is left out.
+fn actor_value(kind: &str, id: &str, authority: &str, detail: &[(String, String)]) -> Value {
+    let mut actor = json!({"kind": kind, "id": id, "authority": authority});
     for (k, v) in detail {
         if ACTOR_DETAILS.contains(&k.as_str()) && !v.is_empty() {
             actor[k] = json!(v);
@@ -268,6 +273,35 @@ pub struct Compile<'a> {
     pub overrides: &'a Overrides,
     /// The tool, by name; recorded as where the person confirmed it.
     pub via: &'a str,
+    /// Who asked. `None` is the person.
+    pub actor: Option<Actor<'a>>,
+    /// The person sent an agent's step: they, not the agent, confirm it.
+    pub confirmed_by_person: bool,
+    /// Which weave, where the work came from, and the playbook it ran under.
+    pub weave: Option<WeaveFields<'a>>,
+}
+
+/// An asker other than the person: an agent, or a weave's trigger.
+pub struct Actor<'a> {
+    /// `agent` or `policy`.
+    pub kind: &'a str,
+    /// Such as `lead@delivery` or `delivery/every-7d`.
+    pub id: &'a str,
+    /// `preauthorized` or `interactive`.
+    pub authority: &'a str,
+    /// [`ACTOR_DETAILS`] keys only.
+    pub detail: Vec<(String, String)>,
+}
+
+/// What a weave's step records of the weave.
+pub struct WeaveFields<'a> {
+    pub name: &'a str,
+    /// The outside source, such as `board:601`, kept as given; root steps only.
+    pub from: Option<&'a str>,
+    /// The weave folder, such as `.fab7/weaves/delivery`.
+    pub playbook_path: &'a str,
+    /// The home repo's commit of that folder.
+    pub playbook_commit: &'a str,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -296,6 +330,16 @@ fn compile_request<'a>(req: &'a Compile<'a>) -> crate::compile::Request<'a> {
         links: req.links.iter().map(|l| json!({"rel": l.rel, "id": l.id})).collect(),
         overrides: req.overrides,
         via: req.via,
+        actor: req.actor.as_ref().map(|a| actor_value(a.kind, a.id, a.authority, &a.detail)),
+        confirmed_by_person: req.confirmed_by_person,
+        weave: req.weave.as_ref().map(|w| {
+            let mut fields = json!({"weave": w.name,
+                                    "playbook": {"path": w.playbook_path, "commit": w.playbook_commit}});
+            if let Some(from) = w.from {
+                fields["from"] = json!(from);
+            }
+            fields
+        }),
     }
 }
 
@@ -979,6 +1023,9 @@ mod tests {
             links: Vec::new(),
             overrides: over,
             via: "weft",
+            actor: None,
+            confirmed_by_person: false,
+            weave: None,
         }
     }
 
@@ -1458,6 +1505,153 @@ mod tests {
                 (&json!("rejected"), &json!("not_what_i_asked"))
             );
             assert!(seal_check(ws, &sealed.seal_id).unwrap().fresh);
+        });
+    }
+
+    fn builder() -> Actor<'static> {
+        Actor {
+            kind: "agent",
+            id: "builder",
+            authority: "preauthorized",
+            detail: vec![("harness".into(), "claude-code".into())],
+        }
+    }
+
+    fn weave() -> WeaveFields<'static> {
+        WeaveFields {
+            name: "delivery",
+            from: Some("board:601"),
+            playbook_path: ".fab7/weaves/delivery",
+            playbook_commit: "3f2c1a9",
+        }
+    }
+
+    /// The ledger's two events of an Ask: compiled, then confirmed.
+    fn events_of(ws: &Workspace, ask_id: &str) -> (Value, Value) {
+        let mine: Vec<Value> =
+            store::events(ws).unwrap().into_iter().filter(|e| e["id"] == ask_id).collect();
+        assert_eq!(mine.len(), 2, "{mine:?}");
+        (mine[0].clone(), mine[1].clone())
+    }
+
+    fn summary_of(ws: &Workspace, ask_id: &str) -> Value {
+        asks(ws).unwrap().into_iter().find(|a| a["ask_id"] == ask_id).unwrap()
+    }
+
+    #[test]
+    fn an_ask_by_an_agent_carries_that_agent_as_asker_and_confirmer() {
+        eval_bench(|ws| {
+            commit(&ws.root, &[("plans/uptime/plan.md", Some(PLAN))], "plan");
+            let over = Overrides::default();
+            let req =
+                Compile { actor: Some(builder()), weave: Some(weave()), ..request(WORDS, &over) };
+            let ask_id = compile(ws, req).unwrap().ask_id;
+            let (compiled, confirmed) = events_of(ws, &ask_id);
+            let agent = json!({"kind": "agent", "id": "builder", "authority": "preauthorized",
+                               "harness": "claude-code"});
+            assert_eq!((&compiled["actor"], &confirmed["actor"]), (&agent, &agent));
+            assert_eq!(confirmed["data"]["confirmation"]["by"], "agent");
+            let d = &compiled["data"];
+            assert_eq!((&d["weave"], &d["from"]), (&json!("delivery"), &json!("board:601")));
+            let playbook = json!({"path": ".fab7/weaves/delivery", "commit": "3f2c1a9"});
+            assert_eq!(d["playbook"], playbook);
+            let s = summary_of(ws, &ask_id);
+            assert_eq!(
+                (&s["weave"], &s["from"], &s["playbook"]),
+                (&d["weave"], &d["from"], &playbook)
+            );
+            assert_eq!(s["plan"], "plans/uptime/plan.md");
+        });
+    }
+
+    #[test]
+    fn an_agents_step_the_person_sends_is_confirmed_by_the_person() {
+        eval_bench(|ws| {
+            commit(&ws.root, &[("plans/uptime/plan.md", Some(PLAN))], "plan");
+            let over = Overrides::default();
+            let req = Compile {
+                actor: Some(builder()),
+                confirmed_by_person: true,
+                ..request(WORDS, &over)
+            };
+            let ask_id = compile(ws, req).unwrap().ask_id;
+            let (compiled, confirmed) = events_of(ws, &ask_id);
+            assert_eq!(compiled["actor"]["kind"], "agent");
+            let person = json!({"kind": "human", "id": "local-user", "authority": "interactive"});
+            assert_eq!(confirmed["actor"], person);
+            assert_eq!(confirmed["data"]["confirmation"]["by"], "person");
+        });
+    }
+
+    #[test]
+    fn the_agent_that_asked_cannot_seal() {
+        eval_bench(|ws| {
+            commit(&ws.root, &[("plans/uptime/plan.md", Some(PLAN))], "plan");
+            let over = Overrides::default();
+            let req = Compile { actor: Some(builder()), ..request(WORDS, &over) };
+            let ask_id = compile(ws, req).unwrap().ask_id;
+            let (compiled, _) = events_of(ws, &ask_id);
+            let refused = seal::create(ws, "accepted", None, None, None, Some(&compiled["actor"]));
+            let Err(SealError::Refused(r)) = refused else { panic!("{refused:?}") };
+            assert_eq!(r.codes, ["seal.not_a_person"]);
+        });
+    }
+
+    #[test]
+    fn three_steps_linked_by_follows_are_one_unit_oldest_first() {
+        eval_bench(|ws| {
+            commit(&ws.root, &[("plans/uptime/plan.md", Some(PLAN))], "plan");
+            let over = Overrides::default();
+            let mut steps: Vec<String> = Vec::new();
+            for _ in 0..3 {
+                let links = steps.last().map(|id| vec![Link { rel: "follows", id }]);
+                let req = Compile {
+                    actor: Some(builder()),
+                    links: links.unwrap_or_default(),
+                    ..request(WORDS, &over)
+                };
+                let id = compile(ws, req).unwrap().ask_id;
+                steps.push(id);
+            }
+            let other = compile(ws, request(WORDS, &over)).unwrap().ask_id;
+            assert_eq!(ask::unit_of(ws, &steps[2]).unwrap(), steps);
+            assert_eq!(ask::unit_of(ws, &other).unwrap(), std::slice::from_ref(&other));
+        });
+    }
+
+    #[test]
+    fn an_ask_with_no_actor_and_no_weave_is_recorded_as_before() {
+        eval_bench(|ws| {
+            let ask_id = compiled(ws, Via::Api);
+            let (compiled, confirmed) = events_of(ws, &ask_id);
+            let person = json!({"kind": "human", "id": "local-user", "authority": "interactive"});
+            assert_eq!((&compiled["actor"], &confirmed["actor"]), (&person, &person));
+            assert_eq!(confirmed["data"]["confirmation"]["by"], "person");
+            let keys: Vec<&String> = compiled["data"].as_object().unwrap().keys().collect();
+            let before = [
+                "base_commit",
+                "baselines",
+                "classification",
+                "classified_by",
+                "compiler",
+                "delivery",
+                "delivery_mode",
+                "host",
+                "limitations",
+                "prompt",
+                "route_explanation",
+                "selected_by",
+                "selected_capability",
+                "source",
+                "source_verified",
+                "title",
+            ];
+            assert_eq!(keys, before);
+            let s = summary_of(ws, &ask_id);
+            assert_eq!(
+                (&s["weave"], &s["from"], &s["playbook"]),
+                (&Value::Null, &Value::Null, &Value::Null)
+            );
         });
     }
 }
