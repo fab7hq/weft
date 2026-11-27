@@ -96,6 +96,7 @@ mod tests {
             turbo: Vec::new(),
             unset_env: Vec::new(),
             manifest: None,
+            skills: None,
             signal: None,
             conversation: None,
             eval: None,

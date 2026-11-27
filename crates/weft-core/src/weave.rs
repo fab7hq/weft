@@ -223,6 +223,13 @@ fn parse_duration(text: &str) -> Option<Duration> {
     Some(Duration::from_secs(n * minutes * 60))
 }
 
+/// Whether a weave's or an agent's name is one: lowercase letters, digits
+/// and `-`.
+pub fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 /// Where a lead's step goes: in front of the person, and why, or sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
@@ -300,7 +307,23 @@ pub struct Problem {
     pub file: String,
     /// The line it is on, from 1, when there is one.
     pub line: Option<usize>,
+    /// Which check found it: `reads` for the folder itself.
+    pub check: &'static str,
     pub message: String,
+    /// What to do about it, in one line.
+    pub fix: String,
+}
+
+impl Problem {
+    pub fn new(
+        check: &'static str,
+        file: &str,
+        line: Option<usize>,
+        message: String,
+        fix: String,
+    ) -> Self {
+        Problem { file: file.into(), line, check, message, fix }
+    }
 }
 
 /// Read a weave's folder from its files' text. `name` is the folder's name;
@@ -321,6 +344,7 @@ pub fn read(
                 "weave.md",
                 at("name"),
                 format!("name '{}' is not the folder's name '{name}'", w.name),
+                format!("write name: {name}"),
             ));
         }
         if let Lead::Agent(h) = &w.lead
@@ -343,12 +367,14 @@ pub fn read(
                 &file,
                 at("name"),
                 format!("name '{}' is another agent's too: each agent has its own", agent.name),
+                "give this agent a name of its own, and its file that name".into(),
             ));
         } else if file_name.strip_suffix(".md") != Some(agent.name.as_str()) {
             problems.push(problem(
                 &file,
                 at("name"),
                 format!("name '{}' is not the file's name '{file_name}'", agent.name),
+                format!("write name: {}", file_name.trim_end_matches(".md")),
             ));
         }
         if !harnesses.contains(&agent.harness.harness.as_str()) {
@@ -363,8 +389,8 @@ pub fn read(
     }
 }
 
-fn problem(file: &str, line: Option<usize>, message: String) -> Problem {
-    Problem { file: file.into(), line, message }
+fn problem(file: &str, line: Option<usize>, message: String, fix: String) -> Problem {
+    Problem::new("reads", file, line, message, fix)
 }
 
 fn unknown_harness(
@@ -374,8 +400,8 @@ fn unknown_harness(
     id: &str,
     known: &[&str],
 ) -> Problem {
-    let message = format!("{key} '{id}' is not an installed harness: {}", known.join(", "));
-    problem(file, line, message)
+    let message = format!("{key} '{id}' is not an installed harness");
+    problem(file, line, message, format!("write one of: {}", known.join(", ")))
 }
 
 /// The frontmatter as `T`, the body, and the frontmatter's text; a problem
@@ -387,7 +413,8 @@ fn parse<T: for<'de> Deserialize<'de>>(
 ) -> Option<(T, String, String)> {
     let Some((front, body)) = split(text) else {
         let message = "no frontmatter: the file starts with a --- line, then YAML, then ---";
-        problems.push(problem(file, Some(1), message.into()));
+        let fix = "start the file with a --- line, its YAML, then ---".into();
+        problems.push(problem(file, Some(1), message.into(), fix));
         return None;
     };
     match yaml_serde::from_str::<T>(front) {
@@ -399,7 +426,8 @@ fn parse<T: for<'de> Deserialize<'de>>(
             let line = value_line(front, &message)
                 .or_else(|| e.location().map(|l| l.line() + 1))
                 .unwrap_or(1);
-            problems.push(problem(file, Some(line), message));
+            let fix = "correct this line as the weave folder's spec says".into();
+            problems.push(problem(file, Some(line), message, fix));
             None
         }
     }
@@ -528,6 +556,7 @@ mod tests {
         let p = only(read("software-delivery", &weave_md, &agents, &HARNESSES).unwrap_err());
         assert_eq!((p.file.as_str(), p.line), ("weave.md", Some(4)));
         assert!(p.message.contains("'cursor' is not an installed harness"), "{}", p.message);
+        assert_eq!(p.fix, "write one of: claude-code, codex, grok, agy");
     }
 
     #[test]

@@ -157,3 +157,7 @@ default = { read = "medium", question = "medium" }
 [eval.launch]
 model = ["-m", "{model}"]
 effort = ["-c", "model_reasoning_effort={effort}"]
+
+[skills]   # where it finds skills, and how a step names one
+dirs = ["{up}/.agents/skills", "~/.agents/skills", "/etc/codex/skills"]
+invoke = "${name}"

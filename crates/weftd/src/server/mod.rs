@@ -34,6 +34,7 @@ mod screens;
 mod skip;
 mod typing;
 mod weave;
+mod weave_setup;
 
 use typing::*;
 

@@ -129,6 +129,7 @@ fn sample_harnesses() -> Harnesses {
         remove_marketplace: None,
         listing: None,
         manifest: None,
+        skills: None,
         resume: vec!["--resume".into()],
         transcript: None,
         turbo: vec!["--turbo".into()],

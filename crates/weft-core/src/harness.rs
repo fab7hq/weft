@@ -15,6 +15,15 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// `[skills]`: the folders a harness reads skills from, in its own order
+/// (`{repo}` the agent's working folder, `{up}` each folder above it to the
+/// repo root, `~` the person's home), and how a step names one (`{name}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Skills {
+    pub dirs: Vec<String>,
+    pub invoke: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Harness {
     /// The name RingFrame records, which is what everything else keys on:
@@ -58,6 +67,9 @@ pub struct Harness {
     /// `*` stands for any one folder; the newest match is read.
     #[serde(default)]
     pub manifest: Option<String>,
+    /// Where it finds skills, and how a step names one.
+    #[serde(default)]
+    pub skills: Option<Skills>,
     /// How this harness is told to pick a recorded session back up. The id is
     /// appended.
     pub resume: Vec<String>,
@@ -201,6 +213,8 @@ impl Harness {
             remove_marketplace: argv(&plugin["remove_marketplace"]),
             listing: serde_json::from_value(plugin["listing"].clone()).ok(),
             manifest: text(&plugin["manifest"]),
+            // One that does not read leaves the harness offered, without it.
+            skills: serde_json::from_value(p["skills"].clone()).ok(),
             resume: argv(&p["resume"])?,
             transcript: text(&p["transcript"]),
             turbo: argv(&p["turbo"]).unwrap_or_default(),

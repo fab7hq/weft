@@ -94,3 +94,7 @@ default = { read = "medium", question = "medium" }
 [eval.launch]
 model = ["--model", "{model}"]
 effort = ["--effort", "{effort}"]
+
+[skills]   # where it finds skills, and how a step names one
+dirs = [".agents/skills", "~/.gemini/skills", "~/.gemini/antigravity-cli/skills"]
+invoke = "/{name}"

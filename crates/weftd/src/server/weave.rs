@@ -155,6 +155,15 @@ impl Session {
                 self.start_weave(client, Path::new(&folder), &name)
             }
             (WeaveVerb::Stop { folder, name }, _) => self.stop_weave(Path::new(&folder), &name),
+            (WeaveVerb::Check { folder, name }, _) => {
+                self.check_weave((client, call_id), Path::new(&folder), &name)
+            }
+            (WeaveVerb::New { folder, name, template, self_lead, write }, _) => {
+                self.new_weave(Path::new(&folder), &name, (template.as_deref(), self_lead), write)
+            }
+            (WeaveVerb::Test { folder, name }, _) => {
+                self.test_weave(client, Path::new(&folder), &name)
+            }
             (_, None) => not_a_lead(),
             (WeaveVerb::Ask { .. } | WeaveVerb::Propose { .. }, Some((_, _, false))) => Answer::No(
                 "no_lead_verbs",
@@ -428,7 +437,7 @@ impl Session {
 
     /// Put a step in front of the person: nothing is recorded or typed until
     /// they send it. An item at its step limit stops.
-    fn stage_step(&mut self, at: usize, weave: usize, mut staged: Staged) -> Answer {
+    pub(super) fn stage_step(&mut self, at: usize, weave: usize, mut staged: Staged) -> Answer {
         let p = &mut self.projects[at];
         let running = &mut p.weaves[weave];
         running.next_staged += 1;
@@ -592,7 +601,7 @@ impl Session {
 
     /// Open the lead's pane on its harness and type it the playbook once it
     /// may be typed into.
-    fn start_weave(&mut self, client: u64, folder: &Path, name: &str) -> Answer {
+    pub(super) fn start_weave(&mut self, client: u64, folder: &Path, name: &str) -> Answer {
         let Some(root) = home_of(folder, name) else {
             let why = format!("no .fab7/weaves/{name}/weave.md in {} or above", folder.display());
             return Answer::No("unknown_weave", why);
@@ -1385,6 +1394,13 @@ fn commit_proposal(
         let _ = undo();
         return Err(("outside_the_weave", format!("{other} would be committed too")));
     }
+    // Plain files only: a link or an executable is no text a weave holds.
+    let raw = git_in(root, &["diff", "--cached", "--raw"], None).unwrap_or_default();
+    let plain = |line: &str| matches!(line.split_whitespace().nth(1), Some("100644" | "000000"));
+    if let Some(entry) = raw.lines().find(|l| !plain(l)) {
+        let _ = undo();
+        return Err(("not_a_diff", format!("a proposal changes plain text files only: {entry}")));
+    }
     let after = match read_folder(root, name, harnesses) {
         Ok(after) => after,
         Err(problems) => {
@@ -1542,13 +1558,28 @@ fn not_a_lead() -> Answer {
 }
 
 /// The folder, or the nearest one above it, that holds this weave.
-fn home_of(folder: &Path, name: &str) -> Option<PathBuf> {
+pub(super) fn home_of(folder: &Path, name: &str) -> Option<PathBuf> {
     let weave_md = Path::new(".fab7/weaves").join(name).join("weave.md");
     folder.ancestors().find(|dir| dir.join(&weave_md).is_file()).map(Path::to_path_buf)
 }
 
 /// The weave's folder, read; its problems, one per line, when it does not.
 fn read_folder(root: &Path, name: &str, harnesses: &[String]) -> Result<Folder, String> {
+    read_folder_problems(root, name, harnesses).map_err(|problems| {
+        let line = |p: &weft_core::weave::Problem| match p.line {
+            Some(n) => format!("{}:{n}: {}", p.file, p.message),
+            None => format!("{}: {}", p.file, p.message),
+        };
+        problems.iter().map(line).collect::<Vec<_>>().join("\n")
+    })
+}
+
+/// The weave's folder, read, or each problem found.
+pub(super) fn read_folder_problems(
+    root: &Path,
+    name: &str,
+    harnesses: &[String],
+) -> Result<Folder, Vec<weft_core::weave::Problem>> {
     let dir = root.join(".fab7/weaves").join(name);
     let regular = std::fs::symlink_metadata(dir.join("weave.md")).is_ok_and(|m| m.is_file());
     let weave_md = match regular {
@@ -1572,13 +1603,7 @@ fn read_folder(root: &Path, name: &str, harnesses: &[String]) -> Result<Folder, 
     agents.sort();
     let agents: Vec<(&str, &str)> = agents.iter().map(|(f, t)| (f.as_str(), t.as_str())).collect();
     let ids: Vec<&str> = harnesses.iter().map(String::as_str).collect();
-    weft_core::weave::read(name, &weave_md, &agents, &ids).map_err(|problems| {
-        let line = |p: &weft_core::weave::Problem| match p.line {
-            Some(n) => format!("{}:{n}: {}", p.file, p.message),
-            None => format!("{}: {}", p.file, p.message),
-        };
-        problems.iter().map(line).collect::<Vec<_>>().join("\n")
-    })
+    weft_core::weave::read(name, &weave_md, &agents, &ids)
 }
 
 /// What the lead is typed at its start: the person's words, then what it
@@ -1643,7 +1668,7 @@ const WATCH_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Run a watch in the home repo: what it printed, or why it failed (an exit
 /// that is not 0, or nothing printed within [`WATCH_WAIT`]).
-fn run_watch(root: &Path, watch: &str) -> Result<String, String> {
+pub(super) fn run_watch(root: &Path, watch: &str) -> Result<String, String> {
     use std::io::Read;
     let child = std::process::Command::new("/bin/sh")
         .args(["-c", watch])
@@ -1817,7 +1842,10 @@ mod tests {
             let world = crate::outside::Fixed::new()
                 .with_release(Err("no release in this world".into()))
                 .shared();
-            let harnesses = weft_core::harness::fixture::harnesses();
+            let all = ["claude-code", "codex", "grok", "antigravity"];
+            let files =
+                all.map(|n| (n.to_string(), weft_core::harness::fixture::text(n).to_string()));
+            let harnesses = weft_core::harness::Harnesses::read(files.to_vec()).0;
             let (sock_srv, cfg_srv) = (sock.clone(), cfg.clone());
             std::thread::spawn(move || {
                 let _ = Session::serve_in(&sock_srv, &cfg_srv, Some(harnesses), world);
@@ -2895,5 +2923,136 @@ mod tests {
         assert_eq!(super::check_diff(link, "demo").unwrap_err().0, "not_a_diff");
         let renamed = "diff --git a/.fab7/weaves/demo/weave.md b/src/x\nsimilarity index 100%\nrename from .fab7/weaves/demo/weave.md\nrename to src/x\n";
         assert_eq!(super::check_diff(renamed, "demo").unwrap_err().0, "not_a_diff");
+    }
+
+    fn check(d: &mut Daemon) -> serde_json::Value {
+        let folder = d.folder();
+        d.verb(WeaveVerb::Check { folder, name: "demo".into() }).unwrap()
+    }
+
+    #[test]
+    fn each_check_fails_on_its_own_broken_folder_with_a_one_line_fix() {
+        let mut d = Daemon::start();
+        assert_eq!(check(&mut d)["ok"], true, "{}", check(&mut d));
+        let weave_md = d.root.join(".fab7/weaves/demo/weave.md");
+        let helper_md = d.root.join(".fab7/weaves/demo/agents/helper.md");
+        let with = |extra: &str| {
+            HELPER_MD.replace("harness: claude-code", &format!("harness: claude-code\n{extra}"))
+        };
+        let cases: Vec<(&str, String, String)> = vec![
+            ("reads", WEAVE_MD.replace("lead: claude-code", "lead: cursor"), HELPER_MD.into()),
+            ("skills", WEAVE_MD.into(), with("skills: [deploy]")),
+            ("rules", WEAVE_MD.into(), with("rules: [no.such-rule]")),
+            (
+                "routes",
+                WEAVE_MD.into(),
+                HELPER_MD.replace("harness: claude-code", "harness: grok\nroute: direct"),
+            ),
+            ("repos", WEAVE_MD.into(), with("repos: [../nowhere]")),
+            (
+                "watches",
+                WEAVE_MD
+                    .replace("dial: bounds", "dial: bounds\non:\n  - watch: exit 3\n    every: 1m"),
+                HELPER_MD.into(),
+            ),
+            ("self", WEAVE_MD.replace("lead: claude-code", "lead: self"), HELPER_MD.into()),
+        ];
+        for (name, weave, helper) in cases {
+            std::fs::write(&weave_md, weave).unwrap();
+            std::fs::write(&helper_md, helper).unwrap();
+            let mut extra = Vec::new();
+            if name == "self" {
+                let twin = d.root.join(".fab7/weaves/demo/agents/twin.md");
+                std::fs::write(&twin, HELPER_MD.replace("name: helper", "name: twin")).unwrap();
+                extra.push(twin);
+            }
+            let said = check(&mut d);
+            let checks: Vec<&str> = said["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["check"].as_str().unwrap())
+                .collect();
+            assert_eq!(checks, [name], "{said}");
+            let fix = said["problems"][0]["fix"].as_str().unwrap();
+            assert!(!fix.is_empty() && !fix.contains('\n'), "{name}: {fix}");
+            extra.iter().for_each(|f| std::fs::remove_file(f).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_skill_in_claude_codes_folder_is_seen_by_claude_code_and_not_by_codex() {
+        let mut d = Daemon::start();
+        let skill = d.root.join(".claude/skills/deploy/SKILL.md");
+        std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        std::fs::write(&skill, "---\nname: deploy\n---\n").unwrap();
+        let helper_md = d.root.join(".fab7/weaves/demo/agents/helper.md");
+        std::fs::write(
+            &helper_md,
+            HELPER_MD.replace("harness: claude-code", "harness: claude-code\nskills: [deploy]"),
+        )
+        .unwrap();
+        assert_eq!(check(&mut d)["ok"], true);
+        std::fs::write(
+            &helper_md,
+            HELPER_MD.replace("harness: claude-code", "harness: codex\nskills: [deploy]"),
+        )
+        .unwrap();
+        let said = check(&mut d);
+        assert_eq!(said["problems"][0]["check"], "skills");
+        assert!(
+            said["problems"][0]["fix"].as_str().unwrap().contains(".agents/skills/deploy/SKILL.md"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn new_shows_what_it_would_write_writes_on_yes_and_never_overwrites() {
+        let mut d = Daemon::start();
+        let templates = d.dir.path().join("weft/weaves/software-delivery/agents");
+        std::fs::create_dir_all(&templates).unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../weft-core/tests/fixtures/weaves/software-delivery");
+        std::fs::copy(fixtures.join("weave.md"), templates.join("../weave.md")).unwrap();
+        for a in ["builder.md", "reviewer.md"] {
+            std::fs::copy(fixtures.join("agents").join(a), templates.join(a)).unwrap();
+        }
+        let root = d.root.display().to_string();
+        let new = |write: bool| WeaveVerb::New {
+            folder: root.clone(),
+            name: "delivery".into(),
+            template: Some("software-delivery".into()),
+            self_lead: false,
+            write,
+        };
+        let preview = d.verb(new(false)).unwrap();
+        assert_eq!(preview["written"], false);
+        assert_eq!(preview["files"].as_array().unwrap().len(), 3);
+        let dir = d.root.join(".fab7/weaves/delivery");
+        assert!(!dir.exists(), "nothing written without yes");
+        assert_eq!(d.verb(new(true)).unwrap()["written"], true);
+        assert!(
+            std::fs::read_to_string(dir.join("weave.md")).unwrap().contains("name: delivery\n")
+        );
+        std::fs::write(dir.join("weave.md"), "mine\n").unwrap();
+        assert_eq!(d.verb(new(true)), Err("exists".into()));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("weave.md")).unwrap(),
+            "mine\n",
+            "never overwritten"
+        );
+        let own = WeaveVerb::New {
+            folder: d.root.display().to_string(),
+            name: "solo".into(),
+            template: None,
+            self_lead: true,
+            write: true,
+        };
+        assert_eq!(d.verb(own).unwrap()["written"], true);
+        assert!(
+            std::fs::read_to_string(d.root.join(".fab7/weaves/solo/weave.md"))
+                .unwrap()
+                .contains("lead: self")
+        );
     }
 }

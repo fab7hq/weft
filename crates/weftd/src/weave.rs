@@ -34,7 +34,8 @@ pub fn run(args: &[String], at: &Where, here: &Path, out: &mut impl Write) -> i3
 
 const USAGE: &str = "weft ask <agent> [--from SRC] [--after ITEM] TEXT | weft ready --item ITEM TEXT | \
                      weft propose --file DIFF | \
-                     weft weave [--item ITEM | --step STEP | start NAME | stop NAME]";
+                     weft weave [--item ITEM | --step STEP | start|stop|check|test NAME | \
+                     new NAME [--template T | --self] [--yes]]";
 
 fn usage() -> (String, String) {
     ("usage".into(), USAGE.into())
@@ -74,6 +75,21 @@ fn parse(args: &[String], here: &Path) -> Result<WeaveVerb, (String, String)> {
         ["weave", "--step", step] => WeaveVerb::State { item: None, step: Some(step.to_string()) },
         ["weave", "start", name] => WeaveVerb::Start { folder, name: name.to_string() },
         ["weave", "stop", name] => WeaveVerb::Stop { folder, name: name.to_string() },
+        ["weave", "check", name] => WeaveVerb::Check { folder, name: name.to_string() },
+        ["weave", "test", name] => WeaveVerb::Test { folder, name: name.to_string() },
+        ["weave", "new", name, rest @ ..] => {
+            let (mut template, mut self_lead, mut write) = (None, false, false);
+            let mut rest = rest.iter();
+            while let Some(word) = rest.next() {
+                match *word {
+                    "--template" => template = Some(rest.next().ok_or_else(usage)?.to_string()),
+                    "--self" => self_lead = true,
+                    "--yes" => write = true,
+                    _ => return Err(usage()),
+                }
+            }
+            WeaveVerb::New { folder, name: name.to_string(), template, self_lead, write }
+        }
         _ => return Err(usage()),
     })
 }

@@ -115,3 +115,7 @@ default = { read = "medium", question = "medium" }
 [eval.launch]
 model = ["-m", "{model}"]
 effort = ["--effort", "{effort}"]
+
+[skills]   # where it finds skills, and how a step names one
+dirs = [".grok/skills", "~/.grok/skills"]
+invoke = "/{name}"

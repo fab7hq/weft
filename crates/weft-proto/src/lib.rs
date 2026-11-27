@@ -238,6 +238,14 @@ pub enum WeaveVerb {
     Start { folder: String, name: String },
     /// Stop the weave's lead.
     Stop { folder: String, name: String },
+    /// Check the weave's folder against what is installed here.
+    Check { folder: String, name: String },
+    /// Write a new weave's folder from a template, or one agent's `lead:
+    /// self` weave; without `write`, only say what it would write.
+    New { folder: String, name: String, template: Option<String>, self_lead: bool, write: bool },
+    /// The check, then a round in Propose: one read-only step for each
+    /// agent, each watch once.
+    Test { folder: String, name: String },
 }
 
 impl WeaveVerb {
@@ -255,6 +263,15 @@ impl WeaveVerb {
             WeaveVerb::Stop { folder, name } => {
                 json!({"verb": "stop", "folder": folder, "name": name})
             }
+            WeaveVerb::Check { folder, name } => {
+                json!({"verb": "check", "folder": folder, "name": name})
+            }
+            WeaveVerb::Test { folder, name } => {
+                json!({"verb": "test", "folder": folder, "name": name})
+            }
+            WeaveVerb::New { folder, name, template, self_lead, write } => json!({"verb": "new",
+                "folder": folder, "name": name, "template": template, "self": self_lead,
+                "write": write}),
         }
     }
 
@@ -272,6 +289,15 @@ impl WeaveVerb {
             "propose" => WeaveVerb::Propose { diff: s("diff")? },
             "start" => WeaveVerb::Start { folder: s("folder")?, name: s("name")? },
             "stop" => WeaveVerb::Stop { folder: s("folder")?, name: s("name")? },
+            "check" => WeaveVerb::Check { folder: s("folder")?, name: s("name")? },
+            "test" => WeaveVerb::Test { folder: s("folder")?, name: s("name")? },
+            "new" => WeaveVerb::New {
+                folder: s("folder")?,
+                name: s("name")?,
+                template: s("template"),
+                self_lead: p.get("self").and_then(Value::as_bool).unwrap_or(false),
+                write: p.get("write").and_then(Value::as_bool).unwrap_or(false),
+            },
             _ => return None,
         })
     }
@@ -1364,6 +1390,22 @@ mod tests {
                 pane: None,
                 token: None,
                 verb: WeaveVerb::Stop { folder: "/home/me/work".into(), name: "delivery".into() },
+            },
+            Call::Weave {
+                pane: None,
+                token: None,
+                verb: WeaveVerb::Check { folder: "/w".into(), name: "delivery".into() },
+            },
+            Call::Weave {
+                pane: None,
+                token: None,
+                verb: WeaveVerb::New {
+                    folder: "/w".into(),
+                    name: "d".into(),
+                    template: Some("research".into()),
+                    self_lead: false,
+                    write: true,
+                },
             },
             Call::RemoteView { view: json!({"state": "off"}) },
             Call::Remote { act: json!({"act": "allow", "device": "d_1", "yes": true}) },
