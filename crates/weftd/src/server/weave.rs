@@ -32,6 +32,20 @@ pub(super) struct Running {
     pub batch: Option<String>,
     /// What waits for the person: items said ready.
     pub cards: Vec<serde_json::Value>,
+    /// Steps the gate put in front of the person, oldest first.
+    pub staged: Vec<Staged>,
+}
+
+/// A lead's step the gate stopped for the person's Send.
+pub(super) struct Staged {
+    pub id: String,
+    pub agent: String,
+    /// The item it would be a step of; none for new work.
+    pub item: Option<String>,
+    pub from: Option<String>,
+    pub text: String,
+    /// Which bound stopped it ([`weft_core::weave::Gate`]).
+    pub why: &'static str,
 }
 
 /// A message for the lead: an agent's report, kept whole, typed trimmed.
@@ -138,6 +152,12 @@ impl Session {
             },
             None => None,
         };
+        let gate = weft_core::weave::gate(&running.folder.weave, a, item.map(|i| i.steps.len()));
+        if let weft_core::weave::Gate::Staged(why) = gate {
+            let item = item.map(|i| i.id.clone());
+            let staged = Staged { id: String::new(), agent: agent.into(), item, from, text, why };
+            return self.stage_step(at, weave, staged);
+        }
         let live = item.and_then(|i| self.live_pane(at, i, agent));
         let earlier = match (item, live) {
             (Some(item), None) => earlier_reports(running, item),
@@ -196,6 +216,25 @@ impl Session {
             let _ = tx.send(Wake::Stepped(Box::new(stepped)));
         });
         Answer::Later
+    }
+
+    /// Put a step in front of the person: nothing is recorded or typed until
+    /// they send it. An item at its step limit stops.
+    fn stage_step(&mut self, at: usize, weave: usize, mut staged: Staged) -> Answer {
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        staged.id = format!("st-{}", running.staged.len() + 1);
+        if staged.why == "steps_per_item"
+            && let Some(item) =
+                running.items.iter_mut().find(|i| Some(&i.id) == staged.item.as_ref())
+        {
+            item.state = "stopped";
+        }
+        let answer = serde_json::json!({"item": staged.item, "step": null, "state": "staged",
+                                        "staged": staged.id, "why": staged.why});
+        running.staged.push(staged);
+        keep(&p.root, running);
+        Answer::Ok(answer)
     }
 
     /// The item's pane of this agent, while its agent runs.
@@ -351,6 +390,7 @@ impl Session {
             mail: Vec::new(),
             batch: None,
             cards: Vec::new(),
+            staged: Vec::new(),
         };
         keep(&self.projects[at].root, &running);
         self.projects[at].weaves.push(running);
@@ -721,7 +761,16 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
         })
         .collect();
     let cards = running.map(|r| r.cards.clone()).unwrap_or_default();
-    serde_json::json!({"weave": name, "lead": lead, "items": items, "cards": cards})
+    let staged: Vec<_> = running
+        .into_iter()
+        .flat_map(|r| &r.staged)
+        .map(|s| {
+            serde_json::json!({"id": s.id, "agent": s.agent, "item": s.item, "from": s.from,
+                                    "text": s.text, "why": s.why})
+        })
+        .collect();
+    serde_json::json!({"weave": name, "lead": lead, "items": items, "staged": staged,
+                       "cards": cards})
 }
 
 /// Write the weave's state as it is now.
@@ -740,7 +789,8 @@ mod tests {
     use super::super::Session;
 
     const WEAVE_MD: &str = "---\nname: demo\ndescription: A lead and a helper\nlead: claude-code\n\
-                            ---\nAsk the helper to reply OK.\n";
+                            dial: bounds\nbounds:\n  new_work: lead\n  send: [direct]\n---\n\
+                            Ask the helper to reply OK.\n";
     const HELPER_MD: &str =
         "---\nname: helper\ndescription: Replies to what it is asked\nharness: claude-code\n---\n";
 
@@ -757,6 +807,10 @@ mod tests {
 
     impl Daemon {
         fn start() -> Self {
+            Self::with_weave(WEAVE_MD)
+        }
+
+        fn with_weave(weave_md: &str) -> Self {
             crate::ringframe::tests::fixture_home();
             let dir = tempfile::tempdir().unwrap();
             // SAFETY: nextest runs each test in a process of its own.
@@ -765,7 +819,7 @@ mod tests {
             let weave = dir.path().join("proj/.fab7/weaves/demo");
             std::fs::create_dir_all(&weft_dir).unwrap();
             std::fs::create_dir_all(weave.join("agents")).unwrap();
-            std::fs::write(weave.join("weave.md"), WEAVE_MD).unwrap();
+            std::fs::write(weave.join("weave.md"), weave_md).unwrap();
             std::fs::write(weave.join("agents/helper.md"), HELPER_MD).unwrap();
             let root = dir.path().join("proj").canonicalize().unwrap();
             for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "init"]] {
@@ -1234,5 +1288,31 @@ mod tests {
         let typed = d.typed(fresh, "Third.");
         assert!(typed.contains("- helper reported: First done."), "{typed}");
         assert_eq!(d.state()["items"][&item]["steps"][2]["ask"], third.as_str());
+    }
+
+    #[test]
+    fn a_step_the_gate_stops_is_staged_and_neither_recorded_nor_typed() {
+        let mut d = Daemon::with_weave(&WEAVE_MD.replace("dial: bounds", "dial: propose"));
+        let lead = d.start_demo();
+        d.typed(lead, "weft weave whenever");
+        let verb = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: Some("board:2".into()),
+            after: None,
+            text: "Reply OK.".into(),
+        };
+        let asked = d.lead_verb(lead, verb).unwrap();
+        assert_eq!(
+            (&asked["state"], &asked["why"], &asked["step"]),
+            (&"staged".into(), &"propose".into(), &serde_json::Value::Null)
+        );
+        let staged = &d.state()["staged"][0];
+        assert_eq!(
+            (&staged["id"], &staged["text"], &staged["from"]),
+            (&asked["staged"], &"Reply OK.".into(), &"board:2".into())
+        );
+        assert!(d.ledger().iter().all(|e| e["type"] != "ask.compiled"), "nothing recorded");
+        assert_eq!(d.state()["items"], serde_json::json!({}), "no item until it is sent");
+        assert!(!d.dir.path().join(format!("token-{}", lead + 1)).exists(), "no pane started");
     }
 }

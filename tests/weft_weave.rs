@@ -9,8 +9,8 @@ use std::process::Command;
 
 use serde_json::Value;
 
-const WEAVE_MD: &str =
-    "---\nname: demo\ndescription: A lead and a helper\nlead: claude-code\n---\nAsk the helper.\n";
+const WEAVE_MD: &str = "---\nname: demo\ndescription: A lead and a helper\nlead: claude-code\ndial: bounds\n\
+     bounds:\n  new_work: lead\n  send: [direct]\n---\nAsk the helper.\n";
 const HELPER_MD: &str =
     "---\nname: helper\ndescription: Replies to what it is asked\nharness: claude-code\n---\n";
 
