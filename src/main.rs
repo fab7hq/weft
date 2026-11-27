@@ -52,6 +52,13 @@ fn main() -> Result<()> {
         });
         std::process::exit(0);
     }
+    // A weave's verbs, from a lead's pane or the person's shell.
+    if matches!(first.as_deref(), Some("ask" | "ready" | "weave")) {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let here = std::env::current_dir().unwrap_or_default();
+        let at = weftd::signal::Where::from_env();
+        std::process::exit(weftd::weave::run(&args, &at, &here, &mut std::io::stdout()));
+    }
     // Weft from another device: started by the daemon while remote access is
     // on (remote.md §5).
     if first.as_deref() == Some("remote") {
@@ -137,6 +144,8 @@ weft update --sense    install the latest Sense model
 weft stop              end the session and its agents
 weft remote            Weft from another device (the session starts it)
 weft signal <harness> <hook>   what a harness's hooks run
+weft weave start|stop <name>   run or stop a weave's lead
+weft ask, weft ready, weft weave   a weave lead's verbs
 
 Agents run in a background session that outlives the app.
 Closing Weft leaves them working; `weft stop` ends them.";

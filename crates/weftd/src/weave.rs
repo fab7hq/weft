@@ -1,0 +1,147 @@
+//! `weft ask`, `weft ready` and `weft weave`: a weave's verbs, run in a
+//! lead's pane or the person's shell. Each is one call to weftd, naming the
+//! pane Weft started this shell in and its token; the answer is JSON on
+//! stdout. Exit 0 on an answer, 2 on a refusal (`{"refused", "why"}`).
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use weft_proto::{Call, Line, PROTOCOL, WeaveVerb};
+
+use crate::signal::Where;
+
+/// How long a verb waits for weftd: an Ask is answered once RingFrame has
+/// recorded it.
+const ANSWER_WAIT: Duration = Duration::from_secs(120);
+
+/// Run one verb; `args` starts with the verb's name, `here` is the folder it
+/// was run in. Returns the exit code.
+pub fn run(args: &[String], at: &Where, here: &Path, out: &mut impl Write) -> i32 {
+    let answer = parse(args, here).and_then(|verb| {
+        let pane = at.pane.as_deref().and_then(|p| p.parse().ok());
+        call(&at.socket, Call::Weave { pane, token: at.token.clone(), verb })
+    });
+    let (code, said) = match answer {
+        Ok(v) => (0, v),
+        Err((refused, why)) => (2, json!({"refused": refused, "why": why})),
+    };
+    let _ = writeln!(out, "{said}");
+    code
+}
+
+const USAGE: &str = "weft ask <agent> [--from SRC] TEXT | weft ready --item ITEM TEXT | \
+                     weft weave [--item ITEM | --step STEP | start NAME | stop NAME]";
+
+fn usage() -> (String, String) {
+    ("usage".into(), USAGE.into())
+}
+
+/// The verb these words name.
+fn parse(args: &[String], here: &Path) -> Result<WeaveVerb, (String, String)> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let folder = here.display().to_string();
+    let text = |rest: &[&str]| Some(rest.join(" ")).filter(|t| !t.trim().is_empty());
+    Ok(match words.as_slice() {
+        ["ask", agent, "--from", from, rest @ ..] => WeaveVerb::Ask {
+            agent: agent.to_string(),
+            from: Some(from.to_string()),
+            text: text(rest).ok_or_else(usage)?,
+        },
+        ["ask", agent, rest @ ..] => WeaveVerb::Ask {
+            agent: agent.to_string(),
+            from: None,
+            text: text(rest).ok_or_else(usage)?,
+        },
+        ["ready", "--item", item, rest @ ..] => {
+            WeaveVerb::Ready { item: item.to_string(), text: text(rest).ok_or_else(usage)? }
+        }
+        ["weave"] => WeaveVerb::State { item: None, step: None },
+        ["weave", "--item", item] => WeaveVerb::State { item: Some(item.to_string()), step: None },
+        ["weave", "--step", step] => WeaveVerb::State { item: None, step: Some(step.to_string()) },
+        ["weave", "start", name] => WeaveVerb::Start { folder, name: name.to_string() },
+        ["weave", "stop", name] => WeaveVerb::Stop { folder, name: name.to_string() },
+        _ => return Err(usage()),
+    })
+}
+
+/// Say hello, make the call, and give its answer or its refusal.
+fn call(socket: &Path, call: Call) -> Result<Value, (String, String)> {
+    let no_weft = |e: std::io::Error| ("no_weft".to_string(), format!("Weft is not running: {e}"));
+    let mut stream = UnixStream::connect(socket).map_err(no_weft)?;
+    stream.set_read_timeout(Some(ANSWER_WAIT)).map_err(no_weft)?;
+    let mut reader = BufReader::new(stream.try_clone().map_err(no_weft)?);
+    let hello = Call::Hello { client: "weft-cli".into(), protocol: PROTOCOL };
+    weft_proto::send(&mut stream, &Line::Call { id: 1, call: hello }.encode()).map_err(no_weft)?;
+    answer_to(&mut reader, 1).map_err(no_weft)??;
+    weft_proto::send(&mut stream, &Line::Call { id: 2, call }.encode()).map_err(no_weft)?;
+    answer_to(&mut reader, 2).map_err(no_weft)?
+}
+
+/// The answer to call `id`, passing over events.
+fn answer_to(
+    reader: &mut impl BufRead,
+    id: u64,
+) -> std::io::Result<Result<Value, (String, String)>> {
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        match Line::decode(line.as_bytes()) {
+            Some(Line::Result { id: got, result }) if got == id => return Ok(Ok(result)),
+            Some(Line::Error { id: got, code, message }) if got == id => {
+                return Ok(Err((code, message)));
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(words: &[&str]) -> Result<WeaveVerb, String> {
+        let args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+        parse(&args, Path::new("/work")).map_err(|(code, _)| code)
+    }
+
+    #[test]
+    fn each_verb_reads_its_words() {
+        let ask = parsed(&["ask", "helper", "--from", "board:1", "Reply", "OK."]);
+        let want = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: Some("board:1".into()),
+            text: "Reply OK.".into(),
+        };
+        assert_eq!(ask, Ok(want));
+        let ready = parsed(&["ready", "--item", "ask_1", "Done."]);
+        assert_eq!(ready, Ok(WeaveVerb::Ready { item: "ask_1".into(), text: "Done.".into() }));
+        let step = parsed(&["weave", "--step", "ask_2"]);
+        assert_eq!(step, Ok(WeaveVerb::State { item: None, step: Some("ask_2".into()) }));
+        let start = parsed(&["weave", "start", "demo"]);
+        assert_eq!(start, Ok(WeaveVerb::Start { folder: "/work".into(), name: "demo".into() }));
+        for wrong in [&["ask", "helper"][..], &["ready", "ask_1", "x"], &["weave", "go"], &["ask"]]
+        {
+            assert_eq!(parsed(wrong), Err("usage".into()), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn with_no_weft_running_a_verb_is_refused() {
+        let at = Where {
+            socket: std::env::temp_dir().join("weft-nobody.sock"),
+            harnesses: std::env::temp_dir(),
+            pane: None,
+            token: None,
+        };
+        let mut out = Vec::new();
+        let args = ["ask", "helper", "hi"].map(String::from);
+        assert_eq!(run(&args, &at, Path::new("/work"), &mut out), 2);
+        let said: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(said["refused"], "no_weft");
+    }
+}

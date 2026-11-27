@@ -35,3 +35,4 @@ pub mod state;
 pub mod sync;
 pub mod turns;
 pub mod versions;
+pub mod weave;

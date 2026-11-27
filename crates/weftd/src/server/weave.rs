@@ -666,7 +666,11 @@ mod tests {
             std::fs::write(weave.join("agents/helper.md"), HELPER_MD).unwrap();
             let root = dir.path().join("proj").canonicalize().unwrap();
             for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "init"]] {
-                let ok = std::process::Command::new("git").args(args).current_dir(&root).status();
+                let ok = std::process::Command::new("git")
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                    .args(args)
+                    .current_dir(&root)
+                    .status();
                 assert!(ok.unwrap().success(), "git {args:?}");
             }
             let script = dir.path().join("agent.sh");
