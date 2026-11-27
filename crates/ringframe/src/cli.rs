@@ -1740,9 +1740,10 @@ mod tests {
 #[cfg(test)]
 mod the_marketplace {
     /// RingFrame raises nothing in a harness: its plugins hold their hooks
-    /// and nothing else, no skill and no agent.
+    /// and one skill, `weave`, that teaches a weave's lead its verbs; no
+    /// other skill and no agent.
     #[test]
-    fn the_plugins_hold_only_their_hooks() {
+    fn the_plugins_hold_only_their_hooks_and_the_weave_skill() {
         let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../fab7/products/ringframe/plugins");
         let Ok(plugins) = plugins.canonicalize() else {
@@ -1750,11 +1751,16 @@ mod the_marketplace {
         };
         let mut stack = vec![plugins];
         let mut hooks = 0;
+        let mut weave_skills = 0;
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
                 let path = entry.path();
                 if path.is_dir() {
                     stack.push(path);
+                    continue;
+                }
+                if path.ends_with("skills/weave/SKILL.md") {
+                    weave_skills += 1;
                     continue;
                 }
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
@@ -1767,5 +1773,6 @@ mod the_marketplace {
             }
         }
         assert_eq!(hooks, 4, "one hooks file per harness");
+        assert_eq!(weave_skills, 4, "one weave skill per harness");
     }
 }

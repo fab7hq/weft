@@ -290,7 +290,8 @@ fn the_client_counts_nothing_that_needs_you_itself() {
 /// may call it, a person or a tool, and its shipped product, when the fab7
 /// checkout is beside this one, says the same. Only its plugins' hooks run
 /// `weft signal`, through the `weft-signal` shim, because one release
-/// installs both.
+/// installs both. The plugins' `weave` skill names `weft` too: it teaches a
+/// weave's lead the `weft` verbs, for the same reason.
 #[test]
 fn ringframe_names_no_weft() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -307,7 +308,8 @@ fn ringframe_names_no_weft() {
     }
     let mut shipped = Vec::new();
     walk(&here.join("../fab7/products/ringframe"), &mut shipped);
-    for path in shipped.into_iter().filter(|p| !p.ends_with("weft-signal")) {
+    let weave_skill = |p: &Path| p.ends_with("skills/weave/SKILL.md");
+    for path in shipped.into_iter().filter(|p| !p.ends_with("weft-signal") && !weave_skill(p)) {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let hook = |l: &str| l.contains("weft-signal") || l.contains("weft signal");
         for line in text.lines().filter(|l| l.to_lowercase().contains("weft") && !hook(l)) {
