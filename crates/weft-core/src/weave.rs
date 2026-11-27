@@ -255,6 +255,35 @@ pub fn gate(weave: &Weave, agent: &Agent, item_steps: Option<usize>, working: us
     }
 }
 
+impl Trigger {
+    pub fn every(&self) -> Duration {
+        match self {
+            Trigger::Every { every, .. } | Trigger::Watch { every, .. } => *every,
+        }
+    }
+}
+
+/// Which triggers are due at `now` (milliseconds), each once, with each
+/// one's next time moved a period on. A trigger with no next time yet gets
+/// one a period from now and is not due: starting is no trigger, and a time
+/// kept from before a restart is honoured as it is.
+pub fn due(triggers: &[Trigger], next: &mut Vec<Option<i64>>, now: i64) -> Vec<usize> {
+    next.resize(triggers.len(), None);
+    let mut fired = Vec::new();
+    for (i, t) in triggers.iter().enumerate() {
+        let period = t.every().as_millis() as i64;
+        match next[i] {
+            Some(at) if now >= at => {
+                fired.push(i);
+                next[i] = Some(now + period);
+            }
+            Some(_) => {}
+            None => next[i] = Some(now + period),
+        }
+    }
+    fired
+}
+
 /// What is wrong with a file of the folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
@@ -575,5 +604,24 @@ mod tests {
         builder.route = Some(Route::Goal);
         assert_eq!(gate(&w, &builder, Some(1), 2), Gate::Queued, "6: two of two working");
         assert_eq!(gate(&w, &builder, Some(1), 1), Gate::Sent, "7");
+    }
+
+    #[test]
+    fn a_trigger_fires_on_time_once_and_again_after_a_restart_without_firing_twice() {
+        let minute = 60_000;
+        let every =
+            |m: u64| Trigger::Every { every: Duration::from_secs(m * 60), say: "round".into() };
+        let triggers = [every(30), every(10)];
+        let mut next = Vec::new();
+        assert!(due(&triggers, &mut next, 0).is_empty(), "starting fires nothing");
+        assert_eq!(next, [Some(30 * minute), Some(10 * minute)]);
+        assert!(due(&triggers, &mut next, 10 * minute - 1).is_empty(), "not yet");
+        assert_eq!(due(&triggers, &mut next, 10 * minute), [1], "on time");
+        assert!(due(&triggers, &mut next, 10 * minute + 250).is_empty(), "once");
+        // weftd restarts at 15 min with the times it kept: nothing fires twice.
+        let mut kept = next.clone();
+        assert!(due(&triggers, &mut kept, 15 * minute).is_empty());
+        assert_eq!(due(&triggers, &mut kept, 20 * minute), [1]);
+        assert_eq!(due(&triggers, &mut kept, 30 * minute), [0, 1], "both are due at 30");
     }
 }

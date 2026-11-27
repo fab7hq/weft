@@ -46,6 +46,8 @@ pub(super) struct Running {
     pub typed_in: Vec<u32>,
     /// Its state as clients were last told it.
     pub told: serde_json::Value,
+    /// When each of its triggers (`on`) is next due, in milliseconds.
+    pub next: Vec<Option<i64>>,
 }
 
 /// A lead's step the gate stopped for the person's Send.
@@ -60,9 +62,12 @@ pub(super) struct Staged {
     pub why: &'static str,
 }
 
-/// A message for the lead: an agent's report, kept whole, typed trimmed.
+/// A message for the lead: an agent's report, kept whole, typed trimmed; or
+/// a trigger's words.
 pub(super) struct Mail {
     pub id: String,
+    /// `report` or `trigger`.
+    pub kind: &'static str,
     /// `agent:<name>#<pane>`.
     pub from: String,
     pub item: String,
@@ -513,6 +518,7 @@ impl Session {
             idle: Vec::new(),
             typed_in: Vec::new(),
             told: serde_json::Value::Null,
+            next: kept_next(&self.projects[at].root, name),
         };
         keep(&self.projects[at].root, &running);
         self.projects[at].weaves.push(running);
@@ -597,6 +603,7 @@ impl Session {
             item: found.id.clone(),
             step: ask,
             text,
+            kind: "report",
             state: "queued",
         };
         append_mail(&p.root, &running.name, &mail);
@@ -641,6 +648,37 @@ impl Session {
         }
         for pane in closing {
             self.close(at, pane);
+        }
+    }
+
+    /// Each weave's triggers that are due: an `every` puts its words in the
+    /// lead's mail.
+    pub(super) fn wake_weaves(&mut self, at: usize) {
+        let now = crate::turns::now_millis();
+        for weave in 0..self.projects[at].weaves.len() {
+            let p = &mut self.projects[at];
+            let running = &mut p.weaves[weave];
+            let on = running.folder.weave.on.clone();
+            let fired = weft_core::weave::due(&on, &mut running.next, now);
+            for i in &fired {
+                if let Trigger::Every { every, say } = &on[*i] {
+                    let mail = Mail {
+                        id: format!("m-{}", running.mail.len() + 1),
+                        kind: "trigger",
+                        from: format!("every {} min", every.as_secs() / 60),
+                        item: String::new(),
+                        step: String::new(),
+                        text: say.clone(),
+                        state: "queued",
+                    };
+                    append_mail(&p.root, &running.name, &mail);
+                    running.mail.push(mail);
+                }
+            }
+            if !fired.is_empty() || running.told.is_null() {
+                keep(&p.root, running);
+            }
+            self.deliver(at, weave);
         }
     }
 
@@ -740,6 +778,10 @@ const REPORT_CHARS: usize = 600;
 fn batch_text(running: &Running, queued: &[usize]) -> String {
     let mut text = format!("[weave {}] {} updates\n", running.name, queued.len());
     for m in queued.iter().map(|i| &running.mail[*i]) {
+        if m.kind == "trigger" {
+            text.push_str(&format!("- {}: {}\n", m.from, m.text));
+            continue;
+        }
         let item = running.items.iter().find(|i| i.id == m.item);
         let step = item.and_then(|i| i.steps.iter().find(|s| s.ask == m.step));
         let agent = step.map_or("an agent", |s| s.agent.as_str());
@@ -757,7 +799,7 @@ fn batch_text(running: &Running, queued: &[usize]) -> String {
 }
 
 fn mail_value(m: &Mail) -> serde_json::Value {
-    serde_json::json!({"id": m.id, "from": m.from, "to": "lead", "kind": "report", "item": m.item,
+    serde_json::json!({"id": m.id, "from": m.from, "to": "lead", "kind": m.kind, "item": m.item,
                        "step": m.step, "text": m.text, "state": m.state})
 }
 
@@ -957,6 +999,14 @@ fn typed_into(pane: u32, name: &str, prompt: &str) -> Waiting {
     }
 }
 
+/// The triggers' next times a weave kept before, as `state.json` holds them.
+fn kept_next(root: &Path, name: &str) -> Vec<Option<i64>> {
+    let text = std::fs::read_to_string(state_file(root, name)).unwrap_or_default();
+    let state: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let kept = state["triggers"].as_array().cloned().unwrap_or_default();
+    kept.iter().map(|t| t["next"].as_i64()).collect()
+}
+
 fn state_file(root: &Path, name: &str) -> PathBuf {
     root.join(".fab7/weft/weave").join(name).join("state.json")
 }
@@ -1000,8 +1050,10 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
         .flat_map(|r| &r.queued)
         .map(|s| serde_json::json!({"agent": s.agent, "item": s.item, "text": s.text}))
         .collect();
+    let triggers: Vec<_> =
+        running.into_iter().flat_map(|r| &r.next).map(|n| serde_json::json!({"next": n})).collect();
     serde_json::json!({"weave": name, "lead": lead, "items": items, "staged": staged,
-                       "queued": queued, "cards": cards})
+                       "queued": queued, "triggers": triggers, "cards": cards})
 }
 
 /// Write the weave's state as it is now.
@@ -1701,5 +1753,43 @@ mod tests {
         assert_eq!(second["state"], "queued");
         let third = d.lead_verb(lead, ask(Some(item.clone()))).unwrap();
         assert_eq!((&third["state"], &third["why"]), (&"staged".into(), &"steps_per_item".into()));
+    }
+
+    #[test]
+    fn a_time_kept_before_a_restart_fires_once_and_a_fresh_start_fires_nothing() {
+        let weave_md = WEAVE_MD.replace(
+            "dial: bounds",
+            "dial: bounds\non:\n  - every: 1m\n    say: observation round",
+        );
+        let mut d = Daemon::with_weave(&weave_md);
+        // As weftd kept it before it restarted: the trigger was due a second ago.
+        let kept = d.root.join(".fab7/weft/weave/demo/state.json");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        let past = crate::turns::now_millis() - 1000;
+        std::fs::write(
+            &kept,
+            serde_json::json!({"weave": "demo", "triggers": [{"next": past}]}).to_string(),
+        )
+        .unwrap();
+        d.start_demo();
+        until("it fires", || !d.mail_states().is_empty());
+        std::thread::sleep(Duration::from_millis(1000));
+        let rows =
+            std::fs::read_to_string(d.root.join(".fab7/weft/weave/demo/mail.jsonl")).unwrap();
+        let fired: Vec<serde_json::Value> =
+            rows.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(fired.len(), 1, "once: {rows}");
+        assert_eq!(
+            (&fired[0]["kind"], &fired[0]["text"]),
+            (&"trigger".into(), &"observation round".into())
+        );
+        let next = d.state()["triggers"][0]["next"].as_i64().unwrap();
+        assert!(next >= past + 60_000, "a period on: {next}");
+
+        let mut fresh = Daemon::with_weave(&weave_md);
+        fresh.start_demo();
+        std::thread::sleep(Duration::from_millis(1000));
+        assert!(fresh.mail_states().is_empty(), "starting is no trigger");
+        assert!(fresh.state()["triggers"][0]["next"].as_i64().is_some());
     }
 }
