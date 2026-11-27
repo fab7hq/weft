@@ -2050,6 +2050,46 @@ fn each_agent_keeps_its_own_draft_and_switching_never_carries_one_across() {
 }
 
 #[test]
+fn an_at_word_in_the_message_lists_the_projects_files_and_a_pick_takes_its_place() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    app.state.panes.groups.clear();
+    start(&mut app, &mut wire, "claude");
+    app.focus = crate::action::Focus::Message;
+    app.message_field().type_text("read @");
+    app.message_changed();
+    let project = app.active_tab().unwrap().project;
+    // What the project's folder held when the word started.
+    let files = ["README.md", "src/main.rs", "src/domain.rs"].map(String::from).to_vec();
+    app.project_files.insert(project, files);
+    app.message_field().type_text("ma");
+    app.message_changed();
+    assert_eq!(app.file_matches(), Some((vec!["src/main.rs", "src/domain.rs"], 0)));
+    app.dispatch(PaneAct::MoveFilePick(1));
+    assert_eq!(app.file_matches().map(|(_, c)| c), Some(1));
+    app.dispatch(PaneAct::MoveFilePick(1));
+    assert_eq!(app.file_matches().map(|(_, c)| c), Some(0), "round to the first");
+    let list = app.render().find_layer("file list").expect("over the message row").clone();
+    assert!(list.find_layer("file src/main.rs").is_some_and(|r| r.all_text() == "main.rs src"));
+
+    app.dispatch(PaneAct::PickFile("src/main.rs".into()));
+    assert_eq!(app.message_field().text(), "read @src/main.rs ");
+    assert_eq!(app.file_matches(), None);
+    assert!(app.render().find_layer("file list").is_none());
+
+    app.message_field().type_text("@");
+    app.message_changed();
+    let project = app.active_tab().unwrap().project;
+    app.project_files.insert(project, vec!["README.md".into()]);
+    assert!(app.file_matches().is_some(), "a new word, listed again");
+    app.dispatch(PaneAct::CloseFilePick);
+    assert_eq!(app.file_matches(), None, "Escape closed it");
+    app.focus = crate::action::Focus::Terminal;
+    app.message_field().type_text(" @");
+    app.message_changed();
+    assert_eq!(app.file_matches(), None, "not while the field is left");
+}
+
+#[test]
 fn the_workspace_is_edge_to_edge_panes_or_the_blueprint_grid() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();

@@ -1356,6 +1356,14 @@ impl WeftDesktopApp {
                     self.unfolded_steps.insert(key);
                 }
             }
+            PaneAct::PickFile(path) => self.pick_file(&path),
+            PaneAct::MoveFilePick(by) => {
+                if let Some((found, chosen)) = self.file_matches() {
+                    let n = found.len() as i32;
+                    self.file_pick.chosen = (chosen as i32 + by).rem_euclid(n) as usize;
+                }
+            }
+            PaneAct::CloseFilePick => self.file_pick.closed = self.file_pick.at,
             PaneAct::SendMessage => {
                 let text = self.message_field().text().to_string();
                 let Some(tab) = self.active_tab().filter(|_| !text.is_empty()) else { return };
@@ -1365,6 +1373,7 @@ impl WeftDesktopApp {
                     Some(Err(e)) => self.why_not(e.to_string()),
                     _ => self.message_field().set_text(""),
                 }
+                self.message_changed();
             }
         }
     }

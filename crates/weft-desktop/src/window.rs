@@ -766,6 +766,10 @@ impl GpuiDesktopView {
         // the window's text input, which an input method composes. The
         // window's own shortcuts still work there.
         if typing {
+            if self.file_pick_key(event, cx) {
+                cx.stop_propagation();
+                return;
+            }
             if self.field_key(event, cx) {
                 cx.stop_propagation();
             }
@@ -831,6 +835,24 @@ impl GpuiDesktopView {
         self.dispatch_action(action, window, cx);
     }
 
+    /// A key for the message field's file list while it shows: Up and Down
+    /// move in it, Enter and Tab pick, Escape closes it; whether it was one.
+    fn file_pick_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Ok(mut guard) = self.shared.lock() else { return false };
+        let Some((found, chosen)) = guard.app.file_matches() else { return false };
+        let picked = found[chosen].to_string();
+        let act = match chord(&event.keystroke).as_str() {
+            "up" => crate::action::PaneAct::MoveFilePick(-1),
+            "down" => crate::action::PaneAct::MoveFilePick(1),
+            "enter" | "tab" => crate::action::PaneAct::PickFile(picked),
+            "escape" => crate::action::PaneAct::CloseFilePick,
+            _ => return false,
+        };
+        guard.app.dispatch(act);
+        cx.notify();
+        true
+    }
+
     /// A key in the focused text field, as the key table says; whether it was one.
     fn field_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let Ok(mut guard) = self.shared.lock() else { return false };
@@ -858,6 +880,9 @@ impl GpuiDesktopView {
             // Escape leaves the field.
             Outcome::Leave => guard.app.focus = Focus::Terminal,
             Outcome::Changed | Outcome::Nothing => {}
+        }
+        if which == Focus::Message {
+            guard.app.message_changed();
         }
         cx.notify();
         true
@@ -2051,6 +2076,9 @@ impl EntityInputHandler for GpuiDesktopView {
                 Some(r) => f.replace(Some(r), text, true),
                 None if f.marked.is_some() => f.replace(None, text, false),
                 None => f.type_text(text),
+            }
+            if guard.app.focus == Focus::Message {
+                guard.app.message_changed();
             }
         }
         cx.notify();

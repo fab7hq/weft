@@ -235,6 +235,8 @@ pub struct PanesProps<'a> {
     pub message_draft: &'a str,
     /// The message field has the keyboard.
     pub typing: bool,
+    /// The files its `@` word lists, and the one picked.
+    pub file_matches: Option<(Vec<&'a str>, usize)>,
     /// What sits under the panes: the docked Ask in place of the message row.
     pub dock: Option<Element>,
     /// The file open in each agent's pane.
@@ -395,12 +397,12 @@ pub fn render_panes_workspace(props: &PanesProps) -> Element {
             group.tabs.get(group.active_tab.min(group.tabs.len().saturating_sub(1)))
         && let Some(info) = resolve_tab_info(props.clients, active_tab).filter(|i| i.running)
     {
-        container = container.child(render_message_row(
-            &info.project,
-            &info.harness,
-            props.message_draft,
-            props.typing,
-        ));
+        container = container.child(
+            render_message_row(&info.project, &info.harness, props.message_draft, props.typing)
+                .children(
+                    props.file_matches.as_ref().map(|(found, chosen)| file_list(found, *chosen)),
+                ),
+        );
     }
 
     container
@@ -1178,6 +1180,7 @@ fn render_message_row(project: &str, harness: &str, draft: &str, typing: bool) -
         words::fill("desktop.message.placeholder", &[("project", project), ("harness", harness)]);
     div()
         .layer("the message row")
+        .style("position", "relative")
         .self_stretch()
         .flex_row()
         .gap(8)
@@ -1207,6 +1210,44 @@ fn render_message_row(project: &str, harness: &str, draft: &str, typing: bool) -
                 .border(palette::BLUE_BORDER)
                 .child(div().font_size(13).font_weight(700).color(palette::CANVAS).text("▶")),
         )
+}
+
+/// The files the message field's `@` word lists, over the field: each its
+/// name and its folder, the picked one marked.
+fn file_list(found: &[&str], chosen: usize) -> Element {
+    div()
+        .layer("file list")
+        .style("position", "absolute")
+        .style("bottom", "100%")
+        .style("left", "16px")
+        .style("right", "16px")
+        .flex_col()
+        .pad(6, 0)
+        .bg(palette::SURFACE)
+        .border(palette::LINE)
+        .panel_corners()
+        .children(found.iter().enumerate().map(|(i, path)| {
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let row = div()
+                .layer(format!("file {path}"))
+                .on_click(PaneAct::PickFile(path.to_string()))
+                .flex_row()
+                .items_baseline()
+                .gap(10)
+                .pad(6, 14)
+                .style("white-space", "nowrap")
+                .child(div().font_size(13).color(palette::TEXT).text(name.to_string()))
+                .child(
+                    div()
+                        .flex_1()
+                        .font_size(12)
+                        .color(palette::DIM)
+                        .style("overflow", "hidden")
+                        .style("text-overflow", "ellipsis")
+                        .text(folder.to_string()),
+                );
+            if i == chosen { row.bg(palette::SELECTED_BG) } else { row }
+        }))
 }
 
 /// What a tab's agent is, as its project last said.

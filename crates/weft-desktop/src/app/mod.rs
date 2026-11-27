@@ -234,6 +234,15 @@ pub struct SealAsking {
 }
 
 /// Top-level Weft Desktop GPUI application.
+/// The message field's file list: the `@` word it is for, by where it
+/// starts, the file picked in it, and the word Escape closed it for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FilePick {
+    pub at: Option<usize>,
+    pub chosen: usize,
+    pub closed: Option<usize>,
+}
+
 pub struct WeftDesktopApp {
     pub home: PathBuf,
     /// What the machine is called until the daemon says.
@@ -287,6 +296,11 @@ pub struct WeftDesktopApp {
     /// Each agent's message field, by its project and pane: switching
     /// agents brings each one's draft back. The open Ask's field.
     pub messages: HashMap<(PathBuf, u32), TextField>,
+    /// Each project's files, as the message field's `@` lists them: read
+    /// again each time an `@` word starts.
+    pub project_files: HashMap<PathBuf, Vec<String>>,
+    /// The message field's file list.
+    pub file_pick: FilePick,
     pub ask: TextField,
     /// What the open Ask's sheet offers, as the daemon last said it.
     pub ask_sheet: Option<serde_json::Value>,
@@ -395,6 +409,8 @@ impl WeftDesktopApp {
             conversation_cursors: HashMap::new(),
             unfolded_steps: HashSet::new(),
             messages: HashMap::new(),
+            project_files: HashMap::new(),
+            file_pick: FilePick::default(),
             ask: TextField::new(Shape::Area),
             ask_sheet: None,
             ask_choices: Default::default(),
@@ -1851,6 +1867,49 @@ impl WeftDesktopApp {
         self.messages.entry(key).or_insert_with(|| TextField::new(Shape::Area))
     }
 
+    /// The message field changed: an `@` word that starts reads the
+    /// project's files again and lists them from the first.
+    pub fn message_changed(&mut self) {
+        let Some(tab) = self.active_tab() else { return };
+        let field = self.message_field();
+        let at = crate::file_pick::mention_at(field.text(), field.cursor()).map(|(r, _)| r.start);
+        if at != self.file_pick.at {
+            self.file_pick = FilePick { at, ..FilePick::default() };
+            if at.is_some() {
+                let files = crate::file_pick::project_files(&tab.project);
+                self.project_files.insert(tab.project, files);
+            }
+        }
+    }
+
+    /// The files the message field's `@` word lists, and the one picked:
+    /// none while another field has the keyboard, or once Escape closed it.
+    pub fn file_matches(&self) -> Option<(Vec<&str>, usize)> {
+        if self.focus != Focus::Message {
+            return None;
+        }
+        let tab = self.active_tab()?;
+        let field = self.messages.get(&(tab.project.clone(), tab.pane))?;
+        let (range, query) = crate::file_pick::mention_at(field.text(), field.cursor())?;
+        if self.file_pick.closed == Some(range.start) {
+            return None;
+        }
+        let files = self.project_files.get(&tab.project)?;
+        let found = crate::file_pick::matches(files, query, crate::file_pick::SHOWN);
+        let chosen = self.file_pick.chosen.min(found.len().saturating_sub(1));
+        (!found.is_empty()).then_some((found, chosen))
+    }
+
+    /// The `@` word at the caret, as `@path ` of the file picked.
+    fn pick_file(&mut self, path: &str) {
+        let field = self.message_field();
+        let Some((range, _)) = crate::file_pick::mention_at(field.text(), field.cursor()) else {
+            return;
+        };
+        field.replace(Some(range), &format!("@{path} "), false);
+        self.message_changed();
+    }
+
     /// What the agent in front's message field holds.
     fn message_text(&self) -> &str {
         self.active_tab()
@@ -2084,6 +2143,7 @@ impl WeftDesktopApp {
                     unfolded_steps: &self.unfolded_steps,
                     message_draft: self.message_text(),
                     typing: self.focus == Focus::Message,
+                    file_matches: self.file_matches(),
                     dock,
                     files: &self.files,
                     width: self.panes_width(),

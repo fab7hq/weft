@@ -368,14 +368,44 @@ pub enum PaneAct {
     MoveTabNext(usize),
     JoinAll,
     Focus(usize),
-    SelectTab { group: usize, tab: usize },
-    DropTab { group: usize, tab: usize, target: crate::panes_view::DropTarget },
-    CloseTab { group: usize, tab: usize },
-    SetView { group: usize, tab: usize, view: PaneViewMode },
-    ToggleSteps { project: PathBuf, pane: u32, block: usize },
-    Older { project: PathBuf, pane: u32 },
-    ToEnd { project: PathBuf, pane: u32 },
+    SelectTab {
+        group: usize,
+        tab: usize,
+    },
+    DropTab {
+        group: usize,
+        tab: usize,
+        target: crate::panes_view::DropTarget,
+    },
+    CloseTab {
+        group: usize,
+        tab: usize,
+    },
+    SetView {
+        group: usize,
+        tab: usize,
+        view: PaneViewMode,
+    },
+    ToggleSteps {
+        project: PathBuf,
+        pane: u32,
+        block: usize,
+    },
+    Older {
+        project: PathBuf,
+        pane: u32,
+    },
+    ToEnd {
+        project: PathBuf,
+        pane: u32,
+    },
     SendMessage,
+    /// The `@` word in the message field, as this file.
+    PickFile(String),
+    /// The file list's next (`1`) or previous (`-1`) file.
+    MoveFilePick(i32),
+    /// The file list closed for the `@` word it is for.
+    CloseFilePick,
 }
 
 /// A file an agent pointed at, and the viewer showing one, by its id.
