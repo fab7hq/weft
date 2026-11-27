@@ -71,8 +71,23 @@ pub struct Project {
     /// Reopened after weftd ended uncleanly, at this time,
     /// until someone acts in it.
     reopened: Option<i64>,
-    /// The closed Evals already told of, or closed before it opened.
+    /// The closed Evals already told of, or closed before it opened; and
+    /// the weaves' staged steps and ready items, by their push's tag.
     told: HashSet<String>,
+    /// Each weave's state, by name, as weftd last told it.
+    weaves: HashMap<String, Value>,
+}
+
+/// Every push a weave's state holds: its staged steps and its ready items.
+fn weave_news(weave: &str, state: &Value, project: &str, count: usize) -> Vec<(String, Value)> {
+    let list = |k: &str| state[k].as_array().cloned().unwrap_or_default();
+    let staged =
+        list("staged").into_iter().map(|s| crate::push::staged_payload(weave, &s, project, count));
+    let ready = list("cards")
+        .into_iter()
+        .filter(|c| c["kind"] == "ready")
+        .map(|c| crate::push::ready_payload(weave, &c, project, count));
+    staged.chain(ready).map(|p| (p["tag"].as_str().unwrap_or_default().to_string(), p)).collect()
 }
 
 /// Stop a running Eval: weftd shows its one dialog.
@@ -132,6 +147,7 @@ impl Project {
                 .as_object()
                 .map(|r| r.keys().cloned().collect())
                 .unwrap_or_default(),
+            weaves: HashMap::new(),
         };
         p.stamp(now());
         p
@@ -181,10 +197,31 @@ impl Project {
             }
             Event::Turbo { on } => self.turbo = *on,
             Event::Reopened { since } => self.reopened = *since,
+            Event::Weave { state } => {
+                let name = state["weave"].as_str().unwrap_or_default().to_string();
+                // What a weave held when this first heard of it is not news.
+                if !self.weaves.contains_key(&name) {
+                    let tags = weave_news(&name, state, &self.name, 0).into_iter().map(|(t, _)| t);
+                    self.told.extend(tags);
+                }
+                self.weaves.insert(name, state.clone());
+                return false;
+            }
             _ => return false,
         }
         self.stamp(now());
         true
+    }
+
+    /// The weaves' steps staged and items made ready since last asked, each
+    /// once, as `(tag, payload)`.
+    pub fn weave_pushes(&mut self, count: usize) -> Vec<(String, Value)> {
+        let all: Vec<(String, Value)> = self
+            .weaves
+            .iter()
+            .flat_map(|(name, state)| weave_news(name, state, &self.name, count))
+            .collect();
+        all.into_iter().filter(|(tag, _)| self.told.insert(tag.clone())).collect()
     }
 
     /// The Evals closed since last asked, each once, with what each asks of
@@ -952,6 +989,40 @@ mod tests {
             }]
         );
         assert_eq!(p.finished(), [], "told once");
+    }
+
+    /// A step staged and an item made ready are each pushed once, with a tag
+    /// and words of its own; what a weave held when first heard of is not.
+    #[test]
+    fn a_staged_step_and_a_ready_item_are_each_pushed_once() {
+        let answer =
+            json!({"panes": [], "units": [], "readiness": {}, "harnesses": [], "records": {}});
+        let mut p = Project::opened(Path::new("/work/weft"), &answer);
+        let state = |staged: Value, cards: Value| Event::Weave {
+            state: json!({"weave": "delivery", "staged": staged, "cards": cards}),
+        };
+        let old = json!([{"id": "delivery/st-1", "agent": "builder", "text": "Old."}]);
+        p.heard(&state(old.clone(), json!([])));
+        assert_eq!(p.weave_pushes(1), [], "held before");
+        let staged = json!({"id": "delivery/st-2", "agent": "builder", "text": "Fix #601."});
+        let card = json!({"id": "c-1", "kind": "ready", "item": "ask_9", "text": "Merged to dev."});
+        p.heard(&state(json!([old[0], staged]), json!([card])));
+        let pushed = p.weave_pushes(2);
+        let said: Vec<(&str, &str, &str)> = pushed
+            .iter()
+            .map(|(tag, v)| {
+                (tag.as_str(), v["title"].as_str().unwrap(), v["body"].as_str().unwrap())
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("staged:delivery/st-2", "delivery in weft", "Send? builder: Fix #601."),
+                ("ready:ask_9", "delivery in weft", "Ready: Merged to dev."),
+            ]
+        );
+        assert_eq!(pushed[0].1["count"], 2);
+        assert_eq!(p.weave_pushes(2), [], "told once");
     }
 
     /// Once an agent's turn has ended, its row puts forward the next act for

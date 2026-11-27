@@ -631,6 +631,23 @@ impl Remote {
             self.push_to_devices(&agent, &payload);
         }
         self.push_finished(away, count);
+        self.push_weaves(away, count);
+    }
+
+    /// Each weave's staged step and ready item, once: pushed while the person
+    /// is away, and let go while they are here.
+    fn push_weaves(&mut self, away: bool, count: usize) {
+        let due: Vec<(String, Value)> = self
+            .projects
+            .iter_mut()
+            .flatten()
+            .flat_map(|open| open.agents.weave_pushes(count))
+            .collect();
+        if away {
+            for (tag, payload) in due {
+                self.push_to_devices(&tag, &payload);
+            }
+        }
     }
 
     /// Each Eval that closed since, once: pushed while the person is away,

@@ -2433,6 +2433,7 @@ impl Session {
             self.nothing_received(at);
             self.look_at_judges(at);
             self.close_idle_weave_panes(at);
+            self.tell_weaves(at);
             if self.projects[at].ledger.refresh() {
                 let board = self.board_of(at);
                 self.clients.broadcast(at, &board);

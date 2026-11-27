@@ -44,6 +44,8 @@ pub(super) struct Running {
     pub idle: Vec<(u32, std::time::Instant)>,
     /// Agent panes the person typed in: never closed for being idle.
     pub typed_in: Vec<u32>,
+    /// Its state as clients were last told it.
+    pub told: serde_json::Value,
 }
 
 /// A lead's step the gate stopped for the person's Send.
@@ -510,6 +512,7 @@ impl Session {
             compiling: 0,
             idle: Vec::new(),
             typed_in: Vec::new(),
+            told: serde_json::Value::Null,
         };
         keep(&self.projects[at].root, &running);
         self.projects[at].weaves.push(running);
@@ -628,6 +631,21 @@ impl Session {
         }
         for pane in closing {
             self.close(at, pane);
+        }
+    }
+
+    /// Tell the project's clients each weave whose state changed.
+    pub(super) fn tell_weaves(&mut self, at: usize) {
+        let mut changed = Vec::new();
+        for running in &mut self.projects[at].weaves {
+            let state = state_value(&running.name, Some(running));
+            if state != running.told {
+                running.told = state.clone();
+                changed.push(state);
+            }
+        }
+        for state in changed {
+            self.clients.broadcast(at, &super::Out::Weave { state });
         }
     }
 

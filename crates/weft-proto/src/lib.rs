@@ -486,6 +486,11 @@ pub enum Event {
     Update {
         version: Option<String>,
     },
+    /// A weave of this project as weftd keeps it (its `state.json`), each
+    /// time it changes.
+    Weave {
+        state: Value,
+    },
     /// The project was reopened after an unclean end at `since`
     /// (milliseconds), or no longer only that: someone acted in it.
     Reopened {
@@ -810,6 +815,7 @@ impl Event {
             Event::Config { config } => ("config", config.clone()),
             Event::StartAtLogin { on } => ("start_at_login", json!({"on": on})),
             Event::Reopened { since } => ("project.reopened", json!({"since": since})),
+            Event::Weave { state } => ("weave.state", state.clone()),
             Event::Update { version } => ("update.waiting", json!({"version": version})),
             Event::Remote { view } => ("remote", json!({"view": view})),
             Event::RemoteAct { act } => ("remote.act", act.clone()),
@@ -882,6 +888,7 @@ impl Event {
             "config" => Event::Config { config: p.clone() },
             "start_at_login" => Event::StartAtLogin { on: p.get("on")?.as_bool()? },
             "project.reopened" => Event::Reopened { since: p.get("since")?.as_i64() },
+            "weave.state" => Event::Weave { state: p.clone() },
             "update.waiting" => {
                 Event::Update { version: p.get("version")?.as_str().map(str::to_string) }
             }
@@ -1524,6 +1531,7 @@ mod tests {
             Event::Config { config: json!({"machine": {"turbo": true}, "project": null}) },
             Event::StartAtLogin { on: false },
             Event::Reopened { since: Some(1_790_000_000_000) },
+            Event::Weave { state: json!({"weave": "demo", "staged": [], "cards": []}) },
             Event::Reopened { since: None },
             Event::Update { version: Some("0.2.1".into()) },
             Event::Update { version: None },
