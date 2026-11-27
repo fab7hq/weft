@@ -113,6 +113,9 @@ fn compiled(root: &Path, harness: &str) -> String {
         links: Vec::new(),
         overrides: &ringframe::config::Overrides::default(),
         via: "weft",
+        actor: None,
+        confirmed_by_person: false,
+        weave: None,
     };
     api::compile(&ws, request).unwrap().ask_id
 }

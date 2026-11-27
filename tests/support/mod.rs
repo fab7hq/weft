@@ -150,6 +150,9 @@ pub fn real_ask_of(
             links: Vec::new(),
             overrides: &overrides,
             via: "weft",
+            actor: None,
+            confirmed_by_person: false,
+            weave: None,
         },
     )
     .unwrap();

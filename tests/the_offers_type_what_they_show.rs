@@ -170,6 +170,9 @@ fn each_offer_types_what_its_dialog_shows() {
             links: Vec::new(),
             overrides: &overrides,
             via: "weft",
+            actor: None,
+            confirmed_by_person: false,
+            weave: None,
         },
     )
     .expect("a second Ask")
