@@ -33,6 +33,7 @@ mod remote;
 mod screens;
 mod skip;
 mod typing;
+mod weave;
 
 use typing::*;
 
@@ -256,6 +257,8 @@ struct Project {
     reopened: Option<i64>,
     /// Which files an Eval here should skip, as the read check last found.
     skip: skip::Skip,
+    /// The weaves whose lead runs here.
+    weaves: Vec<weave::Running>,
 }
 
 impl Project {
@@ -2736,6 +2739,7 @@ impl Session {
                     closed: false,
                     reopened: None,
                     skip: Default::default(),
+                    weaves: Vec::new(),
                 });
                 let at = self.projects.len() - 1;
                 // A map a daemon before this one left names panes that are gone.
@@ -3172,6 +3176,7 @@ impl Session {
             }
             // A client leaving is not the session ending. That is the point.
             // What it is done with is when its connection ends (`left`).
+            Call::Weave { pane, token, verb } => return Ok(self.weave(pane, token, verb)),
             Call::Detach => {}
             Call::Update { version, program } => return Ok(self.update_to(version, program)),
             Call::Dismiss => {

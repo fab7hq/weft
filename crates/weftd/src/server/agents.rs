@@ -1477,7 +1477,7 @@ mod index_tests {
         let mut d = Daemon::start();
         let refused = d.call(Call::Hello { client: "old".into(), protocol: PROTOCOL - 1 });
         assert_eq!(refused, Err("protocol".into()));
-        assert_eq!(PROTOCOL, 11);
+        assert_eq!(PROTOCOL, 12);
     }
 
     /// Opening carries the running and today's; the earlier ones come 50 at a

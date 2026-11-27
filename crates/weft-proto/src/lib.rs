@@ -21,7 +21,7 @@ use weft_core::turns::Turn;
 
 /// What this daemon speaks. A client that asks for another is refused with a
 /// number rather than left to guess.
-pub const PROTOCOL: u64 = 11;
+pub const PROTOCOL: u64 = 12;
 
 /// Refuse anything absurd rather than allocating on a corrupt length.
 pub const MAX_LINE: usize = 16 * 1024 * 1024;
@@ -207,10 +207,50 @@ pub enum Call {
     /// window that has nothing to do in it. It closes as any
     /// project does once nobody is in it.
     Dismiss,
+    /// A weave's verb. A lead's verb names its pane and that pane's
+    /// `$WEFT_PANE_TOKEN`, and needs no `project.open`.
+    Weave {
+        pane: Option<u32>,
+        token: Option<String>,
+        verb: WeaveVerb,
+    },
     /// Leave, without stopping anything.
     Detach,
     /// Stop every agent and end the session.
     Shutdown,
+}
+
+/// What `weft` asks of a weave.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WeaveVerb {
+    /// A new work item for `agent`, from the lead's words.
+    Ask { agent: String, from: Option<String>, text: String },
+    /// The item is ready for the person.
+    Ready { item: String, text: String },
+    /// The weave's state; an item's steps; a step's whole last reply.
+    State { item: Option<String>, step: Option<String> },
+}
+
+impl WeaveVerb {
+    fn to_json(&self) -> Value {
+        match self {
+            WeaveVerb::Ask { agent, from, text } => {
+                json!({"verb": "ask", "agent": agent, "from": from, "text": text})
+            }
+            WeaveVerb::Ready { item, text } => json!({"verb": "ready", "item": item, "text": text}),
+            WeaveVerb::State { item, step } => json!({"verb": "state", "item": item, "step": step}),
+        }
+    }
+
+    fn of(p: &Value) -> Option<Self> {
+        let s = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
+        Some(match p.get("verb")?.as_str()? {
+            "ask" => WeaveVerb::Ask { agent: s("agent")?, from: s("from"), text: s("text")? },
+            "ready" => WeaveVerb::Ready { item: s("item")?, text: s("text")? },
+            "state" => WeaveVerb::State { item: s("item"), step: s("step") },
+            _ => return None,
+        })
+    }
 }
 
 /// A dialog's yes button: the words key it says, and whether it stops
@@ -594,6 +634,12 @@ impl Call {
                 "pending.resolve",
                 json!({"pending": pending, "yes": yes, "to": to, "start": start}),
             ),
+            Call::Weave { pane, token, verb } => {
+                let mut p = verb.to_json();
+                p["pane"] = json!(pane);
+                p["token"] = json!(token);
+                ("weave", p)
+            }
             Call::Detach => ("detach", json!({})),
             Call::Dismiss => ("project.dismiss", json!({})),
             Call::SkipCheck => ("skip.check", json!({})),
@@ -692,6 +738,11 @@ impl Call {
                 yes: p.get("yes")?.as_bool()?,
                 to: n("to").map(|n| n as u32),
                 start: s("start"),
+            },
+            "weave" => Call::Weave {
+                pane: n("pane").map(|n| n as u32),
+                token: s("token"),
+                verb: WeaveVerb::of(p)?,
             },
             "detach" => Call::Detach,
             "project.dismiss" => Call::Dismiss,
@@ -1238,6 +1289,30 @@ mod tests {
                 value: Some(json!("codex")),
             },
             Call::ConfigSet { scope: "machine".into(), key: vec!["turbo".into()], value: None },
+            Call::Weave {
+                pane: Some(2),
+                token: Some("t0k".into()),
+                verb: WeaveVerb::Ask {
+                    agent: "helper".into(),
+                    from: Some("board:601".into()),
+                    text: "reply OK".into(),
+                },
+            },
+            Call::Weave {
+                pane: Some(2),
+                token: Some("t0k".into()),
+                verb: WeaveVerb::Ask { agent: "helper".into(), from: None, text: "go".into() },
+            },
+            Call::Weave {
+                pane: Some(2),
+                token: Some("t0k".into()),
+                verb: WeaveVerb::Ready { item: "ask_1".into(), text: "done".into() },
+            },
+            Call::Weave {
+                pane: Some(2),
+                token: Some("t0k".into()),
+                verb: WeaveVerb::State { item: None, step: Some("ask_2".into()) },
+            },
             Call::RemoteView { view: json!({"state": "off"}) },
             Call::Remote { act: json!({"act": "allow", "device": "d_1", "yes": true}) },
             Call::StartAtLogin { on: true, program: "/w/weft".into(), path: "/usr/bin".into() },
