@@ -597,6 +597,13 @@ pub fn checks_running(project: &Path, eval_id: &str) -> Vec<String> {
 }
 
 /// The workspace at `project`, as RingFrame opens one.
+/// The plans this project holds, by path (`plans/<slug>/plan.md`).
+pub fn plans(project: &Path) -> Vec<String> {
+    let Ok(ws) = workspace(project) else { return Vec::new() };
+    let held = ringframe::workspace::plans(&ws);
+    held.iter().filter_map(|p| p["path"].as_str().map(str::to_string)).collect()
+}
+
 fn workspace(project: &Path) -> Result<api::Workspace, Error> {
     api::workspace(project).map_err(refused)
 }

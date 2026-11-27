@@ -99,6 +99,9 @@ pub(super) struct Step {
     pub agent: String,
     /// The agent's pane it was typed into.
     pub pane: u32,
+    /// For a plan step, the plans held when it was sent: one held at its
+    /// turn's end and not then is the plan it wrote.
+    pub plans: Option<Vec<String>>,
     /// `sending`; then `delivered` once RingFrame says the pane received
     /// this Ask, `not_the_ask` when it received something else, or
     /// `unproven` when RingFrame could not say; `reported` at its turn's end
@@ -120,6 +123,8 @@ pub(super) struct Stepped {
     pub send: Waiting,
     /// That pane was started for it.
     pub started: bool,
+    /// For a plan step, the plans held when it was sent.
+    pub plans: Option<Vec<String>>,
     /// The Ask's id, or why RingFrame refused it.
     pub compiled: Result<String, String>,
 }
@@ -200,7 +205,14 @@ impl Session {
             }
             weft_core::weave::Gate::Sent => {
                 let Staged { agent, item, from, text, .. } = held("");
-                self.send_step((client, call_id), (at, weave), &agent, (from, item), text, By::Lead)
+                self.send_step(
+                    (client, call_id),
+                    (at, weave),
+                    &agent,
+                    (from, item),
+                    (text, None),
+                    By::Lead,
+                )
             }
         }
     }
@@ -213,7 +225,7 @@ impl Session {
         (at, weave): (usize, usize),
         agent: &str,
         (from, after): (Option<String>, Option<String>),
-        text: String,
+        (text, build): (String, Option<String>),
         by: By,
     ) -> Answer {
         let running = &self.projects[at].weaves[weave];
@@ -231,6 +243,13 @@ impl Session {
             _ => String::new(),
         };
         let mut draft = draft_for(a, format!("{earlier}{text}{}", repos_line(a)));
+        if let Some(plan) = build {
+            // Build: a goal that names the plan, so RingFrame holds it to it.
+            (draft.route, draft.task, draft.plan) =
+                ("native_goal".into(), "implement".into(), Some(plan));
+        }
+        let plans = (draft.route == "native_plan")
+            .then(|| crate::ringframe::plans(&self.projects[at].root));
         draft.link = item.and_then(|i| i.steps.last()).map(|s| ("follows".into(), s.ask.clone()));
         let (name, harness) = (running.name.clone(), a.harness.harness.clone());
         let root = self.projects[at].root.clone();
@@ -290,6 +309,7 @@ impl Session {
                 item,
                 send,
                 started,
+                plans,
                 compiled,
             };
             let _ = tx.send(Wake::Stepped(Box::new(stepped)));
@@ -307,6 +327,9 @@ impl Session {
         id: Option<&str>,
         text: Option<&str>,
     ) -> Answer {
+        if act == "weave.build" || act == "weave.change" {
+            return self.plan_act((client, call_id), at, act, id, text);
+        }
         let found = id.and_then(|id| {
             let weaves = &self.projects[at].weaves;
             weaves
@@ -339,12 +362,53 @@ impl Session {
                     (at, weave),
                     &s.agent,
                     (from, after),
-                    s.text,
+                    (s.text, None),
                     By::Person,
                 )
             }
             _ => Answer::No("unknown_act", format!("{act} is no answer to a staged step")),
         }
+    }
+
+    /// The person's answer to a plan written by a plan step: Build sends a
+    /// goal naming it, after the plan step and into its pane; Change sends
+    /// their words as a new plan step. Either is confirmed by them.
+    fn plan_act(
+        &mut self,
+        (client, call_id): (u64, u64),
+        at: usize,
+        act: &str,
+        id: Option<&str>,
+        text: Option<&str>,
+    ) -> Answer {
+        let found = id.and_then(|id| {
+            let weaves = &self.projects[at].weaves;
+            weaves.iter().enumerate().find_map(|(w, r)| {
+                let i = r.cards.iter().position(|c| c["id"] == id && c["kind"] == "plan_ready")?;
+                Some((w, i))
+            })
+        });
+        let Some((weave, i)) = found else {
+            return Answer::No("gone", "that plan is no longer waiting".into());
+        };
+        let card = self.projects[at].weaves[weave].cards[i].clone();
+        let (item, agent) = (
+            card["item"].as_str().map(str::to_string),
+            card["agent"].as_str().unwrap_or_default().to_string(),
+        );
+        let ask = match (act, text) {
+            ("weave.build", _) => {
+                let plan = card["plan"].as_str().unwrap_or_default().to_string();
+                (format!("Build {plan}."), Some(plan))
+            }
+            (_, Some(words)) if !words.trim().is_empty() => (words.to_string(), None),
+            _ => return Answer::No("no_words", "Change sends the person's words".into()),
+        };
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        running.cards.remove(i);
+        keep(&p.root, running);
+        self.send_step((client, call_id), (at, weave), &agent, (None, item), ask, By::Person)
     }
 
     /// Put a step in front of the person: nothing is recorded or typed until
@@ -377,8 +441,18 @@ impl Session {
     /// A lead's step is recorded, or refused: typed into the agent's pane
     /// once it may be typed into, and its item kept.
     pub(super) fn stepped(&mut self, stepped: Stepped) -> Answer {
-        let Stepped { project: at, weave, agent, from, item, mut send, started, compiled, .. } =
-            stepped;
+        let Stepped {
+            project: at,
+            weave,
+            agent,
+            from,
+            item,
+            mut send,
+            started,
+            plans,
+            compiled,
+            ..
+        } = stepped;
         let pane = send.pane;
         if let Some(running) = self.projects[at].weaves.iter_mut().find(|w| w.name == weave) {
             running.compiling = running.compiling.saturating_sub(1);
@@ -397,7 +471,7 @@ impl Session {
         };
         send.sends = Some(ask.clone());
         self.type_it(at, send, true);
-        let step = Step { ask: ask.clone(), agent, pane, state: "sending" };
+        let step = Step { ask: ask.clone(), agent, pane, plans, state: "sending" };
         let p = &mut self.projects[at];
         let Some(running) = p.weaves.iter_mut().find(|w| w.name == weave) else {
             return Answer::No("not_running", format!("weave {weave} stopped"));
@@ -453,7 +527,7 @@ impl Session {
             return unknown_item(item);
         };
         found.state = "ready";
-        let card = format!("c-{}", running.cards.len() + 1);
+        let card = card_id(running);
         let shown = serde_json::json!({"id": card, "kind": "ready", "item": item, "text": text});
         running.cards.push(shown);
         keep(&p.root, running);
@@ -622,8 +696,21 @@ impl Session {
             return;
         }
         let text = self.last_reply_of(at, pane).unwrap_or_else(|| "(it said nothing)".into());
+        let written: Vec<String> = match &running.items[item].steps[step].plans {
+            Some(before) => {
+                let now = crate::ringframe::plans(&self.projects[at].root);
+                now.into_iter().filter(|p| !before.contains(p)).collect()
+            }
+            None => Vec::new(),
+        };
         let p = &mut self.projects[at];
         let running = &mut p.weaves[weave];
+        for plan in written {
+            let id = card_id(running);
+            let card = serde_json::json!({"id": id, "kind": "plan_ready", "item": running.items[item].id,
+                                          "step": ask, "agent": agent, "plan": plan});
+            running.cards.push(card);
+        }
         let found = &mut running.items[item];
         // Reported after it was proven; an unproven step stays unproven.
         if found.steps[step].state == "delivered" {
@@ -664,7 +751,7 @@ impl Session {
                 continue;
             }
             let Staged { agent, item, from, text, .. } = next;
-            self.send_step(NOBODY, (at, weave), &agent, (from, item), text, By::Lead);
+            self.send_step(NOBODY, (at, weave), &agent, (from, item), (text, None), By::Lead);
         }
     }
 
@@ -727,7 +814,7 @@ impl Session {
                 keep(&p.root, running);
             }
             for (agent, words, by) in to_send {
-                self.send_step(NOBODY, (at, weave), &agent, (None, None), words, by);
+                self.send_step(NOBODY, (at, weave), &agent, (None, None), (words, None), by);
             }
             self.deliver(at, weave);
         }
@@ -756,7 +843,7 @@ impl Session {
             Err(why) => {
                 if !running.failing[trigger] {
                     running.failing[trigger] = true;
-                    let id = format!("c-{}", running.cards.len() + 1);
+                    let id = card_id(running);
                     let card = serde_json::json!({"id": id, "kind": "watch_failed", "watch": watch, "why": why});
                     running.cards.push(card);
                 }
@@ -940,6 +1027,11 @@ pub(super) enum By {
     Lead,
     Person,
     Trigger(String),
+}
+
+/// The next card's id: `<weave>/c-<n>`.
+fn card_id(running: &Running) -> String {
+    format!("{}/c-{}", running.name, running.cards.len() + 1)
 }
 
 /// Who waits for the answer to a step sent from the queue: no one.
@@ -2169,5 +2261,71 @@ mod tests {
         assert_eq!(super::work_folder(root, &a), root);
         a.repos = vec!["../other".into()];
         assert_eq!(super::work_folder(root, &a), root.join("../other"));
+    }
+
+    #[test]
+    fn a_plan_written_by_a_plan_step_is_built_by_a_goal_naming_it_in_the_same_pane() {
+        let mut d = Daemon::with_weave(&WEAVE_MD.replace("send: [direct]", "send: [plan]"));
+        let helper_md = d.root.join(".fab7/weaves/demo/agents/helper.md");
+        std::fs::write(
+            &helper_md,
+            HELPER_MD.replace("harness: claude-code", "harness: claude-code\nroute: plan"),
+        )
+        .unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "weft weave whenever");
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        let ask = |after: Option<String>, text: &str| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after,
+            text: text.into(),
+        };
+        let item = d.lead_verb(lead, ask(None, "Plan the fix.")).unwrap()["item"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(pane, "Plan the fix.");
+        // The agent writes its plan, then its turn ends.
+        std::fs::create_dir_all(d.root.join("plans/fix-601")).unwrap();
+        let plan = "# Fix 601\n\n## Phase 1\n\n| # | Step | Done when |\n| --- | --- | --- |\n| 1 | Fix it. | A test passes. |\n";
+        std::fs::write(d.root.join("plans/fix-601/plan.md"), plan).unwrap();
+        d.signal(d.hook(pane, "helper-1", "turn_ended"));
+        until("a plan card", || d.state()["cards"].as_array().is_some_and(|c| !c.is_empty()));
+        let card = d.state()["cards"][0].clone();
+        assert_eq!(
+            (&card["kind"], &card["plan"]),
+            (&"plan_ready".into(), &"plans/fix-601/plan.md".into())
+        );
+
+        let built = d.call(act("weave.build", &card["id"], None)).unwrap();
+        let goal = built["step"].as_str().unwrap().to_string();
+        assert_eq!(built["item"], item.as_str());
+        let compiled = d
+            .ledger()
+            .into_iter()
+            .find(|e| e["type"] == "ask.compiled" && e["id"] == goal.as_str())
+            .unwrap();
+        assert_eq!(compiled["data"]["selected_capability"], "native_goal");
+        assert_eq!(compiled["data"]["compiler"]["plan"], "plans/fix-601/plan.md");
+        assert_eq!(compiled["links"], serde_json::json!([{"rel": "follows", "id": item}]));
+        assert_eq!(d.state()["items"][&item]["steps"][1]["pane"], pane, "the same pane");
+        d.typed(pane, "Build plans/fix-601/plan.md.");
+        assert_eq!(d.state()["cards"], serde_json::json!([]));
+
+        // A plan step that writes no plan gives no card.
+        d.signal(d.hook(pane, "helper-1", "turn_ended"));
+        let again = d.call(Call::Weave {
+            pane: Some(lead),
+            token: Some(d.token(lead)),
+            verb: ask(Some(item.clone()), "Plan more."),
+        });
+        assert_eq!(again.unwrap()["state"], "sent");
+        d.typed(pane, "Plan more.");
+        d.signal(d.hook(pane, "helper-1", "turn_ended"));
+        until("its report", || d.mail_states().len() == 3);
+        assert_eq!(d.state()["cards"], serde_json::json!([]));
     }
 }
