@@ -33,6 +33,7 @@ pub fn run(args: &[String], at: &Where, here: &Path, out: &mut impl Write) -> i3
 }
 
 const USAGE: &str = "weft ask <agent> [--from SRC] [--after ITEM] TEXT | weft ready --item ITEM TEXT | \
+                     weft propose --file DIFF | \
                      weft weave [--item ITEM | --step STEP | start NAME | stop NAME]";
 
 fn usage() -> (String, String) {
@@ -61,6 +62,12 @@ fn parse(args: &[String], here: &Path) -> Result<WeaveVerb, (String, String)> {
         }
         ["ready", "--item", item, rest @ ..] => {
             WeaveVerb::Ready { item: item.to_string(), text: text(rest).ok_or_else(usage)? }
+        }
+        ["propose", "--file", file] => {
+            let read = std::fs::read_to_string(here.join(file));
+            WeaveVerb::Propose {
+                diff: read.map_err(|e| ("unreadable".to_string(), format!("{file}: {e}")))?,
+            }
         }
         ["weave"] => WeaveVerb::State { item: None, step: None },
         ["weave", "--item", item] => WeaveVerb::State { item: Some(item.to_string()), step: None },

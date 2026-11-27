@@ -55,6 +55,10 @@ pub(super) struct Running {
     /// the panes already told stalled.
     pub heard: Vec<(u32, std::time::Instant)>,
     pub stalled: Vec<u32>,
+    /// The sealed items the lead was asked to learn from, and the one whose
+    /// turn it is now: only then may it propose.
+    pub proposed: Vec<String>,
+    pub proposing: Option<String>,
     /// Each watch's last output, and whether it is failing (told once).
     pub last: Vec<Option<String>>,
     pub failing: Vec<bool>,
@@ -152,7 +156,7 @@ impl Session {
             }
             (WeaveVerb::Stop { folder, name }, _) => self.stop_weave(Path::new(&folder), &name),
             (_, None) => not_a_lead(),
-            (WeaveVerb::Ask { .. }, Some((_, _, false))) => Answer::No(
+            (WeaveVerb::Ask { .. } | WeaveVerb::Propose { .. }, Some((_, _, false))) => Answer::No(
                 "no_lead_verbs",
                 "a weave with lead: self takes its work from its triggers; its agent may run \
                  weft ready and weft weave"
@@ -162,6 +166,7 @@ impl Session {
                 self.ask_agent((client, call_id), (at, w), &agent, (from, after), text)
             }
             (WeaveVerb::Ready { item, text }, Some((at, w, _))) => self.ready((at, w), &item, text),
+            (WeaveVerb::Propose { diff }, Some((at, w, true))) => self.propose((at, w), diff),
             (WeaveVerb::State { item, step }, Some((at, w, _))) => {
                 self.weave_state((at, w), item, step)
             }
@@ -334,6 +339,9 @@ impl Session {
         id: Option<&str>,
         text: Option<&str>,
     ) -> Answer {
+        if act == "weave.accept" || act == "weave.drop_proposal" {
+            return self.proposal_act(at, act, id);
+        }
         if act == "weave.build" || act == "weave.change" {
             return self.plan_act((client, call_id), at, act, id, text);
         }
@@ -642,6 +650,8 @@ impl Session {
             lead_heals: 0,
             heard: Vec::new(),
             stalled: Vec::new(),
+            proposed: Vec::new(),
+            proposing: None,
             next: kept(&self.projects[at].root, name, "next", |v| v.as_i64()),
             last: kept(&self.projects[at].root, name, "last", |v| v.as_str().map(str::to_string)),
             failing: Vec::new(),
@@ -901,6 +911,102 @@ impl Session {
         }
         keep(&p.root, running);
         self.deliver(at, w);
+    }
+
+    /// An item the person sealed: the lead is given one turn to propose a
+    /// change to the weave's own files from it, once per item.
+    pub(super) fn offer_improvements(&mut self, at: usize) {
+        let units = self.projects[at].ledger.units();
+        let sealed =
+            |id: &str| units.iter().find(|u| u.ask_id == id).and_then(|u| u.sealed.clone());
+        for weave in 0..self.projects[at].weaves.len() {
+            let p = &mut self.projects[at];
+            let running = &mut p.weaves[weave];
+            if running.lead.is_none() || running.proposing.is_some() {
+                continue;
+            }
+            let fresh = running.items.iter().find_map(|i| {
+                let said = sealed(&i.id).filter(|_| !running.proposed.contains(&i.id))?;
+                Some((i.id.clone(), said))
+            });
+            let Some((item, said)) = fresh else { continue };
+            let name = running.name.clone();
+            let text = format!(
+                "The person sealed item {item}: {said}. Its steps and reports: weft weave --item {item}. \
+                 If one change to this weave's own files (.fab7/weaves/{name}/) would have made it go better, \
+                 write it as a unified diff and run weft propose --file <diff>; if none would, do nothing. \
+                 bounds, dial and needs_me are the person's: never change them."
+            );
+            let mail = Mail {
+                id: format!("m-{}", running.mail.len() + 1),
+                kind: "system",
+                from: "weft".into(),
+                item: item.clone(),
+                step: String::new(),
+                text,
+                state: "queued",
+            };
+            append_mail(&p.root, &name, &mail);
+            running.mail.push(mail);
+            running.proposed.push(item.clone());
+            running.proposing = Some(item);
+            keep(&p.root, running);
+            self.deliver(at, weave);
+        }
+    }
+
+    /// The lead's proposal, in its propose turn: checked, then put to the
+    /// person as a card.
+    fn propose(&mut self, (at, weave): (usize, usize), diff: String) -> Answer {
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        let Some(item) = running.proposing.clone() else {
+            return Answer::No(
+                "not_proposing",
+                "a proposal follows the person's Seal, once".into(),
+            );
+        };
+        if let Err((code, why)) = check_diff(&diff, &running.name) {
+            return Answer::No(code, why);
+        }
+        running.proposing = None;
+        let card = card_id(running);
+        running
+            .cards
+            .push(serde_json::json!({"id": card, "kind": "proposal", "item": item, "diff": diff}));
+        keep(&p.root, running);
+        Answer::Ok(serde_json::json!({"card": card}))
+    }
+
+    /// Accept applies a proposal to the weave's folder and commits it in the
+    /// home repo; Drop lets it go. Either way it is not proposed again.
+    fn proposal_act(&mut self, at: usize, act: &str, id: Option<&str>) -> Answer {
+        let found = id.and_then(|id| {
+            let weaves = &self.projects[at].weaves;
+            weaves.iter().enumerate().find_map(|(w, r)| {
+                Some((w, r.cards.iter().position(|c| c["id"] == id && c["kind"] == "proposal")?))
+            })
+        });
+        let Some((weave, i)) = found else {
+            return Answer::No("gone", "that proposal is no longer waiting".into());
+        };
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        if act == "weave.accept" {
+            let diff = running.cards[i]["diff"].as_str().unwrap_or_default().to_string();
+            let item = running.cards[i]["item"].as_str().unwrap_or_default().to_string();
+            if let Err(why) = commit_proposal(&p.root, &running.name, &diff, &item) {
+                return Answer::No("does_not_apply", why);
+            }
+            let harnesses: Vec<String> = p.harnesses.iter().map(|h| h.name.clone()).collect();
+            match read_folder(&p.root, &running.name, &harnesses) {
+                Ok(folder) => running.folder = folder,
+                Err(problems) => return Answer::No("weave_unreadable", problems),
+            }
+        }
+        running.cards.remove(i);
+        keep(&p.root, running);
+        Answer::nothing()
     }
 
     /// An agent whose step has had no hook for `stall_after` is put to the
@@ -1205,6 +1311,68 @@ fn stalled(
 ) -> Vec<u32> {
     let quiet = |since: &std::time::Instant| now.duration_since(*since) >= after;
     heard.iter().filter(|(p, since)| quiet(since) && !told.contains(p)).map(|(p, _)| *p).collect()
+}
+
+/// Whether a proposal touches the weave's own files only, and none of the
+/// person's settings.
+fn check_diff(diff: &str, name: &str) -> Result<(), (&'static str, String)> {
+    const PERSONS: [&str; 5] = ["bounds:", "dial:", "needs_me:", "new_work:", "send:"];
+    let folder = format!(".fab7/weaves/{name}/");
+    let mut files = 0;
+    for line in diff.lines() {
+        if let Some(path) = line.strip_prefix("+++ ").or_else(|| line.strip_prefix("--- ")) {
+            let path = path.split('\t').next().unwrap_or_default().trim();
+            let path = path.strip_prefix("a/").or_else(|| path.strip_prefix("b/")).unwrap_or(path);
+            if path == "/dev/null" {
+                continue;
+            }
+            files += 1;
+            if !path.starts_with(&folder) || path.contains("..") {
+                return Err((
+                    "outside_the_weave",
+                    format!("{path} is not one of {folder}'s files"),
+                ));
+            }
+        } else if let Some(changed) = line.strip_prefix('+').or_else(|| line.strip_prefix('-')) {
+            let changed = changed.trim_start();
+            if let Some(key) = PERSONS.iter().find(|k| changed.starts_with(*k)) {
+                return Err(("the_persons_setting", format!("{key} is the person's to change")));
+            }
+        }
+    }
+    match files {
+        0 => Err(("not_a_diff", "a proposal is a unified diff of the weave's files".into())),
+        _ => Ok(()),
+    }
+}
+
+/// Apply a proposal in the home repo and commit the weave's folder alone.
+fn commit_proposal(root: &Path, name: &str, diff: &str, item: &str) -> Result<(), String> {
+    use std::io::Write;
+    let folder = format!(".fab7/weaves/{name}");
+    let git =
+        |args: &[&str]| std::process::Command::new("git").args(args).current_dir(root).output();
+    let mut apply = std::process::Command::new("git")
+        .args(["apply", "--index", "-"])
+        .current_dir(root)
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = apply.stdin.take() {
+        stdin.write_all(diff.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    let applied = apply.wait_with_output().map_err(|e| e.to_string())?;
+    if !applied.status.success() {
+        return Err(String::from_utf8_lossy(&applied.stderr).trim().to_string());
+    }
+    let message = format!("weave {name}: the lead's proposal after {item}, accepted");
+    let committed =
+        git(&["commit", "-q", "-m", &message, "--", &folder]).map_err(|e| e.to_string())?;
+    match committed.status.success() {
+        true => Ok(()),
+        false => Err(String::from_utf8_lossy(&committed.stderr).trim().to_string()),
+    }
 }
 
 /// The next card's id: `<weave>/c-<n>`.
@@ -2566,5 +2734,94 @@ mod tests {
         let ten = Duration::from_secs(600);
         let heard = [(3, now - ten), (4, now - ten), (5, now)];
         assert_eq!(super::stalled(&heard, &[4], ten, now), [3], "4 was told; 5 spoke just now");
+    }
+
+    fn git(root: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").args(args).current_dir(root).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn after_a_seal_the_leads_proposal_is_checked_and_an_accepted_one_is_committed_and_recorded() {
+        let mut d = Daemon::start();
+        git(&d.root, &["config", "user.name", "t"]);
+        git(&d.root, &["config", "user.email", "t@t"]);
+        git(&d.root, &["add", ".fab7/weaves"]);
+        git(&d.root, &["commit", "-qm", "the weave"]);
+        let lead = d.start_demo();
+        d.typed(lead, "weft weave whenever");
+        let ask = || WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Fix it.".into(),
+        };
+        d.lead_verb(lead, ask()).unwrap();
+        let propose = |diff: &str| WeaveVerb::Propose { diff: diff.into() };
+        assert_eq!(
+            d.lead_verb(lead, propose("x")),
+            Err("not_proposing".into()),
+            "only after a Seal"
+        );
+
+        // The person seals the item.
+        let ws = ringframe::api::workspace(&d.root).unwrap();
+        let seal = ringframe::api::SealCreate {
+            disposition: "accepted",
+            eval_id: None,
+            reason: None,
+            note: None,
+            answers: None,
+            actor_detail: Vec::new(),
+        };
+        ringframe::api::seal_create(&ws, seal).unwrap();
+        let file = d.root.join(".fab7/weft/weave/demo/mail.jsonl");
+        read_when(&file, |t| t.contains("weft propose --file"));
+
+        let bounds = "--- a/.fab7/weaves/demo/weave.md\n+++ b/.fab7/weaves/demo/weave.md\n@@ -6 +6 @@\n-  new_work: lead\n+  new_work: me\n";
+        assert_eq!(d.lead_verb(lead, propose(bounds)), Err("the_persons_setting".into()));
+        let outside = "--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-a\n+b\n";
+        assert_eq!(d.lead_verb(lead, propose(outside)), Err("outside_the_weave".into()));
+        let one = "--- a/.fab7/weaves/demo/agents/helper.md\n+++ b/.fab7/weaves/demo/agents/helper.md\n\
+                   @@ -3,3 +3,4 @@\n description: Replies to what it is asked\n harness: claude-code\n ---\n+Reply in one line.\n";
+        let card = d.lead_verb(lead, propose(one)).unwrap()["card"].clone();
+        assert_eq!(
+            d.lead_verb(lead, propose(one)),
+            Err("not_proposing".into()),
+            "one proposal a Seal"
+        );
+
+        let commits = git(&d.root, &["rev-list", "--count", "HEAD"]);
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        d.call(act("weave.accept", &card, None)).unwrap();
+        assert_eq!(
+            git(&d.root, &["rev-list", "--count", "HEAD"]).parse::<u32>().unwrap(),
+            commits.parse::<u32>().unwrap() + 1
+        );
+        let playbook = git(&d.root, &["log", "-1", "--format=%H", "--", ".fab7/weaves/demo"]);
+        assert!(
+            std::fs::read_to_string(d.root.join(".fab7/weaves/demo/agents/helper.md"))
+                .unwrap()
+                .ends_with("Reply in one line.\n")
+        );
+
+        let next = d.lead_verb(lead, ask()).unwrap()["step"].as_str().unwrap().to_string();
+        let compiled = d
+            .ledger()
+            .into_iter()
+            .find(|e| e["type"] == "ask.compiled" && e["id"] == next.as_str())
+            .unwrap();
+        assert_eq!(compiled["data"]["playbook"]["commit"], playbook.as_str());
+        assert_eq!(
+            d.state()["cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| c["kind"] == "proposal")
+                .count(),
+            0
+        );
     }
 }

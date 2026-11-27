@@ -2448,6 +2448,7 @@ impl Session {
             self.close_idle_weave_panes(at);
             self.wake_weaves(at);
             self.find_stalls(at);
+            self.offer_improvements(at);
             self.tell_weaves(at);
             if self.projects[at].ledger.refresh() {
                 let board = self.board_of(at);

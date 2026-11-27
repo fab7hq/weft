@@ -53,7 +53,7 @@ fn main() -> Result<()> {
         std::process::exit(0);
     }
     // A weave's verbs, from a lead's pane or the person's shell.
-    if matches!(first.as_deref(), Some("ask" | "ready" | "weave")) {
+    if matches!(first.as_deref(), Some("ask" | "ready" | "weave" | "propose")) {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let here = std::env::current_dir().unwrap_or_default();
         let at = weftd::signal::Where::from_env();

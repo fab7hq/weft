@@ -231,6 +231,9 @@ pub enum WeaveVerb {
     Ready { item: String, text: String },
     /// The weave's state; an item's steps; a step's whole last reply.
     State { item: Option<String>, step: Option<String> },
+    /// A change to the weave's own files, as a unified diff, in the turn
+    /// weftd gave the lead after a Seal.
+    Propose { diff: String },
     /// Run the weave's lead, in the project whose root holds `folder`.
     Start { folder: String, name: String },
     /// Stop the weave's lead.
@@ -245,6 +248,7 @@ impl WeaveVerb {
             }
             WeaveVerb::Ready { item, text } => json!({"verb": "ready", "item": item, "text": text}),
             WeaveVerb::State { item, step } => json!({"verb": "state", "item": item, "step": step}),
+            WeaveVerb::Propose { diff } => json!({"verb": "propose", "diff": diff}),
             WeaveVerb::Start { folder, name } => {
                 json!({"verb": "start", "folder": folder, "name": name})
             }
@@ -265,6 +269,7 @@ impl WeaveVerb {
             },
             "ready" => WeaveVerb::Ready { item: s("item")?, text: s("text")? },
             "state" => WeaveVerb::State { item: s("item"), step: s("step") },
+            "propose" => WeaveVerb::Propose { diff: s("diff")? },
             "start" => WeaveVerb::Start { folder: s("folder")?, name: s("name")? },
             "stop" => WeaveVerb::Stop { folder: s("folder")?, name: s("name")? },
             _ => return None,
@@ -1339,6 +1344,11 @@ mod tests {
                 pane: Some(2),
                 token: Some("t0k".into()),
                 verb: WeaveVerb::Ready { item: "ask_1".into(), text: "done".into() },
+            },
+            Call::Weave {
+                pane: Some(2),
+                token: Some("t0k".into()),
+                verb: WeaveVerb::Propose { diff: "--- a/x\n+++ b/x\n".into() },
             },
             Call::Weave {
                 pane: Some(2),
