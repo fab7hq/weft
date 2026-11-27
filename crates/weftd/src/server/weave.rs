@@ -51,10 +51,8 @@ pub(super) struct Mail {
 pub(super) struct Item {
     /// Its root step's Ask.
     pub id: String,
-    pub agent: String,
     pub from: Option<String>,
-    /// The agent's pane for it.
-    pub pane: u32,
+    /// Oldest first; each `follows` the one before.
     pub steps: Vec<Step>,
     /// `open`, `working` once a step arrived, `ready` once the lead says so.
     pub state: &'static str,
@@ -62,6 +60,9 @@ pub(super) struct Item {
 
 pub(super) struct Step {
     pub ask: String,
+    pub agent: String,
+    /// The agent's pane it was typed into.
+    pub pane: u32,
     /// `sending`; then `delivered` once RingFrame says the pane received
     /// this Ask, `not_the_ask` when it received something else, or
     /// `unproven` when RingFrame could not say; `reported` at its turn's end
@@ -77,8 +78,12 @@ pub(super) struct Stepped {
     pub weave: String,
     pub agent: String,
     pub from: Option<String>,
-    /// What to type, into the agent's new pane.
+    /// The item it is a step of; none for a new item.
+    pub item: Option<String>,
+    /// What to type, and the agent's pane it goes into.
     pub send: Waiting,
+    /// That pane was started for it.
+    pub started: bool,
     /// The Ask's id, or why RingFrame refused it.
     pub compiled: Result<String, String>,
 }
@@ -99,23 +104,25 @@ impl Session {
             }
             (WeaveVerb::Stop { folder, name }, _) => self.stop_weave(Path::new(&folder), &name),
             (_, None) => not_a_lead(),
-            (WeaveVerb::Ask { agent, from, text }, Some(lead)) => {
-                self.ask_agent((client, call_id), lead, &agent, from, text)
+            (WeaveVerb::Ask { agent, from, after, text }, Some(lead)) => {
+                self.ask_agent((client, call_id), lead, &agent, (from, after), text)
             }
             (WeaveVerb::Ready { item, text }, Some(lead)) => self.ready(lead, &item, text),
             (WeaveVerb::State { item, step }, Some(lead)) => self.weave_state(lead, item, step),
         }
     }
 
-    /// A new work item: the lead's words for `agent`, compiled by RingFrame
-    /// as the lead's Ask, typed into a new pane of the agent's once it may
-    /// be typed into. Answered once RingFrame has recorded it.
+    /// A new work item, or the next step `after` one: the lead's words for
+    /// `agent`, compiled by RingFrame as the lead's Ask, following the item's
+    /// latest step. It is typed, once it may be, into the item's live pane of
+    /// that agent, or a new one that is also given the item's earlier
+    /// reports. Answered once RingFrame has recorded it.
     fn ask_agent(
         &mut self,
         (client, call_id): (u64, u64),
         (at, weave): (usize, usize),
         agent: &str,
-        from: Option<String>,
+        (from, after): (Option<String>, Option<String>),
         text: String,
     ) -> Answer {
         let running = &self.projects[at].weaves[weave];
@@ -124,40 +131,43 @@ impl Session {
             let why = format!("no agent {agent} in weave {}: {}", running.name, names.join(", "));
             return Answer::No("unknown_agent", why);
         };
-        let route = match a.route {
-            Some(Route::Goal) => "native_goal",
-            Some(Route::Plan) => "native_plan",
-            Some(Route::Direct) | None => "native_direct",
+        let item = match &after {
+            Some(id) => match running.items.iter().find(|i| i.id == *id) {
+                Some(item) => Some(item),
+                None => return unknown_item(id),
+            },
+            None => None,
         };
-        let draft = crate::ringframe::AskDraft {
-            words: text,
-            harness: a.harness.harness.clone(),
-            route: route.into(),
-            task: if route == "native_plan" { "plan" } else { "implement" }.into(),
-            effects: vec!["read".into(), "write".into()],
-            plan: None,
-            rules: a.rules.clone(),
-            link: None,
-            sense: None,
-            session: None,
+        let live = item.and_then(|i| self.live_pane(at, i, agent));
+        let earlier = match (item, live) {
+            (Some(item), None) => earlier_reports(running, item),
+            _ => String::new(),
         };
-        let name = running.name.clone();
+        let mut draft = draft_for(a, format!("{earlier}{text}"));
+        draft.link = item.and_then(|i| i.steps.last()).map(|s| ("follows".into(), s.ask.clone()));
+        let (name, harness) = (running.name.clone(), a.harness.harness.clone());
         let root = self.projects[at].root.clone();
         let asker = crate::ringframe::Asker {
             id: format!("lead@{name}"),
             weave: name.clone(),
-            from: from.clone(),
+            from: if after.is_none() { from.clone() } else { None },
             playbook_path: format!(".fab7/weaves/{name}"),
             playbook_commit: playbook_commit(&root, &name),
         };
         let over = self.projects[at].ringframe.clone();
-        let title = self.harness_title(at, &draft.harness);
+        let title = self.harness_title(at, &harness);
         let built = match crate::acts::ask(&root, draft.clone(), over.as_deref(), &title) {
             Ok(built) => built,
             Err(why) => return Answer::No("refused", why),
         };
-        let Some(pane) = self.start_for(client, at, &draft.harness) else {
-            return Answer::No("not_started", format!("Weft could not start {}", draft.harness));
+        let (pane, started) = match live {
+            Some(pane) => (pane, false),
+            None => match self.start_for(client, at, &harness) {
+                Some(pane) => (pane, true),
+                None => {
+                    return Answer::No("not_started", format!("Weft could not start {harness}"));
+                }
+            },
         };
         let mut send = typed_into(pane, &name, "");
         (send.what, send.payload, send.how) =
@@ -170,35 +180,70 @@ impl Session {
             let compiled =
                 crate::ringframe::compile_by(&root, &draft, over.as_deref(), Some(&asker))
                     .map_err(|crate::ringframe::Error::Refused { message, .. }| message);
-            let stepped =
-                Stepped { client, call_id, project: at, weave: name, agent, from, send, compiled };
+            let (project, item, weave) = (at, after, name);
+            let stepped = Stepped {
+                client,
+                call_id,
+                project,
+                weave,
+                agent,
+                from,
+                item,
+                send,
+                started,
+                compiled,
+            };
             let _ = tx.send(Wake::Stepped(Box::new(stepped)));
         });
         Answer::Later
     }
 
+    /// The item's pane of this agent, while its agent runs.
+    fn live_pane(&self, at: usize, item: &Item, agent: &str) -> Option<u32> {
+        let pane = item.steps.iter().rev().find(|s| s.agent == agent)?.pane;
+        let p = &self.projects[at];
+        p.panes.iter().any(|s| s.map.pane == pane && s.map.running).then_some(pane)
+    }
+
     /// A lead's step is recorded, or refused: typed into the agent's pane
     /// once it may be typed into, and its item kept.
     pub(super) fn stepped(&mut self, stepped: Stepped) -> Answer {
-        let Stepped { project: at, weave, agent, from, mut send, compiled, .. } = stepped;
+        let Stepped { project: at, weave, agent, from, item, mut send, started, compiled, .. } =
+            stepped;
         let pane = send.pane;
         let ask = match compiled {
             Ok(ask) => ask,
             Err(why) => {
-                self.close(at, pane);
+                if started {
+                    self.close(at, pane);
+                }
                 return Answer::No("refused", format!("RingFrame would not record it: {why}"));
             }
         };
         send.sends = Some(ask.clone());
         self.type_it(at, send, true);
+        let step = Step { ask: ask.clone(), agent, pane, state: "sending" };
         let p = &mut self.projects[at];
-        if let Some(running) = p.weaves.iter_mut().find(|w| w.name == weave) {
-            let steps = vec![Step { ask: ask.clone(), state: "sending" }];
-            let state = "open";
-            running.items.push(Item { id: ask.clone(), agent, from, pane, steps, state });
-            keep(&p.root, running);
-        }
-        Answer::Ok(serde_json::json!({"item": ask, "step": ask, "state": "sent"}))
+        let Some(running) = p.weaves.iter_mut().find(|w| w.name == weave) else {
+            return Answer::No("not_running", format!("weave {weave} stopped"));
+        };
+        let id = match item.and_then(|id| running.items.iter_mut().find(|i| i.id == id)) {
+            Some(found) => {
+                found.steps.push(step);
+                found.id.clone()
+            }
+            None => {
+                running.items.push(Item {
+                    id: ask.clone(),
+                    from,
+                    steps: vec![step],
+                    state: "open",
+                });
+                ask.clone()
+            }
+        };
+        keep(&p.root, running);
+        Answer::Ok(serde_json::json!({"item": id, "step": ask, "state": "sent"}))
     }
 
     /// What RingFrame said of the prompt a pane received after a weave's
@@ -341,8 +386,8 @@ impl Session {
                 if let Some(prompt) = prompt {
                     self.lead_received(at, weave, prompt);
                 }
-            } else if ended && let Some(item) = running.items.iter().position(|i| i.pane == pane) {
-                self.report(at, weave, item);
+            } else if ended && let Some((item, step)) = step_in(running, pane) {
+                self.report(at, weave, item, step);
             }
             self.deliver(at, weave);
         }
@@ -369,29 +414,26 @@ impl Session {
 
     /// The agent's turn ended: what it said last is a report to the lead,
     /// once per step. Its session ending after it is no second report.
-    fn report(&mut self, at: usize, weave: usize, item: usize) {
-        let p = &self.projects[at];
-        let running = &p.weaves[weave];
-        let last = running.items[item].steps.last().map(|s| s.ask.as_str());
-        if running.mail.iter().any(|m| Some(m.step.as_str()) == last) {
+    fn report(&mut self, at: usize, weave: usize, item: usize, step: usize) {
+        let running = &self.projects[at].weaves[weave];
+        let s = &running.items[item].steps[step];
+        let (ask, agent, pane) = (s.ask.clone(), s.agent.clone(), s.pane);
+        if running.mail.iter().any(|m| m.step == ask) {
             return;
         }
-        let (agent, pane) =
-            (p.weaves[weave].items[item].agent.clone(), p.weaves[weave].items[item].pane);
         let text = self.last_reply_of(at, pane).unwrap_or_else(|| "(it said nothing)".into());
         let p = &mut self.projects[at];
         let running = &mut p.weaves[weave];
         let found = &mut running.items[item];
-        let Some(step) = found.steps.last_mut() else { return };
         // Reported after it was proven; an unproven step stays unproven.
-        if step.state == "delivered" {
-            step.state = "reported";
+        if found.steps[step].state == "delivered" {
+            found.steps[step].state = "reported";
         }
         let mail = Mail {
             id: format!("m-{}", running.mail.len() + 1),
             from: format!("agent:{agent}#{pane}"),
             item: found.id.clone(),
-            step: step.ask.clone(),
+            step: ask,
             text,
             state: "queued",
         };
@@ -471,7 +513,8 @@ fn batch_text(running: &Running, queued: &[usize]) -> String {
     let mut text = format!("[weave {}] {} updates\n", running.name, queued.len());
     for m in queued.iter().map(|i| &running.mail[*i]) {
         let item = running.items.iter().find(|i| i.id == m.item);
-        let agent = item.map_or("an agent", |i| i.agent.as_str());
+        let step = item.and_then(|i| i.steps.iter().find(|s| s.ask == m.step));
+        let agent = step.map_or("an agent", |s| s.agent.as_str());
         let from =
             item.and_then(|i| i.from.as_deref()).map(|f| format!(" for {f}")).unwrap_or_default();
         let said: String = m.text.trim().chars().take(REPORT_CHARS).collect();
@@ -505,6 +548,54 @@ fn append_mail(root: &Path, name: &str, m: &Mail) {
 
 fn unknown_item(item: &str) -> Answer {
     Answer::No("unknown_item", format!("{item} is no work item of this weave"))
+}
+
+/// The newest step typed into this pane: its item and its place.
+fn step_in(running: &Running, pane: u32) -> Option<(usize, usize)> {
+    let all = running.items.iter().enumerate().flat_map(|(i, item)| {
+        item.steps.iter().enumerate().map(move |(s, step)| (i, s, step.pane))
+    });
+    all.filter(|(_, _, p)| *p == pane).map(|(i, s, _)| (i, s)).next_back()
+}
+
+/// What a new pane is told of the item's earlier steps: each report, whole.
+fn earlier_reports(running: &Running, item: &Item) -> String {
+    let reports: Vec<(&Step, &Mail)> = item
+        .steps
+        .iter()
+        .filter_map(|s| Some((s, running.mail.iter().find(|m| m.step == s.ask)?)))
+        .collect();
+    if reports.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from("Earlier in this work item:\n");
+    for (step, m) in reports {
+        text.push_str(&format!("- {} reported: {}\n", step.agent, m.text.trim()));
+    }
+    text.push('\n');
+    text
+}
+
+/// The Ask the lead's words make for this agent: its route, or direct until
+/// Sense picks one; its rules.
+fn draft_for(a: &weft_core::weave::Agent, words: String) -> crate::ringframe::AskDraft {
+    let route = match a.route {
+        Some(Route::Goal) => "native_goal",
+        Some(Route::Plan) => "native_plan",
+        Some(Route::Direct) | None => "native_direct",
+    };
+    crate::ringframe::AskDraft {
+        words,
+        harness: a.harness.harness.clone(),
+        route: route.into(),
+        task: if route == "native_plan" { "plan" } else { "implement" }.into(),
+        effects: vec!["read".into(), "write".into()],
+        plan: None,
+        rules: a.rules.clone(),
+        link: None,
+        sense: None,
+        session: None,
+    }
 }
 
 fn not_a_lead() -> Answer {
@@ -620,10 +711,12 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
             let steps: Vec<_> = i
                 .steps
                 .iter()
-                .map(|s| serde_json::json!({"ask": s.ask, "state": s.state}))
+                .map(|s| {
+                    serde_json::json!({"ask": s.ask, "agent": s.agent, "pane": s.pane,
+                                            "state": s.state})
+                })
                 .collect();
-            let item = serde_json::json!({"agent": i.agent, "from": i.from, "pane": i.pane,
-                                          "state": i.state, "steps": steps});
+            let item = serde_json::json!({"from": i.from, "state": i.state, "steps": steps});
             (i.id.clone(), item)
         })
         .collect();
@@ -845,7 +938,12 @@ mod tests {
     }
 
     fn ask(pane: Option<u32>, token: Option<String>) -> Call {
-        let verb = WeaveVerb::Ask { agent: "helper".into(), from: None, text: "reply OK".into() };
+        let verb = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "reply OK".into(),
+        };
         Call::Weave { pane, token, verb }
     }
 
@@ -943,6 +1041,7 @@ mod tests {
         let verb = WeaveVerb::Ask {
             agent: "helper".into(),
             from: Some("board:601".into()),
+            after: None,
             text: "Reply OK.".into(),
         };
         let asked = d.call(Call::Weave { pane: Some(lead), token: Some(token), verb }).unwrap();
@@ -961,7 +1060,7 @@ mod tests {
         assert_eq!(data["playbook"]["path"], ".fab7/weaves/demo");
 
         // The helper's new pane was typed exactly the Ask's prompt.
-        let helper = d.state()["items"][&step]["pane"].as_u64().unwrap() as u32;
+        let helper = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
         assert_ne!(helper, lead);
         let prompt_file = d.root.join(format!(".fab7/rf/asks/{step}/prompt.txt"));
         let prompt = std::fs::read_to_string(prompt_file).unwrap();
@@ -995,7 +1094,8 @@ mod tests {
         let mut d = Daemon::start();
         let lead = d.start_demo();
         let token = d.token(lead);
-        let verb = WeaveVerb::Ask { agent: "nobody".into(), from: None, text: "Hi.".into() };
+        let verb =
+            WeaveVerb::Ask { agent: "nobody".into(), from: None, after: None, text: "Hi.".into() };
         let asked = d.call(Call::Weave { pane: Some(lead), token: Some(token), verb });
         assert_eq!(asked, Err("unknown_agent".into()));
     }
@@ -1013,11 +1113,16 @@ mod tests {
         d.signal(sent);
         let mut steps = Vec::new();
         for words in ["First.", "Second."] {
-            let verb = WeaveVerb::Ask { agent: "helper".into(), from: None, text: words.into() };
+            let verb = WeaveVerb::Ask {
+                agent: "helper".into(),
+                from: None,
+                after: None,
+                text: words.into(),
+            };
             steps.push(d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string());
         }
         for (n, step) in steps.iter().enumerate() {
-            let pane = d.state()["items"][step]["pane"].as_u64().unwrap() as u32;
+            let pane = d.state()["items"][step]["steps"][0]["pane"].as_u64().unwrap() as u32;
             d.typed(pane, ["First.", "Second."][n]);
             let session = format!("helper-{n}");
             let said = ["First done.", "Second done, at length."][n];
@@ -1055,7 +1160,7 @@ mod tests {
         until("both are received", || d.mail_states().values().all(|s| s == "received"));
 
         // A step is reported once: the pane's session ending is no second report.
-        let first = d.state()["items"][&steps[0]]["pane"].as_u64().unwrap() as u32;
+        let first = d.state()["items"][&steps[0]]["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.signal(d.hook(first, "helper-0", "ended"));
         d.signal(d.hook(lead, "lead-1", "turn_ended"));
         std::thread::sleep(Duration::from_millis(500));
@@ -1076,5 +1181,58 @@ mod tests {
         );
         let verb = WeaveVerb::Ready { item: "ask_nope".into(), text: "x".into() };
         assert_eq!(d.lead_verb(lead, verb), Err("unknown_item".into()));
+    }
+
+    #[test]
+    fn a_step_after_an_item_follows_it_in_its_pane_or_a_new_one_told_what_came_before() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "weft weave whenever");
+        let ask = |after: Option<&str>, text: &str| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: after.map(str::to_string),
+            text: text.into(),
+        };
+        let item =
+            d.lead_verb(lead, ask(None, "First.")).unwrap()["item"].as_str().unwrap().to_string();
+        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(helper, "First.");
+        let transcript = d.transcript("helper-0", "First done.");
+        d.signal(weft_core::signal::Sent {
+            transcript: Some(transcript),
+            ..d.hook(helper, "helper-0", "turn_ended")
+        });
+        until("the first is reported", || d.mail_states().len() == 1);
+
+        // The next step joins the item and goes into the same pane.
+        let next = d.lead_verb(lead, ask(Some(&item), "Again.")).unwrap();
+        assert_eq!(next["item"], item.as_str());
+        let second = next["step"].as_str().unwrap().to_string();
+        assert_eq!(d.state()["items"][&item]["steps"][1]["pane"], helper);
+        d.typed(helper, "Again.");
+        let compiled = d
+            .ledger()
+            .into_iter()
+            .find(|e| e["type"] == "ask.compiled" && e["id"] == second.as_str());
+        let links = compiled.unwrap()["links"].clone();
+        assert_eq!(links, serde_json::json!([{"rel": "follows", "id": item}]));
+        let unit =
+            ringframe::ask::unit_of(&ringframe::api::workspace(&d.root).unwrap(), &second).unwrap();
+        assert_eq!(unit, [item.clone(), second.clone()]);
+
+        // With that pane gone, a new pane is told the item's earlier reports.
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        d.call(Call::CloseAgent { pane: helper }).unwrap();
+        let third = d.lead_verb(lead, ask(Some(&item), "Third.")).unwrap()["step"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let fresh = d.state()["items"][&item]["steps"][2]["pane"].as_u64().unwrap() as u32;
+        assert_ne!(fresh, helper);
+        let typed = d.typed(fresh, "Third.");
+        assert!(typed.contains("- helper reported: First done."), "{typed}");
+        assert_eq!(d.state()["items"][&item]["steps"][2]["ask"], third.as_str());
     }
 }

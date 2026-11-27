@@ -32,7 +32,7 @@ pub fn run(args: &[String], at: &Where, here: &Path, out: &mut impl Write) -> i3
     code
 }
 
-const USAGE: &str = "weft ask <agent> [--from SRC] TEXT | weft ready --item ITEM TEXT | \
+const USAGE: &str = "weft ask <agent> [--from SRC] [--after ITEM] TEXT | weft ready --item ITEM TEXT | \
                      weft weave [--item ITEM | --step STEP | start NAME | stop NAME]";
 
 fn usage() -> (String, String) {
@@ -45,16 +45,20 @@ fn parse(args: &[String], here: &Path) -> Result<WeaveVerb, (String, String)> {
     let folder = here.display().to_string();
     let text = |rest: &[&str]| Some(rest.join(" ")).filter(|t| !t.trim().is_empty());
     Ok(match words.as_slice() {
-        ["ask", agent, "--from", from, rest @ ..] => WeaveVerb::Ask {
-            agent: agent.to_string(),
-            from: Some(from.to_string()),
-            text: text(rest).ok_or_else(usage)?,
-        },
-        ["ask", agent, rest @ ..] => WeaveVerb::Ask {
-            agent: agent.to_string(),
-            from: None,
-            text: text(rest).ok_or_else(usage)?,
-        },
+        ["ask", agent, rest @ ..] => {
+            let (mut from, mut after, mut words) = (None, None, Vec::new());
+            let mut rest = rest.iter();
+            while let Some(word) = rest.next() {
+                let mut value = || rest.next().map(|v| v.to_string()).ok_or_else(usage);
+                match *word {
+                    "--from" => from = Some(value()?),
+                    "--after" => after = Some(value()?),
+                    _ => words.push(*word),
+                }
+            }
+            let text = text(&words).ok_or_else(usage)?;
+            WeaveVerb::Ask { agent: agent.to_string(), from, after, text }
+        }
         ["ready", "--item", item, rest @ ..] => {
             WeaveVerb::Ready { item: item.to_string(), text: text(rest).ok_or_else(usage)? }
         }
@@ -115,9 +119,18 @@ mod tests {
         let want = WeaveVerb::Ask {
             agent: "helper".into(),
             from: Some("board:1".into()),
+            after: None,
             text: "Reply OK.".into(),
         };
         assert_eq!(ask, Ok(want));
+        let next = parsed(&["ask", "helper", "--after", "ask_1", "Again."]);
+        let want = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: Some("ask_1".into()),
+            text: "Again.".into(),
+        };
+        assert_eq!(next, Ok(want));
         let ready = parsed(&["ready", "--item", "ask_1", "Done."]);
         assert_eq!(ready, Ok(WeaveVerb::Ready { item: "ask_1".into(), text: "Done.".into() }));
         let step = parsed(&["weave", "--step", "ask_2"]);

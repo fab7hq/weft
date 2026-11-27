@@ -224,8 +224,9 @@ pub enum Call {
 /// What `weft` asks of a weave.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WeaveVerb {
-    /// A new work item for `agent`, from the lead's words.
-    Ask { agent: String, from: Option<String>, text: String },
+    /// A new work item for `agent`, from the lead's words; or, `after` an
+    /// item, its next step.
+    Ask { agent: String, from: Option<String>, after: Option<String>, text: String },
     /// The item is ready for the person.
     Ready { item: String, text: String },
     /// The weave's state; an item's steps; a step's whole last reply.
@@ -239,8 +240,8 @@ pub enum WeaveVerb {
 impl WeaveVerb {
     fn to_json(&self) -> Value {
         match self {
-            WeaveVerb::Ask { agent, from, text } => {
-                json!({"verb": "ask", "agent": agent, "from": from, "text": text})
+            WeaveVerb::Ask { agent, from, after, text } => {
+                json!({"verb": "ask", "agent": agent, "from": from, "after": after, "text": text})
             }
             WeaveVerb::Ready { item, text } => json!({"verb": "ready", "item": item, "text": text}),
             WeaveVerb::State { item, step } => json!({"verb": "state", "item": item, "step": step}),
@@ -256,7 +257,12 @@ impl WeaveVerb {
     fn of(p: &Value) -> Option<Self> {
         let s = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
         Some(match p.get("verb")?.as_str()? {
-            "ask" => WeaveVerb::Ask { agent: s("agent")?, from: s("from"), text: s("text")? },
+            "ask" => WeaveVerb::Ask {
+                agent: s("agent")?,
+                from: s("from"),
+                after: s("after"),
+                text: s("text")?,
+            },
             "ready" => WeaveVerb::Ready { item: s("item")?, text: s("text")? },
             "state" => WeaveVerb::State { item: s("item"), step: s("step") },
             "start" => WeaveVerb::Start { folder: s("folder")?, name: s("name")? },
@@ -1308,13 +1314,19 @@ mod tests {
                 verb: WeaveVerb::Ask {
                     agent: "helper".into(),
                     from: Some("board:601".into()),
+                    after: None,
                     text: "reply OK".into(),
                 },
             },
             Call::Weave {
                 pane: Some(2),
                 token: Some("t0k".into()),
-                verb: WeaveVerb::Ask { agent: "helper".into(), from: None, text: "go".into() },
+                verb: WeaveVerb::Ask {
+                    agent: "helper".into(),
+                    from: None,
+                    after: Some("ask_1".into()),
+                    text: "go".into(),
+                },
             },
             Call::Weave {
                 pane: Some(2),
