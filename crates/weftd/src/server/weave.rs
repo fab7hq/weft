@@ -1962,12 +1962,10 @@ mod tests {
 
     #[test]
     fn an_unchanged_watch_wakes_nothing_and_a_failing_one_is_put_to_the_person() {
-        let mut same = watching(&[("cat board.txt", "#1 open\n")]);
+        let mut same = watching(&[("cat board.txt; touch ran", "#1 open\n")]);
         std::fs::write(same.root.join("board.txt"), "#1 open\n").unwrap();
         same.start_demo();
-        until("it ran", || {
-            same.state()["triggers"][0]["next"].as_i64() > Some(crate::turns::now_millis())
-        });
+        until("it ran", || same.root.join("ran").exists());
         std::thread::sleep(Duration::from_millis(500));
         assert!(same.mail_states().is_empty(), "unchanged");
 
