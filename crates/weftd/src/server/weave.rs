@@ -230,7 +230,7 @@ impl Session {
             (Some(item), None) => earlier_reports(running, item),
             _ => String::new(),
         };
-        let mut draft = draft_for(a, format!("{earlier}{text}"));
+        let mut draft = draft_for(a, format!("{earlier}{text}{}", repos_line(a)));
         draft.link = item.and_then(|i| i.steps.last()).map(|s| ("follows".into(), s.ask.clone()));
         let (name, harness) = (running.name.clone(), a.harness.harness.clone());
         let root = self.projects[at].root.clone();
@@ -255,7 +255,7 @@ impl Session {
         };
         let (pane, started) = match live {
             Some(pane) => (pane, false),
-            None => match self.start_for(client, at, &harness) {
+            None => match self.start_for_in(client, at, &harness, &root.join(&a.repos[0])) {
                 Some(pane) => (pane, true),
                 None => {
                     return Answer::No("not_started", format!("Weft could not start {harness}"));
@@ -1006,6 +1006,16 @@ fn earlier_reports(running: &Running, item: &Item) -> String {
     text
 }
 
+/// Each repo the agent works in, by its path from the home repo, so
+/// RingFrame records each one's commit with the step.
+fn repos_line(a: &weft_core::weave::Agent) -> String {
+    let others: Vec<&str> = a.repos.iter().map(String::as_str).filter(|r| *r != ".").collect();
+    match others.is_empty() {
+        true => String::new(),
+        false => format!("\n\nRepos: {}", a.repos.join(" ")),
+    }
+}
+
 /// The Ask the lead's words make for this agent: its route, or direct until
 /// Sense picks one; its rules.
 fn draft_for(a: &weft_core::weave::Agent, words: String) -> crate::ringframe::AskDraft {
@@ -1285,7 +1295,8 @@ mod tests {
             let script = dir.path().join("agent.sh");
             let at = dir.path().display();
             let body = format!(
-                "#!/bin/sh\nprintf '%s' \"$WEFT_PANE_TOKEN\" > '{at}/token-'\"$WEFT_PANE\"\n\
+                "#!/bin/sh\npwd > '{at}/cwd-'\"$WEFT_PANE\"\n\
+                 printf '%s' \"$WEFT_PANE_TOKEN\" > '{at}/token-'\"$WEFT_PANE\"\n\
                  printf 'ready\\n'\nexec tee -a '{at}/typed-'\"$WEFT_PANE\" > /dev/null\n"
             );
             std::fs::write(&script, body).unwrap();
@@ -2073,5 +2084,67 @@ mod tests {
         assert_eq!(state["weave"]["weave"], "demo");
         let ready = WeaveVerb::Ready { item: item.clone(), text: "Checked.".into() };
         assert_eq!(d.lead_verb(pane, ready).unwrap()["item"], item.as_str());
+    }
+
+    #[test]
+    fn an_agents_pane_starts_in_its_repo_and_its_prompt_is_proven_at_home() {
+        let mut d = Daemon::start();
+        let other = d.dir.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "init"]] {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(&other)
+                .status();
+            assert!(ok.unwrap().success());
+        }
+        let helper_md = d.root.join(".fab7/weaves/demo/agents/helper.md");
+        std::fs::write(
+            &helper_md,
+            HELPER_MD.replace("harness: claude-code", "harness: claude-code\nrepos: [../other]"),
+        )
+        .unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "weft weave whenever");
+        let verb = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Fix it.".into(),
+        };
+        let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
+        let pane = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let cwd = read_when(&d.dir.path().join(format!("cwd-{pane}")), |t| !t.is_empty());
+        assert_eq!(Path::new(cwd.trim()).canonicalize().unwrap(), other.canonicalize().unwrap());
+        let compiled = d
+            .ledger()
+            .into_iter()
+            .find(|e| e["type"] == "ask.compiled" && e["id"] == step.as_str())
+            .unwrap();
+        let repos: Vec<&str> = compiled["data"]["baselines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["repo"].as_str().unwrap())
+            .collect();
+        assert_eq!(repos, [".", "../other"]);
+
+        let prompt =
+            std::fs::read_to_string(d.root.join(format!(".fab7/rf/asks/{step}/prompt.txt")))
+                .unwrap();
+        let typed = d.typed(pane, "Repos: ../other");
+        assert_eq!(typed.trim(), prompt.trim());
+        let sent = weft_core::signal::Sent {
+            workspace: Some(other.display().to_string()),
+            forward: Some("prompt".into()),
+            prompt: Some(prompt.trim_end().into()),
+            ..d.hook(pane, "helper-1", "working")
+        };
+        d.signal(sent);
+        until("proven in the home ledger", || {
+            d.state()["items"][&step]["steps"][0]["state"] == "delivered"
+        });
+        assert!(!other.join(".fab7").exists(), "nothing recorded in the other repo");
     }
 }

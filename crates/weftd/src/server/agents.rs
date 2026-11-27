@@ -86,8 +86,20 @@ impl Session {
     /// Start a pane of this harness for an act, on its own command: never
     /// another pane's, which may be resuming someone else's session.
     pub(super) fn start_for(&mut self, client: u64, at: usize, harness: &str) -> Option<u32> {
+        let root = self.projects[at].root.clone();
+        self.start_for_in(client, at, harness, &root)
+    }
+
+    /// The same, working in `folder`: its hooks still record in the project.
+    pub(super) fn start_for_in(
+        &mut self,
+        client: u64,
+        at: usize,
+        harness: &str,
+        folder: &Path,
+    ) -> Option<u32> {
         let spec = self.projects[at].harnesses.find(harness)?.spec();
-        let id = self.spawn(client, at, harness, &spec, None)?;
+        let id = self.spawn_in(client, at, harness, &spec, None, folder)?;
         self.look_at(at, harness);
         Some(id)
     }
@@ -607,8 +619,23 @@ impl Session {
         spec: &str,
         resumed: Option<String>,
     ) -> Option<u32> {
+        let root = self.projects.get(project)?.root.clone();
+        self.spawn_in(client, project, harness, spec, resumed, &root)
+    }
+
+    /// Start an agent working in `folder`, which may be apart from the
+    /// project: the pane is the project's all the same, and so are its hooks.
+    pub(super) fn spawn_in(
+        &mut self,
+        client: u64,
+        project: usize,
+        harness: &str,
+        spec: &str,
+        resumed: Option<String>,
+        folder: &Path,
+    ) -> Option<u32> {
         let p = self.projects.get_mut(project)?;
-        let cwd = p.root.to_string_lossy().into_owned();
+        let cwd = folder.to_string_lossy().into_owned();
         // Turbo mode, when this project's config turns it on: the harness's
         // own flags, after the person's own.
         let flags = if p.turbo {

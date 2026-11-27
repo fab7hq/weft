@@ -1963,6 +1963,48 @@ mod open_tests {
         });
     }
 
+    /// A weave's step names its agent's repo by a path relative to the home
+    /// repo, `../other`: its baseline is recorded, and the Eval reads its diff.
+    #[test]
+    fn a_sibling_repository_named_by_a_relative_path_is_recorded_and_read() {
+        eval_bench(|ws| {
+            let parent = ws.root.parent().unwrap();
+            let name = format!("other-{}", std::process::id());
+            let other = parent.join(&name);
+            std::fs::create_dir_all(&other).unwrap();
+            let git = |args: &[&str]| {
+                let ok = std::process::Command::new("git")
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+                    .arg(&other)
+                    .args(args)
+                    .status();
+                assert!(ok.unwrap().success(), "git {args:?}");
+            };
+            git(&["init", "-q"]);
+            let before = commit(&other, &[("fill.py", Some("a = 1\n"))], "base");
+            let prompt = format!("Fix the fill checker. Repos: ../{name}\n");
+            let ask = confirm_ask(ws, prompt.as_bytes());
+            let compiled = store::events(ws)
+                .unwrap()
+                .into_iter()
+                .find(|e| e["type"] == "ask.compiled" && e["id"] == ask["ask_id"])
+                .unwrap();
+            let baselines = compiled["data"]["baselines"].as_array().unwrap().clone();
+            assert_eq!(baselines.len(), 2, "{baselines:?}");
+            assert_eq!(
+                (&baselines[1]["repo"], &baselines[1]["commit"]),
+                (&json!(format!("../{name}")), &json!(before))
+            );
+            std::fs::write(other.join("fill.py"), "a = 2\n").unwrap();
+            let out = open_eval(ws, Open::default()).unwrap();
+            let ev = evidence_of(ws, &out);
+            let read: Vec<String> =
+                ev["windows"].as_array().unwrap().iter().map(|w| str_of(w, "path")).collect();
+            assert!(read.iter().any(|p| p.ends_with("fill.py")), "{read:?}");
+            let _ = std::fs::remove_dir_all(&other);
+        });
+    }
+
     /// The mechanism is `git diff` from the commit each repository was at: what
     /// was uncommitted then is in the diff, so the Eval says so.
     #[test]
