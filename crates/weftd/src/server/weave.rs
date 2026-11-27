@@ -995,13 +995,10 @@ impl Session {
         if act == "weave.accept" {
             let diff = running.cards[i]["diff"].as_str().unwrap_or_default().to_string();
             let item = running.cards[i]["item"].as_str().unwrap_or_default().to_string();
-            if let Err(why) = commit_proposal(&p.root, &running.name, &diff, &item) {
-                return Answer::No("does_not_apply", why);
-            }
             let harnesses: Vec<String> = p.harnesses.iter().map(|h| h.name.clone()).collect();
-            match read_folder(&p.root, &running.name, &harnesses) {
+            match commit_proposal(&p.root, &running.folder, &diff, &item, &harnesses) {
                 Ok(folder) => running.folder = folder,
-                Err(problems) => return Answer::No("weave_unreadable", problems),
+                Err((code, why)) => return Answer::No(code, why),
             }
         }
         running.cards.remove(i);
@@ -1319,7 +1316,22 @@ fn check_diff(diff: &str, name: &str) -> Result<(), (&'static str, String)> {
     const PERSONS: [&str; 5] = ["bounds:", "dial:", "needs_me:", "new_work:", "send:"];
     let folder = format!(".fab7/weaves/{name}/");
     let mut files = 0;
+    const EXTENDED: [&str; 10] = [
+        "rename ",
+        "copy ",
+        "old mode",
+        "new mode",
+        "deleted file mode",
+        "similarity index",
+        "dissimilarity index",
+        "GIT binary patch",
+        "Binary files",
+        "new file mode 120000",
+    ];
     for line in diff.lines() {
+        if let Some(header) = EXTENDED.iter().find(|h| line.starts_with(*h)) {
+            return Err(("not_a_diff", format!("a proposal changes text only, not '{header}'")));
+        }
         if let Some(path) = line.strip_prefix("+++ ").or_else(|| line.strip_prefix("--- ")) {
             let path = path.split('\t').next().unwrap_or_default().trim();
             let path = path.strip_prefix("a/").or_else(|| path.strip_prefix("b/")).unwrap_or(path);
@@ -1346,32 +1358,75 @@ fn check_diff(diff: &str, name: &str) -> Result<(), (&'static str, String)> {
     }
 }
 
-/// Apply a proposal in the home repo and commit the weave's folder alone.
-fn commit_proposal(root: &Path, name: &str, diff: &str, item: &str) -> Result<(), String> {
+/// Apply a proposal in the home repo and commit the weave's folder alone,
+/// failing closed: every path git reports must be the weave's, only its
+/// files may be staged, and the person's settings must read as before; else
+/// nothing is left applied.
+fn commit_proposal(
+    root: &Path,
+    before: &Folder,
+    diff: &str,
+    item: &str,
+    harnesses: &[String],
+) -> Result<Folder, (&'static str, String)> {
+    let name = &before.weave.name;
+    let folder = format!(".fab7/weaves/{name}/");
+    let refused = |why: String| ("does_not_apply", why);
+    let paths = git_in(root, &["apply", "--numstat", "-"], Some(diff)).map_err(refused)?;
+    for path in paths.lines().filter_map(|l| l.split('\t').nth(2)) {
+        if !path.starts_with(&folder) || path.contains("..") {
+            return Err(("outside_the_weave", format!("{path} is not one of {folder}'s files")));
+        }
+    }
+    git_in(root, &["apply", "--index", "-"], Some(diff)).map_err(refused)?;
+    let undo = || git_in(root, &["apply", "-R", "--index", "-"], Some(diff));
+    let staged = git_in(root, &["diff", "--cached", "--name-only"], None).unwrap_or_default();
+    if let Some(other) = staged.lines().find(|p| !p.starts_with(&folder)) {
+        let _ = undo();
+        return Err(("outside_the_weave", format!("{other} would be committed too")));
+    }
+    let after = match read_folder(root, name, harnesses) {
+        Ok(after) => after,
+        Err(problems) => {
+            let _ = undo();
+            return Err(("weave_unreadable", problems));
+        }
+    };
+    if persons_settings(&after) != persons_settings(before) {
+        let _ = undo();
+        return Err(("the_persons_setting", "bounds, dial and needs_me are the person's".into()));
+    }
+    let message = format!("weave {name}: the lead's proposal after {item}, accepted");
+    git_in(root, &["commit", "-q", "-m", &message, "--", &folder], None).map_err(refused)?;
+    Ok(after)
+}
+
+/// What only the person changes: the dial, the bounds, each agent's needs_me.
+fn persons_settings(f: &Folder) -> String {
+    let w = &f.weave;
+    let agents: Vec<(&str, bool)> =
+        f.agents.iter().map(|a| (a.name.as_str(), a.needs_me)).collect();
+    format!("{:?} {:?} {:?} {agents:?}", w.dial, w.bounds.new_work, w.bounds.send)
+}
+
+/// A git command in `root`, fed `input`: what it printed, or why it failed.
+fn git_in(root: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
     use std::io::Write;
-    let folder = format!(".fab7/weaves/{name}");
-    let git =
-        |args: &[&str]| std::process::Command::new("git").args(args).current_dir(root).output();
-    let mut apply = std::process::Command::new("git")
-        .args(["apply", "--index", "-"])
+    let mut child = std::process::Command::new("git")
+        .args(args)
         .current_dir(root)
         .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
-    if let Some(mut stdin) = apply.stdin.take() {
-        stdin.write_all(diff.as_bytes()).map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input.unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
     }
-    let applied = apply.wait_with_output().map_err(|e| e.to_string())?;
-    if !applied.status.success() {
-        return Err(String::from_utf8_lossy(&applied.stderr).trim().to_string());
-    }
-    let message = format!("weave {name}: the lead's proposal after {item}, accepted");
-    let committed =
-        git(&["commit", "-q", "-m", &message, "--", &folder]).map_err(|e| e.to_string())?;
-    match committed.status.success() {
-        true => Ok(()),
-        false => Err(String::from_utf8_lossy(&committed.stderr).trim().to_string()),
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    match out.status.success() {
+        true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+        false => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
     }
 }
 
@@ -1495,13 +1550,21 @@ fn home_of(folder: &Path, name: &str) -> Option<PathBuf> {
 /// The weave's folder, read; its problems, one per line, when it does not.
 fn read_folder(root: &Path, name: &str, harnesses: &[String]) -> Result<Folder, String> {
     let dir = root.join(".fab7/weaves").join(name);
-    let weave_md = std::fs::read_to_string(dir.join("weave.md")).unwrap_or_default();
+    let regular = std::fs::symlink_metadata(dir.join("weave.md")).is_ok_and(|m| m.is_file());
+    let weave_md = match regular {
+        true => std::fs::read_to_string(dir.join("weave.md")).unwrap_or_default(),
+        false => String::new(),
+    };
     let mut agents: Vec<(String, String)> = std::fs::read_dir(dir.join("agents"))
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| {
             let file = e.file_name().to_string_lossy().to_string();
+            // A link could point anywhere; only the folder's own files read.
+            if !std::fs::symlink_metadata(e.path()).ok()?.is_file() {
+                return None;
+            }
             let text = std::fs::read_to_string(e.path()).ok()?;
             file.ends_with(".md").then_some((file, text))
         })
@@ -2823,5 +2886,14 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn a_proposal_with_a_link_a_mode_or_another_repo_file_is_refused() {
+        let link = "diff --git a/.fab7/weaves/demo/agents/x.md b/.fab7/weaves/demo/agents/x.md\n\
+                    new file mode 120000\n--- /dev/null\n+++ b/.fab7/weaves/demo/agents/x.md\n@@ -0,0 +1 @@\n+/etc/passwd\n";
+        assert_eq!(super::check_diff(link, "demo").unwrap_err().0, "not_a_diff");
+        let renamed = "diff --git a/.fab7/weaves/demo/weave.md b/src/x\nsimilarity index 100%\nrename from .fab7/weaves/demo/weave.md\nrename to src/x\n";
+        assert_eq!(super::check_diff(renamed, "demo").unwrap_err().0, "not_a_diff");
     }
 }
