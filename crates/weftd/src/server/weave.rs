@@ -36,6 +36,14 @@ pub(super) struct Running {
     /// it has staged.
     pub staged: Vec<Staged>,
     pub next_staged: usize,
+    /// Steps waiting for a working agent pane to end, oldest first.
+    pub queued: Vec<Staged>,
+    /// Steps RingFrame is compiling now.
+    pub compiling: usize,
+    /// Agent panes whose last step was reported, and since when.
+    pub idle: Vec<(u32, std::time::Instant)>,
+    /// Agent panes the person typed in: never closed for being idle.
+    pub typed_in: Vec<u32>,
 }
 
 /// A lead's step the gate stopped for the person's Send.
@@ -157,13 +165,26 @@ impl Session {
             None => None,
         };
         let steps = item.map(|i| i.steps.len() + i.in_flight);
-        let gate = weft_core::weave::gate(&running.folder.weave, a, steps);
-        if let weft_core::weave::Gate::Staged(why) = gate {
-            let item = item.map(|i| i.id.clone());
-            let staged = Staged { id: String::new(), agent: agent.into(), item, from, text, why };
-            return self.stage_step(at, weave, staged);
+        let gate = weft_core::weave::gate(&running.folder.weave, a, steps, working(running));
+        let item = item.map(|i| i.id.clone());
+        let held = |why| Staged { id: String::new(), agent: agent.into(), item, from, text, why };
+        match gate {
+            weft_core::weave::Gate::Staged(why) => self.stage_step(at, weave, held(why)),
+            weft_core::weave::Gate::Queued => {
+                let p = &mut self.projects[at];
+                let running = &mut p.weaves[weave];
+                let queued = held("agents");
+                let answer = serde_json::json!({"item": queued.item, "step": null,
+                                                "state": "queued", "why": "agents"});
+                running.queued.push(queued);
+                keep(&p.root, running);
+                Answer::Ok(answer)
+            }
+            weft_core::weave::Gate::Sent => {
+                let Staged { agent, item, from, text, .. } = held("");
+                self.send_step((client, call_id), (at, weave), &agent, (from, item), text, false)
+            }
         }
-        self.send_step((client, call_id), (at, weave), agent, (from, after), text, false)
     }
 
     /// Compile a step as the lead's Ask and type it, as [`Self::ask_agent`]
@@ -218,8 +239,11 @@ impl Session {
                 }
             },
         };
+        let running = &mut self.projects[at].weaves[weave];
+        running.compiling += 1;
+        running.idle.retain(|(p, _)| *p != pane);
         if let Some(i) = item_at {
-            self.projects[at].weaves[weave].items[i].in_flight += 1;
+            running.items[i].in_flight += 1;
         }
         let mut send = typed_into(pane, &name, "");
         (send.what, send.payload, send.how) =
@@ -333,13 +357,11 @@ impl Session {
         let Stepped { project: at, weave, agent, from, item, mut send, started, compiled, .. } =
             stepped;
         let pane = send.pane;
-        if let Some(found) = self.projects[at]
-            .weaves
-            .iter_mut()
-            .find(|w| w.name == weave)
-            .and_then(|w| w.items.iter_mut().find(|i| Some(&i.id) == item.as_ref()))
-        {
-            found.in_flight = found.in_flight.saturating_sub(1);
+        if let Some(running) = self.projects[at].weaves.iter_mut().find(|w| w.name == weave) {
+            running.compiling = running.compiling.saturating_sub(1);
+            if let Some(found) = running.items.iter_mut().find(|i| Some(&i.id) == item.as_ref()) {
+                found.in_flight = found.in_flight.saturating_sub(1);
+            }
         }
         let ask = match compiled {
             Ok(ask) => ask,
@@ -484,6 +506,10 @@ impl Session {
             cards: Vec::new(),
             staged: Vec::new(),
             next_staged: 0,
+            queued: Vec::new(),
+            compiling: 0,
+            idle: Vec::new(),
+            typed_in: Vec::new(),
         };
         keep(&self.projects[at].root, &running);
         self.projects[at].weaves.push(running);
@@ -572,7 +598,48 @@ impl Session {
         };
         append_mail(&p.root, &running.name, &mail);
         running.mail.push(mail);
+        running.idle.push((pane, std::time::Instant::now()));
         keep(&p.root, running);
+        self.start_queued(at, weave);
+    }
+
+    /// Send what is queued while fewer than `limits.agents` panes work.
+    fn start_queued(&mut self, at: usize, weave: usize) {
+        loop {
+            let running = &mut self.projects[at].weaves[weave];
+            let limit = running.folder.weave.limits.agents as usize;
+            if running.queued.is_empty() || working(running) >= limit {
+                return;
+            }
+            let Staged { agent, item, from, text, .. } = running.queued.remove(0);
+            self.send_step(NOBODY, (at, weave), &agent, (from, item), text, false);
+        }
+    }
+
+    /// Close each weave's agent panes idle for [`IDLE_CLOSE`], but those the
+    /// person typed in: their conversations stay resumable.
+    pub(super) fn close_idle_weave_panes(&mut self, at: usize) {
+        let now = std::time::Instant::now();
+        let mut closing = Vec::new();
+        for running in &mut self.projects[at].weaves {
+            let idle = idle_to_close(&running.idle, &running.typed_in, now);
+            running.idle.retain(|(p, _)| !idle.contains(p));
+            closing.extend(idle);
+        }
+        for pane in closing {
+            self.close(at, pane);
+        }
+    }
+
+    /// The person typed in a pane: if a weave's agent runs there, it is never
+    /// closed for being idle.
+    pub(super) fn weave_typed_in(&mut self, at: usize, pane: u32) {
+        for running in &mut self.projects[at].weaves {
+            let theirs = running.items.iter().any(|i| i.steps.iter().any(|s| s.pane == pane));
+            if theirs && !running.typed_in.contains(&pane) {
+                running.typed_in.push(pane);
+            }
+        }
     }
 
     /// What the agent in this pane said last, from its harness's transcript.
@@ -681,6 +748,37 @@ fn append_mail(root: &Path, name: &str, m: &Mail) {
 
 fn unknown_item(item: &str) -> Answer {
     Answer::No("unknown_item", format!("{item} is no work item of this weave"))
+}
+
+/// Who waits for the answer to a step sent from the queue: no one.
+const NOBODY: (u64, u64) = (u64::MAX, 0);
+
+/// How long an agent pane may sit idle before it closes.
+const IDLE_CLOSE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// The idle panes to close now: idle for [`IDLE_CLOSE`], and not typed in.
+fn idle_to_close(
+    idle: &[(u32, std::time::Instant)],
+    typed_in: &[u32],
+    now: std::time::Instant,
+) -> Vec<u32> {
+    let due = |since: &std::time::Instant| now.duration_since(*since) >= IDLE_CLOSE;
+    idle.iter().filter(|(p, since)| due(since) && !typed_in.contains(p)).map(|(p, _)| *p).collect()
+}
+
+/// The weave's agent panes working: each with a step not yet reported, and
+/// each step being compiled.
+fn working(running: &Running) -> usize {
+    let mut panes: Vec<u32> = running
+        .items
+        .iter()
+        .flat_map(|i| &i.steps)
+        .filter(|s| !running.mail.iter().any(|m| m.step == s.ask))
+        .map(|s| s.pane)
+        .collect();
+    panes.sort();
+    panes.dedup();
+    panes.len() + running.compiling
 }
 
 /// The newest step typed into this pane: its item and its place.
@@ -862,8 +960,13 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
                                     "text": s.text, "why": s.why})
         })
         .collect();
+    let queued: Vec<_> = running
+        .into_iter()
+        .flat_map(|r| &r.queued)
+        .map(|s| serde_json::json!({"agent": s.agent, "item": s.item, "text": s.text}))
+        .collect();
     serde_json::json!({"weave": name, "lead": lead, "items": items, "staged": staged,
-                       "cards": cards})
+                       "queued": queued, "cards": cards})
 }
 
 /// Write the weave's state as it is now.
@@ -1498,5 +1601,50 @@ mod tests {
         states.sort();
         assert_eq!(states, ["sent", "staged"]);
         assert_eq!(d.state()["items"][&item]["state"], "stopped");
+    }
+
+    #[test]
+    fn past_the_agents_limit_a_step_queues_and_starts_when_one_ends() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "weft weave whenever");
+        let ask = |text: &str| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: text.into(),
+        };
+        let mut items = Vec::new();
+        for text in ["One.", "Two."] {
+            let sent = d.lead_verb(lead, ask(text)).unwrap();
+            assert_eq!(sent["state"], "sent");
+            items.push(sent["item"].as_str().unwrap().to_string());
+        }
+        let third = d.lead_verb(lead, ask("Three.")).unwrap();
+        assert_eq!((&third["state"], &third["why"]), (&"queued".into(), &"agents".into()));
+        assert_eq!(d.state()["queued"][0]["text"], "Three.");
+        assert_eq!(d.state()["items"].as_object().unwrap().len(), 2, "not started");
+
+        // One of the two ends its turn: the third starts.
+        let first = d.state()["items"][&items[0]]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(first, "One.");
+        d.signal(d.hook(first, "helper-0", "turn_ended"));
+        until("the third starts", || d.state()["items"].as_object().unwrap().len() == 3);
+        assert_eq!(d.state()["queued"], serde_json::json!([]));
+        let started = d.state()["items"].as_object().unwrap().values().find_map(|i| {
+            let pane = i["steps"][0]["pane"].as_u64()? as u32;
+            (pane != first
+                && !items.iter().any(|id| d.state()["items"][id]["steps"][0]["pane"] == pane))
+            .then_some(pane)
+        });
+        d.typed(started.expect("a new pane"), "Three.");
+    }
+
+    #[test]
+    fn an_idle_pane_closes_after_its_time_unless_the_person_typed_in_it() {
+        let now = std::time::Instant::now();
+        let long = now - super::IDLE_CLOSE;
+        let idle = [(3, long), (4, long), (5, now)];
+        assert_eq!(super::idle_to_close(&idle, &[4], now), [3], "4 was typed in; 5 is fresh");
     }
 }

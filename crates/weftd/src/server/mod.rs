@@ -2432,6 +2432,7 @@ impl Session {
             self.type_what_started(at);
             self.nothing_received(at);
             self.look_at_judges(at);
+            self.close_idle_weave_panes(at);
             if self.projects[at].ledger.refresh() {
                 let board = self.board_of(at);
                 self.clients.broadcast(at, &board);
@@ -2903,6 +2904,7 @@ impl Session {
                 }
                 if let Some(at) = self.project_of(client) {
                     self.answered(at, pane);
+                    self.weave_typed_in(at, pane);
                 }
             }
             Call::Say { pane, text } => {
@@ -2912,6 +2914,7 @@ impl Session {
                     slot.follow(client);
                 }
                 self.answered(at, pane);
+                self.weave_typed_in(at, pane);
                 return Ok(self.say(at, pane, text));
             }
             Call::StartAgent { harness, spec, session } => {

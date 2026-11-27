@@ -228,12 +228,15 @@ fn parse_duration(text: &str) -> Option<Duration> {
 pub enum Gate {
     /// `new_work`, `needs_me`, `steps_per_item`, `propose` or `bounds`.
     Staged(&'static str),
+    /// `limits.agents` panes are working: it starts when one ends.
+    Queued,
     Sent,
 }
 
 /// The person's bounds on a lead's step to `agent`, checked in order.
-/// `item_steps` is how many steps the item has, none for a new item.
-pub fn gate(weave: &Weave, agent: &Agent, item_steps: Option<usize>) -> Gate {
+/// `item_steps` is how many steps the item has, none for a new item;
+/// `working`, how many of the weave's agent panes are working.
+pub fn gate(weave: &Weave, agent: &Agent, item_steps: Option<usize>, working: usize) -> Gate {
     let route = agent.route.unwrap_or(Route::Direct);
     if item_steps.is_none() && weave.bounds.new_work == NewWork::Me {
         Gate::Staged("new_work")
@@ -245,6 +248,8 @@ pub fn gate(weave: &Weave, agent: &Agent, item_steps: Option<usize>) -> Gate {
         Gate::Staged("propose")
     } else if !weave.bounds.send.contains(&route) {
         Gate::Staged("bounds")
+    } else if working >= weave.limits.agents as usize {
+        Gate::Queued
     } else {
         Gate::Sent
     }
@@ -538,30 +543,37 @@ mod tests {
         // Bounds that send a goal, with the lead free to start work.
         (w.dial, w.bounds.new_work, w.bounds.send) =
             (Dial::Bounds, NewWork::Lead, vec![Route::Goal]);
-        assert_eq!(gate(&w, &builder, None), Gate::Sent, "within the bounds");
-        assert_eq!(gate(&w, &builder, Some(3)), Gate::Sent, "a step under the limit");
+        assert_eq!(gate(&w, &builder, None, 0), Gate::Sent, "within the bounds");
+        assert_eq!(gate(&w, &builder, Some(3), 0), Gate::Sent, "a step under the limit");
 
         w.bounds.new_work = NewWork::Me;
         assert_eq!(
-            gate(&w, &builder, None),
+            gate(&w, &builder, None, 0),
             Gate::Staged("new_work"),
             "1: new work is the person's"
         );
-        assert_eq!(gate(&w, &builder, Some(1)), Gate::Sent, "a later step is not new work");
+        assert_eq!(gate(&w, &builder, Some(1), 0), Gate::Sent, "a later step is not new work");
         builder.needs_me = true;
-        assert_eq!(gate(&w, &builder, Some(1)), Gate::Staged("needs_me"), "2");
+        assert_eq!(gate(&w, &builder, Some(1), 0), Gate::Staged("needs_me"), "2");
         builder.needs_me = false;
         assert_eq!(
-            gate(&w, &builder, Some(4)),
+            gate(&w, &builder, Some(4), 0),
             Gate::Staged("steps_per_item"),
             "3: four steps already"
         );
         w.dial = Dial::Propose;
-        assert_eq!(gate(&w, &builder, Some(1)), Gate::Staged("propose"), "4");
+        assert_eq!(gate(&w, &builder, Some(1), 0), Gate::Staged("propose"), "4");
         w.dial = Dial::Bounds;
         builder.route = Some(Route::Plan);
-        assert_eq!(gate(&w, &builder, Some(1)), Gate::Staged("bounds"), "5: plan is not in send");
+        assert_eq!(
+            gate(&w, &builder, Some(1), 0),
+            Gate::Staged("bounds"),
+            "5: plan is not in send"
+        );
         builder.route = None;
-        assert_eq!(gate(&w, &builder, Some(1)), Gate::Staged("bounds"), "5: no route is direct");
+        assert_eq!(gate(&w, &builder, Some(1), 0), Gate::Staged("bounds"), "5: no route is direct");
+        builder.route = Some(Route::Goal);
+        assert_eq!(gate(&w, &builder, Some(1), 2), Gate::Queued, "6: two of two working");
+        assert_eq!(gate(&w, &builder, Some(1), 1), Gate::Sent, "7");
     }
 }
