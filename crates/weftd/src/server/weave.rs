@@ -26,6 +26,25 @@ pub(super) struct Running {
     pub folder: Folder,
     /// Its work items, oldest first.
     pub items: Vec<Item>,
+    /// Every message for the lead, oldest first.
+    pub mail: Vec<Mail>,
+    /// The batch last typed into the lead, until its pane reports it.
+    pub batch: Option<String>,
+    /// What waits for the person: items said ready.
+    pub cards: Vec<serde_json::Value>,
+}
+
+/// A message for the lead: an agent's report, kept whole, typed trimmed.
+pub(super) struct Mail {
+    pub id: String,
+    /// `agent:<name>#<pane>`.
+    pub from: String,
+    pub item: String,
+    pub step: String,
+    pub text: String,
+    /// `queued`, `typed`, then `received` once the lead's pane reports the
+    /// batch it was in.
+    pub state: &'static str,
 }
 
 /// A work item: the unit of work its root step starts.
@@ -37,13 +56,15 @@ pub(super) struct Item {
     /// The agent's pane for it.
     pub pane: u32,
     pub steps: Vec<Step>,
+    /// `open`, `working` once a step arrived, `ready` once the lead says so.
+    pub state: &'static str,
 }
 
 pub(super) struct Step {
     pub ask: String,
     /// `sending`; then `delivered` once RingFrame says the pane received
     /// this Ask, `not_the_ask` when it received something else, or
-    /// `unproven` when RingFrame could not say.
+    /// `unproven` when RingFrame could not say; `reported` at its turn's end.
     pub state: &'static str,
 }
 
@@ -70,20 +91,18 @@ impl Session {
         token: Option<String>,
         verb: WeaveVerb,
     ) -> Answer {
-        if let WeaveVerb::Start { folder, name } = &verb {
-            return self.start_weave(client, Path::new(folder), name);
-        }
-        if let WeaveVerb::Stop { folder, name } = &verb {
-            return self.stop_weave(Path::new(folder), name);
-        }
-        let Some(lead) = self.lead_of(pane, token.as_deref()) else {
-            return not_a_lead();
-        };
-        match verb {
-            WeaveVerb::Ask { agent, from, text } => {
+        let lead = self.lead_of(pane, token.as_deref());
+        match (verb, lead) {
+            (WeaveVerb::Start { folder, name }, _) => {
+                self.start_weave(client, Path::new(&folder), &name)
+            }
+            (WeaveVerb::Stop { folder, name }, _) => self.stop_weave(Path::new(&folder), &name),
+            (_, None) => not_a_lead(),
+            (WeaveVerb::Ask { agent, from, text }, Some(lead)) => {
                 self.ask_agent((client, call_id), lead, &agent, from, text)
             }
-            _ => Answer::No("not_built", "this verb is not answered yet".into()),
+            (WeaveVerb::Ready { item, text }, Some(lead)) => self.ready(lead, &item, text),
+            (WeaveVerb::State { item, step }, Some(lead)) => self.weave_state(lead, item, step),
         }
     }
 
@@ -174,7 +193,8 @@ impl Session {
         let p = &mut self.projects[at];
         if let Some(running) = p.weaves.iter_mut().find(|w| w.name == weave) {
             let steps = vec![Step { ask: ask.clone(), state: "sending" }];
-            running.items.push(Item { id: ask.clone(), agent, from, pane, steps });
+            let state = "open";
+            running.items.push(Item { id: ask.clone(), agent, from, pane, steps, state });
             keep(&p.root, running);
         }
         Answer::Ok(serde_json::json!({"item": ask, "step": ask, "state": "sent"}))
@@ -192,9 +212,60 @@ impl Session {
                 Some(false) => "not_the_ask",
                 None => "unproven",
             };
+            if verdict == Some(true)
+                && let Some(item) =
+                    running.items.iter_mut().find(|i| i.steps.iter().any(|s| s.ask == ask))
+            {
+                item.state = "working";
+            }
             keep(&p.root, running);
             return;
         }
+    }
+
+    /// The item is ready for the person: a card for them.
+    fn ready(&mut self, (at, weave): (usize, usize), item: &str, text: String) -> Answer {
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        let Some(found) = running.items.iter_mut().find(|i| i.id == item) else {
+            return unknown_item(item);
+        };
+        found.state = "ready";
+        let card = format!("c-{}", running.cards.len() + 1);
+        let shown = serde_json::json!({"id": card, "kind": "ready", "item": item, "text": text});
+        running.cards.push(shown);
+        keep(&p.root, running);
+        Answer::Ok(serde_json::json!({"item": item, "card": card}))
+    }
+
+    /// The weave's state and its unread mail; an item's steps; or a step's
+    /// whole report.
+    fn weave_state(
+        &self,
+        (at, weave): (usize, usize),
+        item: Option<String>,
+        step: Option<String>,
+    ) -> Answer {
+        let running = &self.projects[at].weaves[weave];
+        let state = state_value(&running.name, Some(running));
+        if let Some(step) = step {
+            let report = running.mail.iter().rev().find(|m| m.step == step);
+            return match report {
+                Some(m) => Answer::Ok(serde_json::json!({"step": step, "reply": m.text})),
+                None => Answer::No("unknown_step", format!("no report of step {step} yet")),
+            };
+        }
+        if let Some(item) = item {
+            return match state["items"].get(&item) {
+                Some(found) => {
+                    Answer::Ok(serde_json::json!({"item": item, "steps": found["steps"]}))
+                }
+                None => unknown_item(&item),
+            };
+        }
+        let unread: Vec<_> =
+            running.mail.iter().filter(|m| m.state != "received").map(mail_value).collect();
+        Answer::Ok(serde_json::json!({"weave": state, "unread": unread}))
     }
 
     /// Open the lead's pane on its harness and type it the playbook once it
@@ -231,6 +302,9 @@ impl Session {
             received: false,
             folder,
             items: Vec::new(),
+            mail: Vec::new(),
+            batch: None,
+            cards: Vec::new(),
         };
         keep(&self.projects[at].root, &running);
         self.projects[at].weaves.push(running);
@@ -254,19 +328,105 @@ impl Session {
         Answer::Ok(serde_json::json!({"weave": name, "stopped": true}))
     }
 
-    /// A hook from a pane: the lead's first prompt received is its
-    /// playbook's receipt.
+    /// A hook from a pane. From the lead: the prompt it received proves its
+    /// playbook or the batch last typed, and its turn's end lets the next
+    /// batch be typed. From an item's agent: its turn's end is a report.
     pub(super) fn weave_heard(&mut self, at: usize, pane: u32, sent: &weft_core::signal::Sent) {
         let prompt = sent.prompt.as_deref().filter(|_| sent.forward.as_deref() == Some("prompt"));
-        let Some(prompt) = prompt else { return };
-        let p = &mut self.projects[at];
-        let Some(running) = p.weaves.iter_mut().find(|w| w.lead == pane && !w.received) else {
-            return;
-        };
-        if prompt.trim() == running.prompt.trim() {
-            running.received = true;
-            keep(&p.root, running);
+        let ended = matches!(sent.state.as_deref(), Some("turn_ended" | "ended"));
+        for weave in 0..self.projects[at].weaves.len() {
+            let running = &self.projects[at].weaves[weave];
+            if running.lead == pane {
+                if let Some(prompt) = prompt {
+                    self.lead_received(at, weave, prompt);
+                }
+            } else if ended && let Some(item) = running.items.iter().position(|i| i.pane == pane) {
+                self.report(at, weave, item);
+            }
+            self.deliver(at, weave);
         }
+    }
+
+    /// The prompt the lead's pane received: its playbook, or the batch last
+    /// typed into it.
+    fn lead_received(&mut self, at: usize, weave: usize, prompt: &str) {
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        if !running.received && prompt.trim() == running.prompt.trim() {
+            running.received = true;
+        } else if running.batch.as_deref().is_some_and(|b| b.trim() == prompt.trim()) {
+            running.batch = None;
+            for m in running.mail.iter_mut().filter(|m| m.state == "typed") {
+                m.state = "received";
+                append_mail(&p.root, &running.name, m);
+            }
+        } else {
+            return;
+        }
+        keep(&p.root, running);
+    }
+
+    /// The agent's turn ended: what it said last is a report to the lead.
+    fn report(&mut self, at: usize, weave: usize, item: usize) {
+        let p = &self.projects[at];
+        let (agent, pane) =
+            (p.weaves[weave].items[item].agent.clone(), p.weaves[weave].items[item].pane);
+        let text = self.last_reply_of(at, pane).unwrap_or_else(|| "(it said nothing)".into());
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        let found = &mut running.items[item];
+        let Some(step) = found.steps.last_mut() else { return };
+        step.state = "reported";
+        let mail = Mail {
+            id: format!("m-{}", running.mail.len() + 1),
+            from: format!("agent:{agent}#{pane}"),
+            item: found.id.clone(),
+            step: step.ask.clone(),
+            text,
+            state: "queued",
+        };
+        append_mail(&p.root, &running.name, &mail);
+        running.mail.push(mail);
+        keep(&p.root, running);
+    }
+
+    /// What the agent in this pane said last, from its harness's transcript.
+    fn last_reply_of(&self, at: usize, pane: u32) -> Option<String> {
+        use crate::harness::OnThisMachine;
+        let p = &self.projects[at];
+        let slot = p.panes.iter().find(|s| s.map.pane == pane)?;
+        let h = p.harnesses.find(&slot.map.harness)?;
+        let map = h.conversation.clone()?;
+        let session = &slot.map.session.as_ref()?.session;
+        let path =
+            crate::conversation::file(&map, &h.config_home(), session, slot.transcript.as_deref());
+        crate::conversation::last_reply(&map, path.as_deref())
+    }
+
+    /// Type what is queued for the lead as one batch, once its hooks say it
+    /// is at its input and the batch before was received.
+    fn deliver(&mut self, at: usize, weave: usize) {
+        let running = &self.projects[at].weaves[weave];
+        let lead = running.lead;
+        let queued: Vec<usize> =
+            (0..running.mail.len()).filter(|i| running.mail[*i].state == "queued").collect();
+        if queued.is_empty() || running.batch.is_some() {
+            return;
+        }
+        if crate::turns::may_type(self.pane_state(at, lead)).is_err() {
+            return;
+        }
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        let batch = batch_text(running, &queued);
+        for i in queued {
+            running.mail[i].state = "typed";
+            append_mail(&p.root, &running.name, &running.mail[i]);
+        }
+        running.batch = Some(batch.clone());
+        keep(&p.root, running);
+        let name = running.name.clone();
+        self.type_now(at, typed_into(lead, &name, &batch));
     }
 
     /// The project and the weave whose lead is this pane, with this pane's
@@ -290,6 +450,51 @@ fn playbook_commit(root: &Path, name: &str) -> String {
         .output();
     let commit = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     commit.ok().filter(|c| !c.is_empty()).unwrap_or_else(|| "uncommitted".into())
+}
+
+/// How much of a report the lead is typed; the rest is a `weft weave --step`
+/// away.
+const REPORT_CHARS: usize = 600;
+
+/// The queued mail, under one header, each report trimmed.
+fn batch_text(running: &Running, queued: &[usize]) -> String {
+    let mut text = format!("[weave {}] {} updates\n", running.name, queued.len());
+    for m in queued.iter().map(|i| &running.mail[*i]) {
+        let item = running.items.iter().find(|i| i.id == m.item);
+        let agent = item.map_or("an agent", |i| i.agent.as_str());
+        let from =
+            item.and_then(|i| i.from.as_deref()).map(|f| format!(" for {f}")).unwrap_or_default();
+        let said: String = m.text.trim().chars().take(REPORT_CHARS).collect();
+        let more = if m.text.trim().chars().count() > REPORT_CHARS { "…" } else { "" };
+        let said = said.replace('\n', "\n  ");
+        text.push_str(&format!(
+            "- {agent} finished {}{from}:\n  {said}{more} (full: weft weave --step {})\n",
+            m.step, m.step
+        ));
+    }
+    text
+}
+
+fn mail_value(m: &Mail) -> serde_json::Value {
+    serde_json::json!({"id": m.id, "from": m.from, "to": "lead", "kind": "report", "item": m.item,
+                       "step": m.step, "text": m.text, "state": m.state})
+}
+
+/// One line on the weave's `mail.jsonl`: a message, as it is now.
+fn append_mail(root: &Path, name: &str, m: &Mail) {
+    use std::io::Write;
+    let file = root.join(".fab7/weft/weave").join(name).join("mail.jsonl");
+    let mut line = mail_value(m).to_string();
+    line.push('\n');
+    let _ = std::fs::create_dir_all(file.parent().unwrap_or(root));
+    let opened = std::fs::OpenOptions::new().create(true).append(true).open(file);
+    if let Ok(mut f) = opened {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+fn unknown_item(item: &str) -> Answer {
+    Answer::No("unknown_item", format!("{item} is no work item of this weave"))
 }
 
 fn not_a_lead() -> Answer {
@@ -390,6 +595,12 @@ fn state_file(root: &Path, name: &str) -> PathBuf {
 }
 
 fn state_text(name: &str, running: Option<&Running>) -> String {
+    let mut text = serde_json::to_string_pretty(&state_value(name, running)).unwrap_or_default();
+    text.push('\n');
+    text
+}
+
+fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
     let lead = running
         .map(|r| serde_json::json!({"pane": r.lead, "since": r.since, "received": r.received}));
     let items: serde_json::Map<String, serde_json::Value> = running
@@ -402,14 +613,12 @@ fn state_text(name: &str, running: Option<&Running>) -> String {
                 .map(|s| serde_json::json!({"ask": s.ask, "state": s.state}))
                 .collect();
             let item = serde_json::json!({"agent": i.agent, "from": i.from, "pane": i.pane,
-                                          "steps": steps});
+                                          "state": i.state, "steps": steps});
             (i.id.clone(), item)
         })
         .collect();
-    let state = serde_json::json!({"weave": name, "lead": lead, "items": items});
-    let mut text = serde_json::to_string_pretty(&state).unwrap_or_default();
-    text.push('\n');
-    text
+    let cards = running.map(|r| r.cards.clone()).unwrap_or_default();
+    serde_json::json!({"weave": name, "lead": lead, "items": items, "cards": cards})
 }
 
 /// Write the weave's state as it is now.
@@ -447,6 +656,8 @@ mod tests {
         fn start() -> Self {
             crate::ringframe::tests::fixture_home();
             let dir = tempfile::tempdir().unwrap();
+            // SAFETY: nextest runs each test in a process of its own.
+            unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", dir.path().join("claude")) };
             let weft_dir = dir.path().join("weft");
             let weave = dir.path().join("proj/.fab7/weaves/demo");
             std::fs::create_dir_all(&weft_dir).unwrap();
@@ -534,6 +745,43 @@ mod tests {
         /// What the pane's script was typed, once it holds `done`.
         fn typed(&self, pane: u32, done: &str) -> String {
             read_when(&self.dir.path().join(format!("typed-{pane}")), |t| t.contains(done))
+        }
+
+        /// A Claude Code transcript whose last reply is `said`.
+        fn transcript(&self, session: &str, said: &str) -> String {
+            let file = self.dir.path().join(format!("claude/projects/p/{session}.jsonl"));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let line = serde_json::json!({"type": "assistant", "timestamp": "2026-11-27T10:00:00Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": said}]}});
+            std::fs::write(&file, format!("{line}\n")).unwrap();
+            file.display().to_string()
+        }
+
+        /// A hook from a pane Weft started, with its token.
+        fn hook(&self, pane: u32, session: &str, state: &str) -> weft_core::signal::Sent {
+            weft_core::signal::Sent {
+                pane: Some(pane),
+                token: Some(self.token(pane)),
+                harness: "claude-code".into(),
+                session: session.into(),
+                state: Some(state.into()),
+                ..Default::default()
+            }
+        }
+
+        /// The lead's verb, from its pane.
+        fn lead_verb(&mut self, lead: u32, verb: WeaveVerb) -> Result<serde_json::Value, String> {
+            let token = self.token(lead);
+            self.call(Call::Weave { pane: Some(lead), token: Some(token), verb })
+        }
+
+        /// Each message's state, as `mail.jsonl` says last.
+        fn mail_states(&self) -> std::collections::BTreeMap<String, String> {
+            let file = self.root.join(".fab7/weft/weave/demo/mail.jsonl");
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            let rows = text.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+            rows.map(|m| (m["id"].as_str().unwrap().into(), m["state"].as_str().unwrap().into()))
+                .collect()
         }
 
         fn ledger(&self) -> Vec<serde_json::Value> {
@@ -732,5 +980,76 @@ mod tests {
         let verb = WeaveVerb::Ask { agent: "nobody".into(), from: None, text: "Hi.".into() };
         let asked = d.call(Call::Weave { pane: Some(lead), token: Some(token), verb });
         assert_eq!(asked, Err("unknown_agent".into()));
+    }
+
+    #[test]
+    fn two_reports_while_the_lead_works_reach_it_as_one_batch_with_one_receipt() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        let playbook = d.typed(lead, "weft weave whenever");
+        let sent = weft_core::signal::Sent {
+            forward: Some("prompt".into()),
+            prompt: Some(playbook.trim().into()),
+            ..d.hook(lead, "lead-1", "working")
+        };
+        d.signal(sent);
+        let mut steps = Vec::new();
+        for words in ["First.", "Second."] {
+            let verb = WeaveVerb::Ask { agent: "helper".into(), from: None, text: words.into() };
+            steps.push(d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string());
+        }
+        for (n, step) in steps.iter().enumerate() {
+            let pane = d.state()["items"][step]["pane"].as_u64().unwrap() as u32;
+            d.typed(pane, ["First.", "Second."][n]);
+            let session = format!("helper-{n}");
+            let said = ["First done.", "Second done, at length."][n];
+            let transcript = d.transcript(&session, said);
+            let ended = weft_core::signal::Sent {
+                transcript: Some(transcript),
+                ..d.hook(pane, &session, "turn_ended")
+            };
+            d.signal(ended);
+        }
+        until("both reports are queued", || {
+            d.mail_states().values().filter(|s| *s == "queued").count() == 2
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let read = std::fs::read_to_string(d.dir.path().join(format!("typed-{lead}"))).unwrap();
+        assert!(!read.contains("updates"), "nothing typed while the lead works: {read}");
+
+        // The lead's turn ends: both reports, one batch.
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        let typed = d.typed(lead, "Second done, at length.");
+        let batch = &typed[typed.find("[weave demo] 2 updates").expect("one batch")..];
+        assert!(batch.contains("First done."), "{batch}");
+        assert!(batch.contains(&format!("(full: weft weave --step {})", steps[0])), "{batch}");
+        assert_eq!(typed.matches("updates").count(), 1, "{typed}");
+        let states = d.mail_states();
+        assert_eq!(states.values().filter(|s| *s == "typed").count(), 2, "{states:?}");
+
+        // One receipt: the lead's pane reports the batch.
+        let sent = weft_core::signal::Sent {
+            forward: Some("prompt".into()),
+            prompt: Some(batch.trim().into()),
+            ..d.hook(lead, "lead-1", "working")
+        };
+        d.signal(sent);
+        until("both are received", || d.mail_states().values().all(|s| s == "received"));
+
+        // A step's whole report, then the item ready for the person.
+        let verb = WeaveVerb::State { item: None, step: Some(steps[1].clone()) };
+        let whole = d.lead_verb(lead, verb).unwrap();
+        assert_eq!(whole["reply"], "Second done, at length.");
+        let verb = WeaveVerb::Ready { item: steps[0].clone(), text: "Done: first.".into() };
+        let card = d.lead_verb(lead, verb).unwrap()["card"].clone();
+        let state = d.state();
+        assert_eq!(state["items"][&steps[0]]["state"], "ready");
+        assert_eq!(state["cards"][0]["id"], card);
+        assert_eq!(
+            (&state["cards"][0]["kind"], &state["cards"][0]["item"]),
+            (&"ready".into(), &steps[0].clone().into())
+        );
+        let verb = WeaveVerb::Ready { item: "ask_nope".into(), text: "x".into() };
+        assert_eq!(d.lead_verb(lead, verb), Err("unknown_item".into()));
     }
 }
