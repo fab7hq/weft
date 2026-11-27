@@ -64,7 +64,8 @@ pub(super) struct Step {
     pub ask: String,
     /// `sending`; then `delivered` once RingFrame says the pane received
     /// this Ask, `not_the_ask` when it received something else, or
-    /// `unproven` when RingFrame could not say; `reported` at its turn's end.
+    /// `unproven` when RingFrame could not say; `reported` at its turn's end
+    /// once delivered.
     pub state: &'static str,
 }
 
@@ -376,7 +377,10 @@ impl Session {
         let running = &mut p.weaves[weave];
         let found = &mut running.items[item];
         let Some(step) = found.steps.last_mut() else { return };
-        step.state = "reported";
+        // Reported after it was proven; an unproven step stays unproven.
+        if step.state == "delivered" {
+            step.state = "reported";
+        }
         let mail = Mail {
             id: format!("m-{}", running.mail.len() + 1),
             from: format!("agent:{agent}#{pane}"),
@@ -973,6 +977,10 @@ mod tests {
         });
         until("the step is proven", || {
             d.state()["items"][&step]["steps"][0]["state"] == "delivered"
+        });
+        d.signal(d.hook(helper, "helper-1", "turn_ended"));
+        until("the proven step is reported", || {
+            d.state()["items"][&step]["steps"][0]["state"] == "reported"
         });
     }
 
