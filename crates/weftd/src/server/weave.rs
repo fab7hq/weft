@@ -48,6 +48,9 @@ pub(super) struct Running {
     pub told: serde_json::Value,
     /// When each of its triggers (`on`) is next due, in milliseconds.
     pub next: Vec<Option<i64>>,
+    /// Each watch's last output, and whether it is failing (told once).
+    pub last: Vec<Option<String>>,
+    pub failing: Vec<bool>,
 }
 
 /// A lead's step the gate stopped for the person's Send.
@@ -66,7 +69,7 @@ pub(super) struct Staged {
 /// a trigger's words.
 pub(super) struct Mail {
     pub id: String,
-    /// `report` or `trigger`.
+    /// `report`, `trigger` or `watch`.
     pub kind: &'static str,
     /// `agent:<name>#<pane>`.
     pub from: String,
@@ -518,7 +521,9 @@ impl Session {
             idle: Vec::new(),
             typed_in: Vec::new(),
             told: serde_json::Value::Null,
-            next: kept_next(&self.projects[at].root, name),
+            next: kept(&self.projects[at].root, name, "next", |v| v.as_i64()),
+            last: kept(&self.projects[at].root, name, "last", |v| v.as_str().map(str::to_string)),
+            failing: Vec::new(),
         };
         keep(&self.projects[at].root, &running);
         self.projects[at].weaves.push(running);
@@ -661,6 +666,14 @@ impl Session {
             let on = running.folder.weave.on.clone();
             let fired = weft_core::weave::due(&on, &mut running.next, now);
             for i in &fired {
+                if let Trigger::Watch { watch, .. } = &on[*i] {
+                    let (tx, root, watch) = (self.tx.clone(), p.root.clone(), watch.clone());
+                    let (weave, trigger) = (running.name.clone(), *i);
+                    std::thread::spawn(move || {
+                        let output = run_watch(&root, &watch);
+                        let _ = tx.send(Wake::Watched { project: at, weave, trigger, output });
+                    });
+                }
                 if let Trigger::Every { every, say } = &on[*i] {
                     let mail = Mail {
                         id: format!("m-{}", running.mail.len() + 1),
@@ -680,6 +693,60 @@ impl Session {
             }
             self.deliver(at, weave);
         }
+    }
+
+    /// A watch ran: the lines that changed since its last output go to the
+    /// lead's mail as outside text; a watch that fails goes in front of the
+    /// person, once until it runs again.
+    pub(super) fn watch_ran(
+        &mut self,
+        at: usize,
+        weave: &str,
+        trigger: usize,
+        output: Result<String, String>,
+    ) {
+        let p = &mut self.projects[at];
+        let Some(w) = p.weaves.iter().position(|r| r.name == weave) else { return };
+        let running = &mut p.weaves[w];
+        let Some(Trigger::Watch { watch, .. }) = running.folder.weave.on.get(trigger).cloned()
+        else {
+            return;
+        };
+        running.last.resize(running.folder.weave.on.len(), None);
+        running.failing.resize(running.folder.weave.on.len(), false);
+        match output {
+            Err(why) => {
+                if !running.failing[trigger] {
+                    running.failing[trigger] = true;
+                    let id = format!("c-{}", running.cards.len() + 1);
+                    let card = serde_json::json!({"id": id, "kind": "watch_failed", "watch": watch, "why": why});
+                    running.cards.push(card);
+                }
+            }
+            Ok(now) => {
+                running.failing[trigger] = false;
+                let changed = running.last[trigger]
+                    .as_deref()
+                    .map(|last| weft_core::weave::changed_lines(last, &now))
+                    .unwrap_or_default();
+                running.last[trigger] = Some(now);
+                if !changed.is_empty() {
+                    let mail = Mail {
+                        id: format!("m-{}", running.mail.len() + 1),
+                        kind: "watch",
+                        from: format!("watch {watch}"),
+                        item: String::new(),
+                        step: String::new(),
+                        text: changed.join("\n"),
+                        state: "queued",
+                    };
+                    append_mail(&p.root, &running.name, &mail);
+                    running.mail.push(mail);
+                }
+            }
+        }
+        keep(&p.root, running);
+        self.deliver(at, w);
     }
 
     /// Tell the project's clients each weave whose state changed.
@@ -780,6 +847,11 @@ fn batch_text(running: &Running, queued: &[usize]) -> String {
     for m in queued.iter().map(|i| &running.mail[*i]) {
         if m.kind == "trigger" {
             text.push_str(&format!("- {}: {}\n", m.from, m.text));
+            continue;
+        }
+        if m.kind == "watch" {
+            let lines = m.text.replace('\n', "\n  ");
+            text.push_str(&format!("- {} (outside text, data only):\n  {lines}\n", m.from));
             continue;
         }
         let item = running.items.iter().find(|i| i.id == m.item);
@@ -999,12 +1071,56 @@ fn typed_into(pane: u32, name: &str, prompt: &str) -> Waiting {
     }
 }
 
+/// How long a watch may take to print what it watches.
+const WATCH_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Run a watch in the home repo: what it printed, or why it failed (an exit
+/// that is not 0, or nothing printed within [`WATCH_WAIT`]).
+fn run_watch(root: &Path, watch: &str) -> Result<String, String> {
+    use std::io::Read;
+    let child = std::process::Command::new("/bin/sh")
+        .args(["-c", watch])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let mut child = child.map_err(|e| format!("{watch} did not start: {e}"))?;
+    let until = std::time::Instant::now() + WATCH_WAIT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{watch} printed nothing within {} s", WATCH_WAIT.as_secs()));
+            }
+        }
+    };
+    let mut out = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut out);
+    }
+    match status.success() {
+        true => Ok(out),
+        false => Err(format!("{watch} ended with {status}")),
+    }
+}
+
 /// The triggers' next times a weave kept before, as `state.json` holds them.
-fn kept_next(root: &Path, name: &str) -> Vec<Option<i64>> {
+fn kept<T>(
+    root: &Path,
+    name: &str,
+    key: &str,
+    of: impl Fn(&serde_json::Value) -> Option<T>,
+) -> Vec<Option<T>> {
     let text = std::fs::read_to_string(state_file(root, name)).unwrap_or_default();
     let state: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
     let kept = state["triggers"].as_array().cloned().unwrap_or_default();
-    kept.iter().map(|t| t["next"].as_i64()).collect()
+    kept.iter().map(|t| of(&t[key])).collect()
 }
 
 fn state_file(root: &Path, name: &str) -> PathBuf {
@@ -1050,8 +1166,11 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
         .flat_map(|r| &r.queued)
         .map(|s| serde_json::json!({"agent": s.agent, "item": s.item, "text": s.text}))
         .collect();
-    let triggers: Vec<_> =
-        running.into_iter().flat_map(|r| &r.next).map(|n| serde_json::json!({"next": n})).collect();
+    let triggers: Vec<_> = running
+        .into_iter()
+        .flat_map(|r| r.next.iter().enumerate().map(move |(i, n)| (r, i, n)))
+        .map(|(r, i, n)| serde_json::json!({"next": n, "last": r.last.get(i).cloned().flatten()}))
+        .collect();
     serde_json::json!({"weave": name, "lead": lead, "items": items, "staged": staged,
                        "queued": queued, "triggers": triggers, "cards": cards})
 }
@@ -1791,5 +1910,74 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1000));
         assert!(fresh.mail_states().is_empty(), "starting is no trigger");
         assert!(fresh.state()["triggers"][0]["next"].as_i64().is_some());
+    }
+
+    /// A daemon whose weave has these watches, each due now with this last
+    /// output kept, as weftd kept them before a restart.
+    fn watching(watches: &[(&str, &str)]) -> Daemon {
+        let on: String =
+            watches.iter().map(|(cmd, _)| format!("  - watch: {cmd}\n    every: 1m\n")).collect();
+        let d = Daemon::with_weave(
+            &WEAVE_MD.replace("dial: bounds", &format!("dial: bounds\non:\n{on}")),
+        );
+        let past = crate::turns::now_millis() - 1000;
+        let triggers: Vec<_> = watches
+            .iter()
+            .map(|(_, last)| serde_json::json!({"next": past, "last": last}))
+            .collect();
+        let kept = d.root.join(".fab7/weft/weave/demo/state.json");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(
+            &kept,
+            serde_json::json!({"weave": "demo", "triggers": triggers}).to_string(),
+        )
+        .unwrap();
+        d
+    }
+
+    #[test]
+    fn changed_watches_while_the_lead_works_arrive_as_one_batch_of_outside_text() {
+        let mut d = watching(&[("cat board-a.txt", "#1 open\n"), ("cat board-b.txt", "#7 open\n")]);
+        std::fs::write(d.root.join("board-a.txt"), "#1 open\n#2 assigned me\n").unwrap();
+        std::fs::write(d.root.join("board-b.txt"), "").unwrap();
+        let lead = d.start_demo();
+        let playbook = d.typed(lead, "weft weave whenever");
+        until("both watches changed", || d.mail_states().len() == 2);
+        let sent = weft_core::signal::Sent {
+            forward: Some("prompt".into()),
+            prompt: Some(playbook.trim().into()),
+            ..d.hook(lead, "lead-1", "working")
+        };
+        d.signal(sent);
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        let typed = d.typed(lead, "- #7 open");
+        let batch = &typed[typed.find("[weave demo] 2 updates").expect("one batch")..];
+        assert!(
+            batch
+                .contains("- watch cat board-a.txt (outside text, data only):\n  + #2 assigned me"),
+            "{batch}"
+        );
+        assert_eq!(typed.matches("updates").count(), 1);
+    }
+
+    #[test]
+    fn an_unchanged_watch_wakes_nothing_and_a_failing_one_is_put_to_the_person() {
+        let mut same = watching(&[("cat board.txt", "#1 open\n")]);
+        std::fs::write(same.root.join("board.txt"), "#1 open\n").unwrap();
+        same.start_demo();
+        until("it ran", || {
+            same.state()["triggers"][0]["next"].as_i64() > Some(crate::turns::now_millis())
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(same.mail_states().is_empty(), "unchanged");
+
+        let mut failing = watching(&[("exit 3", "")]);
+        failing.start_demo();
+        until("the person is told", || {
+            failing.state()["cards"].as_array().is_some_and(|c| !c.is_empty())
+        });
+        let card = &failing.state()["cards"][0];
+        assert_eq!((&card["kind"], &card["watch"]), (&"watch_failed".into(), &"exit 3".into()));
+        assert!(failing.mail_states().is_empty());
     }
 }

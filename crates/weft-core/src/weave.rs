@@ -284,6 +284,15 @@ pub fn due(triggers: &[Trigger], next: &mut Vec<Option<i64>>, now: i64) -> Vec<u
     fired
 }
 
+/// What changed between a watch's last output and this one, a line each:
+/// `+ ` for a line that came, `- ` for one that went. Nothing when the same.
+pub fn changed_lines(last: &str, now: &str) -> Vec<String> {
+    let (was, is): (Vec<&str>, Vec<&str>) = (last.lines().collect(), now.lines().collect());
+    let came = is.iter().filter(|l| !was.contains(l)).map(|l| format!("+ {l}"));
+    let went = was.iter().filter(|l| !is.contains(l)).map(|l| format!("- {l}"));
+    came.chain(went).collect()
+}
+
 /// What is wrong with a file of the folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
@@ -623,5 +632,16 @@ mod tests {
         assert!(due(&triggers, &mut kept, 15 * minute).is_empty());
         assert_eq!(due(&triggers, &mut kept, 20 * minute), [1]);
         assert_eq!(due(&triggers, &mut kept, 30 * minute), [0, 1], "both are due at 30");
+    }
+
+    #[test]
+    fn a_watch_says_only_the_lines_that_changed() {
+        let last = "#601 assigned me\n#593 comments 7\n";
+        assert!(changed_lines(last, last).is_empty(), "unchanged");
+        let now = "#601 assigned me\n#593 comments 8\n#610 new\n";
+        assert_eq!(
+            changed_lines(last, now),
+            ["+ #593 comments 8", "+ #610 new", "- #593 comments 7"]
+        );
     }
 }

@@ -398,6 +398,13 @@ enum Wake {
     Client(UnixStream),
     /// A lead's step, compiled by RingFrame or refused, ready to type.
     Stepped(Box<weave::Stepped>),
+    /// A weave's watch ran: what it printed, or why it failed.
+    Watched {
+        project: usize,
+        weave: String,
+        trigger: usize,
+        output: Result<String, String>,
+    },
     /// A client's connection ended, with or without saying Detach.
     Left(u64),
     Request {
@@ -1307,6 +1314,11 @@ impl Session {
                         self.end_job(job, ended);
                     }
                     self.clients.send_to(client, &answer.line(call_id));
+                }
+                Wake::Watched { project, weave, trigger, output } => {
+                    if !self.projects[project].closed {
+                        self.watch_ran(project, &weave, trigger, output);
+                    }
                 }
                 Wake::Stepped(stepped) => {
                     let (client, call_id) = (stepped.client, stepped.call_id);
