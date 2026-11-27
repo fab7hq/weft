@@ -255,7 +255,7 @@ impl Session {
         };
         let (pane, started) = match live {
             Some(pane) => (pane, false),
-            None => match self.start_for_in(client, at, &harness, &root.join(&a.repos[0])) {
+            None => match self.start_for_in(client, at, &harness, &work_folder(&root, a)) {
                 Some(pane) => (pane, true),
                 None => {
                     return Answer::No("not_started", format!("Weft could not start {harness}"));
@@ -1004,6 +1004,12 @@ fn earlier_reports(running: &Running, item: &Item) -> String {
     }
     text.push('\n');
     text
+}
+
+/// Where the agent's pane starts: its first repo, or the home repo when it
+/// names none.
+fn work_folder(root: &Path, a: &weft_core::weave::Agent) -> PathBuf {
+    a.repos.first().map_or_else(|| root.to_path_buf(), |r| root.join(r))
 }
 
 /// Each repo the agent works in, by its path from the home repo, so
@@ -2146,5 +2152,22 @@ mod tests {
             d.state()["items"][&step]["steps"][0]["state"] == "delivered"
         });
         assert!(!other.join(".fab7").exists(), "nothing recorded in the other repo");
+    }
+
+    #[test]
+    fn an_agent_that_names_no_repo_works_in_the_home_repo() {
+        let root = Path::new("/home/me/work");
+        let mut a = weft_core::weave::read(
+            "w",
+            "---\nname: w\ndescription: d\nlead: self\n---\n",
+            &[("a.md", "---\nname: a\ndescription: d\nharness: codex\nrepos: []\n---\n")],
+            &["codex"],
+        )
+        .unwrap()
+        .agents
+        .remove(0);
+        assert_eq!(super::work_folder(root, &a), root);
+        a.repos = vec!["../other".into()];
+        assert_eq!(super::work_folder(root, &a), root.join("../other"));
     }
 }
