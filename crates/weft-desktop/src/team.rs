@@ -216,6 +216,17 @@ pub fn trigger_label(t: &Value) -> String {
     }
 }
 
+/// When a trigger comes next: in minutes within the hour, its time of day
+/// within a day, else in days.
+fn next_time(next: i64, now: i64, zone: i64) -> String {
+    let n = ((next - now).max(0) + 59_999) / 60_000;
+    match n {
+        0..60 => fill("team.next_in", &[("n", &n.to_string())]),
+        60..=1440 => fill("team.next_at", &[("time", &crate::tree_view::clock(next, zone))]),
+        _ => fill("team.next_in_days", &[("n", &((n + 1439) / 1440).to_string())]),
+    }
+}
+
 fn s(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_string()
 }
@@ -230,8 +241,9 @@ fn minutes(every: &str) -> String {
 
 impl Team {
     /// The team the daemon's view says, its work named by `title` (an item's
-    /// root Ask to its work's title), at `now` (milliseconds).
-    pub fn of(view: &Value, title: &dyn Fn(&str) -> Option<String>, now: i64) -> Team {
+    /// root Ask to its work's title), at `now` (milliseconds), `zone` the
+    /// Mac's distance from UTC.
+    pub fn of(view: &Value, title: &dyn Fn(&str) -> Option<String>, now: i64, zone: i64) -> Team {
         let name = s(&view["weave"]);
         let team = &view["team"];
         let running = view["running"].as_bool().unwrap_or(false);
@@ -362,10 +374,7 @@ impl Team {
                 let every = when(t["every"].as_str().unwrap_or_default());
                 let when = match (failed, t["next"].as_i64()) {
                     (true, _) => format!("■ {}", word("team.failed")),
-                    (false, Some(next)) if running => {
-                        let n = ((next - now).max(0) + 59_999) / 60_000;
-                        fill("team.next_in", &[("n", &n.to_string())])
-                    }
+                    (false, Some(next)) if running => next_time(next, now, zone),
                     _ => fill("team.every_short", &[("when", &every)]),
                 };
                 let label = match t["watch"].as_str() {
@@ -538,7 +547,7 @@ mod tests {
 
     #[test]
     fn a_running_team_shows_what_needs_you_with_its_acts_and_its_work() {
-        let team = Team::of(&delivery(), &titles, 0);
+        let team = Team::of(&delivery(), &titles, 0, 0);
         assert_eq!((team.standing, team.needs), (Standing::Working, 3));
         assert_eq!(
             team.head(),
@@ -584,7 +593,7 @@ mod tests {
 
     #[test]
     fn the_picture_says_what_starts_the_work_and_each_agents_state() {
-        let team = Team::of(&delivery(), &titles, 0);
+        let team = Team::of(&delivery(), &titles, 0, 0);
         let starts: Vec<(&str, &str)> =
             team.starts.iter().map(|s| (s.label.as_str(), s.when.as_str())).collect();
         assert_eq!(
@@ -616,6 +625,21 @@ mod tests {
     }
 
     #[test]
+    fn a_trigger_due_after_an_hour_says_its_time_and_one_days_off_says_the_days() {
+        let mut view = delivery();
+        let hour = 3_600_000;
+        view["team"]["on"] = json!([
+            {"watch": "tools/merges", "every": "5m", "next": 3 * 60_000},
+            {"every": "1d", "say": "the day's notes", "next": 9 * hour},
+            {"every": "7d", "say": "the week's notes", "next": 71 * hour}
+        ]);
+        // Now is midnight where the Mac is, two hours from UTC.
+        let team = Team::of(&view, &titles, 0, 2 * hour);
+        let when: Vec<&str> = team.starts.iter().map(|s| s.when.as_str()).collect();
+        assert_eq!(when, ["next in 3 min", "next at 11:00", "next in 3 days", "Ask"]);
+    }
+
+    #[test]
     fn healing_cards_offer_dismiss_and_open_and_turn_their_agents_amber() {
         let mut view = delivery();
         view["staged"] = json!([]);
@@ -632,7 +656,7 @@ mod tests {
              "diff": "--- a/agents/builder.md\n+++ b/agents/builder.md\n+Run the tests before you hand back.\n"}
         ]);
         view["agents"][0]["state"] = json!("stopped");
-        let team = Team::of(&view, &titles, 0);
+        let team = Team::of(&view, &titles, 0, 0);
         assert_eq!(team.standing, Standing::WaitsForYou);
         let rows: Vec<(&str, &str, &[RowAct])> =
             team.rows.iter().map(|r| (r.title.as_str(), r.about.as_str(), &r.acts[..])).collect();
@@ -687,7 +711,7 @@ mod tests {
                         "execution": {"title": "Codex"}, "output": {"expect": "release notes"}}],
             "items": {}, "staged": [], "cards": []
         });
-        let team = Team::of(&view, &titles, 0);
+        let team = Team::of(&view, &titles, 0, 0);
         assert_eq!(
             (team.title.as_str(), team.standing, team.lead.is_none()),
             ("release notes", Standing::Stopped, true)
@@ -728,7 +752,7 @@ mod tests {
             ],
             "the latest trial step of each; a lead's step is no trial's"
         );
-        let mut team = Team::of(&view, &titles, 0);
+        let mut team = Team::of(&view, &titles, 0, 0);
         team.mark_trial(&rows);
         assert_eq!(team.agents[1].state.clone().unwrap().0, "■ in the trial round");
         assert_eq!(team.agents[0].state.clone().unwrap().0, "● 2 working");

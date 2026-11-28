@@ -21,7 +21,7 @@ pub(super) fn model(props: &SheetProps, project: &Path, weave: &str) -> Option<T
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
-    Some(Team::of(view, &title, now))
+    Some(Team::of(view, &title, now, client.zone))
 }
 
 pub(super) fn colour(tone: Tone) -> &'static str {
@@ -108,8 +108,9 @@ fn line(text: impl Into<String>) -> Element {
 }
 
 /// The lead or an agent: its name, its app and state, what it hands back.
-/// Its box opens it.
-pub(super) fn node(n: &Node, width: Option<u32>) -> Element {
+/// Its box opens it. `stacked`, its state has a line of its own under the
+/// app, as New team draws the team it makes.
+pub(super) fn node(n: &Node, width: Option<u32>, stacked: bool) -> Element {
     let border = if n.waits() {
         palette::AMBER_BORDER
     } else if n.lead {
@@ -127,10 +128,19 @@ pub(super) fn node(n: &Node, width: Option<u32>) -> Element {
         .gap(4)
         .style("min-width", "0px")
         .child(line(n.app.clone()).font_mono().font_size(11).color(palette::MUTED));
-    if let Some((state, tone)) = &n.state {
-        d = d
-            .child(div().font_mono().font_size(11).color(palette::MUTED).text("·"))
-            .child(line(state.clone()).font_mono().font_size(11).color(colour(*tone)));
+    let state = n
+        .state
+        .as_ref()
+        .map(|(state, tone)| line(state.clone()).font_mono().font_size(11).color(colour(*tone)));
+    let mut under = None;
+    match state {
+        Some(state) if stacked => under = Some(state),
+        Some(state) => {
+            d = d
+                .child(div().font_mono().font_size(11).color(palette::MUTED).text("·"))
+                .child(state);
+        }
+        None => {}
     }
     let mut el = div()
         .layer(format!("node {}", n.name))
@@ -143,7 +153,8 @@ pub(super) fn node(n: &Node, width: Option<u32>) -> Element {
         .border(border)
         .font_size(13)
         .child(name)
-        .child(d);
+        .child(d)
+        .children(under);
     if !n.expect.is_empty() {
         el = el.child(line(format!("→ {}", n.expect)).font_size(12).color(palette::TEXT));
     }
@@ -154,8 +165,9 @@ pub(super) fn node(n: &Node, width: Option<u32>) -> Element {
 }
 
 /// The team's picture: what starts its work, its lead, and its agents two
-/// by two; a team of one agent has no lead.
-pub(super) fn picture(team: &Team) -> Element {
+/// by two; a team of one agent has no lead. `stacked`: each state on a line
+/// of its own ([`node`]).
+pub(super) fn picture(team: &Team, stacked: bool) -> Element {
     let mut starts = div().layer("what starts work").w(160).shrink_0().flex_col().gap(6);
     for s in &team.starts {
         let colour = if s.failed { palette::AMBER } else { palette::MUTED };
@@ -190,18 +202,18 @@ pub(super) fn picture(team: &Team) -> Element {
             for pair in team.agents.chunks(2) {
                 let mut row = div().self_stretch().flex_row().gap(6);
                 for a in pair {
-                    row = row.child(node(a, None));
+                    row = row.child(node(a, None, stacked));
                 }
                 if pair.len() == 1 {
                     row = row.child(div().flex_1());
                 }
                 grid = grid.child(row);
             }
-            pic = pic.child(node(lead, Some(200))).child(arrow()).child(grid);
+            pic = pic.child(node(lead, Some(200), stacked)).child(arrow()).child(grid);
         }
         None => {
             for a in &team.agents {
-                pic = pic.child(node(a, Some(220)));
+                pic = pic.child(node(a, Some(220), stacked));
             }
             pic = pic.child(div().flex_1());
         }
@@ -267,7 +279,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         let rows = team.rows.iter().map(|r| needs_you_row(props, r)).collect();
         pane = pane.child(label).child(boxed("needs you", rows));
     }
-    pane = pane.child(eyebrow(word("team.team_label"), 16)).child(picture(&team));
+    pane = pane.child(eyebrow(word("team.team_label"), 16)).child(picture(&team, false));
     if !team.work.is_empty() {
         let rows = team
             .work

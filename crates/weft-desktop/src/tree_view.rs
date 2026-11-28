@@ -699,7 +699,7 @@ fn render_section_header(layer: &str, title: &str) -> Element {
 /// stopped; then how many things need the person, or how it stands.
 fn render_team_row(project: &Path, view: &serde_json::Value, selected: bool) -> Element {
     use crate::team::{Standing, Team};
-    let team = Team::of(view, &|_| None, 0);
+    let team = Team::of(view, &|_| None, 0, 0);
     let (shape, colour) = match team.standing {
         Standing::Working => ("●", palette::TEAL),
         Standing::WaitsForYou => ("■", palette::AMBER),

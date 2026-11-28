@@ -198,7 +198,7 @@ fn your_team(props: &SheetProps, project: &Path, n: &NewTeam) -> Vec<Element> {
     let team = n.name.as_deref().and_then(|name| model(props, project, name));
     if let Some(mut team) = team {
         team.mark_trial(&rows);
-        out.push(picture(&team));
+        out.push(picture(&team, true));
     }
     if let Some(p) = n.problems.as_ref().and_then(|p| p.first()) {
         out.push(div().h(10).shrink_0());

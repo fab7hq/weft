@@ -435,6 +435,26 @@ fn a_team_that_is_not_running_starts_from_new_team() {
 }
 
 #[test]
+fn new_teams_picture_puts_each_state_on_its_own_line_and_the_team_screen_beside_the_app() {
+    let (_tmp, mut app, mut wire) = with_teams(vec![delivery()]);
+    // The builder's state, as a direct line of its box, or not.
+    let own_line = |el: &Element| {
+        let node = layer(el, "node builder").expect("the builder's box");
+        let state = "■ no news for 10 min";
+        assert!(texts(node).iter().any(|t| t == state), "{:?}", texts(node));
+        node.children.iter().any(|c| c.text.as_deref() == Some(state))
+    };
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    assert!(!own_line(&app.render()), "the team's screen: Claude Code · its state");
+    app.dispatch(TeamAct::Settings);
+    app.dispatch(TeamAct::ChangeWithAgent);
+    let (check, _) = next_weave(&mut app, &mut wire);
+    wire.answer(check, json!({"ok": true, "problems": []}));
+    pumped(&mut app, |a| a.team.new.as_ref().is_some_and(|n| n.problems.is_some()));
+    assert!(own_line(&app.render()), "New team ②: the app, then the state under it");
+}
+
+#[test]
 fn change_with_your_agent_opens_the_team_on_new_teams_second_step() {
     let (_tmp, mut app, mut wire) = with_teams(vec![delivery()]);
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });

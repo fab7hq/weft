@@ -46,7 +46,8 @@ impl WeftDesktopApp {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
-        Some(Team::of(view, &|item| self.item_title(root, item), now))
+        let zone = self.client(root).map_or(0, |c| c.zone);
+        Some(Team::of(view, &|item| self.item_title(root, item), now, zone))
     }
 
     fn weave_verb(&mut self, root: &Path, name: &str, verb: WeaveVerb) {
