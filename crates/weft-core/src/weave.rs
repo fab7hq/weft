@@ -252,6 +252,64 @@ pub fn hash(text: &str) -> String {
     Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// How many things a weave, as clients are shown it, puts in front of the
+/// person: each step staged for their Send, and each card.
+pub fn needs_you(view: &serde_json::Value) -> usize {
+    let count = |key: &str| view[key].as_array().map_or(0, Vec::len);
+    count("staged") + count("cards")
+}
+
+/// One of a weave's files with its frontmatter changed: each `(key, value)`
+/// set, a dotted key reaching into a mapping (`limits.agents_at_once`), or
+/// taken out with no value; and its body replaced when one is given. What
+/// it does not name stays as it was. None when the file has no frontmatter
+/// that reads.
+pub fn edit(
+    text: &str,
+    sets: &[(&str, Option<serde_json::Value>)],
+    body: Option<&str>,
+) -> Option<String> {
+    use yaml_serde::{Mapping, Value};
+    let (front, kept) = split(text)?;
+    let mut map: Value = match front.trim().is_empty() {
+        true => Value::Mapping(Mapping::new()),
+        false => yaml_serde::from_str(front).ok()?,
+    };
+    for (key, value) in sets {
+        let keys: Vec<&str> = key.split('.').collect();
+        let (last, path) = keys.split_last()?;
+        let mut at = &mut map;
+        for k in path {
+            let Value::Mapping(m) = at else { return None };
+            let k = Value::String(k.to_string());
+            if !m.get(&k).is_some_and(Value::is_mapping) {
+                m.insert(k.clone(), Value::Mapping(Mapping::new()));
+            }
+            at = m.get_mut(&k)?;
+        }
+        let Value::Mapping(m) = at else { return None };
+        let k = Value::String(last.to_string());
+        match value {
+            Some(v) => {
+                m.insert(k, yaml_serde::to_value(v).ok()?);
+            }
+            None => {
+                m.shift_remove(&k);
+            }
+        }
+    }
+    // A mapping emptied by what was taken out goes too.
+    if let Value::Mapping(m) = &mut map {
+        m.retain(|_, v| !v.as_mapping().is_some_and(Mapping::is_empty));
+    }
+    let front = yaml_serde::to_string(&map).ok()?;
+    let body = match body {
+        Some(b) => format!("\n{}\n", b.trim()),
+        None => kept.to_string(),
+    };
+    Some(format!("---\n{front}---\n{body}"))
+}
+
 /// Whether a weave's or an agent's name is one: lowercase letters, digits
 /// and `-`.
 pub fn is_name(name: &str) -> bool {
@@ -863,6 +921,48 @@ mod tests {
         assert!(due(&triggers, &mut kept, 15 * minute).is_empty());
         assert_eq!(due(&triggers, &mut kept, 20 * minute), [1]);
         assert_eq!(due(&triggers, &mut kept, 30 * minute), [0, 1], "both are due at 30");
+    }
+
+    #[test]
+    fn an_edit_sets_and_takes_out_keys_and_keeps_the_rest() {
+        let team = fixture!("software-delivery/team.md");
+        let sets = [
+            ("does", Some(serde_json::json!("Fixes the bugs on our board"))),
+            ("limits.agents_at_once", Some(serde_json::json!(3))),
+            ("you_decide", Some(serde_json::json!("within_limits"))),
+            ("defaults.model", None),
+        ];
+        let edited = edit(team, &sets, None).unwrap();
+        let folder =
+            read("software-delivery", &edited, &software_delivery().1, &HARNESSES).unwrap();
+        assert_eq!(folder.team.does, "Fixes the bugs on our board");
+        assert_eq!(folder.team.limits.agents_at_once, 3);
+        assert_eq!(folder.team.you_decide, YouDecide::WithinLimits);
+        let before = read("software-delivery", team, &software_delivery().1, &HARNESSES).unwrap();
+        assert_eq!(
+            (folder.team.on, folder.team.body),
+            (before.team.on, before.team.body),
+            "what it did not name stays"
+        );
+        assert_eq!(
+            edit(team, &[], None).map(|t| hash(&t)),
+            edit(&edit(team, &[], None).unwrap(), &[], None).map(|t| hash(&t))
+        );
+    }
+
+    #[test]
+    fn an_edit_replaces_the_body_and_drops_a_mapping_it_emptied() {
+        let text = "---\nname: w\ndoes: d\ndefaults:\n  harness: codex\n---\n\nOld words.\n";
+        let edited = edit(text, &[("defaults.harness", None)], Some("New words. ")).unwrap();
+        assert_eq!(edited, "---\nname: w\ndoes: d\n---\n\nNew words.\n");
+        assert_eq!(edit("no frontmatter", &[], None), None);
+    }
+
+    #[test]
+    fn a_weave_needs_you_for_each_staged_step_and_card() {
+        let view = serde_json::json!({"staged": [{"id": "w/st-1"}], "cards": [{"id": "w/c-1"}, {"id": "w/c-2"}]});
+        assert_eq!(needs_you(&view), 3);
+        assert_eq!(needs_you(&serde_json::json!({"running": false})), 0);
     }
 
     #[test]

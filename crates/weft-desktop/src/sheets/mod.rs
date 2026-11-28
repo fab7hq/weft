@@ -6,6 +6,7 @@ pub(crate) mod ask;
 mod eval;
 mod harnesses;
 mod menu;
+mod new_team;
 mod project;
 mod remote;
 mod ringframe;
@@ -13,6 +14,8 @@ mod seal;
 pub mod send_to;
 mod session;
 mod settings;
+mod team;
+mod team_settings;
 mod unit;
 mod updates;
 mod work;
@@ -87,6 +90,8 @@ pub struct SheetProps<'a> {
     pub remote_asked: bool,
     /// The machine's jobs, running or failed: Updates' and Remote's.
     pub machine_jobs: Vec<&'a crate::waiting::Progress>,
+    /// What a team's screens hold besides the daemon's view.
+    pub team: &'a crate::team_edit::TeamUi,
 }
 
 impl SheetProps<'_> {
@@ -150,5 +155,13 @@ fn sheet_of(props: &SheetProps) -> Element {
         ActiveSheet::Remote => remote::render(props),
         ActiveSheet::Settings { tab } => settings::render(props, *tab),
         ActiveSheet::ProjectSettings { project } => project::render(props, project),
+        ActiveSheet::Team { project, weave } => team::render(props, project, weave),
+        ActiveSheet::TeamSettings { project, weave } => {
+            team_settings::render(props, project, weave)
+        }
+        ActiveSheet::TeamAgent { project, weave, agent } => {
+            team_settings::render_agent(props, project, weave, agent)
+        }
+        ActiveSheet::NewTeam { project } => new_team::render(props, project),
     }
 }

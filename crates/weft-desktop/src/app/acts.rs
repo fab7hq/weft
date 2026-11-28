@@ -48,6 +48,7 @@ impl WeftDesktopApp {
             Action::Bar(a) => self.bar_act(a),
             Action::Sheet(a) => self.sheet_act(a),
             Action::Pane(a) => self.pane_act(a),
+            Action::Team(a) => self.team_act(a),
             Action::File(_) => {}
         }
         self.want_ask_sheet_at(std::time::Instant::now());
@@ -60,7 +61,7 @@ impl WeftDesktopApp {
         self.layout_menu_pane = None;
     }
 
-    fn why_not(&mut self, sentence: impl Into<String>) {
+    pub(super) fn why_not(&mut self, sentence: impl Into<String>) {
         self.bottom_bar = BottomBarState::WhyNot { sentence: sentence.into() };
     }
 

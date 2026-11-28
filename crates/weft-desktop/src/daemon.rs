@@ -322,6 +322,12 @@ pub enum Then {
     /// A yes that waits on the machine: said in the bar, and on its work's
     /// row, until its answer comes; a refusal is said where it was.
     Working(Working),
+    /// A team's verb (`new`, `check`, `test`, `start`, `stop`, `save`), for
+    /// the team `name`.
+    Weave {
+        name: String,
+        verb: &'static str,
+    },
 }
 
 impl Then {
@@ -561,6 +567,8 @@ pub struct ProjectClient {
     /// What RingFrame would not say for Settings, by what it was asked for:
     /// its reason. Not asked again until a Settings sheet opens.
     pub refused: HashMap<Then, String>,
+    /// The project's teams, running or not, as the daemon last said each.
+    pub weaves: Vec<Value>,
 }
 
 /// A daemon that speaks another protocol: another version of Weft.
@@ -638,6 +646,7 @@ impl ProjectClient {
             lost: false,
             read: HashMap::new(),
             refused: HashMap::new(),
+            weaves: Vec::new(),
         }
     }
 
@@ -780,6 +789,9 @@ impl ProjectClient {
         if let Some(panes) = opened.get("panes").and_then(weft_proto::panes_of) {
             self.panes = panes.into_iter().map(PaneView::of).collect();
             self.opened = true;
+        }
+        if let Some(weaves) = opened.get("weaves").and_then(Value::as_array) {
+            self.weaves = weaves.clone();
         }
         if let Some(units) = opened.get("units").cloned() {
             self.units = serde_json::from_value(units).unwrap_or_default();
@@ -1340,6 +1352,15 @@ impl ProjectClient {
                 self.unrecorded = unrecorded;
             }
             Event::Readiness { states } => self.readiness = states,
+            Event::Weave { state } => {
+                match self.weaves.iter_mut().find(|w| w["weave"] == state["weave"]) {
+                    Some(kept) => *kept = state,
+                    None => {
+                        self.weaves.push(state);
+                        self.weaves.sort_by(|a, b| a["weave"].as_str().cmp(&b["weave"].as_str()));
+                    }
+                }
+            }
             Event::Setup { view } => self.setup = serde_json::from_value(view).ok(),
             Event::Workspace { setup, gap } => (self.needs, self.gap) = (setup, gap),
             Event::Agents { panes, changed, gone, earlier, zone } => {
@@ -1449,6 +1470,23 @@ impl ProjectClient {
             draft: None,
         };
         self.tell(call, Then::Refusal)
+    }
+
+    /// One of a team's verbs, from the person: never a lead's.
+    pub fn weave(&mut self, verb: weft_proto::WeaveVerb, name: &str) -> Result<u64> {
+        let then = Then::Weave {
+            name: name.to_string(),
+            verb: match &verb {
+                weft_proto::WeaveVerb::New { .. } => "new",
+                weft_proto::WeaveVerb::Check { .. } => "check",
+                weft_proto::WeaveVerb::Test { .. } => "test",
+                weft_proto::WeaveVerb::Start { .. } => "start",
+                weft_proto::WeaveVerb::Stop { .. } => "stop",
+                weft_proto::WeaveVerb::Save { .. } => "save",
+                _ => "other",
+            },
+        };
+        self.tell(Call::Weave { pane: None, token: None, verb }, then)
     }
 
     /// Eval the work `unit` names, read by `start` when the person picked a

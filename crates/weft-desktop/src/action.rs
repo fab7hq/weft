@@ -13,6 +13,7 @@ pub enum Action {
     Sheet(SheetAct),
     Pane(PaneAct),
     File(FileAct),
+    Team(TeamAct),
 }
 
 /// Where the keyboard goes.
@@ -30,6 +31,8 @@ pub enum Focus {
     Setting,
     /// The Seal's question that takes the person's own words.
     SealWords,
+    /// One of a team's text fields.
+    Team(crate::team_edit::TeamField),
 }
 
 /// The top bar, `☰` and the window itself.
@@ -431,6 +434,66 @@ pub enum FileAct {
     },
 }
 
+/// A team's screens: the team, its settings, an agent, and New team. The
+/// team they act on is the one open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TeamAct {
+    /// A team's row in the tree: its screen.
+    Show {
+        project: PathBuf,
+        weave: String,
+    },
+    /// `+ New team` in a project.
+    New(PathBuf),
+    Settings,
+    /// An agent of the team, by its name.
+    Agent(String),
+    /// `‹` the team.
+    Back,
+    Stop,
+    Start,
+    /// An act of a NEEDS YOU row, by its id.
+    Row {
+        act: crate::team::RowAct,
+        id: String,
+    },
+    /// The open row's field: closed, or its words sent.
+    CloseRow,
+    SendRow,
+    /// YOU DECIDE: each step, or within limits.
+    EachStep(bool),
+    /// A pick's choices, opened or closed.
+    Pick(String),
+    /// A pick's choice taken: a value, or none.
+    Choose {
+        key: String,
+        value: Option<String>,
+    },
+    /// A switch: `starts_work` or `needs_me`.
+    Toggle(String),
+    /// How Weft asks the agent: a route, or Sense's best fit.
+    Route(Option<String>),
+    /// `+ Add` on a list (`skills`, `tools`, `mcp`, `on`), then what was typed.
+    Add(String),
+    CommitAdd,
+    Remove {
+        list: String,
+        at: usize,
+    },
+    EditPrompt,
+    ChangeRepo,
+    EditFiles,
+    Save,
+    Cancel,
+    /// New team: a template picked, or unpicked.
+    Template(String),
+    Next,
+    BackStep,
+    /// New team ②: the problem shown, fixed by the person's own agent.
+    Fix,
+    SayIt,
+}
+
 macro_rules! area {
     ($($t:ident => $v:ident),*) => {$(
         impl From<$t> for Action {
@@ -440,4 +503,4 @@ macro_rules! area {
         }
     )*};
 }
-area!(WindowAct => Window, TreeAct => Tree, BarAct => Bar, SheetAct => Sheet, PaneAct => Pane, FileAct => File);
+area!(WindowAct => Window, TreeAct => Tree, BarAct => Bar, SheetAct => Sheet, PaneAct => Pane, FileAct => File, TeamAct => Team);

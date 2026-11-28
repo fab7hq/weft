@@ -1,0 +1,284 @@
+//! New team (cards 20.4–20.6): ① what it should do, or a template; ② the
+//! team, its problems marked, changed by saying so; ③ ready, a trial round,
+//! how the person decides, then Start.
+
+use std::path::Path;
+
+use weft_core::words::{fill, word};
+
+use super::SheetProps;
+use super::team::{btn, model, picture};
+use super::team_settings::{problem_line, you_decide};
+use crate::action::{Focus, TeamAct};
+use crate::gpui::{Element, div, input_el, palette, textarea_el};
+use crate::team::title_of;
+use crate::team_edit::{NewTeam, TEMPLATES, TeamField};
+
+fn sec(text: &str, top: u32) -> Element {
+    div()
+        .self_stretch()
+        .style("padding", format!("{top}px 0 {}px", if top >= 20 { 8 } else { 6 }))
+        .font_mono()
+        .font_size(11)
+        .font_weight(600)
+        .color(palette::DIM)
+        .text(text.to_string())
+}
+
+fn foot(left: (&str, TeamAct), right: (&str, TeamAct)) -> Element {
+    div()
+        .self_stretch()
+        .flex_row()
+        .justify_end()
+        .items_center()
+        .gap(10)
+        .style("padding-top", "16px")
+        .child(btn(format!("btn {}", left.0), left.0, left.1, false, true))
+        .child(btn(format!("btn {}", right.0), right.0, right.1, true, true))
+}
+
+/// The column the steps without a picture are laid in.
+fn column(children: Vec<Element>) -> Element {
+    div().self_stretch().flex_1().flex_row().justify_center().child(
+        div()
+            .self_stretch()
+            .flex_col()
+            .style("width", "100%")
+            .style("max-width", "640px")
+            .children(children),
+    )
+}
+
+fn failed(n: &NewTeam) -> Option<Element> {
+    n.failed.as_ref().filter(|f| !f.is_empty()).map(|why| {
+        div()
+            .layer("failed")
+            .self_stretch()
+            .style("padding-top", "12px")
+            .font_size(13)
+            .color(palette::AMBER)
+            .text(why.clone())
+    })
+}
+
+/// One of READY's rows: ✓ and what holds, ■ and what does not, or what is
+/// still being done.
+fn ready_row(layer: &str, mark: Option<bool>, title: &str, under: &str) -> Element {
+    let (shape, colour) = match mark {
+        Some(true) => ("✓", palette::TEAL),
+        Some(false) => ("■", palette::AMBER),
+        None => ("", palette::DIM),
+    };
+    div()
+        .layer(layer.to_string())
+        .self_stretch()
+        .flex_row()
+        .items_center()
+        .gap(12)
+        .pad(11, 0)
+        .border_bottom(palette::LINE)
+        .child(div().w(16).shrink_0().font_size(15).color(colour).text(shape))
+        .child(
+            div()
+                .flex_1()
+                .style("min-width", "0px")
+                .flex_col()
+                .gap(2)
+                .child(div().font_size(15).text(title.to_string()))
+                .children(
+                    (!under.is_empty())
+                        .then(|| div().font_size(13).color(palette::MUTED).text(under.to_string())),
+                ),
+        )
+}
+
+pub(super) fn render(props: &SheetProps, project: &Path) -> Element {
+    let pane = div()
+        .layer("new team")
+        .flex_1()
+        .self_stretch()
+        .flex_col()
+        .style("min-width", "0px")
+        .style("overflow-y", "auto")
+        .style("padding", "16px 24px");
+    let Some(n) = props.team.new.as_ref() else { return pane };
+    let mut title = div()
+        .flex_1()
+        .flex_row()
+        .gap(6)
+        .items_baseline()
+        .child(div().font_size(18).font_weight(600).text(word("team.new_title")));
+    if let (Some(name), true) = (&n.name, n.step > 1) {
+        title = title
+            .child(div().font_size(18).color(palette::MUTED).text(format!("· {}", title_of(name))));
+    }
+    let head = div().self_stretch().flex_row().items_center().child(title).child(
+        div()
+            .font_mono()
+            .font_size(12)
+            .color(palette::MUTED)
+            .text(fill("team.step_of", &[("n", &n.step.to_string())])),
+    );
+    let pane = pane.child(head);
+    match n.step {
+        1 => pane.child(describe(props, n)),
+        2 => pane.children(your_team(props, project, n)),
+        _ => pane.child(start(n)),
+    }
+}
+
+/// ① What it should do, or where it starts from.
+fn describe(props: &SheetProps, n: &NewTeam) -> Element {
+    let field = textarea_el(Focus::Team(TeamField::Describe))
+        .layer("describe")
+        .self_stretch()
+        .h(96)
+        .pad(12, 12)
+        .bg(palette::SURFACE)
+        .border(palette::BLUE_BORDER)
+        .font_size(15)
+        .text(props.team.fields.describe.text().to_string());
+    let mut options = div().layer("start from").self_stretch().flex_row().gap(10);
+    for t in TEMPLATES {
+        let on = n.template.as_deref() == Some(t);
+        options = options.child(
+            div()
+                .layer(format!("template {t}"))
+                .on_click(TeamAct::Template(t.to_string()))
+                .flex_1()
+                .flex_col()
+                .gap(4)
+                .pad(12, 14)
+                .bg(if on { palette::SELECTED_BG } else { palette::SURFACE })
+                .border(if on { palette::BLUE_BORDER } else { palette::LINE })
+                .child(
+                    div()
+                        .font_size(15)
+                        .font_weight(600)
+                        .color(if on { palette::BLUE_BORDER } else { palette::TEXT })
+                        .text(word(&format!("team.template.{t}")).to_string()),
+                )
+                .child(
+                    div()
+                        .font_size(12)
+                        .color(palette::MUTED)
+                        .text(word(&format!("team.template.{t}.what")).to_string()),
+                ),
+        );
+    }
+    let mut children =
+        vec![sec(word("team.what_should"), 20), field, sec(word("team.or_start"), 20), options];
+    children.extend(failed(n));
+    // The foot sits at the column's end.
+    children.push(div().flex_1());
+    children.push(foot((word("act.cancel"), TeamAct::Cancel), (word("team.next"), TeamAct::Next)));
+    column(children)
+}
+
+/// ② The team, its problems marked, and a change said.
+fn your_team(props: &SheetProps, project: &Path, n: &NewTeam) -> Vec<Element> {
+    let mut out = vec![sec(word("team.your_team"), 18)];
+    let team = n.name.as_deref().and_then(|name| model(props, project, name));
+    if let Some(mut team) = team {
+        let problems = n.problems.clone().unwrap_or_default();
+        team.mark(&problems);
+        out.push(picture(&team));
+        if let Some(p) = problems.first() {
+            out.push(div().h(10).shrink_0());
+            out.push(
+                div()
+                    .layer("the problem")
+                    .self_stretch()
+                    .flex_row()
+                    .items_center()
+                    .gap(12)
+                    .pad(10, 14)
+                    .bg(palette::AMBER_BG)
+                    .border(palette::AMBER_BORDER)
+                    .child(
+                        div()
+                            .flex_1()
+                            .style("min-width", "0px")
+                            .flex_col()
+                            .gap(2)
+                            .child(
+                                div()
+                                    .font_size(15)
+                                    .text(p["why"].as_str().unwrap_or_default().to_string()),
+                            )
+                            .child(
+                                div()
+                                    .font_size(13)
+                                    .color(palette::MUTED)
+                                    .text(p["fix"].as_str().unwrap_or_default().to_string()),
+                            ),
+                    )
+                    .child(btn("btn Fix", word("team.fix"), TeamAct::Fix, false, true)),
+            );
+        }
+    }
+    out.push(div().h(16).shrink_0());
+    out.push(
+        div()
+            .layer("say a change")
+            .self_stretch()
+            .flex_row()
+            .gap(10)
+            .child(
+                input_el(Focus::Team(TeamField::Say))
+                    .flex_1()
+                    .h(34)
+                    .pad(0, 12)
+                    .bg(palette::SURFACE)
+                    .border(palette::LINE)
+                    .font_size(14)
+                    .placeholder(word("team.say_placeholder"))
+                    .text(props.team.fields.say.text().to_string()),
+            )
+            .child(btn("btn Say it", word("team.say_it"), TeamAct::SayIt, false, true)),
+    );
+    out.extend(failed(n));
+    out.push(div().flex_1());
+    out.push(foot((word("team.back"), TeamAct::BackStep), (word("team.next"), TeamAct::Next)));
+    out
+}
+
+/// ③ Ready, the trial round, how the person decides, and Start.
+fn start(n: &NewTeam) -> Element {
+    let checked = match &n.problems {
+        None => ready_row("checked", None, word("team.checking"), ""),
+        Some(p) if p.is_empty() => {
+            ready_row("checked", Some(true), word("team.in_place"), word("team.in_place_what"))
+        }
+        Some(p) => {
+            let first = &p[0];
+            ready_row(
+                "checked",
+                Some(false),
+                first["why"].as_str().unwrap_or_default(),
+                &problem_line(first),
+            )
+        }
+    };
+    let trial = match &n.trial {
+        None => None,
+        Some(Ok(v)) if v.is_null() => {
+            Some(ready_row("trial round", None, word("team.trial_starting"), ""))
+        }
+        Some(Ok(_)) => Some(ready_row(
+            "trial round",
+            Some(true),
+            word("team.trial_worked"),
+            word("team.trial_what"),
+        )),
+        Some(Err(why)) => Some(ready_row("trial round", Some(false), why, "")),
+    };
+    let mut children = vec![sec(word("team.ready_label"), 20), checked];
+    children.extend(trial);
+    children.push(sec(word("team.you_decide"), 20));
+    children.push(you_decide(n.each_step));
+    children.extend(failed(n));
+    children.push(div().flex_1());
+    children.push(foot((word("team.back"), TeamAct::BackStep), (word("act.start"), TeamAct::Next)));
+    column(children)
+}

@@ -18,6 +18,8 @@ pub mod panes_view;
 pub mod seal_dialog;
 pub mod sheets;
 pub mod skip_view;
+pub mod team;
+pub mod team_edit;
 pub mod terminal_input;
 pub mod terminal_view;
 pub mod text_field;

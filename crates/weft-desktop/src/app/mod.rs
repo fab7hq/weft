@@ -5,6 +5,7 @@
 mod acts;
 #[cfg(test)]
 pub(crate) mod seal_tests;
+mod team;
 #[cfg(test)]
 pub(crate) mod tests;
 // Named `tests.rs`, as every test file is, so it is read as tests.
@@ -145,6 +146,24 @@ pub enum ActiveSheet {
     },
     Updates,
     Remote,
+    /// A team's screen: what needs the person, the team, its work.
+    Team {
+        project: PathBuf,
+        weave: String,
+    },
+    TeamSettings {
+        project: PathBuf,
+        weave: String,
+    },
+    /// An agent of a team: its input, execution and output.
+    TeamAgent {
+        project: PathBuf,
+        weave: String,
+        agent: String,
+    },
+    NewTeam {
+        project: PathBuf,
+    },
 }
 
 /// Who reads an Eval, picked in its dialog. Picking another stages the
@@ -371,6 +390,8 @@ pub struct WeftDesktopApp {
     /// An Eval this window said yes to, by its project and work: its view
     /// opens by itself once its readers start.
     eval_view_wanted: Option<(PathBuf, String)>,
+    /// What the team's screens hold besides the daemon's view of the team.
+    pub team: crate::team_edit::TeamUi,
 }
 
 impl WeftDesktopApp {
@@ -442,6 +463,7 @@ impl WeftDesktopApp {
             running_since: HashMap::new(),
             remote_asked: None,
             eval_view_wanted: None,
+            team: Default::default(),
         };
         for p in app.state.open_projects.clone() {
             app.add_project(&p);
@@ -1503,8 +1525,10 @@ impl WeftDesktopApp {
                         view: self.state.settings.default_view,
                     });
                     let _ = self.save_state();
+                    self.team_started(root, pane as u32);
                 }
             }
+            (Then::Weave { name, verb }, answer) => self.weave_answered(root, &name, verb, answer),
             // A follow-up on rejected work starts from what its Eval found.
             (Then::Remedy { unit }, Ok(v)) => {
                 self.open_follow_up(
@@ -1992,10 +2016,35 @@ impl WeftDesktopApp {
     }
 
     /// Render the complete `weft-desktop` GPUI element tree.
+    /// What the tree's TEAMS show as open: a team, or New team in a
+    /// project, and the team New team is making, which it does not list.
+    fn tree_team(&self) -> crate::tree_view::TeamShown<'_> {
+        let new = self.team.new.as_ref();
+        match &self.active_sheet {
+            Some(
+                ActiveSheet::Team { project, weave }
+                | ActiveSheet::TeamSettings { project, weave }
+                | ActiveSheet::TeamAgent { project, weave, .. },
+            ) => crate::tree_view::TeamShown {
+                project: Some(project),
+                weave: Some(weave),
+                making: None,
+            },
+            Some(ActiveSheet::NewTeam { project }) => crate::tree_view::TeamShown {
+                project: Some(project),
+                weave: None,
+                making: new.and_then(|n| n.name.as_deref()),
+            },
+            _ => Default::default(),
+        }
+    }
+
     pub fn render(&self) -> Element {
         let projects = self.tree_projects();
         let harnesses = self.harnesses();
-        let needs_you = projects.iter().map(|p| p.project.needs).sum();
+        let teams_need: usize =
+            self.clients.iter().flat_map(|c| &c.weaves).map(weft_core::weave::needs_you).sum();
+        let needs_you = projects.iter().map(|p| p.project.needs).sum::<usize>() + teams_need;
         let updates_available = self.updates_available_count();
 
         let machine = self.machine_name();
@@ -2062,6 +2111,7 @@ impl WeftDesktopApp {
                 clients: &self.clients,
                 project_menu: self.project_menu.as_deref(),
                 done: self.done_rows(),
+                team: self.tree_team(),
             }));
         }
 
@@ -2126,6 +2176,7 @@ impl WeftDesktopApp {
                 running_since: &self.running_since,
                 remote_asked: self.remote_asked.is_some(),
                 machine_jobs: self.machine_jobs(),
+                team: &self.team,
             })
         });
         // Ask docks under the panes it is about; every other sheet takes the

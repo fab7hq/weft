@@ -71,6 +71,17 @@ pub struct TreeProps<'a> {
     pub project_menu: Option<&'a Path>,
     /// Done in the tree's place: its project and rows, when open.
     pub done: Option<(PathBuf, Vec<weft_core::done::Done>)>,
+    /// The team open, or New team.
+    pub team: TeamShown<'a>,
+}
+
+/// What TEAMS shows as open: a team of a project, or New team in it (no
+/// team), and the team New team is making, which it does not list yet.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TeamShown<'a> {
+    pub project: Option<&'a Path>,
+    pub weave: Option<&'a str>,
+    pub making: Option<&'a str>,
 }
 
 /// Render the `380px` left `Tree` panel.
@@ -204,6 +215,24 @@ pub fn render_tree(props: &TreeProps) -> Element {
         let client = props.clients.iter().find(|c| c.root == *root);
         let turbo = client.map_or(props.turbo, |c| c.turbo);
         let zone = client.map_or(0, |c| c.zone);
+        tree_el = tree_el.child(render_section_header("section TEAMS", words::word("team.teams")));
+        let here = props.team.project == Some(root.as_path());
+        for view in client.map(|c| &c.weaves[..]).unwrap_or_default() {
+            let name = view["weave"].as_str().unwrap_or_default();
+            if here && props.team.making == Some(name) {
+                continue;
+            }
+            let selected = here && props.team.weave == Some(name);
+            tree_el = tree_el.child(render_team_row(root, view, selected));
+        }
+        let new_selected = here && props.team.weave.is_none();
+        tree_el = tree_el.child(
+            row("row new team", 36, 32, new_selected)
+                .on_click(crate::action::TeamAct::New(root.clone()))
+                .child(
+                    div().font_size(13).color(palette::BLUE_BORDER).text(words::word("team.new")),
+                ),
+        );
         tree_el =
             tree_el.child(render_section_header("section AGENTS", words::word("tree.agents")));
         for a in &proj.agents.rows {
@@ -664,6 +693,40 @@ fn render_section_header(layer: &str, title: &str) -> Element {
         .bg(palette::SURFACE_ALT)
         .border_bottom(palette::LINE)
         .child(div().font_mono().font_weight(600).font_size(10).color(palette::DIM).text(title))
+}
+
+/// A team's row: ● working, ■ waiting for the person (its lead gone), ○
+/// stopped; then how many things need the person, or how it stands.
+fn render_team_row(project: &Path, view: &serde_json::Value, selected: bool) -> Element {
+    use crate::team::{Standing, Team};
+    let team = Team::of(view, &|_| None, 0);
+    let (shape, colour) = match team.standing {
+        Standing::Working => ("●", palette::TEAL),
+        Standing::WaitsForYou => ("■", palette::AMBER),
+        Standing::Stopped => ("○", palette::DIM),
+    };
+    let (said, said_colour) = match (team.needs, team.running) {
+        (n, _) if n > 0 => (format!("■ {n}"), palette::AMBER),
+        (_, true) => (
+            words::word("team.working").to_string(),
+            if selected { palette::TEAL } else { palette::DIM },
+        ),
+        _ => (words::word("team.stopped").to_string(), palette::DIM),
+    };
+    row(format!("row team {}", team.name), 36, 32, selected)
+        .on_click(crate::action::TeamAct::Show {
+            project: project.to_path_buf(),
+            weave: team.name.clone(),
+        })
+        .child(div().shrink_0().font_mono().font_size(11).color(colour).text(shape))
+        .child(
+            line(team.title)
+                .flex_1()
+                .font_size(13)
+                .font_weight(if selected { 600 } else { 400 })
+                .color(palette::TEXT),
+        )
+        .child(div().shrink_0().font_mono().font_size(11).color(said_colour).text(said))
 }
 
 /// The status an agent's row leads with: a circle while it runs, a square
