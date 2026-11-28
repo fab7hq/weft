@@ -1811,7 +1811,10 @@ fn commit_proposal(
         return Err(("the_persons_setting", why.into()));
     }
     let message = format!("weave {name}: the proposal after {item}, accepted");
-    git_in(root, &["commit", "-q", "-m", &message, "--", &folder], None).map_err(refused)?;
+    if let Err(why) = git_in(root, &["commit", "-q", "-m", &message, "--", &folder], None) {
+        let _ = undo();
+        return Err(refused(why));
+    }
     Ok(after)
 }
 
@@ -4113,6 +4116,33 @@ mod tests {
         assert_eq!(git(&root, &["rev-list", "--count", "HEAD"]), "2");
         assert!(std::fs::read_to_string(&helper).unwrap().ends_with("Reply in one line.\n"));
         assert_eq!(git(&root, &["status", "--porcelain"]), "");
+    }
+
+    #[test]
+    fn an_accept_whose_commit_fails_leaves_the_repo_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let weave = root.join(".fab7/weaves/demo");
+        std::fs::create_dir_all(weave.join("agents")).unwrap();
+        std::fs::write(weave.join("team.md"), TEAM_MD).unwrap();
+        std::fs::write(weave.join("agents/lead.md"), LEAD_MD).unwrap();
+        std::fs::write(weave.join("agents/helper.md"), HELPER_MD).unwrap();
+        git(&root, &["init", "-q"]);
+        git(&root, &["config", "user.name", "t"]);
+        git(&root, &["config", "user.email", "t@t"]);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "the weave"]);
+        let harnesses = vec!["claude-code".to_string()];
+        let before = super::read_folder(&root, "demo", &harnesses).unwrap();
+        // Every commit now fails, as a refusing pre-commit hook would.
+        git(&root, &["config", "commit.gpgsign", "true"]);
+        git(&root, &["config", "gpg.program", "false"]);
+
+        let one = "--- a/.fab7/weaves/demo/agents/helper.md\n+++ b/.fab7/weaves/demo/agents/helper.md\n\
+                   @@ -7,3 +7,4 @@\n   expect: OK\n ---\n Answer in one word.\n+Reply in one line.\n";
+        let refused = super::commit_proposal(&root, &before, one, "ask_1", &harnesses).unwrap_err();
+        assert_eq!(refused.0, "does_not_apply");
+        assert_eq!(git(&root, &["status", "--porcelain"]), "", "nothing staged or changed");
     }
 
     /// A team of one agent: its trigger made one item, in the agent's pane.
