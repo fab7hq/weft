@@ -71,6 +71,8 @@ pub(super) struct Running {
     /// That turn ending without a proposal ends it.
     pub proposed: Vec<String>,
     pub proposing: Option<(String, String)>,
+    /// A team of one has no lead: the pane its agent takes that turn in.
+    pub proposer: Option<u32>,
     /// Each watch's last output, and whether it is failing (told once).
     pub last: Vec<Option<String>>,
     pub failing: Vec<bool>,
@@ -196,17 +198,17 @@ impl Session {
                 self.save_weave(Path::new(&folder), &name, (&file, text, base))
             }
             (_, None) => not_a_lead(),
-            (WeaveVerb::Ask { .. } | WeaveVerb::Propose { .. }, Some((_, _, false))) => Answer::No(
+            (WeaveVerb::Ask { .. }, Some((_, _, false))) => Answer::No(
                 "no_lead_verbs",
                 "a team of one agent takes its work from its triggers; its agent may run \
-                 weft ready and weft weave"
+                 weft ready, weft weave and, after a Seal, weft propose"
                     .into(),
             ),
             (WeaveVerb::Ask { agent, from, after, text }, Some((at, w, true))) => {
                 self.ask_agent((client, call_id), (at, w), &agent, (from, after), text)
             }
             (WeaveVerb::Ready { item, text }, Some((at, w, _))) => self.ready((at, w), &item, text),
-            (WeaveVerb::Propose { diff }, Some((at, w, true))) => self.propose((at, w), diff),
+            (WeaveVerb::Propose { diff }, Some((at, w, _))) => self.propose((at, w), diff),
             (WeaveVerb::State { item, step }, Some((at, w, _))) => {
                 self.weave_state((at, w), item, step)
             }
@@ -749,6 +751,7 @@ impl Session {
             stalled: Vec::new(),
             proposed: Vec::new(),
             proposing: None,
+            proposer: None,
             next: kept(&self.projects[at].root, name, "next", |v| v.as_i64()),
             last: kept(&self.projects[at].root, name, "last", |v| v.as_str().map(str::to_string)),
             failing: Vec::new(),
@@ -786,7 +789,7 @@ impl Session {
         let ended = matches!(sent.state.as_deref(), Some("turn_ended" | "ended"));
         for weave in 0..self.projects[at].weaves.len() {
             let running = &self.projects[at].weaves[weave];
-            if running.lead == Some(pane) {
+            if running.lead == Some(pane) || running.proposer == Some(pane) {
                 if let Some(prompt) = prompt {
                     self.lead_received(at, weave, prompt);
                 }
@@ -833,6 +836,9 @@ impl Session {
         let Some((_, asked)) = &running.proposing else { return };
         if running.mail.iter().any(|m| &m.id == asked && m.state == "received") {
             running.proposing = None;
+            if let Some(pane) = running.proposer.take() {
+                running.idle.push((pane, std::time::Instant::now()));
+            }
         }
     }
 
@@ -1051,7 +1057,7 @@ impl Session {
                 });
                 keep(&p.root, running);
             }
-            if running.lead.is_none() || running.proposing.is_some() {
+            if running.proposing.is_some() {
                 continue;
             }
             let fresh = running.items.iter().find_map(|i| {
@@ -1083,8 +1089,8 @@ impl Session {
         }
     }
 
-    /// The lead's proposal, in its propose turn: checked, then put to the
-    /// person as a card.
+    /// The proposal of the lead, or a team of one's agent, in its propose
+    /// turn: checked, then put to the person as a card.
     fn propose(&mut self, (at, weave): (usize, usize), diff: String) -> Answer {
         let p = &mut self.projects[at];
         let running = &mut p.weaves[weave];
@@ -1096,6 +1102,9 @@ impl Session {
         };
         if let Err((code, why)) = check_diff(&diff, &running.name) {
             return Answer::No(code, why);
+        }
+        if let Err(why) = git_in(&p.root, &["apply", "--check", "-"], Some(&diff)) {
+            return Answer::No("does_not_apply", why);
         }
         running.proposing = None;
         let card = card_id(running);
@@ -1451,8 +1460,9 @@ impl Session {
     /// is at its input and the batch before was received.
     fn deliver(&mut self, at: usize, weave: usize) {
         let running = &self.projects[at].weaves[weave];
-        // With no lead the mail is the weave's record, typed to no one.
-        let Some(lead) = running.lead else { return };
+        // With no lead the mail is the weave's record, typed to no one, but
+        // the propose turn: that goes to its agent.
+        let Some(lead) = running.lead else { return self.propose_alone(at, weave) };
         let queued: Vec<usize> =
             (0..running.mail.len()).filter(|i| running.mail[*i].state == "queued").collect();
         if queued.is_empty() || running.batch.is_some() {
@@ -1474,15 +1484,60 @@ impl Session {
         self.type_now(at, typed_into(lead, &name, &batch));
     }
 
+    /// A team of one: its agent takes the propose turn in the sealed item's
+    /// pane, or, once that closed, in a new one told its prompt and the
+    /// item's reports first.
+    fn propose_alone(&mut self, at: usize, weave: usize) {
+        let running = &self.projects[at].weaves[weave];
+        let Some((id, asked)) = running.proposing.clone() else { return };
+        let Some(m) = running.mail.iter().position(|m| m.id == asked && m.state == "queued") else {
+            return;
+        };
+        let (Some(a), Some(item)) =
+            (running.folder.agents.first(), running.items.iter().find(|i| i.id == id))
+        else {
+            return;
+        };
+        let text = running.mail[m].text.clone();
+        let live = self.live_pane(at, item, &a.name);
+        let told = format!("{}\n\n{}{text}", a.body.trim(), earlier_reports(running, item));
+        let (harness, folder) =
+            (a.execution.harness.clone(), work_folder(&self.projects[at].root, a));
+        let (pane, words, started) = match live {
+            Some(pane) if crate::turns::may_type(self.pane_state(at, pane)).is_ok() => {
+                (pane, text, false)
+            }
+            Some(_) => return,
+            None => match self.start_for_in(NOBODY.0, at, &harness, &folder) {
+                Some(pane) => (pane, told, true),
+                None => {
+                    self.projects[at].weaves[weave].proposing = None;
+                    return;
+                }
+            },
+        };
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        running.mail[m].state = "typed";
+        append_mail(&p.root, &running.name, &running.mail[m]);
+        (running.batch, running.proposer) = (Some(words.clone()), Some(pane));
+        running.idle.retain(|(p, _)| *p != pane);
+        keep(&p.root, running);
+        let name = running.name.clone();
+        self.type_it(at, typed_into(pane, &name, &words), started);
+    }
+
     /// The project and the weave this pane may run verbs for, with this
     /// pane's token, and whether it is the weave's lead: the agent of a team
-    /// of one may run `ready` and `weave`, as a lead would.
+    /// of one may run `ready`, `weave` and, in its propose turn, `propose`.
     fn lead_of(&self, pane: Option<u32>, token: Option<&str>) -> Option<(usize, usize, bool)> {
         let (pane, token) = (pane?, token.filter(|t| !t.is_empty())?);
         self.projects.iter().enumerate().filter(|(_, p)| !p.closed).find_map(|(at, p)| {
             p.panes.iter().find(|s| s.map.pane == pane && s.token == token)?;
             let leads = |w: &Running| w.lead == Some(pane);
-            let its_own = |w: &Running| w.lead.is_none() && step_in(w, pane).is_some();
+            let its_own = |w: &Running| {
+                w.lead.is_none() && (step_in(w, pane).is_some() || w.proposer == Some(pane))
+            };
             let weave = p.weaves.iter().position(|w| leads(w) || its_own(w))?;
             Some((at, weave, p.weaves[weave].lead.is_some()))
         })
@@ -1755,7 +1810,7 @@ fn commit_proposal(
         let why = "you_decide, starts_work and needs_me are the person's";
         return Err(("the_persons_setting", why.into()));
     }
-    let message = format!("weave {name}: the lead's proposal after {item}, accepted");
+    let message = format!("weave {name}: the proposal after {item}, accepted");
     git_in(root, &["commit", "-q", "-m", &message, "--", &folder], None).map_err(refused)?;
     Ok(after)
 }
@@ -4058,6 +4113,86 @@ mod tests {
         assert_eq!(git(&root, &["rev-list", "--count", "HEAD"]), "2");
         assert!(std::fs::read_to_string(&helper).unwrap().ends_with("Reply in one line.\n"));
         assert_eq!(git(&root, &["status", "--porcelain"]), "");
+    }
+
+    /// A team of one agent: its trigger made one item, in the agent's pane.
+    fn alone() -> (Daemon, String, u32) {
+        let team_md = "---\nname: demo\ndoes: Checks on its own\non:\n\x20 - every: 1m\n    say: Check.\n---\n";
+        let mut d = Daemon::with_weave(team_md);
+        std::fs::remove_file(d.root.join(".fab7/weaves/demo/agents/lead.md")).unwrap();
+        let kept = d.root.join(".fab7/weft/weave/demo/state.json");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        let past = crate::turns::now_millis() - 1000;
+        let state = serde_json::json!({"weave": "demo", "triggers": [{"next": past}]});
+        std::fs::write(&kept, state.to_string()).unwrap();
+        let folder = d.folder();
+        d.verb(WeaveVerb::Start { folder, name: "demo".into() }).unwrap();
+        until("its item", || d.state()["items"].as_object().is_some_and(|i| i.len() == 1));
+        let items = d.state()["items"].clone();
+        let (item, first) = items.as_object().unwrap().iter().next().unwrap();
+        (d, item.clone(), first["steps"][0]["pane"].as_u64().unwrap() as u32)
+    }
+
+    #[test]
+    fn in_a_team_of_one_its_agent_takes_the_propose_turn_in_the_items_pane() {
+        let (mut d, item, pane) = alone();
+        d.signal(d.hook(pane, "alone-1", "turn_ended"));
+        seal(&d, "accepted", None, None);
+        let typed = d.typed(pane, "weft propose --file");
+        assert!(typed.contains(&format!("sealed item {item}")), "{typed}");
+        let one = "--- a/.fab7/weaves/demo/agents/helper.md\n+++ b/.fab7/weaves/demo/agents/helper.md\n\
+                   @@ -7,3 +7,4 @@\n   expect: OK\n ---\n Answer in one word.\n+Reply in one line.\n";
+        let card = d.lead_verb(pane, WeaveVerb::Propose { diff: one.into() }).unwrap();
+        assert!(card["card"].is_string(), "{card}");
+    }
+
+    #[test]
+    fn in_a_team_of_one_whose_pane_closed_a_new_pane_takes_the_propose_turn_once() {
+        let (mut d, item, pane) = alone();
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        d.call(Call::CloseAgent { pane }).unwrap();
+        seal(&d, "accepted", None, None);
+        let mail = d.root.join(".fab7/weft/weave/demo/mail.jsonl");
+        read_when(&mail, |t| t.contains("weft propose --file"));
+        // A new pane, told the agent's own prompt first.
+        let found = std::cell::Cell::new(None);
+        until("a new pane", || {
+            let files = std::fs::read_dir(d.dir.path()).unwrap();
+            found.set(files.flatten().find_map(|f| {
+                let name = f.file_name().into_string().ok()?;
+                let n: u32 = name.strip_prefix("typed-")?.parse().ok()?;
+                let text = std::fs::read_to_string(f.path()).ok()?;
+                (n != pane && text.contains("weft propose --file")).then_some(n)
+            }));
+            found.get().is_some()
+        });
+        let new = found.get().unwrap();
+        let typed = d.typed(new, "weft propose --file");
+        let turn = &typed[typed.find("Answer in one word.").expect("its prompt")..];
+        assert!(turn.contains(&format!("sealed item {item}")), "{turn}");
+
+        // A diff that would not apply is refused when proposed, not at Accept.
+        let corrupt = "--- a/.fab7/weaves/demo/agents/helper.md\n+++ b/.fab7/weaves/demo/agents/helper.md\n\
+                       @@ -7,3 +7,9 @@\n   expect: OK\n ---\n Answer in one word.\n+Reply in one line.\n";
+        let propose = |diff: &str| WeaveVerb::Propose { diff: diff.into() };
+        assert_eq!(d.lead_verb(new, propose(corrupt)), Err("does_not_apply".into()));
+
+        // Its turn received and ended with no proposal: that turn is over, and
+        // the pane, with no step of its own, runs no verbs.
+        let sent = weft_core::signal::Sent {
+            forward: Some("prompt".into()),
+            prompt: Some(turn.trim().into()),
+            ..d.hook(new, "alone-1", "working")
+        };
+        d.signal(sent);
+        until("received", || d.mail_states().values().any(|s| s == "received"));
+        d.signal(d.hook(new, "alone-1", "turn_ended"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while d.lead_verb(new, propose(corrupt)) != Err("not_a_lead".into()) {
+            assert!(Instant::now() < deadline, "its turn is over");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]
