@@ -152,7 +152,10 @@ pub fn allowed(call: &Call) -> bool {
         Call::StartAgent { .. } => true,
         Call::Act { act, .. } => {
             matches!(act.as_str(), "ask" | "follow_up" | "send" | "check" | "decide" | "undo")
+                || WEAVE_ACTS.contains(&act.as_str())
         }
+        // The person's weave verbs, never as a pane: a lead's are its own.
+        Call::Weave { pane: None, token: None, verb } => persons_verb(verb),
         // A device may send anyway only after weft remote said its agent is
         // not ready (protocol.rs).
         Call::Resolve { .. } => true,
@@ -189,6 +192,33 @@ pub fn allowed(call: &Call) -> bool {
         }
         _ => false,
     }
+}
+
+/// The person's answers to a weave's cards, by the card's id.
+pub const WEAVE_ACTS: [&str; 8] = [
+    "weave.send",
+    "weave.edit",
+    "weave.drop",
+    "weave.build",
+    "weave.change",
+    "weave.accept",
+    "weave.drop_proposal",
+    "weave.dismiss",
+];
+
+/// Whether a weave verb is the person's (start, stop, check, test, new and
+/// Save), not a lead's.
+pub fn persons_verb(verb: &weft_proto::WeaveVerb) -> bool {
+    use weft_proto::WeaveVerb as V;
+    matches!(
+        verb,
+        V::Start { .. }
+            | V::Stop { .. }
+            | V::Check { .. }
+            | V::Test { .. }
+            | V::New { .. }
+            | V::Save { .. }
+    )
 }
 
 /// How `weft remote` names itself to the daemon: only this client may publish
@@ -238,11 +268,55 @@ mod tests {
             Call::Detach,
             Call::Update { version: "0.2.1".into(), program: "/w/weft".into() },
             Call::StartAtLogin { on: true, program: "/w/weft".into(), path: String::new() },
+            Call::Weave {
+                pane: None,
+                token: None,
+                verb: weft_proto::WeaveVerb::Ask {
+                    agent: "a".into(),
+                    from: None,
+                    after: None,
+                    text: "go".into(),
+                },
+            },
+            Call::Weave {
+                pane: Some(1),
+                token: Some("t".into()),
+                verb: weft_proto::WeaveVerb::Stop { folder: "/p".into(), name: "w".into() },
+            },
+            Call::Act {
+                act: "weave.restart".into(),
+                unit: Some("w/c-1".into()),
+                pane: None,
+                text: None,
+                eval: None,
+                start: None,
+                draft: None,
+            },
         ];
         for call in never {
             assert!(!allowed(&call), "{call:?}");
         }
         let may = [
+            Call::Weave {
+                pane: None,
+                token: None,
+                verb: weft_proto::WeaveVerb::Save {
+                    folder: "/p".into(),
+                    name: "w".into(),
+                    file: "team.md".into(),
+                    text: String::new(),
+                    base: None,
+                },
+            },
+            Call::Act {
+                act: "weave.send".into(),
+                unit: Some("w/st-1".into()),
+                pane: None,
+                text: None,
+                eval: None,
+                start: None,
+                draft: None,
+            },
             Call::Attach { pane: 0, form: "screen".into() },
             Call::Input { pane: 0, bytes: b"1".to_vec() },
             Call::Resize { pane: 0, rows: 40, cols: 50 },

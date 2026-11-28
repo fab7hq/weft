@@ -234,6 +234,24 @@ fn parse_duration(text: &str) -> Option<Duration> {
     Some(Duration::from_secs(n * minutes * 60))
 }
 
+/// A duration as the folder writes one: in days, hours or minutes, the
+/// largest that is whole.
+pub fn duration_text(d: Duration) -> String {
+    let minutes = d.as_secs() / 60;
+    match minutes {
+        m if m > 0 && m % (24 * 60) == 0 => format!("{}d", m / (24 * 60)),
+        m if m > 0 && m % 60 == 0 => format!("{}h", m / 60),
+        m => format!("{m}m"),
+    }
+}
+
+/// A file's content hash, as a Save names the text it read: the SHA-256 of
+/// its bytes, in hex.
+pub fn hash(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Whether a weave's or an agent's name is one: lowercase letters, digits
 /// and `-`.
 pub fn is_name(name: &str) -> bool {
@@ -845,6 +863,19 @@ mod tests {
         assert!(due(&triggers, &mut kept, 15 * minute).is_empty());
         assert_eq!(due(&triggers, &mut kept, 20 * minute), [1]);
         assert_eq!(due(&triggers, &mut kept, 30 * minute), [0, 1], "both are due at 30");
+    }
+
+    #[test]
+    fn a_files_hash_is_the_sha256_of_its_bytes() {
+        assert_eq!(hash(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_ne!(hash("a\n"), hash("a"));
+    }
+
+    #[test]
+    fn a_duration_is_written_as_it_reads() {
+        for text in ["1m", "45m", "2h", "90m", "1d", "36h"] {
+            assert_eq!(duration_text(parse_duration(text).unwrap()), text);
+        }
     }
 
     #[test]

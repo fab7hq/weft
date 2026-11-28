@@ -49,6 +49,10 @@ impl Session {
 
     fn installed(&mut self, root: &Path) -> Installed {
         let at = self.project_at(root.to_path_buf());
+        self.installed_at(at)
+    }
+
+    fn installed_at(&self, at: usize) -> Installed {
         let p = &self.projects[at];
         let not_ready = p
             .readiness
@@ -67,6 +71,33 @@ impl Session {
                 .collect(),
             harnesses: p.harnesses.clone(),
             not_ready,
+        }
+    }
+
+    /// Read one weave's folder again, as clients are shown it.
+    pub(super) fn read_weave(&mut self, at: usize, name: &str) {
+        let installed = self.installed_at(at);
+        let on_path = |tool: &str| self.outside.on_path(tool);
+        let shown = shown(&installed, name, &on_path);
+        self.projects[at].weave_shown.folders.insert(name.to_string(), shown);
+    }
+
+    /// Read every weave folder of the project (each `.fab7/weaves/<name>/`
+    /// holding a `team.md`), as clients are shown them.
+    pub(super) fn read_weaves(&mut self, at: usize) {
+        let dir = self.projects[at].root.join(".fab7/weaves");
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| weft_core::weave::is_name(n))
+            .filter(|n| regular(&dir.join(n).join("team.md")))
+            .collect();
+        names.sort();
+        self.projects[at].weave_shown.folders.clear();
+        for name in names {
+            self.read_weave(at, &name);
         }
     }
 
@@ -169,6 +200,11 @@ impl Session {
                 return Answer::No("not_written", format!("{}: {e}", file.display()));
             }
         }
+        let root = weft_core::state::normalize_project_path(folder);
+        if let Some(at) = self.projects.iter().position(|p| !p.closed && p.root == root) {
+            self.read_weave(at, name);
+            self.tell_weaves(at);
+        }
         Answer::Ok(json!({"files": listed, "written": true}))
     }
 }
@@ -181,11 +217,164 @@ fn check(i: &Installed, name: &str) -> Value {
         Err(problems) => (problems, Vec::new()),
         Ok(folder) => checks(i, &folder),
     };
-    let listed: Vec<Value> = problems
+    json!({"ok": problems.is_empty(), "problems": problems_json(&problems), "watches": watches})
+}
+
+/// Each problem as `check` and Save say it.
+pub(super) fn problems_json(problems: &[Problem]) -> Vec<Value> {
+    problems
         .iter()
         .map(|p| json!({"file": p.file, "line": p.line, "check": p.check, "why": p.message, "fix": p.fix}))
+        .collect()
+}
+
+/// Whether a path is a regular file, not a link to one.
+pub(super) fn regular(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
+/// A weave's folder as clients are shown it: each file's text and hash,
+/// then its team and agents as they read, each agent's skills, tools and
+/// MCP servers said ready or not, or what keeps the folder from reading.
+fn shown(i: &Installed, name: &str, on_path: &dyn Fn(&str) -> bool) -> Value {
+    let files = folder_files(&i.root, name);
+    let listed: Vec<Value> = files
+        .iter()
+        .map(|(file, text)| json!({"file": file, "hash": weft_core::weave::hash(text), "text": text}))
         .collect();
-    json!({"ok": problems.is_empty(), "problems": listed, "watches": watches})
+    let ids: Vec<String> = i.harnesses.iter().map(|h| h.name.clone()).collect();
+    let (team, agents, problems) = match read_files(name, &files, &ids) {
+        Ok(folder) => {
+            let agents: Vec<Value> =
+                folder.agents.iter().map(|a| agent_json(i, name, a, on_path)).collect();
+            (team_json(&folder.team), agents, Vec::new())
+        }
+        Err(problems) => (Value::Null, Vec::new(), problems_json(&problems)),
+    };
+    json!({"folder": format!(".fab7/weaves/{name}"), "files": listed, "team": team,
+           "agents": agents, "problems": problems})
+}
+
+/// The weave's own files, `team.md` first, then `agents/*.md` by name, with
+/// their text: regular files only, since a link could point anywhere.
+pub(super) fn folder_files(root: &Path, name: &str) -> Vec<(String, String)> {
+    let dir = root.join(".fab7/weaves").join(name);
+    let team = Some(dir.join("team.md")).filter(|p| regular(p));
+    let mut files: Vec<(String, String)> = team
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| ("team.md".into(), t))
+        .into_iter()
+        .collect();
+    let mut agents: Vec<(String, String)> = std::fs::read_dir(dir.join("agents"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let file = e.file_name().to_string_lossy().to_string();
+            if !file.ends_with(".md") || !regular(&e.path()) {
+                return None;
+            }
+            Some((format!("agents/{file}"), std::fs::read_to_string(e.path()).ok()?))
+        })
+        .collect();
+    agents.sort();
+    files.extend(agents);
+    files
+}
+
+/// The folder read from these files' text, as [`folder_files`] lists them.
+pub(super) fn read_files(
+    name: &str,
+    files: &[(String, String)],
+    harnesses: &[String],
+) -> Result<Folder, Vec<Problem>> {
+    let team_md = files.iter().find(|(f, _)| f == "team.md").map_or("", |(_, t)| t.as_str());
+    let agents: Vec<(&str, &str)> =
+        files.iter().filter_map(|(f, t)| Some((f.strip_prefix("agents/")?, t.as_str()))).collect();
+    let ids: Vec<&str> = harnesses.iter().map(String::as_str).collect();
+    weft_core::weave::read(name, team_md, &agents, &ids)
+}
+
+fn team_json(t: &weft_core::weave::Team) -> Value {
+    let duration = weft_core::weave::duration_text;
+    let on: Vec<Value> = t
+        .on
+        .iter()
+        .map(|t| match t {
+            Trigger::Every { every, say } => json!({"every": duration(*every), "say": say}),
+            Trigger::Watch { every, watch } => json!({"every": duration(*every), "watch": watch}),
+        })
+        .collect();
+    let you_decide = match t.you_decide {
+        weft_core::weave::YouDecide::EachStep => "each_step",
+        weft_core::weave::YouDecide::WithinLimits => "within_limits",
+    };
+    let (d, l) = (&t.defaults, &t.limits);
+    json!({"name": t.name, "does": t.does, "you_decide": you_decide, "starts_work": t.starts_work,
+           "on": on,
+           "defaults": {"harness": d.harness, "model": d.model, "effort": d.effort, "skills": d.skills},
+           "limits": {"agents_at_once": l.agents_at_once, "steps_per_item": l.steps_per_item,
+                      "silent_after": duration(l.silent_after)},
+           "body": t.body})
+}
+
+/// An agent as clients show it: its three blocks, each of its inputs ready
+/// for every installed harness or not, with the fix and any guide.
+fn agent_json(i: &Installed, name: &str, a: &Agent, on_path: &dyn Fn(&str) -> bool) -> Value {
+    let file = format!("agents/{}.md", a.name);
+    let ready = |name: &str, problem: Option<Problem>, guides: Vec<String>| {
+        json!({"name": name, "ready": problem.is_none(), "fix": problem.map(|p| p.fix),
+               "guides": guides})
+    };
+    let skills: Vec<Value> = a
+        .input
+        .skills
+        .iter()
+        .map(|s| ready(s, skill_problem(i, &file, a, s), Vec::new()))
+        .collect();
+    let mcp: Vec<Value> = a
+        .input
+        .mcp
+        .iter()
+        .map(|server| {
+            let mut guides: Vec<String> =
+                mcp_missing(i, a, server).0.into_iter().map(|(_, g)| g).collect();
+            guides.dedup();
+            ready(server, mcp_problem(i, &file, a, server), guides)
+        })
+        .collect();
+    let tools: Vec<Value> = a
+        .input
+        .tools
+        .iter()
+        .map(|tool| {
+            let program = tool.split_whitespace().next().unwrap_or_default();
+            let found = match program.contains('/') {
+                true => {
+                    [i.root.join(program), i.root.join(".fab7/weaves").join(name).join(program)]
+                        .iter()
+                        .any(|p| p.is_file())
+                }
+                false => on_path(program),
+            };
+            let fix = format!("install {program}, or put it on PATH");
+            let problem = (!found).then(|| Problem::new("tools", &file, None, String::new(), fix));
+            ready(tool, problem, Vec::new())
+        })
+        .collect();
+    let e = &a.execution;
+    let title = i.harnesses.find(&e.harness).map_or(e.harness.as_str(), |h| h.title.as_str());
+    let route = e.route.map(|r| match r {
+        Route::Direct => "direct",
+        Route::Goal => "goal",
+        Route::Plan => "plan",
+    });
+    json!({"name": a.name, "role": a.is_lead().then_some("lead"), "does": a.does, "file": file,
+           "input": {"skills": skills, "tools": tools, "mcp": mcp},
+           "execution": {"harness": e.harness, "title": title, "model": e.model,
+                         "effort": e.effort, "route": route, "repos": e.repos,
+                         "needs_me": e.needs_me},
+           "output": {"expect": a.output.expect}, "body": a.body})
 }
 
 fn checks(i: &Installed, folder: &Folder) -> (Vec<Problem>, Vec<Value>) {
@@ -321,6 +510,25 @@ fn repo_dir(dirs: &[String]) -> Option<String> {
 /// the tables its harness file lists. Every harness is asked, as for skills;
 /// Weft writes no harness's MCP setup, so the fix is each one's guide.
 fn mcp_problem(i: &Installed, file: &str, a: &Agent, server: &str) -> Option<Problem> {
+    let (missing, mut read) = mcp_missing(i, a, server);
+    if missing.is_empty() {
+        return None;
+    }
+    read.dedup();
+    let titles: Vec<&str> = missing.iter().map(|(t, _)| t.as_str()).collect();
+    let why = format!(
+        "MCP server {server} is not set up in {}: it is in none of {}",
+        titles.join(", "),
+        read.join(", ")
+    );
+    let guides: Vec<String> = missing.iter().map(|(t, g)| format!("{t} {g}")).collect();
+    let fix = format!("set {server} up as each harness's guide says: {}", guides.join("; "));
+    Some(Problem::new("mcp", file, None, why, fix))
+}
+
+/// Each installed harness that has not set this MCP server up, by its title
+/// and its setup guide, and the files read to tell.
+fn mcp_missing(i: &Installed, a: &Agent, server: &str) -> (Vec<(String, String)>, Vec<String>) {
     let work = work_of(&i.root, a);
     let mut missing = Vec::new();
     let mut read = Vec::new();
@@ -342,19 +550,7 @@ fn mcp_problem(i: &Installed, file: &str, a: &Agent, server: &str) -> Option<Pro
             missing.push((h.title.clone(), mcp.guide.clone()));
         }
     }
-    if missing.is_empty() {
-        return None;
-    }
-    read.dedup();
-    let titles: Vec<&str> = missing.iter().map(|(t, _)| t.as_str()).collect();
-    let why = format!(
-        "MCP server {server} is not set up in {}: it is in none of {}",
-        titles.join(", "),
-        read.join(", ")
-    );
-    let guides: Vec<String> = missing.iter().map(|(t, g)| format!("{t} {g}")).collect();
-    let fix = format!("set {server} up as each harness's guide says: {}", guides.join("; "));
-    Some(Problem::new("mcp", file, None, why, fix))
+    (missing, read)
 }
 
 /// The keys of the table at `table` in a JSON or TOML file, by its

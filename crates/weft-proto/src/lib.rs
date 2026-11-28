@@ -246,6 +246,11 @@ pub enum WeaveVerb {
     /// The check, then a round in Propose: one read-only step for each
     /// agent, each watch once.
     Test { folder: String, name: String },
+    /// The person's new text of one of the weave's files, `team.md` or
+    /// `agents/<agent>.md`, written only when the file is still the one they
+    /// read (`base`, its hash; none for a new file) and the folder reads
+    /// with it. Never from a pane.
+    Save { folder: String, name: String, file: String, text: String, base: Option<String> },
 }
 
 impl WeaveVerb {
@@ -272,10 +277,13 @@ impl WeaveVerb {
             WeaveVerb::New { folder, name, template, self_lead, write } => json!({"verb": "new",
                 "folder": folder, "name": name, "template": template, "self": self_lead,
                 "write": write}),
+            WeaveVerb::Save { folder, name, file, text, base } => json!({"verb": "save",
+                "folder": folder, "name": name, "file": file, "text": text, "base": base}),
         }
     }
 
-    fn of(p: &Value) -> Option<Self> {
+    /// The verb a `weave` call's params name, as [`Call::Weave`] carries it.
+    pub fn of(p: &Value) -> Option<Self> {
         let s = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
         Some(match p.get("verb")?.as_str()? {
             "ask" => WeaveVerb::Ask {
@@ -297,6 +305,13 @@ impl WeaveVerb {
                 template: s("template"),
                 self_lead: p.get("self").and_then(Value::as_bool).unwrap_or(false),
                 write: p.get("write").and_then(Value::as_bool).unwrap_or(false),
+            },
+            "save" => WeaveVerb::Save {
+                folder: s("folder")?,
+                name: s("name")?,
+                file: s("file")?,
+                text: s("text")?,
+                base: s("base"),
             },
             _ => return None,
         })
@@ -517,8 +532,10 @@ pub enum Event {
     Update {
         version: Option<String>,
     },
-    /// A weave of this project as weftd keeps it (its `state.json`), each
-    /// time it changes.
+    /// A weave of this project, running or not, as clients show it, each
+    /// time it changes: its state as weftd keeps it (`state.json`), its
+    /// files with their hashes, its team and agents as they read, and each
+    /// agent's state now.
     Weave {
         state: Value,
     },
@@ -1405,6 +1422,28 @@ mod tests {
                     template: Some("research".into()),
                     self_lead: false,
                     write: true,
+                },
+            },
+            Call::Weave {
+                pane: None,
+                token: None,
+                verb: WeaveVerb::Save {
+                    folder: "/w".into(),
+                    name: "delivery".into(),
+                    file: "agents/builder.md".into(),
+                    text: "---\nname: builder\n---\n".into(),
+                    base: Some("9f86d0".into()),
+                },
+            },
+            Call::Weave {
+                pane: None,
+                token: None,
+                verb: WeaveVerb::Save {
+                    folder: "/w".into(),
+                    name: "delivery".into(),
+                    file: "agents/new.md".into(),
+                    text: "x".into(),
+                    base: None,
                 },
             },
             Call::RemoteView { view: json!({"state": "off"}) },

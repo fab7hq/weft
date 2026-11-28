@@ -260,6 +260,8 @@ struct Project {
     skip: skip::Skip,
     /// The weaves whose lead runs here.
     weaves: Vec<weave::Running>,
+    /// What clients are shown of every weave here, running or not.
+    weave_shown: weave::Shown,
 }
 
 impl Project {
@@ -2766,11 +2768,13 @@ impl Session {
                     reopened: None,
                     skip: Default::default(),
                     weaves: Vec::new(),
+                    weave_shown: Default::default(),
                 });
                 let at = self.projects.len() - 1;
                 // A map a daemon before this one left names panes that are gone.
                 self.write_map(at);
                 self.write_projects();
+                self.read_weaves(at);
                 at
             }
         }
@@ -2781,6 +2785,7 @@ impl Session {
         self.projects[at].ledger.refresh();
         let Out::Units { units, records, work } = self.board_of(at) else { unreachable!() };
         let panes = self.pane_infos(at);
+        let weaves = self.weave_views(at);
         let told = &self.projects[at].told;
         let (agent_panes, sessions, earlier) = (told.panes(), &told.shown, told.earlier);
         // Everything comes back in the answer — the board, the panes,
@@ -2848,6 +2853,8 @@ impl Session {
             "setup": self.projects[at].setup,
             // What takes a while here and on the machine, as `progress` says.
             "jobs": self.board.of(at, std::time::Instant::now()),
+            // Every weave here, running or not, as `weave.state` says each.
+            "weaves": weaves,
         }))
     }
 

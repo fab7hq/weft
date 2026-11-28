@@ -6,10 +6,21 @@
 
 use std::path::{Path, PathBuf};
 
+use weft_core::turns::Turn;
 use weft_core::weave::{Folder, Route, Trigger};
 use weft_proto::WeaveVerb;
 
 use super::{Answer, Session, Waiting, Wake, write_whole};
+
+/// What clients are shown of a project's weaves, running or not.
+#[derive(Default)]
+pub(super) struct Shown {
+    /// Each weave folder here, by name, as it last read: its files with
+    /// their hashes, and its team and agents or its problems.
+    pub folders: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Each weave's view as clients were last told it.
+    pub told: std::collections::HashMap<String, serde_json::Value>,
+}
 
 /// A weave whose lead is running in this project.
 pub(super) struct Running {
@@ -32,6 +43,8 @@ pub(super) struct Running {
     pub batch: Option<String>,
     /// What waits for the person: items said ready.
     pub cards: Vec<serde_json::Value>,
+    /// How many cards it has made: each card's id is its own.
+    pub cards_made: usize,
     /// Steps the gate put in front of the person, oldest first, and how many
     /// it has staged.
     pub staged: Vec<Staged>,
@@ -44,8 +57,6 @@ pub(super) struct Running {
     pub idle: Vec<(u32, std::time::Instant)>,
     /// Agent panes the person typed in: never closed for being idle.
     pub typed_in: Vec<u32>,
-    /// Its state as clients were last told it.
-    pub told: serde_json::Value,
     /// When each of its triggers (`on`) is next due, in milliseconds.
     pub next: Vec<Option<i64>>,
     /// Each item's agent panes restarted after an exit, and the lead's.
@@ -163,6 +174,13 @@ impl Session {
             }
             (WeaveVerb::Test { folder, name }, _) => {
                 self.test_weave(client, Path::new(&folder), &name)
+            }
+            (WeaveVerb::Save { .. }, _) if pane.is_some() || token.is_some() => Answer::No(
+                "not_a_person",
+                "a weave's files are saved by the person, from Weft, never from a pane".into(),
+            ),
+            (WeaveVerb::Save { folder, name, file, text, base }, _) => {
+                self.save_weave(Path::new(&folder), &name, (&file, text, base))
             }
             (_, None) => not_a_lead(),
             (WeaveVerb::Ask { .. } | WeaveVerb::Propose { .. }, Some((_, _, false))) => Answer::No(
@@ -364,6 +382,9 @@ impl Session {
         }
         if act == "weave.build" || act == "weave.change" {
             return self.plan_act((client, call_id), at, act, id, text);
+        }
+        if act == "weave.dismiss" {
+            return self.dismiss_card(at, id);
         }
         let found = id.and_then(|id| {
             let weaves = &self.projects[at].weaves;
@@ -618,8 +639,20 @@ impl Session {
             return Answer::No("unknown_weave", why);
         };
         let at = self.project_at(root.clone());
-        if self.projects[at].weaves.iter().any(|w| w.name == name) {
-            return Answer::No("running", format!("weave {name} is running already"));
+        if let Some(weave) = self.projects[at].weaves.iter().position(|w| w.name == name) {
+            let running = &mut self.projects[at].weaves[weave];
+            if running.lead.is_some() || running.folder.lead().is_none() {
+                return Answer::No("running", format!("weave {name} is running already"));
+            }
+            // Its lead stopped and was put to the person: Start again.
+            running.cards.retain(|c| c["kind"] != "lead_gone");
+            running.lead_heals = 0;
+            self.heal_lead(at, weave);
+            let lead = self.projects[at].weaves[weave].lead;
+            return match lead {
+                Some(pane) => Answer::Ok(serde_json::json!({"weave": name, "lead": pane})),
+                None => Answer::No("not_started", format!("Weft could not start {name}'s lead")),
+            };
         }
         let harnesses: Vec<String> =
             self.projects[at].harnesses.iter().map(|h| h.name.clone()).collect();
@@ -659,7 +692,7 @@ impl Session {
             compiling: 0,
             idle: Vec::new(),
             typed_in: Vec::new(),
-            told: serde_json::Value::Null,
+            cards_made: 0,
             heals: Default::default(),
             lead_heals: 0,
             heard: Vec::new(),
@@ -672,6 +705,7 @@ impl Session {
         };
         keep(&self.projects[at].root, &running);
         self.projects[at].weaves.push(running);
+        self.read_weave(at, name);
         Answer::Ok(serde_json::json!({"weave": name, "lead": lead}))
     }
 
@@ -831,6 +865,7 @@ impl Session {
             let p = &mut self.projects[at];
             let running = &mut p.weaves[weave];
             let on = running.folder.team.on.clone();
+            let before = running.next.clone();
             let fired = weft_core::weave::due(&on, &mut running.next, now);
             let mut to_send = Vec::new();
             for i in &fired {
@@ -863,7 +898,7 @@ impl Session {
                     running.mail.push(mail);
                 }
             }
-            if !fired.is_empty() || running.told.is_null() {
+            if running.next != before {
                 keep(&p.root, running);
             }
             for (agent, words, by) in to_send {
@@ -936,6 +971,23 @@ impl Session {
         for weave in 0..self.projects[at].weaves.len() {
             let p = &mut self.projects[at];
             let running = &mut p.weaves[weave];
+            // Only the person's Seal closes work: its item is sealed, and its
+            // card is answered.
+            let now_sealed: Vec<String> = running
+                .items
+                .iter()
+                .filter(|i| i.state != "sealed" && sealed(&i.id).is_some())
+                .map(|i| i.id.clone())
+                .collect();
+            if !now_sealed.is_empty() {
+                for item in running.items.iter_mut().filter(|i| now_sealed.contains(&i.id)) {
+                    item.state = "sealed";
+                }
+                running.cards.retain(|c| {
+                    c["kind"] != "ready" || !now_sealed.iter().any(|i| c["item"] == i.as_str())
+                });
+                keep(&p.root, running);
+            }
             if running.lead.is_none() || running.proposing.is_some() {
                 continue;
             }
@@ -1017,6 +1069,8 @@ impl Session {
         }
         running.cards.remove(i);
         keep(&p.root, running);
+        let name = running.name.clone();
+        self.read_weave(at, &name);
         Answer::nothing()
     }
 
@@ -1157,19 +1211,153 @@ impl Session {
         self.type_it(at, typed_into(pane, &name, &prompt), true);
     }
 
-    /// Tell the project's clients each weave whose state changed.
+    /// Tell the project's clients each weave whose view changed.
     pub(super) fn tell_weaves(&mut self, at: usize) {
+        let views = self.weave_views(at);
+        let told = &mut self.projects[at].weave_shown.told;
         let mut changed = Vec::new();
-        for running in &mut self.projects[at].weaves {
-            let state = state_value(&running.name, Some(running));
-            if state != running.told {
-                running.told = state.clone();
-                changed.push(state);
+        for view in views {
+            let name = view["weave"].as_str().unwrap_or_default().to_string();
+            if told.get(&name) != Some(&view) {
+                told.insert(name, view.clone());
+                changed.push(view);
             }
         }
         for state in changed {
             self.clients.broadcast(at, &super::Out::Weave { state });
         }
+    }
+
+    /// Every weave of the project, running or not, as clients are shown it,
+    /// by name.
+    pub(super) fn weave_views(&mut self, at: usize) -> Vec<serde_json::Value> {
+        let turns: std::collections::HashMap<u32, Option<Turn>> =
+            match self.projects[at].weaves.is_empty() {
+                true => Default::default(),
+                false => {
+                    let states = self.states_of(at);
+                    let panes = self.projects[at].panes.iter();
+                    panes
+                        .zip(states)
+                        .filter(|(s, _)| s.map.running)
+                        .map(|(s, t)| (s.map.pane, t))
+                        .collect()
+                }
+            };
+        let p = &self.projects[at];
+        let mut names: Vec<&String> = p.weave_shown.folders.keys().collect();
+        names.extend(p.weaves.iter().map(|w| &w.name));
+        names.sort();
+        names.dedup();
+        names
+            .into_iter()
+            .map(|name| {
+                let running = p.weaves.iter().find(|w| &w.name == name);
+                view(name, p.weave_shown.folders.get(name), running, &turns)
+            })
+            .collect()
+    }
+
+    /// The person is done with a card that asks nothing of them but a look:
+    /// a step that may not have arrived, a stall, a second exit, a failing
+    /// watch.
+    fn dismiss_card(&mut self, at: usize, id: Option<&str>) -> Answer {
+        const LOOKS: [&str; 5] = ["unproven", "not_the_ask", "stalled", "exited", "watch_failed"];
+        let found = id.and_then(|id| {
+            let weaves = &self.projects[at].weaves;
+            weaves.iter().enumerate().find_map(|(w, r)| {
+                let i = r
+                    .cards
+                    .iter()
+                    .position(|c| c["id"] == id && LOOKS.iter().any(|k| c["kind"] == *k))?;
+                Some((w, i))
+            })
+        });
+        let Some((weave, i)) = found else {
+            return Answer::No("gone", "that card is no longer there".into());
+        };
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        running.cards.remove(i);
+        keep(&p.root, running);
+        Answer::nothing()
+    }
+
+    /// The person's Save of one of a weave's files: written whole, only over
+    /// the text they read, and only when the folder reads with it. A running
+    /// weave goes on with the folder as saved; nothing is typed again.
+    fn save_weave(
+        &mut self,
+        folder: &Path,
+        name: &str,
+        (file, text, base): (&str, String, Option<String>),
+    ) -> Answer {
+        let agent = file.strip_prefix("agents/").and_then(|f| f.strip_suffix(".md"));
+        let theirs = file == "team.md" || agent.is_some_and(weft_core::weave::is_name);
+        if !weft_core::weave::is_name(name) || !theirs {
+            let why = format!("{file}: a Save writes the weave's team.md or agents/<agent>.md");
+            return Answer::No("outside_the_weave", why);
+        }
+        let Some(root) = home_of(folder, name) else {
+            let why = format!("no .fab7/weaves/{name}/team.md in {} or above", folder.display());
+            return Answer::No("unknown_weave", why);
+        };
+        let at = self.project_at(root);
+        let root = self.projects[at].root.clone();
+        let dir = root.join(".fab7/weaves").join(name);
+        let path = dir.join(file);
+        // A link could point anywhere: only the folder's own files are written.
+        let linked = [root.join(".fab7"), root.join(".fab7/weaves"), dir.clone()]
+            .into_iter()
+            .chain([dir.join("agents"), path.clone()])
+            .find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()));
+        if let Some(link) = linked {
+            return Answer::No(
+                "linked",
+                format!("{} is a link: nothing was written", link.display()),
+            );
+        }
+        let now = std::fs::read_to_string(&path).ok();
+        let now_hash = now.as_deref().map(weft_core::weave::hash);
+        if now_hash != base {
+            return Answer::Ok(serde_json::json!({"saved": false, "refused": "stale",
+                "why": format!("{file} changed since it was read: nothing was written"),
+                "file": file, "text": now, "hash": now_hash}));
+        }
+        let mut files = super::weave_setup::folder_files(&root, name);
+        match files.iter_mut().find(|(f, _)| f == file) {
+            Some(found) => found.1 = text.clone(),
+            None => {
+                files.push((file.to_string(), text.clone()));
+                files[1..].sort();
+            }
+        }
+        let harnesses: Vec<String> =
+            self.projects[at].harnesses.iter().map(|h| h.name.clone()).collect();
+        let read = match super::weave_setup::read_files(name, &files, &harnesses) {
+            Ok(read) => read,
+            Err(problems) => {
+                return Answer::Ok(serde_json::json!({"saved": false, "refused": "check",
+                    "why": "the folder would not read with it: nothing was written",
+                    "file": file, "problems": super::weave_setup::problems_json(&problems)}));
+            }
+        };
+        if let Err(e) = write_atomically(&path, &text) {
+            return Answer::No("not_written", format!("{}: {e}", path.display()));
+        }
+        let p = &mut self.projects[at];
+        if let Some(running) = p.weaves.iter_mut().find(|w| w.name == name) {
+            // Triggers that changed start their periods again.
+            if running.folder.team.on != read.team.on {
+                (running.next, running.last, running.failing) = Default::default();
+            }
+            running.folder = read;
+            keep(&p.root, running);
+        }
+        self.read_weave(at, name);
+        self.tell_weaves(at);
+        Answer::Ok(serde_json::json!({"saved": true, "file": file,
+                                      "hash": weft_core::weave::hash(&text)}))
     }
 
     /// The person typed in a pane: if a weave's agent runs there, it is never
@@ -1453,8 +1641,9 @@ fn git_in(root: &Path, args: &[&str], input: Option<&str>) -> Result<String, Str
 }
 
 /// The next card's id: `<weave>/c-<n>`.
-fn card_id(running: &Running) -> String {
-    format!("{}/c-{}", running.name, running.cards.len() + 1)
+fn card_id(running: &mut Running) -> String {
+    running.cards_made += 1;
+    format!("{}/c-{}", running.name, running.cards_made)
 }
 
 /// Who waits for the answer to a step sent from the queue: no one.
@@ -1621,30 +1810,8 @@ pub(super) fn read_folder_problems(
     name: &str,
     harnesses: &[String],
 ) -> Result<Folder, Vec<weft_core::weave::Problem>> {
-    let dir = root.join(".fab7/weaves").join(name);
-    let regular = std::fs::symlink_metadata(dir.join("team.md")).is_ok_and(|m| m.is_file());
-    let team_md = match regular {
-        true => std::fs::read_to_string(dir.join("team.md")).unwrap_or_default(),
-        false => String::new(),
-    };
-    let mut agents: Vec<(String, String)> = std::fs::read_dir(dir.join("agents"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let file = e.file_name().to_string_lossy().to_string();
-            // A link could point anywhere; only the folder's own files read.
-            if !std::fs::symlink_metadata(e.path()).ok()?.is_file() {
-                return None;
-            }
-            let text = std::fs::read_to_string(e.path()).ok()?;
-            file.ends_with(".md").then_some((file, text))
-        })
-        .collect();
-    agents.sort();
-    let agents: Vec<(&str, &str)> = agents.iter().map(|(f, t)| (f.as_str(), t.as_str())).collect();
-    let ids: Vec<&str> = harnesses.iter().map(String::as_str).collect();
-    weft_core::weave::read(name, &team_md, &agents, &ids)
+    let files = super::weave_setup::folder_files(root, name);
+    super::weave_setup::read_files(name, &files, harnesses)
 }
 
 /// What the lead is typed at its start: the person's need, its playbook,
@@ -1814,6 +1981,111 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
         .collect();
     serde_json::json!({"weave": name, "lead": lead, "items": items, "staged": staged,
                        "queued": queued, "triggers": triggers, "cards": cards})
+}
+
+/// A weave as clients show it: its state as `state.json` keeps it, whether
+/// it runs, its folder as it last read, each trigger's next time, and each
+/// agent's state now and the panes it has.
+fn view(
+    name: &str,
+    folder: Option<&serde_json::Value>,
+    running: Option<&Running>,
+    turns: &std::collections::HashMap<u32, Option<Turn>>,
+) -> serde_json::Value {
+    let mut view = state_value(name, running);
+    view["running"] = running.is_some().into();
+    let read = serde_json::json!({"folder": format!(".fab7/weaves/{name}"), "files": [],
+                                  "team": null, "agents": [], "problems": []});
+    let folder = folder.unwrap_or(&read);
+    for key in ["folder", "files", "problems"] {
+        view[key] = folder[key].clone();
+    }
+    let mut team = folder["team"].clone();
+    if let (Some(on), Some(r)) = (team["on"].as_array_mut(), running) {
+        for (i, trigger) in on.iter_mut().enumerate() {
+            trigger["next"] = r.next.get(i).copied().flatten().into();
+        }
+    }
+    view["team"] = team;
+    let mut agents = folder["agents"].clone();
+    for agent in agents.as_array_mut().into_iter().flatten() {
+        let (state, panes) = match running {
+            Some(r) => agent_state(r, agent, turns),
+            None => ("stopped", Vec::new()),
+        };
+        (agent["state"], agent["panes"]) = (state.into(), panes.into());
+    }
+    view["agents"] = agents;
+    view
+}
+
+/// An agent's state now, from what weftd knows of its panes, and its live
+/// panes. The lead: `working`, `waits_for_you`, `idle`, or `stopped` once it
+/// was put to the person. Another agent: `stopped_twice` once its pane
+/// exited a second time, `silent` once it said nothing for `silent_after`,
+/// `waits_for_you` with a step staged for it or its harness asking,
+/// `working` with a step at work, else `idle`.
+fn agent_state(
+    r: &Running,
+    agent: &serde_json::Value,
+    turns: &std::collections::HashMap<u32, Option<Turn>>,
+) -> (&'static str, Vec<u32>) {
+    let name = agent["name"].as_str().unwrap_or_default();
+    let turn = |pane: &u32| turns.get(pane).copied().flatten();
+    if agent["role"] == "lead" {
+        let Some(pane) = r.lead else { return ("stopped", Vec::new()) };
+        let state = match turn(&pane) {
+            Some(Turn::Working) => "working",
+            Some(Turn::Waiting) => "waits_for_you",
+            _ => "idle",
+        };
+        return (state, vec![pane]);
+    }
+    let steps: Vec<&Step> =
+        r.items.iter().flat_map(|i| &i.steps).filter(|s| s.agent == name).collect();
+    let mut panes: Vec<u32> =
+        steps.iter().map(|s| s.pane).filter(|p| turns.contains_key(p)).collect();
+    panes.sort_unstable();
+    panes.dedup();
+    let exited =
+        r.cards.iter().any(|c| c["kind"] == "exited" && steps.iter().any(|s| c["pane"] == s.pane));
+    let state = if exited {
+        "stopped_twice"
+    } else if steps.iter().any(|s| r.stalled.contains(&s.pane)) {
+        "silent"
+    } else if r.staged.iter().any(|s| s.agent == name)
+        || panes.iter().any(|p| turn(p) == Some(Turn::Waiting))
+    {
+        "waits_for_you"
+    } else if panes
+        .iter()
+        .any(|p| turn(p) == Some(Turn::Working) || r.heard.iter().any(|(h, _)| h == p))
+    {
+        "working"
+    } else {
+        "idle"
+    };
+    (state, panes)
+}
+
+/// Write a file whole, so it is the old text or the new and never a part.
+fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let file = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+    let part = dir.join(format!(".{file}.part"));
+    let _ = std::fs::remove_file(&part);
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)
+        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&part, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
 }
 
 /// Write the weave's state as it is now.
@@ -2029,6 +2301,259 @@ mod tests {
             let line = Line::Event(Event::Signal(Box::new(sent))).encode();
             weft_proto::send(&mut self.writer, &line).unwrap();
         }
+
+        /// A client of its own that opened the project, as a window does.
+        fn watcher(&self) -> Watcher {
+            let stream = UnixStream::connect(self.dir.path().join("weft/weft.sock")).unwrap();
+            stream.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+            let mut w = Watcher {
+                reader: Lines::new(stream.try_clone().unwrap()),
+                writer: stream,
+                next: 1,
+                opened: serde_json::Value::Null,
+            };
+            w.call(Call::Hello { client: "test".into(), protocol: PROTOCOL });
+            let path = self.root.display().to_string();
+            w.opened = w.call(Call::Open { path, rows: 24, cols: 80, raw: false });
+            w
+        }
+
+        fn save(
+            &mut self,
+            file: &str,
+            text: &str,
+            base: Option<&serde_json::Value>,
+        ) -> Result<serde_json::Value, String> {
+            self.verb(WeaveVerb::Save {
+                folder: self.folder(),
+                name: "demo".into(),
+                file: file.into(),
+                text: text.into(),
+                base: base.and_then(|b| b.as_str()).map(str::to_string),
+            })
+        }
+    }
+
+    /// A client watching the project: what it was told of its weaves.
+    struct Watcher {
+        reader: Lines<UnixStream>,
+        writer: UnixStream,
+        next: u64,
+        opened: serde_json::Value,
+    }
+
+    impl Watcher {
+        fn call(&mut self, call: Call) -> serde_json::Value {
+            let id = self.next;
+            self.next += 1;
+            weft_proto::send(&mut self.writer, &Line::Call { id, call }.encode()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if let Ok(Some(Line::Result { id: got, result })) = self.reader.next()
+                    && got == id
+                {
+                    return result;
+                }
+            }
+            panic!("no answer to call {id}");
+        }
+
+        /// The first view of weave `demo` it is told that holds.
+        fn told(
+            &mut self,
+            what: &str,
+            holds: impl Fn(&serde_json::Value) -> bool,
+        ) -> serde_json::Value {
+            self.told_of("demo", what, holds)
+        }
+
+        fn told_of(
+            &mut self,
+            weave: &str,
+            what: &str,
+            holds: impl Fn(&serde_json::Value) -> bool,
+        ) -> serde_json::Value {
+            let deadline = Instant::now() + Duration::from_secs(40);
+            while Instant::now() < deadline {
+                if let Ok(Some(Line::Event(Event::Weave { state }))) = self.reader.next()
+                    && state["weave"] == weave
+                    && holds(&state)
+                {
+                    return state;
+                }
+            }
+            panic!("never told {what}");
+        }
+    }
+
+    /// A file of the view, by its path in the weave's folder.
+    fn file<'a>(view: &'a serde_json::Value, path: &str) -> &'a serde_json::Value {
+        let files = view["files"].as_array().unwrap();
+        files.iter().find(|f| f["file"] == path).unwrap_or_else(|| panic!("no {path}: {view}"))
+    }
+
+    fn agent<'a>(view: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+        let agents = view["agents"].as_array().unwrap();
+        agents.iter().find(|a| a["name"] == name).unwrap_or_else(|| panic!("no {name}: {view}"))
+    }
+
+    #[test]
+    fn a_project_opens_with_its_weaves_and_a_change_in_an_items_state_reaches_a_watching_client() {
+        let mut d = Daemon::start();
+        let mut w = d.watcher();
+        let weaves = w.opened["weaves"].as_array().unwrap().clone();
+        assert_eq!(weaves.len(), 1, "{weaves:?}");
+        let stopped = &weaves[0];
+        assert_eq!((&stopped["weave"], &stopped["running"]), (&"demo".into(), &false.into()));
+        assert_eq!(stopped["team"]["does"], "A lead and a helper");
+        assert_eq!(stopped["team"]["limits"]["silent_after"], "10m");
+        assert_eq!(file(stopped, "team.md")["hash"], weft_core::weave::hash(TEAM_MD));
+        assert_eq!(file(stopped, "agents/helper.md")["text"], HELPER_MD);
+        let helper = agent(stopped, "helper");
+        assert_eq!(
+            (&helper["state"], &helper["body"]),
+            (&"stopped".into(), &"Answer in one word.\n".into())
+        );
+        assert_eq!(helper["output"]["expect"], "OK");
+        assert_eq!(helper["execution"]["title"], "Claude Code");
+        assert_eq!(agent(stopped, "lead")["role"], "lead");
+
+        let lead = d.start_demo();
+        let running = w.told("it runs", |v| v["running"] == true);
+        assert_eq!(agent(&running, "lead")["panes"], serde_json::json!([lead]));
+        d.typed(lead, "weft weave whenever");
+        let verb = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Reply OK.".into(),
+        };
+        let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
+        let open = w.told("the item", |v| v["items"][&step]["state"] == "open");
+        let pane = open["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        assert_eq!(agent(&open, "helper")["state"], "working", "a step at work");
+        let prompt =
+            std::fs::read_to_string(d.root.join(format!(".fab7/rf/asks/{step}/prompt.txt")))
+                .unwrap();
+        d.typed(pane, "Reply OK.");
+        d.signal(weft_core::signal::Sent {
+            forward: Some("prompt".into()),
+            prompt: Some(prompt.trim_end().into()),
+            ..d.hook(pane, "helper-1", "working")
+        });
+        let working = w.told("the item at work", |v| v["items"][&step]["state"] == "working");
+        assert_eq!(working["items"][&step]["steps"][0]["state"], "delivered");
+        assert_eq!(agent(&working, "helper")["panes"], serde_json::json!([pane]));
+
+        d.verb(WeaveVerb::Stop { folder: d.folder(), name: "demo".into() }).unwrap();
+        let stopped = w.told("it stopped", |v| v["running"] == false);
+        assert_eq!(agent(&stopped, "lead")["state"], "stopped");
+    }
+
+    #[test]
+    fn a_stale_save_is_refused_with_the_current_text_and_one_that_does_not_read_writes_nothing() {
+        let mut d = Daemon::start();
+        let mut w = d.watcher();
+        let read = w.opened["weaves"][0].clone();
+        let base = file(&read, "team.md")["hash"].clone();
+        let team_md = d.root.join(".fab7/weaves/demo/team.md");
+
+        let mine = TEAM_MD.replace("A lead and a helper", "A lead and its helper");
+        let saved = d.save("team.md", &mine, Some(&base)).unwrap();
+        assert_eq!(saved["saved"], true);
+        assert_eq!(saved["hash"], weft_core::weave::hash(&mine));
+        assert_eq!(std::fs::read_to_string(&team_md).unwrap(), mine);
+        let told = w.told("the save", |v| v["team"]["does"] == "A lead and its helper");
+        assert_eq!(file(&told, "team.md")["hash"], saved["hash"]);
+
+        // Another Save over the text first read: the file changed since.
+        let theirs = TEAM_MD.replace("A lead and a helper", "Someone else's words");
+        let stale = d.save("team.md", &theirs, Some(&base)).unwrap();
+        assert_eq!((&stale["saved"], &stale["refused"]), (&false.into(), &"stale".into()));
+        assert_eq!((&stale["text"], &stale["hash"]), (&mine.clone().into(), &saved["hash"]));
+        assert_eq!(std::fs::read_to_string(&team_md).unwrap(), mine, "nothing written");
+
+        // A Save the folder would not read with: refused with its problems.
+        let helper_md = d.root.join(".fab7/weaves/demo/agents/helper.md");
+        let helper_base = file(&read, "agents/helper.md")["hash"].clone();
+        let broken = HELPER_MD.replace("output:\n  expect: OK\n", "");
+        let refused = d.save("agents/helper.md", &broken, Some(&helper_base)).unwrap();
+        assert_eq!((&refused["saved"], &refused["refused"]), (&false.into(), &"check".into()));
+        assert_eq!(refused["problems"][0]["file"], "agents/helper.md", "{refused}");
+        assert_eq!(std::fs::read_to_string(&helper_md).unwrap(), HELPER_MD, "nothing written");
+        let lead_less = TEAM_MD.replace("name: demo", "name: other");
+        let refused = d.save("team.md", &lead_less, Some(&saved["hash"])).unwrap();
+        assert_eq!(refused["refused"], "check");
+        assert_eq!(std::fs::read_to_string(&team_md).unwrap(), mine, "nothing written");
+
+        // A new agent's file, read as nothing; a second new one over it is stale.
+        let checker = HELPER_MD.replace("name: helper", "name: checker");
+        let made = d.save("agents/checker.md", &checker, None).unwrap();
+        assert_eq!(made["saved"], true);
+        let again = d.save("agents/checker.md", &checker, None).unwrap();
+        assert_eq!((&again["refused"], &again["text"]), (&"stale".into(), &checker.clone().into()));
+
+        // Only the weave's own files, and only by the person.
+        for outside in ["../team.md", "agents/../../rules.toml", "rules.toml", "agents/a/b.md"] {
+            let refused = d.save(outside, "x", None);
+            assert_eq!(refused, Err("outside_the_weave".into()), "{outside}");
+        }
+        assert!(!d.root.join(".fab7/rules.toml").exists());
+        let verb = WeaveVerb::Save {
+            folder: d.folder(),
+            name: "demo".into(),
+            file: "team.md".into(),
+            text: TEAM_MD.into(),
+            base: saved["hash"].as_str().map(str::to_string),
+        };
+        let from_a_pane = d.call(Call::Weave { pane: Some(1), token: Some("t".into()), verb });
+        assert_eq!(from_a_pane, Err("not_a_person".into()));
+        assert_eq!(std::fs::read_to_string(&team_md).unwrap(), mine);
+    }
+
+    #[test]
+    fn a_save_to_a_running_weave_is_what_its_next_step_takes_and_nothing_is_typed_again() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        let playbook = d.typed(lead, "weft weave whenever");
+        let w = d.watcher();
+        let base = file(&w.opened["weaves"][0], "agents/helper.md")["hash"].clone();
+        let terse = HELPER_MD.replace("Answer in one word.", "Answer in one short word.");
+        assert_eq!(d.save("agents/helper.md", &terse, Some(&base)).unwrap()["saved"], true);
+        let verb = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Reply OK.".into(),
+        };
+        let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
+        let pane = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        assert!(d.typed(pane, "Reply OK.").contains("Answer in one short word."));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(d.typed(lead, "weft weave whenever"), playbook, "the lead is not typed again");
+    }
+
+    #[test]
+    fn a_lead_stopped_twice_starts_again_on_start() {
+        let mut d = Daemon::start();
+        let first = d.start_demo();
+        d.typed(first, "weft weave whenever");
+        kill(&d, first);
+        until("restarted once", || d.state()["lead"]["pane"] != first);
+        let second = d.state()["lead"]["pane"].as_u64().unwrap() as u32;
+        d.typed(second, "You were restarted");
+        kill(&d, second);
+        until("put to the person", || {
+            d.state()["cards"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(|c| c["kind"] == "lead_gone"))
+        });
+        let again = d.verb(WeaveVerb::Start { folder: d.folder(), name: "demo".into() }).unwrap();
+        let third = again["lead"].as_u64().unwrap() as u32;
+        assert!(third != first && third != second);
+        d.typed(third, "weft weave whenever");
+        assert_eq!(d.state()["cards"], serde_json::json!([]), "the card is answered");
+        assert_eq!(d.state()["lead"]["pane"], third);
     }
 
     impl Drop for Daemon {
@@ -2664,9 +3189,16 @@ mod tests {
         until("the person is told", || {
             failing.state()["cards"].as_array().is_some_and(|c| !c.is_empty())
         });
-        let card = &failing.state()["cards"][0];
+        let card = failing.state()["cards"][0].clone();
         assert_eq!((&card["kind"], &card["watch"]), (&"watch_failed".into(), &"exit 3".into()));
         assert!(failing.mail_states().is_empty());
+
+        // The person dismisses it: it is gone, and so is a second Dismiss.
+        let path = failing.root.display().to_string();
+        failing.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        failing.call(act("weave.dismiss", &card["id"], None)).unwrap();
+        assert_eq!(failing.state()["cards"], serde_json::json!([]));
+        assert_eq!(failing.call(act("weave.dismiss", &card["id"], None)), Err("gone".into()));
     }
 
     #[test]
@@ -2969,7 +3501,9 @@ mod tests {
             after: None,
             text: "Fix it.".into(),
         };
-        d.lead_verb(lead, ask()).unwrap();
+        let item = d.lead_verb(lead, ask()).unwrap()["item"].as_str().unwrap().to_string();
+        let ready = WeaveVerb::Ready { item: item.clone(), text: "Fixed.".into() };
+        d.lead_verb(lead, ready).unwrap();
         let propose = |diff: &str| WeaveVerb::Propose { diff: diff.into() };
         assert_eq!(
             d.lead_verb(lead, propose("x")),
@@ -2990,6 +3524,10 @@ mod tests {
         ringframe::api::seal_create(&ws, seal).unwrap();
         let file = d.root.join(".fab7/weft/weave/demo/mail.jsonl");
         read_when(&file, |t| t.contains("weft propose --file"));
+        // Only the person's Seal closes work: the item is sealed, its card answered.
+        until("sealed", || d.state()["items"][&item]["state"] == "sealed");
+        let cards = d.state()["cards"].clone();
+        assert!(cards.as_array().unwrap().iter().all(|c| c["kind"] != "ready"), "{cards}");
 
         for (from, to) in [
             ("starts_work: true", "starts_work: false"),
@@ -3237,7 +3775,10 @@ mod tests {
         assert_eq!(preview["files"].as_array().unwrap().len(), 4);
         let dir = d.root.join(".fab7/weaves/delivery");
         assert!(!dir.exists(), "nothing written without yes");
+        let mut w = d.watcher();
         assert_eq!(d.verb(new(true)).unwrap()["written"], true);
+        let told = w.told_of("delivery", "the new weave", |v| v["running"] == false);
+        assert!(told["team"]["does"].is_string(), "{told}");
         assert!(std::fs::read_to_string(dir.join("team.md")).unwrap().contains("name: delivery\n"));
         std::fs::write(dir.join("team.md"), "mine\n").unwrap();
         assert_eq!(d.verb(new(true)), Err("exists".into()));

@@ -48,6 +48,7 @@ impl Remote {
                 }
                 _ => Err(("bad_request", "skip_add names a file and a line".into())),
             },
+            Some("weave") => self.weave(conn, m, &req),
             Some("seen") => self.seen(conn, m),
             Some("follow") => self.follow(conn, m),
             Some("push") => self.push_subscription(conn, m),
@@ -146,6 +147,7 @@ impl Remote {
                         return;
                     }
                     Carries::Settings => ok["settings"] = v,
+                    Carries::Weave => ok["answer"] = v,
                     Carries::Skip => ok["findings"] = v["findings"].clone(),
                     Carries::Decisions => ok["decisions"] = v,
                     Carries::Sessions => {
@@ -354,6 +356,26 @@ impl Remote {
             let at = self.project_named(m)?;
             return self.ask(at, Call::Dismiss, conn, req, Carries::Nothing);
         }
+        // The person's answer to a weave's card, by its id, as the desktop
+        // sends it.
+        if let Some(act) = m["act"].as_str().filter(|a| a.starts_with("weave.")) {
+            if !crate::daemon::WEAVE_ACTS.contains(&act) {
+                return Err(("not_allowed", format!("{act} is no answer to a weave's card")));
+            }
+            let at = self.project_named(m)?;
+            let id =
+                m["id"].as_str().ok_or(("bad_request", "a card's act names its id".to_string()))?;
+            let call = Call::Act {
+                act: act.into(),
+                unit: Some(id.into()),
+                pane: None,
+                text: m["text"].as_str().map(str::to_string),
+                eval: None,
+                start: None,
+                draft: None,
+            };
+            return self.ask(at, call, conn, req, Carries::Weave);
+        }
         let (at, pane) = match m["act"].as_str() {
             // Into a new agent of a harness the project starts (remote.md §6).
             Some("ask" | "follow_up") if m["start"].is_string() => (self.project_named(m)?, None),
@@ -395,6 +417,27 @@ impl Remote {
         }
         let call = agents.act(m, pane)?;
         self.ask(at, call, conn, req, Carries::Pending)
+    }
+
+    /// The person's weave verb, as the desktop sends it, in the project the
+    /// message names: start, stop, check, test, new and Save. A lead's verbs
+    /// are a lead's, from its pane.
+    fn weave(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
+        let at = self.project_named(m)?;
+        let kind = m["verb"]["verb"].as_str().unwrap_or_default();
+        let open = self.projects[at].as_ref().expect("an open project");
+        let mut said = m["verb"].clone();
+        if !said.is_object() {
+            return Err(("bad_request", "a weave message names its verb".into()));
+        }
+        said["folder"] = open.client.path.to_string_lossy().into();
+        let verb = weft_proto::WeaveVerb::of(&said)
+            .ok_or(("bad_request", format!("{kind} is missing what it names")))?;
+        if !crate::daemon::persons_verb(&verb) {
+            return Err(("not_allowed", format!("{kind} is a lead's verb, never a device's")));
+        }
+        let call = Call::Weave { pane: None, token: None, verb };
+        self.ask(at, call, conn, req, Carries::Weave)
     }
 
     // --- what takes a while ------------------------------------------------

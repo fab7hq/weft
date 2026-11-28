@@ -172,6 +172,8 @@ enum Carries {
     /// Whether a Seal's receipt still holds, by the Seal's id, as RingFrame
     /// checked it.
     Receipt(String),
+    /// A weave's answer, whole: a Save's hash, or why it was not written.
+    Weave,
 }
 
 /// The daemon's reads one device read is gathered from.
@@ -234,6 +236,11 @@ impl Open {
     /// What a device is told of the files an Eval here should skip.
     fn skip_message(&self) -> Value {
         json!({"type": "skip", "project": self.agents.name, "findings": self.skip})
+    }
+
+    /// What a device is told of the weaves here, running or not.
+    fn weaves_message(&self) -> Value {
+        json!({"type": "weaves", "project": self.agents.name, "weaves": self.agents.weaves()})
     }
 }
 
@@ -483,6 +490,7 @@ impl Remote {
                     self.to_devices(&open.jobs_message());
                 }
                 self.to_devices(&open.skip_message());
+                self.to_devices(&open.weaves_message());
                 self.projects.push(Some(open));
                 self.look_for_starts(at);
                 for p in listed.iter().filter_map(weft_proto::pending_of) {
@@ -544,6 +552,14 @@ impl Remote {
             Heard::Event(at, screen @ Event::Screen { .. }) => self.screen(at, screen),
             Heard::Event(at, pending @ Event::Pending { .. }) => self.pending_added(at, pending),
             Heard::Event(at, Event::Progress { job }) => self.progress(at, job),
+            Heard::Event(at, Event::Weave { state }) => {
+                if let Some(open) = self.projects.get_mut(at).and_then(Option::as_mut) {
+                    let told =
+                        json!({"type": "weave", "project": open.agents.name, "weave": state});
+                    open.agents.heard(&Event::Weave { state });
+                    self.to_devices(&told);
+                }
+            }
             Heard::Event(_, Event::Resolved { id, yes }) => {
                 if self.pendings.remove(&id).is_some() {
                     self.to_devices(&json!({"type": "resolved", "id": id, "yes": yes}));
@@ -1061,6 +1077,11 @@ impl Remote {
         // And which files an Eval in each should skip, as last found.
         let skips: Vec<Value> = self.projects.iter().flatten().map(Open::skip_message).collect();
         for message in skips {
+            self.send(conn, message);
+        }
+        // And its weaves, running or not.
+        let weaves: Vec<Value> = self.projects.iter().flatten().map(Open::weaves_message).collect();
+        for message in weaves {
             self.send(conn, message);
         }
     }

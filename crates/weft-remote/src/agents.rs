@@ -149,8 +149,29 @@ impl Project {
                 .unwrap_or_default(),
             weaves: HashMap::new(),
         };
+        for state in answer["weaves"].as_array().into_iter().flatten() {
+            p.weave_told(state);
+        }
         p.stamp(now());
         p
+    }
+
+    /// A weave's view, as weftd told it. What it held when this first heard
+    /// of it is not news.
+    fn weave_told(&mut self, state: &Value) {
+        let name = state["weave"].as_str().unwrap_or_default().to_string();
+        if !self.weaves.contains_key(&name) {
+            let tags = weave_news(&name, state, &self.name, 0).into_iter().map(|(t, _)| t);
+            self.told.extend(tags);
+        }
+        self.weaves.insert(name, state.clone());
+    }
+
+    /// Each weave here, running or not, by name, as weftd last told it.
+    pub fn weaves(&self) -> Vec<Value> {
+        let mut names: Vec<&String> = self.weaves.keys().collect();
+        names.sort();
+        names.into_iter().map(|n| self.weaves[n].clone()).collect()
     }
 
     /// Take an event; whether the list a device sees changed.
@@ -198,13 +219,7 @@ impl Project {
             Event::Turbo { on } => self.turbo = *on,
             Event::Reopened { since } => self.reopened = *since,
             Event::Weave { state } => {
-                let name = state["weave"].as_str().unwrap_or_default().to_string();
-                // What a weave held when this first heard of it is not news.
-                if !self.weaves.contains_key(&name) {
-                    let tags = weave_news(&name, state, &self.name, 0).into_iter().map(|(t, _)| t);
-                    self.told.extend(tags);
-                }
-                self.weaves.insert(name, state.clone());
+                self.weave_told(state);
                 return false;
             }
             _ => return false,
@@ -1023,6 +1038,19 @@ mod tests {
         );
         assert_eq!(pushed[0].1["count"], 2);
         assert_eq!(p.weave_pushes(2), [], "told once");
+    }
+
+    #[test]
+    fn the_weaves_a_project_opened_with_are_kept_and_what_they_held_is_no_news() {
+        let staged = json!([{"id": "delivery/st-1", "agent": "builder", "text": "Old."}]);
+        let answer = json!({"panes": [], "units": [], "readiness": {}, "harnesses": [],
+                            "records": {},
+                            "weaves": [{"weave": "research", "running": false, "staged": []},
+                                       {"weave": "delivery", "running": true, "staged": staged}]});
+        let mut p = Project::opened(Path::new("/work/weft"), &answer);
+        let names: Vec<Value> = p.weaves().iter().map(|w| w["weave"].clone()).collect();
+        assert_eq!(names, [json!("delivery"), json!("research")]);
+        assert_eq!(p.weave_pushes(1), [], "held when it opened");
     }
 
     /// Once an agent's turn has ended, its row puts forward the next act for
