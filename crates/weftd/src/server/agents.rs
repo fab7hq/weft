@@ -636,6 +636,8 @@ impl Session {
     ) -> Option<u32> {
         let p = self.projects.get_mut(project)?;
         let cwd = folder.to_string_lossy().into_owned();
+        // Until its hooks say otherwise, its agent works where it was started.
+        let apart = (folder != p.root).then(|| folder.to_path_buf());
         // Turbo mode, when this project's config turns it on: the harness's
         // own flags, after the person's own.
         let flags = if p.turbo {
@@ -708,7 +710,7 @@ impl Session {
                     gap_told: 0,
                     typer: None,
                     judge: None,
-                    folder: None,
+                    folder: apart,
                 });
                 self.write_map(project);
                 self.listen(project, &harness_name);
@@ -774,27 +776,39 @@ impl Session {
                 (Some(at), self.projects[at].root.clone())
             }
             None => {
-                let Some(root) = sent.workspace.as_deref().and_then(project_of) else { return };
-                // An open project is keyed by the path it was opened at.
-                let at = self
-                    .projects
-                    .iter()
-                    .position(|p| !p.closed && p.root.canonicalize().is_ok_and(|r| r == root));
-                let root = at.map_or(root, |at| self.projects[at].root.clone());
-                // A session a pane holds is that pane's: only its own signals
-                // move it. A hook from the harness's shared server names no
-                // pane, so for that session it is the pane's all the same.
-                let held = at.and_then(|at| {
-                    self.projects[at].panes.iter().find(|s| {
-                        s.map.running
-                            && s.map.session.as_ref().is_some_and(|b| b.session == sent.session)
+                let Some(workspace) = sent.workspace.clone() else { return };
+                let Some(root) = project_of(&workspace) else { return };
+                // A session a pane holds is that pane's, in whichever project
+                // and folder: only its own signals move it. A hook from the
+                // harness's shared server names no pane, so for that session
+                // it is the pane's all the same.
+                let held = self.holder(&sent.session);
+                if held.is_some() && !sent.shared {
+                    return;
+                }
+                // An open project is keyed by the path it was opened at. A
+                // shared server's hook from a folder apart from every open
+                // project is the project's whose agent of that harness, tied
+                // to no session yet, was started there.
+                let at = held
+                    .map(|(at, _)| at)
+                    .or_else(|| {
+                        self.projects.iter().position(|p| {
+                            !p.closed && p.root.canonicalize().is_ok_and(|r| r == root)
+                        })
                     })
-                });
-                if let Some(slot) = held {
-                    if !sent.shared {
-                        return;
-                    }
-                    sent.pane = Some(slot.map.pane);
+                    .or_else(|| {
+                        let started = sent
+                            .shared
+                            .then(|| self.started_in(&sent.harness, Path::new(&workspace)));
+                        let mut projects =
+                            started.unwrap_or_default().into_iter().map(|(at, _)| at);
+                        let at = projects.next()?;
+                        projects.all(|other| other == at).then_some(at)
+                    });
+                let root = at.map_or(root, |at| self.projects[at].root.clone());
+                if let Some((_, pane)) = held {
+                    sent.pane = Some(pane);
                 } else if sent.shared
                     && let Some(at) = at
                 {
@@ -986,8 +1000,10 @@ impl Session {
                 .join(&harness)
                 .join(format!("{session}.jsonl"))
         };
-        let known = self.projects.iter().position(|p| !p.closed && file(&p.root).exists());
-        let Some(at) = known.or_else(|| self.began(&harness, &session, workspace.as_deref()))
+        let held = self.holder(&session).map(|(at, _)| at);
+        let known = || self.projects.iter().position(|p| !p.closed && file(&p.root).exists());
+        let Some(at) =
+            held.or_else(known).or_else(|| self.began(&harness, &session, workspace.as_deref()))
         else {
             return;
         };
@@ -1010,6 +1026,12 @@ impl Session {
             self.sense_pane_now(at, pane);
         }
         self.tell_agents(at);
+        let judge =
+            |p: u32| self.projects[at].panes.iter().any(|s| s.map.pane == p && s.judge.is_some());
+        // A weave's agent: its turn's end is its report, as a hook's would be.
+        if let Some(pane) = held_pane.filter(|&p| !judge(p)) {
+            self.weave_heard(at, pane, &sent);
+        }
         // A send into the pane that holds it was waiting for this turn's end.
         if ended && let Some(pane) = held_pane {
             self.received_nothing(at, pane);
@@ -1019,28 +1041,44 @@ impl Session {
 }
 
 impl Session {
-    /// A session no hook has named yet, begun in an open project's
-    /// directory: the one agent of its harness there that runs no session
-    /// yet is the one that began it, and is tied to it. With none, or two
-    /// that could be it, nothing is tied.
+    /// A session no hook has named yet, begun in the folder an agent was
+    /// started in (its project's root, unless started apart): the one agent
+    /// of its harness there that runs no session yet is the one that began
+    /// it, and is tied to it. With none, or two that could be it, nothing is
+    /// tied.
     fn began(&mut self, harness: &str, session: &str, workspace: Option<&str>) -> Option<usize> {
-        let at = workspace.map(Path::new).and_then(|dir| {
-            let dir = dir.canonicalize().ok()?;
-            self.projects
-                .iter()
-                .position(|p| !p.closed && p.root.canonicalize().ok().as_deref() == Some(&*dir))
-        })?;
-        let fresh: Vec<u32> = self.projects[at]
-            .panes
-            .iter_mut()
-            .filter_map(|s| {
-                let fresh = s.map.harness == harness && s.map.session.is_none();
-                (fresh && s.pane.running()).then_some(s.map.pane)
-            })
-            .collect();
-        let [pane] = fresh[..] else { return None };
+        let fresh = self.started_in(harness, Path::new(workspace?));
+        let [(at, pane)] = fresh[..] else { return None };
         self.tie(at, pane, session);
         Some(at)
+    }
+
+    /// The open project and pane whose running agent holds `session`.
+    fn holder(&self, session: &str) -> Option<(usize, u32)> {
+        self.projects.iter().enumerate().filter(|(_, p)| !p.closed).find_map(|(at, p)| {
+            let holds = |s: &&Slot| {
+                s.map.running && s.map.session.as_ref().is_some_and(|b| b.session == session)
+            };
+            p.panes.iter().find(holds).map(|s| (at, s.map.pane))
+        })
+    }
+
+    /// The running agents of `harness`, in every open project, that run no
+    /// session yet and were started in `dir`.
+    fn started_in(&mut self, harness: &str, dir: &Path) -> Vec<(usize, u32)> {
+        let Ok(dir) = dir.canonicalize() else { return Vec::new() };
+        let mut found = Vec::new();
+        for (at, p) in self.projects.iter_mut().enumerate().filter(|(_, p)| !p.closed) {
+            for s in &mut p.panes {
+                let folder = s.folder.as_deref().unwrap_or(&p.root);
+                let there = folder.canonicalize().is_ok_and(|f| f == dir);
+                let fresh = s.map.harness == harness && s.map.session.is_none();
+                if fresh && there && s.pane.running() {
+                    found.push((at, s.map.pane));
+                }
+            }
+        }
+        found
     }
 }
 

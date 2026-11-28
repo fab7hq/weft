@@ -124,7 +124,8 @@ struct Slot {
     typer: Option<Sender<typing::Job>>,
     /// The Eval it judges, for a judge pane Weft started.
     judge: Option<String>,
-    /// The folder its agent last said it works in, by its hooks.
+    /// The folder its agent last said it works in, by its hooks; until
+    /// then, the folder it was started in when apart from the root.
     folder: Option<PathBuf>,
 }
 

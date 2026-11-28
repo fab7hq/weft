@@ -2137,6 +2137,8 @@ mod tests {
     /// its pane's token and what it is typed, by pane.
     struct Daemon {
         dir: tempfile::TempDir,
+        /// Codex's home, short enough for its server's socket path.
+        codex: tempfile::TempDir,
         root: PathBuf,
         writer: UnixStream,
         reader: Lines<UnixStream>,
@@ -2154,10 +2156,24 @@ mod tests {
 
         /// A daemon whose machine has only these harnesses' programs on PATH.
         fn with(team_md: &str, installed: &[&str]) -> Self {
+            Self::with_programs(team_md, installed, &["claude-code"])
+        }
+
+        /// A daemon where Codex is the script too, its home in the test's
+        /// folder, so a test can stand in for its server's stream.
+        fn with_codex() -> Self {
+            Self::with_programs(TEAM_MD, &["claude-code", "codex"], &["claude-code", "codex"])
+        }
+
+        /// `scripted` are the harnesses whose program is the test's script.
+        fn with_programs(team_md: &str, installed: &[&str], scripted: &[&str]) -> Self {
             crate::ringframe::tests::fixture_home();
             let dir = tempfile::tempdir().unwrap();
             // SAFETY: nextest runs each test in a process of its own.
             unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", dir.path().join("claude")) };
+            let codex = tempfile::Builder::new().prefix("cx").tempdir_in("/tmp").unwrap();
+            // SAFETY: as above.
+            unsafe { std::env::set_var("CODEX_HOME", codex.path()) };
             let weft_dir = dir.path().join("weft");
             let weave = dir.path().join("proj/.fab7/weaves/demo");
             std::fs::create_dir_all(&weft_dir).unwrap();
@@ -2187,7 +2203,10 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
             let (sock, cfg) = (weft_dir.join("weft.sock"), weft_dir.join("config.toml"));
-            let config = format!("[harnesses.claude-code]\nprogram = \"{}\"\n", script.display());
+            let config: String = scripted
+                .iter()
+                .map(|h| format!("[harnesses.{h}]\nprogram = \"{}\"\n", script.display()))
+                .collect();
             std::fs::write(&cfg, config).unwrap();
             let mut world =
                 crate::outside::Fixed::new().with_release(Err("no release in this world".into()));
@@ -2218,6 +2237,7 @@ mod tests {
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut d = Daemon {
                 dir,
+                codex,
                 root,
                 reader: Lines::new(stream.try_clone().unwrap()),
                 writer: stream,
@@ -2319,6 +2339,45 @@ mod tests {
         fn signal(&mut self, sent: weft_core::signal::Sent) {
             let line = Line::Event(Event::Signal(Box::new(sent))).encode();
             weft_proto::send(&mut self.writer, &line).unwrap();
+        }
+
+        /// A Git repository beside the project, `../other`.
+        fn other_repo(&self) -> PathBuf {
+            let other = self.dir.path().join("other");
+            std::fs::create_dir_all(&other).unwrap();
+            for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "init"]] {
+                let ok = std::process::Command::new("git")
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                    .args(args)
+                    .current_dir(&other)
+                    .status();
+                assert!(ok.unwrap().success());
+            }
+            other.canonicalize().unwrap()
+        }
+
+        /// Codex's server, as its harness file says where and how it speaks:
+        /// it answers the hello, then says each message sent here.
+        fn codex_stream(&self) -> std::sync::mpsc::Sender<serde_json::Value> {
+            let dir = self.codex.path().join("app-server-control");
+            std::fs::create_dir_all(&dir).unwrap();
+            let server =
+                std::os::unix::net::UnixListener::bind(dir.join("app-server-control.sock"))
+                    .unwrap();
+            let (tx, rx) = std::sync::mpsc::channel::<serde_json::Value>();
+            std::thread::spawn(move || {
+                let (stream, _) = server.accept().unwrap();
+                let mut ws = tungstenite::accept(stream).unwrap();
+                let hello: serde_json::Value =
+                    serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+                let answer = serde_json::json!({"id": hello["id"], "result": {}});
+                ws.send(tungstenite::Message::text(answer.to_string())).unwrap();
+                let _initialized = ws.read();
+                for said in rx {
+                    ws.send(tungstenite::Message::text(said.to_string())).unwrap();
+                }
+            });
+            tx
         }
 
         /// A client of its own that opened the project, as a window does.
@@ -3326,6 +3385,124 @@ mod tests {
         until("proven in the home ledger", || {
             d.state()["items"][&step]["steps"][0]["state"] == "delivered"
         });
+        assert!(!other.join(".fab7").exists(), "nothing recorded in the other repo");
+    }
+
+    /// The step of an agent started in another repo, whose hooks run under
+    /// its harness's shared server and name no pane: the session it began
+    /// there is that pane's, its prompt is proven in the home ledger, and
+    /// its turn's end is a report to the lead.
+    #[test]
+    fn a_shared_servers_hooks_from_another_repo_prove_the_step_at_home_and_report_it() {
+        let mut d = Daemon::start();
+        let other = d.other_repo();
+        let helper_md = d.root.join(".fab7/weaves/demo/agents/helper.md");
+        let helper =
+            HELPER_MD.replace("harness: claude-code", "harness: claude-code\n  repos: [../other]");
+        std::fs::write(&helper_md, helper).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "weft weave whenever");
+        let verb = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Fix it.".into(),
+        };
+        let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
+        let pane = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let prompt =
+            std::fs::read_to_string(d.root.join(format!(".fab7/rf/asks/{step}/prompt.txt")))
+                .unwrap();
+        d.typed(pane, "Repos: ../other");
+        let shared = |state: &str| weft_core::signal::Sent {
+            harness: "claude-code".into(),
+            session: "helper-1".into(),
+            state: Some(state.into()),
+            workspace: Some(other.display().to_string()),
+            shared: true,
+            ..Default::default()
+        };
+        d.signal(weft_core::signal::Sent {
+            forward: Some("prompt".into()),
+            prompt: Some(prompt.trim_end().into()),
+            ..shared("working")
+        });
+        until("proven in the home ledger", || {
+            d.state()["items"][&step]["steps"][0]["state"] == "delivered"
+        });
+        let received = d.ledger().into_iter().any(|e| {
+            e["type"] == "ask.submission"
+                && e["id"] == step.as_str()
+                && e["data"]["state"] == "observed"
+        });
+        assert!(received, "{:?}", d.ledger());
+        let map = std::fs::read_to_string(d.root.join(".fab7/weft/panes.json")).unwrap();
+        assert!(map.contains("helper-1"), "the pane runs the session: {map}");
+
+        d.signal(shared("turn_ended"));
+        until("its report", || d.mail_states().len() == 1);
+        assert_eq!(d.state()["items"][&step]["steps"][0]["state"], "reported");
+        assert!(!other.join(".fab7").exists(), "nothing recorded in the other repo");
+    }
+
+    /// An agent whose turn its harness's own stream gives, started in another
+    /// repo: the session the stream says began there is its pane's, a hook
+    /// of the shared server proves its step at home, and the turn's end the
+    /// stream gives is a report to the lead.
+    #[test]
+    fn a_streamed_agent_in_another_repo_is_proven_at_home_and_its_turns_end_is_a_report() {
+        let mut d = Daemon::with_codex();
+        let other = d.other_repo();
+        let stream = d.codex_stream();
+        let helper_md = d.root.join(".fab7/weaves/demo/agents/helper.md");
+        let helper =
+            HELPER_MD.replace("harness: claude-code", "harness: codex\n  repos: [../other]");
+        std::fs::write(&helper_md, helper).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "weft weave whenever");
+        let verb = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Fix it.".into(),
+        };
+        let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
+        let pane = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        stream
+            .send(serde_json::json!({"method": "thread/started", "params": {"thread": {
+                "id": "codex-1", "cwd": other, "ephemeral": false, "threadSource": "user",
+                "status": {"type": "idle"}}}}))
+            .unwrap();
+        let prompt =
+            std::fs::read_to_string(d.root.join(format!(".fab7/rf/asks/{step}/prompt.txt")))
+                .unwrap();
+        d.typed(pane, "Repos: ../other");
+        d.signal(weft_core::signal::Sent {
+            harness: "codex".into(),
+            session: "codex-1".into(),
+            workspace: Some(other.display().to_string()),
+            shared: true,
+            forward: Some("prompt".into()),
+            prompt: Some(prompt.trim_end().into()),
+            ..Default::default()
+        });
+        until("proven in the home ledger", || {
+            d.state()["items"][&step]["steps"][0]["state"] == "delivered"
+        });
+        let received = d.ledger().into_iter().any(|e| {
+            e["type"] == "ask.submission"
+                && e["id"] == step.as_str()
+                && e["data"]["host"]["session_ref"] == "codex-1"
+        });
+        assert!(received, "{:?}", d.ledger());
+        let status = |status: &str| {
+            serde_json::json!({"method": "thread/status/changed",
+                               "params": {"threadId": "codex-1", "status": {"type": status}}})
+        };
+        stream.send(status("active")).unwrap();
+        stream.send(status("idle")).unwrap();
+        until("its report", || d.mail_states().len() == 1);
+        assert_eq!(d.state()["items"][&step]["steps"][0]["state"], "reported");
         assert!(!other.join(".fab7").exists(), "nothing recorded in the other repo");
     }
 
