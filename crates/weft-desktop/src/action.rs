@@ -409,6 +409,9 @@ pub enum PaneAct {
     MoveFilePick(i32),
     /// The file list closed for the `@` word it is for.
     CloseFilePick,
+    /// The system's file picker, for any file: the one picked goes in at the
+    /// caret as `@path`.
+    AttachFile,
 }
 
 /// A file an agent pointed at, and the viewer showing one, by its id.

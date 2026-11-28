@@ -1924,6 +1924,19 @@ impl WeftDesktopApp {
         (!found.is_empty()).then_some((found, chosen))
     }
 
+    /// A file the system's picker gave, at the message field's caret as
+    /// `@path `, the field given the keyboard.
+    pub fn attach_file(&mut self, path: &Path) {
+        let path = path.to_string_lossy();
+        let field = self.message_field();
+        let before = &field.text()[..field.selection().start];
+        let space =
+            if before.is_empty() || before.ends_with(char::is_whitespace) { "" } else { " " };
+        field.replace(None, &format!("{space}@{path} "), false);
+        self.focus = Focus::Message;
+        self.message_changed();
+    }
+
     /// The `@` word at the caret, as `@path ` of the file picked.
     fn pick_file(&mut self, path: &str) {
         let field = self.message_field();

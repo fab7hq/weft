@@ -724,6 +724,10 @@ impl GpuiDesktopView {
                 }
                 return;
             }
+            Action::Pane(crate::action::PaneAct::AttachFile) => {
+                let prompt = weft_core::words::word("desktop.attach");
+                return self.pick(false, prompt, cx, |app, path| app.attach_file(&path));
+            }
             Action::Sheet(SheetAct::Locate(harness)) => {
                 let harness = harness.clone();
                 let prompt =

@@ -1365,6 +1365,8 @@ impl WeftDesktopApp {
                 }
             }
             PaneAct::CloseFilePick => self.file_pick.closed = self.file_pick.at,
+            // The window opens the system's picker; without one, nothing.
+            PaneAct::AttachFile => {}
             PaneAct::SendMessage => {
                 let text = self.message_field().text().to_string();
                 let Some(tab) = self.active_tab().filter(|_| !text.is_empty()) else { return };

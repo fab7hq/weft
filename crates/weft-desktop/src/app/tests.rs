@@ -2091,6 +2091,23 @@ fn an_at_word_in_the_message_lists_the_projects_files_and_a_pick_takes_its_place
 }
 
 #[test]
+fn the_paperclip_puts_any_picked_file_at_the_caret_as_an_at_path() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    app.state.panes.groups.clear();
+    start(&mut app, &mut wire, "claude");
+    let row = app.render().find_layer("the message row").expect("a running agent's").clone();
+    let clip = row.find_layer("attach a file").expect("left of the field");
+    assert!(clip.find_action(&Action::Pane(PaneAct::AttachFile)).is_some());
+    app.message_field().type_text("compare with");
+    app.attach_file(Path::new("/tmp/other project/notes.md"));
+    assert_eq!(app.message_field().text(), "compare with @/tmp/other project/notes.md ");
+    assert_eq!(app.focus, Focus::Message);
+    app.message_field().set_text("");
+    app.attach_file(Path::new("/a.txt"));
+    assert_eq!(app.message_field().text(), "@/a.txt ", "no space before it at the start");
+}
+
+#[test]
 fn the_workspace_is_edge_to_edge_panes_or_the_blueprint_grid() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();

@@ -56,6 +56,7 @@
   "desktop.allow.ask": "Allow \"{device}\" to connect to {machine}?",
   "desktop.allow.holding": "Only allow a device you are holding.",
   "desktop.allow.refuse": "Refuse",
+  "desktop.attach": "Attach a file",
   "desktop.close.ask": "Close {project}?",
   "desktop.close.what": "Its agents keep running. Weft stops showing it here.",
   "desktop.close.yes": "Close it",

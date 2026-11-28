@@ -13,7 +13,7 @@ use weft_core::words;
 
 use crate::action::{Focus, PaneAct};
 use crate::daemon::ProjectClient;
-use crate::gpui::{Element, div, edge_bar, img_el, input_el, palette, span, terminal_el};
+use crate::gpui::{Element, div, edge_bar, img_el, input_el, palette, span, svg_el, terminal_el};
 
 /// Where a dragged tab is dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -397,12 +397,13 @@ pub fn render_panes_workspace(props: &PanesProps) -> Element {
             group.tabs.get(group.active_tab.min(group.tabs.len().saturating_sub(1)))
         && let Some(info) = resolve_tab_info(props.clients, active_tab).filter(|i| i.running)
     {
-        container = container.child(
-            render_message_row(&info.project, &info.harness, props.message_draft, props.typing)
-                .children(
-                    props.file_matches.as_ref().map(|(found, chosen)| file_list(found, *chosen)),
-                ),
-        );
+        container = container.child(render_message_row(
+            &info.project,
+            &info.harness,
+            props.message_draft,
+            props.typing,
+            props.file_matches.as_ref().map(|(found, chosen)| file_list(found, *chosen)),
+        ));
     }
 
     container
@@ -1175,12 +1176,26 @@ fn render_step_block(
     box_el
 }
 
-fn render_message_row(project: &str, harness: &str, draft: &str, typing: bool) -> Element {
+/// A paperclip, drawn in the muted ink.
+const PAPERCLIP: &str = concat!(
+    r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" "##,
+    r##"stroke="#a2adbd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"##,
+    r##"<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>"##
+);
+
+/// The message row: the paperclip for any file, the field with the files its
+/// `@` word lists over it, and send.
+fn render_message_row(
+    project: &str,
+    harness: &str,
+    draft: &str,
+    typing: bool,
+    files: Option<Element>,
+) -> Element {
     let placeholder =
         words::fill("desktop.message.placeholder", &[("project", project), ("harness", harness)]);
     div()
         .layer("the message row")
-        .style("position", "relative")
         .self_stretch()
         .flex_row()
         .gap(8)
@@ -1189,15 +1204,37 @@ fn render_message_row(project: &str, harness: &str, draft: &str, typing: bool) -
         .bg(palette::SURFACE_ALT)
         .border_top(palette::LINE)
         .child(
-            input_el(Focus::Message)
-                .flex_1()
-                .pad(9, 12)
+            div()
+                .layer("attach a file")
+                .aria_label(words::word("desktop.attach"))
+                .on_click(PaneAct::AttachFile)
+                .w(40)
+                .h(40)
+                .flex_row()
+                .items_center()
+                .justify_center()
                 .bg(palette::SURFACE)
-                .border(if typing { palette::BLUE_BORDER } else { palette::LINE })
-                .placeholder(placeholder)
-                .font_size(13)
-                .color(palette::TEXT)
-                .text(draft.to_string()),
+                .border(palette::LINE)
+                .child(svg_el(PAPERCLIP.to_string()).w(16).h(16)),
+        )
+        .child(
+            div()
+                .layer("message field")
+                .style("position", "relative")
+                .flex_1()
+                .flex_col()
+                .child(
+                    input_el(Focus::Message)
+                        .self_stretch()
+                        .pad(9, 12)
+                        .bg(palette::SURFACE)
+                        .border(if typing { palette::BLUE_BORDER } else { palette::LINE })
+                        .placeholder(placeholder)
+                        .font_size(13)
+                        .color(palette::TEXT)
+                        .text(draft.to_string()),
+                )
+                .children(files),
         )
         .child(
             div()
@@ -1212,15 +1249,11 @@ fn render_message_row(project: &str, harness: &str, draft: &str, typing: bool) -
         )
 }
 
-/// The files the message field's `@` word lists, over the field: each its
-/// name and its folder, the picked one marked.
+/// The files the message field's `@` word lists, over the field and as wide
+/// as it: each its name and its folder, the picked one marked.
 fn file_list(found: &[&str], chosen: usize) -> Element {
-    div()
+    let list = div()
         .layer("file list")
-        .style("position", "absolute")
-        .style("bottom", "100%")
-        .style("left", "16px")
-        .style("right", "16px")
         .flex_col()
         .pad(6, 0)
         .bg(palette::SURFACE)
@@ -1228,26 +1261,47 @@ fn file_list(found: &[&str], chosen: usize) -> Element {
         .panel_corners()
         .children(found.iter().enumerate().map(|(i, path)| {
             let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let on = i == chosen;
             let row = div()
                 .layer(format!("file {path}"))
                 .on_click(PaneAct::PickFile(path.to_string()))
+                .style("position", "relative")
                 .flex_row()
                 .items_baseline()
                 .gap(10)
                 .pad(6, 14)
                 .style("white-space", "nowrap")
-                .child(div().font_size(13).color(palette::TEXT).text(name.to_string()))
+                .child(
+                    div()
+                        .font_size(13)
+                        .font_weight(if on { 600 } else { 400 })
+                        .color(palette::TEXT)
+                        .text(name.to_string()),
+                )
                 .child(
                     div()
                         .flex_1()
-                        .font_size(12)
+                        .font_mono()
+                        .font_size(11)
                         .color(palette::DIM)
                         .style("overflow", "hidden")
                         .style("text-overflow", "ellipsis")
                         .text(folder.to_string()),
                 );
-            if i == chosen { row.bg(palette::SELECTED_BG) } else { row }
-        }))
+            if on {
+                row.bg(palette::SELECTED_BG).child(edge_bar("left", 3, palette::BLUE_BORDER))
+            } else {
+                row
+            }
+        }));
+    // Over the field, 6 px above it.
+    div()
+        .style("position", "absolute")
+        .style("bottom", "100%")
+        .style("left", "0px")
+        .style("right", "0px")
+        .style("padding-bottom", "6px")
+        .child(list)
 }
 
 /// What a tab's agent is, as its project last said.

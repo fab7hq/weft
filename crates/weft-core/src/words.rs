@@ -1110,6 +1110,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("desktop.notice.not_opened", "Weft could not open {project}: {why}"),
     ("desktop.notice.ended", "Weft's session ended. Open Weft to start it again."),
     ("desktop.pick.program", "Find {harness}"),
+    ("desktop.attach", "Attach a file"),
     // A team: the tree, its screen, its settings, an agent, and New team.
     ("team.teams", "TEAMS"),
     ("team.new", "+ New team"),
