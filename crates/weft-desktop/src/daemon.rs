@@ -569,6 +569,8 @@ pub struct ProjectClient {
     pub refused: HashMap<Then, String>,
     /// The project's teams, running or not, as the daemon last said each.
     pub weaves: Vec<Value>,
+    /// The templates a new team can start from, as the open said them.
+    pub weave_templates: Vec<String>,
 }
 
 /// A daemon that speaks another protocol: another version of Weft.
@@ -647,6 +649,7 @@ impl ProjectClient {
             read: HashMap::new(),
             refused: HashMap::new(),
             weaves: Vec::new(),
+            weave_templates: Vec::new(),
         }
     }
 
@@ -792,6 +795,9 @@ impl ProjectClient {
         }
         if let Some(weaves) = opened.get("weaves").and_then(Value::as_array) {
             self.weaves = weaves.clone();
+        }
+        if let Some(templates) = opened.get("weave_templates") {
+            self.weave_templates = serde_json::from_value(templates.clone()).unwrap_or_default();
         }
         if let Some(units) = opened.get("units").cloned() {
             self.units = serde_json::from_value(units).unwrap_or_default();

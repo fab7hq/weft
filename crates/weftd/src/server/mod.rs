@@ -2855,6 +2855,8 @@ impl Session {
             "jobs": self.board.of(at, std::time::Instant::now()),
             // Every weave here, running or not, as `weave.state` says each.
             "weaves": weaves,
+            // The templates `weft weave new --template` can write from.
+            "weave_templates": weave_setup::templates(&self.config.with_file_name("weaves")),
         }))
     }
 

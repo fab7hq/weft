@@ -76,6 +76,8 @@ pub struct Project {
     told: HashSet<String>,
     /// Each weave's state, by name, as weftd last told it.
     weaves: HashMap<String, Value>,
+    /// The templates a new weave can be written from, as the open answered.
+    templates: Vec<String>,
 }
 
 /// Every push a weave's state holds: its staged steps and its ready items.
@@ -148,6 +150,8 @@ impl Project {
                 .map(|r| r.keys().cloned().collect())
                 .unwrap_or_default(),
             weaves: HashMap::new(),
+            templates: serde_json::from_value(answer["weave_templates"].clone())
+                .unwrap_or_default(),
         };
         for state in answer["weaves"].as_array().into_iter().flatten() {
             p.weave_told(state);
@@ -165,6 +169,11 @@ impl Project {
             self.told.extend(tags);
         }
         self.weaves.insert(name, state.clone());
+    }
+
+    /// The templates a new weave can be written from, by name.
+    pub fn templates(&self) -> &[String] {
+        &self.templates
     }
 
     /// Each weave here, running or not, by name, as weftd last told it.

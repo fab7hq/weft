@@ -18,6 +18,9 @@ fn with_weave(name: &str) -> Harness {
         let file = weft_core::harness::fixture::text("claude-code")
             .replace("program = \"claude\"", "program = \"/nonexistent/weft-test-harness\"");
         std::fs::write(dir.join("harnesses/fake.toml"), file).unwrap();
+        for template in ["software-delivery", "research"] {
+            std::fs::create_dir_all(dir.join("weaves").join(template)).unwrap();
+        }
     });
     let weave = h.dir.join("work/.fab7/weaves/demo");
     std::fs::create_dir_all(weave.join("agents")).unwrap();
@@ -32,7 +35,7 @@ fn hash_of<'a>(weave: &'a Value, file: &str) -> &'a Value {
 }
 
 #[test]
-fn a_weave_reaches_a_device_and_the_persons_save_goes_through() {
+fn a_weave_and_the_templates_reach_a_device_and_the_persons_save_goes_through() {
     let mut h = with_weave("weave");
     let _shell = h.shell("work");
     let (mut d, _) = h.allowed("d_1");
@@ -42,6 +45,7 @@ fn a_weave_reaches_a_device_and_the_persons_save_goes_through() {
             break m;
         }
     };
+    assert_eq!(told["templates"], json!(["research", "software-delivery"]), "{told}");
     let weave = &told["weaves"][0];
     assert_eq!((&weave["weave"], &weave["running"]), (&json!("demo"), &json!(false)), "{told}");
     assert_eq!(weave["agents"][0]["output"]["expect"], "OK");

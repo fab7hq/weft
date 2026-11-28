@@ -38,18 +38,18 @@ impl Session {
                 format!("no .fab7/weaves/{name}/team.md here or above"),
             );
         };
-        let installed = self.installed(&root);
+        // What changed outside Weft, the `weave` skill's edits among it, is
+        // shown once checked.
+        let at = self.project_at(root);
+        self.read_weave(at, name);
+        self.tell_weaves(at);
+        let installed = self.installed_at(at);
         let (tx, name) = (self.tx.clone(), name.to_string());
         std::thread::spawn(move || {
             let answer = Answer::Ok(check(&installed, &name));
             let _ = tx.send(Wake::Answer { client, call_id, answer });
         });
         Answer::Later
-    }
-
-    fn installed(&mut self, root: &Path) -> Installed {
-        let at = self.project_at(root.to_path_buf());
-        self.installed_at(at)
     }
 
     fn installed_at(&self, at: usize) -> Installed {
@@ -621,6 +621,20 @@ fn route_problem(i: &Installed, file: &str, harness: &str, route: Route) -> Opti
     ))
 }
 
+/// The template folders Weft installed, which `weft weave new --template`
+/// reads, by name.
+pub(super) fn templates(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
 /// A template's files, its `team.md` named for the new weave; its
 /// `template.md` is the template's own.
 fn template_files(
@@ -630,14 +644,7 @@ fn template_files(
 ) -> Result<Vec<(String, String)>, String> {
     let dir = templates.join(template);
     let team_md = std::fs::read_to_string(dir.join("team.md")).map_err(|_| {
-        let held: Vec<String> = std::fs::read_dir(templates)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .collect();
-        format!("no template {template}; there are: {}", held.join(", "))
+        format!("no template {template}; there are: {}", self::templates(templates).join(", "))
     })?;
     let named = team_md.replacen(&format!("name: {template}\n"), &format!("name: {name}\n"), 1);
     let mut files = vec![("team.md".to_string(), named)];

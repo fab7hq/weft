@@ -299,6 +299,21 @@ fn an_agents_screen_hides_what_the_lead_does_not_have() {
 }
 
 #[test]
+fn new_team_starts_from_the_templates_the_open_named_then_one_agent() {
+    let (_tmp, mut app, _wire) = with_teams(vec![]);
+    app.clients[0].take_opened(&json!({"weave_templates": ["research", "triage"]}));
+    app.dispatch(TeamAct::New(root()));
+    let el = app.render();
+    let shown: Vec<&str> = every(&el)
+        .into_iter()
+        .filter_map(|e| e.layer_name.as_deref()?.strip_prefix("template "))
+        .collect();
+    assert_eq!(shown, ["research", "triage", "self"]);
+    let triage = layer(&el, "template triage").unwrap();
+    assert!(texts(triage).contains(&"triage".to_string()), "its folder's name");
+}
+
+#[test]
 fn new_team_writes_the_folder_checks_it_tries_it_then_starts_it() {
     let (_tmp, mut app, mut wire) = with_teams(vec![]);
     app.dispatch(TeamAct::New(root()));

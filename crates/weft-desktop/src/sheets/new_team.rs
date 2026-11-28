@@ -12,7 +12,7 @@ use super::team_settings::{problem_line, you_decide};
 use crate::action::{Focus, TeamAct};
 use crate::gpui::{Element, div, input_el, palette, textarea_el};
 use crate::team::title_of;
-use crate::team_edit::{NewTeam, TEMPLATES, TeamField};
+use crate::team_edit::{NewTeam, TeamField, templates};
 
 fn sec(text: &str, top: u32) -> Element {
     div()
@@ -121,14 +121,14 @@ pub(super) fn render(props: &SheetProps, project: &Path) -> Element {
     );
     let pane = pane.child(head);
     match n.step {
-        1 => pane.child(describe(props, n)),
+        1 => pane.child(describe(props, project, n)),
         2 => pane.children(your_team(props, project, n)),
         _ => pane.child(start(n)),
     }
 }
 
 /// ① What it should do, or where it starts from.
-fn describe(props: &SheetProps, n: &NewTeam) -> Element {
+fn describe(props: &SheetProps, project: &Path, n: &NewTeam) -> Element {
     let field = textarea_el(Focus::Team(TeamField::Describe))
         .layer("describe")
         .self_stretch()
@@ -139,12 +139,18 @@ fn describe(props: &SheetProps, n: &NewTeam) -> Element {
         .font_size(15)
         .text(props.team.fields.describe.text().to_string());
     let mut options = div().layer("start from").self_stretch().flex_row().gap(10);
-    for t in TEMPLATES {
-        let on = n.template.as_deref() == Some(t);
+    let installed = props.client(project).map_or(&[][..], |c| c.weave_templates.as_slice());
+    // A template the words do not name is shown by its folder's name.
+    let said = |key: String, or: &str| match word(&key) {
+        w if w == key => or.to_string(),
+        w => w.to_string(),
+    };
+    for t in templates(installed) {
+        let on = n.template.as_deref() == Some(t.as_str());
         options = options.child(
             div()
                 .layer(format!("template {t}"))
-                .on_click(TeamAct::Template(t.to_string()))
+                .on_click(TeamAct::Template(t.clone()))
                 .flex_1()
                 .flex_col()
                 .gap(4)
@@ -156,13 +162,13 @@ fn describe(props: &SheetProps, n: &NewTeam) -> Element {
                         .font_size(15)
                         .font_weight(600)
                         .color(if on { palette::BLUE_BORDER } else { palette::TEXT })
-                        .text(word(&format!("team.template.{t}")).to_string()),
+                        .text(said(format!("team.template.{t}"), &t)),
                 )
                 .child(
                     div()
                         .font_size(12)
                         .color(palette::MUTED)
-                        .text(word(&format!("team.template.{t}.what")).to_string()),
+                        .text(said(format!("team.template.{t}.what"), "")),
                 ),
         );
     }

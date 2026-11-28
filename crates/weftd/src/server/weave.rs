@@ -3703,6 +3703,33 @@ mod tests {
     }
 
     #[test]
+    fn a_check_shows_clients_what_changed_outside_weft() {
+        let mut d = Daemon::start();
+        let mut w = d.watcher();
+        let team_md = d.root.join(".fab7/weaves/demo/team.md");
+        std::fs::write(&team_md, TEAM_MD.replace("A lead and a helper", "Edited by hand")).unwrap();
+        check(&mut d);
+        let told = w.told("the edit", |v| v["team"]["does"] == "Edited by hand");
+        let hash = weft_core::weave::hash(&std::fs::read_to_string(&team_md).unwrap());
+        assert_eq!(file(&told, "team.md")["hash"], hash);
+    }
+
+    #[test]
+    fn open_names_the_templates_weft_installed() {
+        let d = Daemon::start();
+        let templates = d.dir.path().join("weft/weaves");
+        for t in ["software-delivery", "research"] {
+            std::fs::create_dir_all(templates.join(t)).unwrap();
+        }
+        std::fs::write(templates.join("README.md"), "not a template").unwrap();
+        let w = d.watcher();
+        assert_eq!(
+            w.opened["weave_templates"],
+            serde_json::json!(["research", "software-delivery"])
+        );
+    }
+
+    #[test]
     fn an_mcp_server_is_ready_once_every_installed_harness_has_it_set_up() {
         let mut d = Daemon::start();
         let helper_md = d.root.join(".fab7/weaves/demo/agents/helper.md");

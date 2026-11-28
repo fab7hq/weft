@@ -6,8 +6,11 @@ use serde_json::{Value, json};
 
 use crate::text_field::{Shape, TextField};
 
-/// The templates New team starts from, then a team of one agent.
-pub const TEMPLATES: [&str; 3] = ["software-delivery", "research", "self"];
+/// What New team starts from: the templates Weft installed, as the project's
+/// open said them, then a team of one agent.
+pub fn templates(installed: &[String]) -> Vec<String> {
+    installed.iter().filter(|t| *t != "self").cloned().chain(["self".to_string()]).collect()
+}
 
 /// The text fields of a team's screens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

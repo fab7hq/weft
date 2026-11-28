@@ -238,9 +238,11 @@ impl Open {
         json!({"type": "skip", "project": self.agents.name, "findings": self.skip})
     }
 
-    /// What a device is told of the weaves here, running or not.
+    /// What a device is told of the weaves here, running or not, and the
+    /// templates a new one can be written from.
     fn weaves_message(&self) -> Value {
-        json!({"type": "weaves", "project": self.agents.name, "weaves": self.agents.weaves()})
+        json!({"type": "weaves", "project": self.agents.name, "weaves": self.agents.weaves(),
+               "templates": self.agents.templates()})
     }
 }
 
