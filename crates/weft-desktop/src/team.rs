@@ -84,8 +84,6 @@ pub struct Node {
     pub app: String,
     /// Its state, when it has one to say, and its colour.
     pub state: Option<(String, Tone)>,
-    /// What it hands back.
-    pub expect: String,
     /// Its panes, when more than one.
     pub panes: usize,
     pub lead: bool,
@@ -416,14 +414,7 @@ impl Team {
                 Some("stopped") => amber(word("team.stopped").to_string()),
                 _ => Some((format!("○ {}", word("team.idle")), Tone::Muted)),
             };
-            Node {
-                name,
-                app: s(&a["execution"]["title"]),
-                state,
-                expect: s(&a["output"]["expect"]),
-                panes,
-                lead,
-            }
+            Node { name, app: s(&a["execution"]["title"]), state, panes, lead }
         };
         let all: Vec<&Value> = view["agents"].as_array().into_iter().flatten().collect();
         let lead = all.iter().find(|a| a["role"] == "lead").map(|a| node(a));

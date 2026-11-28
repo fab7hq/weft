@@ -107,7 +107,7 @@ fn line(text: impl Into<String>) -> Element {
         .text(text)
 }
 
-/// The lead or an agent: its name, its app and state, what it hands back.
+/// The lead or an agent: its name, its app and its state.
 /// Its box opens it. `stacked`, its state has a line of its own under the
 /// app, as New team draws the team it makes.
 pub(super) fn node(n: &Node, width: Option<u32>, stacked: bool) -> Element {
@@ -142,7 +142,7 @@ pub(super) fn node(n: &Node, width: Option<u32>, stacked: bool) -> Element {
         }
         None => {}
     }
-    let mut el = div()
+    let el = div()
         .layer(format!("node {}", n.name))
         .on_click(TeamAct::Agent(n.name.clone()))
         .flex_col()
@@ -155,9 +155,6 @@ pub(super) fn node(n: &Node, width: Option<u32>, stacked: bool) -> Element {
         .child(name)
         .child(d)
         .children(under);
-    if !n.expect.is_empty() {
-        el = el.child(line(format!("→ {}", n.expect)).font_size(12).color(palette::TEXT));
-    }
     match width {
         Some(w) => el.w(w).shrink_0(),
         None => el.flex_1(),
