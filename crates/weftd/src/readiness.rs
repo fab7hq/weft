@@ -97,6 +97,7 @@ mod tests {
             unset_env: Vec::new(),
             manifest: None,
             skills: None,
+            mcp: None,
             signal: None,
             conversation: None,
             eval: None,

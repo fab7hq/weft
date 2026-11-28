@@ -1,7 +1,7 @@
-//! A weave's folder, `.fab7/weaves/<name>/`: `weave.md`, the lead's
-//! playbook, and `agents/<agent>.md`, one file per agent. Each file is YAML
-//! frontmatter between `---` lines, then the person's words. Reading one
-//! says what is wrong by file and line.
+//! A weave's folder, `.fab7/weaves/<name>/`: `team.md`, the team and the
+//! person's need, and `agents/<agent>.md`, one file per agent, the lead
+//! included. Each file is YAML frontmatter between `---` lines, then the
+//! person's words. Reading one says what is wrong by file and line.
 
 use std::time::Duration;
 
@@ -10,117 +10,168 @@ use serde::{Deserialize, Deserializer};
 /// A weave's folder, read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Folder {
-    pub weave: Weave,
-    /// In the order given.
+    pub team: Team,
+    /// In the order given, the lead included.
     pub agents: Vec<Agent>,
 }
 
+impl Folder {
+    /// The agent that hands out the steps; none in a team of one agent.
+    pub fn lead(&self) -> Option<&Agent> {
+        self.agents.iter().find(|a| a.is_lead())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Weave {
+pub struct Team {
     pub name: String,
-    pub description: String,
-    pub lead: Lead,
+    pub does: String,
     #[serde(default)]
-    pub dial: Dial,
+    pub you_decide: YouDecide,
+    /// The lead may open a work item itself.
     #[serde(default)]
-    pub limits: Limits,
-    #[serde(default = "ten_minutes", deserialize_with = "duration")]
-    pub stall_after: Duration,
+    pub starts_work: bool,
     #[serde(default)]
     pub on: Vec<Trigger>,
+    /// What every agent takes that does not set its own.
     #[serde(default)]
-    pub bounds: Bounds,
-    /// The person's words after the frontmatter.
+    pub defaults: Defaults,
+    #[serde(default)]
+    pub limits: Limits,
+    /// The person's need, after the frontmatter.
     #[serde(skip)]
     pub body: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Agent {
-    pub name: String,
-    pub description: String,
-    pub harness: HarnessChoice,
-    /// Where it works, relative to the home repo or absolute; its pane
-    /// starts in the first.
-    #[serde(default = "home_repo")]
-    pub repos: Vec<String>,
-    /// Left out, Sense picks, as in the Ask dialog.
-    pub route: Option<Route>,
-    #[serde(default)]
-    pub skills: Vec<String>,
-    #[serde(default)]
-    pub rules: Vec<String>,
-    /// Every step to this agent waits for the person's Send.
-    #[serde(default)]
-    pub needs_me: bool,
-    /// Its instructions, after the frontmatter.
-    #[serde(skip)]
-    pub body: String,
-}
-
-/// A harness id, with the model and effort when the person names them.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(from = "HarnessField")]
-pub struct HarnessChoice {
-    pub harness: String,
+pub struct Defaults {
+    pub harness: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
-}
-
-/// Who leads: an agent on a harness, or `self`, where the weave's one agent
-/// takes each trigger as a new item.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(from = "HarnessField")]
-pub enum Lead {
-    Agent(HarnessChoice),
-    Itself,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum HarnessField {
-    Id(String),
-    Full(FullHarness),
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FullHarness {
-    harness: String,
-    model: Option<String>,
-    effort: Option<String>,
-}
-
-impl From<HarnessField> for HarnessChoice {
-    fn from(field: HarnessField) -> Self {
-        match field {
-            HarnessField::Id(harness) => HarnessChoice { harness, model: None, effort: None },
-            HarnessField::Full(f) => {
-                HarnessChoice { harness: f.harness, model: f.model, effort: f.effort }
-            }
-        }
-    }
-}
-
-impl From<HarnessField> for Lead {
-    fn from(field: HarnessField) -> Self {
-        match field {
-            HarnessField::Id(id) if id == "self" => Lead::Itself,
-            other => Lead::Agent(other.into()),
-        }
-    }
+    pub skills: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Dial {
+#[serde(rename_all = "snake_case")]
+pub enum YouDecide {
     /// Every step waits for the person's Send.
     #[default]
-    Propose,
-    /// The lead sends within `bounds`.
-    Bounds,
+    EachStep,
+    /// A step is sent unless the gate stops it.
+    WithinLimits,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    /// Agent panes working at once, the lead not counted.
+    #[serde(default = "two")]
+    pub agents_at_once: u32,
+    /// Steps in one item before it stops for the person.
+    #[serde(default = "four")]
+    pub steps_per_item: u32,
+    /// No hook for this long while working is a stall.
+    #[serde(default = "ten_minutes", deserialize_with = "duration")]
+    pub silent_after: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits { agents_at_once: two(), steps_per_item: four(), silent_after: ten_minutes() }
+    }
+}
+
+/// An agent, with what it takes from the team's defaults filled in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Agent {
+    pub name: String,
+    pub role: Option<Role>,
+    pub does: String,
+    pub input: Input,
+    pub execution: Execution,
+    pub output: Output,
+    /// Its prompt, after the frontmatter; the playbook for the lead.
+    pub body: String,
+}
+
+impl Agent {
+    pub fn is_lead(&self) -> bool {
+        self.role == Some(Role::Lead)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Lead,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Input {
+    pub skills: Vec<String>,
+    /// Commands named to the agent in each step; never granted.
+    pub tools: Vec<String>,
+    /// MCP servers named to the agent in each step.
+    pub mcp: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Execution {
+    pub harness: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Left out, Sense picks, as in the Ask dialog.
+    pub route: Option<Route>,
+    /// Where it works, relative to the home repo or absolute; its pane
+    /// starts in the first.
+    pub repos: Vec<String>,
+    /// Every step to this agent waits for the person's Send.
+    pub needs_me: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Output {
+    /// The result in words: each step ends with it, and the lead judges the
+    /// report against it.
+    pub expect: String,
+}
+
+/// An agent's file as written: what it leaves out is the team's.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentFile {
+    name: String,
+    role: Option<Role>,
+    does: String,
+    #[serde(default)]
+    input: InputFile,
+    #[serde(default)]
+    execution: ExecutionFile,
+    output: Output,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InputFile {
+    skills: Option<Vec<String>>,
+    #[serde(default)]
+    tools: Vec<String>,
+    #[serde(default)]
+    mcp: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExecutionFile {
+    harness: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    route: Option<Route>,
+    repos: Option<Vec<String>>,
+    needs_me: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -129,42 +180,6 @@ pub enum Route {
     Direct,
     Goal,
     Plan,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Limits {
-    /// Agent panes working at once.
-    #[serde(default = "two")]
-    pub agents: u32,
-    /// Steps in one item before it stops for the person.
-    #[serde(default = "four")]
-    pub steps_per_item: u32,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Limits { agents: two(), steps_per_item: four() }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Bounds {
-    #[serde(default)]
-    pub new_work: NewWork,
-    /// Routes the lead may send without the person, in Bounds.
-    #[serde(default)]
-    pub send: Vec<Route>,
-}
-
-/// Who may start a work item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum NewWork {
-    #[default]
-    Me,
-    Lead,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -195,10 +210,6 @@ fn four() -> u32 {
 
 fn ten_minutes() -> Duration {
     Duration::from_secs(600)
-}
-
-fn home_repo() -> Vec<String> {
-    vec![".".into()]
 }
 
 /// A number and `m`, `h` or `d`; at least a minute.
@@ -233,29 +244,26 @@ pub fn is_name(name: &str) -> bool {
 /// Where a lead's step goes: in front of the person, and why, or sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
-    /// `new_work`, `needs_me`, `steps_per_item`, `propose` or `bounds`.
+    /// `starts_work`, `needs_me`, `steps_per_item` or `each_step`.
     Staged(&'static str),
-    /// `limits.agents` panes are working: it starts when one ends.
+    /// `limits.agents_at_once` panes are working: it starts when one ends.
     Queued,
     Sent,
 }
 
-/// The person's bounds on a lead's step to `agent`, checked in order.
+/// The person's limits on a lead's step to `agent`, checked in order.
 /// `item_steps` is how many steps the item has, none for a new item;
 /// `working`, how many of the weave's agent panes are working.
-pub fn gate(weave: &Weave, agent: &Agent, item_steps: Option<usize>, working: usize) -> Gate {
-    let route = agent.route.unwrap_or(Route::Direct);
-    if item_steps.is_none() && weave.bounds.new_work == NewWork::Me {
-        Gate::Staged("new_work")
-    } else if agent.needs_me {
+pub fn gate(team: &Team, agent: &Agent, item_steps: Option<usize>, working: usize) -> Gate {
+    if item_steps.is_none() && !team.starts_work {
+        Gate::Staged("starts_work")
+    } else if agent.execution.needs_me {
         Gate::Staged("needs_me")
-    } else if item_steps.is_some_and(|n| n >= weave.limits.steps_per_item as usize) {
+    } else if item_steps.is_some_and(|n| n >= team.limits.steps_per_item as usize) {
         Gate::Staged("steps_per_item")
-    } else if weave.dial == Dial::Propose {
-        Gate::Staged("propose")
-    } else if !weave.bounds.send.contains(&route) {
-        Gate::Staged("bounds")
-    } else if working >= weave.limits.agents as usize {
+    } else if team.you_decide == YouDecide::EachStep {
+        Gate::Staged("each_step")
+    } else if working >= team.limits.agents_at_once as usize {
         Gate::Queued
     } else {
         Gate::Sent
@@ -303,7 +311,7 @@ pub fn changed_lines(last: &str, now: &str) -> Vec<String> {
 /// What is wrong with a file of the folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
-    /// Relative to the weave's folder: `weave.md`, `agents/builder.md`.
+    /// Relative to the weave's folder: `team.md`, `agents/builder.md`.
     pub file: String,
     /// The line it is on, from 1, when there is one.
     pub line: Option<usize>,
@@ -331,36 +339,36 @@ impl Problem {
 /// the installed harness ids. Every problem found is returned, not the first.
 pub fn read(
     name: &str,
-    weave_md: &str,
+    team_md: &str,
     agents: &[(&str, &str)],
     harnesses: &[&str],
 ) -> Result<Folder, Vec<Problem>> {
     let mut problems = Vec::new();
-    let weave = parse::<Weave>("weave.md", weave_md, &mut problems).map(|(mut w, body, front)| {
-        w.body = body;
-        let at = |key| Some(key_line(&front, key));
-        if w.name != name {
+    let team = parse::<Team>("team.md", team_md, &mut problems).map(|(mut team, body, front)| {
+        team.body = body;
+        if team.name != name {
             problems.push(problem(
-                "weave.md",
-                at("name"),
-                format!("name '{}' is not the folder's name '{name}'", w.name),
+                "team.md",
+                Some(key_line(&front, "name")),
+                format!("name '{}' is not the folder's name '{name}'", team.name),
                 format!("write name: {name}"),
             ));
         }
-        if let Lead::Agent(h) = &w.lead
-            && !harnesses.contains(&h.harness.as_str())
+        if let Some(h) = team.defaults.harness.as_deref()
+            && !harnesses.contains(&h)
         {
-            problems.push(unknown_harness("weave.md", at("lead"), "lead", &h.harness, harnesses));
+            let line = Some(nested_line(&front, "harness"));
+            problems.push(unknown_harness("team.md", line, h, harnesses));
         }
-        w
+        team
     });
+    let defaults = team.as_ref().map(|t| t.defaults.clone()).unwrap_or_default();
     let mut read_agents: Vec<Agent> = Vec::new();
     for (file_name, text) in agents {
         let file = format!("agents/{file_name}");
-        let Some((mut agent, body, front)) = parse::<Agent>(&file, text, &mut problems) else {
+        let Some((agent, body, front)) = parse::<AgentFile>(&file, text, &mut problems) else {
             continue;
         };
-        agent.body = body;
         let at = |key| Some(key_line(&front, key));
         if read_agents.iter().any(|a| a.name == agent.name) {
             problems.push(problem(
@@ -377,15 +385,115 @@ pub fn read(
                 format!("write name: {}", file_name.trim_end_matches(".md")),
             ));
         }
-        if !harnesses.contains(&agent.harness.harness.as_str()) {
-            let h = &agent.harness.harness;
-            problems.push(unknown_harness(&file, at("harness"), "harness", h, harnesses));
+        let e = &agent.execution;
+        match (&e.harness, &defaults.harness) {
+            (Some(h), _) if !harnesses.contains(&h.as_str()) => {
+                let line = Some(nested_line(&front, "harness"));
+                problems.push(unknown_harness(&file, line, h, harnesses));
+            }
+            // With no team read, whether it names a harness is unknown.
+            (None, None) if team.is_some() => problems.push(Problem::new(
+                "harness",
+                &file,
+                at("name"),
+                format!("agent {} has no harness, and the team names none", agent.name),
+                "write execution: harness: in this file, or defaults: harness: in team.md".into(),
+            )),
+            _ => {}
         }
-        read_agents.push(agent);
+        if agent.role == Some(Role::Lead) {
+            let taken = [("route", e.route.is_some()), ("repos", e.repos.is_some())];
+            let taken = taken.into_iter().chain([("needs_me", e.needs_me.is_some())]);
+            for (key, _) in taken.filter(|(_, set)| *set) {
+                problems.push(Problem::new(
+                    "lead",
+                    &file,
+                    Some(nested_line(&front, key)),
+                    format!("the lead takes no steps, so it has no {key}"),
+                    format!(
+                        "remove {key} from the lead, or give it to the agent that does the work"
+                    ),
+                ));
+            }
+        }
+        read_agents.push(resolved(agent, body, &defaults));
     }
-    match weave {
-        Some(weave) if problems.is_empty() => Ok(Folder { weave, agents: read_agents }),
+    problems.extend(lead_problems(agents, &read_agents));
+    match team {
+        Some(team) if problems.is_empty() => Ok(Folder { team, agents: read_agents }),
         _ => Err(problems),
+    }
+}
+
+/// An agent's file with what it leaves out taken from the team.
+fn resolved(a: AgentFile, body: String, defaults: &Defaults) -> Agent {
+    let e = a.execution;
+    let or = |own: Option<String>, team: &Option<String>| own.or_else(|| team.clone());
+    Agent {
+        name: a.name,
+        role: a.role,
+        does: a.does,
+        input: Input {
+            skills: a.input.skills.or_else(|| defaults.skills.clone()).unwrap_or_default(),
+            tools: a.input.tools,
+            mcp: a.input.mcp,
+        },
+        execution: Execution {
+            harness: or(e.harness, &defaults.harness).unwrap_or_default(),
+            model: or(e.model, &defaults.model),
+            effort: or(e.effort, &defaults.effort),
+            route: e.route,
+            repos: e.repos.unwrap_or_else(|| vec![".".into()]),
+            needs_me: e.needs_me.unwrap_or(false),
+        },
+        output: a.output,
+        body,
+    }
+}
+
+/// A team of two agents or more has exactly one lead; a team of one has
+/// none; a team has an agent.
+fn lead_problems(files: &[(&str, &str)], agents: &[Agent]) -> Vec<Problem> {
+    let file_of = |a: &Agent| format!("agents/{}.md", a.name);
+    let role_line = |a: &Agent| {
+        let text = files.iter().find(|(f, _)| f.strip_suffix(".md") == Some(&a.name));
+        text.and_then(|(_, t)| split(t)).map(|(front, _)| key_line(front, "role"))
+    };
+    let leads: Vec<&Agent> = agents.iter().filter(|a| a.is_lead()).collect();
+    match (agents.len(), leads.as_slice()) {
+        (0, _) if files.is_empty() => vec![problem(
+            "agents/",
+            None,
+            "the team has no agent".into(),
+            "add agents/<agent>.md, one file per agent".into(),
+        )],
+        (1, [one]) => vec![Problem::new(
+            "lead",
+            &file_of(one),
+            role_line(one),
+            "a team of one agent has no lead: its agent takes each trigger itself".into(),
+            "remove role: lead, or add the agents it would lead".into(),
+        )],
+        (n, []) if n >= 2 => vec![Problem::new(
+            "lead",
+            "agents/",
+            None,
+            format!("{n} agents and no lead: one of them hands out the steps"),
+            "write role: lead in the file of the agent that hands out the steps".into(),
+        )],
+        (n, [_, others @ ..]) if n >= 2 => others
+            .iter()
+            .map(|a| {
+                Problem::new(
+                    "lead",
+                    &file_of(a),
+                    role_line(a),
+                    format!("{} is a second lead: a team has one", a.name),
+                    "remove role: lead from all agents but one".into(),
+                )
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -393,14 +501,8 @@ fn problem(file: &str, line: Option<usize>, message: String, fix: String) -> Pro
     Problem::new("reads", file, line, message, fix)
 }
 
-fn unknown_harness(
-    file: &str,
-    line: Option<usize>,
-    key: &str,
-    id: &str,
-    known: &[&str],
-) -> Problem {
-    let message = format!("{key} '{id}' is not an installed harness");
+fn unknown_harness(file: &str, line: Option<usize>, id: &str, known: &[&str]) -> Problem {
+    let message = format!("harness '{id}' is not an installed harness");
     problem(file, line, message, format!("write one of: {}", known.join(", ")))
 }
 
@@ -454,6 +556,15 @@ fn value_line(front: &str, message: &str) -> Option<usize> {
     front.lines().position(ends_with_it).map(|i| i + 2)
 }
 
+/// The file's line of a key nested anywhere in the frontmatter, its first;
+/// its opening line when the key is not there.
+fn nested_line(front: &str, key: &str) -> usize {
+    let found = front
+        .lines()
+        .position(|l| l.trim_start().strip_prefix(key).is_some_and(|rest| rest.starts_with(':')));
+    found.map_or(1, |i| i + 2)
+}
+
 /// The file's line of a top-level key in the frontmatter; its opening line
 /// when the key is not there.
 fn key_line(front: &str, key: &str) -> usize {
@@ -477,9 +588,10 @@ mod tests {
     fn software_delivery() -> (&'static str, Vec<(&'static str, &'static str)>) {
         let agents = vec![
             ("builder.md", fixture!("software-delivery/agents/builder.md")),
+            ("lead.md", fixture!("software-delivery/agents/lead.md")),
             ("reviewer.md", fixture!("software-delivery/agents/reviewer.md")),
         ];
-        (fixture!("software-delivery/weave.md"), agents)
+        (fixture!("software-delivery/team.md"), agents)
     }
 
     fn only(problems: Vec<Problem>) -> Problem {
@@ -487,108 +599,199 @@ mod tests {
         problems.into_iter().next().unwrap()
     }
 
+    const ONE: &str = "---\nname: w\ndoes: d\n---\n";
+
+    fn agent(front: &str) -> String {
+        format!("---\nname: a\ndoes: d\n{front}output:\n  expect: e\n---\n")
+    }
+
     #[test]
     fn the_software_delivery_template_reads() {
-        let (weave_md, agents) = software_delivery();
-        let folder = read("software-delivery", weave_md, &agents, &HARNESSES).unwrap();
-        let w = &folder.weave;
-        assert_eq!(
-            w.lead,
-            Lead::Agent(HarnessChoice { harness: "claude-code".into(), model: None, effort: None })
-        );
-        assert_eq!((w.dial, w.limits.agents, w.limits.steps_per_item), (Dial::Propose, 2, 4));
-        assert_eq!(w.stall_after, Duration::from_secs(600));
+        let (team_md, agents) = software_delivery();
+        let folder = read("software-delivery", team_md, &agents, &HARNESSES).unwrap();
+        let t = &folder.team;
+        assert_eq!((t.you_decide, t.starts_work), (YouDecide::EachStep, false));
+        assert_eq!(t.limits, Limits::default());
         let board = Trigger::Watch { every: Duration::from_secs(600), watch: "tools/board".into() };
-        assert_eq!(w.on, [board]);
-        assert_eq!((w.bounds.new_work, w.bounds.send.len()), (NewWork::Me, 0));
-        assert!(w.body.starts_with("\n# Purpose\n"), "{:?}", w.body);
+        assert_eq!(t.on, [board]);
+        assert!(t.body.starts_with("\nKeep delivery moving"), "{:?}", t.body);
         let names: Vec<&str> = folder.agents.iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(names, ["builder", "reviewer"]);
+        assert_eq!(names, ["builder", "lead", "reviewer"]);
+        let lead = folder.lead().unwrap();
+        assert_eq!(lead.name, "lead");
+        assert!(lead.body.contains("# What counts as a work item"), "{}", lead.body);
         let builder = &folder.agents[0];
+        assert_eq!(builder.execution.harness, "claude-code", "the team's");
         assert_eq!(
-            (builder.route, builder.repos.as_slice()),
+            (builder.execution.route, builder.execution.repos.as_slice()),
             (Some(Route::Goal), &[".".to_string()][..])
         );
+        assert!(builder.output.expect.starts_with("A branch merged"));
         assert!(builder.body.contains("branch of your own"));
+        assert_eq!(folder.agents[2].execution.harness, "codex", "its own");
     }
 
     #[test]
     fn the_research_template_reads_with_every_default() {
         let agents = [
-            ("researcher.md", fixture!("research/agents/researcher.md")),
             ("checker.md", fixture!("research/agents/checker.md")),
+            ("lead.md", fixture!("research/agents/lead.md")),
+            ("researcher.md", fixture!("research/agents/researcher.md")),
         ];
-        let folder = read("research", fixture!("research/weave.md"), &agents, &HARNESSES).unwrap();
-        let w = &folder.weave;
+        let folder = read("research", fixture!("research/team.md"), &agents, &HARNESSES).unwrap();
+        let t = &folder.team;
         assert_eq!(
-            (w.dial, w.limits.clone(), w.bounds.clone()),
-            (Dial::Propose, Limits::default(), Bounds::default())
+            (t.you_decide, t.starts_work, t.limits.clone(), t.defaults.clone()),
+            (YouDecide::EachStep, false, Limits::default(), Defaults::default())
         );
-        assert!(w.on.is_empty());
-        assert_eq!(folder.agents[1].harness.harness, "codex");
+        assert!(t.on.is_empty());
+        assert_eq!(folder.agents[0].execution.harness, "codex");
+        assert_eq!(folder.lead().unwrap().name, "lead");
     }
 
     #[test]
-    fn a_missing_description_is_named_with_its_file_and_line() {
-        let text = "---\nname: builder\nharness: claude-code\n---\nWork.\n";
-        let (weave_md, _) = software_delivery();
+    fn an_agent_takes_the_teams_defaults_it_does_not_set() {
+        let team_md = "---\nname: w\ndoes: d\ndefaults:\n  harness: codex\n  model: m1\n  \
+                       effort: high\n  skills: [deploy]\n---\n";
+        let own = agent(
+            "input:\n  skills: []\n  tools: [gh]\n  mcp: [linear]\nexecution:\n  \
+                         harness: claude-code\n  model: m2\n",
+        );
+        let a = &read("w", team_md, &[("a.md", &own)], &HARNESSES).unwrap().agents[0];
+        assert_eq!(
+            (a.execution.harness.as_str(), a.execution.model.as_deref()),
+            ("claude-code", Some("m2"))
+        );
+        assert_eq!(a.execution.effort.as_deref(), Some("high"));
+        assert!(a.input.skills.is_empty(), "its own, even empty");
+        assert_eq!(
+            (a.input.tools.as_slice(), a.input.mcp.as_slice()),
+            (&["gh".to_string()][..], &["linear".to_string()][..])
+        );
+        let bare = agent("");
+        let a = &read("w", team_md, &[("a.md", &bare)], &HARNESSES).unwrap().agents[0];
+        assert_eq!(
+            (a.execution.harness.as_str(), a.input.skills.as_slice()),
+            ("codex", &["deploy".to_string()][..])
+        );
+        assert!(!a.execution.needs_me);
+    }
+
+    #[test]
+    fn an_agent_with_no_harness_of_its_own_or_the_teams_is_refused() {
+        let p = only(read("w", ONE, &[("a.md", &agent(""))], &HARNESSES).unwrap_err());
+        assert_eq!((p.check, p.file.as_str(), p.line), ("harness", "agents/a.md", Some(2)));
+        assert!(p.fix.contains("defaults: harness:"), "{}", p.fix);
+    }
+
+    #[test]
+    fn two_agents_take_exactly_one_lead_and_one_agent_none() {
+        let worker = |name: &str, extra: &str| {
+            format!(
+                "---\nname: {name}\n{extra}does: d\nexecution:\n  harness: codex\noutput:\n  expect: e\n---\n"
+            )
+        };
+        let (a, b, lead) = (worker("a", ""), worker("b", ""), worker("b", "role: lead\n"));
+        let p = only(read("w", ONE, &[("a.md", &a), ("b.md", &b)], &HARNESSES).unwrap_err());
+        assert_eq!((p.check, p.file.as_str()), ("lead", "agents/"));
+        let folder = read("w", ONE, &[("a.md", &a), ("b.md", &lead)], &HARNESSES).unwrap();
+        assert_eq!(folder.lead().unwrap().name, "b");
+        let second = worker("a", "role: lead\n");
+        let p =
+            only(read("w", ONE, &[("a.md", &second), ("b.md", &lead)], &HARNESSES).unwrap_err());
+        assert_eq!((p.check, p.file.as_str(), p.line), ("lead", "agents/b.md", Some(3)));
+        let p = only(read("w", ONE, &[("b.md", &lead)], &HARNESSES).unwrap_err());
+        assert_eq!((p.check, p.file.as_str(), p.line), ("lead", "agents/b.md", Some(3)));
+        let folder = read("w", ONE, &[("a.md", &a)], &HARNESSES).unwrap();
+        assert_eq!(folder.lead(), None, "one agent leads no one");
+    }
+
+    #[test]
+    fn route_repos_and_needs_me_are_refused_on_the_lead() {
+        let (_, agents) = software_delivery();
+        for (key, value) in [("route", "goal"), ("repos", "[.]"), ("needs_me", "false")] {
+            let (team_md, mut agents) = (software_delivery().0, agents.clone());
+            let lead = fixture!("software-delivery/agents/lead.md")
+                .replace("output:", &format!("execution:\n  {key}: {value}\noutput:"));
+            agents[1] = ("lead.md", &lead);
+            let p = only(read("software-delivery", team_md, &agents, &HARNESSES).unwrap_err());
+            assert_eq!(
+                (p.check, p.file.as_str(), p.line),
+                ("lead", "agents/lead.md", Some(6)),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_does_or_expect_is_named_with_its_file_and_line() {
+        let text = "---\nname: builder\noutput:\n  expect: e\n---\nWork.\n";
+        let (team_md, _) = software_delivery();
         let p = only(
-            read("software-delivery", weave_md, &[("builder.md", text)], &HARNESSES).unwrap_err(),
+            read("software-delivery", team_md, &[("builder.md", text)], &HARNESSES).unwrap_err(),
         );
         assert_eq!((p.file.as_str(), p.line), ("agents/builder.md", Some(2)));
-        assert!(p.message.contains("description"), "{}", p.message);
+        assert!(p.message.contains("does"), "{}", p.message);
+        let text = "---\nname: builder\ndoes: d\n---\n";
+        let p = only(
+            read("software-delivery", team_md, &[("builder.md", text)], &HARNESSES).unwrap_err(),
+        );
+        assert!(p.message.contains("output"), "{}", p.message);
     }
 
     #[test]
     fn a_repeated_name_is_named_with_its_file_and_line() {
-        let (weave_md, mut agents) = software_delivery();
-        let twin = "---\ndescription: Another builder\nname: builder\nharness: codex\n---\n";
+        let (team_md, mut agents) = software_delivery();
+        let twin = "---\ndoes: Another builder\nname: builder\noutput:\n  expect: e\n---\n";
         agents.push(("builder-2.md", twin));
-        let p = only(read("software-delivery", weave_md, &agents, &HARNESSES).unwrap_err());
+        let p = only(read("software-delivery", team_md, &agents, &HARNESSES).unwrap_err());
         assert_eq!((p.file.as_str(), p.line), ("agents/builder-2.md", Some(3)));
         assert!(p.message.contains("another agent's"), "{}", p.message);
     }
 
     #[test]
-    fn an_unknown_lead_is_named_with_its_file_and_line() {
-        let (weave_md, agents) = software_delivery();
-        let weave_md = weave_md.replace("lead: claude-code", "lead: cursor");
-        let p = only(read("software-delivery", &weave_md, &agents, &HARNESSES).unwrap_err());
-        assert_eq!((p.file.as_str(), p.line), ("weave.md", Some(4)));
+    fn an_unknown_harness_is_named_with_its_file_and_line() {
+        let (team_md, agents) = software_delivery();
+        let team_md = team_md.replace("harness: claude-code", "harness: cursor");
+        let p = only(read("software-delivery", &team_md, &agents, &HARNESSES).unwrap_err());
+        assert_eq!((p.file.as_str(), p.line), ("team.md", Some(10)));
         assert!(p.message.contains("'cursor' is not an installed harness"), "{}", p.message);
         assert_eq!(p.fix, "write one of: claude-code, codex, grok, agy");
     }
 
     #[test]
-    fn a_lead_of_self_and_a_full_harness_read() {
-        let weave_md = "---\nname: w\ndescription: d\nlead: self\n---\n";
-        let agent =
-            "---\nname: a\ndescription: d\nharness: {harness: codex, model: gpt-6.1-terra}\n---\n";
-        let folder = read("w", weave_md, &[("a.md", agent)], &HARNESSES).unwrap();
-        assert_eq!(folder.weave.lead, Lead::Itself);
-        assert_eq!(folder.agents[0].harness.model.as_deref(), Some("gpt-6.1-terra"));
-    }
-
-    #[test]
     fn a_wrong_field_value_or_duration_is_refused_on_its_line() {
         let cases = [
-            ("dial: propose", "dial: sometimes", 5),
-            ("stall_after: 10m", "stall_after: 30s", 9),
-            ("  send: []", "  send: [anything]", 15),
-            ("dial: propose", "dial: propose\ncolour: blue", 6),
+            ("you_decide: each_step", "you_decide: sometimes", 4),
+            ("silent_after: 10m", "silent_after: 30s", 14),
+            ("starts_work: false", "starts_work: false\ncolour: blue", 6),
+            ("agents_at_once: 2", "agents: 2", 12),
         ];
-        let (weave_md, agents) = software_delivery();
+        let (team_md, agents) = software_delivery();
         for (from, to, line) in cases {
-            let text = weave_md.replacen(from, to, 1);
+            let text = team_md.replacen(from, to, 1);
             let p = only(read("software-delivery", &text, &agents, &HARNESSES).unwrap_err());
-            assert_eq!((p.file.as_str(), p.line), ("weave.md", Some(line)), "{to}: {}", p.message);
+            assert_eq!((p.file.as_str(), p.line), ("team.md", Some(line)), "{to}: {}", p.message);
         }
+        let rules = agent("execution:\n  harness: codex\nrules: [x]\n");
+        let p = only(read("w", ONE, &[("a.md", &rules)], &HARNESSES).unwrap_err());
+        assert!(p.message.contains("rules"), "rules are RingFrame's: {}", p.message);
     }
 
     #[test]
     fn a_file_with_no_frontmatter_is_refused_on_its_first_line() {
-        let p = only(read("w", "# Purpose\n", &[], &HARNESSES).unwrap_err());
-        assert_eq!((p.file.as_str(), p.line), ("weave.md", Some(1)));
+        let p = only(
+            read(
+                "w",
+                "# Purpose\n",
+                &[("a.md", &agent("execution:\n  harness: codex\n"))],
+                &HARNESSES,
+            )
+            .unwrap_err(),
+        );
+        assert_eq!((p.file.as_str(), p.line), ("team.md", Some(1)));
+        let p = only(read("w", ONE, &[], &HARNESSES).unwrap_err());
+        assert_eq!(p.file, "agents/", "a team has an agent");
     }
 
     #[test]
@@ -603,45 +806,26 @@ mod tests {
 
     #[test]
     fn each_row_of_the_gate_gives_its_outcome() {
-        let (weave_md, agents) = software_delivery();
-        let folder = read("software-delivery", weave_md, &agents, &HARNESSES).unwrap();
-        let mut w = folder.weave.clone();
+        let (team_md, agents) = software_delivery();
+        let folder = read("software-delivery", team_md, &agents, &HARNESSES).unwrap();
+        let mut t = folder.team.clone();
         let mut builder = folder.agents[0].clone();
-        // Bounds that send a goal, with the lead free to start work.
-        (w.dial, w.bounds.new_work, w.bounds.send) =
-            (Dial::Bounds, NewWork::Lead, vec![Route::Goal]);
-        assert_eq!(gate(&w, &builder, None, 0), Gate::Sent, "within the bounds");
-        assert_eq!(gate(&w, &builder, Some(3), 0), Gate::Sent, "a step under the limit");
+        (t.you_decide, t.starts_work) = (YouDecide::WithinLimits, true);
+        assert_eq!(gate(&t, &builder, None, 0), Gate::Sent, "6: within the limits");
+        assert_eq!(gate(&t, &builder, Some(3), 0), Gate::Sent, "a step under the limit");
 
-        w.bounds.new_work = NewWork::Me;
-        assert_eq!(
-            gate(&w, &builder, None, 0),
-            Gate::Staged("new_work"),
-            "1: new work is the person's"
-        );
-        assert_eq!(gate(&w, &builder, Some(1), 0), Gate::Sent, "a later step is not new work");
-        builder.needs_me = true;
-        assert_eq!(gate(&w, &builder, Some(1), 0), Gate::Staged("needs_me"), "2");
-        builder.needs_me = false;
-        assert_eq!(
-            gate(&w, &builder, Some(4), 0),
-            Gate::Staged("steps_per_item"),
-            "3: four steps already"
-        );
-        w.dial = Dial::Propose;
-        assert_eq!(gate(&w, &builder, Some(1), 0), Gate::Staged("propose"), "4");
-        w.dial = Dial::Bounds;
-        builder.route = Some(Route::Plan);
-        assert_eq!(
-            gate(&w, &builder, Some(1), 0),
-            Gate::Staged("bounds"),
-            "5: plan is not in send"
-        );
-        builder.route = None;
-        assert_eq!(gate(&w, &builder, Some(1), 0), Gate::Staged("bounds"), "5: no route is direct");
-        builder.route = Some(Route::Goal);
-        assert_eq!(gate(&w, &builder, Some(1), 2), Gate::Queued, "6: two of two working");
-        assert_eq!(gate(&w, &builder, Some(1), 1), Gate::Sent, "7");
+        t.starts_work = false;
+        assert_eq!(gate(&t, &builder, None, 0), Gate::Staged("starts_work"), "1: new work");
+        assert_eq!(gate(&t, &builder, Some(1), 0), Gate::Sent, "a later step is not new work");
+        builder.execution.needs_me = true;
+        assert_eq!(gate(&t, &builder, Some(1), 0), Gate::Staged("needs_me"), "2");
+        builder.execution.needs_me = false;
+        assert_eq!(gate(&t, &builder, Some(4), 0), Gate::Staged("steps_per_item"), "3");
+        t.you_decide = YouDecide::EachStep;
+        assert_eq!(gate(&t, &builder, Some(1), 0), Gate::Staged("each_step"), "4");
+        t.you_decide = YouDecide::WithinLimits;
+        assert_eq!(gate(&t, &builder, Some(1), 2), Gate::Queued, "5: two of two working");
+        assert_eq!(gate(&t, &builder, Some(1), 1), Gate::Sent, "6");
     }
 
     #[test]

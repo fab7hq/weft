@@ -9,10 +9,12 @@ use std::process::Command;
 
 use serde_json::Value;
 
-const WEAVE_MD: &str = "---\nname: demo\ndescription: A lead and a helper\nlead: claude-code\ndial: bounds\n\
-     bounds:\n  new_work: lead\n  send: [direct]\n---\nAsk the helper.\n";
-const HELPER_MD: &str =
-    "---\nname: helper\ndescription: Replies to what it is asked\nharness: claude-code\n---\n";
+const TEAM_MD: &str = "---\nname: demo\ndoes: A lead and a helper\nyou_decide: within_limits\n\
+     starts_work: true\n---\nAsk the helper.\n";
+const LEAD_MD: &str = "---\nname: lead\nrole: lead\ndoes: Hands out the work\nexecution:\n  \
+     harness: claude-code\noutput:\n  expect: Each item ready\n---\n";
+const HELPER_MD: &str = "---\nname: helper\ndoes: Replies to what it is asked\nexecution:\n  \
+     harness: claude-code\noutput:\n  expect: OK\n---\n";
 
 /// `weft <args>` in `here`, with these variables; its exit code and JSON.
 fn weft(here: &Path, args: &[&str], env: &[(&str, String)]) -> (i32, Value) {
@@ -43,7 +45,8 @@ fn ask_is_refused_from_a_plain_shell_and_answered_from_the_leads_pane() {
     let root = root.canonicalize().unwrap();
     let weave = root.join(".fab7/weaves/demo");
     std::fs::create_dir_all(weave.join("agents")).unwrap();
-    std::fs::write(weave.join("weave.md"), WEAVE_MD).unwrap();
+    std::fs::write(weave.join("team.md"), TEAM_MD).unwrap();
+    std::fs::write(weave.join("agents/lead.md"), LEAD_MD).unwrap();
     std::fs::write(weave.join("agents/helper.md"), HELPER_MD).unwrap();
 
     let agents = dir.path().join("agents");

@@ -7,8 +7,8 @@
 //! commands, and how to resume a session. A harness with no file is not
 //! offered. RingFrame's own facts about a harness, such as how its skills are
 //! typed, stay in RingFrame's profile and are asked of RingFrame. Weft asks a
-//! harness through its own documented commands and never reads its
-//! configuration files.
+//! harness through its own documented commands, and reads its configuration
+//! files only to see whether an MCP server a weave names is set up there.
 
 use std::path::PathBuf;
 
@@ -22,6 +22,23 @@ use serde_json::Value;
 pub struct Skills {
     pub dirs: Vec<String>,
     pub invoke: String,
+}
+
+/// `[mcp]`: where a harness reads MCP servers, and its own page on setting
+/// one up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mcp {
+    pub files: Vec<McpFile>,
+    pub guide: String,
+}
+
+/// A file a harness reads MCP servers from (`{repo}`, `{up}` and `~` as in
+/// `[skills]`; JSON or TOML by its extension), and the keys down to the
+/// table whose keys name the servers (`{repo}` the agent's working folder).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpFile {
+    pub path: String,
+    pub table: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +87,9 @@ pub struct Harness {
     /// Where it finds skills, and how a step names one.
     #[serde(default)]
     pub skills: Option<Skills>,
+    /// Where it reads MCP servers.
+    #[serde(default)]
+    pub mcp: Option<Mcp>,
     /// How this harness is told to pick a recorded session back up. The id is
     /// appended.
     pub resume: Vec<String>,
@@ -215,6 +235,7 @@ impl Harness {
             manifest: text(&plugin["manifest"]),
             // One that does not read leaves the harness offered, without it.
             skills: serde_json::from_value(p["skills"].clone()).ok(),
+            mcp: serde_json::from_value(p["mcp"].clone()).ok(),
             resume: argv(&p["resume"])?,
             transcript: text(&p["transcript"]),
             turbo: argv(&p["turbo"]).unwrap_or_default(),
@@ -406,6 +427,19 @@ pub mod fixture {
 
 #[cfg(test)]
 mod tests {
+
+    /// Each harness file says where its harness reads MCP servers, and links
+    /// its own page on setting one up.
+    #[test]
+    fn each_harness_file_says_where_it_reads_mcp_servers() {
+        for id in ["claude-code", "codex", "antigravity", "grok"] {
+            let h = Harness::of(id, &fixture::file(id)).expect(id);
+            let mcp = h.mcp.unwrap_or_else(|| panic!("{id} has no [mcp]"));
+            assert!(!mcp.files.is_empty(), "{id}");
+            assert!(mcp.files.iter().all(|f| !f.table.is_empty()), "{id}");
+            assert!(mcp.guide.starts_with("https://"), "{id}: {}", mcp.guide);
+        }
+    }
 
     /// Codex's `[listen]` reads what its server said (Codex 0.162): a turn running,
     /// an interrupted one idle, an unloaded thread nothing.

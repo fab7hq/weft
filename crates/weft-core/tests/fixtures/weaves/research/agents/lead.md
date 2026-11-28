@@ -1,11 +1,12 @@
 ---
-name: research
-description: Answers a question from sources, checked by a second reader
-lead: claude-code
+name: lead
+role: lead
+does: Hands out each question and says when its answer is ready
+execution:
+  harness: claude-code
+output:
+  expect: A short answer with its sources, checked by the checker
 ---
-
-# Purpose
-Answer the questions I send, from sources you can name.
 
 # What counts as a work item
 One question I ask.

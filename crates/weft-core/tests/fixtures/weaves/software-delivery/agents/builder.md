@@ -1,9 +1,10 @@
 ---
 name: builder
-description: Takes one work item end to end and ships it to DEV
-harness: claude-code
-route: goal
+does: Takes one work item end to end and ships it to DEV
+execution:
+  route: goal
+output:
+  expect: A branch merged and verified in DEV, what changed, and how it was checked
 ---
 
 Work on a branch of your own. Plan first, then build what the plan says.
-Report what you changed, the branch, and how you checked it.
