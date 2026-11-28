@@ -109,6 +109,68 @@ pub struct Work {
     pub tone: Tone,
 }
 
+/// One agent's line in the trial round: how its latest trial step stands,
+/// and what it said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrialRow {
+    pub agent: String,
+    /// `✓` it answered, `■` it failed or is stuck, `●` at work, `○` waiting
+    /// for the person's Send.
+    pub mark: &'static str,
+    pub tone: Tone,
+    /// Its reply's first line, else what stands.
+    pub said: String,
+}
+
+/// The trial round as it stands: each agent but the lead, by its latest
+/// trial step (Ask ids are time-ordered), or its trial step still staged.
+pub fn trial_rows(view: &Value) -> Vec<TrialRow> {
+    let trial = |v: &Value| v["why"] == "test";
+    let items: Vec<(&String, &Value)> = view["items"].as_object().into_iter().flatten().collect();
+    let cards: Vec<&Value> = view["cards"].as_array().into_iter().flatten().collect();
+    let silent = minutes(view["team"]["limits"]["silent_after"].as_str().unwrap_or("10m"));
+    let mut rows = Vec::new();
+    for a in view["agents"].as_array().into_iter().flatten().filter(|a| a["role"] != "lead") {
+        let name = s(&a["name"]);
+        let staged = view["staged"].as_array().into_iter().flatten();
+        if staged.into_iter().any(|st| trial(st) && st["agent"] == name.as_str()) {
+            let said = word("team.waits").to_string();
+            rows.push(TrialRow { agent: name, mark: "○", tone: Tone::Muted, said });
+            continue;
+        }
+        let latest = items
+            .iter()
+            .flat_map(|(id, i)| {
+                i["steps"].as_array().into_iter().flatten().map(move |st| (*id, st))
+            })
+            .filter(|(_, st)| trial(st) && st["agent"] == name.as_str())
+            .max_by(|x, y| s(&x.1["ask"]).cmp(&s(&y.1["ask"])));
+        let Some((item, step)) = latest else { continue };
+        let reply = step["reply"].as_str().map(str::to_string);
+        let stuck = cards.iter().find_map(|c| match c["kind"].as_str() {
+            Some("exited") if c["item"] == item.as_str() => {
+                Some(word("team.stopped_twice_state").to_string())
+            }
+            Some("stalled") if c["item"] == item.as_str() => {
+                Some(fill("team.no_news", &[("n", &silent)]))
+            }
+            _ => None,
+        });
+        let (mark, tone, said) = match (step["state"].as_str(), stuck) {
+            (Some("unproven" | "not_the_ask"), _) => {
+                ("■", Tone::Amber, reply.unwrap_or_else(|| word("team.may_not_have").into()))
+            }
+            (_, Some(stuck)) => ("■", Tone::Amber, stuck),
+            (Some("reported"), _) => {
+                ("✓", Tone::Teal, reply.unwrap_or_else(|| word("team.done").into()))
+            }
+            _ => ("●", Tone::Teal, reply.unwrap_or_else(|| word("team.working").into())),
+        };
+        rows.push(TrialRow { agent: name, mark, tone, said });
+    }
+    rows
+}
+
 /// A team, as its screens show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Team {
@@ -405,26 +467,13 @@ impl Team {
         }
     }
 
-    /// Mark the agents a check found wrong, by their file: each says what it
-    /// cannot do. Problems in no agent's file mark none.
-    pub fn mark(&mut self, problems: &[Value]) {
-        for p in problems {
-            let Some(agent) =
-                p["file"].as_str().and_then(|f| f.strip_prefix("agents/")?.strip_suffix(".md"))
-            else {
-                continue;
-            };
-            let key = match p["check"].as_str().unwrap_or_default() {
-                "skills" => "team.problem.skills",
-                "mcp" => "team.problem.mcp",
-                "tools" => "team.problem.tools",
-                "repos" => "team.problem.repos",
-                "harness" | "ready" | "route" => "team.problem.harness",
-                _ => "team.problem.other",
-            };
-            let lead = self.lead.iter_mut();
-            if let Some(node) = lead.chain(self.agents.iter_mut()).find(|n| n.name == agent) {
-                node.state = Some((format!("■ {}", word(key)), Tone::Amber));
+    /// Mark the agents whose trial step failed or is stuck: each says so,
+    /// but one that already waits for the person or went wrong says that.
+    pub fn mark_trial(&mut self, rows: &[TrialRow]) {
+        for row in rows.iter().filter(|r| r.tone == Tone::Amber) {
+            let node = self.agents.iter_mut().find(|n| n.name == row.agent);
+            if let Some(node) = node.filter(|n| !n.waits()) {
+                node.state = Some((format!("■ {}", word("team.in_trial")), Tone::Amber));
             }
         }
     }
@@ -650,14 +699,47 @@ mod tests {
     }
 
     #[test]
-    fn a_check_marks_the_agent_whose_file_it_names() {
-        let mut team = Team::of(&delivery(), &titles, 0);
-        team.mark(&[
-            json!({"file": "agents/reviewer.md", "check": "skills", "why": "…", "fix": "…"}),
-            json!({"file": "team.md", "check": "mcp", "why": "…", "fix": "…"}),
-        ]);
-        let reviewer = &team.agents[1];
-        assert_eq!(reviewer.state.clone().unwrap().0, "■ can't use a skill");
+    fn the_trial_round_says_each_agents_latest_trial_step_and_marks_the_one_that_failed() {
+        let mut view = delivery();
+        view["items"] = json!({
+            "ask_01A": {"state": "working", "steps": [
+                {"ask": "ask_01A", "agent": "builder", "pane": 5, "state": "reported", "why": "test",
+                 "reply": "Holds the trading app."}]},
+            "ask_01B": {"state": "working", "steps": [
+                {"ask": "ask_01B", "agent": "builder", "pane": 6, "state": "reported", "why": "test",
+                 "reply": "Read the repository. Nothing was changed."}]},
+            "ask_01C": {"state": "working", "steps": [
+                {"ask": "ask_01C", "agent": "reviewer", "pane": 7, "state": "unproven", "why": "test",
+                 "reply": null}]},
+            "ask_01D": {"state": "working", "steps": [
+                {"ask": "ask_01D", "agent": "promoter", "pane": 8, "state": "reported", "why": null,
+                 "reply": "Promoted."}]}
+        });
+        view["staged"] = json!([]);
+        view["cards"] = json!([]);
+        let rows = trial_rows(&view);
+        let said: Vec<(&str, &str, &str)> =
+            rows.iter().map(|r| (r.agent.as_str(), r.mark, r.said.as_str())).collect();
+        assert_eq!(
+            said,
+            [
+                ("builder", "✓", "Read the repository. Nothing was changed."),
+                ("reviewer", "■", "may not have it"),
+            ],
+            "the latest trial step of each; a lead's step is no trial's"
+        );
+        let mut team = Team::of(&view, &titles, 0);
+        team.mark_trial(&rows);
+        assert_eq!(team.agents[1].state.clone().unwrap().0, "■ in the trial round");
         assert_eq!(team.agents[0].state.clone().unwrap().0, "● 2 working");
+
+        // A trial step stuck, or still waiting for the person's Send.
+        view["cards"] =
+            json!([{"id": "delivery/c-9", "kind": "stalled", "item": "ask_01B", "pane": 6}]);
+        view["staged"] = json!([{"id": "delivery/st-3", "agent": "reviewer", "item": null,
+                                 "text": "This is a test round.", "why": "test"}]);
+        let rows = trial_rows(&view);
+        let said: Vec<(&str, &str)> = rows.iter().map(|r| (r.mark, r.said.as_str())).collect();
+        assert_eq!(said, [("■", "no news for 10 min"), ("○", "waits for you")]);
     }
 }

@@ -116,13 +116,5 @@ default = { read = "medium", question = "medium" }
 model = ["-m", "{model}"]
 effort = ["--effort", "{effort}"]
 
-[skills]   # where it finds skills, and how a step names one
-dirs = [".grok/skills", "~/.grok/skills"]
+[skills]   # how a step names a skill
 invoke = "/{name}"
-
-[mcp]   # where it reads MCP servers: a file ({repo}, {up} and ~ as in [skills]; JSON or TOML by its extension) and the table whose keys name them
-files = [
-  { path = "~/.grok/config.toml", table = ["mcp_servers"] },
-  { path = "{up}/.grok/config.toml", table = ["mcp_servers"] },
-]
-guide = "https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/07-mcp-servers.md"   # its own page on setting a server up

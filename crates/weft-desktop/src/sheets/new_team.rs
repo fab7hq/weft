@@ -1,17 +1,18 @@
 //! New team (cards 20.4–20.6): ① what it should do, or a template; ② the
-//! team, its problems marked, changed by saying so; ③ ready, a trial round,
-//! how the person decides, then Start.
+//! team, its trial round, changed by saying so; ③ ready, how the person
+//! decides, then Start. ② and ③ also change a team that is there already.
 
 use std::path::Path;
 
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
+use super::team::colour;
 use super::team::{btn, model, picture};
 use super::team_settings::{problem_line, you_decide};
 use crate::action::{Focus, TeamAct};
 use crate::gpui::{Element, div, input_el, palette, textarea_el};
-use crate::team::title_of;
+use crate::team::{Tone, TrialRow, title_of, trial_rows};
 use crate::team_edit::{NewTeam, TeamField, templates};
 
 fn sec(text: &str, top: u32) -> Element {
@@ -123,7 +124,7 @@ pub(super) fn render(props: &SheetProps, project: &Path) -> Element {
     match n.step {
         1 => pane.child(describe(props, project, n)),
         2 => pane.children(your_team(props, project, n)),
-        _ => pane.child(start(n)),
+        _ => pane.child(start(props, project, n)),
     }
 }
 
@@ -181,48 +182,68 @@ fn describe(props: &SheetProps, project: &Path, n: &NewTeam) -> Element {
     column(children)
 }
 
-/// ② The team, its problems marked, and a change said.
+/// The trial round's rows of the team being made or changed.
+fn rows_of(props: &SheetProps, project: &Path, n: &NewTeam) -> Vec<TrialRow> {
+    let view = props.client(project).and_then(|c| {
+        let name = n.name.as_deref()?;
+        c.weaves.iter().find(|w| w["weave"] == name)
+    });
+    view.map(trial_rows).unwrap_or_default()
+}
+
+/// ② The team, its trial round, and a change said.
 fn your_team(props: &SheetProps, project: &Path, n: &NewTeam) -> Vec<Element> {
     let mut out = vec![sec(word("team.your_team"), 18)];
+    let rows = rows_of(props, project, n);
     let team = n.name.as_deref().and_then(|name| model(props, project, name));
     if let Some(mut team) = team {
-        let problems = n.problems.clone().unwrap_or_default();
-        team.mark(&problems);
+        team.mark_trial(&rows);
         out.push(picture(&team));
-        if let Some(p) = problems.first() {
-            out.push(div().h(10).shrink_0());
-            out.push(
-                div()
-                    .layer("the problem")
-                    .self_stretch()
-                    .flex_row()
-                    .items_center()
-                    .gap(12)
-                    .pad(10, 14)
-                    .bg(palette::AMBER_BG)
-                    .border(palette::AMBER_BORDER)
-                    .child(
-                        div()
-                            .flex_1()
-                            .style("min-width", "0px")
-                            .flex_col()
-                            .gap(2)
-                            .child(
-                                div()
-                                    .font_size(15)
-                                    .text(p["why"].as_str().unwrap_or_default().to_string()),
-                            )
-                            .child(
-                                div()
-                                    .font_size(13)
-                                    .color(palette::MUTED)
-                                    .text(p["fix"].as_str().unwrap_or_default().to_string()),
-                            ),
-                    )
-                    .child(btn("btn Fix", word("team.fix"), TeamAct::Fix, false, true)),
-            );
-        }
     }
+    if let Some(p) = n.problems.as_ref().and_then(|p| p.first()) {
+        out.push(div().h(10).shrink_0());
+        out.push(
+            div()
+                .layer("the problem")
+                .self_stretch()
+                .flex_col()
+                .gap(2)
+                .pad(10, 14)
+                .bg(palette::AMBER_BG)
+                .border(palette::AMBER_BORDER)
+                .child(div().font_size(15).text(p["why"].as_str().unwrap_or_default().to_string()))
+                .child(
+                    div()
+                        .font_size(13)
+                        .color(palette::MUTED)
+                        .text(p["fix"].as_str().unwrap_or_default().to_string()),
+                ),
+        );
+    }
+    out.push(sec(word("team.trial_label"), 18));
+    let mut trial = div()
+        .layer("trial round")
+        .self_stretch()
+        .flex_col()
+        .bg(palette::SURFACE)
+        .border(palette::LINE);
+    if rows.is_empty() && matches!(&n.trial, Some(Ok(v)) if v.is_null()) {
+        trial = trial.child(trial_line("", Tone::Muted, "", word("team.trial_starting")));
+    }
+    if let Some(Err(why)) = &n.trial {
+        trial = trial.child(trial_line("■", Tone::Amber, "", why));
+    }
+    for r in &rows {
+        trial = trial.child(trial_line(r.mark, r.tone, &r.agent, &r.said));
+    }
+    trial = trial.child(div().self_stretch().flex_row().justify_end().pad(8, 14).child(btn(
+        "btn Run it again",
+        word("team.run_again"),
+        TeamAct::RunAgain,
+        false,
+        true,
+    )));
+    out.push(trial);
     out.push(div().h(16).shrink_0());
     out.push(
         div()
@@ -249,8 +270,26 @@ fn your_team(props: &SheetProps, project: &Path, n: &NewTeam) -> Vec<Element> {
     out
 }
 
+/// One line of the trial round: its mark, the agent, and what it said.
+fn trial_line(mark: &str, tone: Tone, agent: &str, said: &str) -> Element {
+    div()
+        .layer(format!("trial {agent}"))
+        .self_stretch()
+        .flex_row()
+        .items_center()
+        .gap(10)
+        .pad(8, 14)
+        .border_bottom(palette::LINE)
+        .font_size(14)
+        .child(div().shrink_0().color(colour(tone)).text(mark.to_string()))
+        .child(div().w(80).shrink_0().font_weight(600).text(agent.to_string()))
+        .child(
+            div().flex_1().style("min-width", "0px").color(palette::MUTED).text(said.to_string()),
+        )
+}
+
 /// ③ Ready, the trial round, how the person decides, and Start.
-fn start(n: &NewTeam) -> Element {
+fn start(props: &SheetProps, project: &Path, n: &NewTeam) -> Element {
     let checked = match &n.problems {
         None => ready_row("checked", None, word("team.checking"), ""),
         Some(p) if p.is_empty() => {
@@ -266,18 +305,19 @@ fn start(n: &NewTeam) -> Element {
             )
         }
     };
-    let trial = match &n.trial {
-        None => None,
-        Some(Ok(v)) if v.is_null() => {
-            Some(ready_row("trial round", None, word("team.trial_starting"), ""))
-        }
-        Some(Ok(_)) => Some(ready_row(
+    let rows = rows_of(props, project, n);
+    let trial = match rows.iter().find(|r| r.mark != "✓") {
+        _ if rows.is_empty() => None,
+        None => Some(ready_row(
             "trial round",
             Some(true),
             word("team.trial_worked"),
             word("team.trial_what"),
         )),
-        Some(Err(why)) => Some(ready_row("trial round", Some(false), why, "")),
+        Some(r) if r.mark == "■" => {
+            Some(ready_row("trial round", Some(false), &r.said, &r.agent))
+        }
+        Some(_) => Some(ready_row("trial round", None, word("team.trial_starting"), "")),
     };
     let mut children = vec![sec(word("team.ready_label"), 20), checked];
     children.extend(trial);

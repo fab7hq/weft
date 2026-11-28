@@ -121,14 +121,5 @@ default = { read = "medium", question = "medium" }
 model = ["--model", "{model}"]
 effort = ["--effort", "{effort}"]
 
-[skills]   # where it finds skills, and how a step names one
-dirs = [".claude/skills", "~/.claude/skills"]
+[skills]   # how a step names a skill
 invoke = "/{name}"
-
-[mcp]   # where it reads MCP servers: a file ({repo}, {up} and ~ as in [skills]; JSON or TOML by its extension) and the table whose keys name them
-files = [
-  { path = "{repo}/.mcp.json", table = ["mcpServers"] },
-  { path = "~/.claude.json", table = ["mcpServers"] },
-  { path = "~/.claude.json", table = ["projects", "{repo}", "mcpServers"] },
-]
-guide = "https://code.claude.com/docs/en/mcp"   # its own page on setting a server up

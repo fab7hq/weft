@@ -8,10 +8,10 @@ use serde_json::Value;
 use weft_core::words::word;
 
 use super::SheetProps;
-use super::team::{btn, colour};
+use super::team::btn;
 use crate::action::{Action, Focus, SheetAct, TeamAct};
 use crate::gpui::{Element, div, input_el, palette, textarea_el};
-use crate::team::{Tone, title_of, trigger_label, when};
+use crate::team::{title_of, trigger_label, when};
 use crate::team_edit::{Refused, TeamField};
 
 /// A pane of a team's settings: a blue line on top while Advanced settings
@@ -46,7 +46,14 @@ fn frame(props: &SheetProps, layer: &str, weave: &str, title: &str, col: Element
                 .text(word("settings.advanced_mark")),
         );
     }
-    head = head.child(div().flex_1()).child(
+    head = head.child(div().flex_1()).child(btn(
+        "btn Change with your agent",
+        word("team.change_with_agent"),
+        TeamAct::ChangeWithAgent,
+        false,
+        true,
+    ));
+    head = head.child(
         div()
             .layer("setting Advanced settings")
             .on_click(SheetAct::Advanced)
@@ -487,21 +494,6 @@ pub(super) fn render(props: &SheetProps, _project: &Path, weave: &str) -> Elemen
     frame(props, "team settings", weave, title, col.child(foot()))
 }
 
-/// What a skill or an MCP server of the agent says of itself, as the
-/// daemon read it: ready, or not set up yet with its guide.
-fn readiness<'a>(
-    props: &'a SheetProps,
-    project: &Path,
-    weave: &str,
-    agent: &str,
-    list: &str,
-    name: &str,
-) -> Option<&'a Value> {
-    let view = props.client(project)?.weaves.iter().find(|w| w["weave"] == weave)?;
-    let a = view["agents"].as_array()?.iter().find(|a| a["name"] == agent)?;
-    a["input"][list].as_array()?.iter().find(|x| x["name"] == name)
-}
-
 /// An agent's block, 16 px under what is above it: its name and what it is
 /// for, then its rows.
 fn block(layer: &str, name: &str, what: &str, rows: Vec<Element>) -> Element {
@@ -529,7 +521,7 @@ fn block(layer: &str, name: &str, what: &str, rows: Vec<Element>) -> Element {
 /// An agent (card 20.3): what it does, its input, its execution, its output.
 pub(super) fn render_agent(
     props: &SheetProps,
-    project: &Path,
+    _project: &Path,
     weave: &str,
     agent: &str,
 ) -> Element {
@@ -573,28 +565,12 @@ pub(super) fn render_agent(
             link(&format!("add {list}"), TeamAct::Add(list.into()), word("desktop.settings.add"));
         input.push(sec(name, advanced, Some(add), 14));
         for (i, item) in items.iter().enumerate() {
-            let said = readiness(props, project, weave, agent, list, item);
-            let ready = said.and_then(|r| r["ready"].as_bool());
-            let under = match (list, ready) {
-                ("tools", _) | (_, None) => None,
-                (_, Some(true)) => Some((word("team.ready"), colour(Tone::Teal), false)),
-                (_, Some(false)) => Some((word("team.not_set_up"), colour(Tone::Amber), false)),
-            };
-            let mut controls = Vec::new();
-            let guide = said.and_then(|r| r["guides"].as_array()?.first()?.as_str());
-            if let (Some(false), Some(guide)) = (ready, guide) {
-                controls.push(link(
-                    "guide",
-                    SheetAct::OpenGuide(guide.to_string()),
-                    word("team.how_set_up"),
-                ));
-            }
-            controls.push(link(
+            let remove = link(
                 "remove",
                 TeamAct::Remove { list: list.into(), at: i },
                 word("desktop.settings.remove"),
-            ));
-            input.push(st(format!("{list} {item}"), lab(item, under, false), controls));
+            );
+            input.push(st(format!("{list} {item}"), lab(item, None, false), vec![remove]));
         }
         input.extend(adding(props, list));
     }

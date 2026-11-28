@@ -489,9 +489,12 @@ pub enum TeamAct {
     Template(String),
     Next,
     BackStep,
-    /// New team ②: the problem shown, fixed by the person's own agent.
-    Fix,
+    /// New team ②: the trial round, run again.
+    RunAgain,
     SayIt,
+    /// Team settings or an agent: New team ② on the team open, to change it
+    /// with the person's own agent.
+    ChangeWithAgent,
 }
 
 macro_rules! area {

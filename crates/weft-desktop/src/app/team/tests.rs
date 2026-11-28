@@ -349,31 +349,82 @@ fn new_team_writes_the_folder_checks_it_tries_it_then_starts_it() {
     wire.answer(save, json!({"saved": true}));
     let (check, verb) = next_weave(&mut app, &mut wire);
     assert!(matches!(verb, WeaveVerb::Check { ref name, .. } if name == "delivery"));
-    let problem = json!({"file": "agents/builder.md", "check": "skills", "why": "builder can't use review", "fix": "copy it"});
+    let problem = json!({"file": "agents/builder.md", "line": 3, "check": "reads", "why": "builder.md does not read", "fix": "mend line 3"});
     wire.answer(check, json!({"ok": false, "problems": [problem]}));
     pumped(&mut app, |a| a.team.new.as_ref().is_some_and(|n| n.problems.is_some()));
     let el = app.render();
     assert!(layer(&el, "row team delivery").is_none(), "the team being made is not listed yet");
     assert!(layer(&el, "the problem").is_some() && layer(&el, "say a change").is_some());
-    assert!(texts(&el).iter().any(|t| t == "■ can't use a skill"));
+    assert!(layer(&el, "btn Fix").is_none(), "the person's agent changes it on their word");
+    assert!(layer(&el, "trial round").is_some() && layer(&el, "btn Run it again").is_some());
 
-    app.dispatch(TeamAct::Next);
-    let (check, _) = next_weave(&mut app, &mut wire);
-    wire.answer(check, json!({"ok": true, "problems": []}));
+    // Once it reads, the trial round runs, and its steps go as the person's Send.
+    app.dispatch(TeamAct::RunAgain);
     let (test, verb) = next_weave(&mut app, &mut wire);
-    assert!(matches!(verb, WeaveVerb::Test { .. }), "ready: the trial round");
-    wire.answer(test, json!({"weave": "delivery", "lead": 4, "staged": []}));
+    assert!(matches!(verb, WeaveVerb::Test { ref name, .. } if name == "delivery"), "{verb:?}");
+    wire.answer(test, json!({"weave": "delivery", "lead": 4, "staged": ["delivery/st-1"]}));
     pumped(&mut app, |a| {
         a.team.new.as_ref().is_some_and(|n| matches!(&n.trial, Some(Ok(v)) if !v.is_null()))
     });
-    assert!(texts(&app.render()).iter().any(|t| t == "A trial round worked"));
+    assert_eq!(act_call(&mut wire), ("weave.send".into(), Some("delivery/st-1".into()), None));
+    let mut tried = delivery();
+    tried["running"] = json!(true);
+    tried["staged"] = json!([]);
+    tried["cards"] = json!([]);
+    tried["agents"][1]["state"] = json!("idle");
+    tried["items"] = json!({"ask_01A": {"state": "working", "steps": [{"ask": "ask_01A", "agent": "builder",
+        "pane": 5, "state": "reported", "why": "test", "reply": "Read the repository. Nothing was changed."}]}});
+    wire.event(Event::Weave { state: tried.clone() });
+    pumped(&mut app, |a| a.clients[0].weaves.iter().any(|w| w["items"]["ask_01A"].is_object()));
+    let el = app.render();
+    let row = texts(layer(&el, "trial builder").expect("builder's trial line"));
+    assert_eq!(row, ["✓", "builder", "Read the repository. Nothing was changed."]);
 
-    // Within limits is written first, then the team starts.
+    app.dispatch(TeamAct::Next);
+    let (check, verb) = next_weave(&mut app, &mut wire);
+    assert!(matches!(verb, WeaveVerb::Check { .. }), "③ checks again: {verb:?}");
+    wire.answer(check, json!({"ok": true, "problems": []}));
+    pumped(&mut app, |a| a.team.new.as_ref().is_some_and(|n| n.problems.is_some()));
+    let shown = texts(&app.render());
+    assert!(shown.iter().any(|t| t == "Its files read and its agent apps are installed"));
+    assert!(shown.iter().any(|t| t == "A trial round worked"), "{shown:?}");
+
+    // The trial round started it: how the person decides is written, and
+    // the team goes on, not started again.
     app.dispatch(TeamAct::EachStep(false));
     app.dispatch(TeamAct::Next);
     let (save, verb) = next_weave(&mut app, &mut wire);
     assert!(matches!(verb, WeaveVerb::Save { ref text, .. } if text.contains("within_limits")));
     wire.answer(save, json!({"saved": true}));
+    pumped(
+        &mut app,
+        |a| matches!(&a.active_sheet, Some(ActiveSheet::Team { weave, .. }) if weave == "delivery"),
+    );
+    assert!(app.team.new.is_none());
+    let start = |v: &WeaveVerb| matches!(v, WeaveVerb::Start { .. });
+    let read = READ.with(|r| r.borrow().iter().any(|(_, v)| start(v)));
+    let sent = wire
+        .calls()
+        .into_iter()
+        .any(|(_, c)| matches!(c, Call::Weave { verb, .. } if start(&verb)));
+    assert!(!read && !sent, "a running team is not started again");
+}
+
+#[test]
+fn a_team_that_is_not_running_starts_from_new_team() {
+    let (_tmp, mut app, mut wire) = with_teams(vec![]);
+    let mut view = delivery();
+    (view["running"], view["staged"], view["cards"]) = (json!(false), json!([]), json!([]));
+    app.clients[0].weaves = vec![view];
+    app.team.new = Some(NewTeam {
+        step: 3,
+        name: Some("delivery".into()),
+        each_step: true,
+        problems: Some(Vec::new()),
+        ..Default::default()
+    });
+    app.active_sheet = Some(ActiveSheet::NewTeam { project: root() });
+    app.dispatch(TeamAct::Next);
     let (start, verb) = next_weave(&mut app, &mut wire);
     assert_eq!(verb, WeaveVerb::Start { folder: "/work/weft".into(), name: "delivery".into() });
     wire.answer(start, json!({"weave": "delivery", "lead": 4}));
@@ -381,5 +432,71 @@ fn new_team_writes_the_folder_checks_it_tries_it_then_starts_it() {
         &mut app,
         |a| matches!(&a.active_sheet, Some(ActiveSheet::Team { weave, .. }) if weave == "delivery"),
     );
+}
+
+#[test]
+fn change_with_your_agent_opens_the_team_on_new_teams_second_step() {
+    let (_tmp, mut app, mut wire) = with_teams(vec![delivery()]);
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    app.dispatch(TeamAct::Settings);
+    assert!(layer(&app.render(), "btn Change with your agent").is_some(), "on Team settings");
+    app.dispatch(TeamAct::ChangeWithAgent);
+    assert!(matches!(app.active_sheet, Some(ActiveSheet::NewTeam { .. })));
+    let n = app.team.new.as_ref().unwrap();
+    assert_eq!((n.step, n.name.as_deref(), n.existing), (2, Some("delivery"), true));
+    let (check, verb) = next_weave(&mut app, &mut wire);
+    assert!(matches!(verb, WeaveVerb::Check { ref name, .. } if name == "delivery"));
+    wire.answer(check, json!({"ok": true, "problems": []}));
+    pumped(&mut app, |a| a.team.new.as_ref().is_some_and(|n| n.problems.is_some()));
+    let el = app.render();
+    assert!(layer(&el, "team diagram").is_some() && layer(&el, "say a change").is_some());
+    assert!(layer(&el, "row team delivery").is_some(), "a team there already stays listed");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    app.pump();
+    let test = |v: &WeaveVerb| matches!(v, WeaveVerb::Test { .. });
+    let read = READ.with(|r| r.borrow().iter().any(|(_, v)| test(v)));
+    let sent =
+        wire.calls().into_iter().any(|(_, c)| matches!(c, Call::Weave { verb, .. } if test(&verb)));
+    assert!(!read && !sent, "a running team's trial round runs on the person's word");
+    // Back is the team's screen: it has no ①.
+    app.dispatch(TeamAct::BackStep);
+    assert!(
+        matches!(&app.active_sheet, Some(ActiveSheet::Team { weave, .. }) if weave == "delivery")
+    );
     assert!(app.team.new.is_none());
+
+    // The agent's screen offers it too, and says no readiness of its inputs.
+    let mut view = delivery();
+    view["files"] = json!([{"file": "team.md", "text": TEAM_MD, "hash": "h1"},
+        {"file": "agents/builder.md", "text": "---\nname: builder\ndoes: d\noutput:\n  expect: e\n---\n", "hash": "b1"}]);
+    view["agents"][1]["input"] = json!({"skills": ["deploy-dev"], "tools": [], "mcp": ["linear"]});
+    app.clients[0].weaves = vec![view];
+    app.state.settings.advanced = true;
+    app.dispatch(TeamAct::Agent("builder".into()));
+    let el = app.render();
+    assert!(layer(&el, "btn Change with your agent").is_some(), "on the agent's screen");
+    assert_eq!(texts(layer(&el, "skills deploy-dev").unwrap()), ["deploy-dev", "Remove"]);
+    assert_eq!(texts(layer(&el, "mcp linear").unwrap()), ["linear", "Remove"]);
+}
+
+#[test]
+fn a_new_team_that_reads_runs_its_trial_round_once_on_the_second_step() {
+    let (_tmp, mut app, mut wire) = with_teams(vec![]);
+    let mut view = delivery();
+    (view["running"], view["staged"], view["cards"]) = (json!(false), json!([]), json!([]));
+    app.clients[0].weaves = vec![view];
+    app.team.new = Some(NewTeam {
+        step: 1,
+        name: Some("delivery".into()),
+        each_step: true,
+        ..Default::default()
+    });
+    app.active_sheet = Some(ActiveSheet::NewTeam { project: root() });
+    app.dispatch(TeamAct::Next);
+    let (check, verb) = next_weave(&mut app, &mut wire);
+    assert!(matches!(verb, WeaveVerb::Check { .. }), "{verb:?}");
+    wire.answer(check, json!({"ok": true, "problems": []}));
+    let (_, verb) = next_weave(&mut app, &mut wire);
+    assert!(matches!(verb, WeaveVerb::Test { ref name, .. } if name == "delivery"), "{verb:?}");
+    assert!(layer(&app.render(), "trial ").is_some(), "the round is starting");
 }

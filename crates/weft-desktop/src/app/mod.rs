@@ -2030,10 +2030,17 @@ impl WeftDesktopApp {
                 weave: Some(weave),
                 making: None,
             },
-            Some(ActiveSheet::NewTeam { project }) => crate::tree_view::TeamShown {
-                project: Some(project),
-                weave: None,
-                making: new.and_then(|n| n.name.as_deref()),
+            Some(ActiveSheet::NewTeam { project }) => match new.filter(|n| n.existing) {
+                Some(n) => crate::tree_view::TeamShown {
+                    project: Some(project),
+                    weave: n.name.as_deref(),
+                    making: None,
+                },
+                None => crate::tree_view::TeamShown {
+                    project: Some(project),
+                    weave: None,
+                    making: new.and_then(|n| n.name.as_deref()),
+                },
             },
             _ => Default::default(),
         }

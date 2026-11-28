@@ -129,6 +129,8 @@ pub(super) struct Step {
     /// `unproven` when RingFrame could not say; `reported` at its turn's end
     /// once delivered.
     pub state: &'static str,
+    /// A step of the trial round (`weft weave test`).
+    pub trial: bool,
 }
 
 /// A lead's step, compiled off the run loop, back to be typed.
@@ -147,6 +149,8 @@ pub(super) struct Stepped {
     pub started: bool,
     /// For a plan step, the plans held when it was sent.
     pub plans: Option<Vec<String>>,
+    /// A step of the trial round.
+    pub trial: bool,
     /// The Ask's id, or why RingFrame refused it.
     pub compiled: Result<String, String>,
 }
@@ -305,7 +309,7 @@ impl Session {
         let root = self.projects[at].root.clone();
         let (kind, id) = match &by {
             By::Trigger(trigger) => ("policy", format!("{name}/{trigger}")),
-            By::Lead | By::Person => ("agent", format!("lead@{name}")),
+            By::Lead | By::Person | By::Trial => ("agent", format!("lead@{name}")),
         };
         let asker = crate::ringframe::Asker {
             kind,
@@ -314,7 +318,7 @@ impl Session {
             from: if after.is_none() { from.clone() } else { None },
             playbook_path: format!(".fab7/weaves/{name}"),
             playbook_commit: playbook_commit(&root, &name),
-            confirmed_by_person: matches!(by, By::Person),
+            confirmed_by_person: matches!(by, By::Person | By::Trial),
         };
         let over = self.projects[at].ringframe.clone();
         let title = self.harness_title(at, &harness);
@@ -342,6 +346,7 @@ impl Session {
             (format!("weave {name}: {agent}"), built.payload, built.how);
         let tx = self.tx.clone();
         let agent = agent.to_string();
+        let trial = matches!(by, By::Trial);
         std::thread::spawn(move || {
             // As opening a project does: a weave's may never be opened.
             crate::ringframe::set_up(&root);
@@ -360,6 +365,7 @@ impl Session {
                 send,
                 started,
                 plans,
+                trial,
                 compiled,
             };
             let _ = tx.send(Wake::Stepped(Box::new(stepped)));
@@ -413,13 +419,14 @@ impl Session {
                 let s = running.staged.remove(i);
                 keep(&p.root, running);
                 let (from, after) = (s.from, s.item);
+                let by = if s.why == "test" { By::Trial } else { By::Person };
                 self.send_step(
                     (client, call_id),
                     (at, weave),
                     &s.agent,
                     (from, after),
                     (s.text, None),
-                    By::Person,
+                    by,
                 )
             }
             _ => Answer::No("unknown_act", format!("{act} is no answer to a staged step")),
@@ -506,6 +513,7 @@ impl Session {
             mut send,
             started,
             plans,
+            trial,
             compiled,
             ..
         } = stepped;
@@ -531,7 +539,7 @@ impl Session {
             running.heard.retain(|(p, _)| *p != pane);
             running.heard.push((pane, std::time::Instant::now()));
         }
-        let step = Step { ask: ask.clone(), agent, pane, plans, state: "sending" };
+        let step = Step { ask: ask.clone(), agent, pane, plans, state: "sending", trial };
         let p = &mut self.projects[at];
         let Some(running) = p.weaves.iter_mut().find(|w| w.name == weave) else {
             return Answer::No("not_running", format!("weave {weave} stopped"));
@@ -1493,10 +1501,12 @@ fn unknown_item(item: &str) -> Answer {
 }
 
 /// Who sent a step: the lead within the limits, the person from a staged
-/// step, or a trigger of a team of one agent, by its name.
+/// step (a trial round's among them), or a trigger of a team of one agent,
+/// by its name.
 pub(super) enum By {
     Lead,
     Person,
+    Trial,
     Trigger(String),
 }
 
@@ -1952,8 +1962,10 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
                 .steps
                 .iter()
                 .map(|s| {
+                    let reply = running.and_then(|r| first_line_of_report(r, &s.ask));
                     serde_json::json!({"ask": s.ask, "agent": s.agent, "pane": s.pane,
-                                            "state": s.state})
+                                       "state": s.state, "why": s.trial.then_some("test"),
+                                       "reply": reply})
                 })
                 .collect();
             let item = serde_json::json!({"from": i.from, "state": i.state, "steps": steps});
@@ -1981,6 +1993,13 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
         .collect();
     serde_json::json!({"weave": name, "lead": lead, "items": items, "staged": staged,
                        "queued": queued, "triggers": triggers, "cards": cards})
+}
+
+/// The first line with words of what the step's agent said last, once its
+/// turn ended and it was reported.
+fn first_line_of_report(r: &Running, step: &str) -> Option<String> {
+    let report = r.mail.iter().rev().find(|m| m.kind == "report" && m.step == step)?;
+    report.text.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string)
 }
 
 /// A weave as clients show it: its state as `state.json` keeps it, whether
@@ -3611,9 +3630,6 @@ mod tests {
         let with = |extra: &str| {
             HELPER_MD.replace("harness: claude-code", &format!("harness: claude-code\n  {extra}"))
         };
-        let input = |extra: &str| {
-            HELPER_MD.replace("execution:", &format!("input:\n  {extra}\nexecution:"))
-        };
         let cases: Vec<(&str, String, String)> = vec![
             (
                 "reads",
@@ -3635,22 +3651,6 @@ mod tests {
                 TEAM_MD.into(),
                 HELPER_MD.replace("execution:\n  harness: claude-code\n", ""),
             ),
-            ("skills", TEAM_MD.into(), input("skills: [deploy]")),
-            ("mcp", TEAM_MD.into(), input("mcp: [linear]")),
-            (
-                "routes",
-                TEAM_MD.into(),
-                HELPER_MD.replace("harness: claude-code", "harness: grok\n  route: direct"),
-            ),
-            ("repos", TEAM_MD.into(), with("repos: [../nowhere]")),
-            (
-                "watches",
-                TEAM_MD.replace(
-                    "starts_work: true",
-                    "starts_work: true\non:\n  - watch: exit 3\n    every: 1m",
-                ),
-                HELPER_MD.into(),
-            ),
         ];
         for (name, team, helper) in cases {
             std::fs::write(&team_md, team).unwrap();
@@ -3669,37 +3669,104 @@ mod tests {
     }
 
     #[test]
-    fn a_skill_is_ready_once_every_installed_harness_sees_it_whichever_harness_its_agent_runs_on() {
-        let mut d = Daemon::start();
-        let skill = d.root.join(".claude/skills/deploy/SKILL.md");
-        std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
-        std::fs::write(&skill, "---\nname: deploy\n---\n").unwrap();
+    fn an_agent_whose_app_is_not_installed_here_fails_the_check() {
+        let mut d = Daemon::with(TEAM_MD, &["claude-code"]);
         let helper_md = d.root.join(".fab7/weaves/demo/agents/helper.md");
-        let on = |harness: &str| {
-            HELPER_MD
-                .replace("harness: claude-code", &format!("harness: {harness}"))
-                .replace("execution:", "input:\n  skills: [deploy]\nexecution:")
-        };
-        let mut said = Vec::new();
-        for harness in ["claude-code", "codex"] {
-            std::fs::write(&helper_md, on(harness)).unwrap();
-            let checked = check(&mut d);
-            assert_eq!(checked["problems"].as_array().unwrap().len(), 1, "{checked}");
-            said.push(checked["problems"][0].clone());
-        }
-        assert_eq!(said[0], said[1], "the same whichever harness the agent runs on");
-        let (why, fix) = (said[0]["why"].as_str().unwrap(), said[0]["fix"].as_str().unwrap());
-        assert!(!why.contains("Claude Code"), "Claude Code sees it: {why}");
-        assert!(why.contains("Codex") && why.contains("Grok"), "{why}");
+        std::fs::write(&helper_md, HELPER_MD.replace("harness: claude-code", "harness: codex"))
+            .unwrap();
+        let said = check(&mut d);
+        let problems = said["problems"].as_array().unwrap();
+        assert_eq!(problems.len(), 1, "{said}");
         assert_eq!(
-            fix, "copy .claude/skills/deploy/ to .agents/skills/deploy/ and .grok/skills/deploy/",
-            "into the repo, never the home"
+            (&problems[0]["check"], &problems[0]["file"]),
+            (&"harness".into(), &"agents/helper.md".into())
         );
-        for dir in [".agents/skills/deploy", ".grok/skills/deploy"] {
-            std::fs::create_dir_all(d.root.join(dir)).unwrap();
-            std::fs::copy(&skill, d.root.join(dir).join("SKILL.md")).unwrap();
-        }
-        assert_eq!(check(&mut d)["ok"], true, "{}", check(&mut d));
+        let (why, fix) =
+            (problems[0]["why"].as_str().unwrap(), problems[0]["fix"].as_str().unwrap());
+        assert!(why.contains("Codex"), "{why}");
+        assert!(!fix.is_empty() && !fix.contains('\n'), "{fix}");
+    }
+
+    /// Skills, tools and MCP servers are names passed on to the agent; a
+    /// route, a repo and a watch show in the trial round. The check reads the
+    /// format only, and clients are shown each input as the names it is.
+    #[test]
+    fn the_check_reads_the_format_only_and_inputs_are_names() {
+        let mut d = Daemon::start();
+        let mut w = d.watcher();
+        let team_md = d.root.join(".fab7/weaves/demo/team.md");
+        let helper_md = d.root.join(".fab7/weaves/demo/agents/helper.md");
+        let watch = "starts_work: true\non:\n  - watch: exit 3\n    every: 1m";
+        std::fs::write(&team_md, TEAM_MD.replace("starts_work: true", watch)).unwrap();
+        let helper = HELPER_MD
+            .replace(
+                "execution:",
+                "input:\n  skills: [deploy]\n  tools: [nowhere-tool]\n  mcp: [linear]\nexecution:",
+            )
+            .replace(
+                "harness: claude-code",
+                "harness: grok\n  route: direct\n  repos: [../nowhere]",
+            );
+        std::fs::write(&helper_md, helper).unwrap();
+        let said = check(&mut d);
+        assert_eq!(said["ok"], true, "{said}");
+        let told = w.told("the inputs", |v| agent(v, "helper")["execution"]["harness"] == "grok");
+        assert_eq!(
+            agent(&told, "helper")["input"],
+            serde_json::json!({"skills": ["deploy"], "tools": ["nowhere-tool"], "mcp": ["linear"]})
+        );
+    }
+
+    /// The trial round: one read-only step staged for each agent, marked as
+    /// the trial's; once the person sends it and the agent's turn ends, its
+    /// reply's first line is in the view. A running team runs it again.
+    #[test]
+    fn a_trial_round_stages_a_step_an_agent_and_shows_its_replys_first_line() {
+        let mut d = Daemon::start();
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        let tried = d.verb(WeaveVerb::Test { folder: d.folder(), name: "demo".into() }).unwrap();
+        let staged = tried["staged"][0].clone();
+        assert_eq!(tried["staged"].as_array().unwrap().len(), 1, "the lead takes no step: {tried}");
+        assert_eq!(d.state()["staged"][0]["why"], "test");
+
+        let sent = d.call(act("weave.send", &staged, None)).unwrap();
+        let step = sent["step"].as_str().unwrap().to_string();
+        let shown = &d.state()["items"][&step]["steps"][0];
+        assert_eq!((&shown["why"], &shown["reply"]), (&"test".into(), &serde_json::Value::Null));
+        let confirmed = d
+            .ledger()
+            .into_iter()
+            .find(|e| e["type"] == "ask.confirmed" && e["id"] == step.as_str());
+        assert!(confirmed.is_some(), "the person sent it");
+
+        let helper = shown["pane"].as_u64().unwrap() as u32;
+        d.typed(helper, "Change nothing.");
+        let transcript = d.transcript("helper-0", "\n  Holds the demo weave.  \nAnd more.");
+        d.signal(weft_core::signal::Sent {
+            transcript: Some(transcript),
+            ..d.hook(helper, "helper-0", "turn_ended")
+        });
+        until("its reply's first line shows", || {
+            d.state()["items"][&step]["steps"][0]["reply"] == "Holds the demo weave."
+        });
+
+        // Running: the round runs again, nothing restarted.
+        let again = d.verb(WeaveVerb::Test { folder: d.folder(), name: "demo".into() }).unwrap();
+        assert_eq!(again["staged"], serde_json::json!(["demo/st-2"]), "{again}");
+        assert_eq!(again["lead"], tried["lead"], "the same lead");
+    }
+
+    /// A step the lead sends is no trial's: it carries no mark.
+    #[test]
+    fn a_leads_step_is_not_marked_as_the_trials() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "weft weave whenever");
+        let verb =
+            WeaveVerb::Ask { agent: "helper".into(), from: None, after: None, text: "Hi.".into() };
+        let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
+        assert_eq!(d.state()["items"][&step]["steps"][0]["why"], serde_json::Value::Null);
     }
 
     #[test]
@@ -3727,55 +3794,6 @@ mod tests {
             w.opened["weave_templates"],
             serde_json::json!(["research", "software-delivery"])
         );
-    }
-
-    #[test]
-    fn an_mcp_server_is_ready_once_every_installed_harness_has_it_set_up() {
-        let mut d = Daemon::start();
-        let helper_md = d.root.join(".fab7/weaves/demo/agents/helper.md");
-        std::fs::write(
-            &helper_md,
-            HELPER_MD.replace("execution:", "input:\n  mcp: [linear]\nexecution:"),
-        )
-        .unwrap();
-        let server = r#"{"mcpServers": {"linear": {"command": "linear-mcp"}}}"#;
-        std::fs::write(d.root.join(".mcp.json"), server).unwrap();
-        let said = check(&mut d);
-        assert_eq!(said["problems"].as_array().unwrap().len(), 1, "{said}");
-        let (why, fix) = (
-            said["problems"][0]["why"].as_str().unwrap(),
-            said["problems"][0]["fix"].as_str().unwrap(),
-        );
-        assert_eq!(said["problems"][0]["check"], "mcp");
-        assert!(why.contains("Codex") && !why.contains("Claude Code"), "{why}");
-        assert!(fix.contains("https://developers.openai.com/codex/mcp"), "{fix}");
-        assert!(!fix.contains("code.claude.com"), "Claude Code has it: {fix}");
-        assert!(!fix.contains('\n'));
-        let toml = "[mcp_servers.linear]\ncommand = \"linear-mcp\"\n";
-        for (file, text) in [
-            (".codex/config.toml", toml),
-            (".grok/config.toml", toml),
-            (".agents/mcp_config.json", server),
-        ] {
-            let path = d.root.join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-        assert_eq!(check(&mut d)["ok"], true, "{}", check(&mut d));
-    }
-
-    #[test]
-    fn only_the_harnesses_installed_here_need_an_agents_skills_and_servers() {
-        let mut d = Daemon::with(TEAM_MD, &["claude-code"]);
-        let skill = d.root.join(".claude/skills/deploy/SKILL.md");
-        std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
-        std::fs::write(&skill, "---\nname: deploy\n---\n").unwrap();
-        let server = r#"{"mcpServers": {"linear": {"command": "linear-mcp"}}}"#;
-        std::fs::write(d.root.join(".mcp.json"), server).unwrap();
-        let helper_md = d.root.join(".fab7/weaves/demo/agents/helper.md");
-        let input = "input:\n  skills: [deploy]\n  mcp: [linear]\nexecution:";
-        std::fs::write(&helper_md, HELPER_MD.replace("execution:", input)).unwrap();
-        assert_eq!(check(&mut d)["ok"], true, "{}", check(&mut d));
     }
 
     #[test]

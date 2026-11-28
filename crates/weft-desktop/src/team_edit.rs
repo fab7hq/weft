@@ -127,7 +127,7 @@ fn opt(v: &Value) -> Option<String> {
 
 fn names(v: &Value) -> Vec<String> {
     let list = v.as_array().into_iter().flatten();
-    list.filter_map(|x| x["name"].as_str().or(x.as_str()).map(str::to_string)).collect()
+    list.filter_map(|x| x.as_str().map(str::to_string)).collect()
 }
 
 /// A trigger as the folder writes it, without what the daemon adds.
@@ -385,6 +385,8 @@ pub struct NewTeam {
     pub to_say: Option<String>,
     /// Why the last step did not go.
     pub failed: Option<String>,
+    /// A team that is there already, changed: it has no ①.
+    pub existing: bool,
 }
 
 /// What the team's screens hold besides the daemon's view.
@@ -430,7 +432,7 @@ mod tests {
                      "defaults": {"harness": "claude-code", "model": null, "effort": null, "skills": null},
                      "limits": {"agents_at_once": 2, "steps_per_item": 4, "silent_after": "10m"}},
             "agents": [{"name": "builder", "role": null, "does": "Ships one work item", "file": "agents/builder.md",
-                        "input": {"skills": [{"name": "write-tests", "ready": true}], "tools": [], "mcp": []},
+                        "input": {"skills": ["write-tests"], "tools": [], "mcp": []},
                         "execution": {"harness": "claude-code", "model": null, "effort": null, "route": "goal",
                                       "repos": ["."], "needs_me": false},
                         "output": {"expect": "A branch in DEV"}, "body": "\nWork on a branch.\n"}]

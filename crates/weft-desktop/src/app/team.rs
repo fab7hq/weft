@@ -242,22 +242,33 @@ impl WeftDesktopApp {
             }
             TeamAct::Next => self.new_team_next(),
             TeamAct::BackStep => {
+                // A team there already has no ①: back is its screen.
+                if self.team.new.as_ref().is_some_and(|n| n.existing && n.step <= 2) {
+                    return self.team_back();
+                }
                 if let Some(n) = &mut self.team.new {
                     n.step = n.step.saturating_sub(1).max(1);
                     n.failed = None;
                 }
             }
-            TeamAct::Fix => {
-                let problem =
-                    self.team.new.as_ref().and_then(|n| n.problems.as_ref()?.first().cloned());
-                if let Some(p) = problem {
-                    let said = format!(
-                        "{} {}",
-                        p["why"].as_str().unwrap_or_default(),
-                        p["fix"].as_str().unwrap_or_default()
-                    );
-                    self.say_to_writer(said.trim());
-                }
+            TeamAct::RunAgain => self.run_trial(),
+            TeamAct::ChangeWithAgent => {
+                let Some((project, weave)) = self.team_open() else { return };
+                let each_step = self
+                    .team_view(&project, &weave)
+                    .is_none_or(|v| v["team"]["you_decide"] != "within_limits");
+                self.leave_team_edit();
+                self.team.new = Some(NewTeam {
+                    step: 2,
+                    name: Some(weave),
+                    each_step,
+                    existing: true,
+                    ..Default::default()
+                });
+                self.team.fields.fill(TeamField::Say, "");
+                self.active_sheet = Some(ActiveSheet::NewTeam { project });
+                self.focus = Focus::Terminal;
+                self.new_team_step(2);
             }
             TeamAct::SayIt => {
                 let said = self.team.fields.say.text().trim().to_string();
@@ -269,12 +280,18 @@ impl WeftDesktopApp {
         }
     }
 
-    /// Leave a team's settings or agent for its screen; New team closes.
+    /// Leave a team's settings or agent for its screen; New team closes, to
+    /// the team's screen when it changed one there already.
     fn team_back(&mut self) {
         let back = match &self.active_sheet {
             Some(ActiveSheet::TeamSettings { project, weave })
             | Some(ActiveSheet::TeamAgent { project, weave, .. }) => {
                 Some(ActiveSheet::Team { project: project.clone(), weave: weave.clone() })
+            }
+            Some(ActiveSheet::NewTeam { project }) => {
+                let n = self.team.new.as_ref().filter(|n| n.existing);
+                n.and_then(|n| n.name.clone())
+                    .map(|weave| ActiveSheet::Team { project: project.clone(), weave })
             }
             _ => None,
         };
@@ -284,7 +301,7 @@ impl WeftDesktopApp {
             return;
         }
         self.leave_team_edit();
-        if back.is_none() {
+        if matches!(self.active_sheet, Some(ActiveSheet::NewTeam { .. })) {
             self.team.new = None;
         }
         self.active_sheet = back;
@@ -516,11 +533,13 @@ impl WeftDesktopApp {
             _ => {
                 let Some(name) = n.name.clone() else { return };
                 let folder = Self::folder(&project);
-                let then_each = self
-                    .team_view(&project, &name)
-                    .is_none_or(|v| v["team"]["you_decide"] != "within_limits");
-                let read = self.team_view(&project, &name).and_then(|v| Read::of(v, "team.md"));
-                match read.filter(|_| then_each != n.each_step) {
+                let view = self.team_view(&project, &name);
+                let then_each = view.is_none_or(|v| v["team"]["you_decide"] != "within_limits");
+                // A running team (its trial round started it) takes how the
+                // person decides from the file again, written even unchanged.
+                let running = view.is_some_and(|v| v["running"] == true);
+                let read = view.and_then(|v| Read::of(v, "team.md"));
+                match read.filter(|_| running || then_each != n.each_step) {
                     // How the person decides is written first, then it starts.
                     Some(read) => {
                         let you = if n.each_step { "each_step" } else { "within_limits" };
@@ -553,9 +572,6 @@ impl WeftDesktopApp {
         let Some(n) = &mut self.team.new else { return };
         let Some(name) = n.name.clone() else { return };
         (n.step, n.problems, n.failed) = (step, None, None);
-        if step == 3 {
-            n.trial = None;
-        }
         let verb = WeaveVerb::Check { folder: Self::folder(&project), name: name.clone() };
         self.weave_verb(&project, &name, verb);
     }
@@ -603,20 +619,38 @@ impl WeftDesktopApp {
             "check" => {
                 let ok = v["ok"] == true;
                 n.problems = Some(v["problems"].as_array().cloned().unwrap_or_default());
-                // Ready: the trial round runs on ③.
-                if ok && n.step == 3 && n.trial.is_none() {
-                    n.trial = Some(Ok(Value::Null));
-                    let verb =
-                        WeaveVerb::Test { folder: Self::folder(root), name: name.to_string() };
-                    self.weave_verb(root, name, verb);
+                // A new team that reads runs its trial round once, on ②.
+                if ok && n.step == 2 && n.trial.is_none() && !n.existing {
+                    self.run_trial();
                 }
             }
-            "test" => n.trial = Some(Ok(v)),
+            "test" => {
+                // The person asked for the round: its steps go as their Send.
+                let staged: Vec<String> = v["staged"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| s.as_str().map(str::to_string))
+                    .collect();
+                n.trial = Some(Ok(v));
+                for id in staged {
+                    self.weave_act(root, "weave.send", &id, None);
+                }
+            }
             "save" if v["saved"] != true => {
                 n.failed = Some(v["why"].as_str().unwrap_or_default().to_string());
             }
-            // How the person decides was written: the team starts.
+            // How the person decides was written: the team starts, or goes
+            // on when it runs already.
             "save" if n.step == 3 => {
+                if self.team_view(root, name).is_some_and(|v| v["running"] == true) {
+                    self.team.new = None;
+                    self.active_sheet = Some(ActiveSheet::Team {
+                        project: root.to_path_buf(),
+                        weave: name.to_string(),
+                    });
+                    return;
+                }
                 let verb = WeaveVerb::Start { folder: Self::folder(root), name: name.to_string() };
                 self.weave_verb(root, name, verb);
             }
@@ -629,6 +663,17 @@ impl WeftDesktopApp {
             }
             _ => {}
         }
+    }
+
+    /// The trial round: a read-only step for each agent of the team in New
+    /// team.
+    fn run_trial(&mut self) {
+        let Some(ActiveSheet::NewTeam { project }) = self.active_sheet.clone() else { return };
+        let Some(n) = &mut self.team.new else { return };
+        let Some(name) = n.name.clone() else { return };
+        n.trial = Some(Ok(Value::Null));
+        let verb = WeaveVerb::Test { folder: Self::folder(&project), name: name.clone() };
+        self.weave_verb(&project, &name, verb);
     }
 
     /// Words for the person's own agent that writes the team, with the

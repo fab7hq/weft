@@ -158,13 +158,5 @@ default = { read = "medium", question = "medium" }
 model = ["-m", "{model}"]
 effort = ["-c", "model_reasoning_effort={effort}"]
 
-[skills]   # where it finds skills, and how a step names one
-dirs = ["{up}/.agents/skills", "~/.agents/skills", "/etc/codex/skills"]
+[skills]   # how a step names a skill
 invoke = "${name}"
-
-[mcp]   # where it reads MCP servers: a file ({repo}, {up} and ~ as in [skills]; JSON or TOML by its extension) and the table whose keys name them
-files = [
-  { path = "~/.codex/config.toml", table = ["mcp_servers"] },
-  { path = "{repo}/.codex/config.toml", table = ["mcp_servers"] },   # trusted projects only
-]
-guide = "https://developers.openai.com/codex/mcp"   # its own page on setting a server up
