@@ -137,6 +137,7 @@ impl Session {
                 from: None,
                 text: text.into(),
                 why: "test",
+                edited: false,
             };
             if let Answer::Ok(v) = self.stage_step(at, weave, step) {
                 staged.push(v["staged"].clone());

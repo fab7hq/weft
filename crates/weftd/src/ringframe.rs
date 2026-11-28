@@ -824,6 +824,77 @@ pub fn seal_checked(
     Ok(api::seal_check_with(&workspace(project)?, seal_id, progress).map_err(refused)?.report)
 }
 
+/// What the record holds of the person's last Seal over any of some Asks,
+/// and of the Eval it records, else the last Eval over them: the record's
+/// own words, never judged here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SealEvidence {
+    pub disposition: String,
+    pub reason: Option<String>,
+    pub note: Option<String>,
+    /// Each answer the person gave to the Eval's questions: the behaviour
+    /// asked about, and the answer, or their words.
+    pub answers: Vec<(String, String)>,
+    /// Each fault the Eval found, by its reason; None when no Eval read them.
+    pub findings: Option<Vec<String>>,
+    /// How many of its readings the Eval could not settle.
+    pub not_settled: usize,
+}
+
+/// The evidence of the last Seal over any of `asks`; None when no Seal on
+/// the record names one of them, or the record cannot be read.
+pub fn seal_evidence(project: &Path, asks: &[String]) -> Option<SealEvidence> {
+    let ws = workspace(project).ok()?;
+    let events = api::events(&ws).ok()?;
+    let text = |v: &Value| v.as_str().filter(|s| !s.trim().is_empty()).map(str::to_string);
+    let names_one = |e: &Value| {
+        let links = e["links"].as_array().into_iter().flatten();
+        links.filter(|l| l["rel"] == "seals").any(|l| asks.iter().any(|a| l["id"] == a.as_str()))
+    };
+    let seal = events.iter().rev().find(|e| e["type"] == "seal.created" && names_one(e))?;
+    let data = &seal["data"];
+    let answers = data["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| {
+            let answer = match d["answer"].as_str() {
+                Some("words") => text(&d["words"]).unwrap_or_default(),
+                other => other.unwrap_or("not_sure").replace('_', " "),
+            };
+            (text(&d["behaviour"]).unwrap_or_default(), answer)
+        })
+        .collect();
+    let voided: Vec<&Value> =
+        events.iter().filter(|e| e["type"] == "eval.voided").map(|e| &e["id"]).collect();
+    let covers = |e: &Value| {
+        let basis = e["data"]["basis"]["asks"].as_array().into_iter().flatten();
+        basis.into_iter().any(|b| asks.iter().any(|a| b == a.as_str()))
+    };
+    let eval = text(&data["eval"]["eval_id"]).or_else(|| {
+        let last = events
+            .iter()
+            .rev()
+            .find(|e| e["type"] == "eval.completed" && covers(e) && !voided.contains(&&e["id"]))?;
+        text(&last["id"])
+    });
+    let record = eval.and_then(|id| api::eval_record(&ws, &id).ok().flatten());
+    let report = record.as_ref().map(|r| &r["report"]);
+    let findings = report.map(|r| {
+        let faults = r["faults"].as_array().into_iter().flatten();
+        faults.filter_map(|f| text(&f["reason"])).collect()
+    });
+    let not_settled = report.and_then(|r| r["cannot_settle"].as_array()).map_or(0, Vec::len);
+    Some(SealEvidence {
+        disposition: text(&data["disposition"]).unwrap_or_default(),
+        reason: text(&data["reason"]),
+        note: text(&data["note"]),
+        answers,
+        findings,
+        not_settled,
+    })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
