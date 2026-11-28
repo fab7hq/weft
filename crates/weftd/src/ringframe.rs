@@ -32,16 +32,21 @@ pub fn rules(layers: Option<&str>) -> Result<Value, Error> {
     api::catalogs(&overrides(layers)?).map_err(refused)
 }
 
-/// What RingFrame says of `host`: its routes, how each is delivered, its limits.
-pub fn profile(project: &Path, host: &str) -> Result<Value, Error> {
-    api::profile(&workspace(project)?, host).map_err(refused)
+/// What RingFrame says of `host`: its routes, how each is delivered, its
+/// limits; and the project's plans, when there is a project.
+pub fn profile(project: Option<&Path>, host: &str) -> Result<Value, Error> {
+    match project {
+        Some(project) => api::profile(&workspace(project)?, host),
+        None => api::host_profile(host),
+    }
+    .map_err(refused)
 }
 
 /// The Rules block an Ask on `host`'s route `capability` for a task of `task`
 /// would carry, through these layers: `{"text", "kept", "left_out"}`, the
 /// practices it offers and none left out.
 pub fn preview(
-    project: &Path,
+    project: Option<&Path>,
     layers: Option<&str>,
     (host, capability, task): (&str, &str, &str),
 ) -> Result<Value, Error> {
@@ -51,9 +56,12 @@ pub fn preview(
         result: result.into(),
         effects: vec!["read".into(), "write".into()],
     };
-    let ws = workspace(project)?;
-    let rules =
-        api::rules(&ws, host, capability, &classification, &overrides(layers)?).map_err(refused)?;
+    let over = overrides(layers)?;
+    let rules = match project {
+        Some(project) => api::rules(&workspace(project)?, host, capability, &classification, &over),
+        None => api::machine_rules(host, capability, &classification, &over),
+    }
+    .map_err(refused)?;
     let line = |r: &api::Rule| format!("- {}: {}", r.label, r.text);
     let mut text = vec!["Rules:".to_string()];
     text.extend(rules.practices.iter().map(line));
@@ -110,7 +118,7 @@ pub fn observe(
 /// The tools RingFrame makes something of for this harness, its profile's
 /// `[observe]`, or none when RingFrame cannot say.
 pub fn observe_tools(project: &Path, host: &str) -> Option<Value> {
-    let v = profile(project, host).ok()?;
+    let v = profile(Some(project), host).ok()?;
     Some(v.get("observe").cloned().unwrap_or(Value::Null))
 }
 
@@ -887,7 +895,7 @@ pub(crate) mod tests {
     fn the_profile_and_the_rules_are_read_through_the_crate() {
         fixture_home();
         let repo = folder("profile", true);
-        assert_eq!(profile(&repo, "codex").unwrap()["title"], "Codex");
+        assert_eq!(profile(Some(&repo), "codex").unwrap()["title"], "Codex");
         let observe = observe_tools(&repo, "claude-code").expect("claude-code's [observe]");
         assert!(observe.get("shell_tool").is_some(), "{observe}");
         let listed = rules(None).unwrap();

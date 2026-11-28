@@ -119,11 +119,17 @@ pub fn init(ws: &Workspace) -> Result<(), Error> {
 /// What `host`'s profile says, with its digest and the plans this project
 /// holds.
 pub fn profile(ws: &Workspace, host: &str) -> Result<Value, Error> {
+    let mut out = host_profile(host)?;
+    out["plans"] = json!(crate::workspace::plans(ws));
+    Ok(out)
+}
+
+/// What `host`'s profile says, with its digest, before any project: no plans.
+pub fn host_profile(host: &str) -> Result<Value, Error> {
     let mut out =
         crate::profiles::for_host(&json!({"name": host, "version": ""})).map_err(config_error)?;
     let name = out["host"].as_str().unwrap_or("unknown").to_string();
     out["sha256"] = json!(crate::profiles::sha256(&name).map_err(config_error)?);
-    out["plans"] = json!(crate::workspace::plans(ws));
     Ok(out)
 }
 
@@ -428,11 +434,31 @@ pub fn rules(
     overrides: &Overrides,
 ) -> Result<Rules, Error> {
     let layers = crate::rules::with_repo(ws, overrides).map_err(config_error)?;
+    rules_through(&layers, host, capability, classification)
+}
+
+/// The rules an Ask would carry before any project: the person's layers and
+/// RingFrame's own, no project's file.
+pub fn machine_rules(
+    host: &str,
+    capability: &str,
+    classification: &Classification,
+    overrides: &Overrides,
+) -> Result<Rules, Error> {
+    rules_through(&crate::rules::without_repo(overrides), host, capability, classification)
+}
+
+fn rules_through(
+    layers: &Overrides,
+    host: &str,
+    capability: &str,
+    classification: &Classification,
+) -> Result<Rules, Error> {
     let c = json!({"task": classification.task, "result": classification.result,
                    "effects": classification.effects});
-    let route = crate::rules::route_rules(&layers, host, capability, &c).map_err(config_error)?;
+    let route = crate::rules::route_rules(layers, host, capability, &c).map_err(config_error)?;
     let practices =
-        crate::rules::practice_rules(&layers, &classification.task).map_err(config_error)?;
+        crate::rules::practice_rules(layers, &classification.task).map_err(config_error)?;
     Ok(Rules {
         practices: practices.iter().map(rule).collect(),
         route: route.iter().map(rule).collect(),

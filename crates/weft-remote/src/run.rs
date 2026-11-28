@@ -257,6 +257,8 @@ struct Remote {
     asking: Option<Asking>,
     conns: HashMap<u64, Conn>,
     control: daemon::Project,
+    /// How each harness stands, as the machine's own link was last told.
+    control_standing: Value,
     projects: Vec<Option<Open>>,
     view: View,
     shown: Value,
@@ -375,6 +377,7 @@ impl Remote {
             asking: None,
             conns: HashMap::new(),
             control,
+            control_standing: Value::Null,
             projects: Vec::new(),
             view,
             shown: Value::Null,
@@ -397,6 +400,9 @@ impl Remote {
             update: None,
         };
         remote.open_projects();
+        // How each harness stands, for Settings with no project open.
+        let look = Call::Setup { act: "look".into(), harness: String::new(), path: String::new() };
+        let _ = remote.control.call(look);
         remote.look();
         remote.publish();
         Ok(remote)
@@ -526,6 +532,17 @@ impl Remote {
                 self.tell_agents();
             }
             Heard::Event(CONTROL, Event::RemoteAct { act }) => return self.act(&act),
+            Heard::Event(CONTROL, Event::Setup { view }) => {
+                self.control_standing = view["rows"].clone()
+            }
+            // The machine's settings, changed: told as Settings with no
+            // project while none is open; an open project's tells them else.
+            Heard::Event(CONTROL, Event::Config { config }) => {
+                if self.projects.iter().all(Option::is_none) {
+                    let told = json!({"type": "settings", "project": "", "settings": config});
+                    self.to_devices(&told);
+                }
+            }
             Heard::Event(_, Event::Update { version }) => {
                 if version != self.update {
                     self.update = version;

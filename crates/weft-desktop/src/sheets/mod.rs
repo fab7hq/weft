@@ -37,6 +37,9 @@ pub struct SheetProps<'a> {
     pub sheet: &'a ActiveSheet,
     pub projects: &'a [Listed],
     pub clients: &'a [ProjectClient],
+    /// Weft's own link, which needs no project: the machine's settings
+    /// with none open.
+    pub own_link: Option<&'a ProjectClient>,
     /// What is installed, as the daemon last said.
     pub setup: Option<&'a weft_core::onboarding::View>,
     pub harnesses: &'a Harnesses,
@@ -97,6 +100,12 @@ pub struct SheetProps<'a> {
 impl SheetProps<'_> {
     fn client(&self, root: &Path) -> Option<&ProjectClient> {
         self.clients.iter().find(|c| c.root == root)
+    }
+
+    /// Every daemon link, Weft's own last: what the machine's settings are
+    /// read from, with or without a project open.
+    fn links(&self) -> impl Iterator<Item = &ProjectClient> {
+        self.clients.iter().chain(self.own_link)
     }
 
     /// The machine's job of `kind` on `harness`, running or failed.

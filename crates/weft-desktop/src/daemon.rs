@@ -278,6 +278,8 @@ pub enum Then {
     Eval,
     /// The person's decisions in the project, as its settings list them.
     Decisions,
+    /// The project's files, for the message field's `@`.
+    Files,
     /// RingFrame's practices and rules: every project's, or this project's too.
     Rules {
         project: bool,
@@ -356,6 +358,7 @@ impl Then {
                     | Then::Seal { .. }
                     | Then::Source { .. }
                     | Then::Wording { .. }
+                    | Then::Files
             )
     }
 }
@@ -695,6 +698,17 @@ impl ProjectClient {
         match client.wait(hello)? {
             Ok(said) => {
                 client.machine_name = said["name"].as_str().map(String::from);
+                // What Settings shows with no project open: the machine's
+                // harness files and settings.
+                client.harnesses = said
+                    .get("harnesses")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                client.start_at_login = said["start_at_login"].as_bool().unwrap_or(false);
+                client.remote = said.get("remote").filter(|v| !v.is_null()).cloned();
+                client.update = said["update"].as_str().map(str::to_string);
+                let config = client.send(Call::ConfigGet)?;
+                client.config = client.wait(config)?.ok();
                 Ok(client)
             }
             Err(no) => {

@@ -303,6 +303,55 @@ fn a_device_watches_two_agents_side_by_side() {
     }
 }
 
+/// With no project open, a device's Settings go through the machine's own
+/// link: its settings read and changed, every device told, each harness Weft
+/// has a file for listed, and RingFrame asked; only a project's own needs one.
+#[test]
+fn a_device_s_settings_need_no_project_open() {
+    let mut h = Harness::with("bare-settings", |dir| {
+        std::fs::create_dir_all(dir.join("harnesses")).unwrap();
+        let grok = weft_core::harness::fixture::text("grok");
+        std::fs::write(dir.join("harnesses/grok.toml"), grok).unwrap();
+    });
+    let (mut d, _) = h.allowed("d_1");
+    let (mut other, _) = h.allowed("d_2");
+    d.send(json!({"type": "settings", "project": "", "req": 1}));
+    let got = d.answer(1);
+    assert_eq!(got["type"], "ok", "{got}");
+    assert_eq!(got["settings"]["project"], Value::Null);
+    assert_eq!(got["settings"]["effective"]["turbo"], false);
+    d.send(json!({"type": "set", "project": "", "scope": "machine", "key": ["turbo"],
+                  "value": true, "req": 2}));
+    assert_eq!(d.answer(2)["settings"]["effective"]["turbo"], true);
+    let told = other.next_of("settings");
+    assert_eq!(
+        (told["project"].as_str(), &told["settings"]["machine"]["turbo"]),
+        (Some(""), &json!(true))
+    );
+    d.send(json!({"type": "set", "project": "", "scope": "project", "key": ["export"],
+                  "value": true, "req": 3}));
+    assert_eq!(d.answer(3)["code"], "no_project", "a project's own needs it open");
+    d.send(json!({"type": "settings", "project": "", "what": "harnesses", "req": 4}));
+    let listed = d.answer(4);
+    let names: Vec<&str> = listed["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h["harness"].as_str())
+        .collect();
+    assert_eq!(names, ["grok"], "{listed}");
+    for (n, (what, unit)) in
+        [("rules", "machine"), ("preview", "codex|native_plan|implement"), ("profile", "codex")]
+            .into_iter()
+            .enumerate()
+    {
+        let req = 20 + n as i64;
+        d.send(json!({"type": "settings", "project": "", "what": what, "unit": unit, "req": req}));
+        let answer = d.answer(req);
+        assert!(answer["type"] == "ok" || answer["code"] == "refused", "{what}: {answer}");
+    }
+}
+
 /// The machine's settings, read and changed from a device (weft-after-desktop
 /// ADR-0003 D6): every device is told what changed, Turbo included.
 #[test]

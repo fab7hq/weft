@@ -12,39 +12,58 @@ const MACHINE_ONLY: [&str; 7] =
     ["notify", "service", "remote", "harnesses", "turbo", "name", "sessions"];
 
 impl Session {
-    /// This project's settings: the file's machine tables and this project's
-    /// as written, what applies here, and what Weft did not read.
-    pub(super) fn config_json(&self, at: usize) -> serde_json::Value {
+    /// A project's settings, or with none open the machine's: the file's
+    /// machine tables and the project's as written, what applies there, and
+    /// what Weft did not read.
+    pub(super) fn config_json(&self, at: Option<usize>) -> serde_json::Value {
         let text = std::fs::read_to_string(&self.config).unwrap_or_default();
-        let p = &self.projects[at];
+        let p = at.map(|at| &self.projects[at]);
         let mut machine = text
             .parse::<toml::Table>()
             .ok()
             .and_then(|t| serde_json::to_value(t).ok())
             .unwrap_or_else(|| serde_json::json!({}));
-        let project = machine["projects"].get(p.root.to_string_lossy().as_ref()).cloned();
+        let project =
+            p.and_then(|p| machine["projects"].get(p.root.to_string_lossy().as_ref()).cloned());
         if let Some(tables) = machine.as_object_mut() {
             tables.remove("projects");
         }
-        let read = crate::routing::read_at(&self.config, &p.harnesses);
+        let read = crate::routing::read_at(&self.config, &self.harnesses_at(at));
+        let ringframe = match p {
+            Some(p) => p.ringframe.clone(),
+            None => read.machine_ringframe_override(),
+        };
         let ringframe =
-            p.ringframe.as_deref().and_then(|o| serde_json::from_str::<serde_json::Value>(o).ok());
+            ringframe.as_deref().and_then(|o| serde_json::from_str::<serde_json::Value>(o).ok());
+        let routing = match p {
+            Some(p) => routing_json(&p.routing),
+            None => routing_json(&read.machine_routing()),
+        };
         serde_json::json!({
             "machine": machine,
             "project": project,
             "effective": {
                 "name": weft_core::machine::effective(read.name(), &crate::machine::system_name()),
-                "routing": routing_json(&p.routing),
-                "turbo": p.turbo,
-                "notify": p.notify,
+                "routing": routing,
+                "turbo": p.map_or_else(|| read.turbo(), |p| p.turbo),
+                "notify": p.map_or_else(|| read.notify(), |p| p.notify),
                 "ringframe": ringframe,
-                "export": read.export(&p.root),
+                "export": p.map(|p| read.export(&p.root)),
                 "keep_days": read.keep_days(),
             },
             "unknown": read.unknown,
             "ignored": read.ignored,
             "leftover": read.leftover,
         })
+    }
+
+    /// The harness files a project read when it opened, or with none the
+    /// machine's as they are now.
+    pub(super) fn harnesses_at(&self, at: Option<usize>) -> weft_core::harness::Harnesses {
+        match at {
+            Some(at) => self.projects[at].harnesses.clone(),
+            None => self.harness_files(),
+        }
     }
 
     /// What Weft and the person's devices call this machine: the name set in
@@ -60,7 +79,7 @@ impl Session {
         &mut self,
         client: u64,
         call_id: u64,
-        at: usize,
+        at: Option<usize>,
         scope: String,
         key: Vec<String>,
         value: Option<serde_json::Value>,
@@ -102,14 +121,17 @@ impl Session {
             Err(no) => return no,
         };
         let text = std::fs::read_to_string(&self.config).unwrap_or_default();
-        let known = &self.projects[at].harnesses;
-        let candidate = match checked_edit(&text, &path, value.as_ref(), known) {
+        let known = self.harnesses_at(at);
+        let candidate = match checked_edit(&text, &path, value.as_ref(), &known) {
             Ok(candidate) => candidate,
             Err(why) => return Answer::No("config", why),
         };
-        let root = self.projects[at].root.clone();
-        let Some(layers) = weft_core::config::read(&candidate, known).ringframe_override(&root)
-        else {
+        let read = weft_core::config::read(&candidate, &known);
+        let layers = match at {
+            Some(at) => read.ringframe_override(&self.projects[at].root),
+            None => read.machine_ringframe_override(),
+        };
+        let Some(layers) = layers else {
             return self.change_config(at, &scope, &key, value.as_ref());
         };
         let tx = self.tx.clone();
@@ -129,7 +151,7 @@ impl Session {
     /// applied everywhere. Refused when Weft would not read the result.
     pub(super) fn change_config(
         &mut self,
-        at: usize,
+        at: Option<usize>,
         scope: &str,
         key: &[String],
         value: Option<&serde_json::Value>,
@@ -138,9 +160,9 @@ impl Session {
             Ok(path) => path,
             Err(no) => return no,
         };
-        let known = &self.projects[at].harnesses;
+        let known = self.harnesses_at(at);
         let changed =
-            crate::routing::change(&self.config, |text| checked_edit(text, &path, value, known));
+            crate::routing::change(&self.config, |text| checked_edit(text, &path, value, &known));
         if let Err(why) = changed {
             return Answer::No("config", why);
         }
@@ -149,7 +171,12 @@ impl Session {
     }
 
     /// Where `key` lives in `config.toml` for `scope`.
-    fn path_of(&self, at: usize, scope: &str, key: &[String]) -> Result<Vec<String>, Answer> {
+    fn path_of(
+        &self,
+        at: Option<usize>,
+        scope: &str,
+        key: &[String],
+    ) -> Result<Vec<String>, Answer> {
         let Some(first) = key.first() else {
             return Err(Answer::No("config", "which setting: the key is empty".into()));
         };
@@ -161,9 +188,13 @@ impl Session {
                     format!("{first} is this machine's: set it for every project"),
                 ));
             }
-            "project" => {
-                vec!["projects".to_string(), self.projects[at].root.to_string_lossy().into_owned()]
-            }
+            "project" => match at {
+                Some(at) => vec![
+                    "projects".to_string(),
+                    self.projects[at].root.to_string_lossy().into_owned(),
+                ],
+                None => return Err(Answer::no_project()),
+            },
             other => {
                 return Err(Answer::No(
                     "config",
@@ -186,14 +217,26 @@ impl Session {
             p.notify = config.notify();
             // How long ended sessions are kept may have moved: looked at again.
             p.archived = None;
-            let turbo = config.turbo(&p.root);
+            let turbo = config.turbo();
             let moved = turbo != p.turbo;
             p.turbo = turbo;
             if moved {
                 self.clients.broadcast(at, &Out::Turbo { on: turbo });
             }
-            let body = self.config_json(at);
+            let body = self.config_json(Some(at));
             self.clients.broadcast(at, &Out::Config { config: body });
+        }
+        // A window with no project open holds the machine's settings.
+        let body = self.config_json(None);
+        let unwatched: Vec<u64> = self
+            .clients
+            .sinks
+            .keys()
+            .filter(|c| !self.clients.watching.contains_key(c))
+            .copied()
+            .collect();
+        for c in unwatched {
+            self.clients.send_to(c, &Line::Event(Out::Config { config: body.clone() }));
         }
     }
 }

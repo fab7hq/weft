@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use weft_core::conversation::Item;
 use weft_core::files::{FileKind, Ref, kind_of, sniffed};
 
@@ -94,6 +95,63 @@ pub fn located(base: &Base, seen: &HashSet<PathBuf>, named: &str) -> Option<Valu
     Some(json!({"file": {
         "path": base.shown(&file), "abs": file.to_string_lossy(), "kind": kind,
         "size": meta.len(), "modified": millis(&meta)}}))
+}
+
+/// How many files a project's list holds at most.
+const MOST: usize = 50_000;
+
+/// A project's files, relative to its root, for the message field's `@`:
+/// the ones Git tracks and the new ones it does not ignore; in a folder Git
+/// does not know, every file outside a hidden folder.
+pub fn listed(root: &Path) -> Vec<String> {
+    let git = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success());
+    match git {
+        Some(out) => {
+            let mut files: Vec<String> = out
+                .stdout
+                .split(|b| *b == 0)
+                .filter(|p| !p.is_empty())
+                .filter_map(|p| String::from_utf8(p.to_vec()).ok())
+                .take(MOST)
+                .collect();
+            files.dedup();
+            files
+        }
+        None => {
+            let mut files = Vec::new();
+            walk(root, root, &mut files);
+            files.sort();
+            files
+        }
+    }
+}
+
+fn walk(root: &Path, dir: &Path, files: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if files.len() >= MOST {
+            return;
+        }
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => walk(root, &path, files),
+            Ok(t) if t.is_file() => {
+                if let Ok(rel) = path.strip_prefix(root) {
+                    files.push(rel.to_string_lossy().into_owned());
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -199,5 +257,42 @@ mod tests {
         );
         std::fs::remove_file(root.join("out/huge.pdf")).unwrap();
         assert_eq!(located(&base, &seen, "out/huge.pdf"), None, "gone");
+    }
+
+    #[test]
+    fn a_folder_git_does_not_know_is_walked_without_hidden_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("a/.cache")).unwrap();
+        std::fs::write(dir.path().join("a/one.txt"), "").unwrap();
+        std::fs::write(dir.path().join("a/.cache/x"), "").unwrap();
+        std::fs::write(dir.path().join("top.md"), "").unwrap();
+        assert_eq!(listed(dir.path()), ["a/one.txt", "top.md"]);
+    }
+
+    #[test]
+    fn a_git_project_lists_its_tracked_and_new_files_but_not_its_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(dir.path())
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            )
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.path().join(".gitignore"), "out/\n").unwrap();
+        std::fs::create_dir(dir.path().join("out")).unwrap();
+        std::fs::write(dir.path().join("out/built"), "").unwrap();
+        std::fs::write(dir.path().join("kept.rs"), "").unwrap();
+        git(&["add", "kept.rs"]);
+        std::fs::write(dir.path().join("new.rs"), "").unwrap();
+        let mut files = listed(dir.path());
+        files.sort();
+        assert_eq!(files, [".gitignore", "kept.rs", "new.rs"]);
     }
 }

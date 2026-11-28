@@ -102,21 +102,20 @@ const FIRST_RULES: usize = 5;
 
 /// RingFrame's rules, every project's, once the daemon has said them.
 fn rules_read<'a>(props: &'a SheetProps) -> Option<&'a Value> {
-    props.clients.iter().find_map(|c| c.read.get(&Then::Rules { project: false }))
+    props.links().find_map(|c| c.read.get(&Then::Rules { project: false }))
 }
 
 /// What shows until RingFrame's rules are said.
 fn rules_waiting(props: &SheetProps) -> Element {
     let then = Then::Rules { project: false };
-    let refused = props.clients.iter().find_map(|c| c.refused.get(&then));
+    let refused = props.links().find_map(|c| c.refused.get(&then));
     unanswered(refused, then.clone())
 }
 
 /// The machine's RingFrame layer, as the daemon last said it.
 fn layer_of(props: &SheetProps) -> Value {
     props
-        .clients
-        .iter()
+        .links()
         .find_map(|c| c.config.as_ref())
         .map_or(Value::Null, |c| c["machine"]["ringframe"].clone())
 }
@@ -578,8 +577,7 @@ fn preview(props: &SheetProps) -> Element {
             ))
     };
     let hosts: Vec<String> = props.harnesses.iter().map(|h| h.name.clone()).collect();
-    let shown =
-        props.clients.iter().find_map(|c| c.read.get(&Then::Preview { unit: unit.clone() }));
+    let shown = props.links().find_map(|c| c.read.get(&Then::Preview { unit: unit.clone() }));
     let mut el =
         div().layer("preview").self_stretch().flex_col().border(palette::BLUE_BORDER).child(
             div()
@@ -615,7 +613,7 @@ fn preview(props: &SheetProps) -> Element {
                 .text(text.to_string()),
         );
     } else if let Some(why) =
-        props.clients.iter().find_map(|c| c.refused.get(&Then::Preview { unit: unit.clone() }))
+        props.links().find_map(|c| c.refused.get(&Then::Preview { unit: unit.clone() }))
     {
         el = el.child(
             div()

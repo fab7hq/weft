@@ -166,6 +166,8 @@ pub fn allowed(call: &Call) -> bool {
         Call::SkipCheck | Call::SkipAdd { .. } => true,
         // The person's decisions, listed: nothing is changed.
         Call::Decisions => true,
+        // What is installed, looked at: nothing is set up or changed.
+        Call::Setup { act, .. } => act == "look",
         // The reads a device's Details and Eval view are gathered from, and
         // the files an agent's conversation pointed at (weftd reads no other).
         Call::Read { what, .. } => {

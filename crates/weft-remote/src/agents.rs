@@ -418,27 +418,35 @@ impl Project {
     /// version and the one it was verified with, how it stands, as a mark
     /// and a word or two, and what an Eval judge there takes.
     pub fn supported(&self) -> Value {
-        use weft_core::onboarding::State;
-        let rows = self.standing.as_array().map(Vec::as_slice).unwrap_or_default();
-        self.files
-            .0
-            .iter()
-            .map(|h| {
-                let row = rows.iter().find(|r| r["name"] == h.name.as_str());
-                let state: Option<State> =
-                    row.and_then(|r| serde_json::from_value(r["state"].clone()).ok());
-                json!({
-                    "harness": h.name, "title": h.title,
-                    "version": row.and_then(|r| r["version"].as_str()),
-                    "verified": h.conversation.as_ref().map(|c| c.verified.clone()),
-                    "mark": state.as_ref().map_or("?", State::mark),
-                    "state": state.as_ref().map_or("", State::label),
-                    "eval": h.eval,
-                })
-            })
-            .collect()
+        supported(&self.files, &self.standing)
     }
+}
 
+/// Each harness Weft has a file for, and how it stands as the machine's
+/// setup view said: what Settings lists, with or without a project open.
+pub fn supported(files: &Harnesses, standing: &Value) -> Value {
+    use weft_core::onboarding::State;
+    let rows = standing.as_array().map(Vec::as_slice).unwrap_or_default();
+    files
+        .0
+        .iter()
+        .map(|h| {
+            let row = rows.iter().find(|r| r["name"] == h.name.as_str());
+            let state: Option<State> =
+                row.and_then(|r| serde_json::from_value(r["state"].clone()).ok());
+            json!({
+                "harness": h.name, "title": h.title,
+                "version": row.and_then(|r| r["version"].as_str()),
+                "verified": h.conversation.as_ref().map(|c| c.verified.clone()),
+                "mark": state.as_ref().map_or("?", State::mark),
+                "state": state.as_ref().map_or("", State::label),
+                "eval": h.eval,
+            })
+        })
+        .collect()
+}
+
+impl Project {
     pub fn harnesses(&self) -> Vec<Value> {
         self.starts
             .iter()

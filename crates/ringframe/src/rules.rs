@@ -216,9 +216,14 @@ fn repo_layer(doc: &Value, over: &Overrides) -> Result<Map<String, Value>, Confi
 pub fn with_repo(ws: &Workspace, over: &Overrides) -> Result<Overrides, ConfigError> {
     let path = ws.root.join(REPO_FILE);
     if !path.exists() {
-        return Ok(over.with_first("repo", Map::new()));
+        return Ok(without_repo(over));
     }
     Ok(over.with_first("repo", repo_layer(&config::load_toml(&path)?, over)?))
+}
+
+/// The layers with no project's file: what applies before any project's own.
+pub fn without_repo(over: &Overrides) -> Overrides {
+    over.with_first("repo", Map::new())
 }
 
 /// Move one of the person's rules into the team's file, as their layers

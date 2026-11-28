@@ -83,14 +83,17 @@ impl WeftDesktopApp {
                 self.menu_open = false;
                 self.active_sheet =
                     Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::General });
-                self.clients.iter_mut().for_each(|c| c.refused.retain(|t, _| !t.is_settings()));
+                self.clients
+                    .iter_mut()
+                    .chain(self.own_link.iter_mut())
+                    .for_each(|c| c.refused.retain(|t, _| !t.is_settings()));
                 self.all_rules.clear();
                 self.preview_shown = false;
                 self.keep_custom = false;
             }
             WindowAct::ToggleStartAtLogin => {
                 // The daemon's own setting is what is turned, whatever was saved here.
-                let next = !self.clients.iter().any(|c| c.start_at_login);
+                let next = !self.links().any(|c| c.start_at_login);
                 self.state.settings.start_at_login = next;
                 let path = std::env::var("PATH").unwrap_or_default();
                 // The service runs the installed link, so an update that moves
@@ -101,7 +104,8 @@ impl WeftDesktopApp {
                 let program = link
                     .or_else(|| crate::daemon::find_weft_exe().ok())
                     .map_or_else(|| "weft".to_string(), |p| p.to_string_lossy().into_owned());
-                for c in &mut self.clients {
+                // One machine, one daemon: through any link, a project's or Weft's own.
+                if let Some(c) = self.machine_link_mut() {
                     let _ = c.set_start_at_login(next, &program, &path);
                 }
                 let _ = self.save_state();
@@ -168,7 +172,10 @@ impl WeftDesktopApp {
                 self.project_menu = None;
                 self.choice = None;
                 self.active_sheet = Some(ActiveSheet::ProjectSettings { project: p.clone() });
-                self.clients.iter_mut().for_each(|c| c.refused.retain(|t, _| !t.is_settings()));
+                self.clients
+                    .iter_mut()
+                    .chain(self.own_link.iter_mut())
+                    .for_each(|c| c.refused.retain(|t, _| !t.is_settings()));
                 // The decisions, read again each time: a file may have changed since.
                 if let Some(c) = self.clients.iter_mut().find(|c| c.root == p) {
                     let _ = c.decisions();
@@ -1250,7 +1257,7 @@ impl WeftDesktopApp {
             Then::Window { eval, window } => ("window", format!("{eval}/{window}")),
             // What Settings asks is asked again as it is shown.
             Then::Rules { .. } | Then::Preview { .. } | Then::Profile { .. } => {
-                for c in &mut self.clients {
+                for c in self.clients.iter_mut().chain(self.own_link.iter_mut()) {
                     c.refused.remove(&then);
                 }
                 return self.want_rules();

@@ -683,7 +683,6 @@ pub const WORDS: &[(&str, &str)] = &[
         "web.machine.foot",
         "These are this machine’s own settings: every device that reaches it sees and changes the same ones, at once.",
     ),
-    ("web.machine.no_project", "Open a project on {machine} to see its settings."),
     ("web.machine.keep_sessions", "Keep ended sessions"),
     (
         "web.machine.keep_sessions_what",

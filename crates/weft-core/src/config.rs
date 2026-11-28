@@ -341,7 +341,7 @@ impl Config {
         self.project(root).map(|p| p.export).unwrap_or_default()
     }
 
-    pub fn turbo(&self, _root: &Path) -> bool {
+    pub fn turbo(&self) -> bool {
         self.machine.turbo.unwrap_or(false)
     }
 
@@ -509,9 +509,18 @@ impl Config {
 
     /// Routing and Eval delegation for the project at `root`.
     pub fn routing(&self, root: &Path) -> Routing {
+        self.routing_with(self.project(root))
+    }
+
+    /// Routing and Eval delegation before any project's own: every project's.
+    pub fn machine_routing(&self) -> Routing {
+        self.routing_with(None)
+    }
+
+    fn routing_with(&self, project: Option<&Tables>) -> Routing {
         let mut acts = self.machine.routing.clone();
         let mut eval = self.machine.eval.clone();
-        if let Some(p) = self.project(root) {
+        if let Some(p) = project {
             merge(&mut acts, &p.routing);
             merge(&mut eval, &p.eval);
         }
@@ -839,16 +848,14 @@ mod tests {
     /// line is reported and not read.
     #[test]
     fn turbo_is_off_unless_turned_on_and_is_the_machine_s_only() {
-        let here = Path::new(HERE);
-        assert!(!read_(STARTING).turbo(here), "off in the starting file");
+        assert!(!read_(STARTING).turbo(), "off in the starting file");
         let uncommented = STARTING.replace("# turbo = true", "turbo = true");
-        assert!(read_(&uncommented).turbo(here), "its own line works uncommented");
+        assert!(read_(&uncommented).turbo(), "its own line works uncommented");
         let text = format!("turbo = true\n\n[projects.\"{HERE}\"]\nturbo = false\n");
-        assert!(read_(&text).turbo(here), "a project's own line is not read");
-        assert!(read_(&text).turbo(Path::new("/elsewhere")));
+        assert!(read_(&text).turbo(), "a project's own line is not read");
         assert_eq!(read_(&text).ignored, [format!("projects.\"{HERE}\".turbo")]);
         let c = read_("turbo = \"yes\"\n");
-        assert!(!c.turbo(here), "anything but a yes or a no changes nothing");
+        assert!(!c.turbo(), "anything but a yes or a no changes nothing");
         assert_eq!(c.ignored, ["turbo"]);
     }
 

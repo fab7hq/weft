@@ -300,9 +300,9 @@ pub(super) fn link(layer: &str, act: impl Into<Action>, text: &str) -> Element {
 /// General: the machine's name, Start Weft at login, Notify me, how long
 /// finished sessions stay, and Turbo.
 fn general(props: &SheetProps) -> Element {
-    let config = props.clients.iter().find_map(|c| c.config.as_ref());
+    let config = props.links().find_map(|c| c.config.as_ref());
     let machine = |key: &str| config.and_then(|c| c["machine"][key].as_bool());
-    let start_at_login = props.clients.iter().any(|c| c.start_at_login);
+    let start_at_login = props.links().any(|c| c.start_at_login);
     let login_what = fill("settings.login_what", &[("machine", props.machine)]);
     let switched = |name: &str, act: Action, label: &str, what: &str, on: bool, amber: bool| {
         line_row(format!("setting {name}"), label, Some(what))
@@ -389,8 +389,7 @@ const KEEP: [(u64, &str); 4] = [
 fn keep_row(props: &SheetProps) -> Element {
     let key = vec!["sessions".to_string(), "keep_days".to_string()];
     let days = props
-        .clients
-        .iter()
+        .links()
         .find_map(|c| c.config.as_ref()?["effective"]["keep_days"].as_u64())
         .unwrap_or(weft_core::config::KEEP_DAYS);
     let preset = KEEP.iter().find(|(d, _)| *d == days).filter(|_| !props.keep_custom);
@@ -611,7 +610,7 @@ fn judge<'a>(props: &'a SheetProps) -> Option<&'a weft_core::harness::Eval> {
 pub(super) fn now(props: &SheetProps, project: Option<&Path>, key: &[&str]) -> Value {
     let config = match project {
         Some(root) => props.client(root).and_then(|c| c.config.as_ref()),
-        None => props.clients.iter().find_map(|c| c.config.as_ref()),
+        None => props.links().find_map(|c| c.config.as_ref()),
     };
     let mut v =
         config.map_or(&Value::Null, |c| &c[if project.is_some() { "project" } else { "machine" }]);

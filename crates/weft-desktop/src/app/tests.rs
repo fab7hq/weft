@@ -1591,6 +1591,44 @@ fn updates_with_no_project_shows_what_weft_s_own_link_was_told() {
     assert_eq!(app.wants_own_link(), Some(false));
 }
 
+/// A new machine, no project open: Settings reads and writes through Weft's
+/// own link. Agent apps lists the machine's harness files, General its
+/// settings, Rules asks RingFrame, and a switch is written.
+#[test]
+fn settings_work_with_no_project_open_through_weft_s_own_link() {
+    let tmp = home_with(WeftState::default());
+    let mut app = WeftDesktopApp::new(tmp.path().to_path_buf(), "studio");
+    let mut own = ProjectClient::disconnected(PathBuf::new(), String::new());
+    own.harnesses = weft_core::harness::fixture::harnesses();
+    own.config = Some(json!({"machine": {"sessions": {"keep_days": 7}}, "project": null,
+        "effective": {"name": "studio", "turbo": false, "keep_days": 7}}));
+    let mut wire = Wire::on(&mut own);
+    app.integrate_own_link(own);
+    assert!(matches!(wire.call().1, Call::Setup { .. }), "what is installed, asked at once");
+    assert!(app.clients.is_empty());
+
+    app.dispatch(WindowAct::OpenSettings);
+    app.dispatch(SheetAct::SettingsTab(SettingsTab::Rules));
+    let (_, call) = wire.call();
+    assert!(matches!(call, Call::Read { what, unit, .. } if what == "rules" && unit == "machine"));
+    app.dispatch(SheetAct::SettingsTab(SettingsTab::Apps));
+    let apps = app.render().find_layer("sheet Settings").unwrap().all_text();
+    for h in weft_core::harness::fixture::harnesses().iter() {
+        assert!(apps.contains(&h.title), "{} listed: {apps}", h.title);
+    }
+
+    app.dispatch(WindowAct::ToggleTurbo);
+    let set = std::iter::from_fn(|| Some(wire.call().1))
+        .take(4)
+        .find(|c| matches!(c, Call::ConfigSet { .. }))
+        .expect("the switch written");
+    assert!(
+        matches!(&set, Call::ConfigSet { scope, key, value }
+            if scope == "machine" && key == &["turbo"] && value == &Some(json!(true))),
+        "{set:?}"
+    );
+}
+
 #[test]
 fn updates_says_each_state_with_cores_own_mark_and_words() {
     let (_tmp, mut app) = sample_app(false);
@@ -2059,9 +2097,14 @@ fn an_at_word_in_the_message_lists_the_projects_files_and_a_pick_takes_its_place
     app.message_field().type_text("read @");
     app.message_changed();
     let project = app.active_tab().unwrap().project;
-    // What the project's folder held when the word started.
-    let files = ["README.md", "src/main.rs", "src/domain.rs"].map(String::from).to_vec();
-    app.project_files.insert(project, files);
+    let asked = wire
+        .calls()
+        .into_iter()
+        .any(|(_, c)| matches!(c, Call::Read { what, .. } if what == "files"));
+    assert!(asked, "the daemon lists the project's files");
+    // What the daemon said the project held when the word started.
+    let files = json!({"files": ["README.md", "src/main.rs", "src/domain.rs"]});
+    app.client_mut(&project).unwrap().read.insert(crate::daemon::Then::Files, files);
     app.message_field().type_text("ma");
     app.message_changed();
     assert_eq!(app.file_matches(), Some((vec!["src/main.rs", "src/domain.rs"], 0)));
@@ -2080,7 +2123,8 @@ fn an_at_word_in_the_message_lists_the_projects_files_and_a_pick_takes_its_place
     app.message_field().type_text("@");
     app.message_changed();
     let project = app.active_tab().unwrap().project;
-    app.project_files.insert(project, vec!["README.md".into()]);
+    let files = json!({"files": ["README.md"]});
+    app.client_mut(&project).unwrap().read.insert(crate::daemon::Then::Files, files);
     assert!(app.file_matches().is_some(), "a new word, listed again");
     app.dispatch(PaneAct::CloseFilePick);
     assert_eq!(app.file_matches(), None, "Escape closed it");

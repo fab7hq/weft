@@ -486,7 +486,7 @@ enum Wake {
     ConfigChecked {
         client: u64,
         call_id: u64,
-        project: usize,
+        project: Option<usize>,
         scope: String,
         key: Vec<String>,
         value: Option<serde_json::Value>,
@@ -1981,6 +1981,52 @@ impl Session {
 
     /// The exact wording, or an Eval record, as RingFrame wrote them; and
     /// for Settings, RingFrame's rules and a route's Rules block.
+    /// Rules through every project's layer (`unit` `machine`) or a
+    /// project's too (`project`); a preview, `<host>|<route>|<task>`, and a
+    /// harness's profile (`unit` its name), through what applies there. With
+    /// no project open, through the machine's layers alone.
+    fn ringframe_read(
+        &mut self,
+        (client, call_id): (u64, u64),
+        at: Option<usize>,
+        what: &str,
+        unit: &str,
+    ) -> Answer {
+        if what == "rules" && unit == "project" && at.is_none() {
+            return Answer::no_project();
+        }
+        let root = at.map(|at| self.projects[at].root.clone());
+        let config = crate::routing::read_at(&self.config, &self.harnesses_at(at));
+        let layers = match &root {
+            Some(root) if what != "rules" || unit == "project" => config.ringframe_override(root),
+            _ => config.machine_ringframe_override(),
+        };
+        let (tx, what, unit) = (self.tx.clone(), what.to_string(), unit.to_string());
+        std::thread::spawn(move || {
+            let answer = if what == "rules" {
+                crate::ringframe::rules(layers.as_deref()).map_or_else(ringframe_error, Answer::Ok)
+            } else if what == "profile" {
+                crate::ringframe::profile(root.as_deref(), &unit)
+                    .map_or_else(ringframe_error, Answer::Ok)
+            } else {
+                match unit.split('|').collect::<Vec<_>>()[..] {
+                    [host, capability, task] => crate::ringframe::preview(
+                        root.as_deref(),
+                        layers.as_deref(),
+                        (host, capability, task),
+                    )
+                    .map_or_else(ringframe_error, Answer::Ok),
+                    _ => Answer::No(
+                        "bad_request",
+                        "a preview names a host, a route and a task".into(),
+                    ),
+                }
+            };
+            let _ = tx.send(Wake::Answer { client, call_id, answer });
+        });
+        Answer::Later
+    }
+
     fn read(
         &mut self,
         client: u64,
@@ -1991,42 +2037,8 @@ impl Session {
     ) -> Answer {
         let root = self.projects[at].root.clone();
         match what {
-            // Rules through every project's layer (`unit` `machine`) or this
-            // project's too (`project`); a preview, `<host>|<route>|<task>`,
-            // and a harness's profile (`unit` its name), through what applies
-            // here.
             "rules" | "preview" | "profile" => {
-                let config = crate::routing::read_at(&self.config, &self.projects[at].harnesses);
-                let layers = if what == "rules" && unit != "project" {
-                    config.machine_ringframe_override()
-                } else {
-                    config.ringframe_override(&root)
-                };
-                let (tx, what, unit) = (self.tx.clone(), what.to_string(), unit.to_string());
-                std::thread::spawn(move || {
-                    let answer = if what == "rules" {
-                        crate::ringframe::rules(layers.as_deref())
-                            .map_or_else(ringframe_error, Answer::Ok)
-                    } else if what == "profile" {
-                        crate::ringframe::profile(&root, &unit)
-                            .map_or_else(ringframe_error, Answer::Ok)
-                    } else {
-                        match unit.split('|').collect::<Vec<_>>()[..] {
-                            [host, capability, task] => crate::ringframe::preview(
-                                &root,
-                                layers.as_deref(),
-                                (host, capability, task),
-                            )
-                            .map_or_else(ringframe_error, Answer::Ok),
-                            _ => Answer::No(
-                                "bad_request",
-                                "a preview names a host, a route and a task".into(),
-                            ),
-                        }
-                    };
-                    let _ = tx.send(Wake::Answer { client, call_id, answer });
-                });
-                Answer::Later
+                self.ringframe_read((client, call_id), Some(at), what, unit)
             }
             // What the Ask sheet offers: `unit` is `{"harness", "words"}`, and
             // the `route`, `task` and `plan` picked so far, when any (a plan
@@ -2729,7 +2741,7 @@ impl Session {
                     routing: config.routing(&root),
                     ringframe: config.ringframe_override(&root),
                     notify: config.notify(),
-                    turbo: config.turbo(&root),
+                    turbo: config.turbo(),
                     root,
                     panes: Vec::new(),
                     next_pane: 0,
@@ -2873,6 +2885,12 @@ impl Session {
                         "protocol": PROTOCOL,
                         "name": self.machine_name(),
                         "system_name": crate::machine::system_name(),
+                        // What is the machine's, not a project's: Settings
+                        // shows it before any project is open.
+                        "harnesses": self.harness_files(),
+                        "start_at_login": self.start_at_login(),
+                        "remote": self.clients.remote.as_ref().map(|(_, v)| v),
+                        "update": self.update.as_ref().map(|u| &u.version),
                     }))
                 } else {
                     Answer::No(
@@ -3028,6 +3046,11 @@ impl Session {
                 return Ok(self.act((client, call_id), at, &act, on));
             }
             Call::Read { what, unit, pane, lines, before, after, q } => {
+                // RingFrame's own reads need no project open.
+                if matches!(what.as_str(), "rules" | "preview" | "profile") {
+                    let at = self.project_of(client);
+                    return Ok(self.ringframe_read((client, call_id), at, &what, &unit));
+                }
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
                 if what == "history" {
                     let lines = lines.map_or(HISTORY_MAX, |n| n as usize).min(HISTORY_MAX);
@@ -3046,6 +3069,17 @@ impl Session {
                 }
                 if what == "sessions" {
                     return Ok(self.earlier_sessions(at, after.as_deref(), q.as_deref()));
+                }
+                // The project's files, for the message field's `@`: listed
+                // off the run loop.
+                if what == "files" {
+                    let (root, tx) = (self.projects[at].root.clone(), self.tx.clone());
+                    std::thread::spawn(move || {
+                        let files = crate::files::listed(&root);
+                        let answer = Answer::Ok(serde_json::json!({"files": files}));
+                        let _ = tx.send(Wake::Answer { client, call_id, answer });
+                    });
+                    return Ok(Answer::Later);
                 }
                 return Ok(self.read(client, call_id, (at, pane), &what, &unit));
             }
@@ -3076,9 +3110,10 @@ impl Session {
                 return Ok(Answer::Ok(serde_json::json!({"starts": found})));
             }
             Call::Turbo { on } => {
-                let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
                 // Every project's `turbo` in `config.toml`, the only one;
-                // every client is told, a device's tree among them.
+                // every client is told, a device's tree among them. No
+                // project need be open.
+                let at = self.project_of(client);
                 let key = ["turbo".to_string()];
                 return Ok(
                     match self.change_config(at, "machine", &key, Some(&serde_json::json!(on))) {
@@ -3115,12 +3150,13 @@ impl Session {
                     weft_core::skip::Fix { file, line },
                 ));
             }
+            // With no project open, the machine's settings: a project's own
+            // need it open.
             Call::ConfigGet => {
-                let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
-                return Ok(Answer::Ok(self.config_json(at)));
+                return Ok(Answer::Ok(self.config_json(self.project_of(client))));
             }
             Call::ConfigSet { scope, key, value } => {
-                let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
+                let at = self.project_of(client);
                 return Ok(self.set_config(client, call_id, at, scope, key, value));
             }
             Call::RemoteView { view } => {
@@ -3480,6 +3516,93 @@ mod tests {
         }
         assert_eq!(refused, None, "no project is needed");
         assert_eq!(rows, titles, "every harness Weft has a file for");
+        let _ = UnixStream::connect(&sock).map(|mut s| {
+            weft_proto::send(&mut s, &Line::Call { id: 1, call: Call::Shutdown }.encode())
+        });
+    }
+
+    /// Settings answer a window with no project open: the machine's harness
+    /// files, its settings, a machine setting changed, and RingFrame's own
+    /// reads; only a project's own setting needs one open.
+    #[test]
+    fn settings_answer_with_no_project_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let weft_dir = tmp.path().join("weft");
+        std::fs::create_dir_all(&weft_dir).unwrap();
+        let (sock, cfg) = (weft_dir.join("weft.sock"), weft_dir.join("config.toml"));
+        std::fs::write(&cfg, "").unwrap();
+        let world = crate::outside::Fixed::new()
+            .with_release(Err("no release in this world".into()))
+            .shared();
+        let harnesses = weft_core::harness::fixture::harnesses();
+        let names: Vec<String> = harnesses.iter().map(|h| h.name.clone()).collect();
+        let (sock_srv, cfg_srv) = (sock.clone(), cfg.clone());
+        std::thread::spawn(move || {
+            let _ = Session::serve_in(&sock_srv, &cfg_srv, Some(harnesses), world);
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !weft_proto::is_live(&sock) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let stream = UnixStream::connect(&sock).unwrap();
+        let mut reader = Lines::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let mut ask = |id: u64, call: Call| {
+            weft_proto::send(&mut writer, &Line::Call { id, call }.encode()).unwrap();
+            loop {
+                match reader.next() {
+                    Ok(Some(Line::Result { id: got, result })) if got == id => return Ok(result),
+                    Ok(Some(Line::Error { id: got, code, .. })) if got == id => return Err(code),
+                    Ok(Some(_)) => {}
+                    other => panic!("no answer to {id}: {other:?}"),
+                }
+            }
+        };
+        let hello = ask(1, Call::Hello { client: "test".into(), protocol: PROTOCOL }).unwrap();
+        let said: Vec<&str> = hello["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|h| h["name"].as_str())
+            .collect();
+        assert_eq!(said, names, "the machine's harness files");
+
+        let config = ask(2, Call::ConfigGet).unwrap();
+        assert_eq!(config["project"], serde_json::Value::Null);
+        assert_eq!(config["effective"]["turbo"], false);
+        let set = Call::ConfigSet {
+            scope: "machine".into(),
+            key: vec!["turbo".into()],
+            value: Some(serde_json::json!(true)),
+        };
+        let config = ask(3, set).unwrap();
+        assert_eq!(config["effective"]["turbo"], true);
+        assert!(std::fs::read_to_string(&cfg).unwrap().contains("turbo = true"));
+        let own = Call::ConfigSet {
+            scope: "project".into(),
+            key: vec!["export".into()],
+            value: Some(serde_json::json!(true)),
+        };
+        assert_eq!(ask(4, own), Err("no_project".to_string()), "a project's own needs it open");
+
+        let read = |what: &str, unit: &str| Call::Read {
+            what: what.into(),
+            unit: unit.into(),
+            pane: None,
+            lines: None,
+            before: None,
+            after: None,
+            q: None,
+        };
+        // RingFrame answers, or refuses in its own words: never for want of a project.
+        for (id, (what, unit)) in [
+            (5, ("rules", "machine")),
+            (6, ("profile", "claude-code")),
+            (7, ("preview", "claude-code|goal|implement")),
+        ] {
+            assert_ne!(ask(id, read(what, unit)).err().as_deref(), Some("no_project"), "{what}");
+        }
+        assert_eq!(ask(8, read("rules", "project")).err().as_deref(), Some("no_project"));
         let _ = UnixStream::connect(&sock).map(|mut s| {
             weft_proto::send(&mut s, &Line::Call { id: 1, call: Call::Shutdown }.encode())
         });

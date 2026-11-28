@@ -315,9 +315,6 @@ pub struct WeftDesktopApp {
     /// Each agent's message field, by its project and pane: switching
     /// agents brings each one's draft back. The open Ask's field.
     pub messages: HashMap<(PathBuf, u32), TextField>,
-    /// Each project's files, as the message field's `@` lists them: read
-    /// again each time an `@` word starts.
-    pub project_files: HashMap<PathBuf, Vec<String>>,
     /// The message field's file list.
     pub file_pick: FilePick,
     pub ask: TextField,
@@ -430,7 +427,6 @@ impl WeftDesktopApp {
             conversation_cursors: HashMap::new(),
             unfolded_steps: HashSet::new(),
             messages: HashMap::new(),
-            project_files: HashMap::new(),
             file_pick: FilePick::default(),
             ask: TextField::new(Shape::Area),
             ask_sheet: None,
@@ -502,23 +498,20 @@ impl WeftDesktopApp {
     /// What Weft and the person's devices call this machine, as the daemon
     /// last said: the name set in Settings, else the system's own.
     pub fn machine_name(&self) -> String {
-        let said =
-            self.clients.iter().find_map(|c| c.config.as_ref()?["effective"]["name"].as_str());
-        let hello =
-            || self.clients.iter().chain(&self.own_link).find_map(|c| c.machine_name.as_deref());
+        let said = self.links().find_map(|c| c.config.as_ref()?["effective"]["name"].as_str());
+        let hello = || self.links().find_map(|c| c.machine_name.as_deref());
         said.or_else(hello).unwrap_or(&self.machine).to_string()
     }
 
     /// The machine's turbo, as the daemon last said.
     pub fn turbo(&self) -> bool {
-        self.clients.iter().find(|c| c.config.is_some()).is_some_and(|c| c.machine_turbo())
+        self.links().find(|c| c.config.is_some()).is_some_and(|c| c.machine_turbo())
     }
 
     /// A machine switch that is on until turned off (`notify`), as
     /// the daemon last said.
     pub(crate) fn machine_setting(&self, key: &str) -> bool {
-        self.clients
-            .iter()
+        self.links()
             .find_map(|c| c.config.as_ref())
             .is_none_or(|c| c["machine"][key].as_bool() != Some(false))
     }
@@ -543,7 +536,7 @@ impl WeftDesktopApp {
         let (key, value) = self.as_written(project, key, value);
         let (scope, client) = match project {
             Some(root) => ("project", self.clients.iter_mut().find(|c| c.root == root)),
-            None => ("machine", self.clients.iter_mut().find(|c| c.is_connected())),
+            None => ("machine", self.machine_link_mut()),
         };
         if let Some(c) = client
             && let Ok(id) = c.set_config(scope, &key, value)
@@ -620,8 +613,7 @@ impl WeftDesktopApp {
                 let mut list =
                     self.setting_now(project, &list_key).as_array().cloned().unwrap_or_else(|| {
                         let then = crate::daemon::Then::Rules { project: project.is_some() };
-                        self.clients
-                            .iter()
+                        self.links()
                             .find_map(|c| c.read.get(&then))
                             .and_then(|r| r["judges"]["deny"].as_array().cloned())
                             .unwrap_or_default()
@@ -651,8 +643,7 @@ impl WeftDesktopApp {
         let v = match k[..] {
             ["ringframe", "deltas", catalog, "entries", id, field] => {
                 let then = crate::daemon::Then::Rules { project: project.is_some() };
-                self.clients
-                    .iter()
+                self.links()
                     .find_map(|c| c.read.get(&then))
                     .and_then(|r| r["catalogs"].as_array().cloned())
                     .into_iter()
@@ -668,8 +659,7 @@ impl WeftDesktopApp {
             ["name"] if project.is_none() => serde_json::json!(self.machine_name()),
             // The days as they apply now, set or not.
             ["sessions", "keep_days"] => self
-                .clients
-                .iter()
+                .links()
                 .find_map(|c| c.config.as_ref()?["effective"]["keep_days"].as_u64())
                 .map_or(serde_json::Value::Null, |d| serde_json::json!(d.to_string())),
             _ => self.setting_now(project, key),
@@ -702,8 +692,7 @@ impl WeftDesktopApp {
         let mut picked = self.preview.clone();
         if picked[0].is_empty() {
             picked[0] = self
-                .clients
-                .iter()
+                .links()
                 .find_map(|c| c.harnesses.iter().next().map(|h| h.name.clone()))
                 .unwrap_or_default();
         }
@@ -720,7 +709,7 @@ impl WeftDesktopApp {
             } else {
                 String::new()
             };
-            if let Some(c) = self.clients.iter_mut().find(|c| c.is_connected()) {
+            if let Some(c) = self.machine_link_mut() {
                 let then = crate::daemon::Then::Profile { host: host.clone() };
                 if !c.read.contains_key(&then) && !c.refused.contains_key(&then) && !host.is_empty()
                 {
@@ -737,7 +726,7 @@ impl WeftDesktopApp {
         };
         let client = match &project {
             Some(root) => self.clients.iter_mut().find(|c| &c.root == root),
-            None => self.clients.iter_mut().find(|c| c.is_connected()),
+            None => self.machine_link_mut(),
         };
         let Some(c) = client else { return };
         // A project's own settings say every project's beside them.
@@ -759,7 +748,7 @@ impl WeftDesktopApp {
             matches!(&self.active_sheet, Some(ActiveSheet::Settings { tab: SettingsTab::Rules }));
         if rules && self.state.settings.advanced {
             let unit = self.preview_unit();
-            if let Some(c) = self.clients.iter_mut().find(|c| c.is_connected()) {
+            if let Some(c) = self.machine_link_mut() {
                 let then = crate::daemon::Then::Preview { unit: unit.clone() };
                 if !c.read.contains_key(&then) && !c.refused.contains_key(&then) {
                     let _ = c.read("preview", &unit, None, then);
@@ -775,7 +764,7 @@ impl WeftDesktopApp {
             Some(root) => {
                 self.clients.iter().find(|c| c.root == root).and_then(|c| c.config.as_ref())
             }
-            None => self.clients.iter().find_map(|c| c.config.as_ref()),
+            None => self.links().find_map(|c| c.config.as_ref()),
         };
         let table = if project.is_some() { "project" } else { "machine" };
         let mut v = config.map_or(&serde_json::Value::Null, |c| &c[table]);
@@ -1465,7 +1454,7 @@ impl WeftDesktopApp {
 
     /// `weft remote`'s view, from whichever project heard it.
     pub fn remote_view(&self) -> Option<&serde_json::Value> {
-        self.clients.iter().find_map(|c| c.remote.as_ref())
+        self.links().find_map(|c| c.remote.as_ref())
     }
 
     /// A device asking to be allowed opens the bar by itself, over whatever
@@ -1505,8 +1494,8 @@ impl WeftDesktopApp {
     /// An act for `weft remote`, through the daemon: one machine, one daemon,
     /// so through one project's link.
     pub fn remote_act(&mut self, act: serde_json::Value) {
-        let was = self.clients.iter().map(|c| c.remotes).sum();
-        if let Some(c) = self.clients.iter_mut().find(|c| c.is_connected())
+        let was = self.links().map(|c| c.remotes).sum();
+        if let Some(c) = self.machine_link_mut()
             && c.remote_act(act).is_ok()
         {
             self.remote_asked = Some(was);
@@ -1804,6 +1793,21 @@ impl WeftDesktopApp {
         }
     }
 
+    /// Every daemon link, Weft's own last: what the machine's settings are
+    /// read from, with or without a project open.
+    pub(crate) fn links(&self) -> impl Iterator<Item = &ProjectClient> {
+        self.clients.iter().chain(&self.own_link)
+    }
+
+    /// The link a machine's setting or read goes through: a connected
+    /// project's, else Weft's own, which needs no project.
+    pub(crate) fn machine_link_mut(&mut self) -> Option<&mut ProjectClient> {
+        if self.clients.iter().any(ProjectClient::is_connected) {
+            return self.clients.iter_mut().find(|c| c.is_connected());
+        }
+        self.own_link.as_mut().filter(|c| c.is_connected())
+    }
+
     pub fn client(&self, root: &Path) -> Option<&ProjectClient> {
         self.clients.iter().find(|c| c.root == root)
     }
@@ -1814,8 +1818,7 @@ impl WeftDesktopApp {
 
     /// The harness files, as the daemon gave them.
     pub fn harnesses(&self) -> Harnesses {
-        self.clients
-            .iter()
+        self.links()
             .find(|c| !c.harnesses.0.is_empty())
             .map(|c| c.harnesses.clone())
             .unwrap_or_default()
@@ -1867,7 +1870,7 @@ impl WeftDesktopApp {
     pub fn updates_available_count(&self) -> usize {
         match self.setup_view() {
             Some(view) => crate::sheets::behind(view),
-            None => usize::from(self.clients.iter().any(|c| c.update.is_some())),
+            None => usize::from(self.links().any(|c| c.update.is_some())),
         }
     }
 
@@ -1891,17 +1894,18 @@ impl WeftDesktopApp {
         self.messages.entry(key).or_insert_with(|| TextField::new(Shape::Area))
     }
 
-    /// The message field changed: an `@` word that starts reads the
-    /// project's files again and lists them from the first.
+    /// The message field changed: an `@` word that starts asks the daemon
+    /// for the project's files again, and lists them from the first.
     pub fn message_changed(&mut self) {
         let Some(tab) = self.active_tab() else { return };
         let field = self.message_field();
         let at = crate::file_pick::mention_at(field.text(), field.cursor()).map(|(r, _)| r.start);
         if at != self.file_pick.at {
             self.file_pick = FilePick { at, ..FilePick::default() };
-            if at.is_some() {
-                let files = crate::file_pick::project_files(&tab.project);
-                self.project_files.insert(tab.project, files);
+            if at.is_some()
+                && let Some(c) = self.client_mut(&tab.project)
+            {
+                let _ = c.read("files", "", None, Then::Files);
             }
         }
     }
@@ -1918,7 +1922,8 @@ impl WeftDesktopApp {
         if self.file_pick.closed == Some(range.start) {
             return None;
         }
-        let files = self.project_files.get(&tab.project)?;
+        let files = self.client(&tab.project)?.read.get(&Then::Files)?["files"].as_array()?;
+        let files = files.iter().filter_map(serde_json::Value::as_str);
         let found = crate::file_pick::matches(files, query, crate::file_pick::SHOWN);
         let chosen = self.file_pick.chosen.min(found.len().saturating_sub(1));
         (!found.is_empty()).then_some((found, chosen))
@@ -2168,6 +2173,7 @@ impl WeftDesktopApp {
                 sheet,
                 projects: &projects,
                 clients: &self.clients,
+                own_link: self.own_link.as_ref(),
                 setup: self.setup_view(),
                 harnesses: &harnesses,
                 bottom_bar: &self.bottom_bar,
@@ -2232,9 +2238,9 @@ impl WeftDesktopApp {
         if self.menu_open {
             body = body.child(render_menu_popover(&MenuProps {
                 turbo: self.turbo(),
-                start_at_login: self.clients.iter().any(|c| c.start_at_login),
-                remote: self.clients.iter().find_map(|c| c.remote.as_ref()),
-                heard: self.clients.iter().any(|c| c.is_connected()),
+                start_at_login: self.links().any(|c| c.start_at_login),
+                remote: self.links().find_map(|c| c.remote.as_ref()),
+                heard: self.links().any(|c| c.is_connected()),
                 updates: updates_available,
             }));
         }

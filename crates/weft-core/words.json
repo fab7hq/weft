@@ -848,7 +848,6 @@
   "web.machine.keep_sessions": "Keep ended sessions",
   "web.machine.keep_sessions_what": "Older ones are archived and no longer listed; 0 keeps them all",
   "web.machine.login_what": "Keep Weft running on {machine}",
-  "web.machine.no_project": "Open a project on {machine} to see its settings.",
   "web.machine.title": "Settings · {machine}",
   "web.machines.no_address": "has not reported an address yet",
   "web.machines.remove": "Remove",

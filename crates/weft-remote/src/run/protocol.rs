@@ -76,6 +76,10 @@ impl Remote {
     /// Make a call on a project's client; its call id, or nothing if the
     /// project is gone or the call is not allowed.
     pub(super) fn call(&mut self, at: usize, call: Call) -> Option<u64> {
+        // The machine's own link: Settings with no project open.
+        if at == crate::daemon::CONTROL {
+            return self.control.call(call).ok();
+        }
         let open = self.projects.get_mut(at)?.as_mut()?;
         open.client.call(call).ok()
     }
@@ -499,10 +503,17 @@ impl Remote {
     /// `what`, what Settings reads of RingFrame through the daemon: `rules`,
     /// a `preview` or a harness's `profile`, by `unit`.
     fn settings(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
-        let at = self.project_named(m)?;
+        let at = self.settings_of(m)?;
         let call = match m["what"].as_str() {
             None => Call::ConfigGet,
             // What the remote holds itself: no call to make.
+            Some("harnesses") if at == crate::daemon::CONTROL => {
+                let files = serde_json::from_value(self.control.opened["harnesses"].clone())
+                    .unwrap_or_default();
+                let supported = agents::supported(&files, &self.control_standing);
+                self.send(conn, json!({"type": "ok", "req": req, "settings": supported}));
+                return Ok(true);
+            }
             Some("harnesses") => {
                 let supported = self.projects[at].as_ref().map(|o| o.agents.supported());
                 self.send(conn, json!({"type": "ok", "req": req, "settings": supported}));
@@ -534,7 +545,7 @@ impl Remote {
     /// One setting changed, as the desktop changes it (weft-after-desktop
     /// ADR-0003 D6); every device is told what follows.
     fn set(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
-        let at = self.project_named(m)?;
+        let at = self.settings_of(m)?;
         let scope = m["scope"].as_str().ok_or(("bad_request", "set names a scope".to_string()))?;
         let key = m["key"]
             .as_array()
@@ -553,6 +564,15 @@ impl Remote {
     fn skip(&mut self, conn: u64, m: &Value, req: &Value, call: Call) -> Result<bool, Refusal> {
         let at = self.project_named(m)?;
         self.ask(at, call, conn, req, Carries::Skip)
+    }
+
+    /// Where Settings goes: the project a message names, or with none named
+    /// (`""`), the machine's own link, which needs no project open.
+    fn settings_of(&self, m: &Value) -> Result<usize, Refusal> {
+        match m["project"].as_str() {
+            None | Some("") => Ok(crate::daemon::CONTROL),
+            Some(_) => self.project_named(m),
+        }
     }
 
     fn project_named(&self, m: &Value) -> Result<usize, Refusal> {

@@ -125,10 +125,10 @@ fn turning_on(p: &crate::waiting::Progress, tunnel: &str) -> Element {
 }
 
 pub(super) fn render(props: &SheetProps) -> Element {
-    let view = props.clients.iter().find_map(|c| c.remote.as_ref());
+    let view = props.links().find_map(|c| c.remote.as_ref());
     // No view from a daemon that answered: Remote is not running. From none
     // yet, nothing is known.
-    let heard = props.clients.iter().any(|c| c.is_connected());
+    let heard = props.links().any(|c| c.is_connected());
     let state = view.and_then(|v| v["state"].as_str()).unwrap_or(if heard { "off" } else { "" });
     let s = |k: &str| view.and_then(|v| v[k].as_str()).unwrap_or_default().to_string();
     let close = close_button();
@@ -317,7 +317,7 @@ pub(super) fn render(props: &SheetProps) -> Element {
             if !s("note").is_empty() {
                 body = body.child(note(s("note"), palette::MUTED));
             }
-            if !props.clients.iter().any(|c| c.start_at_login) {
+            if !props.links().any(|c| c.start_at_login) {
                 body = body.child(
                     div()
                         .layer("start at login warning")

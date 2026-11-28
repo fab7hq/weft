@@ -184,9 +184,9 @@ fn detail(props: &SheetProps, host: &str, state: Option<&State>) -> Element {
 /// for people, and its limit when it has one.
 fn asks(props: &SheetProps, host: &str) -> Element {
     let then = Then::Profile { host: host.to_string() };
-    let profile = props.clients.iter().find_map(|c| c.read.get(&then));
+    let profile = props.links().find_map(|c| c.read.get(&then));
     let Some(p) = profile else {
-        let refused = props.clients.iter().find_map(|c| c.refused.get(&then));
+        let refused = props.links().find_map(|c| c.refused.get(&then));
         return super::ringframe::unanswered(refused, then.clone());
     };
     let mut rows = div().self_stretch().flex_col();
@@ -223,8 +223,8 @@ fn asks(props: &SheetProps, host: &str) -> Element {
 /// Its own rules, from RingFrame's catalog for it, each as Rules shows one.
 fn its_rules(props: &SheetProps, host: &str) -> Element {
     let then = Then::Rules { project: false };
-    let Some(rules) = props.clients.iter().find_map(|c| c.read.get(&then)) else {
-        let refused = props.clients.iter().find_map(|c| c.refused.get(&then));
+    let Some(rules) = props.links().find_map(|c| c.read.get(&then)) else {
+        let refused = props.links().find_map(|c| c.refused.get(&then));
         return super::ringframe::unanswered(refused, then.clone());
     };
     let catalog = rules["catalogs"]
