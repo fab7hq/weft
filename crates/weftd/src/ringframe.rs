@@ -208,7 +208,12 @@ impl AskDraft {
         offered: Vec<String>,
         asker: Option<&'a Asker>,
     ) -> api::Compile<'a> {
-        let result = if self.task == "plan" { "plan" } else { "workspace_change" };
+        // What the turn delivers, as the sheet derived it from the same
+        // route, task and effects.
+        let class = self.route.strip_prefix("native_").unwrap_or(&self.route);
+        let tasks = [self.task.clone()];
+        let result =
+            weft_sense::ask::derive_result(class, &tasks, &self.effects, self.plan.is_some());
         let by = |s: &SenseShown, f: fn(&SenseShown, &AskDraft) -> api::Chooser| f(s, self);
         let classified_by =
             self.sense.as_ref().map_or(api::Chooser::Person, |s| by(s, SenseShown::classified_by));

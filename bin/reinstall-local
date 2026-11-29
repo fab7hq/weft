@@ -87,7 +87,7 @@ install_files() {
         printf '  config  not installed\n'
     fi
     mkdir -p "$HOME/.fab7/weft"
-    for part in harnesses tools; do
+    for part in harnesses tools weaves; do
         [ -d "$bundled/weft/$part" ] || continue
         rm -rf "$HOME/.fab7/weft/$part.new"
         cp -R "$bundled/weft/$part" "$HOME/.fab7/weft/$part.new"

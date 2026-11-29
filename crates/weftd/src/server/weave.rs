@@ -10,6 +10,7 @@ use weft_core::turns::Turn;
 use weft_core::weave::{Folder, Route, Trigger};
 use weft_proto::WeaveVerb;
 
+use super::typing::{ReadyWait, Typing};
 use super::{Answer, Session, Waiting, Wake, write_whole};
 
 /// What clients are shown of a project's weaves, running or not.
@@ -73,6 +74,9 @@ pub(super) struct Running {
     pub proposing: Option<(String, String)>,
     /// A team of one has no lead: the pane its agent takes that turn in.
     pub proposer: Option<u32>,
+    /// What waits to be typed into a running pane (the lead's next batch, or
+    /// a team of one's propose turn) waits from then: see [`ReadyWait`].
+    pub waiting: Option<ReadyWait>,
     /// Each watch's last output, and whether it is failing (told once).
     pub last: Vec<Option<String>>,
     pub failing: Vec<bool>,
@@ -314,7 +318,9 @@ impl Session {
             .harnesses
             .find(&a.execution.harness)
             .and_then(|h| h.skills.as_ref().map(|s| s.invoke.clone()));
-        let words = step_words(a, live.is_none().then_some(earlier.as_str()), &text, invoke);
+        let need = need_of(&running.folder);
+        let words =
+            step_words(a, (need, live.is_none().then_some(earlier.as_str())), &text, invoke);
         let mut draft = draft_for(a, words);
         if let Some(plan) = build {
             // Build: a goal that names the plan, so RingFrame holds it to it.
@@ -364,6 +370,7 @@ impl Session {
         (send.what, send.payload, send.how) =
             (format!("weave {name}: {agent}"), built.payload, built.how);
         let tx = self.tx.clone();
+        let (model, weft_dir) = (std::sync::Arc::clone(&self.sense), self.weft_dir());
         let agent = agent.to_string();
         let trial = matches!(by, By::Trial);
         let by_person = match by {
@@ -373,6 +380,8 @@ impl Session {
         std::thread::spawn(move || {
             // As opening a project does: a weave's may never be opened.
             crate::ringframe::set_up(&root);
+            let sense = |r: &crate::ringframe::Reading| super::sense_ask(&model, &weft_dir, r);
+            let draft = sensed(&root, over.as_deref(), draft, &sense);
             let compiled =
                 crate::ringframe::compile_by(&root, &draft, over.as_deref(), Some(&asker))
                     .map_err(|crate::ringframe::Error::Refused { message, .. }| message);
@@ -575,7 +584,8 @@ impl Session {
             }
         };
         send.sends = Some(ask.clone());
-        self.type_it(at, send, true);
+        let when = if started { Typing::Started } else { Typing::Running };
+        self.type_it(at, send, when);
         if let Some(running) = self.projects[at].weaves.iter_mut().find(|w| w.name == weave) {
             running.heard.retain(|(p, _)| *p != pane);
             running.heard.push((pane, std::time::Instant::now()));
@@ -720,7 +730,7 @@ impl Session {
                     return Answer::No("not_started", why);
                 };
                 let prompt = lead_prompt(&folder);
-                self.type_it(at, typed_into(pane, name, &prompt), true);
+                self.type_it(at, typed_into(pane, name, &prompt), Typing::Started);
                 (Some(pane), prompt)
             }
             // A team of one agent: it takes each trigger as a new item.
@@ -752,6 +762,7 @@ impl Session {
             proposed: Vec::new(),
             proposing: None,
             proposer: None,
+            waiting: None,
             next: kept(&self.projects[at].root, name, "next", |v| v.as_i64()),
             last: kept(&self.projects[at].root, name, "last", |v| v.as_str().map(str::to_string)),
             failing: Vec::new(),
@@ -872,6 +883,11 @@ impl Session {
         if found.steps[step].state == "delivered" {
             found.steps[step].state = "reported";
         }
+        // A team of one has no lead to say an item is ready: its agent's
+        // report is the item's end, unless the agent said so itself.
+        let alone = running.lead.is_none() && running.folder.lead().is_none();
+        let done =
+            (alone && found.state != "ready").then(|| (found.id.clone(), one_line(&text, 120)));
         let mail = Mail {
             id: format!("m-{}", running.mail.len() + 1),
             from: format!("agent:{agent}#{pane}"),
@@ -885,6 +901,9 @@ impl Session {
         running.mail.push(mail);
         running.idle.push((pane, std::time::Instant::now()));
         keep(&p.root, running);
+        if let Some((item, said)) = done {
+            let _ = self.ready((at, weave), &item, said);
+        }
         self.start_queued(at, weave);
     }
 
@@ -1248,7 +1267,7 @@ impl Session {
         let Ok(built) = crate::acts::send(&root, unit, harness) else { return };
         let mut send = typed_into(pane, "", "");
         (send.payload, send.how, send.sends) = (built.payload, built.how, Some(ask.to_string()));
-        self.type_it(at, send, true);
+        self.type_it(at, send, Typing::Started);
     }
 
     fn heal_lead(&mut self, at: usize, weave: usize) {
@@ -1280,7 +1299,7 @@ impl Session {
             (Some(pane), prompt.clone(), false, None);
         let name = running.name.clone();
         keep(&p.root, running);
-        self.type_it(at, typed_into(pane, &name, &prompt), true);
+        self.type_it(at, typed_into(pane, &name, &prompt), Typing::Started);
     }
 
     /// Tell the project's clients each weave whose view changed.
@@ -1456,8 +1475,8 @@ impl Session {
         crate::conversation::last_reply(&map, path.as_deref())
     }
 
-    /// Type what is queued for the lead as one batch, once its hooks say it
-    /// is at its input and the batch before was received.
+    /// Type what is queued for the lead as one batch, once the batch before
+    /// was received and the lead may be typed into ([`Self::may_type_on_own`]).
     fn deliver(&mut self, at: usize, weave: usize) {
         let running = &self.projects[at].weaves[weave];
         // With no lead the mail is the weave's record, typed to no one, but
@@ -1465,10 +1484,7 @@ impl Session {
         let Some(lead) = running.lead else { return self.propose_alone(at, weave) };
         let queued: Vec<usize> =
             (0..running.mail.len()).filter(|i| running.mail[*i].state == "queued").collect();
-        if queued.is_empty() || running.batch.is_some() {
-            return;
-        }
-        if crate::turns::may_type(self.pane_state(at, lead)).is_err() {
+        if queued.is_empty() || running.batch.is_some() || !self.may_type_on_own(at, weave, lead) {
             return;
         }
         let p = &mut self.projects[at];
@@ -1482,6 +1498,18 @@ impl Session {
         keep(&p.root, running);
         let name = running.name.clone();
         self.type_now(at, typed_into(lead, &name, &batch));
+    }
+
+    /// Whether Weft may type into this running pane of the weave now, as
+    /// [`ReadyWait::running`] says: what waits for it waits from the first ask.
+    fn may_type_on_own(&mut self, at: usize, weave: usize, pane: u32) -> bool {
+        let ready = crate::turns::may_type(self.pane_state(at, pane)).is_ok();
+        let running = &mut self.projects[at].weaves[weave];
+        let over = running.waiting.get_or_insert_with(ReadyWait::running).over(ready, None);
+        if over {
+            running.waiting = None;
+        }
+        over
     }
 
     /// A team of one: its agent takes the propose turn in the sealed item's
@@ -1500,16 +1528,15 @@ impl Session {
         };
         let text = running.mail[m].text.clone();
         let live = self.live_pane(at, item, &a.name);
-        let told = format!("{}\n\n{}{text}", a.body.trim(), earlier_reports(running, item));
+        let earlier = earlier_reports(running, item);
+        let told = new_pane_words(need_of(&running.folder), &text, a, &earlier);
         let (harness, folder) =
             (a.execution.harness.clone(), work_folder(&self.projects[at].root, a));
-        let (pane, words, started) = match live {
-            Some(pane) if crate::turns::may_type(self.pane_state(at, pane)).is_ok() => {
-                (pane, text, false)
-            }
+        let (pane, words, when) = match live {
+            Some(pane) if self.may_type_on_own(at, weave, pane) => (pane, text, Typing::Now),
             Some(_) => return,
             None => match self.start_for_in(NOBODY.0, at, &harness, &folder) {
-                Some(pane) => (pane, told, true),
+                Some(pane) => (pane, told, Typing::Started),
                 None => {
                     self.projects[at].weaves[weave].proposing = None;
                     return;
@@ -1524,7 +1551,7 @@ impl Session {
         running.idle.retain(|(p, _)| *p != pane);
         keep(&p.root, running);
         let name = running.name.clone();
-        self.type_it(at, typed_into(pane, &name, &words), started);
+        self.type_it(at, typed_into(pane, &name, &words), when);
     }
 
     /// The project and the weave this pane may run verbs for, with this
@@ -1929,27 +1956,39 @@ fn step_taker<'a>(folder: &'a Folder, agent: &str) -> Option<&'a weft_core::weav
     folder.agents.iter().find(|a| a.name == agent && !a.is_lead())
 }
 
-/// What a step to this agent says: in a new pane, its prompt and the item's
-/// earlier reports first; then the lead's words; then a line each for its
-/// other repos (so RingFrame records each one's commit with the step), its
-/// skills in its harness's `invoke` form, its tools, its MCP servers and
-/// what it hands back.
+/// What a team of one is for, its `team.md` body, which its agent is told
+/// first in a new pane; a team with a lead tells its lead instead.
+fn need_of(folder: &Folder) -> Option<&str> {
+    Some(folder.team.body.trim()).filter(|b| folder.lead().is_none() && !b.is_empty())
+}
+
+/// What an agent is told in a new pane, a paragraph each: what a team of one
+/// is for (`need`), the words it is asked, its own prompt, then the item's
+/// earlier reports.
+fn new_pane_words(
+    need: Option<&str>,
+    text: &str,
+    a: &weft_core::weave::Agent,
+    earlier: &str,
+) -> String {
+    let parts = [need.unwrap_or_default(), text.trim(), a.body.trim(), earlier.trim()];
+    parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
+/// What a step to this agent says, its first line the step's title: in a new
+/// pane, [`new_pane_words`]; in its own pane the words alone. Then a line each for its other repos (so RingFrame
+/// records each one's commit with the step), its skills in its harness's
+/// `invoke` form, its tools, its MCP servers and what it hands back.
 fn step_words(
     a: &weft_core::weave::Agent,
-    new_pane: Option<&str>,
+    (need, new_pane): (Option<&str>, Option<&str>),
     text: &str,
     invoke: Option<String>,
 ) -> String {
-    let mut words = String::new();
-    if let Some(earlier) = new_pane {
-        let body = a.body.trim();
-        if !body.is_empty() {
-            words.push_str(body);
-            words.push_str("\n\n");
-        }
-        words.push_str(earlier);
-    }
-    words.push_str(text);
+    let words = match new_pane {
+        Some(earlier) => new_pane_words(need, text, a, earlier),
+        None => text.to_string(),
+    };
     let mut lines = Vec::new();
     let repos = &a.execution.repos;
     if repos.iter().any(|r| r != ".") {
@@ -1989,6 +2028,36 @@ fn draft_for(a: &weft_core::weave::Agent, words: String) -> crate::ringframe::As
         sense: None,
         session: None,
     }
+}
+
+/// The step's task and effects as Sense reads its words, on the agent's
+/// route, as it reads a person's Ask: work that changes nothing is asked as
+/// such and gets the rules for it. Without Sense, or for a Build that names
+/// its plan, the draft stays as it is.
+fn sensed(
+    root: &Path,
+    over: Option<&str>,
+    mut draft: crate::ringframe::AskDraft,
+    sense: crate::ringframe::Sensing,
+) -> crate::ringframe::AskDraft {
+    if draft.plan.is_some() {
+        return draft;
+    }
+    let picked = (Some(draft.route.as_str()), None, None);
+    let asked = (draft.harness.as_str(), draft.words.as_str());
+    let Ok(sheet) = crate::ringframe::heads_sheet(root, over, asked, picked, sense) else {
+        return draft;
+    };
+    let effects: Vec<String> = sheet["effects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.as_str().map(str::to_string))
+        .collect();
+    if let (false, Some(task)) = (sheet["sense"].is_null(), sheet["task"].as_str()) {
+        (draft.task, draft.effects) = (task.to_string(), effects);
+    }
+    draft
 }
 
 fn not_a_lead() -> Answer {
@@ -3011,13 +3080,14 @@ mod tests {
         let prompt = std::fs::read_to_string(prompt_file).unwrap();
         let typed = d.typed(helper, "Reply OK.");
         assert_eq!(typed.trim(), prompt.trim());
-        // In a new pane: the helper's own prompt first, what it hands back last.
-        let (body, words, back) = (
-            prompt.find("Answer in one word.").expect("its body"),
+        // In a new pane: the lead's words first, its title, then the helper's
+        // own prompt, what it hands back last.
+        let (words, body, back) = (
             prompt.find("Reply OK.").expect("the lead's words"),
+            prompt.find("Answer in one word.").expect("its body"),
             prompt.find("Hand back: OK").expect("what it hands back"),
         );
-        assert!(body < words && words < back, "{prompt}");
+        assert!(words < body && body < back, "{prompt}");
         assert_eq!(d.state()["items"][&step]["steps"][0]["state"], "sending");
 
         // Its prompt hook reports it: RingFrame says it is the Ask.
@@ -3751,13 +3821,19 @@ mod tests {
         let lines = "Repos: . ../other\nUse the skill $deploy.\nUse the skill $test.\nTools: gh, jq\n\
                      MCP servers: linear\nHand back: A merged branch";
         let earlier = "Earlier in this work item:\n- b reported: done\n\n";
+        let earlier_told = earlier.trim();
         assert_eq!(
-            super::step_words(&a, Some(earlier), "Fix it.", invoke.clone()),
-            format!("Work on a branch.\n\n{earlier}Fix it.\n\n{lines}"),
-            "a new pane starts with the agent's prompt"
+            super::step_words(&a, (None, Some(earlier)), "Fix it.", invoke.clone()),
+            format!("Fix it.\n\nWork on a branch.\n\n{earlier_told}\n\n{lines}"),
+            "a new pane is told the step's words first, its title, then the agent's prompt"
         );
         assert_eq!(
-            super::step_words(&a, None, "Again.", invoke),
+            super::step_words(&a, (Some("Keep research."), Some("")), "Do it.", invoke.clone()),
+            format!("Keep research.\n\nDo it.\n\nWork on a branch.\n\n{lines}"),
+            "a team of one tells its agent what the team is for first"
+        );
+        assert_eq!(
+            super::step_words(&a, (Some("Keep research."), None), "Again.", invoke),
             format!("Again.\n\n{lines}"),
             "its own pane has it already"
         );
@@ -4163,6 +4239,48 @@ mod tests {
         (d, item.clone(), first["steps"][0]["pane"].as_u64().unwrap() as u32)
     }
 
+    /// A team of one has no lead to say an item is ready: its agent's report
+    /// ends the item, ready for the person with the report's first line.
+    #[test]
+    fn in_a_team_of_one_the_agents_report_makes_its_item_ready() {
+        let (mut d, item, pane) = alone();
+        let typed = d.typed(pane, "Check.");
+        assert!(typed.starts_with("Check."), "the trigger's words are the step's title: {typed}");
+        let transcript = d.transcript("alone-1", "Two rivals shipped co-op.\nMore below.");
+        d.signal(weft_core::signal::Sent {
+            transcript: Some(transcript),
+            ..d.hook(pane, "alone-1", "turn_ended")
+        });
+        until("the item is ready", || d.state()["items"][&item]["state"] == "ready");
+        let cards = d.state()["cards"].clone();
+        let ready: Vec<_> =
+            cards.as_array().unwrap().iter().filter(|c| c["kind"] == "ready").collect();
+        assert_eq!(ready.len(), 1, "{cards}");
+        assert_eq!(ready[0]["item"], item.as_str());
+        assert!(ready[0]["text"].as_str().unwrap().starts_with("Two rivals shipped co-op."));
+    }
+
+    /// The trial round is the round a daily trigger would start: starting a
+    /// team of one with it runs one round, not two at once.
+    #[test]
+    fn a_trial_round_leaves_a_teams_daily_trigger_to_its_time() {
+        let team_md = "---\nname: demo\ndoes: Researches on its own\non:\n\x20 - every: 1d\n    say: Do the day's round.\n---\nKeep research.\n";
+        let mut d = Daemon::with_weave(team_md);
+        std::fs::remove_file(d.root.join(".fab7/weaves/demo/agents/lead.md")).unwrap();
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        let tried = d.verb(WeaveVerb::Test { folder: d.folder(), name: "demo".into() }).unwrap();
+        assert_eq!(tried["staged"].as_array().unwrap().len(), 1, "{tried}");
+        std::thread::sleep(Duration::from_millis(1500));
+        let state = d.state();
+        assert!(
+            state["items"].as_object().is_none_or(|i| i.is_empty()),
+            "no round of its own: {state}"
+        );
+        let next = state["triggers"][0]["next"].as_i64().expect("its time");
+        assert!(next > crate::turns::now_millis() + 23 * 3600 * 1000, "a day from now: {next}");
+    }
+
     #[test]
     fn in_a_team_of_one_its_agent_takes_the_propose_turn_in_the_items_pane() {
         let (mut d, item, pane) = alone();
@@ -4198,8 +4316,9 @@ mod tests {
             found.get().is_some()
         });
         let new = found.get().unwrap();
-        let typed = d.typed(new, "weft propose --file");
-        let turn = &typed[typed.find("Answer in one word.").expect("its prompt")..];
+        let typed = d.typed(new, "Answer in one word.");
+        let turn = typed.as_str();
+        assert!(turn.contains("Answer in one word."), "told its prompt: {turn}");
         assert!(turn.contains(&format!("sealed item {item}")), "{turn}");
 
         // A diff that would not apply is refused when proposed, not at Accept.

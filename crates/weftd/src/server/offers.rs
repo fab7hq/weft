@@ -92,7 +92,7 @@ impl Session {
             job: Some(job),
             reads: None,
         };
-        self.type_it(at, typing, false);
+        self.type_it(at, typing, super::typing::Typing::Now);
         Answer::nothing()
     }
 

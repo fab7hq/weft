@@ -1,7 +1,7 @@
 #!/bin/sh
 # The fab7 files a release carries, so a first start sets its home up from
 # them without an installer: RingFrame's configuration and bundle, and Weft's
-# harness and tool files.
+# harness, tool and weave template files.
 #
 #   bin/fab7-files <fab7-dir> <dest>
 #
@@ -20,5 +20,7 @@ cp "$products/ringframe/bundle.toml" "$dest/ringframe/"
 cp -R "$products/ringframe/config" "$dest/ringframe/config"
 cp -R "$products/weft/harnesses" "$dest/weft/harnesses"
 cp -R "$products/weft/tools" "$dest/weft/tools"
+# The weave templates came later: a fab7 without them gives none.
+[ ! -d "$products/weft/weaves" ] || cp -R "$products/weft/weaves" "$dest/weft/weaves"
 tag=${FAB7_TAG:-$(git -C "$fab7" describe --tags --exact-match 2>/dev/null || true)}
 [ -z "$tag" ] || printf '%s\n' "$tag" > "$dest/.revision"

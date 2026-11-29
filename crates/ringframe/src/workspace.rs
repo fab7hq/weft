@@ -597,10 +597,11 @@ fn compatible(from: &Releases<'_>) -> Result<Vec<String>, WorkspaceError> {
 
 /// A part of a fab7 release installed beside RingFrame's configuration: the folder under
 /// `products/` it comes from, and where it goes: what a program built on RingFrame keeps
-/// beside its configuration.
+/// beside its configuration. An `optional` part a release does not carry is installed empty.
 pub struct Part {
     pub from: String,
     pub to: PathBuf,
+    pub optional: bool,
 }
 
 /// Unpack `tag`'s archive into a work folder beside `near`, then copy its `products/` folders
@@ -661,6 +662,10 @@ fn stage_parts(
 ) -> Result<(), WorkspaceError> {
     for (staged, part) in parts {
         let src = products.join(&part.from);
+        if !src.is_dir() && part.optional {
+            std::fs::create_dir_all(staged).map_err(io("config.bundle"))?;
+            continue;
+        }
         if !src.is_dir() {
             return Err(WorkspaceError::new(
                 "config.bundle",
@@ -1049,19 +1054,27 @@ mod tests {
             let archive = |tag: &str| Ok(if tag == "v9.0.1" { bad.clone() } else { good.clone() });
             let releases = Releases { tags: &tags, bundle: &bundle, archive: &archive };
             let files = home.join("tool-home/files");
-            let parts = [Part { from: "tool/files".into(), to: files.clone() }];
+            let later = home.join("tool-home/later");
+            let parts = [
+                Part { from: "tool/files".into(), to: files.clone(), optional: false },
+                Part { from: "tool/later".into(), to: later.clone(), optional: true },
+            ];
             let out = install_from(None, &parts, &releases, &|_| {}).unwrap();
             assert_eq!(out["revision"], "v9.0.0");
+            let installed: Vec<_> = std::fs::read_dir(&later).unwrap().flatten().collect();
+            assert_eq!(installed.len(), 1, "an optional part it lacks is installed empty");
+            assert_eq!(std::fs::read_to_string(later.join(".revision")).unwrap(), "v9.0.0\n");
             assert_eq!(std::fs::read_to_string(files.join("codex.toml")).unwrap(), "# v9.0.0\n");
             for dir in [crate::config::config_dir(), files.clone()] {
                 assert_eq!(std::fs::read_to_string(dir.join(".revision")).unwrap(), "v9.0.0\n");
             }
-            let beside: Vec<String> = std::fs::read_dir(files.parent().unwrap())
+            let mut beside: Vec<String> = std::fs::read_dir(files.parent().unwrap())
                 .unwrap()
                 .flatten()
                 .map(|e| e.file_name().to_string_lossy().to_string())
                 .collect();
-            assert_eq!(beside, ["files"], "no staging left beside it");
+            beside.sort();
+            assert_eq!(beside, ["files", "later"], "no staging left beside it");
         });
     }
 

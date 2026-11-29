@@ -27,13 +27,63 @@ pub(super) fn may_send(
     (ready && settled) || still || waited >= STARTED_TIMEOUT
 }
 
-/// A send waiting for the agent Weft started for it, until it may be typed or
-/// the start wait is over.
+/// When a prompt is typed into an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Typing {
+    /// At once: the person's own agent, whose sends are the person's.
+    Now,
+    /// Into an agent Weft just started: see [`ReadyWait::started`].
+    Started,
+    /// Into a running agent Weft types into on its own: see
+    /// [`ReadyWait::running`].
+    Running,
+}
+
+/// How Weft types into an agent on its own (one it just started, a weave's
+/// lead or agent, an Eval's judge): observe the agent, wait while it is not
+/// ready, and once the start wait is over send anyway, since a state read
+/// wrong must never hold a prompt. One look per tick, kept between looks.
+pub(super) struct ReadyWait {
+    since: std::time::Instant,
+    /// The screen when it last changed, read only for an agent just started:
+    /// its screen going still says it has drawn its input. A running agent
+    /// drew it long ago.
+    screen: Option<(std::time::Instant, String)>,
+}
+
+impl ReadyWait {
+    /// For an agent just started: ready and settled, or its screen still;
+    /// see [`may_send`].
+    pub(super) fn started() -> Self {
+        let now = std::time::Instant::now();
+        ReadyWait { since: now, screen: Some((now, String::new())) }
+    }
+
+    /// For a running agent: ready.
+    pub(super) fn running() -> Self {
+        ReadyWait { since: std::time::Instant::now(), screen: None }
+    }
+
+    /// Whether it may be typed into now: `ready` as its state reads, `pane`
+    /// while it is there. A pane that went is no reason to wait.
+    pub(super) fn over(&mut self, ready: bool, pane: Option<&crate::pane::Pane>) -> bool {
+        let waited = self.since.elapsed();
+        let Some(screen) = &mut self.screen else { return ready || waited >= STARTED_TIMEOUT };
+        let (still, settled) = match pane {
+            Some(pane) => {
+                let still = pane.gone_quiet(screen, STARTED_QUIET);
+                (still, still || screen.0.elapsed() >= STARTED_QUIET)
+            }
+            None => (true, true),
+        };
+        may_send(ready, settled, still, waited)
+    }
+}
+
+/// A send waiting until its agent may be typed into: see [`ReadyWait`].
 pub(super) struct Starting {
     w: Waiting,
-    since: std::time::Instant,
-    /// The screen when it last changed: only whether it changes is read.
-    screen: (std::time::Instant, String),
+    wait: ReadyWait,
 }
 
 /// How long after Enter a pane that reports nothing at all, neither the
@@ -153,36 +203,27 @@ impl Session {
     /// Type a prompt that was said yes to. Into the person's own agent it
     /// goes at once, whatever state the agent reads as: when to send is the
     /// person's, and a harness at work queues what is typed into it. Into an
-    /// agent Weft has just `started` for it, it waits on the tick until that
-    /// agent has drawn: see [`may_send`].
-    pub(super) fn type_it(&mut self, project: usize, w: Waiting, started: bool) {
-        if !started {
-            self.type_now(project, w);
-            return;
-        }
+    /// agent Weft types into on its own, it goes as [`ReadyWait`] lets it.
+    pub(super) fn type_it(&mut self, project: usize, w: Waiting, when: Typing) {
+        let wait = match when {
+            Typing::Now => return self.type_now(project, w),
+            Typing::Started => ReadyWait::started(),
+            Typing::Running => ReadyWait::running(),
+        };
         if let Some(job) = &w.job {
             job.to("step.waiting_ready");
         }
-        let now = std::time::Instant::now();
-        let screen = (now, String::new());
-        self.projects[project].starting.push(Starting { w, since: now, screen });
+        self.projects[project].starting.push(Starting { w, wait });
         self.type_what_started(project);
     }
 
-    /// Type each send [`may_send`] lets through now.
+    /// Type each send [`ReadyWait`] lets through now.
     pub(super) fn type_what_started(&mut self, project: usize) {
         let waiting = std::mem::take(&mut self.projects[project].starting);
         for mut s in waiting {
             let ready = crate::turns::may_type(self.pane_state(project, s.w.pane)).is_ok();
-            // The words on it are not read, only whether it has gone still.
-            let (still, settled) = match self.projects[project].slot(s.w.pane) {
-                Some(slot) => {
-                    let still = slot.pane.gone_quiet(&mut s.screen, STARTED_QUIET);
-                    (still, still || s.screen.0.elapsed() >= STARTED_QUIET)
-                }
-                None => (true, true),
-            };
-            if may_send(ready, settled, still, s.since.elapsed()) {
+            let pane = self.projects[project].slot(s.w.pane).map(|slot| &slot.pane);
+            if s.wait.over(ready, pane) {
                 self.type_now(project, s.w);
             } else {
                 self.projects[project].starting.push(s);
@@ -562,7 +603,7 @@ impl Session {
             let ask = w.sends.clone();
             job.on(weft_proto::JobOn { ask, pane: Some(w.pane), harness, ..Default::default() });
         }
-        self.type_it(at, w, started);
+        self.type_it(at, w, if started { Typing::Started } else { Typing::Now });
         Answer::nothing()
     }
 
@@ -617,6 +658,17 @@ mod tests {
         assert!(may_send(false, true, true, none), "read as busy, but still");
         assert!(!may_send(false, true, false, some), "read as busy, blank");
         assert!(may_send(false, false, false, STARTED_TIMEOUT), "waited out");
+    }
+
+    /// A running agent is typed into once it reads as ready, or once the start
+    /// wait is over whatever it reads as: its screen is not read.
+    #[test]
+    fn a_running_agent_is_typed_once_ready_or_waited_for() {
+        assert!(ReadyWait::running().over(true, None), "ready");
+        assert!(!ReadyWait::running().over(false, None), "read as busy");
+        let since = std::time::Instant::now() - STARTED_TIMEOUT;
+        assert!(ReadyWait { since, screen: None }.over(false, None), "waited out");
+        assert!(ReadyWait::started().over(false, None), "a started pane that went");
     }
 
     #[test]

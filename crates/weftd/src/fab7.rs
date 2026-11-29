@@ -11,13 +11,15 @@ use std::path::{Path, PathBuf};
 /// The oldest fab7 release this Weft runs with: its harness files say what this Weft reads.
 pub const NEEDS: &str = "0.8.0";
 
-/// Weft's parts of a fab7 release, and where they go under `home`.
+/// Weft's parts of a fab7 release, and where they go under `home`: the weave templates came
+/// after [`NEEDS`], so a release without them installs none.
 pub fn parts(home: &Path) -> Vec<ringframe::api::Part> {
-    ["harnesses", "tools"]
+    [("harnesses", false), ("tools", false), ("weaves", true)]
         .into_iter()
-        .map(|name| ringframe::api::Part {
+        .map(|(name, optional)| ringframe::api::Part {
             from: format!("weft/{name}"),
             to: home.join(".fab7/weft").join(name),
+            optional,
         })
         .collect()
 }

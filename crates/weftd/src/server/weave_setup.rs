@@ -118,7 +118,15 @@ impl Session {
                 };
                 let started = &mut self.projects[at].weaves[weave];
                 started.folder.team.you_decide = weft_core::weave::YouDecide::EachStep;
-                started.next = vec![Some(0); started.folder.team.on.len()];
+                // Each watch runs now; an `every` keeps its time, since the
+                // test round is the round it would start.
+                let on = &started.folder.team.on;
+                started.next.resize(on.len(), None);
+                for (t, next) in on.iter().zip(started.next.iter_mut()) {
+                    if matches!(t, Trigger::Watch { .. }) {
+                        *next = Some(0);
+                    }
+                }
                 (at, weave)
             }
         };
@@ -422,7 +430,9 @@ fn template_files(
     Ok(files)
 }
 
-/// A team of one agent, whose triggers are its work.
+/// A team of one agent, whose triggers are its work: what the team does,
+/// its body, is what its agent is told, so the agent's own file says nothing
+/// more until the person adds to it.
 fn self_weave(name: &str, harness: &str) -> Vec<(String, String)> {
     let team_md = format!(
         "---\nname: {name}\ndoes: Does one kind of work on its own\non:\n  - every: 1d\n    \
@@ -430,7 +440,7 @@ fn self_weave(name: &str, harness: &str) -> Vec<(String, String)> {
     );
     let agent = format!(
         "---\nname: agent\ndoes: Does the round\nexecution:\n  harness: {harness}\noutput:\n  \
-         expect: What it did this round, and what it left for me\n---\n\nSay how.\n"
+         expect: What it did this round, and what it left for me\n---\n"
     );
     vec![("team.md".into(), team_md), ("agents/agent.md".into(), agent)]
 }

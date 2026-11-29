@@ -98,12 +98,10 @@ struct Held {
     typed: usize,
     /// Its line is to be typed once the judge's screen is still.
     to_type: bool,
-    /// When its line was last set to be typed.
-    asked: Instant,
     /// The turn its line started has ended.
     over: bool,
-    /// The screen when it last changed, for typing only once it is still.
-    screen: (Instant, String),
+    /// Since its line was last set to be typed: see [`typing::ReadyWait`].
+    wait: typing::ReadyWait,
 }
 
 impl Held {
@@ -114,9 +112,8 @@ impl Held {
             since: now,
             typed: 0,
             to_type: true,
-            asked: now,
             over: false,
-            screen: (now, String::new()),
+            wait: typing::ReadyWait::started(),
         }
     }
 }
@@ -503,7 +500,7 @@ impl Session {
                 }
                 Did::Again { pane } => {
                     if let Some(h) = bench.seat(pane).and_then(|s| s.held.as_mut()) {
-                        (h.to_type, h.over, h.asked) = (true, false, Instant::now());
+                        (h.to_type, h.over, h.wait) = (true, false, typing::ReadyWait::started());
                     }
                 }
                 Did::Free { pane } => {
@@ -578,8 +575,8 @@ impl Session {
         }
     }
 
-    /// Type each held task's line into its judge once it is ready, or its
-    /// screen has gone still, or the start wait is over: see [`typing::may_send`].
+    /// Type each held task's line into its judge as [`typing::ReadyWait`]
+    /// lets it.
     pub(super) fn type_judges(&mut self, at: usize) {
         let mut seats = self.projects[at].benches.iter().flat_map(|b| &b.seats);
         if !seats.any(|s| s.held.as_ref().is_some_and(|h| h.to_type)) {
@@ -600,10 +597,8 @@ impl Session {
                 let Some(slot) = p.panes.iter_mut().find(|s| s.map.pane == seat.pane) else {
                     continue;
                 };
-                let still = slot.pane.gone_quiet(&mut h.screen, typing::STARTED_QUIET);
-                let settled = still || h.screen.0.elapsed() >= typing::STARTED_QUIET;
                 let ready = ready.get(&seat.pane).copied().unwrap_or(false);
-                if !typing::may_send(ready, settled, still, h.asked.elapsed()) {
+                if !h.wait.over(ready, Some(&slot.pane)) {
                     continue;
                 }
                 let job = typing::Job {
