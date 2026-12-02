@@ -184,6 +184,10 @@ pub fn pane_turn(
             Some(Turn::Waiting)
         }
         (Some(Turn::Working), Some(ErrorOrLimit)) if named(Gap::Error) => Some(Turn::TurnEnded),
+        (
+            Some(Turn::Ready | Turn::TurnEnded),
+            Some(WaitingPermission | WaitingQuestion | WaitingTrustOrAuth),
+        ) if named(Gap::Dialog) => Some(Turn::Waiting),
         (hook, _) => hook,
     }
 }
@@ -230,6 +234,29 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         assert!(turns.reread("claude-code", "s1"), "its file went");
         assert!(turns.sessions().is_empty());
+    }
+
+    /// A harness that said it is ready, then shows a dialog of its own: with
+    /// the gap named, Sense's reading of the dialog makes the pane wait for
+    /// its person; without it, the hook decides.
+    #[test]
+    fn a_dialog_after_ready_waits_for_the_person_where_the_harness_names_it() {
+        use weft_core::signal::Gap;
+        use weft_sense::SurfaceState::*;
+        let still = GAP_QUIET;
+        for hook in [Turn::Ready, Turn::TurnEnded] {
+            for read in [WaitingPermission, WaitingQuestion, WaitingTrustOrAuth] {
+                let turn = pane_turn(Some(hook), Some(read), still, &[Gap::Dialog]);
+                assert_eq!(turn, Some(Turn::Waiting), "{hook:?} {read:?}");
+                assert_eq!(pane_turn(Some(hook), Some(read), still, &[]), Some(hook));
+            }
+            let idle = pane_turn(Some(hook), Some(IdleReady), still, &[Gap::Dialog]);
+            assert_eq!(idle, Some(hook), "no dialog");
+        }
+        let moving = GAP_QUIET - std::time::Duration::from_millis(1);
+        let drawing =
+            pane_turn(Some(Turn::Ready), Some(WaitingTrustOrAuth), moving, &[Gap::Dialog]);
+        assert_eq!(drawing, Some(Turn::Ready), "a screen still drawing says nothing yet");
     }
 
     #[test]

@@ -19,6 +19,17 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skills {
     pub invoke: String,
+    /// How it names a skill of Fab7's `rf` plugin, where the harness puts a
+    /// plugin's name before its skills'; else as `invoke`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+}
+
+impl Skills {
+    /// What the person would type to call the `rf` plugin's skill `name`.
+    pub fn plugin(&self, name: &str) -> String {
+        self.plugin.as_deref().unwrap_or(&self.invoke).replace("{name}", name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,18 +415,26 @@ pub mod fixture {
 #[cfg(test)]
 mod tests {
 
-    /// Each harness file says how a step names a skill, and nothing of where
-    /// its skills or MCP servers live: those are the harness's own.
+    /// Each harness file says how a step names a skill and how it names one
+    /// of Fab7's `rf` plugin, and nothing of where its skills or MCP servers
+    /// live: those are the harness's own.
     #[test]
-    fn each_harness_file_says_only_how_a_step_names_a_skill() {
-        for id in ["claude-code", "codex", "antigravity", "grok"] {
+    fn each_harness_file_says_only_how_a_skill_is_named() {
+        let plugin = [
+            ("claude-code", "/rf:weave"),
+            ("codex", "$rf:weave"),
+            ("antigravity", "/rf:weave"),
+            ("grok", "/weave"),
+        ];
+        for (id, weave) in plugin {
             let h = Harness::of(id, &fixture::file(id)).expect(id);
             let skills = h.skills.unwrap_or_else(|| panic!("{id} has no [skills]"));
             assert!(skills.invoke.contains("{name}"), "{id}: {}", skills.invoke);
+            assert_eq!(skills.plugin("weave"), weave, "{id}");
             let file = fixture::file(id);
             assert!(file.get("mcp").is_none(), "{id} has an [mcp]");
             let keys: Vec<&String> = file["skills"].as_object().unwrap().keys().collect();
-            assert_eq!(keys, ["invoke"], "{id}");
+            assert_eq!(keys, ["invoke", "plugin"], "{id}");
         }
     }
 

@@ -32,10 +32,10 @@ pub fn run(args: &[String], at: &Where, here: &Path, out: &mut impl Write) -> i3
     code
 }
 
-const USAGE: &str = "weft ask <agent> [--from SRC] [--after ITEM] TEXT | weft ready --item ITEM TEXT | \
-                     weft propose --file DIFF | \
-                     weft weave [--item ITEM | --step STEP | start|stop|check|test NAME | \
-                     new NAME [--template T | --self] [--yes]]";
+const USAGE: &str = "weft ask <agent> [--from SRC] [--after ITEM [--build PLAN]] [TEXT] | \
+                     weft ready --item ITEM TEXT | weft propose --file DIFF | \
+                     weft weave [--item ITEM | --step STEP | making | \
+                     start|stop|check|test|status NAME | new NAME [--template T | --self] [--yes]]";
 
 fn usage() -> (String, String) {
     ("usage".into(), USAGE.into())
@@ -48,18 +48,24 @@ fn parse(args: &[String], here: &Path) -> Result<WeaveVerb, (String, String)> {
     let text = |rest: &[&str]| Some(rest.join(" ")).filter(|t| !t.trim().is_empty());
     Ok(match words.as_slice() {
         ["ask", agent, rest @ ..] => {
-            let (mut from, mut after, mut words) = (None, None, Vec::new());
+            let (mut from, mut after, mut build, mut words) = (None, None, None, Vec::new());
             let mut rest = rest.iter();
             while let Some(word) = rest.next() {
                 let mut value = || rest.next().map(|v| v.to_string()).ok_or_else(usage);
                 match *word {
                     "--from" => from = Some(value()?),
                     "--after" => after = Some(value()?),
+                    "--build" => build = Some(value()?),
                     _ => words.push(*word),
                 }
             }
-            let text = text(&words).ok_or_else(usage)?;
-            WeaveVerb::Ask { agent: agent.to_string(), from, after, text }
+            // A Build says what it builds: its words may be left out.
+            let text = match (text(&words), &build) {
+                (Some(text), _) => text,
+                (None, Some(plan)) if after.is_some() => format!("Build {plan}."),
+                _ => return Err(usage()),
+            };
+            WeaveVerb::Ask { agent: agent.to_string(), from, after, text, build }
         }
         ["ready", "--item", item, rest @ ..] => {
             WeaveVerb::Ready { item: item.to_string(), text: text(rest).ok_or_else(usage)? }
@@ -77,6 +83,8 @@ fn parse(args: &[String], here: &Path) -> Result<WeaveVerb, (String, String)> {
         ["weave", "stop", name] => WeaveVerb::Stop { folder, name: name.to_string() },
         ["weave", "check", name] => WeaveVerb::Check { folder, name: name.to_string() },
         ["weave", "test", name] => WeaveVerb::Test { folder, name: name.to_string() },
+        ["weave", "status", name] => WeaveVerb::Status { folder, name: name.to_string() },
+        ["weave", "making"] => WeaveVerb::Making,
         ["weave", "new", name, rest @ ..] => {
             let (mut template, mut self_lead, mut write) = (None, false, false);
             let mut rest = rest.iter();
@@ -144,6 +152,7 @@ mod tests {
             from: Some("board:1".into()),
             after: None,
             text: "Reply OK.".into(),
+            build: None,
         };
         assert_eq!(ask, Ok(want));
         let next = parsed(&["ask", "helper", "--after", "ask_1", "Again."]);
@@ -152,15 +161,30 @@ mod tests {
             from: None,
             after: Some("ask_1".into()),
             text: "Again.".into(),
+            build: None,
         };
         assert_eq!(next, Ok(want));
+        let build = parsed(&["ask", "builder", "--after", "ask_1", "--build", "plans/p.md"]);
+        let want = WeaveVerb::Ask {
+            agent: "builder".into(),
+            from: None,
+            after: Some("ask_1".into()),
+            text: "Build plans/p.md.".into(),
+            build: Some("plans/p.md".into()),
+        };
+        assert_eq!(build, Ok(want), "a Build's words may be left out");
+        assert_eq!(parsed(&["weave", "making"]), Ok(WeaveVerb::Making));
+        let status = parsed(&["weave", "status", "demo"]);
+        assert_eq!(status, Ok(WeaveVerb::Status { folder: "/work".into(), name: "demo".into() }));
         let ready = parsed(&["ready", "--item", "ask_1", "Done."]);
         assert_eq!(ready, Ok(WeaveVerb::Ready { item: "ask_1".into(), text: "Done.".into() }));
         let step = parsed(&["weave", "--step", "ask_2"]);
         assert_eq!(step, Ok(WeaveVerb::State { item: None, step: Some("ask_2".into()) }));
         let start = parsed(&["weave", "start", "demo"]);
         assert_eq!(start, Ok(WeaveVerb::Start { folder: "/work".into(), name: "demo".into() }));
-        for wrong in [&["ask", "helper"][..], &["ready", "ask_1", "x"], &["weave", "go"], &["ask"]]
+        let no_item = &["ask", "builder", "--build", "plans/p.md"][..];
+        for wrong in
+            [&["ask", "helper"][..], &["ready", "ask_1", "x"], &["weave", "go"], &["ask"], no_item]
         {
             assert_eq!(parsed(wrong), Err("usage".into()), "{wrong:?}");
         }

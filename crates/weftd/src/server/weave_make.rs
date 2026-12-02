@@ -1,0 +1,322 @@
+//! Making a team with the person's own agent: Weft opens their harness in a
+//! pane and types it the `weave` skill, which interviews them and writes the
+//! team's folder. A new team is a draft until the person saves it; Test runs
+//! one round of it, and Save starts it, or has the running team take the
+//! change. What a making pane made is shown beside it, in its weave's view.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use super::typing::Typing;
+use super::weave::{home_of, read_folder_problems};
+use super::{Answer, Session};
+
+/// How often a making pane's folders are read again while it works.
+const READ_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A pane Weft opened with the `weave` skill.
+pub(super) struct Making {
+    pub pane: u32,
+    /// The team it changes; none for a new team.
+    pub change: Option<String>,
+    /// Each weave folder's files when it opened, by weave: the one it
+    /// changes, or, for a new team, every folder there was.
+    pub before: BTreeMap<String, Vec<(String, String)>>,
+    /// When its folders were last read.
+    pub read: std::time::Instant,
+    /// The running team it changes was stopped for a test round: it runs
+    /// again, as it was, unless the change is saved.
+    pub stopped: bool,
+}
+
+impl Making {
+    /// The team it makes or changes, once its folder is there: a new team's
+    /// is the first folder that was not there when it opened.
+    fn weave(&self, names: &[&String]) -> Option<String> {
+        match &self.change {
+            Some(name) => Some(name.clone()),
+            None => {
+                names.iter().find(|n| !self.before.contains_key(n.as_str())).map(|n| n.to_string())
+            }
+        }
+    }
+}
+
+impl Session {
+    /// `weave make`: the person's agent on `harness`, in a new pane, typed
+    /// the `weave` skill as that harness names a skill. Its first prompt is
+    /// the skill alone, so the person's first line names the pane.
+    pub(super) fn make_weave(
+        &mut self,
+        client: u64,
+        folder: &Path,
+        harness: &str,
+        change: Option<String>,
+    ) -> Answer {
+        let root = match &change {
+            Some(name) => match home_of(folder, name) {
+                Some(root) => root,
+                None => {
+                    let why =
+                        format!("no .fab7/weaves/{name}/team.md in {} or above", folder.display());
+                    return Answer::No("unknown_weave", why);
+                }
+            },
+            None => folder.to_path_buf(),
+        };
+        let at = self.project_at(root);
+        let root = self.projects[at].root.clone();
+        let Some(h) = self.projects[at].harnesses.find(harness) else {
+            return Answer::No("unknown_harness", format!("no harness {harness} here"));
+        };
+        let skill = h.skills.as_ref().map_or_else(|| "weave".into(), |s| s.plugin("weave"));
+        let names: Vec<String> = match &change {
+            Some(name) => vec![name.clone()],
+            None => self.projects[at].weave_shown.folders.keys().cloned().collect(),
+        };
+        let before = names
+            .into_iter()
+            .map(|n| {
+                let files = super::weave_setup::folder_files(&root, &n);
+                (n, files)
+            })
+            .collect();
+        let Some(pane) = self.start_for(client, at, harness) else {
+            return Answer::No("not_started", format!("Weft could not start {harness}"));
+        };
+        let mut send = super::weave::typed_into(pane, "make", &skill);
+        (send.id, send.what) = (format!("weave-make-{pane}"), "weave: the weave skill".into());
+        self.type_it(at, send, Typing::Started);
+        let read = std::time::Instant::now();
+        let making = Making { pane, change: change.clone(), before, read, stopped: false };
+        self.projects[at].making.push(making);
+        self.tell_weaves(at);
+        Answer::Ok(json!({"pane": pane, "change": change}))
+    }
+
+    /// `weft weave making`, from a pane: what Weft opened it to make.
+    pub(super) fn making_of(&self, pane: Option<u32>, token: Option<&str>) -> Answer {
+        match self.making_by(pane, token) {
+            Some(Making { change: Some(name), .. }) => {
+                Answer::Ok(json!({"kind": "change", "weave": name}))
+            }
+            Some(_) => Answer::Ok(json!({"kind": "new"})),
+            None => Answer::No("not_making", "Weft did not open this pane to make a team".into()),
+        }
+    }
+
+    /// The making of the pane a call came from, its token proving it.
+    fn making_by(&self, pane: Option<u32>, token: Option<&str>) -> Option<&Making> {
+        pane.zip(token.filter(|t| !t.is_empty())).and_then(|(pane, token)| {
+            self.projects.iter().filter(|p| !p.closed).find_map(|p| {
+                p.panes.iter().find(|s| s.map.pane == pane && s.token == token)?;
+                p.making.iter().find(|m| m.pane == pane)
+            })
+        })
+    }
+
+    /// The making of a weave of project `at`, once its folder is there.
+    pub(super) fn making_of_weave(&self, at: usize, name: &str) -> Option<usize> {
+        let p = &self.projects[at];
+        let names: Vec<&String> = p.weave_shown.folders.keys().collect();
+        p.making.iter().position(|m| m.weave(&names).as_deref() == Some(name))
+    }
+
+    /// `weft weave status`: a weave as clients are shown it, its folder read
+    /// now.
+    pub(super) fn weave_status(&mut self, folder: &Path, name: &str) -> Answer {
+        let Some(root) = home_of(folder, name) else {
+            let why = format!("no .fab7/weaves/{name}/team.md in {} or above", folder.display());
+            return Answer::No("unknown_weave", why);
+        };
+        let at = self.project_at(root);
+        self.read_weave(at, name);
+        let views = self.weave_views(at);
+        match views.into_iter().find(|v| v["weave"] == name) {
+            Some(view) => Answer::Ok(view),
+            None => Answer::No("unknown_weave", format!("no weave {name} here")),
+        }
+    }
+
+    /// Save: a new team, or a draft, starts as its folder reads; a change is
+    /// the running team's from its next step, or, once the team was stopped
+    /// for a test round, it starts again with it. A test round ends first.
+    /// The pane stays the person's.
+    pub(super) fn apply_making(&mut self, client: u64, folder: &Path, pane: u32) -> Answer {
+        let Some((at, m)) = self.making_at(folder, pane) else {
+            return Answer::No("not_making", format!("pane {pane} is making no team"));
+        };
+        let p = &self.projects[at];
+        let names: Vec<&String> = p.weave_shown.folders.keys().collect();
+        let Some(name) = p.making[m].weave(&names) else {
+            return Answer::No("nothing_made", "no team's folder is written yet".into());
+        };
+        let harnesses: Vec<String> = p.harnesses.iter().map(|h| h.name.clone()).collect();
+        let read = match read_folder_problems(&p.root, &name, &harnesses) {
+            Ok(read) => read,
+            Err(problems) => {
+                let problems = super::weave_setup::problems_json(&problems);
+                return Answer::No("weave_unreadable", json!(problems).to_string());
+            }
+        };
+        let root = p.root.clone();
+        let starts = p.making[m].change.is_none() || p.making[m].stopped || is_draft(&root, &name);
+        self.stop_round(at, &name);
+        let running = self.projects[at].weaves.iter().position(|w| w.name == name);
+        let answer = match (starts, running) {
+            (true, _) => {
+                let _ = std::fs::remove_file(draft_file(&root, &name));
+                self.run_weave(client, at, read, false)
+            }
+            (false, Some(w)) => {
+                let running = &mut self.projects[at].weaves[w];
+                // Triggers that changed start their periods again.
+                if running.folder.team.on != read.team.on {
+                    (running.next, running.last, running.failing) = Default::default();
+                }
+                running.folder = read;
+                super::weave::keep(&root, running);
+                Answer::Ok(json!({}))
+            }
+            // A stopped team keeps the change for when it starts.
+            (false, None) => Answer::Ok(json!({})),
+        };
+        let Answer::Ok(_) = answer else { return answer };
+        self.projects[at].making.remove(m);
+        self.read_weave(at, &name);
+        self.tell_weaves(at);
+        Answer::Ok(json!({"weave": name, "applied": true}))
+    }
+
+    /// Delete: a draft's folder and state go. Only a draft: a team that was
+    /// saved is the person's to take out by hand.
+    pub(super) fn delete_weave(&mut self, folder: &Path, name: &str) -> Answer {
+        let Some(root) = home_of(folder, name) else {
+            let why = format!("no .fab7/weaves/{name}/team.md in {} or above", folder.display());
+            return Answer::No("unknown_weave", why);
+        };
+        if !is_draft(&root, name) {
+            return Answer::No("not_a_draft", format!("{name} was saved: it is no draft"));
+        }
+        let at = self.project_at(root);
+        self.stop_round(at, name);
+        let root = self.projects[at].root.clone();
+        let gone = std::fs::remove_dir_all(root.join(".fab7/weaves").join(name))
+            .and_then(|()| std::fs::remove_dir_all(root.join(".fab7/weft/weave").join(name)));
+        if let Err(e) = gone {
+            return Answer::No("not_written", format!("{name}: {e}"));
+        }
+        self.read_weaves(at);
+        self.tell_weaves(at);
+        Answer::Ok(json!({"weave": name, "deleted": true}))
+    }
+
+    /// The project and the making of this pane there.
+    fn making_at(&self, folder: &Path, pane: u32) -> Option<(usize, usize)> {
+        let root = weft_core::state::normalize_project_path(folder);
+        self.projects.iter().enumerate().filter(|(_, p)| !p.closed).find_map(|(at, p)| {
+            let inside = root.starts_with(&p.root);
+            Some((at, p.making.iter().position(|m| m.pane == pane).filter(|_| inside)?))
+        })
+    }
+
+    /// While a pane makes a team, its folders are read again every few
+    /// seconds, so the team shows beside it as it is written. A new team is
+    /// a draft from its first file until it is saved.
+    pub(super) fn read_making(&mut self, at: usize) {
+        let now = std::time::Instant::now();
+        let p = &mut self.projects[at];
+        if !p.making.iter().any(|m| now.duration_since(m.read) >= READ_EVERY) {
+            return;
+        }
+        for m in &mut p.making {
+            m.read = now;
+        }
+        self.read_weaves(at);
+        let p = &self.projects[at];
+        let names: Vec<&String> = p.weave_shown.folders.keys().collect();
+        for m in p.making.iter().filter(|m| m.change.is_none()) {
+            if let Some(name) = m.weave(&names) {
+                mark_draft(&p.root, &name);
+            }
+        }
+    }
+
+    /// A making pane that exited makes nothing more: what it wrote stays,
+    /// its test round ends, and a running team stopped for that round runs
+    /// again as it was.
+    pub(super) fn making_exited(&mut self, at: usize, pane: u32) {
+        let Some(m) = self.projects[at].making.iter().position(|m| m.pane == pane) else {
+            return;
+        };
+        let p = &self.projects[at];
+        let names: Vec<&String> = p.weave_shown.folders.keys().collect();
+        let name = p.making[m].weave(&names);
+        let making = self.projects[at].making.remove(m);
+        let Some(name) = name else { return };
+        self.stop_round(at, &name);
+        if let Some(files) = making.before.get(&name).filter(|_| making.stopped) {
+            let harnesses: Vec<String> =
+                self.projects[at].harnesses.iter().map(|h| h.name.clone()).collect();
+            if let Ok(folder) = super::weave_setup::read_files(&name, files, &harnesses) {
+                let _ = self.run_weave(super::weave::NOBODY.0, at, folder, false);
+            }
+        }
+        self.tell_weaves(at);
+    }
+
+    /// What a weave's view shows of the pane making it: which pane, a new
+    /// team or a change, each file new or changed, whether Test and Save may
+    /// go (the folder reads), and whether its test round is at work.
+    pub(super) fn making_view(&self, at: usize, name: &str, view: &Value) -> Option<Value> {
+        let p = &self.projects[at];
+        let names: Vec<&String> = p.weave_shown.folders.keys().collect();
+        let m = p.making.iter().find(|m| m.weave(&names).as_deref() == Some(name))?;
+        let now = super::weave_setup::folder_files(&p.root, name);
+        let was: BTreeMap<&str, &str> = m
+            .before
+            .get(name)
+            .map(|files| files.iter().map(|(f, t)| (f.as_str(), t.as_str())).collect())
+            .unwrap_or_default();
+        let mut files = serde_json::Map::new();
+        for (file, text) in &now {
+            match was.get(file.as_str()) {
+                None => _ = files.insert(file.clone(), "new".into()),
+                Some(old) if old != text => _ = files.insert(file.clone(), "changed".into()),
+                Some(_) => {}
+            }
+        }
+        for file in was.keys().filter(|f| !now.iter().any(|(n, _)| n == *f)) {
+            files.insert(file.to_string(), "gone".into());
+        }
+        let ready =
+            view["problems"].as_array().is_none_or(Vec::is_empty) && !view["team"].is_null();
+        // At work until its lead says its work ready, or a card says it stuck.
+        let round = p.weaves.iter().find(|w| w.name == name && w.trial);
+        let testing = round.is_some_and(|w| !w.tested && w.cards.is_empty());
+        let kind = if m.change.is_some() { "change" } else { "new" };
+        Some(json!({"pane": m.pane, "kind": kind, "files": files, "ready": ready,
+                    "testing": testing}))
+    }
+}
+
+/// The file that says a weave is a draft: made by a pane, never saved.
+fn draft_file(root: &Path, name: &str) -> PathBuf {
+    root.join(".fab7/weft/weave").join(name).join("draft")
+}
+
+fn mark_draft(root: &Path, name: &str) {
+    let file = draft_file(root, name);
+    if !file.exists()
+        && let Some(dir) = file.parent()
+    {
+        let _ = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&file, ""));
+    }
+}
+
+/// Whether a weave is a draft: it never runs but for a test round.
+pub(super) fn is_draft(root: &Path, name: &str) -> bool {
+    draft_file(root, name).exists()
+}

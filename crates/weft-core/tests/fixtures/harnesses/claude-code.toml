@@ -65,10 +65,16 @@ session = "session_id"
 # A hook that ends a turn has the agent's last reply.
 said = "last_assistant_message"
 workspace = "cwd"
+# `dialog`: it can show a dialog of its own after it says it is ready (a hooks
+# review, a folder's trust, a server's approval); Sense reading one there
+# makes the pane wait for its person.
+gaps = ["dialog"]
 prompt = [
   "prompt",
   { file = "transcript_path", newest = true, last = { type = "attachment", "attachment.type" = "goal_status" }, field = "attachment.condition" },
 ]
+# A long paste reaches the prompt hook between `<pasted_content id="…">` tags.
+unwrap = ["pasted_content"]
 tool = "tool_name"
 command = "tool_input.command"
 on = [
@@ -123,3 +129,4 @@ effort = ["--effort", "{effort}"]
 
 [skills]   # how a step names a skill
 invoke = "/{name}"
+plugin = "/rf:{name}"   # a skill of Fab7's rf plugin

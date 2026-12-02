@@ -28,12 +28,15 @@ mod config;
 mod jobs;
 mod judges;
 mod login;
+mod marking;
 mod offers;
+mod prepare;
 mod remote;
 mod screens;
 mod skip;
 mod typing;
 mod weave;
+mod weave_make;
 mod weave_setup;
 
 use typing::*;
@@ -222,6 +225,9 @@ struct Project {
     /// The works whose Eval RingFrame is opening now, by root Ask: a second
     /// Eval of one is refused until the first has opened or failed.
     opening: std::collections::HashSet<String>,
+    /// Evals held while their work's agent marks data and output, each
+    /// opened when that agent's turn ends.
+    marking: Vec<marking::Marking>,
     /// The sessions judges ran here, which are no agent of the person's:
     /// `.fab7/weft/judges.json`.
     judged: std::collections::HashSet<String>,
@@ -249,6 +255,8 @@ struct Project {
     gap: Option<String>,
     asked: std::time::Instant,
     asking: bool,
+    /// The person's pick of it is being made ready.
+    preparing: bool,
     /// Closed: no window had it open and none of its agents was running when
     /// the last one left. Its place in the list stays, so every other
     /// project keeps its number; the next window to open its path gets a new
@@ -257,12 +265,16 @@ struct Project {
     /// Reopened after an unclean end, at this time: kept open
     /// with no window until someone acts in it or dismisses it.
     reopened: Option<i64>,
+    /// Its teams that ran when an earlier daemon ended are yet to run again.
+    resume: bool,
     /// Which files an Eval here should skip, as the read check last found.
     skip: skip::Skip,
     /// The weaves whose lead runs here.
     weaves: Vec<weave::Running>,
     /// What clients are shown of every weave here, running or not.
     weave_shown: weave::Shown,
+    /// The panes Weft opened with the `weave` skill.
+    making: Vec<weave_make::Making>,
 }
 
 impl Project {
@@ -874,10 +886,15 @@ fn typed_into(into: Option<&Elsewhere>, w: &Waiting) -> Option<u32> {
     }
 }
 
-/// RingFrame set up here, as `ringframe init` would, or what it still needs; and
-/// why an Ask could not finish here. Both reach RingFrame: never on the run loop.
-fn set_up_and_gap(root: &Path) -> (Option<weft_core::workspace::Needs>, Option<String>) {
-    (crate::ringframe::set_up(root), workspace_gap(root))
+/// RingFrame set up here, as `ringframe init` would, the folder prepared
+/// first when it has no Git and `prepare` says so, or what it still needs;
+/// and why an Ask could not finish here. Both reach RingFrame: never on the
+/// run loop.
+fn set_up_and_gap(
+    root: &Path,
+    prepare: Option<(&jobs::Jobs, usize)>,
+) -> (Option<weft_core::workspace::Needs>, Option<String>) {
+    (prepare::set_up(root, prepare), workspace_gap(root))
 }
 
 /// Whether an Ask could finish here at all, asked of RingFrame.
@@ -1309,7 +1326,15 @@ impl Session {
                 Wake::Built { client, call_id, project, pane, built, job } => {
                     let (answer, ended) = match built {
                         Ok(built) if !self.projects[project].closed => {
-                            (self.stage(project, pane, *built), Ok(()))
+                            let staged = self.stage(project, pane, *built);
+                            // An Eval a team's setting started: Weft says yes.
+                            if (client, call_id) == weave::ON_ITS_OWN
+                                && let Answer::Ok(v) = &staged
+                                && let Some(id) = v["pending"].as_str()
+                            {
+                                self.yes_on_its_own(project, id);
+                            }
+                            (staged, Ok(()))
                         }
                         Ok(_) => (Answer::no_project(), Err("the project closed".into())),
                         Err(why) => (Answer::No("refused", why.clone()), Err(why)),
@@ -1415,7 +1440,7 @@ impl Session {
                     }
                     let answer = match opened {
                         Ok(eval_id) => {
-                            job.now(3);
+                            job.to("step.starting_readers");
                             self.seat_judges(project, client, &eval_id, &debate.stage, Some(job));
                             Answer::nothing()
                         }
@@ -1771,6 +1796,27 @@ impl Session {
         self.stage(at, pane, built)
     }
 
+    /// A run's Eval with no one's yes, as a team's `auto_eval` says: staged as
+    /// the person's would be, then said yes to by Weft. False when it cannot
+    /// start; the person is then asked as before.
+    pub(super) fn eval_on_its_own(&mut self, at: usize, unit: &str) -> bool {
+        let on =
+            On { unit: Some(unit), pane: None, text: None, eval: None, start: None, draft: None };
+        !matches!(self.act(weave::ON_ITS_OWN, at, "eval", on), Answer::No(..))
+    }
+
+    /// Weft's yes to an Eval it staged on its own.
+    fn yes_on_its_own(&mut self, at: usize, pending: &str) {
+        let Some(i) = self.projects[at].waiting.iter().position(|w| w.id == pending) else {
+            return;
+        };
+        let mut w = self.projects[at].waiting.remove(i);
+        self.clients.broadcast(at, &Out::Resolved { id: pending.to_string(), yes: true });
+        if let Some(debate) = w.eval.take() {
+            let _ = self.evaluate(weave::ON_ITS_OWN, at, debate);
+        }
+    }
+
     /// Put an Eval's one dialog in front of everyone watching. It types into
     /// no pane: its judges are sessions of their own.
     fn stage_eval(
@@ -1823,14 +1869,21 @@ impl Session {
 
     /// The person said yes to an Eval: open it through RingFrame, off the run
     /// loop, then start its judges; one already gathered is judged at once.
-    fn evaluate(
+    fn evaluate(&mut self, call: (u64, u64), at: usize, debate: crate::acts::Debate) -> Answer {
+        self.evaluate_with(call, at, debate, None)
+    }
+
+    /// The same, told on `job` when its work's agent marked data and output
+    /// first: its job's first steps were that marking.
+    fn evaluate_with(
         &mut self,
         (client, call_id): (u64, u64),
         at: usize,
         debate: crate::acts::Debate,
+        job: Option<jobs::Handle>,
     ) -> Answer {
         if let Some(eval_id) = debate.open.clone() {
-            self.seat_judges(at, client, &eval_id, &debate.stage, None);
+            self.seat_judges(at, client, &eval_id, &debate.stage, job);
             return Answer::nothing();
         }
         let work = debate.unit.ask_id.clone();
@@ -1847,15 +1900,11 @@ impl Session {
             ..Default::default()
         };
         let title = self.harness_title(at, &reader);
-        let steps = vec![
-            jobs::step("step.reading_change", &[], Some("files")),
-            jobs::step("step.dividing", &[], None),
-            jobs::step("step.preparing_readers", &[], None),
-            jobs::step("step.starting_readers", &[("harness", &title)], Some("readers")),
-            jobs::step("step.waiting_ready", &[("agent", &title)], Some("readers")),
-        ];
-        let job = self.jobs.begin("eval_open", on, Some(at), Some((client, call_id)), steps);
-        job.now(0);
+        let job = job.unwrap_or_else(|| {
+            let steps = marking::open_steps(&title);
+            self.jobs.begin("eval_open", on, Some(at), Some((client, call_id)), steps)
+        });
+        job.to("step.reading_change");
         let project = &self.projects[at];
         let stage = weft_core::eval_stages::agents(&debate.stage);
         let (root, over, tx) = (project.root.clone(), project.ringframe.clone(), self.tx.clone());
@@ -1876,7 +1925,7 @@ impl Session {
                 use ringframe::api::OpenStep;
                 match p.step {
                     OpenStep::Changes => {
-                        job.now(0);
+                        job.to("step.reading_change");
                         if p.total > 0 {
                             job.count(p.done as u64, Some(p.total as u64));
                             if p.untracked > 0 {
@@ -1884,8 +1933,8 @@ impl Session {
                             }
                         }
                     }
-                    OpenStep::Windows => job.now(1),
-                    OpenStep::Brief => job.now(2),
+                    OpenStep::Windows => job.to("step.dividing"),
+                    OpenStep::Brief => job.to("step.preparing_readers"),
                 }
             };
             // RingFrame runs in this thread: should it panic, the open still
@@ -2459,12 +2508,19 @@ impl Session {
             }
             self.recheck(at);
             self.type_what_started(at);
+            self.type_marks(at);
+            self.type_again(at);
             self.nothing_received(at);
             self.look_at_judges(at);
             self.close_idle_weave_panes(at);
             self.wake_weaves(at);
             self.find_stalls(at);
+            self.find_asking(at);
+            if std::mem::take(&mut self.projects[at].resume) {
+                self.resume_weaves(at);
+            }
             self.offer_improvements(at);
+            self.read_making(at);
             self.tell_weaves(at);
             if self.projects[at].ledger.refresh() {
                 let board = self.board_of(at);
@@ -2499,7 +2555,22 @@ impl Session {
         p.asking = true;
         let (tx, root) = (self.tx.clone(), p.root.clone());
         std::thread::spawn(move || {
-            let (setup, gap) = set_up_and_gap(&root);
+            let (setup, gap) = set_up_and_gap(&root, None);
+            let _ = tx.send(Wake::Workspace { project: at, setup, gap });
+        });
+    }
+
+    /// The person's pick of a folder: made ready off the run loop when it
+    /// has no Git, told on its job, then asked again what it needs. Once
+    /// at a time.
+    fn prepare(&mut self, at: usize) {
+        let p = &mut self.projects[at];
+        if std::mem::replace(&mut p.preparing, true) {
+            return;
+        }
+        let (tx, root, jobs) = (self.tx.clone(), p.root.clone(), self.jobs.clone());
+        std::thread::spawn(move || {
+            let (setup, gap) = set_up_and_gap(&root, Some((&jobs, at)));
             let _ = tx.send(Wake::Workspace { project: at, setup, gap });
         });
     }
@@ -2513,7 +2584,7 @@ impl Session {
         gap: Option<String>,
     ) {
         let Some(p) = self.projects.get_mut(at) else { return };
-        (p.asking, p.asked) = (false, std::time::Instant::now());
+        (p.asking, p.asked, p.preparing) = (false, std::time::Instant::now(), false);
         if p.setup == setup && p.gap == gap {
             return;
         }
@@ -2761,6 +2832,7 @@ impl Session {
                     due: Vec::new(),
                     benches: Vec::new(),
                     opening: Default::default(),
+                    marking: Vec::new(),
                     judged,
                     unseated,
                     turns,
@@ -2777,11 +2849,14 @@ impl Session {
                     gap: None,
                     asked: std::time::Instant::now(),
                     asking: false,
+                    preparing: false,
                     closed: false,
                     reopened: None,
+                    resume: true,
                     skip: Default::default(),
                     weaves: Vec::new(),
                     weave_shown: Default::default(),
+                    making: Vec::new(),
                 });
                 let at = self.projects.len() - 1;
                 // A map a daemon before this one left names panes that are gone.
@@ -2936,7 +3011,7 @@ impl Session {
                 self.projects[at].asking = true;
                 let (tx, root) = (self.tx.clone(), self.projects[at].root.clone());
                 std::thread::spawn(move || {
-                    let (setup, gap) = set_up_and_gap(&root);
+                    let (setup, gap) = set_up_and_gap(&root, None);
                     let project = at;
                     let _ = tx.send(Wake::Opened { client, call_id, project, raw, setup, gap });
                 });
@@ -3122,6 +3197,10 @@ impl Session {
                     },
                 );
             }
+            Call::EvalCancel { work } => {
+                let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
+                return Ok(self.cancel_marking(at, &work));
+            }
             Call::SkipCheck => {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
                 self.check_skip(at, Some((client, call_id)));
@@ -3187,7 +3266,7 @@ impl Session {
                     }
                 }
             }
-            Call::Resolve { pending, yes, to, start } => {
+            Call::Resolve { pending, yes, to, start, mark } => {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
                 // Taken, not read: whoever answers first answers for everyone,
                 // and a second answer finds nothing to answer.
@@ -3222,6 +3301,10 @@ impl Session {
                 }
                 let root = self.projects[at].root.clone();
                 if let Some(debate) = w.eval.take() {
+                    if mark {
+                        let reads = w.reads.take();
+                        return Ok(self.mark_then_eval((client, call_id), at, debate, reads));
+                    }
                     return Ok(self.evaluate((client, call_id), at, debate));
                 }
                 if let Some(eval_id) = w.stop.take() {
@@ -3268,6 +3351,10 @@ impl Session {
                 // Closed once the answer is sent: closing ends this client's
                 // connection to it.
                 self.dismissed = Some(at);
+            }
+            Call::Prepare => {
+                let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
+                self.prepare(at);
             }
             Call::Shutdown => {
                 // The person's stop: the next daemon opens nothing again.

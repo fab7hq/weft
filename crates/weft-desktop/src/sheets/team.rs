@@ -1,16 +1,17 @@
 //! A team's screen (cards 20.1, 20.7, 20.8): its head, what needs the
-//! person, the team's picture and its work; and the pieces its settings and
-//! New team share.
+//! person, its rows and its work; a draft's (card 20.10): its head, Delete
+//! and Change, and its rows alone; its Settings (card 20.11); and the rows
+//! the panel beside a making pane draws too.
 
 use std::path::Path;
 
-use weft_core::words::word;
+use weft_core::words::{fill, word};
 
 use super::SheetProps;
-use crate::action::{Action, Focus, TeamAct};
-use crate::gpui::{Element, div, palette, textarea_el};
-use crate::team::{Node, Row, RowAct, Standing, Team, Tone};
-use crate::team_edit::TeamField;
+use crate::action::{Action, Focus, TeamAct, TeamSetting};
+use crate::gpui::{Element, div, palette, svg_el, textarea_el};
+use crate::team::{Line, Row, RowAct, Rows, Standing, Start, Team, Tone, Under};
+use crate::team_lines::{Look, PAGE, PANEL};
 
 /// The team the daemon last said, as its screen shows it.
 pub(super) fn model(props: &SheetProps, project: &Path, weave: &str) -> Option<Team> {
@@ -30,10 +31,11 @@ pub(super) fn colour(tone: Tone) -> &'static str {
         Tone::Muted => palette::MUTED,
         Tone::Teal => palette::TEAL,
         Tone::Amber => palette::AMBER,
+        Tone::Faint => palette::DIM,
     }
 }
 
-/// A button as the team's cards draw it: 32 px in a row, 34 in a foot.
+/// A button as the team's cards draw it: 32 px in a row, 38 in a foot.
 pub(super) fn btn(
     layer: impl Into<String>,
     label: &str,
@@ -41,7 +43,7 @@ pub(super) fn btn(
     primary: bool,
     foot: bool,
 ) -> Element {
-    let (h, pad, font) = if foot { (34, 16, 14) } else { (32, 14, 13) };
+    let (h, pad, font) = if foot { (38, 18, 15) } else { (32, 14, 13) };
     let el = div()
         .layer(layer)
         .on_click(act)
@@ -84,20 +86,6 @@ pub(super) fn boxed(layer: &str, rows: Vec<Element>) -> Element {
     list
 }
 
-/// A row's two lines: what it is, and what about.
-pub(super) fn lab(title: &str, about: Option<(&str, &'static str)>) -> Element {
-    let mut col = div()
-        .flex_1()
-        .style("min-width", "0px")
-        .flex_col()
-        .gap(2)
-        .child(div().font_size(15).text(title.to_string()));
-    if let Some((about, colour)) = about.filter(|(a, _)| !a.is_empty()) {
-        col = col.child(div().font_size(13).color(colour).text(about.to_string()));
-    }
-    col
-}
-
 /// One line that ends in an ellipsis when it does not fit.
 fn line(text: impl Into<String>) -> Element {
     div()
@@ -107,115 +95,188 @@ fn line(text: impl Into<String>) -> Element {
         .text(text)
 }
 
-/// The lead or an agent: its name, its app and its state.
-/// Its box opens it. `stacked`, its state has a line of its own under the
-/// app, as New team draws the team it makes.
-pub(super) fn node(n: &Node, width: Option<u32>, stacked: bool) -> Element {
-    let border = if n.waits() {
-        palette::AMBER_BORDER
-    } else if n.lead {
-        palette::BLUE_BORDER
-    } else {
-        palette::LINE
+pub(super) fn small(text: impl Into<String>, colour: &'static str) -> Element {
+    line(text).font_mono().font_size(11).color(colour)
+}
+
+/// A row's name: in the accent with ↗ when a click opens its pane, or when a
+/// change touched it; faint while its agent is not written, or outside a
+/// test round.
+fn name(l: &Line) -> Element {
+    let colour = match l {
+        _ if l.missing || l.faint => palette::DIM,
+        _ if l.pane.is_some() || l.changed => palette::BLUE_BORDER,
+        _ => palette::TEXT,
     };
-    let mut name =
-        div().flex_row().gap(4).items_baseline().child(div().font_weight(600).text(n.name.clone()));
-    if n.panes > 1 && !n.lead {
-        name = name.child(div().color(palette::MUTED).text(format!("×{}", n.panes)));
-    }
-    let mut d = div()
+    let mut el = div()
         .flex_row()
         .gap(4)
+        .items_baseline()
         .style("min-width", "0px")
-        .child(line(n.app.clone()).font_mono().font_size(11).color(palette::MUTED));
-    let state = n
-        .state
-        .as_ref()
-        .map(|(state, tone)| line(state.clone()).font_mono().font_size(11).color(colour(*tone)));
-    let mut under = None;
-    match state {
-        Some(state) if stacked => under = Some(state),
-        Some(state) => {
-            d = d
-                .child(div().font_mono().font_size(11).color(palette::MUTED).text("·"))
-                .child(state);
-        }
-        None => {}
+        .font_size(14)
+        .color(colour)
+        .child(line(l.name.clone()));
+    if l.pane.is_some() {
+        el = el.child(div().shrink_0().font_size(12).text("↗"));
     }
-    let el = div()
-        .layer(format!("node {}", n.name))
-        .on_click(TeamAct::Agent(n.name.clone()))
-        .flex_col()
-        .gap(2)
-        .pad(7, 10)
-        .style("min-width", "0px")
-        .bg(palette::SURFACE_ALT)
-        .border(border)
-        .font_size(13)
-        .child(name)
-        .child(d)
-        .children(under);
-    match width {
-        Some(w) => el.w(w).shrink_0(),
-        None => el.flex_1(),
+    el
+}
+
+/// A row's app line: faint while its agent is not written, in the accent
+/// when a change touched it; in the panel, its note after it.
+fn app_line(l: &Line, note: bool) -> Element {
+    let colour = match l {
+        _ if l.changed => palette::BLUE_BORDER,
+        _ if l.missing => palette::DIM,
+        _ => palette::MUTED,
+    };
+    let said = match l.note.as_ref().filter(|_| note) {
+        Some(n) => format!("{} · {n}", l.app),
+        None => l.app.clone(),
+    };
+    small(said, colour)
+}
+
+fn state(l: &Line) -> Element {
+    match &l.state {
+        Some((said, tone)) => small(said.clone(), colour(*tone)),
+        None => div(),
     }
 }
 
-/// The team's picture: what starts its work, its lead, and its agents two
-/// by two; a team of one agent has no lead. `stacked`: each state on a line
-/// of its own ([`node`]).
-pub(super) fn picture(team: &Team, stacked: bool) -> Element {
-    let mut starts = div().layer("what starts work").w(160).shrink_0().flex_col().gap(6);
-    for s in &team.starts {
-        let colour = if s.failed { palette::AMBER } else { palette::MUTED };
-        starts = starts.child(
-            div()
-                .flex_col()
-                .gap(2)
-                .pad(7, 10)
-                .bg(palette::SURFACE_ALT)
-                .border(if s.failed { palette::AMBER_BORDER } else { palette::LINE })
-                .font_size(13)
-                .child(div().text(s.label.clone()))
-                .child(line(s.when.clone()).font_mono().font_size(11).color(colour)),
-        );
+/// A team's rows, on its page or, with `panel`, beside a making pane: the
+/// lines and dots in their gutter, each row's name, app, state and note,
+/// then what starts the team. A click on a row with a pane puts it in front.
+/// On its page, what needs the person sits under the row or the trigger it
+/// is about, the lines going on beside it.
+pub(super) fn rows(
+    project: &Path,
+    rows: &Rows,
+    starts: &[Start],
+    panel: bool,
+    accent: bool,
+    needs: Option<(&SheetProps, &[Row])>,
+) -> Element {
+    let look: Look = if panel { PANEL } else { PAGE };
+    let under = |at: Under| -> Vec<Element> {
+        let Some((props, needs)) = needs else { return Vec::new() };
+        let lines = match at {
+            Under::Line(i) => crate::team_lines::crossing(rows, look, i),
+            _ => Vec::new(),
+        };
+        needs.iter().filter(|r| r.under == Some(at)).map(|r| item(props, r, &lines, look)).collect()
+    };
+    let mut list = div().layer("rows").self_stretch().flex_col();
+    // A row with nothing to sit under: first, before every row.
+    if let Some((props, needs)) = needs {
+        for r in needs.iter().filter(|r| r.under.is_none()) {
+            list = list.child(item(props, r, &[], look));
+        }
     }
-    let arrow = || div().shrink_0().font_mono().color(palette::DIM).text("──▶");
-    let mut pic = div()
-        .layer("team diagram")
+    for (i, l) in rows.lines.iter().enumerate() {
+        let slice = crate::team_lines::slice(rows, look, i);
+        let gutter = div()
+            .w(look.gutter as u32)
+            .h(look.row as u32)
+            .shrink_0()
+            .child(svg_el(slice).w(look.gutter as u32).h(look.row as u32));
+        let mut row = div()
+            .layer(format!("line {}", l.name))
+            .self_stretch()
+            .h(look.row as u32)
+            .flex_row()
+            .items_center()
+            .child(gutter);
+        row = if panel {
+            let col = div().flex_1().style("min-width", "0px").flex_col().gap(2);
+            row.child(col.child(name(l)).child(app_line(l, true)))
+                .child(div().shrink_0().style("padding", "0 12px").child(state(l)))
+        } else {
+            let note = l.note.clone().unwrap_or_default();
+            row.child(div().w(150).shrink_0().child(name(l)))
+                .child(div().w(290).shrink_0().child(app_line(l, false)))
+                .child(div().w(150).shrink_0().child(state(l)))
+                .child(div().flex_1().style("min-width", "0px").child(small(note, palette::MUTED)))
+        };
+        if let Some(pane) = l.pane {
+            row = row.on_click(TeamAct::OpenPane { project: project.to_path_buf(), pane });
+        }
+        list = list.child(row);
+        list = list.children(under(Under::Line(i)));
+    }
+    let mut team = div()
+        .layer("team rows")
+        .self_stretch()
+        .flex_col()
+        .bg(palette::SURFACE)
+        .border(palette::LINE)
+        .child(between(list));
+    if !starts.is_empty() {
+        let mut foot = div()
+            .layer("starts")
+            .self_stretch()
+            .flex_row()
+            .style("flex-wrap", "wrap")
+            .gap(6)
+            .pad(8, if panel { 12 } else { 14 })
+            .border_top(palette::LINE);
+        for (i, s) in starts.iter().enumerate() {
+            if i > 0 {
+                foot = foot.child(small("·", palette::DIM));
+            }
+            let c = match s.failed {
+                true => palette::AMBER,
+                false if accent => palette::BLUE_BORDER,
+                false => palette::DIM,
+            };
+            foot = foot.child(small(s.said.clone(), c));
+        }
+        team = team.child(foot);
+        for i in 0..starts.len() {
+            team = team.children(under(Under::Start(i)));
+        }
+    }
+    team
+}
+
+/// A list's children with a line between each.
+fn between(list: Element) -> Element {
+    let mut list = list;
+    let children = std::mem::take(&mut list.children);
+    let n = children.len();
+    for (i, c) in children.into_iter().enumerate() {
+        list = list.child(if i + 1 < n { c.border_bottom(palette::LINE) } else { c });
+    }
+    list
+}
+
+/// A section's head: its label and, where what needs the person first sits,
+/// how many and Dismiss all.
+fn section(label: &str, team: &Team, here: bool) -> Element {
+    let mut head = div()
         .self_stretch()
         .flex_row()
         .items_center()
-        .gap(12)
-        .pad(14, 14)
-        .bg(palette::SURFACE)
-        .border(palette::LINE)
-        .child(starts)
-        .child(arrow());
-    match &team.lead {
-        Some(lead) => {
-            let mut grid =
-                div().layer("agents").flex_1().style("min-width", "0px").flex_col().gap(6);
-            for pair in team.agents.chunks(2) {
-                let mut row = div().self_stretch().flex_row().gap(6);
-                for a in pair {
-                    row = row.child(node(a, None, stacked));
-                }
-                if pair.len() == 1 {
-                    row = row.child(div().flex_1());
-                }
-                grid = grid.child(row);
-            }
-            pic = pic.child(node(lead, Some(200), stacked)).child(arrow()).child(grid);
-        }
-        None => {
-            for a in &team.agents {
-                pic = pic.child(node(a, Some(220), stacked));
-            }
-            pic = pic.child(div().flex_1());
-        }
+        .gap(10)
+        .style("padding", "16px 0 8px")
+        .child(
+            div()
+                .flex_1()
+                .font_mono()
+                .font_size(11)
+                .font_weight(600)
+                .color(palette::DIM)
+                .text(label.to_string()),
+        );
+    if here && !team.needs_you.is_empty() {
+        let count = crate::team::need_count(team.needs_you.len());
+        head = head.child(small(format!("■ {count}"), palette::AMBER).font_size(12)).children(
+            team.dismiss_all.then(|| {
+                btn("btn Dismiss all", word("team.dismiss_all"), TeamAct::DismissAll, false, false)
+            }),
+        );
     }
-    pic
+    head
 }
 
 /// The team's screen.
@@ -230,14 +291,26 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         .style("padding", "16px 24px");
     let Some(team) = model(props, project, weave) else { return pane };
     let (mark, said, tone) = match team.standing {
+        _ if team.draft => ("○", word("team.draft"), palette::DIM),
         Standing::Working => ("●", word("team.working"), palette::TEAL),
         Standing::WaitsForYou => ("■", word("team.waits"), palette::AMBER),
         Standing::Stopped => ("○", word("team.stopped"), palette::DIM),
     };
-    let stop_or_start = if team.running {
-        btn("btn Stop", word("team.stop"), TeamAct::Stop, false, false)
-    } else {
-        btn("btn Start", word("act.start"), TeamAct::Start, false, false)
+    let b = |layer: &str, key: &str, act: TeamAct| btn(layer, word(key), act, false, false);
+    // A draft never runs: it is deleted or changed.
+    let acts = match (team.draft, team.running) {
+        (true, _) => vec![
+            b("btn Delete", "team.delete", TeamAct::Delete),
+            b("btn Change", "team.change", TeamAct::Change),
+        ],
+        (false, running) => vec![
+            b("btn Change", "team.change", TeamAct::Change),
+            b("btn Settings", "team.settings", TeamAct::Settings),
+            match running {
+                true => b("btn Stop", "team.stop", TeamAct::Stop),
+                false => b("btn Start", "act.start", TeamAct::Start),
+            },
+        ],
     };
     let head = div()
         .layer("team head")
@@ -253,105 +326,160 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
                 .flex_col()
                 .gap(2)
                 .child(div().font_size(18).font_weight(600).text(team.title.clone()))
-                .child(div().font_size(13).color(palette::MUTED).text(team.head())),
+                .child(div().font_size(13).color(palette::MUTED).text(team.does.clone())),
         )
         .child(
             div().shrink_0().font_mono().font_size(12).color(tone).text(format!("{mark} {said}")),
         )
-        .child(btn("btn Settings", word("team.settings"), TeamAct::Settings, false, false))
-        .child(stop_or_start);
-    let mut pane = pane.child(head);
-    if !team.rows.is_empty() {
-        let label = div()
-            .self_stretch()
-            .flex_row()
-            .gap(6)
-            .style("padding", "16px 0 6px")
-            .font_mono()
-            .font_size(11)
-            .font_weight(600)
-            .color(palette::DIM)
-            .child(div().color(palette::AMBER).text("■"))
-            .child(div().text(word("team.needs_you_label")));
-        let rows = team.rows.iter().map(|r| needs_you_row(props, r)).collect();
-        pane = pane.child(label).child(boxed("needs you", rows));
+        .children(acts);
+    let pane = pane.child(head);
+    if team.draft {
+        let team_rows = rows(project, &team.rows, &team.starts, false, false, None);
+        return pane.child(eyebrow(word("team.team_label"), 16)).child(team_rows);
     }
-    pane = pane.child(eyebrow(word("team.team_label"), 16)).child(picture(&team, false));
+    let team_rows =
+        rows(project, &team.rows, &team.starts, false, false, Some((props, &team.needs_you)));
+    // The count and Dismiss all head the section where the first of them sits.
+    let in_team = team.needs_you.iter().any(|r| !matches!(r.under, Some(Under::Work(_))));
+    let mut pane = pane.child(section(word("team.team_label"), &team, in_team)).child(team_rows);
     if !team.work.is_empty() {
-        let rows = team
-            .work
-            .iter()
-            .map(|w| {
-                div()
-                    .layer(format!("work {}", w.title))
-                    .self_stretch()
-                    .h(36)
-                    .flex_row()
-                    .items_center()
-                    .gap(12)
-                    .style("padding", "0 14px")
-                    .font_size(14)
-                    .child(line(w.title.clone()).flex_1())
-                    .child(
-                        div()
-                            .shrink_0()
-                            .font_mono()
-                            .font_size(12)
-                            .color(palette::DIM)
-                            .text(w.agent.clone()),
-                    )
-                    .child(
-                        div()
-                            .shrink_0()
-                            .w(80)
-                            .style("text-align", "right")
-                            .font_mono()
-                            .font_size(12)
-                            .color(colour(w.tone))
-                            .text(w.status.clone()),
-                    )
-            })
-            .collect();
-        pane = pane.child(eyebrow(word("team.work_label"), 16)).child(boxed("work", rows));
+        let mut list = Vec::new();
+        for (i, w) in team.work.iter().enumerate() {
+            list.push(work_row(w));
+            let here = team.needs_you.iter().filter(|r| r.under == Some(Under::Work(i)));
+            list.extend(here.map(|r| item(props, r, &[], PAGE).style("margin-left", "24px")));
+        }
+        pane = pane
+            .child(section(word("team.work_label"), &team, !in_team))
+            .child(boxed("work", list));
     }
     pane
 }
 
-/// A NEEDS YOU row: its two lines and its acts; Edit and Change open its
-/// field, with Cancel and Send.
-fn needs_you_row(props: &SheetProps, r: &Row) -> Element {
-    let open = props.team.open.as_ref().filter(|(id, _)| *id == r.id);
-    let mut first = div().self_stretch().flex_row().items_center().gap(10);
-    first = match r.acts.contains(&RowAct::ReadPlan) {
-        // A plan's second line reads it.
-        true => first.child(
+/// A work: its title and what was last decided of it, its agent, how it
+/// stands over when it started.
+fn work_row(w: &crate::team::Work) -> Element {
+    let main = div()
+        .flex_1()
+        .style("min-width", "0px")
+        .flex_col()
+        .gap(3)
+        .child(line(w.title.clone()))
+        .children(w.said.clone().map(|said| line(said).font_size(13).color(palette::MUTED)));
+    let right = div()
+        .shrink_0()
+        .flex_col()
+        .w(120)
+        .gap(3)
+        .style("text-align", "right")
+        .font_mono()
+        .font_size(12)
+        .child(div().color(colour(w.tone)).text(w.status.clone()))
+        .child(div().font_size(11).color(palette::DIM).text(w.when.clone()));
+    div()
+        .layer(format!("work {}", w.title))
+        .self_stretch()
+        .flex_row()
+        .gap(12)
+        .pad(9, 14)
+        .font_size(14)
+        .child(main)
+        .child(
             div()
-                .flex_1()
-                .style("min-width", "0px")
-                .flex_col()
-                .gap(2)
-                .child(div().font_size(15).text(r.title.clone()))
-                .child(
-                    div()
-                        .layer("read the plan")
-                        .on_click(TeamAct::Row { act: RowAct::ReadPlan, id: r.id.clone() })
-                        .font_size(13)
-                        .color(palette::BLUE_BORDER)
-                        .text(word("team.read_plan").to_string()),
-                ),
-        ),
-        false => first.child(lab(&r.title, Some((&r.about, palette::MUTED)))),
+                .shrink_0()
+                .w(110)
+                .style("text-align", "right")
+                .font_mono()
+                .font_size(12)
+                .color(palette::DIM)
+                .text(w.agent.clone()),
+        )
+        .child(right)
+}
+
+fn act_btn(act: RowAct, id: &str) -> Element {
+    let on = TeamAct::Row { act, id: id.to_string() };
+    let (key, primary) = match act {
+        RowAct::Send => ("act.send", true),
+        RowAct::Eval => ("act.eval", true),
+        RowAct::Accept => ("team.accept", true),
+        RowAct::Restart => ("team.restart", true),
+        RowAct::Open => ("team.open", false),
+        RowAct::Edit => ("team.edit", false),
+        RowAct::Drop | RowAct::DropProposal => ("team.drop", false),
+        RowAct::Dismiss | RowAct::Show | RowAct::Work => ("team.dismiss", false),
     };
-    let row = div().layer(format!("row {}", r.id)).self_stretch().flex_col().gap(10).pad(10, 14);
-    if open.is_some() {
-        let field = textarea_el(Focus::Team(TeamField::Row))
+    btn(format!("btn {}", word(key)), word(key), on, primary, false)
+}
+
+/// What needs the person, under what it is about: the lines that go on
+/// past it in its gutter, then its two lines (what, and when and about) and
+/// its actions in fixed places, the main one and ✕; opened, a staged step's
+/// words or a change's diff, and what it offers then. Edit opens the step's
+/// words, with Cancel and Send.
+fn item(props: &SheetProps, r: &Row, lines: &[(f32, bool)], look: Look) -> Element {
+    let mut gutter =
+        div().w(look.gutter as u32).shrink_0().self_stretch().style("position", "relative");
+    for (x, _) in lines {
+        gutter = gutter.child(
+            div()
+                .style("position", "absolute")
+                .style("left", format!("{}px", x - 0.75))
+                .style("top", "0")
+                .style("bottom", "0")
+                .style("width", "1.5px")
+                .bg(palette::DIM),
+        );
+    }
+    let body = item_body(props, r);
+    let mut row = div().layer(format!("row {}", r.id)).self_stretch().flex_row();
+    if let Some(click) = r.click {
+        row = row.on_click(TeamAct::Row { act: click, id: r.id.clone() });
+    }
+    match r.under {
+        // Under a work: indented by its list, no gutter.
+        Some(Under::Work(_)) => row.child(body),
+        _ => row.child(gutter).child(body),
+    }
+}
+
+fn item_body(props: &SheetProps, r: &Row) -> Element {
+    let editing = props.team.open.as_deref() == Some(r.id.as_str());
+    let about = div()
+        .flex_row()
+        .gap(8)
+        .items_baseline()
+        .style("min-width", "0px")
+        .child(div().shrink_0().font_mono().font_size(11).color(palette::DIM).text(r.when.clone()))
+        .children((!r.about.is_empty()).then(|| {
+            let about = r.about.split_whitespace().collect::<Vec<_>>().join(" ");
+            line(about).font_size(13).color(palette::MUTED)
+        }));
+    let lab = div()
+        .flex_1()
+        .style("min-width", "0px")
+        .flex_col()
+        .gap(2)
+        .child(line(r.title.clone()).font_size(14))
+        .child(about);
+    let mut first = div().self_stretch().flex_row().items_center().gap(8).child(lab);
+    let body = div()
+        .flex_1()
+        .style("min-width", "0px")
+        .flex_col()
+        .gap(10)
+        .style("padding", "8px 14px 8px 12px")
+        .style("border-left", format!("2px solid {}", palette::AMBER_BORDER))
+        .bg(palette::SURFACE_ALT);
+    if editing {
+        let field = textarea_el(Focus::TeamRow)
             .layer("change")
             .self_stretch()
             .pad(9, 12)
             .bg(palette::TERMINAL_BG)
             .border(palette::BLUE_BORDER)
             .font_size(14)
-            .text(props.team.fields.row.text().to_string());
+            .text(props.team.row.text().to_string());
         let acts = div()
             .self_stretch()
             .flex_row()
@@ -359,52 +487,108 @@ fn needs_you_row(props: &SheetProps, r: &Row) -> Element {
             .justify_end()
             .child(btn("btn Cancel", word("act.cancel"), TeamAct::CloseRow, false, false))
             .child(btn("btn Send", word("act.send"), TeamAct::SendRow, true, false));
-        return row.child(first).child(field).child(acts);
+        return body.child(first).child(field).child(acts);
     }
-    for act in &r.acts {
-        let id = r.id.clone();
-        let on = TeamAct::Row { act: *act, id };
-        let el = match act {
-            RowAct::ReadPlan => continue,
-            RowAct::Drop | RowAct::DropProposal => {
-                btn("btn Drop", word("team.drop"), on, false, false)
-            }
-            RowAct::Edit => btn("btn Edit", word("team.edit"), on, false, false),
-            RowAct::Send => btn("btn Send", word("act.send"), on, true, false),
-            RowAct::Eval => btn("btn Eval", word("act.eval"), on, false, false),
-            RowAct::Seal => btn("btn Seal", word("act.seal"), on, false, false),
-            RowAct::Change => btn("btn Change", word("team.change"), on, false, false),
-            RowAct::Build => btn("btn Build", word("team.build"), on, true, false),
-            RowAct::Accept => btn("btn Accept", word("team.accept"), on, true, false),
-            RowAct::StartAgain => btn("btn Start again", word("team.start_again"), on, true, false),
-            RowAct::Open => btn("btn Open", word("team.open"), on, false, false),
-            RowAct::SeeChange | RowAct::Dismiss => {
-                let key = if *act == RowAct::Dismiss { "team.dismiss" } else { "team.see_change" };
-                div()
-                    .layer(format!("link {}", word(key)))
-                    .on_click(on)
-                    .shrink_0()
-                    .font_size(13)
-                    .color(palette::MUTED)
-                    .text(word(key).to_string())
-            }
-        };
-        first = first.child(el);
-    }
-    let mut row = row.child(first);
-    if props.team.shown.as_deref() == Some(r.id.as_str()) {
-        row = row.child(
+    // The main action and ✕ each in their own place, kept when absent, so
+    // every row's buttons line up.
+    let main = match r.button {
+        Some(a) => act_btn(a, &r.id).w(96).justify_center(),
+        None => div().w(96).shrink_0(),
+    };
+    let x = match r.dismiss {
+        true => {
+            let on = TeamAct::Row { act: RowAct::Dismiss, id: r.id.clone() };
             div()
-                .layer("the change")
-                .self_stretch()
-                .pad(8, 12)
-                .bg(palette::TERMINAL_BG)
+                .layer("btn ✕")
+                .on_click(on)
+                .shrink_0()
+                .w(32)
+                .h(32)
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .bg(palette::SURFACE)
                 .border(palette::LINE)
-                .font_mono()
-                .font_size(12)
+                .font_size(14)
                 .color(palette::MUTED)
-                .text(r.text.clone()),
-        );
+                .text("✕")
+        }
+        false => div().w(32).shrink_0(),
+    };
+    first = first.child(main).child(x);
+    let mut body = body.child(first);
+    if props.team.shown.as_deref() == Some(r.id.as_str()) {
+        let text = div()
+            .layer("shown")
+            .self_stretch()
+            .pad(8, 12)
+            .bg(palette::TERMINAL_BG)
+            .border(palette::LINE)
+            .font_mono()
+            .font_size(12)
+            .color(palette::MUTED)
+            .text(r.text.clone());
+        let more = div().self_stretch().flex_row().gap(10).justify_end();
+        body = body.child(text).child(more.children(r.more.iter().map(|a| act_btn(*a, &r.id))));
     }
-    row
+    body
+}
+
+/// A team's Settings (card 20.11): whether its run's Eval starts on its
+/// own, and whether it learns from Seals. A switch says the team's own
+/// setting; a click sets it the other way.
+pub(super) fn render_settings(props: &SheetProps, project: &Path, weave: &str) -> Element {
+    let page = div()
+        .layer("team settings")
+        .flex_1()
+        .self_stretch()
+        .flex_col()
+        .style("min-width", "0px")
+        .style("overflow-y", "auto")
+        .style("padding", "16px 24px");
+    let Some(team) = model(props, project, weave) else { return page };
+    let back = div().layer("settings back").self_stretch().flex_row().justify_end().child(
+        div()
+            .on_click(TeamAct::Show { project: project.to_path_buf(), weave: weave.to_string() })
+            .font_size(15)
+            .color(palette::BLUE_BORDER)
+            .text(format!("‹ {}", team.title)),
+    );
+    let switch = |setting: TeamSetting, on: bool, label: &str, about: &str| {
+        super::settings::switch(
+            label,
+            TeamAct::Switch(setting),
+            label,
+            about,
+            super::settings::toggle(on, false),
+        )
+        .style("padding", "11px 0")
+        .border_bottom(palette::LINE)
+    };
+    let col = div()
+        .w(600)
+        .flex_col()
+        .gap(4)
+        .child(
+            div()
+                .font_size(18)
+                .font_weight(600)
+                .text(fill("team.settings_title", &[("team", &team.title)])),
+        )
+        .child(div().font_size(13).color(palette::MUTED).text(word("team.settings_about")))
+        .child(eyebrow(word("team.after_each_run"), 20))
+        .child(switch(
+            TeamSetting::AutoEval,
+            team.auto_eval,
+            word("team.auto_eval"),
+            word("team.auto_eval_about"),
+        ))
+        .child(eyebrow(word("team.learning"), 20))
+        .child(switch(
+            TeamSetting::Learn,
+            team.learn,
+            word("team.learn"),
+            word("team.learn_about"),
+        ));
+    page.child(back).child(div().self_stretch().flex_row().justify_center().child(col))
 }

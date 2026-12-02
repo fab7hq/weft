@@ -28,7 +28,6 @@ use crate::daemon::{Again, ProjectClient};
 use crate::gpui::{Element, palette};
 use crate::keys::{self, Shortcut};
 use crate::panes_view::TabDrag;
-use crate::team_edit::TeamField;
 use crate::terminal_input::{self, Act, Button, Held};
 use crate::terminal_view::TerminalView;
 use crate::text_field::{Outcome, TextField};
@@ -42,7 +41,7 @@ fn field(app: &mut WeftDesktopApp, which: Focus) -> Option<&mut TextField> {
         Focus::Ask => app.ask_draft_mut(),
         Focus::Setting => app.setting_field_mut(),
         Focus::SealWords => app.seal_words_mut(),
-        Focus::Team(which) => Some(app.team.fields.get_mut(which)),
+        Focus::TeamRow => Some(&mut app.team.row),
         Focus::Terminal => None,
     }
 }
@@ -704,7 +703,7 @@ impl GpuiDesktopView {
                     guard.app.dispatch(action.clone());
                 }
                 let prompt = weft_core::words::word("desktop.pick.project");
-                return self.pick(true, prompt, cx, WeftDesktopApp::open_project_path);
+                return self.pick(true, prompt, cx, WeftDesktopApp::pick_project_path);
             }
             // A conversation's scroll is the window's; the terminal's is the app's.
             Action::Pane(PaneAct::ToEnd { project, pane }) => {
@@ -881,9 +880,7 @@ impl GpuiDesktopView {
                 Focus::Ask => guard.app.dispatch(SheetAct::SubmitAsk),
                 Focus::Setting => guard.app.dispatch(SheetAct::CommitSetting),
                 Focus::SealWords => guard.app.dispatch(crate::action::BarAct::SealNext),
-                Focus::Team(TeamField::Row) => guard.app.dispatch(TeamAct::SendRow),
-                Focus::Team(TeamField::Add) => guard.app.dispatch(TeamAct::CommitAdd),
-                Focus::Team(TeamField::Say) => guard.app.dispatch(TeamAct::SayIt),
+                Focus::TeamRow => guard.app.dispatch(TeamAct::SendRow),
                 _ => {}
             },
             // Escape leaves the field.
@@ -1021,15 +1018,8 @@ impl GpuiDesktopView {
             caret: parse_color(palette::TEXT),
             selection: parse_color("#388bfd55"),
             max_lines: if el.tag == "input"
-                && matches!(
-                    which,
-                    Focus::Search
-                        | Focus::Setting
-                        | Focus::SealWords
-                        | Focus::Team(
-                            TeamField::Does | TeamField::Add | TeamField::Repo | TeamField::Say
-                        )
-                ) {
+                && matches!(which, Focus::Search | Focus::Setting | Focus::SealWords)
+            {
                 1
             } else {
                 6

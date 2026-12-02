@@ -173,8 +173,9 @@ impl Session {
         (states, self.projects[at].index.rows.clone())
     }
 
-    /// Each pane's state, with the session index brought up to date.
-    pub(super) fn states_of(&mut self, at: usize) -> Vec<Option<Turn>> {
+    /// Each pane's turn as its harness's own signals say, Sense's reading
+    /// aside: none for a pane whose harness has said nothing yet.
+    pub(super) fn hook_states(&mut self, at: usize) -> Vec<Option<Turn>> {
         self.index_now(at);
         let p = &self.projects[at];
         let map: Vec<_> = p.panes.iter().map(|s| s.map.clone()).collect();
@@ -184,6 +185,13 @@ impl Session {
             .filter_map(|m| p.turns.session(&m.harness, &m.session.as_ref()?.session).cloned())
             .collect();
         crate::turns::pane_states(&map, &bound)
+    }
+
+    /// Each pane's state, with the session index brought up to date.
+    pub(super) fn states_of(&mut self, at: usize) -> Vec<Option<Turn>> {
+        let hooks = self.hook_states(at);
+        let p = &self.projects[at];
+        hooks
             .into_iter()
             .zip(p.panes.iter())
             .map(|(hook_turn, slot)| {
@@ -595,6 +603,17 @@ impl Session {
         self.states_of(at).get(i).copied().flatten()
     }
 
+    /// What says `pane` may be typed into: its harness's own word, its state
+    /// with Sense's reading, and whether it asks its person.
+    pub(super) fn signs(&mut self, at: usize, pane: u32) -> super::typing::Signs {
+        let Some(i) = self.projects[at].index_of(pane) else { return Default::default() };
+        let hook = self.hook_states(at).get(i).copied().flatten();
+        let read = self.states_of(at).get(i).copied().flatten();
+        let ok = |t| crate::turns::may_type(t).is_ok();
+        let asking = read == Some(Turn::Waiting);
+        super::typing::Signs { hook: ok(hook), read: ok(read), asking }
+    }
+
     /// Take a pane away. The agent is stopped if it is somehow still running:
     /// closing is the person saying they are done with it, and a pane nobody
     /// can see is a process nobody can stop. Every other pane keeps its id,
@@ -605,6 +624,8 @@ impl Session {
         let mut slot = p.panes.remove(index);
         slot.pane.stop();
         self.write_map(project);
+        // A pane making a team, closed: the team stays as written.
+        self.making_exited(project, pane);
         let panes = self.pane_infos(project);
         self.clients.broadcast(project, &Out::Panes { panes });
     }
@@ -782,7 +803,7 @@ impl Session {
                 // and folder: only its own signals move it. A hook from the
                 // harness's shared server names no pane, so for that session
                 // it is the pane's all the same.
-                let held = self.holder(&sent.session);
+                let held = self.holder(&sent.harness, &sent.session);
                 if held.is_some() && !sent.shared {
                     return;
                 }
@@ -871,6 +892,13 @@ impl Session {
             && matches!(sent.state.as_deref(), Some("turn_ended" | "ended"))
         {
             self.received_nothing(at, pane);
+        }
+        // A turn that ended in an agent marking data and output: its
+        // work's Eval opens.
+        if let (Some(at), Some(pane)) = (at, sent.pane)
+            && matches!(sent.state.as_deref(), Some("turn_ended" | "ended"))
+        {
+            self.mark_turn_ended(at, pane);
         }
         self.forwarders.send(&root, sent, answered);
     }
@@ -1000,7 +1028,7 @@ impl Session {
                 .join(&harness)
                 .join(format!("{session}.jsonl"))
         };
-        let held = self.holder(&session).map(|(at, _)| at);
+        let held = self.holder(&harness, &session).map(|(at, _)| at);
         let known = || self.projects.iter().position(|p| !p.closed && file(&p.root).exists());
         let Some(at) =
             held.or_else(known).or_else(|| self.began(&harness, &session, workspace.as_deref()))
@@ -1019,7 +1047,10 @@ impl Session {
             ..Default::default()
         };
         self.write_receipt(&root, &sent);
-        let holds = |s: &&Slot| s.map.session.as_ref().is_some_and(|b| b.session == session);
+        let holds = |s: &&Slot| {
+            s.map.harness == sent.harness
+                && s.map.session.as_ref().is_some_and(|b| b.session == session)
+        };
         let held_pane = self.projects[at].panes.iter().find(holds).map(|s| s.map.pane);
         let held_pane = held_pane.or_else(|| self.titled(at, &sent.harness, &session));
         if let Some(pane) = held_pane {
@@ -1036,6 +1067,7 @@ impl Session {
         if ended && let Some(pane) = held_pane {
             self.received_nothing(at, pane);
             self.judge_turn_ended(at, pane);
+            self.mark_turn_ended(at, pane);
         }
     }
 }
@@ -1053,11 +1085,15 @@ impl Session {
         Some(at)
     }
 
-    /// The open project and pane whose running agent holds `session`.
-    fn holder(&self, session: &str) -> Option<(usize, u32)> {
+    /// The open project and pane whose running agent of `harness` holds
+    /// `session`: a session's id is its harness's, and another harness may
+    /// use the same one.
+    fn holder(&self, harness: &str, session: &str) -> Option<(usize, u32)> {
         self.projects.iter().enumerate().filter(|(_, p)| !p.closed).find_map(|(at, p)| {
             let holds = |s: &&Slot| {
-                s.map.running && s.map.session.as_ref().is_some_and(|b| b.session == session)
+                s.map.running
+                    && s.map.harness == harness
+                    && s.map.session.as_ref().is_some_and(|b| b.session == session)
             };
             p.panes.iter().find(holds).map(|s| (at, s.map.pane))
         })

@@ -28,6 +28,8 @@ pub struct BottomBarProps<'a> {
     pub working: Option<&'a crate::waiting::Working>,
     /// What the machine would not do, until the person acts.
     pub failed: Option<&'a str>,
+    /// A team's page is in front: it has no Ask · Eval · Seal bar.
+    pub team_page: bool,
 }
 
 /// Who reads an Eval, picked in its dialog from every harness set up in the
@@ -42,6 +44,8 @@ pub struct ReadBy {
     pub open: bool,
     /// The dialog is being made again for the harness picked.
     pub staging: bool,
+    /// A large change is read all, not handled with the Eval.
+    pub read_all: bool,
 }
 
 /// The bar: what waits on the person, or the tree's acts.
@@ -115,6 +119,7 @@ pub fn render_bottom_bar(props: &BottomBarProps) -> Element {
             bar.children(said.map(|f| failed_sentence(f).self_stretch()))
         }
         BottomBarState::WhyNot { sentence } => render_tree_bar(props, Some(sentence.as_str())),
+        BottomBarState::None if props.team_page && props.failed.is_none() => div(),
         BottomBarState::None => render_tree_bar(props, props.failed),
     }
 }
@@ -219,11 +224,16 @@ fn render_staged_bar(
     let reads = data.as_ref().map(|d| &d["reads"]);
     // An Eval that ends where later work began reads this work's own change.
     let own = reads.is_some_and(|r| r["until"].is_object());
+    // A large change may be handled with the Eval, its work's agent typed
+    // into first: the dialog no longer says nothing is typed.
+    let large = reads.is_some_and(|r| r["large"] == true);
+    let typed_note = word("dialog.eval.nothing_typed");
     let lines: Vec<String> = staged
         .why
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
+        .filter(|l| !(large && *l == typed_note))
         .map(|l| own.then_some(l).and_then(own_change).unwrap_or_else(|| l.to_string()))
         .collect();
     let work = match lines.as_slice() {
@@ -241,10 +251,9 @@ fn render_staged_bar(
     };
     let work = work.map(|w| div().font_size(13).color(palette::MUTED).text(w.to_string()));
     // An Eval's dialog says what it will read; a large change, why in amber,
-    // and its yes reads "Eval anyway".
-    let large = reads.is_some_and(|r| r["large"] == true);
-    let anyway = weft_proto::Go { word: "reads.anyway".into(), warn: false };
-    let go = if large { Some(&anyway) } else { staged.go.as_ref() };
+    // and whether its work's agent marks data and output first.
+    let read_all = read_by.is_some_and(|r| r.read_all);
+    let go = staged.go.as_ref();
     asking_bar("Cancel / Send bar", accent)
         .child(
             div()
@@ -259,6 +268,7 @@ fn render_staged_bar(
         .children(read_by.filter(|_| typed.is_empty()).map(render_read_by))
         .children(reads.map(|r| render_reads(r, client.zone)))
         .children(reads.filter(|_| large).map(|r| render_large(r, client.zone)))
+        .children(reads.filter(|_| large && read_by.is_some()).map(|r| render_how(r, read_all)))
         .children(reads.and_then(|r| crate::skip_view::dialog(client, r)))
         .children(said.into_iter().map(|l| note(l, palette::MUTED)))
         .children(payload)
@@ -503,7 +513,57 @@ fn render_large(r: &serde_json::Value, zone: i64) -> Element {
             let said = fill("reads.large_where", &[("when", &when), ("folder", folder), ("n", &n)]);
             mono_in(said, folder)
         }))
-        .child(mono_in(word("reads.large_fix").to_string(), ".gitattributes"))
+}
+
+/// A large change's choice: handled with the Eval, its work's agent first
+/// marking data and output, or read all. Picked, never run: Eval runs it.
+fn render_how(r: &serde_json::Value, read_all: bool) -> Element {
+    let n = weft_core::words::count(n_of(&r["files"]) as usize);
+    let why = word("reads.mark_why").to_string();
+    let files: Vec<_> = [".gitattributes", ".gitignore"]
+        .into_iter()
+        .filter_map(|f| {
+            why.find(f).map(|at| (at..at + f.len(), Run { mono: true, ..Run::default() }))
+        })
+        .collect();
+    let row = |on: bool, name: &str, said: Element, all: bool| {
+        div()
+            .layer(format!("how {name}"))
+            .on_click(BarAct::ReadAll(all))
+            .flex_row()
+            .gap(12)
+            .items_center()
+            .pad(9, 12)
+            .bg(if on { palette::SELECTED_BG } else { palette::CANVAS })
+            .child(
+                div()
+                    .w(14)
+                    .h(14)
+                    .shrink_0()
+                    .style("border-radius", "7px")
+                    .bg(if on { palette::BLUE_BORDER } else { palette::CANVAS })
+                    .border(if on { palette::BLUE_BORDER } else { palette::DIM }),
+            )
+            .child(div().shrink_0().font_weight(if on { 600 } else { 500 }).text(word(name)))
+            .child(said.color(palette::MUTED))
+    };
+    div()
+        .layer("how to read it")
+        .self_stretch()
+        .flex_col()
+        .border(palette::LINE)
+        .style("border-radius", "4px")
+        .font_size(13)
+        .child(
+            row(!read_all, "reads.mark", rich(why.clone(), files), false)
+                .border_bottom(palette::LINE),
+        )
+        .child(row(
+            read_all,
+            "reads.read_all",
+            div().text(fill("reads.read_all_why", &[("n", &n)])),
+            true,
+        ))
 }
 
 /// A sentence in muted words with `path` in it set in mono, as a path is.

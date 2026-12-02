@@ -14,5 +14,6 @@ One question I ask.
 # When it is done
 A short answer with its sources, checked by the checker. Then `weft ready`.
 
-# Ask me when
-The sources disagree, or the question needs something you cannot read.
+# How to decide
+Sources that disagree: say so in the answer, with each side's source. A question that needs something no agent can
+read: say it ready with what could be answered and what could not.

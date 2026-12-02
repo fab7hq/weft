@@ -56,7 +56,10 @@ workspace = "cwd"
 # screen shows it (weft-rf-next ADR-0005; sense-d 0.1.1 reads its screens at
 # 0.995): Ctrl+C before the model's first token, which sends no
 # StopCancelled (grok 1.0.70, weft-turns-q04).
-gaps = ["interrupt"]
+# `dialog`: it can show a dialog of its own after it says it is ready (a hooks
+# review, a folder's trust, a server's approval); Sense reading one there
+# makes the pane wait for its person.
+gaps = ["interrupt", "dialog"]
 prompt = [
   "prompt",
   { file = "transcript_path", newest = true, last = { method = "_x.ai/session/update", "params.update.sessionUpdate" = "goal_updated" }, field = "params.update.objective" },
@@ -118,3 +121,4 @@ effort = ["--effort", "{effort}"]
 
 [skills]   # how a step names a skill
 invoke = "/{name}"
+plugin = "/{name}"   # a skill of Fab7's rf plugin

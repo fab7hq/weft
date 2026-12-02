@@ -13,6 +13,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::wrapped::Form;
+
 /// A harness file's `[signal]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Signal {
@@ -22,6 +24,10 @@ pub struct Signal {
     pub workspace: String,
     #[serde(default)]
     pub prompt: Option<Prompt>,
+    /// Tags the harness wraps a prompt's parts in, such as a long paste: a
+    /// prompt is forwarded without them, as it was typed.
+    #[serde(default, skip_serializing_if = "crate::wrapped::Chain::is_empty")]
+    pub unwrap: crate::wrapped::Chain,
     #[serde(default)]
     pub tool: Option<String>,
     #[serde(default)]
@@ -57,6 +63,9 @@ pub enum Gap {
     Permission,
     /// A failed model call: an error on screen ends the turn.
     Error,
+    /// A dialog of its own after it said it is ready (a hooks review, a
+    /// folder's trust, a server's approval): the pane waits for the person.
+    Dialog,
     /// A gap a later Weft names: read, and never acted on.
     #[serde(other)]
     Unknown,
@@ -387,7 +396,8 @@ impl Signal {
             .places()
             .iter()
             .filter_map(|place| match place {
-                Place::At(path) => text_at(payload, path).map(|text| Received { text, key: None }),
+                Place::At(path) => text_at(payload, path)
+                    .map(|text| Received { text: self.unwrap.plain(text), key: None }),
                 Place::InFile(f) => {
                     let file = text_at(payload, &f.file)?;
                     let (start, end) = tail(&file)?;
@@ -399,6 +409,7 @@ impl Signal {
                         let to = from + text[from..].find(close.as_str())?;
                         text = whole(&text[from..to])?;
                     }
+                    let text = self.unwrap.plain(text);
                     Some(Received { text, key: Some(format!("{file}:{}", start + at as u64)) })
                 }
             })
@@ -578,9 +589,17 @@ mod tests {
         }
     }
 
+    /// Any harness can show a dialog of its own after it said it is ready.
+    #[test]
+    fn every_harness_names_the_dialog_it_may_show_after_saying_ready() {
+        for name in ["claude-code", "codex", "antigravity", "grok"] {
+            assert!(signal(name).gaps.contains(&Gap::Dialog), "{name}");
+        }
+    }
+
     #[test]
     fn a_harness_names_its_gaps_and_one_this_weft_does_not_know_is_read_as_none() {
-        assert!(signal("claude-code").gaps.is_empty(), "its hooks report every move");
+        assert_eq!(signal("claude-code").gaps, [Gap::Dialog], "its hooks report every move");
         let mut table = file("claude-code")["signal"].clone();
         table["gaps"] = json!(["interrupt", "permission", "someday"]);
         let s = Signal::of(&table).expect("an unknown gap leaves the table readable");
@@ -767,6 +786,23 @@ mod tests {
         assert_eq!(f, Forward::Prompt { layers: vec![typed.to_string()] });
         let stopped = s.sent("claude-code", "Stop", &payload).unwrap();
         assert_eq!(forward(&stopped, &json!(null)), None, "a turn state is never forwarded");
+    }
+
+    /// A long paste comes back inside the harness's own tags: it is
+    /// forwarded as it was typed, so whatever compares it compares the words.
+    #[test]
+    fn a_pasted_prompt_is_forwarded_as_typed_without_its_harness_tags() {
+        let s = signal("claude-code");
+        let pasted = "\n\n<pasted_content id=\"f319\">\n[weave demo] 1 updates\n- scout finished\n\
+                      </pasted_content id=\"f319\">\n";
+        let payload = json!({"session_id": "s1", "cwd": "/w", "prompt": pasted});
+        let sent = s.sent("claude-code", "UserPromptSubmit", &payload).unwrap();
+        assert_eq!(sent.prompt.as_deref(), Some("[weave demo] 1 updates\n- scout finished"));
+        let typed =
+            "Is it fixed?\n\n<pasted_content id=\"3082\">\nlog\n</pasted_content id=\"3082\">";
+        let payload = json!({"session_id": "s1", "cwd": "/w", "prompt": typed});
+        let sent = s.sent("claude-code", "UserPromptSubmit", &payload).unwrap();
+        assert_eq!(sent.prompt.as_deref(), Some("Is it fixed?\n\nlog"), "a paste after words");
     }
 
     #[test]

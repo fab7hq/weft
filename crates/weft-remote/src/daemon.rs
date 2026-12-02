@@ -159,6 +159,8 @@ pub fn allowed(call: &Call) -> bool {
         // A device may send anyway only after weft remote said its agent is
         // not ready (protocol.rs).
         Call::Resolve { .. } => true,
+        // An Eval held while its work's agent marks data and output, dropped.
+        Call::EvalCancel { .. } => true,
         // A project reopened after an unclean end, dismissed.
         Call::Dismiss => true,
         // Which files an Eval should skip, checked again; and a line the
@@ -197,7 +199,7 @@ pub fn allowed(call: &Call) -> bool {
 }
 
 /// The person's answers to a weave's cards, by the card's id.
-pub const WEAVE_ACTS: [&str; 8] = [
+pub const WEAVE_ACTS: [&str; 9] = [
     "weave.send",
     "weave.edit",
     "weave.drop",
@@ -206,6 +208,7 @@ pub const WEAVE_ACTS: [&str; 8] = [
     "weave.accept",
     "weave.drop_proposal",
     "weave.dismiss",
+    "weave.dismiss_all",
 ];
 
 /// Whether a weave verb is the person's (start, stop, check, test, new and
@@ -220,6 +223,11 @@ pub fn persons_verb(verb: &weft_proto::WeaveVerb) -> bool {
             | V::Test { .. }
             | V::New { .. }
             | V::Save { .. }
+            | V::Settings { .. }
+            | V::Make { .. }
+            | V::Apply { .. }
+            | V::Delete { .. }
+            | V::Status { .. }
     )
 }
 
@@ -278,6 +286,7 @@ mod tests {
                     from: None,
                     after: None,
                     text: "go".into(),
+                    build: None,
                 },
             },
             Call::Weave {
@@ -403,7 +412,13 @@ mod tests {
                 after: None,
                 q: None,
             },
-            Call::Resolve { pending: "pnd_1".into(), yes: true, to: None, start: None },
+            Call::Resolve {
+                pending: "pnd_1".into(),
+                yes: true,
+                to: None,
+                start: None,
+                mark: false,
+            },
             Call::StartAgent {
                 harness: "sh".into(),
                 spec: "sh resume s".into(),

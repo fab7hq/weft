@@ -582,13 +582,9 @@ impl Session {
         if !seats.any(|s| s.held.as_ref().is_some_and(|h| h.to_type)) {
             return;
         }
-        let states = self.states_of(at);
-        let ready: HashMap<u32, bool> = self.projects[at]
-            .panes
-            .iter()
-            .zip(states)
-            .map(|(s, state)| (s.map.pane, crate::turns::may_type(state).is_ok()))
-            .collect();
+        let panes: Vec<u32> = self.projects[at].panes.iter().map(|s| s.map.pane).collect();
+        let ready: HashMap<u32, typing::Signs> =
+            panes.into_iter().map(|p| (p, self.signs(at, p))).collect();
         let tx = self.tx.clone();
         let p = &mut self.projects[at];
         for bench in &mut p.benches {
@@ -597,7 +593,7 @@ impl Session {
                 let Some(slot) = p.panes.iter_mut().find(|s| s.map.pane == seat.pane) else {
                     continue;
                 };
-                let ready = ready.get(&seat.pane).copied().unwrap_or(false);
+                let ready = ready.get(&seat.pane).copied().unwrap_or_default();
                 if !h.wait.over(ready, Some(&slot.pane)) {
                     continue;
                 }

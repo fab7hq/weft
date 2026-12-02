@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
+use crate::wrapped::Form;
+
 /// A harness file's `[conversation]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,10 +67,9 @@ pub struct TextRule {
     /// Optional open/close envelope markers around the message body.
     #[serde(default)]
     pub between: Option<[String; 2]>,
-    /// Tags the harness wraps parts of the text in: each open and close tag
-    /// is removed, and what it wraps is kept in its place.
+    /// Tags the harness wraps parts of the text in.
     #[serde(default)]
-    pub unwrap: Vec<String>,
+    pub unwrap: crate::wrapped::Chain,
 }
 
 /// Semantic entry classification from `weft-sense` Head 2.
@@ -290,7 +291,7 @@ impl Conversation {
                         .or_else(|| (!raw.trim_start().starts_with('<')).then_some(raw)),
                     None => Some(raw),
                 }?;
-                Some(r.unwrap.iter().fold(said, |s, tag| unwrapped(&s, tag)))
+                Some(r.unwrap.plain(said))
             });
             if let Some(said) = said.filter(|s| !s.is_empty()) {
                 let mentions =
@@ -374,37 +375,6 @@ impl Conversation {
 fn between_markers(text: &str, open: &str, close: &str) -> Option<String> {
     let rest = text.split_once(open)?.1;
     Some(rest.rsplit_once(close)?.0.to_string())
-}
-
-/// The text without `tag`'s open and close tags, attributes and all, and
-/// without the line break just inside each; trimmed when a tag was removed.
-fn unwrapped(text: &str, tag: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    let mut found = false;
-    while let Some(at) = rest.find('<') {
-        let after = &rest[at + 1..];
-        let closing = after.starts_with('/');
-        let name = after.strip_prefix('/').unwrap_or(after);
-        let is_tag = name.strip_prefix(tag).is_some_and(|r| {
-            r.starts_with(|c: char| c == '>' || c.is_whitespace()) && r.contains('>')
-        });
-        if !is_tag {
-            out.push_str(&rest[..=at]);
-            rest = after;
-            continue;
-        }
-        found = true;
-        let before = &rest[..at];
-        out.push_str(if closing { before.strip_suffix('\n').unwrap_or(before) } else { before });
-        let end = at + 1 + after.find('>').expect("checked") + 1;
-        rest = &rest[end..];
-        if !closing {
-            rest = rest.strip_prefix('\n').unwrap_or(rest);
-        }
-    }
-    out.push_str(rest);
-    if found { out.trim().to_string() } else { out }
 }
 
 fn explicit_exit_failure(snippet: &str) -> Option<bool> {

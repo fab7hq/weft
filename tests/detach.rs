@@ -520,14 +520,26 @@ fn a_staged_prompt_reaches_every_client_and_is_answered_once() {
 
     // The second client answers. The first is told, and its own answer finds
     // nothing left to answer.
-    two.send(Call::Resolve { pending: id_two.clone(), yes: true, to: None, start: None });
+    two.send(Call::Resolve {
+        pending: id_two.clone(),
+        yes: true,
+        to: None,
+        start: None,
+        mark: false,
+    });
     assert_eq!(one.wait_for_resolved(), (id_one.clone(), true));
     assert!(one.wait_for("ship the endpoint", 3).contains("ship the endpoint"), "typed once");
 
     // And the first client's own answer finds nothing left to answer, rather
     // than typing the prompt a second time.
     assert_eq!(
-        one.answer(Call::Resolve { pending: id_one, yes: true, to: None, start: None }),
+        one.answer(Call::Resolve {
+            pending: id_one,
+            yes: true,
+            to: None,
+            start: None,
+            mark: false
+        }),
         Err("gone".to_string())
     );
 
@@ -870,7 +882,7 @@ fn a_persons_send_is_typed_at_once_whatever_the_agents_state() {
 
     // A fresh agent that has said nothing yet: typed at once all the same.
     let id = stage(&mut c, "first-typed");
-    c.send(Call::Resolve { pending: id, yes: true, to: None, start: None });
+    c.send(Call::Resolve { pending: id, yes: true, to: None, start: None, mark: false });
     assert_eq!(c.wait_for_refusal(), None, "typed before the agent said anything");
     agent_says(&socket, &root, "codex", 0, "c1", "ready");
 
@@ -881,13 +893,13 @@ fn a_persons_send_is_typed_at_once_whatever_the_agents_state() {
     agent_says(&socket, &root, "codex", 0, "c1", "working");
     c.wait_for_state(Some(Turn::Working));
     let id = stage(&mut c, "busy-typed");
-    c.send(Call::Resolve { pending: id, yes: true, to: None, start: None });
+    c.send(Call::Resolve { pending: id, yes: true, to: None, start: None, mark: false });
     assert_eq!(c.wait_for_refusal(), None, "typed into a working agent");
 
     agent_says(&socket, &root, "codex", 0, "c1", "turn_ended");
     c.wait_for_state(Some(Turn::TurnEnded));
     let id = stage(&mut c, "now-typed");
-    c.send(Call::Resolve { pending: id, yes: true, to: None, start: None });
+    c.send(Call::Resolve { pending: id, yes: true, to: None, start: None, mark: false });
     assert_eq!(c.wait_for_refusal(), None);
 
     let mut stop = Client::attach(&socket, &root);
@@ -1044,7 +1056,7 @@ fn a_seal_names_its_units_eval_and_an_eval_acts_on_the_unit() {
         _ => None,
     });
     assert_eq!(pending.1, "Eval this work?");
-    c.send(Call::Resolve { pending: pending.0, yes: true, to: None, start: None });
+    c.send(Call::Resolve { pending: pending.0, yes: true, to: None, start: None, mark: false });
     std::thread::sleep(Duration::from_millis(600));
     let read = Call::Read {
         what: "history".into(),

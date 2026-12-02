@@ -1,15 +1,15 @@
 //! Setting a weave up: `weft weave check` says what is wrong with its
 //! folder's format and whether each agent's app is installed here, each with
 //! a one-line fix; `weft weave new` writes a folder from a template, never
-//! over a file; `weft weave test` runs a round where every step waits for
-//! the person.
+//! over a file; `weft weave test` runs one real round of the team, a test
+//! round, before it is saved.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use weft_core::weave::{Agent, Folder, Problem, Route, Trigger};
 
-use super::weave::{Staged, home_of, read_folder_problems};
+use super::weave::{By, NOBODY, home_of, read_folder_problems};
 use super::{Answer, Session, Wake};
 
 /// What a check needs to know of this machine, gathered on the run loop and
@@ -97,61 +97,78 @@ impl Session {
         }
     }
 
-    /// `weft weave test`: one read-only step staged for each agent, for the
-    /// person to send. A weave that is not running starts with every step
-    /// waiting and each watch run now; a running one goes on as it is.
+    /// `weft weave test`, or the person's Test beside the pane making the
+    /// team: one real round of the team as it will run, its lead handing out
+    /// steps, from its first trigger's words, or each watch run now. A test
+    /// round before it ends first, its panes closed. A running team stops
+    /// for it only while a pane changes it. The pane making the team is told
+    /// when the round starts and when it is done.
     pub(super) fn test_weave(&mut self, client: u64, folder: &Path, name: &str) -> Answer {
-        let root = home_of(folder, name).map(|r| weft_core::state::normalize_project_path(&r));
-        let running = |s: &Self| {
-            s.projects.iter().enumerate().find_map(|(at, p)| {
-                let ours = !p.closed && Some(&p.root) == root.as_ref();
-                Some((at, p.weaves.iter().position(|w| w.name == name && ours)?))
-            })
+        let Some(root) = home_of(folder, name) else {
+            let why = format!("no .fab7/weaves/{name}/team.md in {} or above", folder.display());
+            return Answer::No("unknown_weave", why);
         };
-        let found = match running(self) {
-            Some(found) => found,
-            None => {
-                let started = self.start_weave(client, folder, name);
-                let Answer::Ok(_) = started else { return started };
-                let Some((at, weave)) = running(self) else {
-                    return Answer::No("not_running", name.into());
-                };
-                let started = &mut self.projects[at].weaves[weave];
-                started.folder.team.you_decide = weft_core::weave::YouDecide::EachStep;
-                // Each watch runs now; an `every` keeps its time, since the
-                // test round is the round it would start.
-                let on = &started.folder.team.on;
-                started.next.resize(on.len(), None);
-                for (t, next) in on.iter().zip(started.next.iter_mut()) {
-                    if matches!(t, Trigger::Watch { .. }) {
-                        *next = Some(0);
-                    }
-                }
-                (at, weave)
+        let at = self.project_at(root);
+        let harnesses: Vec<String> =
+            self.projects[at].harnesses.iter().map(|h| h.name.clone()).collect();
+        let read = match read_folder_problems(&self.projects[at].root, name, &harnesses) {
+            Ok(read) => read,
+            Err(problems) => {
+                return Answer::Ok(json!({"weave": name, "problems": problems_json(&problems)}));
             }
         };
-        let (at, weave) = found;
-        let running = &self.projects[at].weaves[weave];
-        let lead = running.lead;
-        let agents: Vec<String> =
-            running.folder.agents.iter().filter(|a| !a.is_lead()).map(|a| a.name.clone()).collect();
-        let mut staged = Vec::new();
-        for agent in agents {
-            let text = "This is a test round: say in one line what this repository is for. Change nothing.";
-            let step = Staged {
-                id: String::new(),
-                agent,
-                item: None,
-                from: None,
-                text: text.into(),
-                why: "test",
-                edited: false,
-            };
-            if let Answer::Ok(v) = self.stage_step(at, weave, step) {
-                staged.push(v["staged"].clone());
+        self.read_weave(at, name);
+        let making = self.making_of_weave(at, name);
+        let tester = making.map(|m| self.projects[at].making[m].pane);
+        let p = &self.projects[at];
+        let running = p.weaves.iter().find(|w| w.name == name);
+        if running.is_some_and(|w| !w.trial) {
+            match making.filter(|m| p.making[*m].change.is_some()) {
+                Some(m) => self.projects[at].making[m].stopped = true,
+                None => {
+                    let why = format!("weave {name} is running: Change it, and Test it there");
+                    return Answer::No("running", why);
+                }
             }
         }
-        Answer::Ok(json!({"weave": name, "lead": lead, "staged": staged}))
+        self.end_run(at, name);
+        let started = self.run_weave(client, at, read, true);
+        let Answer::Ok(started) = started else { return started };
+        let Some(weave) = self.projects[at].weaves.iter().position(|w| w.name == name) else {
+            return Answer::No("not_running", name.into());
+        };
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        running.tester = tester;
+        let on = running.folder.team.on.clone();
+        let say = on.iter().find_map(|t| match t {
+            Trigger::Every { say, .. } => Some(say.clone()),
+            Trigger::Watch { .. } => None,
+        });
+        let words = match &say {
+            Some(say) => format!("with \"{say}\""),
+            None => "from its watches".into(),
+        };
+        match (&say, running.lead) {
+            (Some(say), Some(_)) => {
+                let mail = super::weave::trigger_mail(running, "test", say);
+                super::weave::post(&p.root, running, mail);
+            }
+            (Some(say), None) => {
+                let agent = running.folder.agents[0].name.clone();
+                let text = (say.clone(), None);
+                self.send_step(NOBODY, (at, weave), &agent, (None, None), text, By::Trial);
+            }
+            // Each watch runs now; what changed is the round's work.
+            (None, _) => running.next = on.iter().map(|_| Some(0)).collect(),
+        }
+        let said = format!(
+            "Weft: a test round of {name} started {words}. Read it with weft weave status {name}; \
+             Weft says here when it is done."
+        );
+        self.tell_tester(at, weave, &said);
+        self.tell_weaves(at);
+        Answer::Ok(json!({"weave": name, "test": true, "lead": started["lead"]}))
     }
 
     /// `weft weave new`: the files it would write, written only with `write`,
@@ -186,7 +203,15 @@ impl Session {
         let dir = folder.join(".fab7/weaves").join(name);
         let listed: Vec<Value> = files
             .iter()
-            .map(|(path, _)| json!({"path": format!(".fab7/weaves/{name}/{path}"), "exists": dir.join(path).exists()}))
+            .map(|(path, text)| {
+                let mut file = json!({"path": format!(".fab7/weaves/{name}/{path}"),
+                                      "exists": dir.join(path).exists()});
+                // What it would write, to read before writing.
+                if !write {
+                    file["text"] = text.as_str().into();
+                }
+                file
+            })
             .collect();
         if !write {
             return Answer::Ok(json!({"files": listed, "written": false}));
@@ -336,6 +361,9 @@ fn team_json(t: &weft_core::weave::Team) -> Value {
            "defaults": {"harness": d.harness, "model": d.model, "effort": d.effort, "skills": d.skills},
            "limits": {"agents_at_once": l.agents_at_once, "steps_per_item": l.steps_per_item,
                       "silent_after": duration(l.silent_after)},
+           "steps": t.steps().iter().map(|s| json!({"agent": s.agent, "after": s.after,
+                    "for_each": s.for_each, "back": s.back})).collect::<Vec<_>>(),
+           "auto_eval": t.auto_eval, "learn": t.learn,
            "body": t.body})
 }
 

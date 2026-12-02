@@ -31,8 +31,8 @@ pub enum Focus {
     Setting,
     /// The Seal's question that takes the person's own words.
     SealWords,
-    /// One of a team's text fields.
-    Team(crate::team_edit::TeamField),
+    /// A team's staged step, its words being changed.
+    TeamRow,
 }
 
 /// The top bar, `☰` and the window itself.
@@ -192,6 +192,14 @@ pub enum BarAct {
     ToggleReadBy,
     /// The harness that reads the Eval, picked in its dialog.
     ReadBy(String),
+    /// A large change's choice in the Eval dialog: read it all, or not
+    /// (its work's agent marks data and output first).
+    ReadAll(bool),
+    /// Drop the Eval held while its work's agent marks data and output.
+    CancelEval {
+        project: PathBuf,
+        work: String,
+    },
 }
 
 /// The sheets that take the workspace's place, and the docked Ask.
@@ -437,8 +445,8 @@ pub enum FileAct {
     },
 }
 
-/// A team's screens: the team, its settings, an agent, and New team. The
-/// team they act on is the one open.
+/// A team's screens: the team, the agent picked to make or change one, and
+/// the panel beside a pane making one. The team they act on is the one open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TeamAct {
     /// A team's row in the tree: its screen.
@@ -446,15 +454,14 @@ pub enum TeamAct {
         project: PathBuf,
         weave: String,
     },
-    /// `+ New team` in a project.
+    /// `+ New team` in a project: the agent that makes it, picked.
     New(PathBuf),
-    Settings,
-    /// An agent of the team, by its name.
-    Agent(String),
-    /// `‹` the team.
-    Back,
+    /// The team open, changed: the agent that changes it, picked.
+    Change,
     Stop,
     Start,
+    /// NEEDS YOU's Dismiss all: every card of the team open.
+    DismissAll,
     /// An act of a NEEDS YOU row, by its id.
     Row {
         act: crate::team::RowAct,
@@ -463,41 +470,42 @@ pub enum TeamAct {
     /// The open row's field: closed, or its words sent.
     CloseRow,
     SendRow,
-    /// YOU DECIDE: each step, or within limits.
-    EachStep(bool),
-    /// A pick's choices, opened or closed.
+    /// The agent that makes or changes the team, by its harness.
     Pick(String),
-    /// A pick's choice taken: a value, or none.
-    Choose {
-        key: String,
-        value: Option<String>,
-    },
-    /// A switch: `starts_work` or `needs_me`.
-    Toggle(String),
-    /// How Weft asks the agent: a route, or Sense's best fit.
-    Route(Option<String>),
-    /// `+ Add` on a list (`skills`, `tools`, `mcp`, `on`), then what was typed.
-    Add(String),
-    CommitAdd,
-    Remove {
-        list: String,
-        at: usize,
-    },
-    EditPrompt,
-    ChangeRepo,
-    EditFiles,
-    Save,
+    /// The agent picked, started to make or change the team.
+    Make,
+    /// The picker closed.
     Cancel,
-    /// New team: a template picked, or unpicked.
-    Template(String),
-    Next,
-    BackStep,
-    /// New team ②: the trial round, run again.
-    RunAgain,
-    SayIt,
-    /// Team settings or an agent: New team ② on the team open, to change it
-    /// with the person's own agent.
-    ChangeWithAgent,
+    /// What a making pane made, run for one round.
+    Test {
+        project: PathBuf,
+        pane: u32,
+    },
+    /// What a making pane made, kept: a new team started, or the change taken.
+    Save {
+        project: PathBuf,
+        pane: u32,
+    },
+    /// The draft open, taken away.
+    Delete,
+    /// The team open's Settings.
+    Settings,
+    /// One of the team open's settings, set the other way.
+    Switch(TeamSetting),
+    /// A team's agent in its rows or under its tree row: its pane, in front.
+    OpenPane {
+        project: PathBuf,
+        pane: u32,
+    },
+}
+
+/// One of a team's settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeamSetting {
+    /// Its run's Eval starts on its own.
+    AutoEval,
+    /// What a Seal teaches changes its agents.
+    Learn,
 }
 
 macro_rules! area {

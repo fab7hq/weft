@@ -448,7 +448,8 @@ fn a_send_breathes_on_its_agents_tab() {
 }
 
 /// The Eval dialog says what it will read; a large change says so in amber,
-/// and its yes reads "Eval anyway".
+/// and offers its choice: handled with the Eval, its work's agent marking
+/// data and output first (picked), or read all. Its yes is Eval either way.
 #[test]
 fn the_eval_dialog_says_what_it_reads_and_warns_of_a_large_change() {
     let (_tmp, mut app, mut wire) = wired_app();
@@ -498,9 +499,11 @@ fn the_eval_dialog_says_what_it_reads_and_warns_of_a_large_change() {
     let note = bar.find_layer("reads large").expect("the amber note").all_text();
     assert!(note.contains(words::word("reads.large_title")), "{note}");
     assert!(note.contains("research/papers/to-err-is-agentic/evidence/ (13,708 files)"), "{note}");
-    assert!(note.contains(words::word("reads.large_fix")), "{note}");
-    assert!(bar.find_layer("btn Eval anyway").is_some(), "its yes");
-    // Its folder and the file to mark are set in mono, as paths are.
+    let how = bar.find_layer("how to read it").expect("the choice").all_text();
+    assert!(how.contains(words::word("reads.mark")), "{how}");
+    assert!(how.contains("all 13,852 files, as they are"), "{how}");
+    assert!(bar.find_layer("how reads.mark").is_some() && bar.find_layer("btn Eval").is_some());
+    // Its folder is set in mono, as paths are.
     let large = bar.find_layer("reads large").unwrap();
     let mono: Vec<String> = large
         .children
@@ -511,7 +514,27 @@ fn the_eval_dialog_says_what_it_reads_and_warns_of_a_large_change() {
             Some(t[r.clone()].to_string())
         })
         .collect();
-    assert_eq!(mono, ["research/papers/to-err-is-agentic/evidence/", ".gitattributes"]);
+    assert_eq!(mono, ["research/papers/to-err-is-agentic/evidence/"]);
+    // Handled with the Eval: weftd is told to have the work's agent mark first.
+    let marks = |wire: &mut Wire| {
+        wire.calls().into_iter().rev().find_map(|(_, c)| match c {
+            Call::Resolve { yes: true, mark, .. } => Some(mark),
+            _ => None,
+        })
+    };
+    app.dispatch(BarAct::Resolve { project: weft(), pending: "p2".into(), answer: Answer::Yes });
+    assert_eq!(marks(&mut wire), Some(true));
+    wire.event(Event::Resolved { id: "p2".into(), yes: true });
+    pumped(&mut app, |a| a.clients[0].waiting.is_empty());
+    // Read it all, picked: the Eval reads as it is.
+    let large = json!({"since": "ask", "when": "2026-11-08T09:12:00Z", "commits": 52,
+                       "files": 13_852, "skipped": {}, "large": true});
+    staged(&mut app, &mut wire, "p3", large);
+    app.dispatch(BarAct::ReadAll(true));
+    let bar = app.render().find_layer("Cancel / Send bar").unwrap().clone();
+    assert!(bar.find_layer("how reads.read_all").is_some());
+    app.dispatch(BarAct::Resolve { project: weft(), pending: "p3".into(), answer: Answer::Yes });
+    assert_eq!(marks(&mut wire), Some(false));
 }
 
 /// An Eval of work with later work on top of its commits reads only its own
@@ -585,4 +608,65 @@ fn the_eval_dialog_says_until_where_a_work_with_later_work_reads() {
     let all = bar.all_text();
     assert!(all.contains(&words::fill("dialog.eval.judges", &[("harness", "claude")])), "{all}");
     assert!(!all.contains("this work’s own change"), "{all}");
+}
+
+/// A folder with no Git being prepared: two steps done, `.gitignore` under
+/// way.
+fn preparing(end: Option<serde_json::Value>) -> Job {
+    job(json!({
+        "id": "job_p", "kind": "prepare", "on": {},
+        "steps": [step("step.prep_checking", "done"), step("step.prep_git", "done"),
+                  step("step.prep_ignore", "now"), step("step.prep_commit", "next"),
+                  step("step.prep_ringframe", "next")],
+        "share": 0.4, "age_ms": 3_000, "end": end,
+    }))
+}
+
+/// While its folder is prepared, the bar shows the project being prepared
+/// with its steps, and the tree says so in the checklist's place.
+#[test]
+fn a_folder_being_prepared_shows_its_steps_and_the_tree_says_so() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    let needs = weft_core::workspace::Needs::refused(Some("workspace.no_git"));
+    wire.event(Event::Workspace { setup: Some(needs), gap: None });
+    pumped(&mut app, |a| a.clients[0].needs.is_some());
+    assert!(app.render().find_layer("setup checklist").is_some(), "not set up");
+
+    wire.event(Event::Progress { job: preparing(None) });
+    pumped(&mut app, |a| a.clients[0].preparing().is_some());
+    let name = app.clients[0].name.clone();
+    let bar = working_bar(&app).expect("the bar works while it prepares");
+    assert!(bar.contains(&words::fill("prepare.title", &[("project", &name)])), "{bar}");
+    assert!(bar.contains(words::word("prepare.for")), "{bar}");
+    for key in ["step.prep_checking", "step.prep_git", "step.prep_ignore", "step.prep_commit"] {
+        assert!(bar.contains(words::word(key)), "{key}: {bar}");
+    }
+    let shown = app.render().find_layer("working bar").unwrap().clone();
+    assert!(shown.find_layer("step now").unwrap().all_text().contains(".gitignore"));
+    assert!(shown.find_layer("filled bar").is_some(), "filled by the share done");
+
+    let tree = app.render();
+    let line = tree.find_layer("preparing").expect("the tree says it prepares").all_text();
+    assert_eq!(line, words::word("tree.preparing"));
+    assert!(tree.find_layer("setup checklist").is_none(), "in the checklist's place");
+    assert!(app.tick(Instant::now() + Duration::from_secs(2)), "redrawn each second");
+}
+
+/// A preparing that failed says why in amber, and the checklist shows again.
+#[test]
+fn a_failed_preparing_says_why_and_the_checklist_comes_back() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    let needs = weft_core::workspace::Needs::refused(Some("workspace.no_commit"));
+    wire.event(Event::Workspace { setup: Some(needs), gap: None });
+    wire.event(Event::Progress { job: preparing(None) });
+    pumped(&mut app, |a| a.clients[0].preparing().is_some());
+    assert!(app.render().find_layer("setup checklist").is_none());
+
+    let why = words::word("why.git_identity");
+    wire.event(Event::Progress { job: preparing(Some(json!({"ok": false, "why": why}))) });
+    wire.event(Event::Workspace { setup: Some(needs), gap: None });
+    fails_until_acted(&mut app, &words::fill("wait.could_not_prepare", &[("why", why)]));
+    let tree = app.render();
+    assert!(tree.find_layer("preparing").is_none(), "it no longer prepares");
+    assert!(tree.find_layer("setup checklist").is_some(), "the checklist again");
 }

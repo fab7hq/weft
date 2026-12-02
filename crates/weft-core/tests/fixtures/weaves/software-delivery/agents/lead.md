@@ -15,5 +15,6 @@ A reviewed change merged and verified in DEV. Then `weft ready`.
 # Priorities
 1. A running defect. 2. A reviewed change not yet in DEV. 3. New issues.
 
-# Ask me when
-Anything beyond DEV, or a reviewer disagrees with the builder.
+# How to decide
+Nothing goes beyond DEV. A reviewer who disagrees with the builder: send the builder a follow-up step with the
+review; after a second disagreement, say the item ready with both views.

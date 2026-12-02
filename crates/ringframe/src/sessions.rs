@@ -206,8 +206,8 @@ pub fn read_prompts(ws: &Workspace) -> Vec<Prompt> {
 
 /// Each session's first prompt that says something, titled as an Ask is: its
 /// first line, cut to 72 characters, without a leading command such as
-/// `/goal`. A prompt that is only a command, or kept without its text, names
-/// nothing.
+/// `/goal` or `$weave`. A prompt that is only a command, or kept without its
+/// text, names nothing.
 ///
 /// Kept for the sessions asked about: each one's file is read once, up to that
 /// prompt, and again only when its time or size changed.
@@ -263,14 +263,16 @@ fn first_prompt(host: &str, session: &str, path: &Path) -> Option<String> {
         .lines()
         .map_while(Result::ok)
         .filter_map(|l| prompt_of(host, session, &l)?.text)
-        .find_map(|t| words_of(&t))?;
+        .find_map(|t| words_of(crate::observe::unwrapped(host, &t).unwrap_or(&t)))?;
     Some(crate::ask::requested_title(words.as_bytes()))
 }
 
-/// A prompt's words: without a leading `/command`; none when nothing is left.
+/// A prompt's words: without a leading `/command` or `$skill` (Codex names
+/// a skill so); none when nothing is left.
 fn words_of(text: &str) -> Option<String> {
     let text = text.trim();
-    let words = match text.strip_prefix('/') {
+    let skill = text.strip_prefix('$').filter(|s| s.starts_with(|c: char| c.is_ascii_alphabetic()));
+    let words = match text.strip_prefix('/').or(skill) {
         Some(command) => command.split_once(char::is_whitespace).map_or("", |(_, rest)| rest),
         None => text,
     };
@@ -354,17 +356,43 @@ mod tests {
             capture(&ws, "claude-code", "then the docs", "s1", None).unwrap();
             capture(&ws, "codex", "/goal why does CI fail on main", "s2", None).unwrap();
             capture(&ws, "grok", &"word ".repeat(30), "s4", None).unwrap();
+            capture(&ws, "codex", "$weave", "s5", None).unwrap();
+            capture(&ws, "codex", "$5 for lunch", "s5", None).unwrap();
+            let pasted =
+                "\n\n<paste n=\"23da\">\nRead the charts.\nThen more.\n</paste n=\"23da\">\n";
+            // A host whose profile names its paste wrapper.
+            let dir = crate::config::config_dir().join("harnesses");
+            let unknown = std::fs::read_to_string(dir.join("unknown.toml")).unwrap();
+            let loom = unknown.replace(
+                "profile_id = \"unknown\"",
+                "profile_id = \"loom\"\nhost = \"loom\"\npaste_open = \"\\n\\n<paste n=\\\"{id}\\\">\\n\"\n\
+                 paste_close = \"\\n</paste n=\\\"{id}\\\">\\n\"",
+            );
+            std::fs::write(dir.join("loom.toml"), loom).unwrap();
+            capture(&ws, "loom", pasted, "s6", None).unwrap();
             let old =
                 json!({"session_id": "s3", "sha256": "ab", "bytes": 2, "observed_by": "weft"});
             log(&ws, "agy", "s3", "prompts.jsonl", &old).unwrap();
-            let listed = [("claude-code", "s1"), ("codex", "s2"), ("agy", "s3"), ("grok", "s4")]
-                .map(|(h, s)| (h.to_string(), s.to_string()));
+            let listed = [
+                ("claude-code", "s1"),
+                ("codex", "s2"),
+                ("agy", "s3"),
+                ("grok", "s4"),
+                ("codex", "s5"),
+                ("loom", "s6"),
+            ]
+            .map(|(h, s)| (h.to_string(), s.to_string()));
             let firsts = FirstPrompts::default().of(&ws, &listed);
             assert_eq!(firsts["s1"], "fix the login redirect", "a command alone is skipped");
             assert_eq!(firsts["s2"], "why does CI fail on main", "its command dropped");
             assert!(!firsts.contains_key("s3"), "a prompt kept without its text names nothing");
             assert_eq!(firsts["s4"].chars().count(), 72, "cut as an Ask's title is");
             assert!(firsts["s4"].ends_with('…'));
+            assert_eq!(firsts["s5"], "$5 for lunch", "a skill alone is skipped, a sum is not");
+            assert_eq!(
+                firsts["s6"], "Read the charts.",
+                "a paste named by its words, not its wrapper"
+            );
         });
     }
 

@@ -247,6 +247,7 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
         yes: true,
         to: None,
         start: None,
+        mark: false,
     };
     //
     // An open that fails at once is told all the same, failed, to every

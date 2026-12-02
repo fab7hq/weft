@@ -624,7 +624,10 @@ fn an_ask_goes_to_the_daemon_and_its_staged_send_is_answered() {
     assert!(!said.contains("Weft will type"), "{said}");
     app.dispatch(BarAct::Resolve { project: weft(), pending: "p1".into(), answer: Answer::Yes });
     let (_, call) = wire.call();
-    assert_eq!(call, Call::Resolve { pending: "p1".into(), yes: true, to: None, start: None });
+    assert_eq!(
+        call,
+        Call::Resolve { pending: "p1".into(), yes: true, to: None, start: None, mark: false }
+    );
 
     // The agent is working: the dialog is the same, and its Send just sends.
     app.clients[0].view_mut(pane).unwrap().turn = Some(Turn::Working);
@@ -1820,6 +1823,17 @@ fn opening_a_project_lists_it_at_once_for_the_window_to_connect() {
     assert!(app.state.open_projects.contains(&PathBuf::from("/work/new-repo")));
     assert!(app.disconnected().contains(&(PathBuf::from("/work/new-repo"), false)));
     assert!(saved(&mut app).open_projects.contains(&PathBuf::from("/work/new-repo")));
+}
+
+/// Only the person's pick of a folder makes it ready: a project opened
+/// otherwise asks nothing, and a picked one already connected asks at once.
+#[test]
+fn a_picked_folder_is_asked_to_be_made_ready_and_one_opened_otherwise_is_not() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    app.open_project_path(weft());
+    assert!(!wire.calls().iter().any(|(_, c)| matches!(c, Call::Prepare)), "not picked");
+    app.pick_project_path(weft());
+    assert!(wire.calls().iter().any(|(_, c)| matches!(c, Call::Prepare)), "picked");
 }
 
 #[test]
@@ -3398,6 +3412,29 @@ fn updates_does_not_open_on_a_view_still_being_asked() {
         a.clients[0].setup.as_ref().is_some_and(|v| v.rows[0].state != SetupState::Checking)
     });
     assert!(app.active_sheet.is_none(), "claude is ready");
+}
+
+#[test]
+fn needs_you_goes_to_an_agent_whose_reply_asked_its_person() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    app.state.panes.groups.clear();
+    let (a, b) = (start(&mut app, &mut wire, "claude"), start(&mut app, &mut wire, "codex"));
+    // A plain question in its reply, no question tool: the turn ended asking.
+    let mut asked = Row::of("claude", "s-a", State::Running, Some(Turn::TurnEnded), 1);
+    (asked.pane, asked.asked) = (Some(a), true);
+    let gone = app.clients[0].sessions.iter().map(Row::key).collect();
+    wire.event(Event::Agents {
+        panes: vec![Some(Turn::TurnEnded), Some(Turn::Working)],
+        changed: vec![asked],
+        gone,
+        earlier: 0,
+        zone: 0,
+    });
+    pumped(&mut app, |a| a.clients[0].sessions.len() == 1);
+    assert_eq!(app.tree_projects()[0].project.needs, 1, "counted");
+    assert_eq!(app.active_tab().map(|t| t.pane), Some(b));
+    app.dispatch(WindowAct::NextNeedsYou);
+    assert_eq!(app.active_tab().map(|t| t.pane), Some(a), "the one that asked, in front");
 }
 
 #[test]

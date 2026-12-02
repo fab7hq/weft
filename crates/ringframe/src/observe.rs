@@ -76,7 +76,7 @@ pub fn layered(
 /// The prompt inside the host's paste wrapper, when the whole prompt is one:
 /// its profile's `paste_open`, then the paste, then `paste_close`, both
 /// naming the same `{id}`. None for a host that names no wrapper.
-fn unwrapped<'a>(host: &str, prompt: &'a str) -> Option<&'a str> {
+pub(crate) fn unwrapped<'a>(host: &str, prompt: &'a str) -> Option<&'a str> {
     let open = profiles::fact(host, "paste_open")?;
     let close = profiles::fact(host, "paste_close")?;
     let (open_a, open_b) = open.split_once("{id}")?;

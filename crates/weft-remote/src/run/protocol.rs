@@ -49,6 +49,13 @@ impl Remote {
                 _ => Err(("bad_request", "skip_add names a file and a line".into())),
             },
             Some("weave") => self.weave(conn, m, &req),
+            Some("eval_cancel") => match m["work"].as_str() {
+                Some(work) => self.project_named(m).and_then(|at| {
+                    let call = Call::EvalCancel { work: work.into() };
+                    self.ask(at, call, conn, &req, Carries::Nothing)
+                }),
+                None => Err(("bad_request", "eval_cancel names a work".into())),
+            },
             Some("seen") => self.seen(conn, m),
             Some("follow") => self.follow(conn, m),
             Some("push") => self.push_subscription(conn, m),
@@ -640,7 +647,8 @@ impl Remote {
         }
         let opens =
             yes && self.pendings.get(id).is_some_and(|(_, p)| p["go"]["word"] == "act.eval");
-        let call = Call::Resolve { pending: id.into(), yes, to, start };
+        let mark = m["mark"].as_bool().unwrap_or(false);
+        let call = Call::Resolve { pending: id.into(), yes, to, start, mark };
         self.ask(at, call, conn, req, Carries::Resolve(id.into(), opens))
     }
 

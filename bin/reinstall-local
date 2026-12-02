@@ -3,8 +3,10 @@
 # configuration and harness files, for testing an edit before it is released;
 # or go back to the released Weft. The released Weft is never changed.
 #
-#   ./bin/reinstall-local             build and use Weft Local
-#   ./bin/reinstall-local --release   use the released Weft again
+#   ./bin/reinstall-local                    build and use Weft Local
+#   ./bin/reinstall-local --plugin           and each harness's plugin from fab7
+#   ./bin/reinstall-local --plugin --force   the plugins taken out first
+#   ./bin/reinstall-local --release          use the released Weft again
 #
 # Weft Local is its own app, built here into ~/.fab7/weft-local: on macOS
 # "Weft Local.app", com.getfab7.weft.local, linked from Applications beside
@@ -17,7 +19,12 @@
 # ringframe on PATH at it (which "Start at login" runs too), installs its
 # configuration, harness and tool files, and restarts the Weft daemon, which
 # ends the agents running in it. Each harness's plugin is set up from the
-# desktop app, as for a release.
+# desktop app, as for a release, unless --plugin installs it from the fab7
+# checkout by the commands its harness file names: added, or updated when it
+# is there. A harness may keep a plugin by its version, so an edit at the
+# same version, or a plugin added from a release, needs --force: the plugin,
+# its marketplace and its cache are taken out, then added back. A running
+# session keeps the skills it started with.
 #
 # FAB7_DIR overrides where the fab7 checkout is (default: ../fab7).
 # WEFT_BIN_DIR overrides where the binaries are linked (default:
@@ -97,8 +104,93 @@ install_files() {
     done
 }
 
-case ${1:-} in
---release)
+usage() {
+    sed -n '6,9p' "$0" | sed 's/^# *//' >&2
+    exit 2
+}
+mode=local plugin=false force=false
+for arg in "$@"; do
+    case $arg in
+    --release) mode=release ;;
+    --plugin) plugin=true ;;
+    --force) force=true ;;
+    *) usage ;;
+    esac
+done
+if $force && ! $plugin; then usage; fi
+if $plugin && [ $mode = release ]; then
+    echo "The released Weft's plugins are set up from its desktop app." >&2
+    exit 2
+fi
+
+# A key of a harness file, in its [section] ('' for the top), as its line
+# reads, and an argv's words.
+field() {
+    awk -v want="$1" -v key="$2 = " '
+        /^\[/ { section = $1 }
+        section == want && index($0, key) == 1 { print substr($0, length(key) + 1); exit }
+    ' "$3"
+}
+words() { printf '%s' "$1" | tr -d '[]",'; }
+# A release's source in a harness file, pointed at the fab7 checkout: the
+# marketplace (`fab7hq/fab7`), or the repository at a plugin's path.
+from_tree() {
+    printf '%s' "$1" | sed "s#fab7hq/fab7@{release}\##$fab7/#g; s#@{release}##g; s#, \"--ref\", \"{release}\"##g; s#https://github.com/fab7hq/fab7/tree/{release}#$fab7#g; s#fab7hq/fab7#$fab7#g"
+}
+
+# A [plugin] command of harness file $file, from the checkout, run by
+# $program; false when it fails or the file names none.
+run() {
+    argv=$(field '[plugin]' "$1" "$file")
+    # shellcheck disable=SC2046 # an argv, split on purpose
+    [ -n "$argv" ] && "$program" $pre $(words "$(from_tree "$argv")") >/dev/null 2>&1
+}
+
+# Each harness's plugin from the fab7 checkout, by the harness's own
+# commands. `force`: the plugin, its marketplace and its cache taken out
+# first, so an edit lands at the same version.
+plugins() {
+    for file in "$fab7/products/weft/harnesses"/*.toml; do
+        id=$(basename "$file" .toml)
+        program=$(field '' program "$file" | tr -d '"')
+        if ! command -v "$program" >/dev/null 2>&1; then
+            printf '  plugin  %s: %s is not on PATH, skipped\n' "$id" "$program"
+            continue
+        fi
+        # The words that always follow the program, for a harness reached
+        # through another command.
+        pre=$(words "$(field '' args "$file")")
+        if [ -z "$(field '[plugin]' install "$file")" ]; then
+            printf '  plugin  %s: its harness file names no install, skipped\n' "$id"
+            continue
+        fi
+        if $force; then
+            run uninstall || true
+            run remove_marketplace || true
+            cache=$(field '[plugin]' cache "$file" | tr -d '"')
+            if [ -n "$cache" ]; then
+                var=$(field '[config]' env "$file" | tr -d '"')
+                home=''
+                [ -z "$var" ] || home=$(printenv "$var" || true)
+                [ -n "$home" ] || home="$HOME/$(field '[config]' default "$file" | tr -d '"')"
+                rm -rf "${home:?}/$cache"
+            fi
+        fi
+        added=true
+        if [ -n "$(field '[plugin]' add_marketplace "$file")" ]; then
+            run add_marketplace || { ! $force && run update_marketplace; } || added=false
+        fi
+        if $added && { run install || { ! $force && run update; }; }; then
+            printf '  plugin  %s, from %s\n' "$id" "$fab7"
+        else
+            printf '  plugin  %s: its install failed%s\n' "$id" "$($force || echo '; try --force')"
+        fi
+    done
+    printf '  plugin  restart a running harness session to load it\n'
+}
+
+case $mode in
+release)
     if $darwin; then
         app="$apps/Weft.app"
         [ -d "$app" ] && [ ! -L "$app" ] || {
@@ -121,7 +213,7 @@ case ${1:-} in
     printf 'Using the released Weft, %s\n' "$("$bin_dir/weft" --version 2>/dev/null || echo installed)"
     install_files "$bundled" latest
     ;;
-'')
+local)
     [ -n "$fab7" ] && [ -d "$fab7/products" ] || {
         printf 'No fab7 checkout at %s: set FAB7_DIR if it lives somewhere else.\n' "${fab7:-../fab7}" >&2
         exit 1
@@ -177,10 +269,7 @@ case ${1:-} in
     # From the working tree, not the published tag: the point is to test the
     # edit. `.revision` reads `local` afterwards, which is how you can tell.
     install_files "$bundled"
-    ;;
-*)
-    sed -n '6,7p' "$0" | sed 's/^# *//' >&2
-    exit 2
+    if $plugin; then plugins; fi
     ;;
 esac
 
@@ -188,7 +277,7 @@ esac
 # ~/.fab7/weft/config.toml. Stopping it ends the agents in its panes.
 "$bin_dir/weft" stop | sed 's/^weft: /  weft    /'
 nohup "$bin_dir/weft" --serve </dev/null >/dev/null 2>&1 &
-printf '  weft    started the daemon; open %s\n' "$([ "${1:-}" = --release ] && echo Weft || echo 'Weft Local')"
+printf '  weft    started the daemon; open %s\n' "$([ $mode = release ] && echo Weft || echo 'Weft Local')"
 
 case ":$PATH:" in
     *":$bin_dir:"*) ;;

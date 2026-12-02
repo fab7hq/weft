@@ -1,5 +1,6 @@
-//! A team's screens through the daemon's wire: the tree's TEAMS, the acts
-//! of NEEDS YOU, Team settings and its Save, and New team's three steps.
+//! A team's screens through the daemon's wire: the tree's TEAMS, the team's
+//! page and the acts of its rows, and making or changing a team with the
+//! person's own agent in a pane, its panel beside it.
 
 use std::path::PathBuf;
 
@@ -8,48 +9,55 @@ use weft_proto::{Call, Event, WeaveVerb};
 
 use super::super::tests::{Wire, pumped, wired_app};
 use super::*;
-use crate::action::{SheetAct, TeamAct};
-use crate::gpui::Element;
+use crate::action::{TeamAct, TeamSetting};
+use crate::gpui::{Element, palette};
 use crate::team::RowAct;
-
-const TEAM_MD: &str = "---\nname: delivery\ndoes: Fixes the bugs on our board\nyou_decide: each_step\non:\n  - watch: tools/board\n    every: 10m\ndefaults:\n  harness: claude\n---\n\nFix the bugs.\n";
 
 fn root() -> PathBuf {
     PathBuf::from("/work/weft")
 }
 
-/// A running team as the daemon says it: a staged step, a plan, a healing
-/// card.
+fn folder() -> String {
+    "/work/weft".into()
+}
+
+/// A view as the daemon tells it, its rows laid out as it lays them.
+fn told(mut view: Value) -> Value {
+    view["rows"] = weft_core::weave::rows::of(&view);
+    view
+}
+
+/// A running team as the daemon says it: a staged step, a healing card, its
+/// lead gone, and a proposal; its work with what the lead decided of it.
 fn delivery() -> Value {
-    json!({
-        "weave": "delivery", "running": true,
+    told(json!({
+        "weave": "delivery", "running": true, "trial": false, "making": null,
         "folder": ".fab7/weaves/delivery",
-        "files": [{"file": "team.md", "text": TEAM_MD, "hash": "h1"}],
-        "team": {"name": "delivery", "does": "Fixes the bugs on our board", "you_decide": "each_step",
-                 "starts_work": false, "on": [{"watch": "tools/board", "every": "10m", "next": null}],
-                 "defaults": {"harness": "claude", "model": null, "effort": null, "skills": null},
+        "team": {"name": "delivery", "does": "Fixes the bugs on our board", "you_decide": "within_limits",
+                 "starts_work": true, "on": [{"watch": "tools/board", "every": "10m", "next": null}],
                  "limits": {"agents_at_once": 2, "steps_per_item": 4, "silent_after": "10m"}},
         "agents": [
             {"name": "lead", "role": "lead", "state": "working", "panes": [1], "file": "agents/lead.md",
-             "execution": {"harness": "claude", "title": "Claude Code"}, "output": {"expect": "steps"}},
+             "execution": {"harness": "claude", "title": "Claude Code"}},
             {"name": "builder", "role": null, "state": "silent", "panes": [2], "file": "agents/builder.md",
-             "execution": {"harness": "claude", "title": "Claude Code"}, "output": {"expect": "a branch"}}
+             "execution": {"harness": "claude", "title": "Claude Code"}}
         ],
-        "items": {"ask_1": {"state": "working", "steps": [{"ask": "ask_1", "agent": "builder", "pane": 2}]}},
-        "staged": [{"id": "delivery/st-1", "agent": "builder", "item": "ask_1", "text": "Fix it.", "why": "you_decide"}],
+        "items": {"ask_1": {"state": "working", "said": "sent it back to builder, the test was missing",
+                            "at": 2000, "steps": [{"ask": "ask_1", "agent": "builder", "pane": 2}]}},
+        "staged": [{"id": "delivery/st-1", "agent": "builder", "item": "ask_1", "text": "Fix it.", "why": "needs_me", "at": 4000}],
         "cards": [
-            {"id": "delivery/c-1", "kind": "plan_ready", "item": "ask_1", "step": "ask_1", "agent": "builder",
-             "plan": "plans/fix.md"},
-            {"id": "delivery/c-2", "kind": "stalled", "item": "ask_1", "step": "ask_1", "pane": 2},
-            {"id": "delivery/c-3", "kind": "lead_gone"}
+            {"id": "delivery/c-2", "kind": "stalled", "item": "ask_1", "step": "ask_1", "pane": 2, "at": 3000},
+            {"id": "delivery/c-3", "kind": "lead_gone", "at": 5000},
+            {"id": "delivery/c-4", "kind": "proposal", "item": "ask_1", "at": 1000,
+             "diff": "--- a/agents/builder.md\n+++ b/agents/builder.md\n+Run the tests first.\n"}
         ],
         "problems": []
-    })
+    }))
 }
 
 fn research() -> Value {
-    json!({"weave": "research", "running": false, "team": {"does": "Answers"}, "agents": [],
-           "staged": [], "cards": [], "files": []})
+    told(json!({"weave": "research", "running": false, "team": {"does": "Answers"}, "agents": [],
+           "staged": [], "cards": [], "making": null}))
 }
 
 /// The wired sample app, the project open with these teams.
@@ -75,6 +83,19 @@ fn texts(el: &Element) -> Vec<String> {
     every(el).into_iter().filter_map(|e| e.text.clone()).collect()
 }
 
+fn style<'a>(el: &'a Element, k: &str) -> Option<&'a str> {
+    el.styles.iter().find(|(ek, _)| ek == k).map(|(_, v)| v.as_str())
+}
+
+/// The layers under `el` whose names start with one of `prefixes`, in order.
+fn layers<'a>(el: &'a Element, prefixes: &[&str]) -> Vec<&'a str> {
+    every(el)
+        .into_iter()
+        .filter_map(|e| e.layer_name.as_deref())
+        .filter(|l| prefixes.iter().any(|p| l.starts_with(p)))
+        .collect()
+}
+
 /// The next weave call the desktop makes, skipping any other.
 fn weave_call(wire: &mut Wire) -> (u64, WeaveVerb) {
     loop {
@@ -82,31 +103,6 @@ fn weave_call(wire: &mut Wire) -> (u64, WeaveVerb) {
         if let Call::Weave { pane: None, token: None, verb } = call {
             return (id, verb);
         }
-    }
-}
-
-thread_local! {
-    /// Weave calls read off the wire and not yet looked at.
-    static READ: std::cell::RefCell<std::collections::VecDeque<(u64, WeaveVerb)>> =
-        Default::default();
-}
-
-/// The next weave call, in the order made, taking what the daemon sent
-/// meanwhile.
-fn next_weave(app: &mut WeftDesktopApp, wire: &mut Wire) -> (u64, WeaveVerb) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    loop {
-        if let Some(found) = READ.with(|r| r.borrow_mut().pop_front()) {
-            return found;
-        }
-        app.pump();
-        for (id, call) in wire.calls() {
-            if let Call::Weave { pane: None, token: None, verb } = call {
-                READ.with(|r| r.borrow_mut().push_back((id, verb)));
-            }
-        }
-        assert!(std::time::Instant::now() < deadline, "the desktop made no weave call");
-        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 
@@ -119,11 +115,25 @@ fn act_call(wire: &mut Wire) -> (String, Option<String>, Option<String>) {
     }
 }
 
+/// The picker's Start, answered as the daemon does: the agent's pane
+/// added, then the pane. Its pane.
+fn make(app: &mut WeftDesktopApp, wire: &mut Wire, harness: &str) -> u32 {
+    app.dispatch(TeamAct::Pick(harness.into()));
+    app.dispatch(TeamAct::Make);
+    let (id, verb) = weave_call(wire);
+    let WeaveVerb::Make { name, .. } = &verb else { panic!("{verb:?}") };
+    let pane = app.clients[0].panes.iter().map(|p| p.id + 1).max().unwrap_or(0).max(10);
+    wire.event(Event::Added { pane, harness: harness.into(), spec: harness.into(), turbo: false });
+    wire.answer(id, json!({"pane": pane, "change": name}));
+    pumped(app, |a| a.active_tab().is_some_and(|t| t.pane == pane));
+    pane
+}
+
 #[test]
 fn teams_are_listed_above_agents_and_what_they_need_is_counted_in_the_header() {
     let (_tmp, app, _wire) = with_teams(vec![delivery(), research()]);
     let el = app.render();
-    let tree = layer(&el, "tree").or_else(|| layer(&el, "Tree")).unwrap_or(&el);
+    let tree = layer(&el, "tree").unwrap_or(&el);
     let order: Vec<&str> = every(tree)
         .into_iter()
         .filter_map(|e| e.layer_name.as_deref())
@@ -141,7 +151,7 @@ fn teams_are_listed_above_agents_and_what_they_need_is_counted_in_the_header() {
         ]
     );
     let delivery = texts(layer(&el, "row team delivery").unwrap());
-    assert_eq!(delivery, ["■", "delivery", "■ 4"], "its lead gone, four things need you");
+    assert_eq!(delivery, ["■", "delivery", "■ 3"], "its lead gone; a proposal is no need");
     assert_eq!(texts(layer(&el, "row team research").unwrap()), ["○", "research", "stopped"]);
     // The header counts them with the agents that need you.
     let count = |app: &WeftDesktopApp| -> usize {
@@ -152,7 +162,7 @@ fn teams_are_listed_above_agents_and_what_they_need_is_counted_in_the_header() {
     let mut without = app;
     let with = count(&without);
     without.clients[0].weaves.clear();
-    assert_eq!(with, count(&without) + 4);
+    assert_eq!(with, count(&without) + 3);
 }
 
 #[test]
@@ -170,20 +180,89 @@ fn a_teams_view_is_kept_as_the_daemon_tells_it() {
 }
 
 #[test]
-fn each_needs_you_row_answers_through_the_daemon_with_one_confirmation() {
-    let (_tmp, mut app, mut wire) = with_teams(vec![delivery()]);
+fn a_teams_page_has_change_settings_and_stop_one_needs_you_list_its_rows_and_no_bar() {
+    let (_tmp, mut app, _wire) = with_teams(vec![delivery()]);
+    assert!(layer(&app.render(), "tree bar").is_some());
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
     let el = app.render();
-    assert!(layer(&el, "row delivery/st-1").is_some() && layer(&el, "team diagram").is_some());
+    let head = layer(&el, "team head").unwrap();
+    assert_eq!(layers(head, &["btn "]), ["btn Change", "btn Settings", "btn Stop"]);
+    assert!(layer(&el, "tree bar").is_none(), "no Ask · Eval · Seal on a team's page");
+
+    // What needs you sits under what it is about: the lead stopped under
+    // the lead, the builder's step and its silence under the builder, the
+    // change learned from a work under that work; each with one button.
+    let rows = layer(&el, "team rows").unwrap();
+    assert_eq!(
+        layers(rows, &["line ", "row "]),
+        [
+            "line lead",
+            "row delivery/c-3",
+            "line builder",
+            "row delivery/st-1",
+            "row delivery/c-2",
+            "line Eval",
+            "line Seal"
+        ]
+    );
+    assert_eq!(layers(layer(&el, "work").unwrap(), &["row "]), ["row delivery/c-4"]);
+    assert!(texts(&el).contains(&"■ 4 need you".to_string()), "counted at TEAM's head");
+    let buttons = |id: &str| layers(layer(&el, &format!("row {id}")).unwrap(), &["btn "]);
+    assert_eq!(buttons("delivery/c-3"), ["btn Restart", "btn ✕"], "any card can be dismissed");
+    assert_eq!(buttons("delivery/st-1"), ["btn Send"]);
+    assert_eq!(buttons("delivery/c-2"), ["btn Open", "btn ✕"]);
+    assert_eq!(buttons("delivery/c-4"), ["btn Accept"]);
+    assert!(layer(&el, "offered").is_none());
+    assert!(layer(&el, "btn Dismiss all").is_some(), "and all of them at once");
+
+    // Its rows: the lead, its agent, the run's Eval and Seal, their lines
+    // beside them, and what starts the team under them. A row with two
+    // things under it says how many.
+    assert_eq!(
+        texts(layer(rows, "line builder").unwrap()),
+        ["builder", "↗", "Claude Code", "■ 2 need you", ""]
+    );
+    assert_eq!(texts(layer(rows, "starts").unwrap()), ["Watches tools/board · every 10 min"]);
+
+    // Each work says what the lead decided of it.
+    let work = texts(layer(&el, "work").expect("WORK"));
+    assert!(work.contains(&"lead: sent it back to builder, the test was missing".to_string()));
+
+    // A row with a pane puts it in front, its tab named by its team.
+    let builder = layer(rows, "line builder").unwrap().action.clone().unwrap();
+    assert_eq!(builder, TeamAct::OpenPane { project: root(), pane: 2 }.into());
+    app.dispatch(builder);
+    assert_eq!(app.active_sheet, None);
+    assert!(layer(&app.render(), "tab delivery · builder").is_some());
+}
+
+#[test]
+fn each_row_answers_through_the_daemon_with_one_confirmation() {
+    let (_tmp, mut app, mut wire) = with_teams(vec![delivery()]);
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
 
     app.dispatch(TeamAct::Row { act: RowAct::Send, id: "delivery/st-1".into() });
     assert_eq!(act_call(&mut wire), ("weave.send".into(), Some("delivery/st-1".into()), None));
 
+    // A click opens the step: its words, Edit and Drop.
+    let el = app.render();
+    let row = layer(&el, "row delivery/st-1").unwrap();
+    assert_eq!(
+        row.action,
+        Some(TeamAct::Row { act: RowAct::Show, id: "delivery/st-1".into() }.into())
+    );
+    app.dispatch(row.action.clone().unwrap());
+    let el = app.render();
+    let row = layer(&el, "row delivery/st-1").unwrap();
+    assert_eq!(texts(layer(row, "shown").unwrap()), ["Fix it."]);
+    assert_eq!(layers(row, &["btn "]), ["btn Send", "btn Edit", "btn Drop"]);
+
     // Edit opens the step's words; its Send sends them, and nothing goes before.
     app.dispatch(TeamAct::Row { act: RowAct::Edit, id: "delivery/st-1".into() });
     assert!(wire.calls().is_empty(), "opening Edit asks nothing");
-    assert_eq!(app.team.fields.row.text(), "Fix it.");
-    app.team.fields.fill(TeamField::Row, "Fix it, with a test.");
+    assert_eq!(app.team.row.text(), "Fix it.");
+    assert!(layer(&app.render(), "change").is_some());
+    app.team.fill_row("Fix it, with a test.");
     app.dispatch(TeamAct::SendRow);
     assert_eq!(
         act_call(&mut wire),
@@ -191,26 +270,22 @@ fn each_needs_you_row_answers_through_the_daemon_with_one_confirmation() {
     );
     assert_eq!(act_call(&mut wire), ("weave.send".into(), Some("delivery/st-1".into()), None));
 
-    app.dispatch(TeamAct::Row { act: RowAct::Change, id: "delivery/c-1".into() });
-    let el = app.render();
-    assert!(layer(&el, "change").is_some(), "the plan's change is open");
-    app.team.fields.fill(TeamField::Row, "Keep the window in code.");
-    app.dispatch(TeamAct::SendRow);
-    assert_eq!(
-        act_call(&mut wire),
-        (
-            "weave.change".into(),
-            Some("delivery/c-1".into()),
-            Some("Keep the window in code.".into())
-        )
-    );
-
     app.dispatch(TeamAct::Row { act: RowAct::Dismiss, id: "delivery/c-2".into() });
     assert_eq!(act_call(&mut wire), ("weave.dismiss".into(), Some("delivery/c-2".into()), None));
 
-    app.dispatch(TeamAct::Row { act: RowAct::StartAgain, id: "delivery/c-3".into() });
+    // The proposal: its change shown on a click, then taken.
+    app.dispatch(TeamAct::Row { act: RowAct::Show, id: "delivery/c-4".into() });
+    let el = app.render();
+    assert_eq!(
+        layers(layer(&el, "row delivery/c-4").unwrap(), &["btn "]),
+        ["btn Accept", "btn Drop"]
+    );
+    app.dispatch(TeamAct::Row { act: RowAct::Accept, id: "delivery/c-4".into() });
+    assert_eq!(act_call(&mut wire), ("weave.accept".into(), Some("delivery/c-4".into()), None));
+
+    app.dispatch(TeamAct::Row { act: RowAct::Restart, id: "delivery/c-3".into() });
     let (_, verb) = weave_call(&mut wire);
-    assert_eq!(verb, WeaveVerb::Start { folder: "/work/weft".into(), name: "delivery".into() });
+    assert_eq!(verb, WeaveVerb::Start { folder: folder(), name: "delivery".into() });
 
     // Open puts the agent's pane in front.
     app.dispatch(TeamAct::Row { act: RowAct::Open, id: "delivery/c-2".into() });
@@ -219,304 +294,425 @@ fn each_needs_you_row_answers_through_the_daemon_with_one_confirmation() {
 }
 
 #[test]
-fn advanced_settings_shows_the_marked_sections_and_save_writes_only_what_changed() {
-    let (_tmp, mut app, mut wire) = with_teams(vec![delivery()]);
+fn a_teams_work_in_the_tree_leads_with_how_it_stands_and_names_its_team() {
+    let (_tmp, app, _wire) = with_teams(vec![delivery()]);
+    let el = app.render();
+    let row = layer(&el, "row unit fix login").unwrap();
+    let shown = texts(row);
+    assert_eq!(shown[..3], ["■", "fix login", "· delivery"], "it needs you: no news from builder");
+    assert!(
+        !shown.iter().any(|t| t == "asked" || t == "asking"),
+        "its time, not a status: {shown:?}"
+    );
+}
+
+#[test]
+fn settings_switch_eval_on_its_own_and_learning_one_at_a_time() {
+    let mut team = delivery();
+    team["team"]["learn"] = json!(true);
+    let (_tmp, mut app, mut wire) = with_teams(vec![team]);
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
     app.dispatch(TeamAct::Settings);
-    app.state.settings.advanced = false;
     let el = app.render();
-    assert!(layer(&el, "pick harness").is_none() && layer(&el, "its files").is_none());
-    assert!(layer(&el, "you decide").is_some() && layer(&el, "trigger 0").is_some());
-    app.dispatch(SheetAct::Advanced);
-    let el = app.render();
-    assert!(layer(&el, "pick harness").is_some() && layer(&el, "its files").is_some());
-    assert!(layer(&el, "mode").is_some(), "the head says ADVANCED");
-
-    // Choosing changes nothing on disk until Save.
-    app.dispatch(TeamAct::EachStep(false));
-    app.dispatch(TeamAct::Pick("agents_at_once".into()));
-    app.dispatch(TeamAct::Choose { key: "agents_at_once".into(), value: Some("3".into()) });
-    assert!(wire.calls().is_empty());
-    app.dispatch(TeamAct::Save);
-    let (id, verb) = weave_call(&mut wire);
-    let WeaveVerb::Save { file, text, base, .. } = verb else { panic!("{verb:?}") };
-    assert_eq!((file.as_str(), base.as_deref()), ("team.md", Some("h1")));
+    let page = layer(&el, "team settings").expect("its Settings");
+    let shown = texts(page);
+    assert!(shown.contains(&"delivery · Settings".to_string()), "{shown:?}");
+    let switches: Vec<(&str, &str)> =
+        ["setting Eval the run on its own", "setting Learn from your Seals"]
+            .into_iter()
+            .map(|name| {
+                let s = layer(page, name).expect(name);
+                let on = if layer(s, "switch on").is_some() { "on" } else { "off" };
+                (name, on)
+            })
+            .collect();
+    assert_eq!(
+        switches,
+        [("setting Eval the run on its own", "off"), ("setting Learn from your Seals", "on")]
+    );
     assert!(
-        text.contains("you_decide: within_limits") && text.contains("agents_at_once: 3"),
-        "{text}"
+        layer(&el, "row team delivery")
+            .is_some_and(|r| style(r, "background") == Some(palette::SELECTED_BG))
     );
-    assert!(text.ends_with("\nFix the bugs.\n"), "the need stays:\n{text}");
 
-    // Stale: the person's changes go onto what the file holds now.
-    let now = TEAM_MD.replace("Fixes the bugs on our board", "Fixes the bugs");
-    wire.answer(
-        id,
-        json!({"saved": false, "refused": "stale", "file": "team.md", "text": now, "hash": "h2"}),
-    );
-    pumped(&mut app, |a| matches!(a.team.refused, Some(Refused::Stale { .. })));
-    assert!(layer(&app.render(), "not saved").is_some());
-    app.dispatch(TeamAct::Save);
-    let (id, verb) = weave_call(&mut wire);
-    let WeaveVerb::Save { text, base, .. } = verb else { panic!("{verb:?}") };
-    assert_eq!(base.as_deref(), Some("h2"));
-    assert!(text.contains("you_decide: within_limits"), "{text}");
-
-    wire.answer(id, json!({"saved": false, "refused": "check", "why": "…",
-        "problems": [{"file": "team.md", "line": 4, "check": "reads", "why": "bad", "fix": "mend it"}]}));
-    pumped(&mut app, |a| matches!(a.team.refused, Some(Refused::Check { .. })));
-    assert!(texts(&app.render()).iter().any(|t| t == "team.md:4 bad — mend it"));
-
-    app.dispatch(TeamAct::Save);
-    let (id, _) = weave_call(&mut wire);
-    wire.answer(id, json!({"saved": true, "file": "team.md", "hash": "h3"}));
-    pumped(&mut app, |a| matches!(a.active_sheet, Some(ActiveSheet::Team { .. })));
-}
-
-#[test]
-fn an_agents_screen_hides_what_the_lead_does_not_have() {
-    let (_tmp, mut app, _wire) = with_teams(vec![delivery()]);
-    app.state.settings.advanced = true;
-    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
-    // The views hold no agent file here: it does not open without one.
-    app.dispatch(TeamAct::Agent("builder".into()));
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
-    let mut view = delivery();
-    view["files"] = json!([{"file": "team.md", "text": TEAM_MD, "hash": "h1"},
-        {"file": "agents/builder.md", "text": "---\nname: builder\ndoes: d\noutput:\n  expect: e\n---\n", "hash": "b1"},
-        {"file": "agents/lead.md", "text": "---\nname: lead\nrole: lead\ndoes: d\noutput:\n  expect: e\n---\n", "hash": "l1"}]);
-    app.clients[0].weaves = vec![view];
-    app.dispatch(TeamAct::Agent("builder".into()));
-    let el = app.render();
-    assert!(layer(&el, "needs me").is_some() && layer(&el, "route").is_some());
-    app.dispatch(TeamAct::Back);
-    app.dispatch(TeamAct::Agent("lead".into()));
-    let el = app.render();
-    assert!(
-        layer(&el, "needs me").is_none() && layer(&el, "route").is_none(),
-        "the lead takes no steps"
-    );
-    assert!(layer(&el, "input").is_some() && layer(&el, "output").is_some());
-}
-
-#[test]
-fn new_team_starts_from_the_templates_the_open_named_then_one_agent() {
-    let (_tmp, mut app, _wire) = with_teams(vec![]);
-    app.clients[0].take_opened(&json!({"weave_templates": ["research", "triage"]}));
-    app.dispatch(TeamAct::New(root()));
-    let el = app.render();
-    let shown: Vec<&str> = every(&el)
-        .into_iter()
-        .filter_map(|e| e.layer_name.as_deref()?.strip_prefix("template "))
-        .collect();
-    assert_eq!(shown, ["research", "triage", "self"]);
-    let triage = layer(&el, "template triage").unwrap();
-    assert!(texts(triage).contains(&"triage".to_string()), "its folder's name");
-}
-
-#[test]
-fn new_team_writes_the_folder_checks_it_tries_it_then_starts_it() {
-    let (_tmp, mut app, mut wire) = with_teams(vec![]);
-    app.dispatch(TeamAct::New(root()));
-    assert!(layer(&app.render(), "row new team").is_some());
-    // Choosing a template does nothing until Next.
-    app.dispatch(TeamAct::Template("software-delivery".into()));
-    assert!(wire.calls().is_empty());
-    app.team.fields.fill(TeamField::Describe, "Fix the bugs assigned to me.");
-    app.dispatch(TeamAct::Next);
-    let (id, verb) = next_weave(&mut app, &mut wire);
+    // Each switch sends its one setting, the other way.
+    app.dispatch(TeamAct::Switch(TeamSetting::AutoEval));
+    let (_, verb) = weave_call(&mut wire);
+    let name = "delivery".to_string();
     assert_eq!(
         verb,
-        WeaveVerb::New {
-            folder: "/work/weft".into(),
-            name: "delivery".into(),
-            template: Some("software-delivery".into()),
-            self_lead: false,
-            write: true,
+        WeaveVerb::Settings {
+            folder: folder(),
+            name: name.clone(),
+            auto_eval: Some(true),
+            learn: None
         }
     );
-    // The daemon tells the team, then answers.
-    wire.event(Event::Weave {
-        state: json!({"weave": "delivery", "running": false,
-        "files": [{"file": "team.md", "text": TEAM_MD, "hash": "h1"}],
-        "team": delivery()["team"], "agents": delivery()["agents"], "staged": [], "cards": []}),
-    });
-    wire.answer(id, json!({"files": [], "written": true}));
-    // The person's words become the team's need.
-    let (save, verb) = next_weave(&mut app, &mut wire);
-    let WeaveVerb::Save { file, text, base, .. } = verb else { panic!("{verb:?}") };
-    assert_eq!((file.as_str(), base.as_deref()), ("team.md", Some("h1")));
-    assert!(text.ends_with("\nFix the bugs assigned to me.\n"), "{text}");
-    wire.answer(save, json!({"saved": true}));
-    let (check, verb) = next_weave(&mut app, &mut wire);
-    assert!(matches!(verb, WeaveVerb::Check { ref name, .. } if name == "delivery"));
-    let problem = json!({"file": "agents/builder.md", "line": 3, "check": "reads", "why": "builder.md does not read", "fix": "mend line 3"});
-    wire.answer(check, json!({"ok": false, "problems": [problem]}));
-    pumped(&mut app, |a| a.team.new.as_ref().is_some_and(|n| n.problems.is_some()));
-    let el = app.render();
-    assert!(layer(&el, "row team delivery").is_none(), "the team being made is not listed yet");
-    assert!(layer(&el, "the problem").is_some() && layer(&el, "say a change").is_some());
-    assert!(layer(&el, "btn Fix").is_none(), "the person's agent changes it on their word");
-    assert!(layer(&el, "trial round").is_some() && layer(&el, "btn Run it again").is_some());
-
-    // Once it reads, the trial round runs, and its steps go as the person's Send.
-    app.dispatch(TeamAct::RunAgain);
-    let (test, verb) = next_weave(&mut app, &mut wire);
-    assert!(matches!(verb, WeaveVerb::Test { ref name, .. } if name == "delivery"), "{verb:?}");
-    wire.answer(test, json!({"weave": "delivery", "lead": 4, "staged": ["delivery/st-1"]}));
-    pumped(&mut app, |a| {
-        a.team.new.as_ref().is_some_and(|n| matches!(&n.trial, Some(Ok(v)) if !v.is_null()))
-    });
-    assert_eq!(act_call(&mut wire), ("weave.send".into(), Some("delivery/st-1".into()), None));
-    let mut tried = delivery();
-    tried["running"] = json!(true);
-    tried["staged"] = json!([]);
-    tried["cards"] = json!([]);
-    tried["agents"][1]["state"] = json!("idle");
-    tried["items"] = json!({"ask_01A": {"state": "working", "steps": [{"ask": "ask_01A", "agent": "builder",
-        "pane": 5, "state": "reported", "why": "test", "reply": "Read the repository. Nothing was changed."}]}});
-    wire.event(Event::Weave { state: tried.clone() });
-    pumped(&mut app, |a| a.clients[0].weaves.iter().any(|w| w["items"]["ask_01A"].is_object()));
-    let el = app.render();
-    let row = texts(layer(&el, "trial builder").expect("builder's trial line"));
-    assert_eq!(row, ["✓", "builder", "Read the repository. Nothing was changed."]);
-
-    app.dispatch(TeamAct::Next);
-    let (check, verb) = next_weave(&mut app, &mut wire);
-    assert!(matches!(verb, WeaveVerb::Check { .. }), "③ checks again: {verb:?}");
-    wire.answer(check, json!({"ok": true, "problems": []}));
-    pumped(&mut app, |a| a.team.new.as_ref().is_some_and(|n| n.problems.is_some()));
-    let shown = texts(&app.render());
-    assert!(shown.iter().any(|t| t == "Its files read and its agent apps are installed"));
-    assert!(shown.iter().any(|t| t == "A trial round worked"), "{shown:?}");
-
-    // The trial round started it: how the person decides is written, and
-    // the team goes on, not started again.
-    app.dispatch(TeamAct::EachStep(false));
-    app.dispatch(TeamAct::Next);
-    let (save, verb) = next_weave(&mut app, &mut wire);
-    assert!(matches!(verb, WeaveVerb::Save { ref text, .. } if text.contains("within_limits")));
-    wire.answer(save, json!({"saved": true}));
-    pumped(
-        &mut app,
-        |a| matches!(&a.active_sheet, Some(ActiveSheet::Team { weave, .. }) if weave == "delivery"),
+    app.dispatch(TeamAct::Switch(TeamSetting::Learn));
+    let (_, verb) = weave_call(&mut wire);
+    assert_eq!(
+        verb,
+        WeaveVerb::Settings { folder: folder(), name, auto_eval: None, learn: Some(false) }
     );
-    assert!(app.team.new.is_none());
-    let start = |v: &WeaveVerb| matches!(v, WeaveVerb::Start { .. });
-    let read = READ.with(|r| r.borrow().iter().any(|(_, v)| start(v)));
-    let sent = wire
-        .calls()
+
+    // Back is the team's page.
+    let back = layer(page, "settings back").unwrap().children[0].action.clone().unwrap();
+    app.dispatch(back);
+    assert_eq!(app.team_open(), Some((root(), "delivery".to_string())));
+    assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
+}
+
+#[test]
+fn new_team_picks_the_agent_that_makes_it_and_shows_its_pane_with_the_panel_beside() {
+    let (_tmp, mut app, mut wire) = with_teams(vec![delivery()]);
+    app.dispatch(TeamAct::New(root()));
+    let el = app.render();
+    let sheet = layer(&el, "make team").expect("the picker");
+    let shown = texts(sheet);
+    assert!(shown.contains(&"New team in weft".to_string()), "{shown:?}");
+    assert!(shown.contains(&weft_core::words::word("team.pick_agent").to_string()));
+    let agents: Vec<&str> = every(sheet)
         .into_iter()
-        .any(|(_, c)| matches!(c, Call::Weave { verb, .. } if start(&verb)));
-    assert!(!read && !sent, "a running team is not started again");
-}
-
-#[test]
-fn a_team_that_is_not_running_starts_from_new_team() {
-    let (_tmp, mut app, mut wire) = with_teams(vec![]);
-    let mut view = delivery();
-    (view["running"], view["staged"], view["cards"]) = (json!(false), json!([]), json!([]));
-    app.clients[0].weaves = vec![view];
-    app.team.new = Some(NewTeam {
-        step: 3,
-        name: Some("delivery".into()),
-        each_step: true,
-        problems: Some(Vec::new()),
-        ..Default::default()
-    });
-    app.active_sheet = Some(ActiveSheet::NewTeam { project: root() });
-    app.dispatch(TeamAct::Next);
-    let (start, verb) = next_weave(&mut app, &mut wire);
-    assert_eq!(verb, WeaveVerb::Start { folder: "/work/weft".into(), name: "delivery".into() });
-    wire.answer(start, json!({"weave": "delivery", "lead": 4}));
-    pumped(
-        &mut app,
-        |a| matches!(&a.active_sheet, Some(ActiveSheet::Team { weave, .. }) if weave == "delivery"),
+        .filter_map(|e| e.layer_name.as_deref()?.strip_prefix("agent "))
+        .collect();
+    assert_eq!(agents, ["antigravity", "claude", "codex", "grok"]);
+    assert_eq!(
+        style(layer(sheet, "agent antigravity").unwrap(), "background"),
+        Some(palette::SELECTED_BG),
+        "the first, picked"
     );
-}
+    assert!(layer(&el, "row new team").is_some());
+    // Picking asks nothing.
+    app.dispatch(TeamAct::Pick("codex".into()));
+    assert!(wire.calls().is_empty());
 
-#[test]
-fn new_teams_picture_puts_each_state_on_its_own_line_and_the_team_screen_beside_the_app() {
-    let (_tmp, mut app, mut wire) = with_teams(vec![delivery()]);
-    // The builder's state, as a direct line of its box, or not.
-    let own_line = |el: &Element| {
-        let node = layer(el, "node builder").expect("the builder's box");
-        let state = "■ no news for 10 min";
-        assert!(texts(node).iter().any(|t| t == state), "{:?}", texts(node));
-        node.children.iter().any(|c| c.text.as_deref() == Some(state))
+    let pane = {
+        app.dispatch(TeamAct::Make);
+        let (id, verb) = weave_call(&mut wire);
+        assert_eq!(verb, WeaveVerb::Make { folder: folder(), harness: "codex".into(), name: None });
+        wire.event(Event::Added {
+            pane: 10,
+            harness: "codex".into(),
+            spec: "codex".into(),
+            turbo: false,
+        });
+        wire.answer(id, json!({"pane": 10, "change": null}));
+        pumped(&mut app, |a| a.active_tab().is_some_and(|t| t.pane == 10));
+        10
     };
-    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
-    assert!(!own_line(&app.render()), "the team's screen: Claude Code · its state");
-    app.dispatch(TeamAct::Settings);
-    app.dispatch(TeamAct::ChangeWithAgent);
-    let (check, _) = next_weave(&mut app, &mut wire);
-    wire.answer(check, json!({"ok": true, "problems": []}));
-    pumped(&mut app, |a| a.team.new.as_ref().is_some_and(|n| n.problems.is_some()));
-    assert!(own_line(&app.render()), "New team ②: the app, then the state under it");
+    assert_eq!(app.active_sheet, None, "the agent's pane, as Start an agent shows it");
+
+    // No view names the pane yet: TEAM and FILES are empty, Test and Save
+    // wait; there is no Cancel.
+    let el = app.render();
+    let panel = layer(&el, "making").expect("the panel beside the pane");
+    assert!(layer(panel, "line Eval").is_none() && layer(panel, "files").is_none());
+    assert_eq!(faint(panel), [("Test", true), ("Save", true)]);
+    assert!(layer(panel, "btn Cancel").is_none() && layer(panel, "btn Start").is_none());
+
+    // Its folder written: the team so far, its files, not yet ready; TEAMS
+    // lists it as a draft.
+    let mut made = json!({"weave": "game-research", "running": false, "trial": false, "draft": true,
+        "team": {"does": "Looks at rival games", "on": [{"every": "1d", "say": "Go."}]},
+        "agents": [{"name": "lead", "role": "lead", "file": "agents/lead.md", "execution": {"title": "Codex"}}],
+        "staged": [], "cards": [], "items": {},
+        "making": {"pane": pane, "kind": "new", "ready": false, "testing": false,
+                   "files": {"team.md": "new", "agents/lead.md": "new"}}});
+    wire.event(Event::Weave { state: told(made.clone()) });
+    pumped(&mut app, |a| a.clients[0].weaves.len() == 2);
+    let el = app.render();
+    assert_eq!(
+        texts(layer(&el, "row team game-research").unwrap()),
+        ["○", "game research", "draft"]
+    );
+    let panel = layer(&el, "making").unwrap();
+    let files: Vec<String> = ["file team.md", "file agents/lead.md"]
+        .iter()
+        .map(|f| texts(layer(panel, f).expect(f)).join(" "))
+        .collect();
+    assert_eq!(files, ["team.md ✓", "agents/lead.md ✓"]);
+    assert_eq!(layers(panel, &["line "]), ["line lead", "line Eval", "line Seal"]);
+    assert_eq!(faint(panel), [("Test", true), ("Save", true)]);
+
+    // Ready: Test runs a round of the team the view names.
+    made["making"]["ready"] = json!(true);
+    wire.event(Event::Weave { state: told(made.clone()) });
+    pumped(&mut app, |a| a.clients[0].weaves.iter().any(|w| w["making"]["ready"] == true));
+    let el = app.render();
+    let panel = layer(&el, "making").unwrap();
+    assert_eq!(faint(panel), [("Test", false), ("Save", false)]);
+    let test = layer(panel, "btn Test").unwrap();
+    assert_eq!(test.action, Some(TeamAct::Test { project: root(), pane }.into()));
+    app.dispatch(TeamAct::Test { project: root(), pane });
+    let (id, verb) = weave_call(&mut wire);
+    assert_eq!(verb, WeaveVerb::Test { folder: folder(), name: "game-research".into() });
+    wire.answer(id, json!({"weave": "game-research", "test": true, "lead": 20}));
+
+    // Its round at work: Test waits, Save does not; TEAMS says it is testing.
+    (made["trial"], made["running"], made["making"]["testing"]) =
+        (json!(true), json!(true), json!(true));
+    wire.event(Event::Weave { state: told(made.clone()) });
+    pumped(&mut app, |a| a.clients[0].weaves.iter().any(|w| w["making"]["testing"] == true));
+    let el = app.render();
+    let panel = layer(&el, "making").unwrap();
+    assert_eq!(faint(panel), [("Testing", true), ("Save", false)]);
+    let row = layer(&el, "row team game-research").unwrap();
+    assert_eq!(texts(row), ["●", "game research", "testing"]);
+
+    // Save starts it.
+    app.dispatch(TeamAct::Save { project: root(), pane });
+    let (id, verb) = weave_call(&mut wire);
+    assert_eq!(verb, WeaveVerb::Apply { folder: folder(), pane });
+    wire.answer(id, json!({"weave": "game-research", "applied": true}));
+    pumped(&mut app, |a| a.team.made.is_empty());
+    made["making"] = Value::Null;
+    (made["trial"], made["draft"]) = (json!(false), json!(false));
+    wire.event(Event::Weave { state: told(made) });
+    pumped(&mut app, |a| a.clients[0].weaves.iter().all(|w| w["making"].is_null()));
+    let el = app.render();
+    assert!(layer(&el, "making").is_none(), "the pane stays, its panel goes");
+    let row = texts(layer(&el, "row team game-research").unwrap());
+    assert_eq!(row.last().unwrap(), "working");
+}
+
+/// Test and Save as the panel draws them: each one's label, and whether it
+/// is faint and does nothing.
+fn faint(panel: &Element) -> Vec<(&'static str, bool)> {
+    let labels = ["team.test", "team.testing_button", "team.save"].map(weft_core::words::word);
+    ["btn Test", "btn Save"]
+        .into_iter()
+        .map(|name| {
+            let b = layer(panel, name).expect(name);
+            let off = b.action.is_none() && style(b, "opacity") == Some("0.45");
+            assert_eq!(off, b.action.is_none(), "{name}: faint exactly when it does nothing");
+            let label = labels.into_iter().find(|l| b.text.as_deref() == Some(l)).expect(name);
+            (label, off)
+        })
+        .collect()
 }
 
 #[test]
-fn change_with_your_agent_opens_the_team_on_new_teams_second_step() {
+fn a_test_round_shows_live_in_the_panel_its_start_the_leads_decision_and_who_works() {
+    let (_tmp, mut app, mut wire) = with_teams(vec![delivery()]);
+    app.dispatch(TeamAct::New(root()));
+    let pane = make(&mut app, &mut wire, "claude");
+    // Started at 10:31, the researcher at work, the checker waiting its turn.
+    let since = (10 * 60 + 31) * 60_000;
+    let round = json!({"weave": "genre-watch", "running": true, "trial": true, "draft": true,
+        "lead": {"pane": 20, "since": since},
+        "team": {"does": "Looks at rival games", "on": [{"every": "1d", "say": "Do today's round."}],
+                 "steps": [{"agent": "researcher", "after": []},
+                           {"agent": "checker", "after": ["researcher"], "back": "researcher"}]},
+        "agents": [
+            {"name": "lead", "role": "lead", "state": "working", "panes": [20], "file": "agents/lead.md",
+             "execution": {"title": "Claude Code"}},
+            {"name": "researcher", "state": "working", "panes": [21], "file": "agents/researcher.md",
+             "execution": {"title": "Claude Code"}},
+            {"name": "checker", "state": "idle", "panes": [], "file": "agents/checker.md",
+             "execution": {"title": "Claude Code"}}],
+        "items": {"i-1": {"state": "working", "said": "research first",
+                          "steps": [{"ask": "a-1", "agent": "researcher", "pane": 21}]},
+                  "i-2": {"state": "working", "said": "research first, then the check",
+                          "steps": []},
+                  "i-3": {"state": "working", "said": null,
+                          "steps": [{"ask": "a-3", "agent": "researcher", "pane": 21,
+                                     "state": "delivered"}]}},
+        "staged": [], "cards": [],
+        "making": {"pane": pane, "kind": "new", "ready": true, "testing": true,
+                   "files": {"team.md": "new"}}});
+    app.clients[0].zone = 0;
+    wire.event(Event::Weave { state: told(round) });
+    pumped(&mut app, |a| a.clients[0].weaves.len() == 2);
+    let el = app.render();
+    let panel = layer(&el, "making").unwrap();
+    assert_eq!(texts(panel)[0], "TEAM · TEST ROUND");
+    assert_eq!(texts(layer(panel, "starts").unwrap()), ["started by Test · 10:31"]);
+    let line = |name: &str| texts(layer(panel, &format!("line {name}")).expect(name));
+    assert_eq!(
+        line("lead"),
+        ["lead", "↗", "Claude Code · decided: research first, then the check", "● working"]
+    );
+    assert_eq!(line("researcher"), ["researcher", "↗", "Claude Code", "● working"]);
+    assert_eq!(
+        line("checker"),
+        ["checker", "Claude Code · findings back to researcher", "○ not asked yet"],
+        "no pane, no ↗"
+    );
+    assert_eq!(line("Eval"), ["Eval", "not in a test round"]);
+    assert_eq!(line("Seal"), ["Seal", "not in a test round"]);
+    let researcher = layer(panel, "line researcher").unwrap();
+    assert!(layer(panel, "line checker").unwrap().action.is_none());
+
+    // A click on an agent puts its pane in front.
+    let open = researcher.action.clone().expect("it opens");
+    assert_eq!(open, TeamAct::OpenPane { project: root(), pane: 21 }.into());
+    app.dispatch(open);
+    assert_eq!(app.active_tab().map(|t| t.pane), Some(21));
+}
+
+#[test]
+fn a_teams_panes_are_under_its_row_lead_first_and_left_out_of_agents() {
+    let (_tmp, mut app, _wire) = with_teams(vec![delivery()]);
+    let el = app.render();
+    let tree = layer(&el, "tree").unwrap();
+    let rows: Vec<&str> = every(tree)
+        .into_iter()
+        .filter_map(|e| e.layer_name.as_deref())
+        .filter(|l| l.starts_with("row team") || l.starts_with("team agent"))
+        .collect();
+    assert_eq!(
+        rows,
+        ["row team delivery", "team agent delivery lead", "team agent delivery builder"]
+    );
+    let lead = layer(tree, "team agent delivery lead").unwrap();
+    assert_eq!(texts(lead), ["●", "lead", "working"]);
+    let builder = layer(tree, "team agent delivery builder").unwrap();
+    assert_eq!(texts(builder), ["■", "builder", "2 need you"], "its step and its silence");
+
+    // Panes 1 and 2 are the team's; pane 0's agent stays in AGENTS.
+    assert!(layer(tree, "row agent antigravity fix login").is_some());
+    assert!(layer(tree, "row agent codex").is_none());
+    assert!(layer(tree, "row agent claude health endpoint").is_none());
+
+    let open = builder.action.clone().unwrap();
+    assert_eq!(open, TeamAct::OpenPane { project: root(), pane: 2 }.into());
+    app.dispatch(open);
+    assert_eq!(app.active_tab().map(|t| t.pane), Some(2));
+}
+
+#[test]
+fn a_drafts_page_offers_delete_and_change_and_shows_only_its_strip() {
+    let mut draft = research();
+    (draft["draft"], draft["trial"]) = (json!(true), json!(false));
+    draft["team"]["on"] = json!([{"every": "1d", "say": "Go."}]);
+    let (_tmp, mut app, mut wire) = with_teams(vec![delivery(), draft]);
+    app.dispatch(TeamAct::Show { project: root(), weave: "research".into() });
+    let el = app.render();
+    assert_eq!(texts(layer(&el, "row team research").unwrap()), ["○", "research", "draft"]);
+    let head = layer(&el, "team head").unwrap();
+    assert_eq!(texts(head), ["research", "Answers", "○ draft", "Delete", "Change"]);
+    assert!(layer(head, "btn Stop").is_none() && layer(head, "btn Start").is_none());
+    let page = layer(&el, "team").unwrap();
+    assert!(layer(page, "team rows").is_some());
+    assert!(["needs you", "offered", "work"].iter().all(|l| layer(page, l).is_none()));
+
+    // Change opens the picker on it, as on any team.
+    app.dispatch(TeamAct::Change);
+    assert!(matches!(
+        &app.active_sheet,
+        Some(ActiveSheet::MakeTeam { change: Some(w), .. }) if w == "research"
+    ));
+    app.dispatch(TeamAct::Cancel);
+
+    // Delete takes it away; once the daemon says so, its page leaves.
+    assert_eq!(layer(&app.render(), "btn Delete").unwrap().action, Some(TeamAct::Delete.into()));
+    app.dispatch(TeamAct::Delete);
+    let (id, verb) = weave_call(&mut wire);
+    assert_eq!(verb, WeaveVerb::Delete { folder: folder(), name: "research".into() });
+    wire.answer(id, json!({"weave": "research", "deleted": true}));
+    pumped(&mut app, |a| a.active_sheet.is_none());
+    wire.event(Event::Weave { state: json!({"weave": "research", "gone": true}) });
+    pumped(&mut app, |a| a.clients[0].weaves.len() == 1);
+    assert!(layer(&app.render(), "row team research").is_none());
+}
+
+#[test]
+fn a_draft_refused_its_delete_stays_and_says_why() {
+    let mut draft = research();
+    draft["draft"] = json!(true);
+    let (_tmp, mut app, mut wire) = with_teams(vec![draft]);
+    app.dispatch(TeamAct::Show { project: root(), weave: "research".into() });
+    app.dispatch(TeamAct::Delete);
+    let (id, _) = weave_call(&mut wire);
+    wire.refuse_as(id, "not_a_draft", "research is no draft");
+    pumped(&mut app, |a| a.failed.is_some());
+    assert_eq!(app.team_open(), Some((root(), "research".to_string())));
+}
+
+#[test]
+fn change_opens_the_same_picker_on_the_team_and_its_panel_saves_what_changed() {
     let (_tmp, mut app, mut wire) = with_teams(vec![delivery()]);
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
-    app.dispatch(TeamAct::Settings);
-    assert!(layer(&app.render(), "btn Change with your agent").is_some(), "on Team settings");
-    app.dispatch(TeamAct::ChangeWithAgent);
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::NewTeam { .. })));
-    let n = app.team.new.as_ref().unwrap();
-    assert_eq!((n.step, n.name.as_deref(), n.existing), (2, Some("delivery"), true));
-    let (check, verb) = next_weave(&mut app, &mut wire);
-    assert!(matches!(verb, WeaveVerb::Check { ref name, .. } if name == "delivery"));
-    wire.answer(check, json!({"ok": true, "problems": []}));
-    pumped(&mut app, |a| a.team.new.as_ref().is_some_and(|n| n.problems.is_some()));
+    app.dispatch(TeamAct::Change);
     let el = app.render();
-    assert!(layer(&el, "team diagram").is_some() && layer(&el, "say a change").is_some());
-    assert!(layer(&el, "row team delivery").is_some(), "a team there already stays listed");
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    app.pump();
-    let test = |v: &WeaveVerb| matches!(v, WeaveVerb::Test { .. });
-    let read = READ.with(|r| r.borrow().iter().any(|(_, v)| test(v)));
-    let sent =
-        wire.calls().into_iter().any(|(_, c)| matches!(c, Call::Weave { verb, .. } if test(&verb)));
-    assert!(!read && !sent, "a running team's trial round runs on the person's word");
-    // Back is the team's screen: it has no ①.
-    app.dispatch(TeamAct::BackStep);
+    let shown = texts(layer(&el, "make team").expect("the picker"));
+    assert!(shown.contains(&"Change delivery".to_string()), "{shown:?}");
+    assert!(shown.contains(&weft_core::words::word("team.pick_agent_change").to_string()));
+    let row = layer(&el, "row team delivery").unwrap();
+    assert_eq!(style(row, "background"), Some(palette::SELECTED_BG), "the team stays open");
+    // Cancel is the team's page again.
+    app.dispatch(TeamAct::Cancel);
     assert!(
         matches!(&app.active_sheet, Some(ActiveSheet::Team { weave, .. }) if weave == "delivery")
     );
-    assert!(app.team.new.is_none());
 
-    // The agent's screen offers it too, and says no readiness of its inputs.
-    let mut view = delivery();
-    view["files"] = json!([{"file": "team.md", "text": TEAM_MD, "hash": "h1"},
-        {"file": "agents/builder.md", "text": "---\nname: builder\ndoes: d\noutput:\n  expect: e\n---\n", "hash": "b1"}]);
-    view["agents"][1]["input"] = json!({"skills": ["deploy-dev"], "tools": [], "mcp": ["linear"]});
-    app.clients[0].weaves = vec![view];
-    app.state.settings.advanced = true;
-    app.dispatch(TeamAct::Agent("builder".into()));
+    app.dispatch(TeamAct::Change);
+    app.dispatch(TeamAct::Pick("claude".into()));
+    app.dispatch(TeamAct::Make);
+    let (id, verb) = weave_call(&mut wire);
+    assert_eq!(
+        verb,
+        WeaveVerb::Make {
+            folder: folder(),
+            harness: "claude".into(),
+            name: Some("delivery".into())
+        }
+    );
+    wire.event(Event::Added {
+        pane: 12,
+        harness: "claude".into(),
+        spec: "claude".into(),
+        turbo: false,
+    });
+    wire.answer(id, json!({"pane": 12, "change": "delivery"}));
+    pumped(&mut app, |a| a.active_tab().is_some_and(|t| t.pane == 12));
+    let panel = app.render();
+    let panel = layer(&panel, "making").unwrap();
+    assert!(layer(panel, "btn Test").is_some() && layer(panel, "btn Save").is_some());
+    assert!(layer(panel, "btn Cancel").is_none(), "no Cancel: closing the pane keeps the files");
+
+    // Its team.md and the builder changed: FILES says so.
+    let mut changing = delivery();
+    changing["making"] = json!({"pane": 12, "kind": "change", "ready": true,
+        "files": {"agents/builder.md": "changed", "team.md": "changed"}});
+    wire.event(Event::Weave { state: told(changing) });
+    pumped(&mut app, |a| a.clients[0].weaves[0]["making"].is_object());
     let el = app.render();
-    assert!(layer(&el, "btn Change with your agent").is_some(), "on the agent's screen");
-    assert_eq!(texts(layer(&el, "skills deploy-dev").unwrap()), ["deploy-dev", "Remove"]);
-    assert_eq!(texts(layer(&el, "mcp linear").unwrap()), ["linear", "Remove"]);
+    let panel = layer(&el, "making").unwrap();
+    let files: Vec<String> = every(panel)
+        .into_iter()
+        .filter(|e| e.layer_name.as_deref().is_some_and(|l| l.starts_with("file ")))
+        .map(|e| texts(e).join(" "))
+        .collect();
+    assert_eq!(files, ["team.md changed", "agents/builder.md changed"]);
+    assert_eq!(texts(layer(&el, "row team delivery").unwrap()).last().unwrap(), "■ 3");
+    let mut quiet = delivery();
+    (quiet["staged"], quiet["cards"]) = (json!([]), json!([]));
+    quiet["making"] = json!({"pane": 12, "kind": "change", "ready": true, "files": {}});
+    app.clients[0].weaves = vec![quiet];
+    let row = texts(layer(&app.render(), "row team delivery").unwrap());
+    assert_eq!(row.last().unwrap(), "changing");
+
+    app.dispatch(TeamAct::Save { project: root(), pane: 12 });
+    let (id, verb) = weave_call(&mut wire);
+    assert_eq!(verb, WeaveVerb::Apply { folder: folder(), pane: 12 });
+    // A folder that does not read: its first problem is said.
+    let problems =
+        json!([{"file": "team.md", "line": 4, "check": "reads", "why": "bad", "fix": "mend it"}]);
+    wire.refuse_as(id, "weave_unreadable", &problems.to_string());
+    pumped(&mut app, |a| a.failed.is_some());
+    assert_eq!(app.failed.as_deref(), Some("team.md:4 bad — mend it"));
+    assert_eq!(app.team.made.len(), 1, "a refusal keeps the panel");
 }
 
 #[test]
-fn a_new_team_that_reads_runs_its_trial_round_once_on_the_second_step() {
-    let (_tmp, mut app, mut wire) = with_teams(vec![]);
-    let mut view = delivery();
-    (view["running"], view["staged"], view["cards"]) = (json!(false), json!([]), json!([]));
-    app.clients[0].weaves = vec![view];
-    app.team.new = Some(NewTeam {
-        step: 1,
-        name: Some("delivery".into()),
-        each_step: true,
-        ..Default::default()
-    });
-    app.active_sheet = Some(ActiveSheet::NewTeam { project: root() });
-    app.dispatch(TeamAct::Next);
-    let (check, verb) = next_weave(&mut app, &mut wire);
-    assert!(matches!(verb, WeaveVerb::Check { .. }), "{verb:?}");
-    wire.answer(check, json!({"ok": true, "problems": []}));
-    let (_, verb) = next_weave(&mut app, &mut wire);
-    assert!(matches!(verb, WeaveVerb::Test { ref name, .. } if name == "delivery"), "{verb:?}");
-    assert!(layer(&app.render(), "trial ").is_some(), "the round is starting");
+fn needs_you_opens_a_team_that_needs_you_when_no_agent_asks() {
+    let (_tmp, mut app, mut wire) = with_teams(vec![research(), delivery()]);
+    // The sample's agents went: none asks.
+    let gone = app.clients[0].sessions.iter().map(weft_core::sessions::Row::key).collect();
+    let (changed, earlier, zone) = (Vec::new(), 0, 0);
+    wire.event(Event::Agents { panes: Vec::new(), changed, gone, earlier, zone });
+    pumped(&mut app, |a| a.clients[0].sessions.is_empty());
+    app.dispatch(crate::action::WindowAct::NextNeedsYou);
+    assert_eq!(app.team_open(), Some((root(), "delivery".to_string())));
 }

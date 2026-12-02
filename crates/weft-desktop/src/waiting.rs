@@ -144,6 +144,7 @@ impl Progress {
         Some(match self.job.kind.as_str() {
             "eval_open" => fill("wait.could_not_open_eval", &[("why", why)]),
             "seal_check" => fill("wait.could_not_check_receipt", &[("why", why)]),
+            "prepare" => fill("wait.could_not_prepare", &[("why", why)]),
             _ => why.to_string(),
         })
     }
@@ -151,6 +152,15 @@ impl Progress {
     /// The step under way.
     pub fn now_step(&self) -> Option<&JobStep> {
         self.job.steps.iter().find(|s| s.state == StepState::Now)
+    }
+
+    /// An Eval held while its work's agent marks data and output.
+    pub fn marking(&self) -> bool {
+        self.running()
+            && matches!(
+                self.now_step().map(|s| s.key.as_str()),
+                Some("step.asked_agent" | "step.marking")
+            )
     }
 
     /// How long a step took, or, for the one under way, has taken so far.
@@ -361,6 +371,9 @@ pub struct Working {
     pub opening: bool,
     /// What the machine said of it: its steps, its count, how far.
     pub progress: Option<Progress>,
+    /// What stops it, when it can be: an Eval held while its work's agent
+    /// marks data and output.
+    pub cancel: Option<Action>,
 }
 
 /// The working bar: the dot, the words and what they are about; past a few
@@ -410,6 +423,11 @@ pub fn working_bar(w: &Working, now: Instant) -> Element {
         .children(stepped.map(|p| steps(p, now, false)))
         .children((w.opening && stepped.is_none()).then(|| {
             div().font_size(13).color(palette::MUTED).text(word("wait.opening_eval_line"))
+        }))
+        .children(w.cancel.clone().map(|act| {
+            let said = word("wait.cancel_eval");
+            let cancel = button(format!("btn {said}"), said, act, Tone::Plain, Size::Sheet);
+            div().self_stretch().flex_row().child(div().flex_1()).child(cancel)
         }))
 }
 

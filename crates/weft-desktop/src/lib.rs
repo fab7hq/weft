@@ -20,6 +20,7 @@ pub mod sheets;
 pub mod skip_view;
 pub mod team;
 pub mod team_edit;
+pub mod team_lines;
 pub mod terminal_input;
 pub mod terminal_view;
 pub mod text_field;

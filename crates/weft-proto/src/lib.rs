@@ -179,6 +179,15 @@ pub enum Call {
         /// staged for, or into a new agent of this harness, started for it.
         to: Option<u32>,
         start: Option<String>,
+        /// An Eval's yes, its work's agent first marking data and output in
+        /// `.gitattributes` and `.gitignore`: the Eval opens when that
+        /// agent's turn ends.
+        mark: bool,
+    },
+    /// Drop the Eval of the work `work` (its root Ask) held while its agent
+    /// marks data and output. The agent's turn goes on.
+    EvalCancel {
+        work: String,
     },
     /// A newer Weft, `version`, is installed at `program`: the daemon starts
     /// again on it once no agent is running. Needs no hello, as `shutdown`,
@@ -207,6 +216,11 @@ pub enum Call {
     /// window that has nothing to do in it. It closes as any
     /// project does once nobody is in it.
     Dismiss,
+    /// The folder the person just picked, made ready when it has no Git:
+    /// a repository with one commit, `init`, of its `.gitignore`, then
+    /// RingFrame set up, on a job of kind `prepare`. Only from a window that
+    /// opened it on the person's pick; nothing when it needs nothing.
+    Prepare,
     /// A weave's verb. A lead's verb names its pane and that pane's
     /// `$WEFT_PANE_TOKEN`, and needs no `project.open`; `start` and `stop`
     /// name the folder they were run in.
@@ -225,8 +239,14 @@ pub enum Call {
 #[derive(Debug, Clone, PartialEq)]
 pub enum WeaveVerb {
     /// A new work item for `agent`, from the lead's words; or, `after` an
-    /// item, its next step.
-    Ask { agent: String, from: Option<String>, after: Option<String>, text: String },
+    /// item, its next step; with `build`, the goal that builds that plan.
+    Ask {
+        agent: String,
+        from: Option<String>,
+        after: Option<String>,
+        text: String,
+        build: Option<String>,
+    },
     /// The item is ready for the person.
     Ready { item: String, text: String },
     /// The weave's state; an item's steps; a step's whole last reply.
@@ -243,22 +263,40 @@ pub enum WeaveVerb {
     /// Write a new weave's folder from a template, or one agent's `lead:
     /// self` weave; without `write`, only say what it would write.
     New { folder: String, name: String, template: Option<String>, self_lead: bool, write: bool },
-    /// The check, then a round in Propose: one read-only step for each
-    /// agent, each watch once.
+    /// One real round of the team, a test round, from its first trigger's
+    /// words: the person's Test, never the pane making the team.
     Test { folder: String, name: String },
     /// The person's new text of one of the weave's files, `team.md` or
     /// `agents/<agent>.md`, written only when the file is still the one they
     /// read (`base`, its hash; none for a new file) and the folder reads
     /// with it. Never from a pane.
     Save { folder: String, name: String, file: String, text: String, base: Option<String> },
+    /// The person's settings of a team, in its `team.md`: whether its run's
+    /// Eval starts on its own, and whether it learns from Seals.
+    /// Each one named is set; never from a pane.
+    Settings { folder: String, name: String, auto_eval: Option<bool>, learn: Option<bool> },
+    /// The person's agent on `harness`, in a new pane with the `weave` skill,
+    /// to make a new team, or to change the one `name` names. Never from a
+    /// pane.
+    Make { folder: String, harness: String, name: Option<String> },
+    /// What the pane it is run in was opened to make, from that pane.
+    Making,
+    /// A weave's state, its test round's included, for the person
+    /// and their agent.
+    Status { folder: String, name: String },
+    /// The person's Save beside a making pane: the team it made, or the
+    /// draft it went on with, started; or the change it made, taken by the
+    /// running team from its next step.
+    Apply { folder: String, pane: u32 },
+    /// A draft team's folder and state, taken out.
+    Delete { folder: String, name: String },
 }
 
 impl WeaveVerb {
     fn to_json(&self) -> Value {
         match self {
-            WeaveVerb::Ask { agent, from, after, text } => {
-                json!({"verb": "ask", "agent": agent, "from": from, "after": after, "text": text})
-            }
+            WeaveVerb::Ask { agent, from, after, text, build } => json!({"verb": "ask",
+                "agent": agent, "from": from, "after": after, "text": text, "build": build}),
             WeaveVerb::Ready { item, text } => json!({"verb": "ready", "item": item, "text": text}),
             WeaveVerb::State { item, step } => json!({"verb": "state", "item": item, "step": step}),
             WeaveVerb::Propose { diff } => json!({"verb": "propose", "diff": diff}),
@@ -279,6 +317,22 @@ impl WeaveVerb {
                 "write": write}),
             WeaveVerb::Save { folder, name, file, text, base } => json!({"verb": "save",
                 "folder": folder, "name": name, "file": file, "text": text, "base": base}),
+            WeaveVerb::Settings { folder, name, auto_eval, learn } => json!({
+                "verb": "settings", "folder": folder, "name": name, "auto_eval": auto_eval,
+                "learn": learn}),
+            WeaveVerb::Make { folder, harness, name } => {
+                json!({"verb": "make", "folder": folder, "harness": harness, "name": name})
+            }
+            WeaveVerb::Making => json!({"verb": "making"}),
+            WeaveVerb::Status { folder, name } => {
+                json!({"verb": "status", "folder": folder, "name": name})
+            }
+            WeaveVerb::Apply { folder, pane } => {
+                json!({"verb": "apply", "folder": folder, "making": pane})
+            }
+            WeaveVerb::Delete { folder, name } => {
+                json!({"verb": "delete", "folder": folder, "name": name})
+            }
         }
     }
 
@@ -291,6 +345,7 @@ impl WeaveVerb {
                 from: s("from"),
                 after: s("after"),
                 text: s("text")?,
+                build: s("build"),
             },
             "ready" => WeaveVerb::Ready { item: s("item")?, text: s("text")? },
             "state" => WeaveVerb::State { item: s("item"), step: s("step") },
@@ -313,9 +368,31 @@ impl WeaveVerb {
                 text: s("text")?,
                 base: s("base"),
             },
+            "settings" => {
+                let b = |k: &str| p.get(k).and_then(Value::as_bool);
+                WeaveVerb::Settings {
+                    folder: s("folder")?,
+                    name: s("name")?,
+                    auto_eval: b("auto_eval"),
+                    learn: b("learn"),
+                }
+            }
+            "make" => {
+                WeaveVerb::Make { folder: s("folder")?, harness: s("harness")?, name: s("name") }
+            }
+            "making" => WeaveVerb::Making,
+            "status" => WeaveVerb::Status { folder: s("folder")?, name: s("name")? },
+            "apply" => WeaveVerb::Apply { folder: s("folder")?, pane: pane_of(p)? },
+            "delete" => WeaveVerb::Delete { folder: s("folder")?, name: s("name")? },
             _ => return None,
         })
     }
+}
+
+/// A making pane, as `apply` and `cancel` name it: `making`, since a
+/// `weave` call's own `pane` is the pane it is run from.
+fn pane_of(p: &Value) -> Option<u32> {
+    p.get("making")?.as_u64()?.try_into().ok()
 }
 
 /// A dialog's yes button: the words key it says, and whether it stops
@@ -702,10 +779,14 @@ impl Call {
             Call::StartAtLogin { on, program, path } => {
                 ("service.login", json!({"on": on, "program": program, "path": path}))
             }
-            Call::Resolve { pending, yes, to, start } => (
-                "pending.resolve",
-                json!({"pending": pending, "yes": yes, "to": to, "start": start}),
-            ),
+            Call::Resolve { pending, yes, to, start, mark } => {
+                let mut p = json!({"pending": pending, "yes": yes, "to": to, "start": start});
+                if *mark {
+                    p["mark"] = json!(true);
+                }
+                ("pending.resolve", p)
+            }
+            Call::EvalCancel { work } => ("eval.cancel", json!({"work": work})),
             Call::Weave { pane, token, verb } => {
                 let mut p = verb.to_json();
                 p["pane"] = json!(pane);
@@ -714,6 +795,7 @@ impl Call {
             }
             Call::Detach => ("detach", json!({})),
             Call::Dismiss => ("project.dismiss", json!({})),
+            Call::Prepare => ("project.prepare", json!({})),
             Call::SkipCheck => ("skip.check", json!({})),
             Call::Decisions => ("decisions.list", json!({})),
             Call::SkipAdd { file, line } => ("skip.add", json!({"file": file, "line": line})),
@@ -810,7 +892,9 @@ impl Call {
                 yes: p.get("yes")?.as_bool()?,
                 to: n("to").map(|n| n as u32),
                 start: s("start"),
+                mark: p.get("mark").and_then(Value::as_bool).unwrap_or(false),
             },
+            "eval.cancel" => Call::EvalCancel { work: s("work")? },
             "weave" => Call::Weave {
                 pane: n("pane").map(|n| n as u32),
                 token: s("token"),
@@ -818,6 +902,7 @@ impl Call {
             },
             "detach" => Call::Detach,
             "project.dismiss" => Call::Dismiss,
+            "project.prepare" => Call::Prepare,
             "skip.check" => Call::SkipCheck,
             "decisions.list" => Call::Decisions,
             "skip.add" => Call::SkipAdd { file: s("file")?, line: s("line")? },
@@ -1278,14 +1363,29 @@ mod tests {
             Call::Resize { pane: 1, rows: 24, cols: 80 },
             Call::Attach { pane: 1, form: "screen".into() },
             Call::Attach { pane: 1, form: "none".into() },
-            Call::Resolve { pending: "pnd_1".into(), yes: false, to: None, start: None },
-            Call::Resolve { pending: "pnd_1".into(), yes: true, to: Some(3), start: None },
+            Call::Resolve {
+                pending: "pnd_1".into(),
+                yes: false,
+                to: None,
+                start: None,
+                mark: false,
+            },
+            Call::Resolve {
+                pending: "pnd_1".into(),
+                yes: true,
+                to: Some(3),
+                start: None,
+                mark: false,
+            },
             Call::Resolve {
                 pending: "pnd_1".into(),
                 yes: true,
                 to: None,
                 start: Some("codex".into()),
+                mark: false,
             },
+            Call::Resolve { pending: "pnd_1".into(), yes: true, to: None, start: None, mark: true },
+            Call::EvalCancel { work: "ask_1".into() },
             Call::Act {
                 act: "send".into(),
                 unit: Some("ask_1".into()),
@@ -1371,6 +1471,7 @@ mod tests {
                     from: Some("board:601".into()),
                     after: None,
                     text: "reply OK".into(),
+                    build: None,
                 },
             },
             Call::Weave {
@@ -1381,6 +1482,7 @@ mod tests {
                     from: None,
                     after: Some("ask_1".into()),
                     text: "go".into(),
+                    build: Some(".fab7/rf/plans/p.md".into()),
                 },
             },
             Call::Weave {
@@ -1446,10 +1548,36 @@ mod tests {
                     base: None,
                 },
             },
+            Call::Weave {
+                pane: None,
+                token: None,
+                verb: WeaveVerb::Make {
+                    folder: "/w".into(),
+                    harness: "codex".into(),
+                    name: Some("delivery".into()),
+                },
+            },
+            Call::Weave { pane: Some(4), token: Some("t".into()), verb: WeaveVerb::Making },
+            Call::Weave {
+                pane: None,
+                token: None,
+                verb: WeaveVerb::Status { folder: "/w".into(), name: "delivery".into() },
+            },
+            Call::Weave {
+                pane: None,
+                token: None,
+                verb: WeaveVerb::Apply { folder: "/w".into(), pane: 4 },
+            },
+            Call::Weave {
+                pane: None,
+                token: None,
+                verb: WeaveVerb::Delete { folder: "/w".into(), name: "delivery".into() },
+            },
             Call::RemoteView { view: json!({"state": "off"}) },
             Call::Remote { act: json!({"act": "allow", "device": "d_1", "yes": true}) },
             Call::StartAtLogin { on: true, program: "/w/weft".into(), path: "/usr/bin".into() },
             Call::Dismiss,
+            Call::Prepare,
             Call::SkipCheck,
             Call::Decisions,
             Call::SkipAdd { file: ".gitignore".into(), line: "/output/".into() },

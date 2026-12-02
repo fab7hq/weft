@@ -363,6 +363,7 @@ impl WeftDesktopApp {
                     picked: None,
                     was: None,
                     open: false,
+                    read_all: false,
                     pending: None,
                     replacing: None,
                     dropped: false,
@@ -612,7 +613,7 @@ impl WeftDesktopApp {
                         let picked = p.picked.clone();
                         let reader = picked
                             .or_else(|| self.eval_reader(&p.project, &p.unit).map(|(h, _)| h));
-                        (p.unit.clone(), reader)
+                        (p.unit.clone(), reader, p.read_all)
                     });
                 // The Eval's dialog answered: its pick goes with it, and a
                 // dialog still being staged for a new pick goes when it comes.
@@ -630,10 +631,14 @@ impl WeftDesktopApp {
                     .and_then(|c| c.waiting.iter().find(|s| s.id == pending))
                     .cloned();
                 // A yes waits on the machine, and says what for until it is done.
-                let working = staged
+                let working = staged.as_ref().filter(|_| yes).map(|s| {
+                    let work = eval_work.as_ref().map(|(u, r, _)| (u.clone(), r.clone()));
+                    self.resolving(&project, s, work.as_ref())
+                });
+                let staged_large = staged
                     .as_ref()
-                    .filter(|_| yes)
-                    .map(|s| self.resolving(&project, s, eval_work.as_ref()));
+                    .and_then(|s| s.data())
+                    .is_some_and(|d| d["reads"]["large"] == true);
                 let picked = self.staged_to.remove(&pending);
                 let (to, start) = match (picked.as_deref(), staged) {
                     (Some(key), Some(staged)) => match key.strip_prefix("start:") {
@@ -643,8 +648,12 @@ impl WeftDesktopApp {
                     _ => (None, None),
                 };
                 self.send_to_open = false;
+                // A large change handled with the Eval: its work's agent marks
+                // data and output first.
+                let mark =
+                    eval_work.as_ref().is_some_and(|(.., read_all)| !read_all) && staged_large;
                 let resolved = self.client_mut(&project).map(|c| {
-                    let call = c.resolve(&pending, yes, to, start.as_deref());
+                    let call = c.resolve(&pending, yes, to, start.as_deref(), mark);
                     if let (Ok(id), Some(w)) = (&call, working) {
                         c.owed_for(*id, Then::Working(w));
                     }
@@ -735,6 +744,17 @@ impl WeftDesktopApp {
                 }
             }
             BarAct::ReadBy(harness) => self.read_by(harness),
+            BarAct::ReadAll(all) => {
+                if let Some(pick) = self.eval_pick.as_mut() {
+                    pick.read_all = all;
+                }
+            }
+            BarAct::CancelEval { project, work } => {
+                let call = self.client_mut(&project).map(|c| c.eval_cancel(&work));
+                if let Some(Err(e)) = call {
+                    self.why_not(e.to_string());
+                }
+            }
             BarAct::SendTo { pending, to } => {
                 self.staged_to.insert(pending, to);
                 self.send_to_open = false;
@@ -1436,6 +1456,21 @@ impl WeftDesktopApp {
     }
 
     /// Open a folder as a project: listed at once, connected by the window's thread.
+    /// The folder the person picked: opened, and made ready once connected
+    /// if it has no Git; at once when it is connected already.
+    pub fn pick_project_path(&mut self, path: PathBuf) {
+        let root = weft_core::state::normalize_project_path(&path);
+        match self.client_mut(&root).filter(|c| c.is_connected()) {
+            Some(client) => {
+                if let Err(e) = client.prepare() {
+                    self.why_not(e.to_string());
+                }
+            }
+            None => _ = self.to_prepare.insert(root),
+        }
+        self.open_project_path(path);
+    }
+
     pub fn open_project_path(&mut self, path: PathBuf) {
         let path = weft_core::state::normalize_project_path(&path);
         if !self

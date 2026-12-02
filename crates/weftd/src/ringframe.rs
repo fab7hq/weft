@@ -87,11 +87,16 @@ const REFUSED_BY_A_RULE: i32 = 2;
 /// workspace; Weft does, when the project opens. One that is there already is
 /// not asked about again.
 pub fn set_up(project: &Path) -> Option<Needs> {
+    init_refusal(project).map(|code| Needs::refused(Some(&code)))
+}
+
+/// The code RingFrame refused to set the project up with; none once it is.
+pub fn init_refusal(project: &Path) -> Option<String> {
     if project.join(".fab7/rf").is_dir() {
         return None;
     }
     let done = api::workspace(project).and_then(|ws| api::init(&ws));
-    done.err().map(|e| Needs::refused(Some(e.code())))
+    done.err().map(|e| e.code().to_string())
 }
 
 /// What RingFrame makes of one forwarded signal of `harness`'s `session`,

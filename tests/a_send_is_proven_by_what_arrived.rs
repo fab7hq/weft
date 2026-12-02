@@ -350,7 +350,7 @@ impl Bench {
             }
         };
         let start = start.map(str::to_string);
-        let yes = self.call(Call::Resolve { pending, yes: true, to, start });
+        let yes = self.call(Call::Resolve { pending, yes: true, to, start, mark: false });
         let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {
             match self.next(Duration::from_millis(100)) {
@@ -521,7 +521,7 @@ fn a_send_that_waits_on_its_pane_leaves_the_daemon_answering() {
         Event::Pending { id, .. } => Some(id),
         _ => None,
     });
-    b.call(Call::Resolve { pending, yes: true, to: None, start: None });
+    b.call(Call::Resolve { pending, yes: true, to: None, start: None, mark: false });
     // A call every 100 ms until the typing gives up, each timed to its answer.
     let mut asked = std::collections::HashMap::new();
     let mut slowest = Duration::ZERO;

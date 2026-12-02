@@ -78,6 +78,10 @@ session = "session_id"
 # A hook that ends a turn has the agent's last reply.
 said = "last_assistant_message"
 workspace = "cwd"
+# `dialog`: it can show a dialog of its own after it says it is ready (a hooks
+# review, a folder's trust, a server's approval); Sense reading one there
+# makes the pane wait for its person.
+gaps = ["dialog"]
 prompt = [
   "prompt",
   { file = "transcript_path", newest = true, last = { type = "event_msg", "payload.type" = "thread_goal_updated" }, field = "payload.goal.objective", names_file = ["pasted text file: ", ". Read this file"] },
@@ -160,3 +164,4 @@ effort = ["-c", "model_reasoning_effort={effort}"]
 
 [skills]   # how a step names a skill
 invoke = "${name}"
+plugin = "$rf:{name}"   # a skill of Fab7's rf plugin

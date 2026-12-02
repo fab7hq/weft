@@ -1,12 +1,14 @@
 //! The sheets that take the workspace's place, one file per screen: a work's,
 //! an Eval's, a Seal's and a session's Details, the Eval view, Updates and
-//! Remote; the Ask docked under the panes; and the `☰` menu.
+//! Remote, a team and the agent that makes one; the Ask docked under the
+//! panes; the panel beside a pane making a team; and the `☰` menu.
 
 pub(crate) mod ask;
 mod eval;
 mod harnesses;
+mod make_team;
+mod making;
 mod menu;
-mod new_team;
 mod project;
 mod remote;
 mod ringframe;
@@ -15,7 +17,6 @@ pub mod send_to;
 mod session;
 mod settings;
 mod team;
-mod team_settings;
 mod unit;
 mod updates;
 mod work;
@@ -29,6 +30,7 @@ use crate::daemon::ProjectClient;
 use crate::gpui::Element;
 use crate::tree_view::Listed;
 
+pub use making::render_making;
 pub use menu::{MenuProps, render_menu_popover};
 pub use ringframe::BASE as BASE_PRACTICE;
 pub use updates::behind;
@@ -166,11 +168,10 @@ fn sheet_of(props: &SheetProps) -> Element {
         ActiveSheet::ProjectSettings { project } => project::render(props, project),
         ActiveSheet::Team { project, weave } => team::render(props, project, weave),
         ActiveSheet::TeamSettings { project, weave } => {
-            team_settings::render(props, project, weave)
+            team::render_settings(props, project, weave)
         }
-        ActiveSheet::TeamAgent { project, weave, agent } => {
-            team_settings::render_agent(props, project, weave, agent)
+        ActiveSheet::MakeTeam { project, change } => {
+            make_team::render(props, project, change.as_deref())
         }
-        ActiveSheet::NewTeam { project } => new_team::render(props, project),
     }
 }

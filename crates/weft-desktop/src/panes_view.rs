@@ -241,6 +241,8 @@ pub struct PanesProps<'a> {
     pub dock: Option<Element>,
     /// The file open in each agent's pane.
     pub files: &'a crate::files::Files,
+    /// What each pane making or changing a team shows beside it.
+    pub making: &'a HashMap<(PathBuf, u32), crate::team::Making>,
     /// How wide the panes are together, for whether a file fits beside its
     /// conversation.
     pub width: f32,
@@ -410,16 +412,23 @@ pub fn render_panes_workspace(props: &PanesProps) -> Element {
 }
 
 /// What a tab shows: the agent's status shape when it is not plainly
-/// running, its name, and ⚡ in Turbo.
+/// running, its name (a team's agent by its team's and its own), and ⚡
+/// in Turbo.
 fn tab_label(
     props: &PanesProps,
     tab: &SavedPaneTab,
 ) -> (String, Option<(&'static str, &'static str)>, bool) {
+    let client = props.clients.iter().find(|c| c.root == tab.project);
+    let team = client.and_then(|c| crate::team::pane_of(&c.weaves, tab.pane));
     match resolve_tab_info(props.clients, tab) {
         Some(i) => {
             let state = if i.running { State::Running } else { State::Ended };
             let shape = crate::tree_view::status_shape(state, turns::needs_you(i.turn, i.asked));
-            (format!("{} · {}", i.project, i.harness), Some(shape), i.turbo && i.running)
+            let name = match team {
+                Some((team, agent)) => format!("{team} · {agent}"),
+                None => format!("{} · {}", i.project, i.harness),
+            };
+            (name, Some(shape), i.turbo && i.running)
         }
         // An agent no longer known here has ended, as far as Weft can tell.
         None => {
@@ -627,6 +636,32 @@ fn render_pane_group(
         }
     } else {
         div().flex_1().self_stretch()
+    };
+    // A pane making a team has its panel beside it.
+    let making =
+        active_tab.and_then(|t| Some((t, props.making.get(&(t.project.clone(), t.pane))?)));
+    let body = match making {
+        Some((tab, m)) => div()
+            .layer("pane making")
+            .flex_1()
+            .self_stretch()
+            .flex_row()
+            .gap(16)
+            .pad(16, 20)
+            .style("min-height", "0")
+            .bg(palette::CANVAS)
+            .child(
+                div()
+                    .flex_1()
+                    .self_stretch()
+                    .flex_col()
+                    .style("min-width", "0")
+                    .style("overflow", "hidden")
+                    .border(palette::LINE)
+                    .child(body),
+            )
+            .child(crate::sheets::render_making(&tab.project, tab.pane, m)),
+        None => body,
     };
 
     // A dragged tab drops into this pane, or splits it right or down.

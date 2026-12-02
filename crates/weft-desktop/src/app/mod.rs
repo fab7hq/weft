@@ -151,18 +151,16 @@ pub enum ActiveSheet {
         project: PathBuf,
         weave: String,
     },
+    /// A team's Settings.
     TeamSettings {
         project: PathBuf,
         weave: String,
     },
-    /// An agent of a team: its input, execution and output.
-    TeamAgent {
+    /// The agent that makes a new team, or changes the team `change`
+    /// names, picked.
+    MakeTeam {
         project: PathBuf,
-        weave: String,
-        agent: String,
-    },
-    NewTeam {
-        project: PathBuf,
+        change: Option<String>,
     },
 }
 
@@ -179,6 +177,8 @@ pub(crate) struct EvalPick {
     pub was: Option<String>,
     /// The Read by list is open.
     pub open: bool,
+    /// A large change is read all: its work's agent marks nothing first.
+    pub read_all: bool,
     /// The dialog shown for this pick, once the daemon has staged it.
     pub pending: Option<String>,
     /// The dialog a new pick replaces, until the new one is staged: then it
@@ -367,6 +367,9 @@ pub struct WeftDesktopApp {
     /// What is to be told and has not been taken yet.
     notices: Vec<Notice>,
     /// Why each project last failed to open, as told.
+    /// Folders the person just picked: once connected, made ready if they
+    /// have no Git.
+    to_prepare: std::collections::HashSet<PathBuf>,
     not_opened: HashMap<PathBuf, String>,
     /// Weft's own link to the daemon, made while no project is listed:
     /// what is installed is the machine's, and Updates shows it.
@@ -452,6 +455,7 @@ impl WeftDesktopApp {
             allow_answered: None,
             notices: Vec::new(),
             not_opened: HashMap::new(),
+            to_prepare: Default::default(),
             own_link: None,
             own_link_made: false,
             failed: None,
@@ -807,6 +811,11 @@ impl WeftDesktopApp {
             return;
         };
         self.not_opened.remove(&p);
+        if self.to_prepare.remove(&p)
+            && let Err(e) = client.prepare()
+        {
+            self.why_not(e.to_string());
+        }
         let running: Vec<u32> =
             client.panes.iter().filter(|v| v.running && v.judge.is_none()).map(|v| v.id).collect();
         self.clients[pos] = client;
@@ -1119,6 +1128,23 @@ impl WeftDesktopApp {
             .unwrap_or_default()
     }
 
+    /// An Eval held while its work's agent marks data and output says so,
+    /// the work and agent beside it, and can be cancelled.
+    fn marking(&self, root: &Path, mut w: crate::waiting::Working) -> crate::waiting::Working {
+        let Some(p) = w.progress.as_ref().filter(|p| p.marking()) else { return w };
+        let Some(work) = p.job.on.work.clone() else { return w };
+        let agent = p.job.steps.first().and_then(|s| s.args.get("agent")).cloned();
+        let title = self.work_title(root, &work);
+        w.said = words::word("wait.marking").to_string();
+        w.about = words::fill(
+            "wait.marking_about",
+            &[("title", &title), ("agent", agent.as_deref().unwrap_or_default())],
+        );
+        w.cancel =
+            Some(crate::action::BarAct::CancelEval { project: root.to_path_buf(), work }.into());
+        w
+    }
+
     /// What the bar says while the machine works on a yes: the newest of
     /// what is still to come, an Eval opening anywhere among them.
     pub fn working(&self) -> Option<crate::waiting::Working> {
@@ -1167,7 +1193,8 @@ impl WeftDesktopApp {
                 if let Some(p) = &progress {
                     shown.insert(p.job.id.clone());
                 }
-                all.push(Working { said, about, since, opening, progress });
+                let w = Working { said, about, since, opening, progress, cancel: None };
+                all.push(self.marking(&c.root, w));
             }
             // An Eval opened from another window or device shows here too.
             let elsewhere = c
@@ -1176,11 +1203,24 @@ impl WeftDesktopApp {
                 .filter(|p| p.running() && p.job.kind == "eval_open" && !shown.contains(&p.job.id));
             for p in elsewhere {
                 let Some(root) = p.job.on.work.as_deref() else { continue };
-                all.push(Working {
+                let w = Working {
                     said: Doing::Opening.said().to_string(),
                     about: self.opening_about(&c.root, root, p.job.on.harness.as_deref()),
                     since: p.since,
                     opening: true,
+                    progress: Some(p.clone()),
+                    cancel: None,
+                };
+                all.push(self.marking(&c.root, w));
+            }
+            // A folder with no Git being made ready, however it was opened.
+            if let Some(p) = c.preparing() {
+                all.push(Working {
+                    said: words::fill("prepare.title", &[("project", &c.name)]),
+                    about: words::word("prepare.for").to_string(),
+                    since: p.since,
+                    cancel: None,
+                    opening: false,
                     progress: Some(p.clone()),
                 });
             }
@@ -1396,7 +1436,7 @@ impl WeftDesktopApp {
                     pick.pending = Some(id);
                 }
                 if let (Some(old), Some(c)) = (no, self.client_mut(root)) {
-                    let _ = c.resolve(&old, false, None, None);
+                    let _ = c.resolve(&old, false, None, None, false);
                 }
             }
             Err(why) if pick.replacing.is_some() => {
@@ -1437,6 +1477,7 @@ impl WeftDesktopApp {
             note,
             open: pick.open,
             staging: pick.replacing.is_some(),
+            read_all: pick.read_all,
         })
     }
 
@@ -1514,10 +1555,11 @@ impl WeftDesktopApp {
                         view: self.state.settings.default_view,
                     });
                     let _ = self.save_state();
-                    self.team_started(root, pane as u32);
                 }
             }
-            (Then::Weave { name, verb }, answer) => self.weave_answered(root, &name, verb, answer),
+            (Then::Weave { name, verb, pane }, answer) => {
+                self.weave_answered(root, &name, verb, pane, answer)
+            }
             // A follow-up on rejected work starts from what its Eval found.
             (Then::Remedy { unit }, Ok(v)) => {
                 self.open_follow_up(
@@ -1746,11 +1788,23 @@ impl WeftDesktopApp {
                 let root = l.root;
                 l.project.agents.rows.into_iter().map(move |a| (root.clone(), a))
             })
-            .filter(|(_, a)| a.state == SessionState::Running && turns::is_asking(a.turn))
+            .filter(|(_, a)| a.state == SessionState::Running && turns::needs_you(a.turn, a.asked))
             .collect();
         let shown: Vec<(PathBuf, u32)> =
             asking.iter().filter_map(|(root, a)| Some((root.clone(), a.pane?))).collect();
         let after = front.and_then(|f| shown.iter().position(|w| *w == f)).map_or(0, |i| i + 1);
+        // With no agent asking, a team that needs the person: its page.
+        let team = || {
+            self.clients.iter().find_map(|c| {
+                let view = c.weaves.iter().find(|v| weft_core::weave::needs_you(v) > 0)?;
+                Some((c.root.clone(), view["weave"].as_str()?.to_string()))
+            })
+        };
+        if asking.is_empty()
+            && let Some((project, weave)) = team()
+        {
+            return self.team_act(crate::action::TeamAct::Show { project, weave });
+        }
         let sentence = match (shown.get(after % shown.len().max(1)).cloned(), asking.first()) {
             (Some((root, pane)), _) => return self.bring_to_front(root, pane),
             // It waits in a program Weft does not show.
@@ -2033,37 +2087,21 @@ impl WeftDesktopApp {
         }
     }
 
-    /// Render the complete `weft-desktop` GPUI element tree.
     /// What the tree's TEAMS show as open: a team, or New team in a
-    /// project, and the team New team is making, which it does not list.
+    /// project.
     fn tree_team(&self) -> crate::tree_view::TeamShown<'_> {
-        let new = self.team.new.as_ref();
         match &self.active_sheet {
             Some(
-                ActiveSheet::Team { project, weave }
-                | ActiveSheet::TeamSettings { project, weave }
-                | ActiveSheet::TeamAgent { project, weave, .. },
-            ) => crate::tree_view::TeamShown {
-                project: Some(project),
-                weave: Some(weave),
-                making: None,
-            },
-            Some(ActiveSheet::NewTeam { project }) => match new.filter(|n| n.existing) {
-                Some(n) => crate::tree_view::TeamShown {
-                    project: Some(project),
-                    weave: n.name.as_deref(),
-                    making: None,
-                },
-                None => crate::tree_view::TeamShown {
-                    project: Some(project),
-                    weave: None,
-                    making: new.and_then(|n| n.name.as_deref()),
-                },
-            },
+                ActiveSheet::Team { project, weave } | ActiveSheet::TeamSettings { project, weave },
+            ) => crate::tree_view::TeamShown { project: Some(project), weave: Some(weave) },
+            Some(ActiveSheet::MakeTeam { project, change }) => {
+                crate::tree_view::TeamShown { project: Some(project), weave: change.as_deref() }
+            }
             _ => Default::default(),
         }
     }
 
+    /// Render the complete `weft-desktop` GPUI element tree.
     pub fn render(&self) -> Element {
         let projects = self.tree_projects();
         let harnesses = self.harnesses();
@@ -2223,6 +2261,7 @@ impl WeftDesktopApp {
                     file_matches: self.file_matches(),
                     dock,
                     files: &self.files,
+                    making: &self.making_panes(),
                     width: self.panes_width(),
                     covered: self.menu_open
                         || self.plus_popover_project.is_some()
@@ -2276,6 +2315,10 @@ impl WeftDesktopApp {
                 read_by: read_by.as_ref(),
                 working: working.as_ref(),
                 failed: self.failed.as_deref(),
+                team_page: matches!(
+                    self.active_sheet,
+                    Some(ActiveSheet::Team { .. } | ActiveSheet::TeamSettings { .. })
+                ),
             }))
     }
 }

@@ -145,6 +145,7 @@ weft stop              end the session and its agents
 weft remote            Weft from another device (the session starts it)
 weft signal <harness> <hook>   what a harness's hooks run
 weft weave start|stop <name>   run or stop a weave's lead
+weft weave check|test|status <name>, weft weave making   the weave skill's
 weft ask, weft ready, weft weave   a weave lead's verbs
 
 Agents run in a background session that outlives the app.

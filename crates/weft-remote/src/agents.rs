@@ -164,6 +164,10 @@ impl Project {
     /// of it is not news.
     fn weave_told(&mut self, state: &Value) {
         let name = state["weave"].as_str().unwrap_or_default().to_string();
+        if state["gone"] == true {
+            self.weaves.remove(&name);
+            return;
+        }
         if !self.weaves.contains_key(&name) {
             let tags = weave_news(&name, state, &self.name, 0).into_iter().map(|(t, _)| t);
             self.told.extend(tags);

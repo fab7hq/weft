@@ -215,7 +215,7 @@ fn an_ask_shows_its_exact_prompt_and_send_types_only_that() {
     assert!(compiled(&root).is_empty(), "nothing recorded before Send");
 
     // Cancel records nothing.
-    c.call(Call::Resolve { pending, yes: false, to: None, start: None });
+    c.call(Call::Resolve { pending, yes: false, to: None, start: None, mark: false });
     std::thread::sleep(Duration::from_millis(300));
     assert!(compiled(&root).is_empty(), "a Cancel records nothing");
 
@@ -230,7 +230,7 @@ fn an_ask_shows_its_exact_prompt_and_send_types_only_that() {
         _ => None,
     })
     .expect("the agent works");
-    let yes = c.call(Call::Resolve { pending, yes: true, to: None, start: None });
+    let yes = c.call(Call::Resolve { pending, yes: true, to: None, start: None, mark: false });
     let refusal = c.wait(yes, |e| match e {
         Event::Injected { refusal, .. } => Some(refusal),
         _ => None,

@@ -76,12 +76,11 @@ pub struct TreeProps<'a> {
 }
 
 /// What TEAMS shows as open: a team of a project, or New team in it (no
-/// team), and the team New team is making, which it does not list yet.
+/// team).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TeamShown<'a> {
     pub project: Option<&'a Path>,
     pub weave: Option<&'a str>,
-    pub making: Option<&'a str>,
 }
 
 /// Render the `380px` left `Tree` panel.
@@ -107,8 +106,13 @@ pub fn render_tree(props: &TreeProps) -> Element {
         let mut any_match = false;
         for Listed { root, project: proj, .. } in props.projects {
             let client = props.clients.iter().find(|c| c.root == *root);
-            let matching_agents: Vec<&Agent> =
-                proj.agents.rows.iter().filter(|a| tree::agent_matches(a, q)).collect();
+            let views = client.map(|c| &c.weaves[..]).unwrap_or_default();
+            let matching_agents: Vec<&Agent> = proj
+                .agents
+                .rows
+                .iter()
+                .filter(|a| tree::agent_matches(a, q) && !in_team(views, a))
+                .collect();
             // The earlier sessions the daemon found, among them all.
             let found = client.and_then(|c| c.earlier_found.as_ref()).filter(|f| f.q == q);
             let found_total = found.map_or(0, |f| f.total);
@@ -148,7 +152,7 @@ pub fn render_tree(props: &TreeProps) -> Element {
                             unit: ask.unit.clone(),
                         });
                     let doing = client.and_then(|c| c.row_doing(&ask.unit));
-                    tree_el = tree_el.child(render_work_row(root, ask, selected, doing));
+                    tree_el = tree_el.child(render_work_row(root, ask, selected, doing, None));
                 }
             }
         }
@@ -208,22 +212,27 @@ pub fn render_tree(props: &TreeProps) -> Element {
         if proj.folded {
             continue;
         }
-        if let Some(needs) = &proj.setup {
+        let client = props.clients.iter().find(|c| c.root == *root);
+        if client.is_some_and(|c| c.preparing().is_some()) {
+            tree_el = tree_el.child(render_preparing());
+        } else if let Some(needs) = &proj.setup {
             tree_el = tree_el.child(render_setup_checklist(needs));
         }
 
-        let client = props.clients.iter().find(|c| c.root == *root);
         let turbo = client.map_or(props.turbo, |c| c.turbo);
         let zone = client.map_or(0, |c| c.zone);
         tree_el = tree_el.child(render_section_header("section TEAMS", words::word("team.teams")));
         let here = props.team.project == Some(root.as_path());
-        for view in client.map(|c| &c.weaves[..]).unwrap_or_default() {
-            let name = view["weave"].as_str().unwrap_or_default();
-            if here && props.team.making == Some(name) {
-                continue;
-            }
-            let selected = here && props.team.weave == Some(name);
-            tree_el = tree_el.child(render_team_row(root, view, selected));
+        let views = client.map(|c| &c.weaves[..]).unwrap_or_default();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let teams: Vec<crate::team::Team> =
+            views.iter().map(|v| crate::team::Team::of(v, &|_| None, now, zone)).collect();
+        for (view, team) in views.iter().zip(&teams) {
+            let selected = here && props.team.weave == Some(team.name.as_str());
+            tree_el = tree_el.child(render_team_row(root, view, team, selected));
+            tree_el = tree_el.children(render_team_agent_rows(root, team));
         }
         let new_selected = here && props.team.weave.is_none();
         tree_el = tree_el.child(
@@ -235,7 +244,7 @@ pub fn render_tree(props: &TreeProps) -> Element {
         );
         tree_el =
             tree_el.child(render_section_header("section AGENTS", words::word("tree.agents")));
-        for a in &proj.agents.rows {
+        for a in proj.agents.rows.iter().filter(|a| !in_team(views, a)) {
             let selected = props.selection
                 == Some(&TreeSelection::Agent {
                     project: root.clone(),
@@ -313,7 +322,10 @@ pub fn render_tree(props: &TreeProps) -> Element {
             let selected = props.selection
                 == Some(&TreeSelection::Work { project: root.clone(), unit: w.unit.clone() });
             let doing = client.and_then(|c| c.row_doing(&w.unit));
-            tree_el = tree_el.child(render_work_row(root, w, selected, doing));
+            let of_team = teams.iter().find_map(|t| {
+                t.work.iter().find(|i| i.item == w.unit).map(|i| (t.title.as_str(), i))
+            });
+            tree_el = tree_el.child(render_work_row(root, w, selected, doing, of_team));
         }
         if proj.work.earlier > 0 {
             let selected =
@@ -661,6 +673,15 @@ fn render_project_menu(root: &Path, name: &str) -> Element {
         ))
 }
 
+/// The folder being made ready, in the checklist's place.
+fn render_preparing() -> Element {
+    div()
+        .layer("preparing")
+        .self_stretch()
+        .style("padding", "8px 16px 8px 32px")
+        .child(crate::waiting::busy_line(words::word("tree.preparing"), palette::BLUE_BORDER))
+}
+
 fn render_setup_checklist(needs: &weft_core::workspace::Needs) -> Element {
     let mut el = div()
         .layer("setup checklist")
@@ -695,18 +716,28 @@ fn render_section_header(layer: &str, title: &str) -> Element {
         .child(div().font_mono().font_weight(600).font_size(10).color(palette::DIM).text(title))
 }
 
-/// A team's row: ● working, ■ waiting for the person (its lead gone), ○
-/// stopped; then how many things need the person, or how it stands.
-fn render_team_row(project: &Path, view: &serde_json::Value, selected: bool) -> Element {
-    use crate::team::{Standing, Team};
-    let team = Team::of(view, &|_| None, 0, 0);
+/// A team's row: ● working or testing, ■ waiting for the person (its lead
+/// gone), ○ stopped or a draft; then a draft or its test round, how many
+/// things need the person, or how it stands.
+fn render_team_row(
+    project: &Path,
+    view: &serde_json::Value,
+    team: &crate::team::Team,
+    selected: bool,
+) -> Element {
+    use crate::team::Standing;
     let (shape, colour) = match team.standing {
         Standing::Working => ("●", palette::TEAL),
         Standing::WaitsForYou => ("■", palette::AMBER),
         Standing::Stopped => ("○", palette::DIM),
     };
+    let changing = view["making"]["kind"] == "change";
+    let trial = view["trial"] == true;
     let (said, said_colour) = match (team.needs, team.running) {
+        _ if team.draft && !trial => (words::word("team.draft").to_string(), palette::DIM),
+        _ if trial => (words::word("team.testing").to_string(), palette::DIM),
         (n, _) if n > 0 => (format!("■ {n}"), palette::AMBER),
+        _ if changing => (words::word("team.changing").to_string(), palette::DIM),
         (_, true) => (
             words::word("team.working").to_string(),
             if selected { palette::TEAL } else { palette::DIM },
@@ -720,13 +751,45 @@ fn render_team_row(project: &Path, view: &serde_json::Value, selected: bool) -> 
         })
         .child(div().shrink_0().font_mono().font_size(11).color(colour).text(shape))
         .child(
-            line(team.title)
+            line(team.title.clone())
                 .flex_1()
                 .font_size(13)
                 .font_weight(if selected { 600 } else { 400 })
                 .color(palette::TEXT),
         )
         .child(div().shrink_0().font_mono().font_size(11).color(said_colour).text(said))
+}
+
+/// Under a team's row, each of its agents with a live pane, the lead
+/// first: its name and its state; a click puts its pane in front.
+fn render_team_agent_rows(project: &Path, team: &crate::team::Team) -> Vec<Element> {
+    use crate::team::Tone;
+    let live = team.rows.lines.iter().filter_map(|l| Some((l, l.pane?)));
+    live.map(|(l, pane)| {
+        let waits = l.state.as_ref().is_some_and(|(_, t)| *t == Tone::Amber);
+        let (shape, colour) = if waits { ("■", palette::AMBER) } else { ("●", palette::TEAL) };
+        let said =
+            l.state.as_ref().map(|(s, _)| s.trim_start_matches(['●', '○', '■', '✓']).trim_start());
+        row(format!("team agent {} {}", team.name, l.name), 30, 52, false)
+            .on_click(crate::action::TeamAct::OpenPane { project: project.to_path_buf(), pane })
+            .style("font-size", "12.5px")
+            .child(div().shrink_0().font_mono().font_size(10).color(colour).text(shape))
+            .child(line(l.name.clone()).flex_1().color(palette::TEXT))
+            .child(
+                div()
+                    .shrink_0()
+                    .font_mono()
+                    .font_size(11)
+                    .color(palette::DIM)
+                    .text(said.unwrap_or_default().to_string()),
+            )
+    })
+    .collect()
+}
+
+/// An agent in a team's pane: it is under its team's row, not in AGENTS.
+fn in_team(views: &[serde_json::Value], a: &Agent) -> bool {
+    a.pane.is_some_and(|p| crate::team::pane_of(views, p).is_some())
 }
 
 /// The status an agent's row leads with: a circle while it runs, a square
@@ -942,18 +1005,33 @@ pub fn status_colour(s: &Status) -> &'static str {
 }
 
 /// A unit of work (card 11.10): its title, its harness, and its one status;
-/// and, while it has Asks no Seal closed, a second line counting them.
-fn render_work_row(project: &Path, w: &WorkRow, selected: bool, doing: Option<&str>) -> Element {
+/// and, while it has Asks no Seal closed, a second line counting them. A
+/// team's work (card 20.1) leads with how it stands, names its team, and
+/// says when it started in its status's place.
+fn render_work_row(
+    project: &Path,
+    w: &WorkRow,
+    selected: bool,
+    doing: Option<&str>,
+    of_team: Option<(&str, &crate::team::Work)>,
+) -> Element {
     // While its Eval opens or it is sealed, it says so in its status's place.
-    let (colour, status) = match doing {
-        Some(said) => (palette::BLUE_BORDER, said.to_string()),
-        None => (status_colour(&w.status), tree::status_word(&w.status)),
+    let (colour, status) = match (doing, of_team) {
+        (Some(said), _) => (palette::BLUE_BORDER, said.to_string()),
+        (None, Some((_, work))) => (palette::DIM, work.when.clone()),
+        (None, None) => (status_colour(&w.status), tree::status_word(&w.status)),
     };
+    let mark = of_team.map(|(_, work)| match work.tone {
+        crate::team::Tone::Amber => ("■", palette::AMBER),
+        _ => ("●", palette::TEAL),
+    });
+    let by = of_team.map_or(w.harness.as_str(), |(team, _)| team);
     let first = div()
         .self_stretch()
         .flex_row()
         .gap(10)
         .items_center()
+        .children(mark.map(|(m, c)| div().shrink_0().font_mono().font_size(11).color(c).text(m)))
         .child(
             div()
                 .flex_1()
@@ -962,13 +1040,7 @@ fn render_work_row(project: &Path, w: &WorkRow, selected: bool, doing: Option<&s
                 .gap(4)
                 .items_baseline()
                 .child(line(w.title.clone()).font_weight(500).font_size(13).color(palette::TEXT))
-                .child(
-                    div()
-                        .shrink_0()
-                        .font_size(13)
-                        .color(palette::DIM)
-                        .text(format!("· {}", w.harness)),
-                ),
+                .child(div().shrink_0().font_size(13).color(palette::DIM).text(format!("· {by}"))),
         )
         .child(div().shrink_0().font_mono().font_size(11).color(colour).text(status));
     let click = TreeAct::SelectWork { project: project.to_path_buf(), unit: w.unit.clone() };

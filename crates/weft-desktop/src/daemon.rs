@@ -24,8 +24,10 @@ use weft_core::work::Work;
 use weft_proto::{Call, Event, Job, Line, Lines, PROTOCOL, clear_dead, is_live, socket_path};
 
 /// The jobs whose failure the bar says when no wait of this window shows
-/// it: a work's. Updates, Remote and a Seal's receipt say theirs in place.
-const SAID_IN_THE_BAR: [&str; 6] = ["eval_open", "readers", "seal", "send", "ask", "undo"];
+/// it: a work's, and a folder's preparing. Updates, Remote and a Seal's
+/// receipt say theirs in place.
+const SAID_IN_THE_BAR: [&str; 7] =
+    ["eval_open", "readers", "seal", "send", "ask", "undo", "prepare"];
 
 /// One pane, as `weft-desktop` sees it.
 pub struct PaneView {
@@ -324,11 +326,13 @@ pub enum Then {
     /// A yes that waits on the machine: said in the bar, and on its work's
     /// row, until its answer comes; a refusal is said where it was.
     Working(Working),
-    /// A team's verb (`new`, `check`, `test`, `start`, `stop`, `save`), for
-    /// the team `name`.
+    /// A team's verb (`start`, `stop`, `make`, `test`, `apply`, `delete`),
+    /// for the team `name` (none yet for a new team's `make`), and the
+    /// making pane `apply` names.
     Weave {
         name: String,
         verb: &'static str,
+        pane: Option<u32>,
     },
 }
 
@@ -572,8 +576,6 @@ pub struct ProjectClient {
     pub refused: HashMap<Then, String>,
     /// The project's teams, running or not, as the daemon last said each.
     pub weaves: Vec<Value>,
-    /// The templates a new team can start from, as the open said them.
-    pub weave_templates: Vec<String>,
 }
 
 /// A daemon that speaks another protocol: another version of Weft.
@@ -652,7 +654,6 @@ impl ProjectClient {
             read: HashMap::new(),
             refused: HashMap::new(),
             weaves: Vec::new(),
-            weave_templates: Vec::new(),
         }
     }
 
@@ -809,9 +810,6 @@ impl ProjectClient {
         }
         if let Some(weaves) = opened.get("weaves").and_then(Value::as_array) {
             self.weaves = weaves.clone();
-        }
-        if let Some(templates) = opened.get("weave_templates") {
-            self.weave_templates = serde_json::from_value(templates.clone()).unwrap_or_default();
         }
         if let Some(units) = opened.get("units").cloned() {
             self.units = serde_json::from_value(units).unwrap_or_default();
@@ -1168,6 +1166,11 @@ impl ProjectClient {
         self.jobs.retain(|p| p.failed().is_none() || !pick(&p.job));
     }
 
+    /// The folder being made ready for RingFrame, while it is.
+    pub fn preparing(&self) -> Option<&crate::waiting::Progress> {
+        self.job(|j| j.kind == "prepare")
+    }
+
     /// Whether a job runs here.
     pub fn jobs_run(&self) -> bool {
         self.jobs.iter().any(crate::waiting::Progress::running)
@@ -1372,6 +1375,9 @@ impl ProjectClient {
                 self.unrecorded = unrecorded;
             }
             Event::Readiness { states } => self.readiness = states,
+            Event::Weave { state } if state["gone"] == true => {
+                self.weaves.retain(|w| w["weave"] != state["weave"]);
+            }
             Event::Weave { state } => {
                 match self.weaves.iter_mut().find(|w| w["weave"] == state["weave"]) {
                     Some(kept) => *kept = state,
@@ -1494,18 +1500,17 @@ impl ProjectClient {
 
     /// One of a team's verbs, from the person: never a lead's.
     pub fn weave(&mut self, verb: weft_proto::WeaveVerb, name: &str) -> Result<u64> {
-        let then = Then::Weave {
-            name: name.to_string(),
-            verb: match &verb {
-                weft_proto::WeaveVerb::New { .. } => "new",
-                weft_proto::WeaveVerb::Check { .. } => "check",
-                weft_proto::WeaveVerb::Test { .. } => "test",
-                weft_proto::WeaveVerb::Start { .. } => "start",
-                weft_proto::WeaveVerb::Stop { .. } => "stop",
-                weft_proto::WeaveVerb::Save { .. } => "save",
-                _ => "other",
-            },
+        use weft_proto::WeaveVerb as V;
+        let (said, pane) = match &verb {
+            V::Start { .. } => ("start", None),
+            V::Stop { .. } => ("stop", None),
+            V::Make { .. } => ("make", None),
+            V::Test { .. } => ("test", None),
+            V::Apply { pane, .. } => ("apply", Some(*pane)),
+            V::Delete { .. } => ("delete", None),
+            _ => ("other", None),
         };
+        let then = Then::Weave { name: name.to_string(), verb: said, pane };
         self.tell(Call::Weave { pane: None, token: None, verb }, then)
     }
 
@@ -1642,14 +1647,21 @@ impl ProjectClient {
         yes: bool,
         to: Option<u32>,
         start: Option<&str>,
+        mark: bool,
     ) -> Result<u64> {
         let call = Call::Resolve {
             pending: pending.to_string(),
             yes,
             to,
             start: start.map(str::to_string),
+            mark,
         };
         self.tell(call, Then::Refusal)
+    }
+
+    /// Drop the Eval of `work` held while its agent marks data and output.
+    pub fn eval_cancel(&mut self, work: &str) -> Result<u64> {
+        self.tell(Call::EvalCancel { work: work.to_string() }, Then::Refusal)
     }
 
     pub fn setup(&mut self, act: &str, harness: &str, path: &str) -> Result<()> {
@@ -1664,6 +1676,11 @@ impl ProjectClient {
 
     pub fn remote_act(&mut self, act: Value) -> Result<()> {
         self.tell(Call::Remote { act }, Then::Refusal).map(|_| ())
+    }
+
+    /// The folder the person picked, made ready if it has no Git.
+    pub fn prepare(&mut self) -> Result<()> {
+        self.tell(Call::Prepare, Then::Refusal).map(|_| ())
     }
 
     pub fn dismiss(&mut self) -> Result<()> {

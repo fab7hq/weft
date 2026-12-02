@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Deserializer};
 
+pub mod rows;
+
 /// A weave's folder, read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Folder {
@@ -29,8 +31,8 @@ pub struct Team {
     pub does: String,
     #[serde(default)]
     pub you_decide: YouDecide,
-    /// The lead may open a work item itself.
-    #[serde(default)]
+    /// The lead may open a work item itself; it may unless the person says no.
+    #[serde(default = "yes")]
     pub starts_work: bool,
     #[serde(default)]
     pub on: Vec<Trigger>,
@@ -39,9 +41,90 @@ pub struct Team {
     pub defaults: Defaults,
     #[serde(default)]
     pub limits: Limits,
+    /// The steps of an item, in the order they are listed: each an agent's
+    /// name, or the agent with what it waits for. None: the lead picks.
+    #[serde(default)]
+    pub steps: Vec<StepFile>,
+    /// The run's Eval starts on its own once the lead says it is ready.
+    #[serde(default)]
+    pub auto_eval: bool,
+    /// A proposal after a Seal is applied by Weft; off, it waits for the
+    /// person's Accept.
+    #[serde(default = "yes")]
+    pub learn: bool,
     /// The person's need, after the frontmatter.
     #[serde(skip)]
     pub body: String,
+}
+
+/// One of a team's steps as `team.md` writes it: an agent's name, or the
+/// agent with `after`, `for_each` and `back`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum StepFile {
+    Agent(String),
+    Full(FullStep),
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FullStep {
+    pub agent: String,
+    #[serde(default)]
+    pub after: Option<Names>,
+    #[serde(default)]
+    pub for_each: Option<String>,
+    #[serde(default)]
+    pub back: Option<String>,
+}
+
+/// One name, or a list of them.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum Names {
+    One(String),
+    Many(Vec<String>),
+}
+
+/// A step of an item: its agent, the steps it waits for, what it runs once
+/// for each, and the earlier step its findings go back to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub agent: String,
+    pub after: Vec<String>,
+    pub for_each: Option<String>,
+    pub back: Option<String>,
+}
+
+impl Team {
+    /// Its steps with what they leave out filled in: a step with no `after`
+    /// waits for the one listed before it.
+    pub fn steps(&self) -> Vec<Step> {
+        let mut out: Vec<Step> = Vec::new();
+        for file in &self.steps {
+            let before = out.last().map(|s| s.agent.clone());
+            let step = match file {
+                StepFile::Agent(agent) => Step {
+                    agent: agent.clone(),
+                    after: before.into_iter().collect(),
+                    for_each: None,
+                    back: None,
+                },
+                StepFile::Full(f) => Step {
+                    agent: f.agent.clone(),
+                    after: match &f.after {
+                        None => before.into_iter().collect(),
+                        Some(Names::One(n)) => vec![n.clone()],
+                        Some(Names::Many(all)) => all.clone(),
+                    },
+                    for_each: f.for_each.clone(),
+                    back: f.back.clone(),
+                },
+            };
+            out.push(step);
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -57,9 +140,9 @@ pub struct Defaults {
 #[serde(rename_all = "snake_case")]
 pub enum YouDecide {
     /// Every step waits for the person's Send.
-    #[default]
     EachStep,
-    /// A step is sent unless the gate stops it.
+    /// A step is sent unless the gate stops it: the team runs on its own.
+    #[default]
     WithinLimits,
 }
 
@@ -200,6 +283,10 @@ pub enum Trigger {
     },
 }
 
+fn yes() -> bool {
+    true
+}
+
 fn two() -> u32 {
     2
 }
@@ -253,10 +340,17 @@ pub fn hash(text: &str) -> String {
 }
 
 /// How many things a weave, as clients are shown it, puts in front of the
-/// person: each step staged for their Send, and each card.
+/// person: each step staged for their Send, and each card but a proposal,
+/// which the team's page offers and nothing waits on. A test round puts
+/// nothing there: what it finds is the pane's that makes the team.
 pub fn needs_you(view: &serde_json::Value) -> usize {
-    let count = |key: &str| view[key].as_array().map_or(0, Vec::len);
-    count("staged") + count("cards")
+    if view["trial"] == true {
+        return 0;
+    }
+    let staged = view["staged"].as_array().map_or(0, Vec::len);
+    let cards = view["cards"].as_array().into_iter().flatten();
+    // An agent app that asks the person is counted as its agent, by the tree.
+    staged + cards.filter(|c| c["kind"] != "proposal" && c["kind"] != "asks_you").count()
 }
 
 /// One of a weave's files with its frontmatter changed: each `(key, value)`
@@ -317,11 +411,14 @@ pub fn is_name(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// Where a lead's step goes: in front of the person, and why, or sent.
+/// Where a lead's step goes: in front of the person, and why; back to the
+/// lead, which decides what next; or sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
-    /// `starts_work`, `needs_me`, `steps_per_item` or `each_step`.
+    /// The person's own say: `starts_work`, `needs_me` or `each_step`.
     Staged(&'static str),
+    /// Past a limit, `steps_per_item`: refused to the lead.
+    Refused(&'static str),
     /// `limits.agents_at_once` panes are working: it starts when one ends.
     Queued,
     Sent,
@@ -336,13 +433,49 @@ pub fn gate(team: &Team, agent: &Agent, item_steps: Option<usize>, working: usiz
     } else if agent.execution.needs_me {
         Gate::Staged("needs_me")
     } else if item_steps.is_some_and(|n| n >= team.limits.steps_per_item as usize) {
-        Gate::Staged("steps_per_item")
+        Gate::Refused("steps_per_item")
     } else if team.you_decide == YouDecide::EachStep {
         Gate::Staged("each_step")
     } else if working >= team.limits.agents_at_once as usize {
         Gate::Queued
     } else {
         Gate::Sent
+    }
+}
+
+/// Whether a step to `agent` may go now, by the team's `steps`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wait {
+    Go,
+    /// These steps are at work on the item: Weft holds it until they report.
+    Held(Vec<String>),
+    /// These steps were never asked on the item: refused to the lead.
+    Never(Vec<String>),
+}
+
+/// Whether a step to `agent` may go on an item whose steps so far are
+/// `done`, each `(agent, reported)`; `in_flight`, a step is still being
+/// recorded. Every copy of a step it comes after must have reported. A
+/// step the team does not list, or a team with no steps, goes.
+pub fn waits(team: &Team, agent: &str, done: &[(&str, bool)], in_flight: bool) -> Wait {
+    let steps = team.steps();
+    let Some(step) = steps.iter().find(|s| s.agent == agent) else { return Wait::Go };
+    let (mut held, mut never) = (Vec::new(), Vec::new());
+    for after in &step.after {
+        let mine: Vec<bool> =
+            done.iter().filter(|(a, _)| *a == after.as_str()).map(|(_, r)| *r).collect();
+        if mine.is_empty() {
+            never.push(after.clone());
+        } else if mine.iter().any(|r| !r) {
+            held.push(after.clone());
+        }
+    }
+    match (never.is_empty(), held.is_empty()) {
+        // One being recorded may be the missing one: wait for it.
+        (false, _) if in_flight => Wait::Held(never.into_iter().chain(held).collect()),
+        (false, _) => Wait::Never(never),
+        (true, false) => Wait::Held(held),
+        (true, true) => Wait::Go,
     }
 }
 
@@ -420,8 +553,10 @@ pub fn read(
     harnesses: &[&str],
 ) -> Result<Folder, Vec<Problem>> {
     let mut problems = Vec::new();
+    let mut steps_line = 1;
     let team = parse::<Team>("team.md", team_md, &mut problems).map(|(mut team, body, front)| {
         team.body = body;
+        steps_line = key_line(&front, "steps");
         if team.name != name {
             problems.push(problem(
                 "team.md",
@@ -495,6 +630,10 @@ pub fn read(
         read_agents.push(resolved(agent, body, &defaults));
     }
     problems.extend(lead_problems(agents, &read_agents));
+    if let Some(team) = &team {
+        let files: Vec<&str> = agents.iter().filter_map(|(f, _)| f.strip_suffix(".md")).collect();
+        problems.extend(steps_problems(team, (&files, &read_agents), steps_line));
+    }
     match team {
         Some(team) if problems.is_empty() => Ok(Folder { team, agents: read_agents }),
         _ => Err(problems),
@@ -529,6 +668,55 @@ fn resolved(a: AgentFile, body: String, defaults: &Defaults) -> Agent {
 
 /// A team of two agents or more has exactly one lead; a team of one has
 /// none; a team has an agent.
+/// What is wrong with a team's `steps`: each names an agent of the team that
+/// takes steps (one of its files, not the lead), once; its `after` and
+/// `back` name steps listed before it, so steps never wait in a circle; a
+/// `for_each` names something. A file that does not read is its own
+/// problem, not the steps'.
+fn steps_problems(team: &Team, (files, agents): (&[&str], &[Agent]), line: usize) -> Vec<Problem> {
+    let lead = agents.iter().find(|a| a.is_lead()).map(|a| a.name.as_str());
+    let takers: Vec<&str> = files.iter().copied().filter(|f| Some(*f) != lead).collect();
+    let problem =
+        |message: String, fix: String| Problem::new("steps", "team.md", Some(line), message, fix);
+    let mut out = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    let steps = team.steps();
+    for step in &steps {
+        let name = step.agent.as_str();
+        if !takers.contains(&name) {
+            let message =
+                format!("steps names '{name}', which is no agent of this team that takes steps");
+            out.push(problem(message, format!("write one of: {}", takers.join(", "))));
+        } else if seen.contains(&name) {
+            let message = format!("steps names '{name}' twice");
+            out.push(problem(message, "name each agent once in steps".into()));
+        }
+        let earlier = |n: &str| seen.contains(&n);
+        for after in step.after.iter().filter(|a| !earlier(a)) {
+            out.push(problem(
+                format!("{name} comes after '{after}', which is no step listed before it"),
+                format!("in after, name steps listed before {name}"),
+            ));
+        }
+        if let Some(back) = step.back.as_deref().filter(|b| !earlier(b)) {
+            out.push(problem(
+                format!(
+                    "{name} sends its findings back to '{back}', which is no step listed before it"
+                ),
+                format!("in back, name a step listed before {name}"),
+            ));
+        }
+        if step.for_each.as_deref().is_some_and(|f| f.trim().is_empty()) {
+            out.push(problem(
+                format!("{name} runs for each of nothing"),
+                "write what it runs once for, as for_each: rival".into(),
+            ));
+        }
+        seen.push(name);
+    }
+    out
+}
+
 fn lead_problems(files: &[(&str, &str)], agents: &[Agent]) -> Vec<Problem> {
     let file_of = |a: &Agent| format!("agents/{}.md", a.name);
     let role_line = |a: &Agent| {
@@ -686,7 +874,7 @@ mod tests {
         let (team_md, agents) = software_delivery();
         let folder = read("software-delivery", team_md, &agents, &HARNESSES).unwrap();
         let t = &folder.team;
-        assert_eq!((t.you_decide, t.starts_work), (YouDecide::EachStep, false));
+        assert_eq!((t.you_decide, t.starts_work), (YouDecide::WithinLimits, true), "on its own");
         assert_eq!(t.limits, Limits::default());
         let board = Trigger::Watch { every: Duration::from_secs(600), watch: "tools/board".into() };
         assert_eq!(t.on, [board]);
@@ -718,7 +906,7 @@ mod tests {
         let t = &folder.team;
         assert_eq!(
             (t.you_decide, t.starts_work, t.limits.clone(), t.defaults.clone()),
-            (YouDecide::EachStep, false, Limits::default(), Defaults::default())
+            (YouDecide::WithinLimits, true, Limits::default(), Defaults::default())
         );
         assert!(t.on.is_empty());
         assert_eq!(folder.agents[0].execution.harness, "codex");
@@ -782,6 +970,97 @@ mod tests {
         assert_eq!(folder.lead(), None, "one agent leads no one");
     }
 
+    /// A team's steps name its agents once each; a plain name follows the
+    /// step before it, `after` names earlier steps (a list waits for all of
+    /// them), `back` an earlier step; settings default to the person's
+    /// Eval and Seal and to learning.
+    #[test]
+    fn steps_wait_for_earlier_steps_only_and_name_each_agent_once() {
+        let worker = |name: &str, extra: &str| {
+            format!(
+                "---\nname: {name}\n{extra}does: d\nexecution:\n  harness: codex\noutput:\n  expect: e\n---\n"
+            )
+        };
+        let files = [
+            ("lead.md", worker("lead", "role: lead\n")),
+            ("scout.md", worker("scout", "")),
+            ("analyst.md", worker("analyst", "")),
+            ("pricer.md", worker("pricer", "")),
+            ("designer.md", worker("designer", "")),
+            ("critic.md", worker("critic", "")),
+        ];
+        let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (*f, t.as_str())).collect();
+        let team = |steps: &str| format!("---\nname: w\ndoes: d\n{steps}---\n");
+        let good = team(
+            "steps:\n  - scout\n  - agent: analyst\n    for_each: rival\n  - agent: pricer\n    after: scout\n  \
+             - agent: designer\n    after: [analyst, pricer]\n  - agent: critic\n    back: designer\nauto_eval: true\n",
+        );
+        let folder = read("w", &good, &files, &HARNESSES).unwrap();
+        let step = |agent: &str, after: &[&str], for_each: Option<&str>, back: Option<&str>| Step {
+            agent: agent.into(),
+            after: after.iter().map(|a| a.to_string()).collect(),
+            for_each: for_each.map(Into::into),
+            back: back.map(Into::into),
+        };
+        assert_eq!(
+            folder.team.steps(),
+            [
+                step("scout", &[], None, None),
+                step("analyst", &["scout"], Some("rival"), None),
+                step("pricer", &["scout"], None, None),
+                step("designer", &["analyst", "pricer"], None, None),
+                step("critic", &["designer"], None, Some("designer")),
+            ]
+        );
+        let t = &folder.team;
+        assert_eq!((t.auto_eval, t.learn), (true, true));
+
+        for (steps, says) in [
+            ("steps: [scout, lead]\n", "'lead', which is no agent of this team that takes steps"),
+            ("steps: [scout, scout]\n", "'scout' twice"),
+            (
+                "steps:\n  - scout\n  - agent: critic\n    after: designer\n",
+                "after 'designer', which is no step listed before it",
+            ),
+            (
+                "steps:\n  - agent: scout\n    back: critic\n  - critic\n",
+                "back to 'critic', which is no step listed before it",
+            ),
+            ("steps:\n  - agent: scout\n    for_each: ' '\n", "for each of nothing"),
+        ] {
+            let p = only(read("w", &team(steps), &files, &HARNESSES).unwrap_err());
+            assert_eq!((p.check, p.file.as_str()), ("steps", "team.md"), "{steps}");
+            assert!(p.message.contains(says), "{steps}: {}", p.message);
+        }
+    }
+
+    /// A step goes once every copy of the steps it comes after reported;
+    /// it is held while one works, and refused when one was never asked,
+    /// unless a step is still being recorded.
+    #[test]
+    fn a_step_waits_for_every_copy_of_its_earlier_steps() {
+        let team = |steps: &str| {
+            yaml_serde::from_str::<Team>(&format!("name: w\ndoes: d\n{steps}")).unwrap()
+        };
+        let t = team(
+            "steps:\n  - scout\n  - agent: analyst\n    for_each: rival\n  - pricer\n  \
+                      - agent: designer\n    after: [analyst, pricer]\n",
+        );
+        assert_eq!(waits(&t, "scout", &[], false), Wait::Go);
+        assert_eq!(
+            waits(&t, "analyst", &[("scout", false)], false),
+            Wait::Held(vec!["scout".into()])
+        );
+        let round = [("scout", true), ("analyst", true), ("analyst", false), ("pricer", true)];
+        assert_eq!(waits(&t, "designer", &round, false), Wait::Held(vec!["analyst".into()]));
+        let round = [("scout", true), ("analyst", true), ("analyst", true), ("pricer", true)];
+        assert_eq!(waits(&t, "designer", &round, false), Wait::Go);
+        let round = [("scout", true), ("analyst", true)];
+        assert_eq!(waits(&t, "designer", &round, false), Wait::Never(vec!["pricer".into()]));
+        assert_eq!(waits(&t, "designer", &round, true), Wait::Held(vec!["pricer".into()]));
+        assert_eq!(waits(&team(""), "anyone", &[], false), Wait::Go);
+    }
+
     #[test]
     fn route_repos_and_needs_me_are_refused_on_the_lead() {
         let (_, agents) = software_delivery();
@@ -803,6 +1082,9 @@ mod tests {
     fn a_missing_does_or_expect_is_named_with_its_file_and_line() {
         let text = "---\nname: builder\noutput:\n  expect: e\n---\nWork.\n";
         let (team_md, _) = software_delivery();
+        // One agent alone: no steps naming the others.
+        let steps = "steps:\n  - builder\n  - agent: reviewer\n    back: builder\n";
+        let team_md = &team_md.replace(steps, "");
         let p = only(
             read("software-delivery", team_md, &[("builder.md", text)], &HARNESSES).unwrap_err(),
         );
@@ -830,7 +1112,7 @@ mod tests {
         let (team_md, agents) = software_delivery();
         let team_md = team_md.replace("harness: claude-code", "harness: cursor");
         let p = only(read("software-delivery", &team_md, &agents, &HARNESSES).unwrap_err());
-        assert_eq!((p.file.as_str(), p.line), ("team.md", Some(10)));
+        assert_eq!((p.file.as_str(), p.line), ("team.md", Some(8)));
         assert!(p.message.contains("'cursor' is not an installed harness"), "{}", p.message);
         assert_eq!(p.fix, "write one of: claude-code, codex, grok, agy");
     }
@@ -838,10 +1120,10 @@ mod tests {
     #[test]
     fn a_wrong_field_value_or_duration_is_refused_on_its_line() {
         let cases = [
-            ("you_decide: each_step", "you_decide: sometimes", 4),
-            ("silent_after: 10m", "silent_after: 30s", 14),
-            ("starts_work: false", "starts_work: false\ncolour: blue", 6),
-            ("agents_at_once: 2", "agents: 2", 12),
+            ("on:", "you_decide: sometimes\non:", 4),
+            ("silent_after: 10m", "silent_after: 30s", 12),
+            ("defaults:", "colour: blue\ndefaults:", 7),
+            ("agents_at_once: 2", "agents: 2", 10),
         ];
         let (team_md, agents) = software_delivery();
         for (from, to, line) in cases {
@@ -896,7 +1178,11 @@ mod tests {
         builder.execution.needs_me = true;
         assert_eq!(gate(&t, &builder, Some(1), 0), Gate::Staged("needs_me"), "2");
         builder.execution.needs_me = false;
-        assert_eq!(gate(&t, &builder, Some(4), 0), Gate::Staged("steps_per_item"), "3");
+        assert_eq!(
+            gate(&t, &builder, Some(4), 0),
+            Gate::Refused("steps_per_item"),
+            "3: the lead's"
+        );
         t.you_decide = YouDecide::EachStep;
         assert_eq!(gate(&t, &builder, Some(1), 0), Gate::Staged("each_step"), "4");
         t.you_decide = YouDecide::WithinLimits;
@@ -959,10 +1245,18 @@ mod tests {
     }
 
     #[test]
-    fn a_weave_needs_you_for_each_staged_step_and_card() {
+    fn a_weave_needs_you_for_each_staged_step_and_card_but_a_proposal() {
         let view = serde_json::json!({"staged": [{"id": "w/st-1"}], "cards": [{"id": "w/c-1"}, {"id": "w/c-2"}]});
         assert_eq!(needs_you(&view), 3);
+        let offered = serde_json::json!({"cards": [{"id": "w/c-3", "kind": "proposal"}]});
+        assert_eq!(needs_you(&offered), 0, "an improvement is offered, not waited on");
         assert_eq!(needs_you(&serde_json::json!({"running": false})), 0);
+        let mut trial = view.clone();
+        trial["trial"] = true.into();
+        assert_eq!(needs_you(&trial), 0, "a test round's findings are the making pane's");
+        // An agent app that asks the person is counted as its agent, once.
+        let asks = serde_json::json!({"cards": [{"id": "w/c-4", "kind": "asks_you", "pane": 4}]});
+        assert_eq!(needs_you(&asks), 0, "its pane is the one counted");
     }
 
     #[test]
