@@ -1036,7 +1036,7 @@ pub(crate) mod tests {
 
     /// Sense's answer as a fixture: its route pick, top route, tasks on,
     /// effects on and proposed rules.
-    fn sensed(
+    pub(crate) fn sensed(
         pick: Option<&str>,
         tasks: &[&str],
         effects: &[&str],

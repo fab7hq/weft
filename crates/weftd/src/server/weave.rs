@@ -432,14 +432,22 @@ impl Session {
         let need = need_of(&running.folder);
         let words =
             step_words(a, (need, live.is_none().then_some(earlier.as_str())), &text, invoke);
-        let mut draft = draft_for(a, words);
+        let mut chosen =
+            weft_core::ask::Draft { route: route_of(a).map(str::to_string), ..Default::default() };
         if let Some(plan) = build {
             // Build: a goal that names the plan, so RingFrame holds it to it.
-            (draft.route, draft.task, draft.plan) =
-                ("native_goal".into(), "implement".into(), Some(plan));
+            (chosen.route, chosen.task, chosen.plan) =
+                (Some("native_goal".into()), Some("implement".into()), Some(plan));
         }
-        let plans = (draft.route == "native_plan")
-            .then(|| crate::ringframe::plans(&self.projects[at].root));
+        let scope = crate::ringframe::plan_scope(
+            &self.projects[at].root,
+            &work_folder(&self.projects[at].root, a),
+        );
+        let mut draft = draft_for(a, words);
+        if let Some(route) = &chosen.route {
+            (draft.route, draft.plan) = (route.clone(), chosen.plan.clone());
+            draft.task = chosen.task.clone().unwrap_or(draft.task);
+        }
         draft.link = item.and_then(|i| i.steps.last()).map(|s| ("follows".into(), s.ask.clone()));
         let (name, harness) = (running.name.clone(), a.execution.harness.clone());
         let root = self.projects[at].root.clone();
@@ -492,7 +500,15 @@ impl Session {
             // As opening a project does: a weave's may never be opened.
             crate::ringframe::set_up(&root);
             let sense = |r: &crate::ringframe::Reading| super::sense_ask(&model, &weft_dir, r);
-            let draft = sensed(&root, over.as_deref(), draft, &sense);
+            let pick_plan = |w: &str, c: &[(String, String)]| super::sense_plan(&model, w, c);
+            let asked = (draft.harness.clone(), draft.words.clone(), scope);
+            let draft = match as_asked(&root, over.as_deref(), asked, chosen, (&sense, &pick_plan))
+            {
+                Ok(asked) => crate::ringframe::AskDraft { link: draft.link, ..asked },
+                Err(_) => draft,
+            };
+            // A plan step's plans, as they were before it is typed.
+            let plans = (draft.route == "native_plan").then(|| crate::ringframe::plans(&root));
             // What is typed is what is recorded: the sensed task and effects
             // choose the route's rules.
             if let Ok(built) = crate::acts::ask(&root, draft.clone(), over.as_deref(), &title) {
@@ -916,6 +932,9 @@ impl Session {
             dismissed_asking: Vec::new(),
         };
         keep(&self.projects[at].root, &running);
+        if !trial {
+            mark_ran(&self.weft_dir(), &self.projects[at].root, name, true);
+        }
         self.projects[at].weaves.push(running);
         self.read_weave(at, name);
         Answer::Ok(serde_json::json!({"weave": name, "lead": lead}))
@@ -944,17 +963,17 @@ impl Session {
 
     /// Each team of the project that ran when an earlier daemon ended, and
     /// that the person did not stop, runs again, going on from its runs. A
-    /// test round does not: the pane that tested it is gone.
+    /// test round does not: the pane that tested it is gone. What ran is
+    /// Weft's own record, never the project's files: a project cloned with a
+    /// team's state in it starts nothing.
     pub(super) fn resume_weaves(&mut self, at: usize) {
         let root = self.projects[at].root.clone();
-        let Ok(dirs) = std::fs::read_dir(root.join(".fab7/weaves")) else { return };
+        let here = root.display().to_string();
         let mut names: Vec<String> =
-            dirs.flatten().map(|d| d.file_name().to_string_lossy().into_owned()).collect();
+            ran(&self.weft_dir()).into_iter().filter(|(r, _)| *r == here).map(|(_, n)| n).collect();
         names.sort();
         for name in names {
-            let kept = kept_state(&root, &name);
-            let ran = kept["running"] == true && kept["trial"] != true;
-            if ran && !self.projects[at].weaves.iter().any(|w| w.name == name) {
+            if !self.projects[at].weaves.iter().any(|w| w.name == name) {
                 let _ = self.open_weave(NOBODY.0, &root, &name, false);
             }
         }
@@ -972,9 +991,11 @@ impl Session {
     /// A weave stops running, the whole team's panes closed: its lead's, a
     /// propose turn's, and every agent's a step started.
     pub(super) fn end_run(&mut self, at: usize, name: &str) {
-        let p = &mut self.projects[at];
-        let Some(weave) = p.weaves.iter().position(|w| w.name == name) else { return };
-        let running = p.weaves.remove(weave);
+        let Some(weave) = self.projects[at].weaves.iter().position(|w| w.name == name) else {
+            return;
+        };
+        mark_ran(&self.weft_dir(), &self.projects[at].root, name, false);
+        let running = self.projects[at].weaves.remove(weave);
         let mut panes: Vec<u32> = running.lead.into_iter().chain(running.proposer).collect();
         panes.extend(running.items.iter().flat_map(|i| i.steps.iter().map(|s| s.pane)));
         panes.sort_unstable();
@@ -1385,9 +1406,10 @@ impl Session {
         // the item says what the team learned. One that touches a file's
         // frontmatter (a harness, tools, limits, steps) or does not commit
         // waits for the person's Accept.
-        if running.folder.team.learn && !touches_frontmatter(&p.root, &diff) {
+        if running.folder.team.learn {
             let harnesses: Vec<String> = p.harnesses.iter().map(|h| h.name.clone()).collect();
-            if let Ok(folder) = commit_proposal(&p.root, &running.folder, &diff, &item, &harnesses)
+            let words = (&item[..], true);
+            if let Ok(folder) = commit_proposal(&p.root, &running.folder, &diff, words, &harnesses)
             {
                 running.folder = folder;
                 if let Some(i) = running.items.iter_mut().find(|i| i.id == item) {
@@ -1426,7 +1448,7 @@ impl Session {
             let diff = running.cards[i]["diff"].as_str().unwrap_or_default().to_string();
             let item = running.cards[i]["item"].as_str().unwrap_or_default().to_string();
             let harnesses: Vec<String> = p.harnesses.iter().map(|h| h.name.clone()).collect();
-            match commit_proposal(&p.root, &running.folder, &diff, &item, &harnesses) {
+            match commit_proposal(&p.root, &running.folder, &diff, (&item, false), &harnesses) {
                 Ok(folder) => running.folder = folder,
                 Err((code, why)) => return Answer::No(code, why),
             }
@@ -2282,54 +2304,18 @@ fn check_diff(diff: &str, name: &str) -> Result<(), (&'static str, String)> {
     }
 }
 
-/// Whether a proposal changes any file's frontmatter, or adds or removes a
-/// file: each line it removes, or adds before, counted against the file as
-/// it is now.
-fn touches_frontmatter(root: &Path, diff: &str) -> bool {
-    // The closing `---` of the file's frontmatter, and the old line at hand.
-    let (mut end, mut at) = (None::<usize>, 0usize);
-    for line in diff.lines() {
-        if let Some(path) = line.strip_prefix("--- ") {
-            let path = path.split('\t').next().unwrap_or_default().trim();
-            let Some(path) = path.strip_prefix("a/") else { return true };
-            let text = std::fs::read_to_string(root.join(path)).unwrap_or_default();
-            end = text
-                .lines()
-                .enumerate()
-                .skip(1)
-                .find(|(_, l)| l.trim() == "---")
-                .map(|(i, _)| i + 1);
-            if end.is_none() {
-                return true;
-            }
-        } else if let Some(to) = line.strip_prefix("+++ ") {
-            if to.contains("/dev/null") {
-                return true;
-            }
-        } else if let Some(hunk) = line.strip_prefix("@@ -") {
-            at = hunk.split([',', ' ']).next().and_then(|n| n.parse().ok()).unwrap_or(1);
-        } else if let Some(end) = end {
-            match line.chars().next() {
-                // A removed line, or one added before the closing `---`.
-                Some('-') if at <= end => return true,
-                Some('+') if at <= end => return true,
-                Some('-' | ' ') => at += 1,
-                _ => {}
-            }
-        }
-    }
-    false
-}
-
 /// Apply a proposal in the home repo and commit the weave's folder alone,
 /// failing closed: every path git reports must be the weave's, only its
-/// files may be staged, and the person's settings must read as before; else
-/// nothing is left applied.
+/// files may be staged, and the person's settings must read as before; with
+/// `words_only`, as learning applies one, every file's frontmatter must read
+/// as before too, and no file is added or removed. Else nothing is left
+/// applied. What is checked is the files as applied, never the diff's own
+/// account of where it goes.
 fn commit_proposal(
     root: &Path,
     before: &Folder,
     diff: &str,
-    item: &str,
+    (item, words_only): (&str, bool),
     harnesses: &[String],
 ) -> Result<Folder, (&'static str, String)> {
     let name = &before.team.name;
@@ -2351,6 +2337,13 @@ fn commit_proposal(
         let _ = undo();
         return Err(("outside_the_weave", format!("{other} would be committed too")));
     }
+    if let Some(path) = staged.lines().find(|p| words_only && frontmatter_changed(root, p)) {
+        let _ = undo();
+        return Err((
+            "frontmatter",
+            format!("{path}: a change to its frontmatter is yours to accept"),
+        ));
+    }
     // Plain files only: a link or an executable is no text a weave holds.
     let raw = git_in(root, &["diff", "--cached", "--raw"], None).unwrap_or_default();
     let plain = |line: &str| matches!(line.split_whitespace().nth(1), Some("100644" | "000000"));
@@ -2367,7 +2360,7 @@ fn commit_proposal(
     };
     if persons_settings(&after) != persons_settings(before) {
         let _ = undo();
-        let why = "you_decide, starts_work and needs_me are the person's";
+        let why = "you_decide, starts_work, needs_me, auto_eval and learn are the person's";
         return Err(("the_persons_setting", why.into()));
     }
     let message = format!("weave {name}: the proposal after {item}, accepted");
@@ -2378,13 +2371,33 @@ fn commit_proposal(
     Ok(after)
 }
 
-/// What only the person changes: `you_decide`, `starts_work`, each agent's
-/// `needs_me`.
+/// What only the person changes: `you_decide`, `starts_work`, `auto_eval`,
+/// `learn`, each agent's `needs_me`.
 fn persons_settings(f: &Folder) -> String {
     let t = &f.team;
     let agents: Vec<(&str, bool)> =
         f.agents.iter().map(|a| (a.name.as_str(), a.execution.needs_me)).collect();
-    format!("{:?} {} {agents:?}", t.you_decide, t.starts_work)
+    format!("{:?} {} {} {} {agents:?}", t.you_decide, t.starts_work, t.auto_eval, t.learn)
+}
+
+/// Whether the file at `path` differs from the last commit in its
+/// frontmatter, or is new or gone.
+fn frontmatter_changed(root: &Path, path: &str) -> bool {
+    let before = git_in(root, &["show", &format!("HEAD:{path}")], None).ok();
+    let after = std::fs::read_to_string(root.join(path)).ok();
+    match (before, after) {
+        (Some(before), Some(after)) => frontmatter(&before) != frontmatter(&after),
+        _ => true,
+    }
+}
+
+/// A file's frontmatter: its lines from the first `---` to the next.
+fn frontmatter(text: &str) -> Vec<&str> {
+    let mut lines = text.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return Vec::new();
+    }
+    lines.take_while(|l| l.trim() != "---").collect()
 }
 
 /// A git command in `root`, fed `input`: what it printed, or why it failed.
@@ -2408,7 +2421,6 @@ fn git_in(root: &Path, args: &[&str], input: Option<&str>) -> Result<String, Str
     }
 }
 
-/// The next card's id: `<weave>/c-<n>`.
 /// What a proposal teaches, in its first added line.
 fn learned_of(diff: &str) -> Option<String> {
     let line = diff.lines().find(|l| l.starts_with('+') && !l.starts_with("+++"))?;
@@ -2577,14 +2589,19 @@ fn step_words(
     format!("{words}\n\n{}", lines.join("\n"))
 }
 
-/// The Ask the lead's words make for this agent: its route, or direct until
-/// Sense picks one. Rules are RingFrame's, from the project and the person.
+/// The route the agent's file sets, as the Ask sheet names it.
+fn route_of(a: &weft_core::weave::Agent) -> Option<&'static str> {
+    a.execution.route.map(|r| match r {
+        Route::Goal => "native_goal",
+        Route::Plan => "native_plan",
+        Route::Direct => "native_direct",
+    })
+}
+
+/// The Ask the lead's words make for this agent before Sense reads them:
+/// its route, or direct. [`as_asked`] makes the one that is sent.
 fn draft_for(a: &weft_core::weave::Agent, words: String) -> crate::ringframe::AskDraft {
-    let route = match a.execution.route {
-        Some(Route::Goal) => "native_goal",
-        Some(Route::Plan) => "native_plan",
-        Some(Route::Direct) | None => "native_direct",
-    };
+    let route = route_of(a).unwrap_or("native_direct");
     crate::ringframe::AskDraft {
         words,
         harness: a.execution.harness.clone(),
@@ -2599,34 +2616,37 @@ fn draft_for(a: &weft_core::weave::Agent, words: String) -> crate::ringframe::As
     }
 }
 
-/// The step's task and effects as Sense reads its words, on the agent's
-/// route, as it reads a person's Ask: work that changes nothing is asked as
-/// such and gets the rules for it. Without Sense, or for a Build that names
-/// its plan, the draft stays as it is.
-fn sensed(
+/// The step's Ask as the person's Send makes it from the Ask sheet: the
+/// same sheet, with Sense reading the words, and the same draft. What the
+/// agent's file or a Build sets is what the person would pick on the sheet;
+/// the rest is Sense's, as there.
+fn as_asked(
     root: &Path,
     over: Option<&str>,
-    mut draft: crate::ringframe::AskDraft,
-    sense: crate::ringframe::Sensing,
-) -> crate::ringframe::AskDraft {
-    if draft.plan.is_some() {
-        return draft;
+    (harness, words, scope): (String, String, Option<String>),
+    mut chosen: weft_core::ask::Draft,
+    (sense, pick_plan): (crate::ringframe::Sensing, crate::ringframe::PlanPicking),
+) -> Result<crate::ringframe::AskDraft, String> {
+    let plan = chosen.plan.as_deref().map(Some);
+    let picked = (chosen.route.as_deref(), chosen.task.as_deref(), plan);
+    let asked = (harness.as_str(), words.as_str());
+    let sheet = crate::ringframe::sheet_scoped(
+        root,
+        over,
+        asked,
+        picked,
+        sense,
+        pick_plan,
+        scope.as_deref(),
+    )
+    .map_err(|crate::ringframe::Error::Refused { message, .. }| message)?;
+    let shown = serde_json::from_value(sheet["sense"].clone()).ok();
+    // The plan the sheet showed, kept as Send keeps it.
+    if chosen.plan.is_none() {
+        chosen.plan = sheet["plan"]["path"].as_str().map(str::to_string);
     }
-    let picked = (Some(draft.route.as_str()), None, None);
-    let asked = (draft.harness.as_str(), draft.words.as_str());
-    let Ok(sheet) = crate::ringframe::heads_sheet(root, over, asked, picked, sense) else {
-        return draft;
-    };
-    let effects: Vec<String> = sheet["effects"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.as_str().map(str::to_string))
-        .collect();
-    if let (false, Some(task)) = (sheet["sense"].is_null(), sheet["task"].as_str()) {
-        (draft.task, draft.effects) = (task.to_string(), effects);
-    }
-    draft
+    let kept = |_: &str, _: &[(String, String)]| None;
+    super::ask_draft(root, over, (harness, words, scope), (Some(&chosen), shown), None, &kept)
 }
 
 fn not_a_lead() -> Answer {
@@ -3067,6 +3087,26 @@ pub(super) fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// Write the weave's state as it is now.
+/// Weft's own record of the teams running, by project root and name, in its
+/// folder: what brings a team back when its project opens.
+fn ran(weft_dir: &Path) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(weft_dir.join("teams.json")).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+/// A team marked running, or no longer, in Weft's own record.
+fn mark_ran(weft_dir: &Path, root: &Path, name: &str, on: bool) {
+    let mut all = ran(weft_dir);
+    let team = (root.display().to_string(), name.to_string());
+    all.retain(|t| *t != team);
+    if on {
+        all.push(team);
+    }
+    let mut text = serde_json::to_string(&all).unwrap_or_default();
+    text.push('\n');
+    write_whole(&weft_dir.join("teams.json"), text);
+}
+
 pub(super) fn keep(root: &Path, running: &Running) {
     write_whole(&state_file(root, &running.name), state_text(&running.name, Some(running)));
 }
@@ -3947,19 +3987,33 @@ mod tests {
     /// its runs as they were; one the person stopped stays stopped.
     #[test]
     fn a_team_that_ran_when_weft_stopped_runs_again_once_its_project_opens() {
-        let mut d = Daemon::start();
-        let kept = d.root.join(".fab7/weft/weave/demo/state.json");
-        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
         let run = serde_json::json!({"from": null, "state": "working", "at": 1, "said": "on it",
             "learned": null, "steps": [{"ask": "ask_1", "agent": "helper", "pane": 3,
             "state": "reported", "reply": "OK"}]});
         let state = serde_json::json!({"weave": "demo", "running": true, "trial": false,
             "lead": {"pane": 0, "since": 1, "received": true}, "items": {"ask_1": run},
             "staged": [], "queued": [], "triggers": [], "cards": []});
-        std::fs::write(&kept, state.to_string()).unwrap();
-        let path = d.root.display().to_string();
-        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
-        until("it runs again", || d.state()["lead"]["pane"].is_u64());
+        // The team ran in this project, `ran` says whether Weft's own record says so.
+        let open = |ran: bool| {
+            let mut d = Daemon::start();
+            let kept = d.root.join(".fab7/weft/weave/demo/state.json");
+            std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+            std::fs::write(&kept, state.to_string()).unwrap();
+            if ran {
+                let ran = serde_json::json!([[d.root.display().to_string(), "demo"]]);
+                std::fs::write(d.dir.path().join("weft/teams.json"), ran.to_string()).unwrap();
+            }
+            let path = d.root.display().to_string();
+            d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+            d
+        };
+        // The project's own files say it ran: a cloned project starts nothing.
+        let d = open(false);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(d.state(), state, "a project's state.json starts no team");
+
+        let mut d = open(true);
+        until("it runs again", || d.state()["lead"]["since"] != 1);
         let lead = d.state()["lead"]["pane"].as_u64().unwrap() as u32;
         let told = d.typed(lead, "weft weave whenever");
         assert!(told.contains("ask_1"), "its lead is told the runs it goes on from: {told}");
@@ -3968,6 +4022,8 @@ mod tests {
 
         d.verb(WeaveVerb::Stop { folder: d.folder(), name: "demo".into() }).unwrap();
         assert_eq!(d.state()["running"], false, "the person's stop is kept");
+        let ran = std::fs::read_to_string(d.dir.path().join("weft/teams.json")).unwrap();
+        assert_eq!(ran.trim(), "[]", "and Weft's record of it");
     }
 
     /// Every card can be dismissed, and all of a team's at once: the person
@@ -5303,30 +5359,54 @@ mod tests {
         });
     }
 
-    /// Learning applies a change to the words only: one that removes or adds
-    /// a line in a file's frontmatter, or adds a file, waits for the person.
+    /// Learning applies a change to the words only, judged on the files as
+    /// applied: one that changes a file's frontmatter, even under a hunk that
+    /// says it goes elsewhere, or adds a file, waits for the person; and no
+    /// proposal changes the person's settings, Accept or not.
     #[test]
-    fn learning_applies_words_and_leaves_frontmatter_to_the_person() {
-        let dir = tempfile::tempdir().unwrap();
-        let at = dir.path().join(".fab7/weaves/demo/agents");
-        std::fs::create_dir_all(&at).unwrap();
-        std::fs::write(at.join("helper.md"), HELPER_MD).unwrap();
+    fn learning_applies_words_and_leaves_frontmatter_and_the_persons_settings_to_the_person() {
+        let (_dir, root, before) = weave_repo();
+        let h = &["claude-code".to_string()];
         let file =
             "--- a/.fab7/weaves/demo/agents/helper.md\n+++ b/.fab7/weaves/demo/agents/helper.md\n";
+        // Its hunk says line 9, past the frontmatter; git finds it by its context.
+        let elsewhere = format!(
+            "{file}@@ -9,3 +9,3 @@\n execution:\n-  harness: claude-code\n+  harness: codex\n output:\n"
+        );
+        let refused = super::commit_proposal(&root, &before, &elsewhere, ("ask_1", true), h);
+        assert_eq!(refused.unwrap_err().0, "frontmatter");
+        let added = "--- /dev/null\n+++ b/.fab7/weaves/demo/agents/new.md\n@@ -0,0 +1 @@\n+x\n";
+        let refused = super::commit_proposal(&root, &before, added, ("ask_1", true), h);
+        assert_eq!(refused.unwrap_err().0, "frontmatter");
+        assert_eq!(git(&root, &["status", "--porcelain"]), "", "nothing left applied");
+        let learn = "--- a/.fab7/weaves/demo/team.md\n+++ b/.fab7/weaves/demo/team.md\n\
+                     @@ -5,2 +5,3 @@\n starts_work: true\n+learn: false\n ---\n";
+        let refused = super::commit_proposal(&root, &before, learn, ("ask_1", false), h);
+        assert_eq!(refused.unwrap_err().0, "the_persons_setting");
+
         let words = format!(
             "{file}@@ -7,3 +7,4 @@\n   expect: OK\n ---\n Answer in one word.\n+Reply in one line.\n"
         );
-        assert!(!super::touches_frontmatter(dir.path(), &words));
-        let harness = format!(
-            "{file}@@ -4,2 +4,2 @@\n execution:\n-  harness: claude-code\n+  harness: codex\n"
-        );
-        assert!(super::touches_frontmatter(dir.path(), &harness));
-        let tools = format!(
-            "{file}@@ -5,3 +5,4 @@\n   harness: claude-code\n+  tools: [Bash]\n output:\n   expect: OK\n"
-        );
-        assert!(super::touches_frontmatter(dir.path(), &tools));
-        let added = "--- /dev/null\n+++ b/.fab7/weaves/demo/agents/new.md\n@@ -0,0 +1 @@\n+x\n";
-        assert!(super::touches_frontmatter(dir.path(), added));
+        super::commit_proposal(&root, &before, &words, ("ask_1", true), h).unwrap();
+        assert_eq!(git(&root, &["rev-list", "--count", "HEAD"]), "2");
+    }
+
+    /// A home repo holding the weave `demo`, committed, and its folder as read.
+    fn weave_repo() -> (tempfile::TempDir, PathBuf, weft_core::weave::Folder) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let weave = root.join(".fab7/weaves/demo");
+        std::fs::create_dir_all(weave.join("agents")).unwrap();
+        std::fs::write(weave.join("team.md"), TEAM_MD).unwrap();
+        std::fs::write(weave.join("agents/lead.md"), LEAD_MD).unwrap();
+        std::fs::write(weave.join("agents/helper.md"), HELPER_MD).unwrap();
+        git(&root, &["init", "-q"]);
+        git(&root, &["config", "user.name", "t"]);
+        git(&root, &["config", "user.email", "t@t"]);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "the weave"]);
+        let before = super::read_folder(&root, "demo", &["claude-code".to_string()]).unwrap();
+        (dir, root, before)
     }
 
     /// The person seals the open work, on `eval` when one is named.
@@ -5424,20 +5504,9 @@ mod tests {
 
     #[test]
     fn an_accepted_proposal_applies_over_a_weave_file_rewritten_with_the_same_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let (_dir, root, before) = weave_repo();
         let weave = root.join(".fab7/weaves/demo");
-        std::fs::create_dir_all(weave.join("agents")).unwrap();
-        std::fs::write(weave.join("team.md"), TEAM_MD).unwrap();
-        std::fs::write(weave.join("agents/lead.md"), LEAD_MD).unwrap();
-        std::fs::write(weave.join("agents/helper.md"), HELPER_MD).unwrap();
-        git(&root, &["init", "-q"]);
-        git(&root, &["config", "user.name", "t"]);
-        git(&root, &["config", "user.email", "t@t"]);
-        git(&root, &["add", "."]);
-        git(&root, &["commit", "-qm", "the weave"]);
         let harnesses = vec!["claude-code".to_string()];
-        let before = super::read_folder(&root, "demo", &harnesses).unwrap();
 
         // Edited and put back: the same text, at another time.
         let helper = weave.join("agents/helper.md");
@@ -5447,7 +5516,7 @@ mod tests {
 
         let one = "--- a/.fab7/weaves/demo/agents/helper.md\n+++ b/.fab7/weaves/demo/agents/helper.md\n\
                    @@ -7,3 +7,4 @@\n   expect: OK\n ---\n Answer in one word.\n+Reply in one line.\n";
-        super::commit_proposal(&root, &before, one, "ask_1", &harnesses).unwrap();
+        super::commit_proposal(&root, &before, one, ("ask_1", false), &harnesses).unwrap();
         assert_eq!(git(&root, &["rev-list", "--count", "HEAD"]), "2");
         assert!(std::fs::read_to_string(&helper).unwrap().ends_with("Reply in one line.\n"));
         assert_eq!(git(&root, &["status", "--porcelain"]), "");
@@ -5455,27 +5524,16 @@ mod tests {
 
     #[test]
     fn an_accept_whose_commit_fails_leaves_the_repo_as_it_was() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let weave = root.join(".fab7/weaves/demo");
-        std::fs::create_dir_all(weave.join("agents")).unwrap();
-        std::fs::write(weave.join("team.md"), TEAM_MD).unwrap();
-        std::fs::write(weave.join("agents/lead.md"), LEAD_MD).unwrap();
-        std::fs::write(weave.join("agents/helper.md"), HELPER_MD).unwrap();
-        git(&root, &["init", "-q"]);
-        git(&root, &["config", "user.name", "t"]);
-        git(&root, &["config", "user.email", "t@t"]);
-        git(&root, &["add", "."]);
-        git(&root, &["commit", "-qm", "the weave"]);
+        let (_dir, root, before) = weave_repo();
         let harnesses = vec!["claude-code".to_string()];
-        let before = super::read_folder(&root, "demo", &harnesses).unwrap();
         // Every commit now fails, as a refusing pre-commit hook would.
         git(&root, &["config", "commit.gpgsign", "true"]);
         git(&root, &["config", "gpg.program", "false"]);
 
         let one = "--- a/.fab7/weaves/demo/agents/helper.md\n+++ b/.fab7/weaves/demo/agents/helper.md\n\
                    @@ -7,3 +7,4 @@\n   expect: OK\n ---\n Answer in one word.\n+Reply in one line.\n";
-        let refused = super::commit_proposal(&root, &before, one, "ask_1", &harnesses).unwrap_err();
+        let refused =
+            super::commit_proposal(&root, &before, one, ("ask_1", false), &harnesses).unwrap_err();
         assert_eq!(refused.0, "does_not_apply");
         assert_eq!(git(&root, &["status", "--porcelain"]), "", "nothing staged or changed");
     }
@@ -6126,5 +6184,69 @@ mod tests {
             d.typed(agent, "Answer in two words.").contains("Answer in two words."),
             "its next step takes it"
         );
+    }
+
+    /// A step is asked as the person asks: the same Ask sheet and the
+    /// draft its Send makes, from the same words and Sense's answer. Sense
+    /// picks the route the agent's file leaves out, and the practices; a
+    /// route the file sets stays, as one the person picks does.
+    #[test]
+    fn a_step_is_drafted_as_the_persons_ask_from_the_same_words() {
+        use crate::ringframe::{Reading, Sensed};
+        crate::ringframe::tests::fixture_home();
+        let repo = crate::ringframe::tests::folder("step-as-asked", true);
+        let words = "Research the market and write the week's report.";
+        let no_plan = |_: &str, _: &[(String, String)]| None;
+        let asked = ("claude-code", words);
+        let plain = crate::ringframe::sheet(
+            &repo,
+            None,
+            asked,
+            (None, None, None),
+            &|_| Sensed::Off,
+            &no_plan,
+        );
+        let rule = plain.unwrap()["practices"][0]["id"].as_str().unwrap().to_string();
+        let answer = crate::ringframe::tests::sensed(
+            Some("goal"),
+            &["implement"],
+            &["read", "write"],
+            &[&rule],
+        );
+        let sense = |_: &Reading| Sensed::Answered(Box::new(answer.clone()));
+        let step = |route: Option<&str>| {
+            let chosen =
+                weft_core::ask::Draft { route: route.map(str::to_string), ..Default::default() };
+            let asked = ("claude-code".to_string(), words.to_string(), None);
+            super::as_asked(&repo, None, asked, chosen, (&sense, &no_plan)).unwrap()
+        };
+        let person = |chosen: Option<weft_core::ask::Draft>| {
+            let words = ("claude-code".to_string(), words.to_string(), None);
+            super::super::ask_draft(
+                &repo,
+                None,
+                words,
+                (chosen.as_ref(), Some(answer.clone())),
+                None,
+                &no_plan,
+            )
+            .unwrap()
+        };
+        let left_out = step(None);
+        assert_eq!(left_out, person(None), "the person's Ask from the same words");
+        assert_eq!(
+            (left_out.route.as_str(), left_out.rules.as_slice()),
+            ("native_goal", [rule.clone()].as_slice())
+        );
+        assert!(left_out.sense.is_some(), "Sense is recorded as what chose");
+        let set = step(Some("native_direct"));
+        let picked =
+            weft_core::ask::Draft { route: Some("native_direct".into()), ..Default::default() };
+        assert_eq!(set, person(Some(picked)), "as the person picking direct");
+        assert_eq!(
+            (set.route.as_str(), set.rules.as_slice()),
+            ("native_direct", [rule].as_slice())
+        );
+        let _ = std::fs::remove_dir_all(repo);
     }
 }
