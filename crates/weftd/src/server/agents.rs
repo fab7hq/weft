@@ -32,11 +32,10 @@ pub(super) struct Index {
 pub(super) struct Told {
     /// Each pane's state, when anything was told.
     panes: Option<Vec<Option<Turn>>>,
-    /// The index's version and the Mac's day the rows were picked at.
+    /// The index's version the rows were picked at.
     version: u64,
-    day: i64,
     /// The sessions carried as they are (the running, those panes hold, and
-    /// the newest of today's), and how many earlier ones there are.
+    /// the newest ended), and how many earlier ones there are.
     pub(super) shown: Vec<weft_core::sessions::Row>,
     pub(super) earlier: usize,
 }
@@ -291,25 +290,23 @@ impl Session {
 
     /// Tell a project's clients what moved: each pane's state, and the
     /// sessions carried as they are that changed, came or went. The rows are
-    /// picked again only when the index or the Mac's day moved.
+    /// picked again only when the index moved.
     pub(super) fn tell_agents(&mut self, at: usize) {
         use weft_core::sessions::{Row, carried};
         let panes = self.states_of(at);
         let zone = crate::turns::zone();
-        let now = crate::turns::now_millis();
-        let day = (now + zone).div_euclid(DAY_MILLIS);
         let p = &mut self.projects[at];
         let told = &mut p.told;
         let (version, first, was_earlier) = (p.index.version, told.panes.is_none(), told.earlier);
         let (mut changed, mut gone) = (Vec::new(), Vec::new());
-        if first || told.version != version || told.day != day {
-            let shown = carried(&p.index.rows, now, zone);
+        if first || told.version != version {
+            let shown = carried(&p.index.rows);
             let was: HashMap<String, &Row> = told.shown.iter().map(|r| (r.key(), r)).collect();
             changed = shown.iter().filter(|r| was.get(&r.key()) != Some(r)).cloned().collect();
             let keys: std::collections::HashSet<String> = shown.iter().map(Row::key).collect();
             gone = told.shown.iter().map(Row::key).filter(|k| !keys.contains(k)).collect();
             told.earlier = p.index.rows.len() - shown.len();
-            (told.shown, told.version, told.day) = (shown, version, day);
+            (told.shown, told.version) = (shown, version);
         }
         let still = changed.is_empty() && gone.is_empty() && told.earlier == was_earlier;
         if !first && still && told.panes.as_ref() == Some(&panes) {
@@ -1584,8 +1581,8 @@ mod index_tests {
         assert_eq!(PROTOCOL, 12);
     }
 
-    /// Opening carries the running and today's; the earlier ones come 50 at a
-    /// time, newest first, and a search finds among them all.
+    /// Opening carries the running and the newest ended; the earlier ones come
+    /// 50 at a time, newest first, and a search finds among them all.
     #[test]
     fn earlier_sessions_come_a_page_at_a_time_and_a_search_reaches_them_all() {
         let mut d = Daemon::start();
@@ -1595,30 +1592,31 @@ mod index_tests {
         }
         d.receipt("today-1", "turn_ended", now(), None);
         let rows = d.open();
-        assert_eq!((rows.len(), d.earlier), (1, 120), "{rows:?}");
+        assert_eq!((rows.len(), d.earlier), (20, 101), "{rows:?}");
+        assert_eq!((rows[1].id.as_str(), rows[19].id.as_str()), ("old-119", "old-101"), "any day");
         let first = d.page(None, None);
         assert_eq!(
             (first["total"].as_u64(), first["rows"].as_array().unwrap().len()),
-            (Some(120), 50)
+            (Some(101), 50)
         );
-        assert_eq!(first["rows"][0]["id"], "old-119", "newest first");
+        assert_eq!(first["rows"][0]["id"], "old-100", "newest first");
         let next = first["next"].as_str().unwrap().to_string();
-        assert_eq!(next, "claude-code/old-070");
+        assert_eq!(next, "claude-code/old-051");
         let second = d.page(Some(&next), None);
-        assert_eq!(second["rows"][0]["id"], "old-069");
+        assert_eq!(second["rows"][0]["id"], "old-050");
         let third = d.page(second["next"].as_str(), None);
-        assert_eq!(third["rows"].as_array().unwrap().len(), 20);
+        assert_eq!(third["rows"].as_array().unwrap().len(), 1);
         assert!(third["next"].is_null(), "the last page");
         let found = d.page(None, Some(" OLD-01 "));
         let ids: Vec<_> =
             found["rows"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
         assert_eq!(found["total"], 10, "{ids:?}");
         assert_eq!(ids.first(), Some(&"old-019"));
-        assert_eq!(d.page(None, Some("today"))["total"], 0, "today's are not earlier");
+        assert_eq!(d.page(None, Some("today"))["total"], 0, "the newest are not earlier");
     }
 
-    /// A day of many sessions: opening carries only the newest 20 of the
-    /// day's ended ones; the rest of the day comes first among the earlier.
+    /// A day of many sessions: opening carries only the newest 20 ended ones;
+    /// the rest of the day comes first among the earlier.
     #[test]
     fn a_busy_day_carries_its_newest_twenty_and_pages_the_rest() {
         let mut d = Daemon::start();
@@ -1628,7 +1626,7 @@ mod index_tests {
         }
         d.receipt("older", "turn_ended", now() - 2 * DAY, None);
         let rows = d.open();
-        let cap = weft_core::sessions::TODAY_ENDED;
+        let cap = weft_core::sessions::LATEST_ENDED;
         assert_eq!((rows.len(), d.earlier), (cap, 45 - cap + 1), "{rows:?}");
         assert_eq!((rows[0].id.as_str(), rows[cap - 1].id.as_str()), ("day-44", "day-25"));
         let first = d.page(None, None);
@@ -1724,24 +1722,22 @@ mod index_tests {
             }
         });
         std::fs::write(rf.join("ledger.jsonl"), format!("{compiled}\n")).unwrap();
-        d.open();
+        let rows = d.open();
         assert!(!d.receipt_file("eight").exists());
         assert!(d.archived_file("eight").exists(), "moved, to be moved back by hand");
         assert!(d.receipt_file("six").exists(), "within seven days");
         assert!(d.receipt_file("working").exists(), "its work is not sealed");
         assert!(rf.join("sessions/claude-code/eight/prompts.jsonl").exists(), "RingFrame's");
-        let listed = d.page(None, None);
-        let ids: Vec<_> =
-            listed["rows"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["six", "working"], "no longer listed");
+        let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!((ids.as_slice(), d.earlier), (&["six", "working"][..], 0), "no longer listed");
     }
 
     #[test]
     fn zero_days_keeps_every_session() {
         let mut d = Daemon::with_config("[sessions]\nkeep_days = 0\n");
         d.receipt("old", "ended", now() - 400 * DAY, None);
-        d.open();
+        let rows = d.open();
         assert!(d.receipt_file("old").exists());
-        assert_eq!(d.earlier, 1);
+        assert_eq!((rows.len(), d.earlier), (1, 0), "still listed");
     }
 }

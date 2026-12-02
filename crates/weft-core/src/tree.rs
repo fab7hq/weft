@@ -25,7 +25,7 @@ pub struct Facts<'a> {
     /// Each pane's agent state, in the order of `panes`.
     pub agents: &'a [Option<Turn>],
     /// The project's sessions weftd carries as they are: the running, those
-    /// panes hold, and the newest of today's.
+    /// panes hold, and the newest ended.
     pub sessions: &'a [crate::sessions::Row],
     /// How many earlier sessions it lists a page at a time.
     pub earlier: usize,
@@ -583,7 +583,7 @@ mod tests {
     }
 
     /// The project row counts open units and agents waiting (D12.3); AGENTS
-    /// counts running and ended, shows the running and today's, and counts
+    /// counts running and ended, shows the running and the newest, and counts
     /// the earlier ones.
     #[test]
     fn the_project_and_agents_rows_count_as_t11_1_does() {

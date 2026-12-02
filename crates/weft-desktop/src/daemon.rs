@@ -546,7 +546,7 @@ pub struct ProjectClient {
     /// Why the last line asked for was not written, or the check not run.
     pub skip_refused: Option<String>,
     /// The sessions the daemon carries as they are (the running, those
-    /// panes hold, and the newest of today's), how many earlier ones it
+    /// panes hold, and the newest ended), how many earlier ones it
     /// lists a page at a time, the pages of those read, and the pages a
     /// search through them found.
     pub sessions: Vec<weft_core::sessions::Row>,

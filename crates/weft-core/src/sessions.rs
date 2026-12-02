@@ -287,26 +287,26 @@ impl Row {
     }
 }
 
-/// How many of today's ended sessions a project's list carries as they are.
-/// A day of thousands of sessions keeps the list small: the older ones of
-/// the day are listed a page at a time with the earlier sessions.
-pub const TODAY_ENDED: usize = 20;
+/// How many of the newest ended sessions a project's list carries as they
+/// are, whatever day they were used. Thousands of sessions keep the list
+/// small: the older ones are listed a page at a time as earlier sessions.
+pub const LATEST_ENDED: usize = 20;
 
 /// How many earlier sessions one page lists.
 pub const PAGE: usize = 50;
 
 /// The rows a project's list carries as they are, from `rows` in the
 /// index's order: every running one and every one a pane holds, then the
-/// newest [`TODAY_ENDED`] of the rest last used today on the Mac's calendar.
-/// Every other row is earlier, listed a page at a time.
-pub fn carried(rows: &[Row], now: i64, offset: i64) -> Vec<Row> {
+/// newest [`LATEST_ENDED`] of the rest. Every other row is earlier, listed a
+/// page at a time.
+pub fn carried(rows: &[Row]) -> Vec<Row> {
     let mut ended = 0;
     rows.iter()
         .filter(|r| {
             if r.state == State::Running || r.pane.is_some() {
                 return true;
             }
-            if Group::of(r.last, now, offset) != Group::Today || ended == TODAY_ENDED {
+            if ended == LATEST_ENDED {
                 return false;
             }
             ended += 1;
@@ -676,18 +676,14 @@ mod tests {
         heard_.push(heard("agy", "q1", NOON, Turn::TurnEnded, NOON + 10 * MIN));
         let rows = index(&heard_, &[pane(2, "claude-code", "r2", true)], &[], &alive);
         assert_eq!(ids(&rows), ["r2", "r1", "q1", "e5", "e4", "e3", "e2", "e1"]);
-        // Carried as they are: the running, and those used today.
-        assert_eq!(
-            ids(&carried(&rows, NOON + 20 * MIN, 0)),
-            ["r2", "r1", "q1", "e5", "e4", "e3", "e2", "e1"]
-        );
-        assert_eq!(ids(&carried(&rows, NOON + DAY, 0)), ["r2", "r1"], "yesterday's are earlier");
+        // Carried as they are: the running, then the newest ended, any day.
+        assert_eq!(ids(&carried(&rows)), ["r2", "r1", "q1", "e5", "e4", "e3", "e2", "e1"]);
     }
 
-    /// A batch day: every running session and every pane's is carried, but
-    /// only the newest 20 of the day's ended ones.
+    /// Thousands of sessions: every running session and every pane's is
+    /// carried, but only the newest 20 ended ones.
     #[test]
-    fn a_day_of_thousands_carries_only_its_newest_twenty_ended() {
+    fn thousands_of_sessions_carry_only_the_newest_twenty_ended() {
         let mut rows: Vec<Row> = (0..3000)
             .map(|i| Row::of("codex", &format!("b{i:04}"), State::Ended, None, NOON + i))
             .collect();
@@ -698,13 +694,13 @@ mod tests {
         rows.push(held);
         rows.push(Row::of("claude", "old", State::Ended, None, NOON - DAY));
         rows.sort_by(order);
-        let carried = carried(&rows, NOON + 4000, 0);
-        assert_eq!(carried.len(), 30 + 1 + TODAY_ENDED, "the running, the pane's, twenty ended");
+        let carried = carried(&rows);
+        assert_eq!(carried.len(), 30 + 1 + LATEST_ENDED, "the running, the pane's, twenty ended");
         assert!(carried.iter().any(|r| r.id == "held"), "a pane's session is carried");
         let ended: Vec<_> =
             carried.iter().filter(|r| r.id.starts_with('b')).map(|r| r.id.as_str()).collect();
-        assert_eq!((ended[0], ended[TODAY_ENDED - 1]), ("b2999", "b2980"), "the newest");
-        assert!(carried.iter().all(|r| r.id != "old"), "yesterday's ended is earlier");
+        assert_eq!((ended[0], ended[LATEST_ENDED - 1]), ("b2999", "b2980"), "the newest");
+        assert!(carried.iter().all(|r| r.id != "old"), "an older ended one is earlier");
     }
 
     #[test]

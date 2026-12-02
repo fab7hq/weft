@@ -46,7 +46,7 @@ pub struct Project {
     /// The Eval record behind each check, as the daemon read it.
     records: Value,
     /// The project's sessions weftd carries as they are (the running, those
-    /// panes hold, and the newest of today's), how many earlier ones it lists a page at a time, the
+    /// panes hold, and the newest ended), how many earlier ones it lists a page at a time, the
     /// earlier ones a device has read so far, by id, and the Mac's distance
     /// from UTC, in milliseconds.
     sessions: Vec<weft_core::sessions::Row>,
@@ -1613,7 +1613,7 @@ mod tests {
             r
         };
         let mut p = opened();
-        // The daemon carries the running and today's, and counts the rest.
+        // The daemon carries the running and the newest ended, and counts the rest.
         p.sessions = (0..8).map(row).collect();
         p.earlier = 292;
         let mut events = Vec::new();

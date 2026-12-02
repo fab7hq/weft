@@ -626,7 +626,7 @@ pub enum Event {
     },
     /// Each agent's state, as its hooks reported it: one per pane, in order;
     /// what moved in the sessions carried as they are (the running, those
-    /// panes hold, and the newest of today's): the rows that changed or came, and the keys of those that
+    /// panes hold, and the newest ended): the rows that changed or came, and the keys of those that
     /// went ([`weft_core::sessions::Row::key`]); how many earlier sessions
     /// there are, read a page at a time; and the Mac's distance from UTC, in
     /// milliseconds, so every client reads a time and a date group as the

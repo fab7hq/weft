@@ -2494,7 +2494,7 @@ fn switched(row: &crate::gpui::Element) -> bool {
     switch.find_layer("switch on").is_some()
 }
 
-/// The daemon carries today's sessions and counts the earlier ones: the tree
+/// The daemon carries the newest sessions and counts the earlier ones: the tree
 /// follows what moved, counts them, and the first page of them is read.
 #[test]
 fn the_tree_follows_what_moved_and_counts_the_earlier_sessions() {
