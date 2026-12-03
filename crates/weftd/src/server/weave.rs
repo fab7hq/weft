@@ -3934,6 +3934,45 @@ mod tests {
         until("answered", || !asks(&d.state()));
     }
 
+    /// A step its agent never took (no hook says it went to work: its app
+    /// shows something of its own) is the person's, as Weft's own send is:
+    /// the team's Needs you says its app asks, nothing is typed again, and
+    /// the card goes once the agent takes it.
+    #[test]
+    fn a_step_its_agent_never_took_asks_the_person_until_it_does() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "weft weave whenever");
+        let verb = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Reply OK.".into(),
+            build: None,
+        };
+        let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
+        let pane = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(pane, "Reply OK.");
+        let asks = |v: &serde_json::Value| {
+            v["cards"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|c| c["kind"] == "asks_you" && c["pane"] == pane && c["agent"] == "helper")
+        };
+        let taken = super::super::typing::TAKEN_WITHIN;
+        let deadline = Instant::now() + taken + Duration::from_secs(8);
+        while !asks(&d.state()) {
+            assert!(Instant::now() < deadline, "the person is asked");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let typed = std::fs::read_to_string(d.dir.path().join(format!("typed-{pane}"))).unwrap();
+        assert_eq!(typed.matches("Reply OK.").count(), 1, "typed once: {typed}");
+
+        d.signal(d.hook(pane, "helper-1", "working"));
+        until("taken", || !asks(&d.state()));
+    }
+
     /// A team's runs are its record: Stop keeps them, its page lists them
     /// stopped, and the next start goes on from them.
     #[test]

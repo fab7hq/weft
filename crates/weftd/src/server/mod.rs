@@ -130,6 +130,9 @@ struct Slot {
     /// The folder its agent last said it works in, by its hooks; until
     /// then, the folder it was started in when apart from the root.
     folder: Option<PathBuf>,
+    /// When Weft last typed into it what its agent has not taken yet: see
+    /// [`typing::TAKEN_WITHIN`].
+    untaken: Option<std::time::Instant>,
 }
 
 impl Slot {

@@ -186,13 +186,15 @@ impl Session {
         crate::turns::pane_states(&map, &bound)
     }
 
-    /// Each pane's state, with the session index brought up to date.
+    /// Each pane's state, with the session index brought up to date. One
+    /// that never took what Weft typed into it asks its person.
     pub(super) fn states_of(&mut self, at: usize) -> Vec<Option<Turn>> {
         let hooks = self.hook_states(at);
-        let p = &self.projects[at];
+        let p = &mut self.projects[at];
+        let harnesses = &p.harnesses;
         hooks
             .into_iter()
-            .zip(p.panes.iter())
+            .zip(p.panes.iter_mut())
             .map(|(hook_turn, slot)| {
                 if !slot.map.running {
                     return hook_turn;
@@ -202,8 +204,15 @@ impl Session {
                     .sensed_surface
                     .filter(|r| r.seq == slot.pane.current_seq())
                     .map(|r| r.state);
-                let gaps = gaps_of(&p.harnesses, &slot.map.harness);
-                crate::turns::pane_turn(hook_turn, read, slot.last_output_at.elapsed(), gaps)
+                let gaps = gaps_of(harnesses, &slot.map.harness);
+                let turn =
+                    crate::turns::pane_turn(hook_turn, read, slot.last_output_at.elapsed(), gaps);
+                let Some(typed) = slot.untaken else { return turn };
+                let (turn, still) = super::typing::untaken(turn, typed);
+                if !still {
+                    slot.untaken = None;
+                }
+                turn
             })
             .collect()
     }
@@ -656,15 +665,14 @@ impl Session {
         let cwd = folder.to_string_lossy().into_owned();
         // Until its hooks say otherwise, its agent works where it was started.
         let apart = (folder != p.root).then(|| folder.to_path_buf());
-        // Turbo mode, when this project's config turns it on: the harness's
-        // own flags, after the person's own.
-        let flags = if p.turbo {
-            p.harnesses.find(harness).map(|h| h.turbo.clone()).unwrap_or_default()
-        } else {
-            Vec::new()
+        // Its harness's pane flags, and turbo mode's when this project's
+        // config turns it on, after the person's own.
+        let found = p.harnesses.find(harness);
+        let turbo = p.turbo && found.is_some_and(|h| !h.turbo.is_empty());
+        let words = match found {
+            Some(h) => weft_core::harness::pane_words(h, spec, p.turbo),
+            None => weft_core::harness::with_turbo(spec, &[]),
         };
-        let turbo = !flags.is_empty();
-        let words = weft_core::harness::with_turbo(spec, &flags);
         let program = words.first().cloned().unwrap_or_default();
         let argv: Vec<&str> = words.iter().skip(1).map(String::as_str).collect();
 
@@ -729,6 +737,7 @@ impl Session {
                     typer: None,
                     judge: None,
                     folder: apart,
+                    untaken: None,
                 });
                 self.write_map(project);
                 self.listen(project, &harness_name);
@@ -835,6 +844,18 @@ impl Session {
                 (at, root)
             }
         };
+        // Its hooks say it took what was typed: it went to work, asks, or ended.
+        let took = matches!(sent.state.as_deref(), Some("working" | "waiting" | "turn_ended"))
+            || sent.forward.as_deref() == Some("prompt");
+        if took
+            && let (Some(at), Some(pane)) = (at, sent.pane)
+            && let Some(slot) = self.projects[at]
+                .panes
+                .iter_mut()
+                .find(|s| s.map.pane == pane && s.map.harness == sent.harness)
+        {
+            slot.untaken = None;
+        }
         // The transcript a hook names is its pane's, for its Conversation.
         if let (Some(at), Some(pane)) = (at, sent.pane)
             && let Some(slot) = self.projects[at]
@@ -902,10 +923,15 @@ impl Session {
 }
 
 impl Session {
-    /// Tie a pane to the session it runs, in Weft's pane map.
-    /// The person typed into a pane whose turn ended asking them: the
-    /// question is being answered, so it no longer needs them.
+    /// The person typed into a pane: what asked them there, a turn that ended
+    /// asking them or what Weft typed and its agent never took, is being
+    /// answered, so it no longer needs them.
     pub(super) fn answered(&mut self, at: usize, pane: u32) {
+        if let Some(slot) = self.projects[at].slot(pane)
+            && slot.untaken.take().is_some()
+        {
+            self.tell_agents(at);
+        }
         let p = &self.projects[at];
         let Some(slot) = p.panes.iter().find(|s| s.map.pane == pane) else { return };
         let Some(bound) = slot.map.session.as_ref() else { return };
@@ -1320,6 +1346,8 @@ mod index_tests {
         next: u64,
         rows: Vec<Row>,
         earlier: usize,
+        /// Each pane's state, as last told.
+        panes: Vec<Option<crate::turns::Turn>>,
     }
 
     impl Daemon {
@@ -1359,6 +1387,7 @@ mod index_tests {
                 next: 1,
                 rows: Vec::new(),
                 earlier: 0,
+                panes: Vec::new(),
             };
             daemon.call(Call::Hello { client: "test".into(), protocol: PROTOCOL }).unwrap();
             daemon
@@ -1394,9 +1423,10 @@ mod index_tests {
         }
 
         fn take(&mut self, ev: &Out) {
-            if let Out::Agents { changed, gone, earlier, .. } = ev {
+            if let Out::Agents { panes, changed, gone, earlier, .. } = ev {
                 weft_core::sessions::apply(&mut self.rows, changed, gone);
                 self.earlier = *earlier;
+                self.panes = panes.clone();
             }
         }
 
@@ -1692,6 +1722,93 @@ mod index_tests {
         assert_eq!(gone, &[unnamed]);
         let held: Vec<_> = d.rows.iter().map(Row::key).collect();
         assert_eq!(held, d.open().iter().map(Row::key).collect::<Vec<_>>());
+    }
+
+    /// What Weft typed into an agent that never took it (no hook says it
+    /// went to work: its app shows something of its own, a picker or a
+    /// dialog) leaves the agent asking its person, NEEDS YOU, until it takes
+    /// it or the person answers it. An agent at work queues what is typed.
+    #[test]
+    fn an_agent_that_never_took_what_weft_typed_needs_its_person() {
+        use crate::turns::Turn;
+        let mut d = Daemon::start();
+        d.open();
+        let token_file = d.dir.path().join("token");
+        let script = d.dir.path().join("agent.sh");
+        let body = format!(
+            "#!/bin/sh\nprintf '%s' \"$WEFT_PANE_TOKEN\" > '{}'\nexec /bin/cat\n",
+            token_file.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let spec = script.display().to_string();
+        let started =
+            d.call(Call::StartAgent { harness: "claude-code".into(), spec, session: None });
+        let pane = started.unwrap()["pane"].as_u64().unwrap() as u32;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !token_file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let token = std::fs::read_to_string(&token_file).unwrap();
+        let hook = |state: &str| weft_core::signal::Sent {
+            pane: Some(pane),
+            token: Some(token.clone()),
+            harness: "claude-code".into(),
+            session: "c".into(),
+            state: Some(state.into()),
+            ..Default::default()
+        };
+        d.signal(hook("ready"));
+        let state = |d: &Daemon| d.panes.first().copied().flatten();
+        let taken = super::super::typing::TAKEN_WITHIN;
+
+        // Typed, and never taken: asking its person once the wait is over.
+        d.call(Call::Say { pane, text: "Reply OK.".into() }).unwrap();
+        let deadline = Instant::now() + taken - Duration::from_secs(2);
+        while Instant::now() < deadline {
+            d.told(Duration::from_millis(200), |_| false);
+            assert_ne!(state(&d), Some(Turn::Waiting), "not before its wait is over");
+        }
+        let until = Instant::now() + Duration::from_secs(8);
+        while state(&d) != Some(Turn::Waiting) && Instant::now() < until {
+            d.told(Duration::from_millis(200), |_| false);
+        }
+        assert_eq!(state(&d), Some(Turn::Waiting), "it needs its person");
+
+        // Its hook says it went to work: it took it.
+        d.signal(hook("working"));
+        let until = Instant::now() + Duration::from_secs(5);
+        while state(&d) != Some(Turn::Working) && Instant::now() < until {
+            d.told(Duration::from_millis(200), |_| false);
+        }
+        assert_eq!(state(&d), Some(Turn::Working), "taken");
+
+        // Typed while at work: queued, never asking.
+        d.call(Call::Say { pane, text: "And then this.".into() }).unwrap();
+        let until = Instant::now() + taken + Duration::from_secs(2);
+        while Instant::now() < until {
+            d.told(Duration::from_millis(200), |_| false);
+            assert_eq!(state(&d), Some(Turn::Working), "queued behind its turn");
+        }
+
+        // Its turn ends, then a send it never takes, which the person answers
+        // in the pane: it asks no more.
+        d.signal(hook("turn_ended"));
+        d.call(Call::Say { pane, text: "Once more.".into() }).unwrap();
+        let until = Instant::now() + taken + Duration::from_secs(8);
+        while state(&d) != Some(Turn::Waiting) && Instant::now() < until {
+            d.told(Duration::from_millis(200), |_| false);
+        }
+        assert_eq!(state(&d), Some(Turn::Waiting), "it needs its person again");
+        d.call(Call::Input { pane, bytes: b"\r".to_vec() }).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while state(&d) == Some(Turn::Waiting) && Instant::now() < until {
+            d.told(Duration::from_millis(200), |_| false);
+        }
+        assert_ne!(state(&d), Some(Turn::Waiting), "the person answered it");
     }
 
     /// Ended sessions quiet longer than `keep_days` are archived as the

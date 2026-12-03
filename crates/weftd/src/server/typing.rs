@@ -14,7 +14,7 @@ pub(super) const STARTED_TIMEOUT: std::time::Duration = std::time::Duration::fro
 
 /// From when Sense's reading of a fresh agent's screen counts, its harness
 /// having said nothing.
-pub(super) const SENSE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+pub(super) const SENSE_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// From when a fresh agent's screen holding still counts, neither its
 /// harness nor Sense having said it is ready.
@@ -116,6 +116,23 @@ pub(super) struct Starting {
 /// prompt it received nor its turn's end, is waited for before Weft says it
 /// cannot tell whether the Ask arrived (amended 2026-10-10).
 pub(super) const RECEIPT_CAP: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// How long an agent has to take what Weft typed into it, its hooks saying
+/// it went to work, before it reads as asking its person: its app shows
+/// something of its own (a picker, a dialog) that the typing went into.
+/// Every harness's hook said so within half a second when measured.
+pub(super) const TAKEN_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A pane's turn while what Weft typed into it at `typed` is not taken: its
+/// agent went to work, so it took it; or, its wait over, it asks its person.
+/// And whether it is still not taken.
+pub(super) fn untaken(turn: Option<Turn>, typed: std::time::Instant) -> (Option<Turn>, bool) {
+    match turn {
+        Some(Turn::Working) => (turn, false),
+        _ if typed.elapsed() >= TAKEN_WITHIN => (Some(Turn::Waiting), true),
+        _ => (turn, true),
+    }
+}
 
 /// How long a pane must hold still, after its screen changed since a send
 /// it never reported, before the send is typed again.
@@ -427,6 +444,15 @@ impl Session {
             .is_some_and(|p| p.panes.iter().any(|s| s.map.pane == pane && s.judge.is_some()))
         {
             return;
+        }
+        // Typed into an agent not at work, which its hooks can say it took:
+        // it takes it, or its person is asked. At work, it queues it.
+        if refusal.is_none()
+            && self.cannot_prove(project, pane).is_none()
+            && self.pane_state(project, pane) != Some(Turn::Working)
+            && let Some(slot) = self.projects[project].slot(pane)
+        {
+            slot.untaken = Some(std::time::Instant::now());
         }
         if refusal.is_some()
             && let Some(ask) = sends
@@ -798,7 +824,7 @@ mod tests {
 
     /// A prompt is typed into an agent Weft started on what says it is
     /// ready, most trusted first, each in its turn: its harness's own word at
-    /// once; Sense's reading from 10 s; its screen held still from 20 s; and
+    /// once; Sense's reading from 5 s; its screen held still from 20 s; and
     /// at 30 s whatever it reads as. A harness still loading draws its input
     /// box and holds still, and an Enter typed into it then is lost.
     #[test]
@@ -809,8 +835,8 @@ mod tests {
         let none = Signs::default();
         assert!(may_send(hook, true, false, at(0)), "its hook, at once");
         assert!(!may_send(hook, false, false, at(1)), "its hook, still drawing");
-        assert!(!may_send(read, true, true, at(9)), "Sense, before its turn");
-        assert!(may_send(read, true, false, at(10)), "Sense, in its turn");
+        assert!(!may_send(read, true, true, at(4)), "Sense, before its turn");
+        assert!(may_send(read, true, false, at(5)), "Sense, in its turn");
         assert!(!may_send(none, true, true, at(19)), "a still screen, before its turn");
         assert!(may_send(none, true, true, at(20)), "a still screen, in its turn");
         assert!(!may_send(none, false, false, at(29)), "nothing yet");
