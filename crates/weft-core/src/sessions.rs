@@ -290,7 +290,7 @@ impl Row {
 /// How many of the newest ended sessions a project's list carries as they
 /// are, whatever day they were used. Thousands of sessions keep the list
 /// small: the older ones are listed a page at a time as earlier sessions.
-pub const LATEST_ENDED: usize = 20;
+pub const LATEST_ENDED: usize = 7;
 
 /// How many earlier sessions one page lists.
 pub const PAGE: usize = 50;
@@ -681,9 +681,9 @@ mod tests {
     }
 
     /// Thousands of sessions: every running session and every pane's is
-    /// carried, but only the newest 20 ended ones.
+    /// carried, but only the newest 7 ended ones.
     #[test]
-    fn thousands_of_sessions_carry_only_the_newest_twenty_ended() {
+    fn thousands_of_sessions_carry_only_the_newest_seven_ended() {
         let mut rows: Vec<Row> = (0..3000)
             .map(|i| Row::of("codex", &format!("b{i:04}"), State::Ended, None, NOON + i))
             .collect();
@@ -695,11 +695,11 @@ mod tests {
         rows.push(Row::of("claude", "old", State::Ended, None, NOON - DAY));
         rows.sort_by(order);
         let carried = carried(&rows);
-        assert_eq!(carried.len(), 30 + 1 + LATEST_ENDED, "the running, the pane's, twenty ended");
+        assert_eq!(carried.len(), 30 + 1 + LATEST_ENDED, "the running, the pane's, seven ended");
         assert!(carried.iter().any(|r| r.id == "held"), "a pane's session is carried");
         let ended: Vec<_> =
             carried.iter().filter(|r| r.id.starts_with('b')).map(|r| r.id.as_str()).collect();
-        assert_eq!((ended[0], ended[LATEST_ENDED - 1]), ("b2999", "b2980"), "the newest");
+        assert_eq!((ended[0], ended[LATEST_ENDED - 1]), ("b2999", "b2993"), "the newest");
         assert!(carried.iter().all(|r| r.id != "old"), "an older ended one is earlier");
     }
 

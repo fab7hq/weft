@@ -1648,20 +1648,20 @@ mod index_tests {
         }
         d.receipt("today-1", "turn_ended", now(), None);
         let rows = d.open();
-        assert_eq!((rows.len(), d.earlier), (20, 101), "{rows:?}");
-        assert_eq!((rows[1].id.as_str(), rows[19].id.as_str()), ("old-119", "old-101"), "any day");
+        assert_eq!((rows.len(), d.earlier), (7, 114), "{rows:?}");
+        assert_eq!((rows[1].id.as_str(), rows[6].id.as_str()), ("old-119", "old-114"), "any day");
         let first = d.page(None, None);
         assert_eq!(
             (first["total"].as_u64(), first["rows"].as_array().unwrap().len()),
-            (Some(101), 50)
+            (Some(114), 50)
         );
-        assert_eq!(first["rows"][0]["id"], "old-100", "newest first");
+        assert_eq!(first["rows"][0]["id"], "old-113", "newest first");
         let next = first["next"].as_str().unwrap().to_string();
-        assert_eq!(next, "claude-code/old-051");
+        assert_eq!(next, "claude-code/old-064");
         let second = d.page(Some(&next), None);
-        assert_eq!(second["rows"][0]["id"], "old-050");
+        assert_eq!(second["rows"][0]["id"], "old-063");
         let third = d.page(second["next"].as_str(), None);
-        assert_eq!(third["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(third["rows"].as_array().unwrap().len(), 14);
         assert!(third["next"].is_null(), "the last page");
         let found = d.page(None, Some(" OLD-01 "));
         let ids: Vec<_> =
@@ -1671,10 +1671,10 @@ mod index_tests {
         assert_eq!(d.page(None, Some("today"))["total"], 0, "the newest are not earlier");
     }
 
-    /// A day of many sessions: opening carries only the newest 20 ended ones;
+    /// A day of many sessions: opening carries only the newest 7 ended ones;
     /// the rest of the day comes first among the earlier.
     #[test]
-    fn a_busy_day_carries_its_newest_twenty_and_pages_the_rest() {
+    fn a_busy_day_carries_its_newest_seven_and_pages_the_rest() {
         let mut d = Daemon::start();
         let at = now() - 60_000;
         for i in 0..45 {
@@ -1684,11 +1684,11 @@ mod index_tests {
         let rows = d.open();
         let cap = weft_core::sessions::LATEST_ENDED;
         assert_eq!((rows.len(), d.earlier), (cap, 45 - cap + 1), "{rows:?}");
-        assert_eq!((rows[0].id.as_str(), rows[cap - 1].id.as_str()), ("day-44", "day-25"));
+        assert_eq!((rows[0].id.as_str(), rows[cap - 1].id.as_str()), ("day-44", "day-38"));
         let first = d.page(None, None);
-        assert_eq!(first["total"], 26);
-        assert_eq!(first["rows"][0]["id"], "day-24", "the day's older ones, then before");
-        assert_eq!(first["rows"][25]["id"], "older");
+        assert_eq!(first["total"], 39);
+        assert_eq!(first["rows"][0]["id"], "day-37", "the day's older ones, then before");
+        assert_eq!(first["rows"][38]["id"], "older");
     }
 
     /// An `agents` event carries only what moved: the row that changed, and
