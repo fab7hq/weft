@@ -17,9 +17,6 @@ transcript = "Ctrl+T"
 # no flag that skips its questions and keeps its sandbox, so this also runs commands
 # unsandboxed.
 turbo = ["--dangerously-bypass-approvals-and-sandbox"]
-# Added to every agent Weft starts of it: no update notice at its start, which
-# would take the Enter of what Weft types in. The person's own Codex keeps it.
-pane = ["-c check_for_update_on_startup=false"]
 
 # Codex 0.162 runs its sessions in one shared server (`codex app-server
 # --listen unix://`), started by the first Codex window, and its hooks run

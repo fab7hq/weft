@@ -643,32 +643,34 @@ mod tests {
     }
 
     /// Every pane Weft starts of a harness takes its file's `pane` flags,
-    /// turbo or not: Codex's starts without its update notice, which would
-    /// take what Weft types into it. A harness that names none starts as
-    /// it is.
+    /// turbo or not, after its words and before turbo's. A harness that
+    /// names none starts as it is.
     #[test]
     fn a_pane_starts_with_its_harnesses_own_pane_flags() {
         let all = harnesses();
-        let codex = all.find("codex").expect("codex");
-        assert_eq!(codex.pane, ["-c check_for_update_on_startup=false"]);
+        let mut flagged = all.find("codex").expect("codex").clone();
+        flagged.pane = vec!["--quiet".into()];
+        assert_eq!(pane_words(&flagged, "codex", false), ["codex", "--quiet"]);
         assert_eq!(
-            pane_words(codex, "codex", false),
-            ["codex", "-c", "check_for_update_on_startup=false"]
-        );
-        assert_eq!(
-            pane_words(codex, "codex resume s1", true),
-            [
-                "codex",
-                "resume",
-                "s1",
-                "-c",
-                "check_for_update_on_startup=false",
-                "--dangerously-bypass-approvals-and-sandbox"
-            ]
+            pane_words(&flagged, "codex resume s1", true),
+            ["codex", "resume", "s1", "--quiet", "--dangerously-bypass-approvals-and-sandbox"]
         );
         let claude = all.find("claude-code").expect("claude");
         assert!(claude.pane.is_empty());
         assert_eq!(pane_words(claude, "claude", false), ["claude"]);
+    }
+
+    /// Codex started with a configuration override (`-c`) runs a server of its
+    /// own, not the shared one its window title and `[listen]` follow: Weft
+    /// would hear none of its sessions or turns. No word Weft starts it with
+    /// overrides its configuration.
+    #[test]
+    fn codex_starts_on_its_shared_server() {
+        let all = harnesses();
+        let codex = all.find("codex").expect("codex");
+        let words = [codex.args.as_slice(), codex.pane.as_slice(), codex.turbo.as_slice()].concat();
+        let overrides = |w: &str| w == "-c" || w.starts_with("-c ") || w.starts_with("--config");
+        assert!(!words.iter().any(|w| overrides(w)), "{words:?}");
     }
 
     #[test]
