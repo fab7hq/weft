@@ -200,7 +200,8 @@ pub(super) fn opening(pane: u32, title: &str, now: PaneNow) -> Option<weft_proto
     } else {
         1
     };
-    let opened = if types { now.untaken.is_none() && now.took } else { now.ready };
+    // What Weft types is taken once typed: a pane busy before that is busy starting.
+    let opened = if types { now.typed && now.untaken.is_none() && now.took } else { now.ready };
     if !stuck && (opened || age >= OPENING_AT_MOST) {
         return None;
     }
@@ -551,10 +552,14 @@ impl Session {
             slot.pane.gone_quiet(&mut screen, AGAIN_QUIET);
             again.screen = Some(screen);
         }
-        if refusal.is_none()
-            && let Some(opened) = self.projects[project].slot(pane).and_then(|s| s.opened.as_mut())
+        // Refused, nothing will be typed: the refusal is said, not its opening.
+        if let Some(slot) = self.projects[project].slot(pane)
+            && let Some(opened) = slot.opened.as_mut()
         {
-            opened.typed = true;
+            match refusal {
+                None => opened.typed = true,
+                Some(_) => slot.opened = None,
+            }
         }
         // A judge's line is the judges' own, and no one is told of it.
         if self
@@ -1003,7 +1008,11 @@ mod tests {
         assert_eq!(shown(sent), Some((vec![Done, Done, Done, Now], false)), "waiting, taken");
         let stuck = PaneNow { untaken: Some(TAKEN_WITHIN), ..typing(15) };
         assert_eq!(shown(stuck), Some((vec![Done, Done, Done, Now], true)), "never taken");
-        assert_eq!(shown(PaneNow { took: true, ..typing(6) }), None, "took it: opened");
+        let typed = PaneNow { typed: true, ..typing(6) };
+        assert_eq!(shown(PaneNow { took: true, ..typed }), None, "took it: opened");
+        // Working before Weft typed is its own start, not what Weft typed.
+        let busy = PaneNow { took: true, ..typing(6) };
+        assert_eq!(shown(busy), Some((vec![Done, Done, Now, Next], false)), "not typed yet");
         // A reader's line, typed, has no receipt to wait on: it is taken once it works.
         let read = PaneNow { typed: true, ..typing(6) };
         assert_eq!(shown(read), Some((vec![Done, Done, Done, Now], false)), "typed: taken?");
