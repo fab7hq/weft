@@ -597,6 +597,9 @@ impl Session {
                 if !h.wait.over(ready, Some(&slot.pane)) {
                     continue;
                 }
+                if let Some(opened) = slot.opened.as_mut() {
+                    opened.types = true;
+                }
                 let job = typing::Job {
                     typist: slot.pane.typist(),
                     payload: h.task.prompt.clone().into_bytes(),

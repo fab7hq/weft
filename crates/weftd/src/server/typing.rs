@@ -139,6 +139,8 @@ pub(super) fn untaken(turn: Option<Turn>, typed: std::time::Instant) -> (Option<
 pub(super) struct Opened {
     pub(super) since: std::time::Instant,
     pub(super) types: bool,
+    /// Weft has typed it.
+    pub(super) typed: bool,
 }
 
 /// How long a pane's opening is shown at most, whatever it reads as.
@@ -155,6 +157,7 @@ pub(super) struct PaneNow {
     pub(super) untaken: Option<std::time::Duration>,
     pub(super) ready: bool,
     pub(super) took: bool,
+    pub(super) typed: bool,
 }
 
 /// What a pane shows while it opens, by its harness's title: started, ready,
@@ -189,8 +192,8 @@ pub(super) fn opening(pane: u32, title: &str, now: PaneNow) -> Option<weft_proto
         let steps = vec![step(keys[2], Done), step(keys[3], Now)];
         return Some(weft_proto::Opening { pane, steps, age_ms: ms(untaken), stuck });
     };
-    let types = types || now.starting || now.untaken.is_some();
-    let at = if now.untaken.is_some() && !now.starting {
+    let types = types || now.starting || now.untaken.is_some() || now.typed;
+    let at = if (now.untaken.is_some() || now.typed) && !now.starting {
         3
     } else if types && !now.starting {
         2
@@ -395,6 +398,7 @@ impl Session {
                 untaken: slot.untaken.map(|t| t.elapsed()),
                 ready: crate::turns::may_type(turn).is_ok(),
                 took: turn == Some(Turn::Working),
+                typed: slot.opened.as_ref().is_some_and(|o| o.typed),
             };
             let title = p.harnesses.find(&slot.map.harness).map_or("", |h| h.title.as_str());
             let title = if title.is_empty() { slot.map.harness.as_str() } else { title };
@@ -546,6 +550,11 @@ impl Session {
             let mut screen = (std::time::Instant::now(), String::new());
             slot.pane.gone_quiet(&mut screen, AGAIN_QUIET);
             again.screen = Some(screen);
+        }
+        if refusal.is_none()
+            && let Some(opened) = self.projects[project].slot(pane).and_then(|s| s.opened.as_mut())
+        {
+            opened.typed = true;
         }
         // A judge's line is the judges' own, and no one is told of it.
         if self
@@ -995,6 +1004,10 @@ mod tests {
         let stuck = PaneNow { untaken: Some(TAKEN_WITHIN), ..typing(15) };
         assert_eq!(shown(stuck), Some((vec![Done, Done, Done, Now], true)), "never taken");
         assert_eq!(shown(PaneNow { took: true, ..typing(6) }), None, "took it: opened");
+        // A reader's line, typed, has no receipt to wait on: it is taken once it works.
+        let read = PaneNow { typed: true, ..typing(6) };
+        assert_eq!(shown(read), Some((vec![Done, Done, Done, Now], false)), "typed: taken?");
+        assert_eq!(shown(PaneNow { took: true, ..read }), None, "it works: opened");
         assert_eq!(shown(typing(61)), None, "never shown for ever");
 
         let bare = |age| PaneNow { opened: Some((s(age), false)), ..Default::default() };

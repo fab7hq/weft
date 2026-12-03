@@ -6174,7 +6174,6 @@ mod tests {
     #[test]
     fn a_change_is_tested_in_place_of_the_team_and_saved_into_it() {
         let mut d = Daemon::start();
-        let mut w = d.watcher();
         let lead = d.start_demo();
         d.typed(lead, "weft weave whenever");
         let helper = d.root.join(".fab7/weaves/demo/agents/helper.md");
@@ -6185,6 +6184,8 @@ mod tests {
         let call =
             Call::Weave { pane: Some(pane), token: Some(d.token(pane)), verb: WeaveVerb::Making };
         assert_eq!(d.call(call).unwrap(), serde_json::json!({"kind": "change", "weave": "demo"}));
+        // A watcher that reads nothing for long is let go: one for each wait.
+        let mut w = d.watcher();
         std::fs::write(&helper, &two_words).unwrap();
         let told = w.told("the change", |v| v["making"]["files"]["agents/helper.md"] == "changed");
         assert_eq!(told["making"]["files"], serde_json::json!({"agents/helper.md": "changed"}));
@@ -6196,6 +6197,7 @@ mod tests {
 
         let path = d.root.display().to_string();
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        let mut w = d.watcher();
         d.call(Call::CloseAgent { pane }).unwrap();
         let again = w.told("running again", |v| v["running"] == true && v["trial"] == false);
         let back = agent(&again, "lead")["panes"][0].as_u64().unwrap() as u32;
@@ -6212,7 +6214,6 @@ mod tests {
         assert!(d.typed(agent, "Answer in one word.").contains("Answer in one word."), "as it was");
         assert_eq!(std::fs::read_to_string(&helper).unwrap(), two_words, "its files as written");
 
-        // A watcher that read nothing meanwhile was let go: a fresh one.
         let mut w = d.watcher();
         let pane = make(&mut d, Some("demo"));
         w.told("its pane", |v| v["making"]["pane"] == pane && v["making"]["ready"] == true);

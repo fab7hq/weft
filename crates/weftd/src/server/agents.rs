@@ -756,6 +756,7 @@ impl Session {
                     opened: Some(super::typing::Opened {
                         since: std::time::Instant::now(),
                         types: false,
+                        typed: false,
                     }),
                 });
                 self.write_map(project);
