@@ -1234,6 +1234,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.not_in_test", "not in a test round"),
     ("team.learned", "the team learned: {what}"),
     ("team.waits_for_eval", "waits for Eval"),
+    ("team.test_run", "test run"),
     ("team.app_asks", "Its agent app asks you"),
     ("team.settings", "Settings"),
     ("team.settings_title", "{team} · Settings"),

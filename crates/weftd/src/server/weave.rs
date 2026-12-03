@@ -148,6 +148,8 @@ pub(super) struct Item {
     pub by_person: Vec<String>,
     /// How many times one of its agents went silent.
     pub stalls: usize,
+    /// Started in a test round: it has no Eval or Seal.
+    pub trial: bool,
     /// What its lead last decided of it, in its own first line; in a team
     /// of one, what its agent said it decided.
     pub said: Option<String>,
@@ -695,6 +697,7 @@ impl Session {
                     by_person: by_person.into_iter().collect(),
                     stalls: 0,
                     said,
+                    trial: running.trial,
                 });
                 ask.clone()
             }
@@ -2905,6 +2908,7 @@ fn restored(root: &Path, name: &str) -> (Vec<Item>, Vec<serde_json::Value>) {
             by_person: i["by_person"].as_array().into_iter().flatten().filter_map(&text).collect(),
             stalls: 0,
             said: text(&i["said"]),
+            trial: i["trial"] == true,
         })
         .collect();
     let cards = state["cards"].as_array().into_iter().flatten();
@@ -2949,7 +2953,8 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
                 .collect();
             let item = serde_json::json!({"from": i.from, "state": i.state, "steps": steps,
                                           "said": i.said, "at": i.at,
-                                          "learned": i.learned, "by_person": i.by_person});
+                                          "learned": i.learned, "by_person": i.by_person,
+                                          "trial": i.trial});
             (i.id.clone(), item)
         })
         .collect();
@@ -5883,6 +5888,7 @@ mod tests {
         assert!(!open(lead) && !open(helper), "the round before is closed: {panes}");
         let kept = &d.state()["items"][&item];
         assert_eq!(kept["state"], "ready", "a test run is kept as any run is: {kept}");
+        assert_eq!(kept["trial"], true, "kept as a test run, with no Eval to wait for");
         assert_eq!(kept["steps"][0]["pane"], serde_json::Value::Null, "its pane is gone");
 
         let started = d.verb(WeaveVerb::Start { folder: d.folder(), name: "demo".into() }).unwrap();

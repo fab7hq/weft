@@ -469,7 +469,9 @@ impl Team {
                 c["item"] == id.as_str() && matches!(c["kind"].as_str(), Some("exited" | "stalled"))
             });
             let (status, tone, done) = match state {
-                // With the team's own Eval, ready work is done; else it waits.
+                // A test run has no Eval. With the team's own Eval, ready
+                // work is done; else it waits.
+                "ready" if i["trial"] == true => (word("team.test_run"), Tone::Muted, true),
                 "ready" if view["team"]["auto_eval"] == true => {
                     (word("team.done"), Tone::Teal, true)
                 }
@@ -969,6 +971,10 @@ mod tests {
         assert_eq!(team.work[2].tone, Tone::Amber);
         let own = Team::of(&delivery(), &titles, NOON, 0);
         assert_eq!((own.work[2].status.as_str(), own.work[2].tone), ("done", Tone::Teal));
+        // A test run has no Eval or Seal: it waits for none.
+        view["items"]["ask_2"]["trial"] = true.into();
+        let tried = Team::of(&view, &titles, NOON, 0);
+        assert_eq!((tried.work[2].status.as_str(), tried.work[2].tone), ("test run", Tone::Muted));
     }
 
     #[test]
