@@ -964,6 +964,7 @@ impl WeftDesktopApp {
             || self.updating().is_some()
             || self.clients.iter().chain(&self.own_link).any(ProjectClient::jobs_run)
             || !self.running_since.is_empty()
+            || self.clients.iter().any(|c| !c.opening.is_empty())
             || self.remote_asked.is_some();
         if !working {
             self.ticked_at = None;

@@ -412,6 +412,8 @@
   "offer.after_seal": "AFTER THE SEAL",
   "offer.follow_up": "Follow up",
   "offer.undo": "Undo",
+  "pane.not_taken": "{agent} hasn't taken what Weft typed",
+  "pane.not_taken_help": "Its app is showing something of its own. Answer it here; if the prompt waits in its input, press Enter.",
   "panes.focused": "· FOCUSED:",
   "panes.n": "{n} PANES",
   "panes.to_end": "Scroll to end",

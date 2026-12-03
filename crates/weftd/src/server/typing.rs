@@ -134,6 +134,83 @@ pub(super) fn untaken(turn: Option<Turn>, typed: std::time::Instant) -> (Option<
     }
 }
 
+/// A pane Weft opened, from when, and whether Weft has something to type
+/// into it once its agent is ready.
+pub(super) struct Opened {
+    pub(super) since: std::time::Instant,
+    pub(super) types: bool,
+}
+
+/// How long a pane's opening is shown at most, whatever it reads as.
+pub(super) const OPENING_AT_MOST: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Where a pane stands, for its opening: how long since it was opened and
+/// whether Weft types into it, whether a send waits for it to be ready, how
+/// long since Weft typed what its agent has not taken, and whether its agent
+/// is ready or took a prompt.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct PaneNow {
+    pub(super) opened: Option<(std::time::Duration, bool)>,
+    pub(super) starting: bool,
+    pub(super) untaken: Option<std::time::Duration>,
+    pub(super) ready: bool,
+    pub(super) took: bool,
+}
+
+/// What a pane shows while it opens, by its harness's title: started, ready,
+/// typed, taken, each a step as a job's; or, opened or not, what Weft typed
+/// and its agent never took. None once it has opened.
+pub(super) fn opening(pane: u32, title: &str, now: PaneNow) -> Option<weft_proto::Opening> {
+    use weft_proto::StepState::{Done, Next, Now};
+    let stuck = now.untaken.is_some_and(|u| u >= TAKEN_WITHIN);
+    // The words each step's words take: the harness started, the agent after.
+    let step = |key: &str, state| {
+        let name = match key {
+            "step.starting" => Some("harness"),
+            "step.typing_prompt" => None,
+            _ => Some("agent"),
+        };
+        let args = name.map(|n| (n.to_string(), title.to_string())).into_iter().collect();
+        weft_proto::JobStep {
+            key: key.into(),
+            args,
+            state,
+            ms: None,
+            done: None,
+            total: None,
+            unit: None,
+        }
+    };
+    let keys =
+        ["step.starting", "step.waiting_ready", "step.typing_prompt", "step.waiting_received"];
+    let ms = |d: std::time::Duration| d.as_millis() as u64;
+    let Some((age, types)) = now.opened else {
+        let untaken = now.untaken.filter(|_| stuck)?;
+        let steps = vec![step(keys[2], Done), step(keys[3], Now)];
+        return Some(weft_proto::Opening { pane, steps, age_ms: ms(untaken), stuck });
+    };
+    let types = types || now.starting || now.untaken.is_some();
+    let at = if now.untaken.is_some() && !now.starting {
+        3
+    } else if types && !now.starting {
+        2
+    } else {
+        1
+    };
+    let opened = if types { now.untaken.is_none() && now.took } else { now.ready };
+    if !stuck && (opened || age >= OPENING_AT_MOST) {
+        return None;
+    }
+    let count = if types { 4 } else { 2 };
+    let state = |i: usize| match i.cmp(&at) {
+        std::cmp::Ordering::Less => Done,
+        std::cmp::Ordering::Equal => Now,
+        std::cmp::Ordering::Greater => Next,
+    };
+    let steps = (0..count).map(|i| step(keys[i], state(i))).collect();
+    Some(weft_proto::Opening { pane, steps, age_ms: ms(age), stuck })
+}
+
 /// How long a pane must hold still, after its screen changed since a send
 /// it never reported, before the send is typed again.
 pub(super) const AGAIN_QUIET: std::time::Duration = std::time::Duration::from_secs(3);
@@ -284,6 +361,10 @@ impl Session {
     /// person's, and a harness at work queues what is typed into it. Into an
     /// agent Weft types into on its own, it goes as [`ReadyWait`] lets it.
     pub(super) fn type_it(&mut self, project: usize, w: Waiting, when: Typing) {
+        // A pane Weft opens to type into: its opening goes on until it took it.
+        if let Some(opened) = self.projects[project].slot(w.pane).and_then(|s| s.opened.as_mut()) {
+            opened.types = true;
+        }
         let wait = match when {
             Typing::Now => return self.type_sent(project, w, false),
             Typing::Started => ReadyWait::started(),
@@ -294,6 +375,35 @@ impl Session {
         }
         self.projects[project].starting.push(Starting { w, wait });
         self.type_what_started(project);
+    }
+
+    /// What each pane shows while it opens, or of what its agent never took;
+    /// a pane whose opening is over is opened.
+    pub(super) fn openings(&mut self, at: usize) -> Vec<weft_proto::Opening> {
+        let turns = self.states_of(at);
+        let p = &mut self.projects[at];
+        let starting: Vec<u32> = p.starting.iter().map(|s| s.w.pane).collect();
+        let mut shown = Vec::new();
+        for (slot, turn) in p.panes.iter_mut().zip(turns) {
+            if !slot.map.running {
+                slot.opened = None;
+                continue;
+            }
+            let now = PaneNow {
+                opened: slot.opened.as_ref().map(|o| (o.since.elapsed(), o.types)),
+                starting: starting.contains(&slot.map.pane),
+                untaken: slot.untaken.map(|t| t.elapsed()),
+                ready: crate::turns::may_type(turn).is_ok(),
+                took: turn == Some(Turn::Working),
+            };
+            let title = p.harnesses.find(&slot.map.harness).map_or("", |h| h.title.as_str());
+            let title = if title.is_empty() { slot.map.harness.as_str() } else { title };
+            match opening(slot.map.pane, title, now) {
+                Some(o) => shown.push(o),
+                None => slot.opened = None,
+            }
+        }
+        shown
     }
 
     /// Type each send [`ReadyWait`] lets through now.
@@ -859,6 +969,45 @@ mod tests {
         let asking = Signs { hook: false, read: false, asking: true };
         assert!(!ReadyWait { since, screen: None }.over(asking, None), "it asks its person");
         assert!(ReadyWait::started().over(Signs::default(), None), "a started pane that went");
+    }
+
+    /// A pane Weft opens to type into goes through four steps: started,
+    /// ready, typed, taken; it has opened once its agent took it. One it has
+    /// nothing to type into has opened once its agent is ready. What its
+    /// agent never took is stuck, opened or not; the rest of a pane already
+    /// open shows nothing.
+    #[test]
+    fn a_pane_opens_through_its_steps_until_its_agent_took_what_weft_typed() {
+        use weft_proto::StepState::{Done, Next, Now};
+        let s = |n: u64| std::time::Duration::from_secs(n);
+        let shown = |now: PaneNow| {
+            opening(3, "Codex", now).map(|o| {
+                let states: Vec<_> = o.steps.iter().map(|s| s.state).collect();
+                (states, o.stuck)
+            })
+        };
+        let typing = |age| PaneNow { opened: Some((s(age), true)), ..Default::default() };
+        let ready = PaneNow { starting: true, ..typing(2) };
+        assert_eq!(shown(ready), Some((vec![Done, Now, Next, Next], false)), "waiting, ready");
+        assert_eq!(shown(typing(4)), Some((vec![Done, Done, Now, Next], false)), "typing");
+        let sent = PaneNow { untaken: Some(s(1)), ..typing(5) };
+        assert_eq!(shown(sent), Some((vec![Done, Done, Done, Now], false)), "waiting, taken");
+        let stuck = PaneNow { untaken: Some(TAKEN_WITHIN), ..typing(15) };
+        assert_eq!(shown(stuck), Some((vec![Done, Done, Done, Now], true)), "never taken");
+        assert_eq!(shown(PaneNow { took: true, ..typing(6) }), None, "took it: opened");
+        assert_eq!(shown(typing(61)), None, "never shown for ever");
+
+        let bare = |age| PaneNow { opened: Some((s(age), false)), ..Default::default() };
+        assert_eq!(shown(bare(1)), Some((vec![Done, Now], false)), "nothing to type: ready?");
+        assert_eq!(shown(PaneNow { ready: true, ..bare(3) }), None, "ready: opened");
+
+        assert_eq!(shown(PaneNow { untaken: Some(s(2)), ..Default::default() }), None);
+        let late = PaneNow { untaken: Some(TAKEN_WITHIN), ..Default::default() };
+        assert_eq!(shown(late), Some((vec![Done, Now], true)), "opened long ago, never taken");
+        let words = opening(3, "Codex", ready).unwrap().steps;
+        assert_eq!(words[0].args.get("harness").map(String::as_str), Some("Codex"));
+        assert_eq!(words[1].args.get("agent").map(String::as_str), Some("Codex"));
+        assert!(words[2].args.is_empty());
     }
 
     #[test]

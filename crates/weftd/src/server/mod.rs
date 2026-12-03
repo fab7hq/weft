@@ -133,6 +133,9 @@ struct Slot {
     /// When Weft last typed into it what its agent has not taken yet: see
     /// [`typing::TAKEN_WITHIN`].
     untaken: Option<std::time::Instant>,
+    /// While Weft opens it: until its agent is ready and took what Weft
+    /// typed into it.
+    opened: Option<typing::Opened>,
 }
 
 impl Slot {
@@ -2877,6 +2880,7 @@ impl Session {
         let Out::Units { units, records, work } = self.board_of(at) else { unreachable!() };
         let panes = self.pane_infos(at);
         let weaves = self.weave_views(at);
+        let opening = self.openings(at);
         let told = &self.projects[at].told;
         let (agent_panes, sessions, earlier) = (told.panes(), &told.shown, told.earlier);
         // Everything comes back in the answer — the board, the panes,
@@ -2930,6 +2934,8 @@ impl Session {
             "routing": routing_json(&self.projects[at].routing),
             "agents": {"panes": agent_panes, "sessions": sessions, "earlier": earlier,
                        "zone": crate::turns::zone()},
+            // The panes Weft is opening: then a `panes.opening` event each time they move.
+            "opening": opening,
             "notify": self.projects[at].notify,
             "turbo": self.projects[at].turbo,
             "start_at_login": self.start_at_login(),

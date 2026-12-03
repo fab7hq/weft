@@ -78,6 +78,20 @@ pub struct Project {
     weaves: HashMap<String, Value>,
     /// The templates a new weave can be written from, as the open answered.
     templates: Vec<String>,
+    /// Each pane Weft is opening, by pane: its steps, whether its agent
+    /// never took what Weft typed, and since when (milliseconds).
+    opening: HashMap<u32, Value>,
+}
+
+/// What weftd said of the panes it is opening, each timed from `at`.
+fn openings(panes: &[weft_proto::Opening], at: i64) -> HashMap<u32, Value> {
+    panes
+        .iter()
+        .map(|o| {
+            let since = at - i64::try_from(o.age_ms).unwrap_or(0);
+            (o.pane, json!({"steps": o.steps, "stuck": o.stuck, "since": since}))
+        })
+        .collect()
 }
 
 /// Every push a weave's state holds: its staged steps and its ready items.
@@ -152,6 +166,10 @@ impl Project {
             weaves: HashMap::new(),
             templates: serde_json::from_value(answer["weave_templates"].clone())
                 .unwrap_or_default(),
+            opening: openings(
+                &serde_json::from_value::<Vec<_>>(answer["opening"].clone()).unwrap_or_default(),
+                now(),
+            ),
         };
         for state in answer["weaves"].as_array().into_iter().flatten() {
             p.weave_told(state);
@@ -230,6 +248,7 @@ impl Project {
                 return false;
             }
             Event::Turbo { on } => self.turbo = *on,
+            Event::Opening { panes } => self.opening = openings(panes, now()),
             Event::Reopened { since } => self.reopened = *since,
             Event::Weave { state } => {
                 self.weave_told(state);
@@ -359,6 +378,7 @@ impl Project {
                     "since": self.since.get(&p.pane).map_or(0, |(_, at)| *at),
                     "next": self.next_act(i),
                     "judge": p.judge,
+                    "opening": self.opening.get(&p.pane),
                 })
             })
             .collect()
@@ -1183,6 +1203,39 @@ mod tests {
         assert!(p.heard(&Event::Panes { panes }));
         let rows = p.rows();
         assert_eq!((&rows[0]["judge"], &rows[1]["judge"]), (&Value::Null, &json!("evl_1")));
+    }
+
+    #[test]
+    fn a_pane_weft_opens_carries_its_steps_and_since_when_until_it_is_through() {
+        let mut p = opened();
+        assert_eq!(p.rows()[0]["opening"], Value::Null);
+        let step = |key: &str, state| weft_proto::JobStep {
+            key: key.into(),
+            args: Default::default(),
+            state,
+            ms: None,
+            done: None,
+            total: None,
+            unit: None,
+        };
+        let opening = weft_proto::Opening {
+            pane: 4,
+            steps: vec![
+                step("step.starting", weft_proto::StepState::Done),
+                step("step.waiting_ready", weft_proto::StepState::Now),
+            ],
+            age_ms: 4000,
+            stuck: false,
+        };
+        let before = now();
+        assert!(p.heard(&Event::Opening { panes: vec![opening] }));
+        let row = &p.rows()[0]["opening"];
+        assert_eq!(row["steps"][1]["key"], "step.waiting_ready");
+        assert_eq!(row["stuck"], false);
+        let since = row["since"].as_i64().unwrap();
+        assert!(since <= before - 4000 + 50 && since >= before - 4000 - 50, "{since}");
+        assert!(p.heard(&Event::Opening { panes: vec![] }));
+        assert_eq!(p.rows()[0]["opening"], Value::Null);
     }
 
     #[test]

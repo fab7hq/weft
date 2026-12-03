@@ -38,6 +38,8 @@ pub(super) struct Told {
     /// the newest ended), and how many earlier ones there are.
     pub(super) shown: Vec<weft_core::sessions::Row>,
     pub(super) earlier: usize,
+    /// The panes opening, as told, their ages aside.
+    opening: Vec<weft_proto::Opening>,
 }
 
 impl Told {
@@ -210,7 +212,7 @@ impl Session {
                 let Some(typed) = slot.untaken else { return turn };
                 let (turn, still) = super::typing::untaken(turn, typed);
                 if !still {
-                    slot.untaken = None;
+                    (slot.untaken, slot.opened) = (None, None);
                 }
                 turn
             })
@@ -302,6 +304,7 @@ impl Session {
     /// picked again only when the index moved.
     pub(super) fn tell_agents(&mut self, at: usize) {
         use weft_core::sessions::{Row, carried};
+        self.tell_opening(at);
         let panes = self.states_of(at);
         let zone = crate::turns::zone();
         let p = &mut self.projects[at];
@@ -324,6 +327,18 @@ impl Session {
         told.panes = Some(panes.clone());
         let earlier = told.earlier;
         self.clients.broadcast(at, &Out::Agents { panes, changed, gone, earlier, zone });
+    }
+
+    /// Tell a project's clients the panes opening, once what they show moved.
+    fn tell_opening(&mut self, at: usize) {
+        let panes = self.openings(at);
+        let aside = |o: &weft_proto::Opening| weft_proto::Opening { age_ms: 0, ..o.clone() };
+        let shown: Vec<_> = panes.iter().map(aside).collect();
+        let told = &mut self.projects[at].told;
+        if told.opening != shown {
+            told.opening = shown;
+            self.clients.broadcast(at, &Out::Opening { panes });
+        }
     }
 
     /// `read` `what: "sessions"`: the sessions past those carried as they
@@ -738,6 +753,10 @@ impl Session {
                     judge: None,
                     folder: apart,
                     untaken: None,
+                    opened: Some(super::typing::Opened {
+                        since: std::time::Instant::now(),
+                        types: false,
+                    }),
                 });
                 self.write_map(project);
                 self.listen(project, &harness_name);
@@ -854,7 +873,7 @@ impl Session {
                 .iter_mut()
                 .find(|s| s.map.pane == pane && s.map.harness == sent.harness)
         {
-            slot.untaken = None;
+            (slot.untaken, slot.opened) = (None, None);
         }
         // The transcript a hook names is its pane's, for its Conversation.
         if let (Some(at), Some(pane)) = (at, sent.pane)
@@ -928,7 +947,7 @@ impl Session {
     /// answered, so it no longer needs them.
     pub(super) fn answered(&mut self, at: usize, pane: u32) {
         if let Some(slot) = self.projects[at].slot(pane)
-            && slot.untaken.take().is_some()
+            && (slot.untaken.take().is_some() | slot.opened.take().is_some())
         {
             self.tell_agents(at);
         }
@@ -1348,6 +1367,8 @@ mod index_tests {
         earlier: usize,
         /// Each pane's state, as last told.
         panes: Vec<Option<crate::turns::Turn>>,
+        /// The panes opening, as last told.
+        opening: Vec<weft_proto::Opening>,
     }
 
     impl Daemon {
@@ -1388,6 +1409,7 @@ mod index_tests {
                 rows: Vec::new(),
                 earlier: 0,
                 panes: Vec::new(),
+                opening: Vec::new(),
             };
             daemon.call(Call::Hello { client: "test".into(), protocol: PROTOCOL }).unwrap();
             daemon
@@ -1427,6 +1449,9 @@ mod index_tests {
                 weft_core::sessions::apply(&mut self.rows, changed, gone);
                 self.earlier = *earlier;
                 self.panes = panes.clone();
+            }
+            if let Out::Opening { panes } = ev {
+                self.opening = panes.clone();
             }
         }
 
@@ -1722,6 +1747,75 @@ mod index_tests {
         assert_eq!(gone, &[unnamed]);
         let held: Vec<_> = d.rows.iter().map(Row::key).collect();
         assert_eq!(held, d.open().iter().map(Row::key).collect::<Vec<_>>());
+    }
+
+    /// A pane Weft opens shows its steps (started, then waiting for its agent
+    /// to be ready) until its agent says it is ready; one whose agent never
+    /// took what Weft typed shows it, stuck, whenever that was typed.
+    #[test]
+    fn a_pane_weft_opens_shows_its_steps_until_ready_and_a_send_never_taken_shows_stuck() {
+        use weft_proto::StepState;
+        let mut d = Daemon::start();
+        d.open();
+        let token_file = d.dir.path().join("token");
+        let script = d.dir.path().join("agent.sh");
+        let body = format!(
+            "#!/bin/sh\nprintf '%s' \"$WEFT_PANE_TOKEN\" > '{}'\nexec /bin/cat\n",
+            token_file.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let spec = script.display().to_string();
+        let started =
+            d.call(Call::StartAgent { harness: "claude-code".into(), spec, session: None });
+        let pane = started.unwrap()["pane"].as_u64().unwrap() as u32;
+        let steps = |d: &Daemon| -> Vec<(String, StepState)> {
+            let o = d.opening.iter().find(|o| o.pane == pane);
+            o.map(|o| o.steps.iter().map(|s| (s.key.clone(), s.state)).collect())
+                .unwrap_or_default()
+        };
+        let waiting = vec![
+            ("step.starting".to_string(), StepState::Done),
+            ("step.waiting_ready".to_string(), StepState::Now),
+        ];
+        let until = Instant::now() + Duration::from_secs(5);
+        while steps(&d) != waiting && Instant::now() < until {
+            d.told(Duration::from_millis(200), |_| false);
+        }
+        assert_eq!(steps(&d), waiting, "opening: waiting for it to be ready");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !token_file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let token = std::fs::read_to_string(&token_file).unwrap();
+        d.signal(weft_core::signal::Sent {
+            pane: Some(pane),
+            token: Some(token),
+            harness: "claude-code".into(),
+            session: "c".into(),
+            state: Some("ready".into()),
+            ..Default::default()
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while !steps(&d).is_empty() && Instant::now() < until {
+            d.told(Duration::from_millis(200), |_| false);
+        }
+        assert!(steps(&d).is_empty(), "ready: opened");
+
+        // A send it never takes: stuck once the wait is over.
+        d.call(Call::Say { pane, text: "Reply OK.".into() }).unwrap();
+        let taken = super::super::typing::TAKEN_WITHIN;
+        let stuck = |d: &Daemon| d.opening.iter().any(|o| o.pane == pane && o.stuck);
+        let until = Instant::now() + taken + Duration::from_secs(8);
+        while !stuck(&d) && Instant::now() < until {
+            d.told(Duration::from_millis(200), |_| false);
+        }
+        assert!(stuck(&d), "never taken: stuck");
+        assert_eq!(steps(&d).last().map(|s| s.0.as_str()), Some("step.waiting_received"));
     }
 
     /// What Weft typed into an agent that never took it (no hook says it

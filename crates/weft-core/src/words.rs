@@ -117,6 +117,11 @@ pub const WORDS: &[(&str, &str)] = &[
     ("step.marking", "Mark data and output"),
     ("step.typing_prompt", "Typing the prompt"),
     ("step.waiting_received", "Waiting for {agent} to say it got it"),
+    ("pane.not_taken", "{agent} hasn't taken what Weft typed"),
+    (
+        "pane.not_taken_help",
+        "Its app is showing something of its own. Answer it here; if the prompt waits in its input, press Enter.",
+    ),
     ("step.typing_request", "Typing the request"),
     ("step.prep_checking", "Checking the folder"),
     ("step.prep_git", "Making it a Git repository"),

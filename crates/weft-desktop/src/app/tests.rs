@@ -2913,6 +2913,79 @@ fn a_running_eval_is_one_ring_an_arc_per_reading_its_steps_and_a_plain_stop() {
     assert!(asked, "Stop asks the daemon for its one dialog");
 }
 
+/// A pane Weft opens shows, on top, what Weft waits for and its steps, with
+/// a moving bar; once its agent never took what Weft typed, the same strip
+/// says so in amber with what to do; once it opened, the strip goes.
+#[test]
+fn a_pane_opening_shows_its_steps_then_what_to_do_when_never_taken() {
+    use weft_proto::{JobStep, Opening, StepState};
+    let (_tmp, mut app, mut wire) = wired_app();
+    app.state.panes.groups.clear();
+    let pane = start(&mut app, &mut wire, "codex");
+    let step = |key: &str, state| JobStep {
+        key: key.into(),
+        args: [
+            ("agent".to_string(), "Codex".to_string()),
+            ("harness".to_string(), "Codex".to_string()),
+        ]
+        .into(),
+        state,
+        ms: None,
+        done: None,
+        total: None,
+        unit: None,
+    };
+    let opening = |now: usize, stuck| Opening {
+        pane,
+        steps: [
+            "step.starting",
+            "step.waiting_ready",
+            "step.typing_prompt",
+            "step.waiting_received",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            step(
+                k,
+                match i.cmp(&now) {
+                    std::cmp::Ordering::Less => StepState::Done,
+                    std::cmp::Ordering::Equal => StepState::Now,
+                    std::cmp::Ordering::Greater => StepState::Next,
+                },
+            )
+        })
+        .collect(),
+        age_ms: 4_000,
+        stuck,
+    };
+    wire.event(Event::Opening { panes: vec![opening(1, false)] });
+    pumped(&mut app, |a| !a.clients[0].opening.is_empty());
+    let dom = app.render();
+    let strip = dom.find_layer("pane opening").expect("the strip, on top of the pane");
+    let said = strip.all_text();
+    assert!(said.contains("Waiting for Codex to be ready"), "{said}");
+    assert!(said.contains("Starting Codex"), "its steps: {said}");
+    assert!(strip.find_layer("moving bar").is_some(), "it moves");
+    assert!(dom.find_layer("terminal").is_some(), "the pane is still there under it");
+
+    wire.event(Event::Opening { panes: vec![opening(3, true)] });
+    pumped(&mut app, |a| a.clients[0].opening.iter().any(|o| o.opening.stuck));
+    let dom = app.render();
+    let strip = dom.find_layer("pane opening stuck").expect("the strip, amber");
+    let said = strip.all_text();
+    assert!(said.contains(&words::fill("pane.not_taken", &[("agent", "Codex")])), "{said}");
+    assert!(said.contains(words::word("pane.not_taken_help")), "{said}");
+    assert!(strip.find_layer("moving bar").is_none(), "nothing moves: it waits for you");
+
+    wire.event(Event::Opening { panes: vec![] });
+    pumped(&mut app, |a| a.clients[0].opening.is_empty());
+    let dom = app.render();
+    assert!(
+        dom.find_layer("pane opening").is_none() && dom.find_layer("pane opening stuck").is_none()
+    );
+}
+
 #[test]
 fn an_ended_agents_pane_says_so_and_its_work_stays_listed() {
     let (_tmp, mut app, mut wire) = wired_app();

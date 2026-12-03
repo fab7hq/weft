@@ -480,6 +480,20 @@ pub enum StepState {
     Skipped,
 }
 
+/// A pane Weft opened, until its agent is ready and has taken what Weft
+/// typed into it; or any pane whose agent never took what Weft typed.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Opening {
+    pub pane: u32,
+    /// Its steps, as a job's: started, ready, typed, taken.
+    pub steps: Vec<JobStep>,
+    /// Milliseconds since it began, when sent: each device times it itself.
+    pub age_ms: u64,
+    /// Its agent never took what Weft typed: it asks its person.
+    #[serde(default)]
+    pub stuck: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobEnd {
     pub ok: bool,
@@ -569,6 +583,11 @@ pub enum Event {
     /// What each harness is short of here, by the name RingFrame records.
     Readiness {
         states: Value,
+    },
+    /// Each pane Weft is opening, or whose agent never took what Weft typed:
+    /// all of them, whenever one changed. None, when none is.
+    Opening {
+        panes: Vec<Opening>,
     },
     /// The RingFrame view, as it stands.
     Setup {
@@ -953,6 +972,7 @@ impl Event {
             Event::Remote { view } => ("remote", json!({"view": view})),
             Event::RemoteAct { act } => ("remote.act", act.clone()),
             Event::Readiness { states } => ("readiness", json!({"states": states})),
+            Event::Opening { panes } => ("panes.opening", json!({"panes": panes})),
             Event::Setup { view } => ("setup", json!({"view": view})),
             Event::Workspace { setup, gap } => ("workspace", json!({"setup": setup, "gap": gap})),
             Event::Agents { panes, changed, gone, earlier, zone } => (
@@ -1031,6 +1051,9 @@ impl Event {
                 Event::RemoteAct { act: p.clone() }
             }
             "readiness" => Event::Readiness { states: p.get("states")?.clone() },
+            "panes.opening" => {
+                Event::Opening { panes: serde_json::from_value(p.get("panes")?.clone()).ok()? }
+            }
             "setup" => Event::Setup { view: p.get("view")?.clone() },
             "workspace" => Event::Workspace {
                 setup: serde_json::from_value(p.get("setup")?.clone()).ok()?,
@@ -1759,6 +1782,23 @@ mod tests {
             Event::Injected { pane: 0, refusal: Some("NoProcess".into()), unrecorded: None },
             Event::Injected { pane: 0, refusal: None, unrecorded: Some("ledger.io".into()) },
             Event::Readiness { states: json!({"codex": "ready"}) },
+            Event::Opening {
+                panes: vec![Opening {
+                    pane: 2,
+                    steps: vec![JobStep {
+                        key: "step.waiting_ready".into(),
+                        args: [("agent".to_string(), "Codex".to_string())].into(),
+                        state: StepState::Now,
+                        ms: None,
+                        done: None,
+                        total: None,
+                        unit: None,
+                    }],
+                    age_ms: 4_000,
+                    stuck: false,
+                }],
+            },
+            Event::Opening { panes: Vec::new() },
             Event::Setup { view: json!({"rows": []}) },
             Event::Workspace {
                 setup: Some(weft_core::workspace::Needs::refused(Some("workspace.no_commit"))),

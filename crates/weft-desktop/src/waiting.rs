@@ -331,8 +331,19 @@ pub fn steps(p: &Progress, now: Instant, below: bool) -> Element {
 /// The steps on one line, as a row of Updates shows them: "Finding the
 /// newest release ✓ · Downloading ● · Installing ○".
 pub fn steps_inline(p: &Progress) -> Element {
-    let mut row = div().layer("steps").flex_row().gap(8).items_center().font_size(12);
-    for (i, s) in p.job.steps.iter().enumerate() {
+    steps_inline_of(&p.job.steps)
+}
+
+/// Steps on one line, whatever they are the steps of.
+pub fn steps_inline_of(steps: &[JobStep]) -> Element {
+    let mut row = div()
+        .layer("steps")
+        .flex_row()
+        .style("flex-wrap", "wrap")
+        .gap(8)
+        .items_center()
+        .font_size(12);
+    for (i, s) in steps.iter().enumerate() {
         if i > 0 {
             row = row.child(div().color(palette::DIM).text("·"));
         }
@@ -434,4 +445,70 @@ pub fn working_bar(w: &Working, now: Instant) -> Element {
 /// A read's failure in words: `wait.could_not_read` with its reason.
 pub fn could_not_read(why: &str) -> String {
     fill("wait.could_not_read", &[("why", why)])
+}
+
+/// A pane Weft is opening, as the daemon said, since when.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpeningShown {
+    pub opening: weft_proto::Opening,
+    pub since: Instant,
+}
+
+impl OpeningShown {
+    /// Told at `now`: it began its age before.
+    pub fn of(opening: weft_proto::Opening, now: Instant) -> Self {
+        let since = now.checked_sub(Duration::from_millis(opening.age_ms)).unwrap_or(now);
+        Self { opening, since }
+    }
+}
+
+/// On top of a pane Weft opens: what it waits for now, a dot and a moving
+/// bar, the time so far and the steps; once its agent never took what Weft
+/// typed, the same strip in amber, with what to do.
+pub fn pane_opening(o: &OpeningShown, now: Instant) -> Element {
+    let steps = &o.opening.steps;
+    let current = steps.iter().find(|s| s.state == StepState::Now).or(steps.last());
+    let agent = current.and_then(|s| s.args.get("agent")).map_or("", String::as_str);
+    let time = div().font_mono().font_size(11).color(palette::DIM).text(elapsed(o.since, now));
+    let strip = div().self_stretch().shrink_0().flex_col().gap(8).pad(10, 14);
+    if o.opening.stuck {
+        let head = div()
+            .self_stretch()
+            .flex_row()
+            .gap(10)
+            .items_center()
+            .child(div().font_mono().font_size(11).color(palette::AMBER).text("■"))
+            .child(
+                div()
+                    .font_size(13)
+                    .color(palette::TEXT)
+                    .text(fill("pane.not_taken", &[("agent", agent)])),
+            )
+            .child(div().flex_1())
+            .child(time);
+        return strip
+            .layer("pane opening stuck")
+            .bg(palette::AMBER_BG)
+            .border_bottom(palette::AMBER_BORDER)
+            .child(head)
+            .child(div().font_size(13).color(palette::MUTED).text(word("pane.not_taken_help")))
+            .child(steps_inline_of(steps));
+    }
+    let said = current.map(step_said).unwrap_or_default();
+    let head = div()
+        .self_stretch()
+        .flex_row()
+        .gap(10)
+        .items_center()
+        .child(dot())
+        .child(div().font_size(13).color(palette::TEXT).text(said))
+        .child(div().flex_1())
+        .child(time);
+    strip
+        .layer("pane opening")
+        .bg(palette::SURFACE_ALT)
+        .border_bottom(palette::LINE)
+        .child(head)
+        .child(moving_bar())
+        .child(steps_inline_of(steps))
 }

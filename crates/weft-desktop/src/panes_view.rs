@@ -637,6 +637,20 @@ fn render_pane_group(
     } else {
         div().flex_1().self_stretch()
     };
+    // A pane Weft opens says what it waits for, on top, until it opened.
+    let opening = active_tab
+        .and_then(|t| props.clients.iter().find(|c| c.root == t.project)?.opening_of(t.pane));
+    let body = match opening {
+        Some(o) => div()
+            .layer("pane with its opening")
+            .flex_1()
+            .self_stretch()
+            .flex_col()
+            .style("min-height", "0")
+            .child(crate::waiting::pane_opening(o, std::time::Instant::now()))
+            .child(body),
+        None => body,
+    };
     // A pane making a team has its panel beside it.
     let making =
         active_tab.and_then(|t| Some((t, props.making.get(&(t.project.clone(), t.pane))?)));

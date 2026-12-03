@@ -554,6 +554,9 @@ pub struct ProjectClient {
     pub earlier_rows: crate::earlier::Pages,
     pub earlier_found: Option<crate::earlier::Pages>,
     pub zone: i64,
+    /// The panes Weft is opening, or whose agent never took what Weft
+    /// typed, as the daemon last said.
+    pub opening: Vec<crate::waiting::OpeningShown>,
     pub notify: bool,
     pub turbo: bool,
     pub start_at_login: bool,
@@ -641,6 +644,7 @@ impl ProjectClient {
             earlier_rows: Default::default(),
             earlier_found: None,
             zone: 0,
+            opening: Vec::new(),
             notify: true,
             turbo: false,
             start_at_login: false,
@@ -815,6 +819,8 @@ impl ProjectClient {
             self.units = serde_json::from_value(units).unwrap_or_default();
         }
         self.readiness = opened.get("readiness").cloned().unwrap_or_else(|| serde_json::json!({}));
+        let opening = opened.get("opening").cloned().unwrap_or_default();
+        self.set_opening(serde_json::from_value(opening).unwrap_or_default());
         self.records = opened.get("records").cloned().unwrap_or_else(|| serde_json::json!({}));
         self.work = serde_json::from_value(opened.get("work").cloned().unwrap_or_default())
             .unwrap_or_default();
@@ -1375,6 +1381,7 @@ impl ProjectClient {
                 self.unrecorded = unrecorded;
             }
             Event::Readiness { states } => self.readiness = states,
+            Event::Opening { panes } => self.set_opening(panes),
             Event::Weave { state } if state["gone"] == true => {
                 self.weaves.retain(|w| w["weave"] != state["weave"]);
             }
@@ -1400,6 +1407,18 @@ impl ProjectClient {
             _ => {}
         }
         None
+    }
+
+    /// The panes opening, as told now: each since when, from its age.
+    fn set_opening(&mut self, panes: Vec<weft_proto::Opening>) {
+        let now = Instant::now();
+        self.opening =
+            panes.into_iter().map(|o| crate::waiting::OpeningShown::of(o, now)).collect();
+    }
+
+    /// What a pane shows while it opens, if it does.
+    pub fn opening_of(&self, pane: u32) -> Option<&crate::waiting::OpeningShown> {
+        self.opening.iter().find(|o| o.opening.pane == pane)
     }
 
     /// Start a new agent (or resume `session`); its pane comes in the answer.
