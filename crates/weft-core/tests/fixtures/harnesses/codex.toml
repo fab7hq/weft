@@ -167,4 +167,5 @@ effort = ["-c", "model_reasoning_effort={effort}"]
 
 [skills]   # how a step names a skill
 invoke = "${name}"
-plugin = "$rf:{name}"   # a skill of Fab7's rf plugin
+# A space ends the name: Codex closes its skill picker, so Enter sends it.
+plugin = "$rf:{name} "   # a skill of Fab7's rf plugin

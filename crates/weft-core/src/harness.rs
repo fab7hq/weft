@@ -435,7 +435,7 @@ mod tests {
     fn each_harness_file_says_only_how_a_skill_is_named() {
         let plugin = [
             ("claude-code", "/rf:weave"),
-            ("codex", "$rf:weave"),
+            ("codex", "$rf:weave "),
             ("antigravity", "/rf:weave"),
             ("grok", "/weave"),
         ];
