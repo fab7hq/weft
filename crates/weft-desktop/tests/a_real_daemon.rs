@@ -14,6 +14,8 @@ fn harness(name: &str, command: &str) -> Harness {
     let mut words = command.split_whitespace();
     p["program"] = words.next().unwrap_or_default().into();
     p["args"] = words.collect::<Vec<_>>().into();
+    // It runs `command` alone, not Codex: none of Codex's own pane flags.
+    p["pane"] = serde_json::Value::Null;
     Harness::of(name, &p).expect("a harness")
 }
 

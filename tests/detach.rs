@@ -616,6 +616,8 @@ fn harness_running(name: &str, command: &str) -> weft::harness_table::Harness {
     let mut words = command.split_whitespace();
     p["program"] = words.next().unwrap_or_default().into();
     p["args"] = words.collect::<Vec<_>>().into();
+    // It runs `command` alone, not Codex: none of Codex's own pane flags.
+    p["pane"] = serde_json::Value::Null;
     weft::harness_table::Harness::of(name, &p).expect("a harness")
 }
 
@@ -921,6 +923,7 @@ fn turbo_adds_each_harnesses_own_flags_to_the_agents_it_starts() {
     let mut echo = weft::harness_table::fixture::file("codex");
     echo["program"] = "echo".into();
     echo["turbo"] = serde_json::json!(["TURBO-FLAG"]);
+    echo["pane"] = serde_json::Value::Null;
     let harnesses = weft::harness_table::Harnesses(vec![
         weft::harness_table::Harness::of("echo-agent", &echo).expect("a harness"),
     ]);
@@ -971,6 +974,7 @@ fn turbo_can_be_switched_and_the_next_agent_follows_it() {
     let mut echo = weft::harness_table::fixture::file("codex");
     echo["program"] = "echo".into();
     echo["turbo"] = serde_json::json!(["TURBO-FLAG"]);
+    echo["pane"] = serde_json::Value::Null;
     let harnesses = weft::harness_table::Harnesses(vec![
         weft::harness_table::Harness::of("echo-agent", &echo).expect("a harness"),
     ]);

@@ -94,6 +94,7 @@ mod tests {
             resume: argv(&["resume"]),
             transcript: None,
             turbo: Vec::new(),
+            pane: Vec::new(),
             unset_env: Vec::new(),
             manifest: None,
             skills: None,

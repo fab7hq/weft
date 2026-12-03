@@ -90,6 +90,11 @@ pub struct Harness {
     /// `config.toml` turns turbo on. Empty when the file names none.
     #[serde(default)]
     pub turbo: Vec<String>,
+    /// Flags added to every agent Weft starts of it, turbo or not: what
+    /// keeps a notice of its own at start (an update) from taking what Weft
+    /// types into it. Empty when the file names none.
+    #[serde(default)]
+    pub pane: Vec<String>,
     /// Variables an agent's pane does not inherit from the daemon.
     #[serde(default)]
     pub unset_env: Vec<String>,
@@ -226,6 +231,7 @@ impl Harness {
             resume: argv(&p["resume"])?,
             transcript: text(&p["transcript"]),
             turbo: argv(&p["turbo"]).unwrap_or_default(),
+            pane: argv(&p["pane"]).unwrap_or_default(),
             unset_env: argv(&p["unset_env"]).unwrap_or_default(),
             signal: crate::signal::Signal::of(&p["signal"]),
             listen: crate::listen::Listen::of(&p["listen"]),
@@ -318,6 +324,13 @@ pub fn with_turbo(spec: &str, flags: &[String]) -> Vec<String> {
         }
     }
     words
+}
+
+/// The words an agent Weft starts of `h` runs as: `spec`, then its `pane`
+/// flags, then turbo mode's when `turbo`, each once (see [`with_turbo`]).
+pub fn pane_words(h: &Harness, spec: &str, turbo: bool) -> Vec<String> {
+    let turbo = if turbo { h.turbo.as_slice() } else { &[] };
+    with_turbo(spec, &[h.pane.as_slice(), turbo].concat())
 }
 
 /// Every harness Weft has a file for, in the order of their names.
@@ -627,6 +640,35 @@ mod tests {
             Harness::of("codex", &p).expect("a harness").turbo.is_empty(),
             "no turbo, no flags"
         );
+    }
+
+    /// Every pane Weft starts of a harness takes its file's `pane` flags,
+    /// turbo or not: Codex's starts without its update notice, which would
+    /// take what Weft types into it. A harness that names none starts as
+    /// it is.
+    #[test]
+    fn a_pane_starts_with_its_harnesses_own_pane_flags() {
+        let all = harnesses();
+        let codex = all.find("codex").expect("codex");
+        assert_eq!(codex.pane, ["-c check_for_update_on_startup=false"]);
+        assert_eq!(
+            pane_words(codex, "codex", false),
+            ["codex", "-c", "check_for_update_on_startup=false"]
+        );
+        assert_eq!(
+            pane_words(codex, "codex resume s1", true),
+            [
+                "codex",
+                "resume",
+                "s1",
+                "-c",
+                "check_for_update_on_startup=false",
+                "--dangerously-bypass-approvals-and-sandbox"
+            ]
+        );
+        let claude = all.find("claude-code").expect("claude");
+        assert!(claude.pane.is_empty());
+        assert_eq!(pane_words(claude, "claude", false), ["claude"]);
     }
 
     #[test]

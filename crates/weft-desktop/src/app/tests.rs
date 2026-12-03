@@ -133,6 +133,7 @@ fn sample_harnesses() -> Harnesses {
         resume: vec!["--resume".into()],
         transcript: None,
         turbo: vec!["--turbo".into()],
+        pane: Vec::new(),
         unset_env: Vec::new(),
         signal: None,
         listen: None,
