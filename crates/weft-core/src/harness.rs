@@ -483,6 +483,13 @@ mod tests {
             )),
             Some((t.into(), "turn_ended".into(), None))
         );
+        // A turn the model's provider failed ends too: its server says systemError, never idle.
+        assert_eq!(
+            said(&format!(
+                r#"{{"method":"thread/status/changed","params":{{"threadId":"{t}","status":{{"type":"systemError"}}}}}}"#
+            )),
+            Some((t.into(), "turn_ended".into(), None))
+        );
         assert_eq!(
             said(&format!(
                 r#"{{"method":"thread/status/changed","params":{{"threadId":"{t}","status":{{"type":"notLoaded"}}}}}}"#

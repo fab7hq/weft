@@ -111,7 +111,8 @@ begins = "<send_user_message_question_reply>"
 typed = { type = "event_msg", "payload.type" = "item_completed", "payload.item.type" = "UserMessage" }
 
 # Its server tells every client each session's state, an interrupted turn
-# included, which no hook reports (Codex 0.162). A session is the server's
+# included, which no hook reports (Codex 0.162). A turn its model's provider
+# failed ends in systemError, not idle, and no Stop hook runs (Codex 0.167). A session is the server's
 # thread.
 # The socket is a WebSocket; `codex app-server proxy` only relays bytes to it.
 [listen]
@@ -128,6 +129,7 @@ on = [
   { method = "thread/status/changed", when = { "params.status.activeFlags" = "waitingOnUserInput" }, state = "waiting" },
   { method = "thread/status/changed", when = { "params.status.type" = "active" },                    state = "working" },
   { method = "thread/status/changed", when = { "params.status.type" = "idle" },                      state = "turn_ended" },
+  { method = "thread/status/changed", when = { "params.status.type" = "systemError" },               state = "turn_ended" },
 ]
 
 # Its own transcript, the rollout file (codex-cli 0.162.1, recorded in
