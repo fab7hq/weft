@@ -875,7 +875,7 @@ mod tests {
         let folder = read("software-delivery", team_md, &agents, &HARNESSES).unwrap();
         let t = &folder.team;
         assert_eq!((t.you_decide, t.starts_work), (YouDecide::WithinLimits, true), "on its own");
-        assert_eq!(t.limits, Limits::default());
+        assert_eq!(t.limits, Limits { steps_per_item: 6, ..Limits::default() }, "room to merge");
         let board = Trigger::Watch { every: Duration::from_secs(600), watch: "tools/board".into() };
         assert_eq!(t.on, [board]);
         assert!(t.body.starts_with("\nKeep delivery moving"), "{:?}", t.body);
@@ -890,27 +890,62 @@ mod tests {
             (builder.execution.route, builder.execution.repos.as_slice()),
             (Some(Route::Goal), &[".".to_string()][..])
         );
-        assert!(builder.output.expect.starts_with("A branch merged"));
-        assert!(builder.body.contains("branch of your own"));
+        assert!(builder.output.expect.starts_with("The branch"), "merged only once reviewed");
+        assert!(lead.body.contains("then the builder merged the branch"), "{}", lead.body);
+        assert!(builder.body.contains("git worktree of your own"), "builders side by side");
         assert_eq!(folder.agents[2].execution.harness, "codex", "its own");
     }
 
+    /// The templates for work beyond software: each on one harness, the
+    /// team's, with a lead and its agents in order, the checker last.
     #[test]
-    fn the_research_template_reads_with_every_default() {
-        let agents = [
-            ("checker.md", fixture!("research/agents/checker.md")),
-            ("lead.md", fixture!("research/agents/lead.md")),
-            ("researcher.md", fixture!("research/agents/researcher.md")),
-        ];
-        let folder = read("research", fixture!("research/team.md"), &agents, &HARNESSES).unwrap();
-        let t = &folder.team;
-        assert_eq!(
-            (t.you_decide, t.starts_work, t.limits.clone(), t.defaults.clone()),
-            (YouDecide::WithinLimits, true, Limits::default(), Defaults::default())
-        );
-        assert!(t.on.is_empty());
-        assert_eq!(folder.agents[0].execution.harness, "codex");
-        assert_eq!(folder.lead().unwrap().name, "lead");
+    fn the_business_templates_read() {
+        macro_rules! template {
+            ($t:literal, [$($a:literal),*]) => {
+                read(
+                    $t,
+                    include_str!(concat!("../tests/fixtures/weaves/", $t, "/team.md")),
+                    &[$((
+                        $a,
+                        include_str!(concat!("../tests/fixtures/weaves/", $t, "/agents/", $a)),
+                    )),*],
+                    &HARNESSES,
+                )
+                .unwrap()
+            };
+        }
+        let market =
+            template!("market-research", ["analyst.md", "checker.md", "lead.md", "scout.md"]);
+        let content = template!("content-writing", ["editor.md", "lead.md", "writer.md"]);
+        let sales =
+            template!("sales-prospecting", ["checker.md", "lead.md", "researcher.md", "writer.md"]);
+        for (folder, order) in [
+            (&market, &["scout", "analyst", "checker"][..]),
+            (&content, &["writer", "editor"][..]),
+            (&sales, &["researcher", "writer", "checker"][..]),
+        ] {
+            let t = &folder.team;
+            assert_eq!(t.defaults.harness.as_deref(), Some("claude-code"), "{}", t.name);
+            assert!(folder.agents.iter().all(|a| a.execution.harness == "claude-code"));
+            assert_eq!(folder.lead().unwrap().name, "lead");
+            let steps: Vec<String> = t.steps().into_iter().map(|s| s.agent).collect();
+            assert_eq!(steps, order, "{}", t.name);
+            let lead = &folder.lead().unwrap().body;
+            for heading in ["# Priorities", "# At a limit", "# When reports disagree"] {
+                assert!(lead.contains(heading), "{}: {heading}", t.name);
+            }
+        }
+        // Started three ways: by the person, each day, and by what changes.
+        assert!(market.team.on.is_empty());
+        assert_eq!(market.team.steps()[1].for_each.as_deref(), Some("rival"));
+        let day = Trigger::Every {
+            every: Duration::from_secs(86_400),
+            say: "Write the next post due on content/calendar.md.".into(),
+        };
+        assert_eq!(content.team.on, [day]);
+        let leads =
+            Trigger::Watch { every: Duration::from_secs(1800), watch: "cat leads.csv".into() };
+        assert_eq!(sales.team.on, [leads]);
     }
 
     #[test]
@@ -1121,9 +1156,9 @@ mod tests {
     fn a_wrong_field_value_or_duration_is_refused_on_its_line() {
         let cases = [
             ("on:", "you_decide: sometimes\non:", 4),
-            ("silent_after: 10m", "silent_after: 30s", 12),
+            ("steps_per_item: 6", "silent_after: 30s", 10),
             ("defaults:", "colour: blue\ndefaults:", 7),
-            ("agents_at_once: 2", "agents: 2", 10),
+            ("steps_per_item: 6", "agents: 2", 10),
         ];
         let (team_md, agents) = software_delivery();
         for (from, to, line) in cases {
@@ -1179,7 +1214,7 @@ mod tests {
         assert_eq!(gate(&t, &builder, Some(1), 0), Gate::Staged("needs_me"), "2");
         builder.execution.needs_me = false;
         assert_eq!(
-            gate(&t, &builder, Some(4), 0),
+            gate(&t, &builder, Some(6), 0),
             Gate::Refused("steps_per_item"),
             "3: the lead's"
         );

@@ -8,4 +8,4 @@ output:
   expect: What is wrong, with file and line, or that the change is ready
 ---
 
-Read the branch's diff against its base. Change nothing.
+Read the diff of the branch the step names against its base. Change nothing.

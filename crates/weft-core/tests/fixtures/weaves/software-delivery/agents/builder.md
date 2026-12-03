@@ -1,10 +1,11 @@
 ---
 name: builder
-does: Takes one work item end to end and ships it to DEV
+does: Builds one work item on a branch, and merges it to DEV once it is reviewed
 execution:
   route: goal
 output:
-  expect: A branch merged and verified in DEV, what changed, and how it was checked
+  expect: The branch, what changed and how it was checked; once told to merge, the change merged and verified in DEV
 ---
 
-Work on a branch of your own. Plan first, then build what the plan says.
+Work in a git worktree of your own, on a branch of its own: other builders work in this repository at the same
+time. Plan first, then build what the plan says. Merge only when the step tells you to.

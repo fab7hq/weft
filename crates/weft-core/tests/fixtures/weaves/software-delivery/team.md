@@ -7,9 +7,7 @@ on:
 defaults:
   harness: claude-code
 limits:
-  agents_at_once: 2
-  steps_per_item: 4
-  silent_after: 10m
+  steps_per_item: 6
 steps:
   - builder
   - agent: reviewer
