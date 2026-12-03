@@ -220,9 +220,9 @@ fn a_teams_page_has_change_settings_and_stop_one_needs_you_list_its_rows_and_no_
     // things under it says how many.
     assert_eq!(
         texts(layer(rows, "line builder").unwrap()),
-        ["builder", "↗", "Claude Code", "■ 2 need you", ""]
+        ["builder", "↗", "Claude Code", "■ 2 need you"]
     );
-    assert_eq!(texts(layer(rows, "starts").unwrap()), ["Watches tools/board · every 10 min"]);
+    assert_eq!(texts(layer(rows, "starts").unwrap()), ["watches tools/board"]);
 
     // Each work says what the lead decided of it.
     let work = texts(layer(&el, "work").expect("WORK"));

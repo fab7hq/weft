@@ -122,15 +122,15 @@ fn name(l: &Line) -> Element {
     el
 }
 
-/// A row's app line: faint while its agent is not written, in the accent
-/// when a change touched it; in the panel, its note after it.
-fn app_line(l: &Line, note: bool) -> Element {
+/// A row's app line, its note after it: faint while its agent is not
+/// written, in the accent when a change touched it.
+fn app_line(l: &Line) -> Element {
     let colour = match l {
         _ if l.changed => palette::BLUE_BORDER,
         _ if l.missing => palette::DIM,
         _ => palette::MUTED,
     };
-    let said = match l.note.as_ref().filter(|_| note) {
+    let said = match &l.note {
         Some(n) => format!("{} · {n}", l.app),
         None => l.app.clone(),
     };
@@ -145,7 +145,7 @@ fn state(l: &Line) -> Element {
 }
 
 /// A team's rows, on its page or, with `panel`, beside a making pane: the
-/// lines and dots in their gutter, each row's name, app, state and note,
+/// lines and dots in their gutter, each row's name, app line and state,
 /// then what starts the team. A click on a row with a pane puts it in front.
 /// On its page, what needs the person sits under the row or the trigger it
 /// is about, the lines going on beside it.
@@ -158,28 +158,29 @@ pub(super) fn rows(
     needs: Option<(&SheetProps, &[Row])>,
 ) -> Element {
     let look: Look = if panel { PANEL } else { PAGE };
+    let gut = crate::team_lines::width(rows, look);
     let under = |at: Under| -> Vec<Element> {
         let Some((props, needs)) = needs else { return Vec::new() };
         let lines = match at {
             Under::Line(i) => crate::team_lines::crossing(rows, look, i),
             _ => Vec::new(),
         };
-        needs.iter().filter(|r| r.under == Some(at)).map(|r| item(props, r, &lines, look)).collect()
+        needs.iter().filter(|r| r.under == Some(at)).map(|r| item(props, r, &lines, gut)).collect()
     };
     let mut list = div().layer("rows").self_stretch().flex_col();
     // A row with nothing to sit under: first, before every row.
     if let Some((props, needs)) = needs {
         for r in needs.iter().filter(|r| r.under.is_none()) {
-            list = list.child(item(props, r, &[], look));
+            list = list.child(item(props, r, &[], gut));
         }
     }
     for (i, l) in rows.lines.iter().enumerate() {
         let slice = crate::team_lines::slice(rows, look, i);
         let gutter = div()
-            .w(look.gutter as u32)
+            .w(gut as u32)
             .h(look.row as u32)
             .shrink_0()
-            .child(svg_el(slice).w(look.gutter as u32).h(look.row as u32));
+            .child(svg_el(slice).w(gut as u32).h(look.row as u32));
         let mut row = div()
             .layer(format!("line {}", l.name))
             .self_stretch()
@@ -189,14 +190,13 @@ pub(super) fn rows(
             .child(gutter);
         row = if panel {
             let col = div().flex_1().style("min-width", "0px").flex_col().gap(2);
-            row.child(col.child(name(l)).child(app_line(l, true)))
+            row.child(col.child(name(l)).child(app_line(l)))
                 .child(div().shrink_0().style("padding", "0 12px").child(state(l)))
         } else {
-            let note = l.note.clone().unwrap_or_default();
-            row.child(div().w(150).shrink_0().child(name(l)))
-                .child(div().w(290).shrink_0().child(app_line(l, false)))
-                .child(div().w(150).shrink_0().child(state(l)))
-                .child(div().flex_1().style("min-width", "0px").child(small(note, palette::MUTED)))
+            row.style("padding-right", "14px")
+                .child(div().w(150).shrink_0().child(name(l)))
+                .child(div().w(220).shrink_0().style("padding-right", "8px").child(app_line(l)))
+                .child(div().flex_1().style("min-width", "0px").child(state(l)))
         };
         if let Some(pane) = l.pane {
             row = row.on_click(TeamAct::OpenPane { project: project.to_path_buf(), pane });
@@ -347,7 +347,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         for (i, w) in team.work.iter().enumerate() {
             list.push(work_row(w));
             let here = team.needs_you.iter().filter(|r| r.under == Some(Under::Work(i)));
-            list.extend(here.map(|r| item(props, r, &[], PAGE).style("margin-left", "24px")));
+            list.extend(here.map(|r| item(props, r, &[], 0.0).style("margin-left", "24px")));
         }
         pane = pane
             .child(section(word("team.work_label"), &team, !in_team))
@@ -356,8 +356,8 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     pane
 }
 
-/// A work: its title and what was last decided of it, its agent, how it
-/// stands over when it started.
+/// A work: its title and what was last decided of it, how it stands over
+/// when it started.
 fn work_row(w: &crate::team::Work) -> Element {
     let main = div()
         .flex_1()
@@ -384,16 +384,6 @@ fn work_row(w: &crate::team::Work) -> Element {
         .pad(9, 14)
         .font_size(14)
         .child(main)
-        .child(
-            div()
-                .shrink_0()
-                .w(110)
-                .style("text-align", "right")
-                .font_mono()
-                .font_size(12)
-                .color(palette::DIM)
-                .text(w.agent.clone()),
-        )
         .child(right)
 }
 
@@ -417,9 +407,8 @@ fn act_btn(act: RowAct, id: &str) -> Element {
 /// its actions in fixed places, the main one and ✕; opened, a staged step's
 /// words or a change's diff, and what it offers then. Edit opens the step's
 /// words, with Cancel and Send.
-fn item(props: &SheetProps, r: &Row, lines: &[(f32, bool)], look: Look) -> Element {
-    let mut gutter =
-        div().w(look.gutter as u32).shrink_0().self_stretch().style("position", "relative");
+fn item(props: &SheetProps, r: &Row, lines: &[(f32, bool)], gut: f32) -> Element {
+    let mut gutter = div().w(gut as u32).shrink_0().self_stretch().style("position", "relative");
     for (x, _) in lines {
         gutter = gutter.child(
             div()

@@ -7,7 +7,7 @@ use crate::gpui::palette;
 use crate::team::{Dot, Rows};
 
 /// Where a look draws: its rows' height, the first lane's x, the step from
-/// one lane to the next, and the gutter's width.
+/// one lane to the next, and the gutter's least width.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
     pub row: f32,
@@ -17,7 +17,7 @@ pub struct Look {
 }
 
 /// The team's page: one-line rows.
-pub const PAGE: Look = Look { row: 40.0, x0: 18.0, lane: 16.0, gutter: 64.0 };
+pub const PAGE: Look = Look { row: 40.0, x0: 18.0, lane: 16.0, gutter: 40.0 };
 /// The panel beside a making pane: two-line rows.
 pub const PANEL: Look = Look { row: 52.0, x0: 16.0, lane: 14.0, gutter: 40.0 };
 
@@ -44,6 +44,16 @@ impl Look {
     pub fn y(&self, row: usize) -> f32 {
         self.row * row as f32 + self.row / 2.0
     }
+}
+
+/// The gutter's width: the look's, or wider to hold the last lane and the
+/// findings going back past it.
+pub fn width(rows: &Rows, look: Look) -> f32 {
+    let last = look.x(rows.lanes.max(1) - 1);
+    let lane = |i: usize| rows.lines.get(i).map_or(0, |l| l.lane);
+    rows.edges.iter().filter(|e| e.back).fold(look.gutter.max(last + 10.0), |w, e| {
+        w.max((last + 8.0).max(look.x(lane(e.to)) + 18.0) + 6.0)
+    })
 }
 
 /// Everything the rows draw in their gutter: the lines first, the marks over them.
@@ -84,7 +94,7 @@ pub fn shapes(rows: &Rows, look: Look) -> Vec<Shape> {
     out
 }
 
-/// The gutter as SVG, `look.gutter` wide and a row's height per row.
+/// The gutter as SVG, [`width`] wide and a row's height per row.
 pub fn svg(rows: &Rows, look: Look) -> String {
     framed(rows, look, 0.0, look.row * rows.lines.len() as f32)
 }
@@ -113,7 +123,7 @@ pub fn crossing(rows: &Rows, look: Look, i: usize) -> Vec<(f32, bool)> {
 }
 
 fn framed(rows: &Rows, look: Look, top: f32, h: f32) -> String {
-    let w = look.gutter;
+    let w = width(rows, look);
     let faint = palette::DIM;
     let mut out = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 {top} {w} {h}">"#
@@ -244,7 +254,7 @@ mod tests {
         assert_eq!(crossing(&team(), PAGE, 3), [(18.0, false)], "the critic on to Eval");
         assert!(crossing(&team(), PAGE, 5).is_empty(), "nothing past the Seal");
         let slice = slice(&team(), PAGE, 1);
-        assert!(slice.contains(r#"height="40" viewBox="0 40 64 40""#), "{slice}");
+        assert!(slice.contains(r#"height="40" viewBox="0 40 48 40""#), "{slice}");
     }
 
     #[test]
@@ -266,7 +276,7 @@ mod tests {
         );
         let svg = svg(&team(), PANEL);
         assert!(
-            svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="312""#)
+            svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" width="44" height="312""#)
         );
     }
 }

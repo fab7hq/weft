@@ -226,23 +226,27 @@ fn nav(props: &SheetProps, shown: SettingsTab) -> Element {
 /// A switch, as the cards draw it: a track, its knob at the right when on.
 /// Turbo's is amber.
 pub(super) fn toggle(on: bool, amber: bool) -> Element {
-    let (track, line) = match (on, amber) {
-        (false, _) => ("#1d2a40", palette::LINE),
-        (true, false) => (palette::BLUE, palette::BLUE_BORDER),
-        (true, true) => ("#b07b16", palette::AMBER_BORDER),
+    let track = match (on, amber) {
+        (false, _) => palette::LINE,
+        (true, false) => palette::BLUE,
+        (true, true) => "#b07b16",
     };
-    let knob =
-        div().layer(if on { "switch on" } else { "switch off" }).w(14).h(14).bg(palette::TEXT);
+    let knob = div()
+        .layer(if on { "switch on" } else { "switch off" })
+        .w(18)
+        .h(18)
+        .bg(palette::TEXT)
+        .style("border-radius", format!("{}px", palette::RADIUS_CONTROL));
     let mut el = div()
         .layer("setting switch")
         .shrink_0()
-        .w(34)
-        .h(20)
-        .pad(2, 2)
+        .w(40)
+        .h(24)
+        .pad(3, 3)
         .flex_row()
         .items_center()
         .bg(track)
-        .border(line)
+        .panel_corners()
         .child(knob);
     if on {
         el = el.justify_end();

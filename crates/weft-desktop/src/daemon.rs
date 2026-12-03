@@ -1183,14 +1183,18 @@ impl ProjectClient {
     }
 
     /// What the work `root`'s row says while something is done to it: its
-    /// Eval opening, or its Seal, here or from anywhere.
+    /// Eval opening, or its Seal, here or from anywhere; at work while its
+    /// agent marks data and output before the Eval opens.
     pub fn row_doing(&self, root: &str) -> Option<&'static str> {
-        let on = self.job(|j| j.on.work.as_deref() == Some(root)).and_then(|p| {
-            match p.job.kind.as_str() {
-                "eval_open" => Doing::Opening.row(),
-                "seal" => Doing::Sealing.row(),
-                _ => None,
-            }
+        let job = self.job(|j| {
+            j.on.work.as_deref() == Some(root) && matches!(j.kind.as_str(), "eval_open" | "seal")
+        });
+        if job.is_some_and(|p| p.job.kind == "eval_open" && p.marking()) {
+            return Some(weft_core::words::word("turn.working"));
+        }
+        let on = job.and_then(|p| match p.job.kind.as_str() {
+            "eval_open" => Doing::Opening.row(),
+            _ => Doing::Sealing.row(),
         });
         if on.is_some() {
             return on;
@@ -1853,6 +1857,11 @@ mod tests {
         assert_eq!(c.jobs.len(), 2);
         assert_eq!(c.jobs[0].since, first, "the same job keeps its time");
         assert_eq!(c.row_doing("ask_3"), Some(weft_core::words::word("wait.row_sealing")));
+        // While its agent marks data and output, the work is at work.
+        let mut marking = job("job_1", "eval_open", "ask_1", 19_500);
+        marking.steps[0].key = "step.marking".into();
+        c.take(Line::Event(Event::Progress { job: marking }));
+        assert_eq!(c.row_doing("ask_1"), Some(weft_core::words::word("turn.working")));
         // Ended well: it goes, and its row says nothing more.
         let mut done = job("job_1", "eval_open", "ask_1", 20_000);
         done.end = Some(weft_proto::JobEnd { ok: true, why: None });

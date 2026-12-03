@@ -119,7 +119,7 @@ pub enum Kind {
 /// What a row draws in its gutter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dot {
-    /// The lead: nothing.
+    /// A lead with no state yet, as a draft's: nothing.
     None,
     Working,
     Reported,
@@ -317,17 +317,13 @@ impl Team {
         for st in list(&view["staged"]) {
             let text = s(&st["text"]);
             let item = st["item"].as_str().map(str::to_string);
-            let about = item
-                .as_deref()
-                .map(|i| fill("team.on_item", &[("title", &title_of_item(i))]))
-                .unwrap_or_default();
             let first = text.lines().next().unwrap_or_default().trim().to_string();
             needs_you.push((
                 Owner::Agent(s(&st["agent"])),
                 Row {
                     id: s(&st["id"]),
                     title: fill("team.staged_title", &[("step", &first)]),
-                    about,
+                    about: word("team.staged_about").to_string(),
                     item,
                     pane: None,
                     text,
@@ -350,7 +346,12 @@ impl Team {
             let pane = c["pane"].as_u64().map(|p| p as u32);
             let kind = c["kind"].as_str().unwrap_or_default();
             let (title, about, text) = match kind {
-                "ready" => (word("team.ready_title").to_string(), s(&c["text"]), String::new()),
+                // What the run's lead said of it is on its work's row.
+                "ready" => (
+                    word("team.ready_title").to_string(),
+                    word("team.ready_about").to_string(),
+                    String::new(),
+                ),
                 "proposal" => {
                     let diff = s(&c["diff"]);
                     // What the change adds, in its first line.
@@ -432,22 +433,14 @@ impl Team {
                         .any(|c| c["kind"] == "watch_failed" && c["watch"] == t["watch"]);
                 let every = fill("team.every_short", &[("when", &when(s(&t["every"]).as_str()))]);
                 let next = t["next"].as_i64().filter(|_| running).map(|n| next_time(n, now, zone));
-                let said = match (t["watch"].as_str(), failed) {
-                    (Some(watch), true) => {
-                        format!(
-                            "■ {} · {}",
-                            fill("team.watches", &[("watch", watch)]),
-                            word("team.failed")
-                        )
-                    }
-                    (Some(watch), false) => {
-                        let when = next.unwrap_or(every);
-                        format!("{} · {when}", fill("team.watches", &[("watch", watch)]))
-                    }
-                    (None, _) => match next {
-                        Some(next) => format!("{every} · {next}"),
-                        None => every,
-                    },
+                let short = match t["watch"].as_str() {
+                    Some(watch) => fill("team.watches_short", &[("watch", watch)]),
+                    None => every,
+                };
+                let said = match (failed, next) {
+                    (true, _) => format!("■ {short}: {}", word("team.failed")),
+                    (false, Some(next)) => format!("{short}, {next}"),
+                    (false, None) => short,
                 };
                 Start { said, failed, watch: t["watch"].as_str().map(str::to_string) }
             })
@@ -607,7 +600,7 @@ fn rows_of(
         }
     };
     let has_steps = list(&view["team"]["steps"]).next().is_some();
-    let lines = list(&laid["rows"])
+    let lines: Vec<Line> = list(&laid["rows"])
         .map(|r| {
             let kind = match r["kind"].as_str() {
                 Some("lead") => Kind::Lead,
@@ -664,11 +657,12 @@ fn rows_of(
                 _ => {}
             }
             let dot = match (kind, mark) {
-                (Kind::Lead, _) => Dot::None,
                 (Kind::Eval | Kind::Seal, _) => Dot::Square,
                 (_, Some("working")) => Dot::Working,
                 (_, Some("reported")) => Dot::Reported,
                 (_, Some("needs_you")) => Dot::NeedsYou,
+                // The lead's dot only once it has a state: a draft's has none.
+                (Kind::Lead, _) if state.is_none() => Dot::None,
                 _ => Dot::Ring,
             };
             let name = match kind {
@@ -692,8 +686,19 @@ fn rows_of(
         })
         .collect();
     let index = |e: &Value, k: &str| e[k].as_u64().unwrap_or(0) as usize;
-    let edges = list(&laid["edges"])
+    let all: Vec<Edge> = list(&laid["edges"])
         .map(|e| Edge { from: index(e, "from"), to: index(e, "to"), back: e["back"] == true })
+        .collect();
+    // Eval to Seal goes on the line the steps come down; with no line into
+    // the Eval, none goes on from it.
+    let kind = |i: usize| lines.get(i).map(|l: &Line| l.kind);
+    let into = |i: usize| all.iter().any(|e| e.to == i && !e.back);
+    let edges = all
+        .iter()
+        .filter(|e| {
+            !(kind(e.from) == Some(Kind::Eval) && kind(e.to) == Some(Kind::Seal) && !into(e.from))
+        })
+        .copied()
         .collect();
     Rows { lines, edges, lanes: laid["lanes"].as_u64().unwrap_or(1).max(1) as usize }
 }
@@ -726,7 +731,8 @@ pub struct Making {
     pub testing: bool,
     /// A test round runs the team: its rows show it live.
     pub trial: bool,
-    /// Each file that differs from when the pane opened, `team.md` first.
+    /// Each file that differs from when the pane opened: `team.md` first,
+    /// then the agents in the team's order, the lead first.
     pub files: Vec<(String, FileState)>,
     /// The team as its folder reads now; none before a view names the pane.
     pub team: Option<Team>,
@@ -751,7 +757,24 @@ impl Making {
                 (file.clone(), state)
             })
             .collect();
-        files.sort_by_key(|(file, _)| (file != "team.md", file.clone()));
+        // team.md first, then the agents in the team's order, the lead
+        // first; any other file after them.
+        let lead = list(&view["agents"]).filter(|a| a["role"] == "lead");
+        let others = list(&view["agents"]).filter(|a| a["role"] != "lead");
+        let order: Vec<String> = list(&view["rows"]["rows"])
+            .map(|r| s(&r["agent"]))
+            .chain(lead.chain(others).map(|a| s(&a["name"])))
+            .filter(|a| !a.is_empty())
+            .collect();
+        let rank = |file: &str| match file {
+            "team.md" => 0,
+            _ => {
+                let agent = file.strip_prefix("agents/").unwrap_or(file);
+                let agent = agent.strip_suffix(".md").unwrap_or(agent);
+                1 + order.iter().position(|a| a == agent).unwrap_or(order.len())
+            }
+        };
+        files.sort_by(|(a, _), (b, _)| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
         let trial = view["trial"] == true;
         let mut team = Team::of(view, &|_| None, now, zone);
         if trial {
@@ -882,10 +905,16 @@ mod tests {
         assert_eq!(
             said(&team.needs_you),
             [
-                ("Ready for Eval", "Checked in DEV", "Today 11:00", Some(RowAct::Eval), true),
+                (
+                    "Ready for Eval",
+                    "The run is over · you start its Eval",
+                    "Today 11:00",
+                    Some(RowAct::Eval),
+                    true
+                ),
                 (
                     "Next step waits for your yes: Promote the PROD stop fix",
-                    "On Missing PROD stop",
+                    "Click to read or change it before it goes",
                     "Today 10:00",
                     Some(RowAct::Send),
                     false
@@ -1032,7 +1061,7 @@ mod tests {
         assert_eq!(
             dots,
             [
-                (Dot::None, Some(1)),
+                (Dot::Working, Some(1)),
                 (Dot::Working, Some(3)),
                 (Dot::Ring, None),
                 (Dot::NeedsYou, None),
@@ -1072,10 +1101,7 @@ mod tests {
     fn what_starts_the_work_says_when_it_comes_next() {
         let team = Team::of(&delivery(), &titles, NOON, 0);
         let starts: Vec<&str> = team.starts.iter().map(|s| s.said.as_str()).collect();
-        assert_eq!(
-            starts,
-            ["Watches tools/board · next in 2 min", "every 30 min · next in 12 min"]
-        );
+        assert_eq!(starts, ["watches tools/board, next in 2 min", "every 30 min, next in 12 min"]);
 
         let mut view = delivery();
         view["team"]["on"] = json!([
@@ -1085,7 +1111,7 @@ mod tests {
         // Now is midnight where the Mac is, two hours from UTC.
         let team = Team::of(&told(view), &titles, 0, 2 * HOUR);
         let starts: Vec<&str> = team.starts.iter().map(|s| s.said.as_str()).collect();
-        assert_eq!(starts, ["every day · next at 11:00", "every 7 days · next in 3 days"]);
+        assert_eq!(starts, ["every day, next at 11:00", "every 7 days, next in 3 days"]);
     }
 
     #[test]
@@ -1128,7 +1154,7 @@ mod tests {
         // Each under its agent's row, the failed watch under its trigger.
         assert_eq!(under(&team), ["lead", "builder", "reviewer", "builder", "start 0"]);
         assert!(team.starts[0].failed);
-        assert_eq!(team.starts[0].said, "■ Watches tools/board · failed");
+        assert_eq!(team.starts[0].said, "■ watches tools/board: failed");
         // An agent's row with two says how many.
         let states: Vec<Option<&str>> = lines(&team)[..4].iter().map(|l| l.2).collect();
         assert_eq!(
@@ -1206,7 +1232,8 @@ mod tests {
         let mut view = delivery();
         view["making"] = json!({"pane": 9, "kind": "change", "ready": true,
             "files": {"agents/builder.md": "changed", "agents/checker.md": "new",
-                      "agents/old.md": "gone", "team.md": "changed"}});
+                      "agents/old.md": "gone", "agents/promoter.md": "changed",
+                      "agents/lead.md": "changed", "team.md": "changed"}});
         let view = told(view);
         let other = json!({"weave": "research", "making": null});
         let views = [other, view];
@@ -1219,7 +1246,9 @@ mod tests {
             files,
             [
                 ("team.md", "changed"),
+                ("agents/lead.md", "changed"),
                 ("agents/builder.md", "changed"),
+                ("agents/promoter.md", "changed"),
                 ("agents/checker.md", "✓"),
                 ("agents/old.md", "removed")
             ]
@@ -1228,7 +1257,7 @@ mod tests {
         let team = m.team.unwrap();
         let changed: Vec<&str> =
             team.rows.lines.iter().filter(|l| l.changed).map(|l| l.name.as_str()).collect();
-        assert_eq!(changed, ["builder"]);
+        assert_eq!(changed, ["lead", "builder", "promoter"]);
 
         // A new team, not yet ready.
         let new = json!({"weave": "game-research", "running": false, "team": null,
