@@ -643,7 +643,9 @@ impl Session {
         let Some(p) = self.projects.get_mut(project) else { return };
         let Some(index) = p.index_of(pane) else { return };
         let mut slot = p.panes.remove(index);
-        slot.pane.stop();
+        // Its harness's shared server serves other sessions: it stays.
+        let spare = p.harnesses.find(&slot.map.harness).map(|h| h.server_args.clone());
+        slot.pane.stop_sparing(&spare.unwrap_or_default());
         self.write_map(project);
         // A pane making a team, closed: the team stays as written.
         self.making_exited(project, pane);

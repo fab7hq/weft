@@ -188,10 +188,23 @@ impl Pane {
     /// End this agent. Called when the person closes its pane: the pane is
     /// the only way to see the process, so it must not outlive it.
     pub fn stop(&mut self) {
+        self.stop_sparing(&[]);
+    }
+
+    /// End this agent and every process it started, in its own process
+    /// group or not: a command it runs, a server it put in the background.
+    /// Its program hangs up as on a closed terminal and is killed if it
+    /// stays; what it started is told the same, and killed a moment later
+    /// if it stays. A process whose arguments hold a word of `spare` is
+    /// left, with what it started: its harness's shared server, which other
+    /// sessions use.
+    pub fn stop_sparing(&mut self, spare: &[String]) {
+        let started = self.child.process_id().map(|pid| under(pid, spare)).unwrap_or_default();
         if self.running() {
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
+        end(started);
     }
 
     pub fn running(&mut self) -> bool {
@@ -504,6 +517,67 @@ pub struct Attempt {
     pub bracketed: bool,
 }
 
+/// How long what an agent started has, once told to hang up, before it is
+/// killed.
+const GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Every process under `pid`, its children's children too, as `ps` lists
+/// them now, before the agent ends and they are handed to the system: but a
+/// process whose arguments hold a word of `spare`, and what it started.
+fn under(pid: u32, spare: &[String]) -> Vec<u32> {
+    let Ok(out) = std::process::Command::new("/bin/ps").args(["-axo", "pid=,ppid=,args="]).output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let rows: Vec<(u32, u32, bool)> = text
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let p = words.next()?.parse().ok()?;
+            let parent = words.next()?.parse().ok()?;
+            let spared = words.any(|w| spare.iter().any(|s| s == w));
+            Some((p, parent, spared))
+        })
+        .collect();
+    let mut found = Vec::new();
+    let mut next = vec![pid];
+    while let Some(parent) = next.pop() {
+        for &(p, _, _) in
+            rows.iter().filter(|(p, of, spared)| *of == parent && !spared && *p != pid)
+        {
+            if !found.contains(&p) {
+                found.push(p);
+                next.push(p);
+            }
+        }
+    }
+    found
+}
+
+/// Tell each process to hang up, then kill those still there after
+/// [`GRACE`], off the caller's thread.
+fn end(pids: Vec<u32>) {
+    if pids.is_empty() {
+        return;
+    }
+    for &p in &pids {
+        // SAFETY: a signal to a process id; no memory is touched.
+        unsafe { libc::kill(p as libc::pid_t, libc::SIGHUP) };
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(GRACE);
+        for p in pids {
+            // SAFETY: as above; signal 0 only asks whether it is there.
+            unsafe {
+                if libc::kill(p as libc::pid_t, 0) == 0 {
+                    libc::kill(p as libc::pid_t, libc::SIGKILL);
+                }
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,6 +605,44 @@ mod tests {
         });
         assert_eq!(n, 1);
         assert!(written.starts_with(b"\x1b[?"), "the identity answer: {written:?}");
+    }
+
+    /// Stopping an agent ends what it started too: a process in a group of
+    /// its own, and one that ignores the hang-up; never its harness's
+    /// shared server, nor what that started.
+    #[test]
+    fn stopping_an_agent_ends_everything_it_started_but_its_shared_server() {
+        let dir = std::env::temp_dir().join(format!("weft-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.display();
+        // Job control puts each background job in a process group of its own.
+        let mut pane = sh(&format!(
+            "set -m; sleep 300 & echo $! > {d}/own; \
+             sh -c 'trap \"\" HUP; sleep 300; :' & echo $! > {d}/deaf; \
+             sh -c 'trap \"\" HUP; sleep 300; :' app-server & echo $! > {d}/server"
+        ));
+        let pid = |name: &str| -> i32 {
+            std::fs::read_to_string(dir.join(name)).unwrap().trim().parse().unwrap()
+        };
+        let alive = |p: i32| unsafe { libc::kill(p, 0) == 0 };
+        let (own, deaf, server) = (pid("own"), pid("deaf"), pid("server"));
+        assert!(alive(own) && alive(deaf) && alive(server), "all started");
+
+        pane.stop_sparing(&["app-server".to_string()]);
+        let deadline = std::time::Instant::now() + GRACE * 3;
+        while (alive(own) || alive(deaf)) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // The server ignores the hang-up its shell passes on: only a kill
+        // would end it.
+        std::thread::sleep(GRACE + std::time::Duration::from_millis(300));
+        let (own_left, deaf_left, server_left) = (alive(own), alive(deaf), alive(server));
+        unsafe { libc::kill(server, libc::SIGKILL) };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!own_left, "a process in its own group ends");
+        assert!(!deaf_left, "one that ignores the hang-up is killed");
+        assert!(server_left, "its harness's shared server stays");
     }
 
     #[test]
