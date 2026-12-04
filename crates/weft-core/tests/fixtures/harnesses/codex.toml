@@ -131,6 +131,14 @@ on = [
   { method = "thread/status/changed", when = { "params.status.type" = "idle" },                      state = "turn_ended" },
   { method = "thread/status/changed", when = { "params.status.type" = "systemError" },               state = "turn_ended" },
 ]
+# Its server runs a session's turn on after the pane holding it closed, and
+# what the turn started with it (weft-team-stop-q01, Codex 0.166): Weft ends
+# it. A bare client hears no turn ids, so the newest turn is asked for first;
+# one already ended refuses the interrupt, which changes nothing.
+stop = [
+  { id = 2, method = "thread/turns/list", params = { threadId = "{session}", limit = 1 } },
+  { id = 3, method = "turn/interrupt", params = { threadId = "{session}", turnId = "{result.data.0.id}" } },
+]
 
 # Its own transcript, the rollout file (codex-cli 0.162.1, recorded in
 # HostLab). Read from what its screen drew (`event_msg` `item_completed`), not

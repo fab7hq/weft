@@ -1,6 +1,7 @@
 //! A harness file's `[listen]`: the event stream a harness's
-//! own server keeps, and what each message on it means to Weft. Weft only
-//! listens: it sends the table's hello and nothing else.
+//! own server keeps, and what each message on it means to Weft. Weft
+//! listens: it sends the table's hello, and its `stop` once it closes a pane
+//! whose session the server still runs.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,6 +28,11 @@ pub struct Listen {
     /// The dotted path of the session id in a message.
     pub session: String,
     pub on: Vec<Row>,
+    /// Sent in order on a connection of its own, after the hello, once Weft
+    /// closed a pane whose session the server runs: what ends that session's
+    /// turn. See [`Listen::stop_request`].
+    #[serde(default)]
+    pub stop: Vec<Value>,
 }
 
 /// One meaning: a message with this method, whose `when` fields match, puts
@@ -60,6 +66,35 @@ pub struct Heard {
 impl Listen {
     pub fn of(v: &Value) -> Option<Self> {
         serde_json::from_value(v.clone()).ok()
+    }
+
+    /// The `stop` request at `at`, filled in for `session`: a string
+    /// `"{session}"` is the session's id, and any other `"{path}"` the text
+    /// at that dotted path of the answer to the request before it. None when
+    /// a path holds no text: that request is not sent, nor any after it.
+    pub fn stop_request(&self, at: usize, session: &str, answer: Option<&Value>) -> Option<Value> {
+        fn fill(v: &Value, session: &str, answer: Option<&Value>) -> Option<Value> {
+            Some(match v {
+                Value::String(s) => match s.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                    Some("session") => Value::String(session.to_string()),
+                    Some(path) => {
+                        let text = crate::signal::value_at(answer?, path)?.as_str()?;
+                        Value::String(text.to_string())
+                    }
+                    None => v.clone(),
+                },
+                Value::Array(all) => Value::Array(
+                    all.iter().map(|v| fill(v, session, answer)).collect::<Option<_>>()?,
+                ),
+                Value::Object(map) => Value::Object(
+                    map.iter()
+                        .map(|(k, v)| Some((k.clone(), fill(v, session, answer)?)))
+                        .collect::<Option<_>>()?,
+                ),
+                other => other.clone(),
+            })
+        }
+        fill(self.stop.get(at)?, session, answer)
     }
 
     /// The session a message names and the state the first matching row
@@ -159,6 +194,32 @@ mod tests {
             None,
             "no session"
         );
+    }
+
+    /// A request names the session, and what the answer before it said; one
+    /// whose answer holds no such text is not sent.
+    #[test]
+    fn a_stop_request_is_filled_from_the_session_and_the_answer_before_it() {
+        let mut l = listen();
+        assert!(l.stop.is_empty(), "no stop unless the table names one");
+        l.stop = vec![
+            json!({"id": 2, "method": "turns", "params": {"threadId": "{session}", "limit": 1}}),
+            json!({"id": 3, "method": "interrupt", "params": {"threadId": "{session}", "turnId": "{result.data.0.id}"}}),
+        ];
+        assert_eq!(
+            l.stop_request(0, "t1", None),
+            Some(json!({"id": 2, "method": "turns", "params": {"threadId": "t1", "limit": 1}}))
+        );
+        let answer = json!({"id": 2, "result": {"data": [{"id": "u7", "status": "inProgress"}]}});
+        assert_eq!(
+            l.stop_request(1, "t1", Some(&answer)),
+            Some(
+                json!({"id": 3, "method": "interrupt", "params": {"threadId": "t1", "turnId": "u7"}})
+            )
+        );
+        let none = json!({"id": 2, "result": {"data": []}});
+        assert_eq!(l.stop_request(1, "t1", Some(&none)), None, "no turn");
+        assert_eq!(l.stop_request(2, "t1", Some(&answer)), None, "past the last");
     }
 
     #[test]

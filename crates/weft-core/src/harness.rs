@@ -461,6 +461,13 @@ mod tests {
         let added = title.added("[tui]\n").expect("the item added");
         assert!(added.contains("terminal_title = [\"activity\", \"project\", \"thread-id\"]"));
         let l = codex.listen.expect("a [listen]");
+        let ask = l.stop_request(0, "t1", None).expect("the newest turn asked for");
+        assert_eq!(ask["method"], "thread/turns/list");
+        assert_eq!(ask["params"]["threadId"], "t1");
+        let turns = serde_json::json!({"id": 2, "result": {"data": [{"id": "u7", "status": "inProgress"}]}});
+        let interrupt = l.stop_request(1, "t1", Some(&turns)).expect("the turn interrupted");
+        assert_eq!(interrupt["method"], "turn/interrupt");
+        assert_eq!(interrupt["params"], serde_json::json!({"threadId": "t1", "turnId": "u7"}));
         let said = |line: &str| {
             l.heard(&serde_json::from_str(line).unwrap()).map(|h| (h.session, h.state, h.workspace))
         };

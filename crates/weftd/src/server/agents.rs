@@ -644,8 +644,25 @@ impl Session {
         let Some(index) = p.index_of(pane) else { return };
         let mut slot = p.panes.remove(index);
         // Its harness's shared server serves other sessions: it stays.
-        let spare = p.harnesses.find(&slot.map.harness).map(|h| h.server_args.clone());
+        let harness = p.harnesses.find(&slot.map.harness);
+        let spare = harness.map(|h| h.server_args.clone());
         slot.pane.stop_sparing(&spare.unwrap_or_default());
+        // Its session's turn runs on in that server without its window: the
+        // harness file says how to end it.
+        let home = |h: &weft_core::harness::Harness| crate::harness::OnThisMachine::config_home(h);
+        let listen = harness.and_then(|h| Some((home(h), h.listen.clone()?)));
+        if let (Some((home, listen)), Some(session)) =
+            (listen, slot.map.session.clone().map(|b| b.session))
+            && !listen.stop.is_empty()
+        {
+            let socket = home.join(&listen.socket);
+            std::thread::spawn(move || {
+                let wait = std::time::Duration::from_secs(5);
+                if let Err(e) = crate::listen::stop(&socket, &listen, &session, wait) {
+                    eprintln!("weft: ending {session}'s turn: {e}");
+                }
+            });
+        }
         self.write_map(project);
         // A pane making a team, closed: the team stays as written.
         self.making_exited(project, pane);
