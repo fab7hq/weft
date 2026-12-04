@@ -651,11 +651,17 @@ impl Session {
             ..
         } = stepped;
         let pane = send.pane;
-        if let Some(running) = self.projects[at].weaves.iter_mut().find(|w| w.name == weave) {
-            running.compiling = running.compiling.saturating_sub(1);
-            if let Some(found) = running.items.iter_mut().find(|i| Some(&i.id) == item.as_ref()) {
-                found.in_flight = found.in_flight.saturating_sub(1);
+        let Some(running) = self.projects[at].weaves.iter_mut().find(|w| w.name == weave) else {
+            // Stopped while it was compiled: the team's panes are closed, and
+            // so is the one started for it. Nothing is typed.
+            if started {
+                self.close(at, pane);
             }
+            return Answer::No("not_running", format!("weave {weave} stopped"));
+        };
+        running.compiling = running.compiling.saturating_sub(1);
+        if let Some(found) = running.items.iter_mut().find(|i| Some(&i.id) == item.as_ref()) {
+            found.in_flight = found.in_flight.saturating_sub(1);
         }
         let ask = match compiled {
             Ok(ask) => ask,
@@ -1705,6 +1711,8 @@ impl Session {
                 }
             };
         let p = &self.projects[at];
+        let units = p.ledger.units();
+        let sealed = |id: &str| units.iter().any(|u| u.ask_id == id && u.sealed.is_some());
         let mut names: Vec<&String> = p.weave_shown.folders.keys().collect();
         names.extend(p.weaves.iter().map(|w| &w.name));
         names.sort();
@@ -1721,6 +1729,17 @@ impl Session {
                         if !kept[key].is_null() {
                             v[key] = kept[key].clone();
                         }
+                    }
+                }
+                // Work stands as the ledger and the team say: sealed once
+                // the person sealed it, running or not; stopped with its team.
+                let items = v["items"].as_object_mut().into_iter().flatten();
+                for (id, item) in items {
+                    let state = item["state"].as_str().unwrap_or_default();
+                    if state != "sealed" && sealed(id) {
+                        item["state"] = "sealed".into();
+                    } else if running.is_none() && matches!(state, "open" | "working") {
+                        item["state"] = "stopped".into();
                     }
                 }
                 v["draft"] = super::weave_make::is_draft(&p.root, name).into();
@@ -4040,6 +4059,45 @@ mod tests {
         };
         let more = d.lead_verb(lead, verb).unwrap();
         assert_eq!(more["state"], "sent", "the run goes on: {more}");
+    }
+
+    /// A stopped team's work says so: work it was on reads stopped, work
+    /// ready stays ready, and once the person seals it, it reads sealed.
+    #[test]
+    fn a_stopped_teams_work_reads_stopped_and_sealed_once_the_person_seals_it() {
+        let mut d = Daemon::with_weave(TEAM_MD);
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = |text: &str| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: text.into(),
+            build: None,
+        };
+        let on = d.lead_verb(lead, ask("Reply OK.")).unwrap()["item"].as_str().unwrap().to_string();
+        let done =
+            d.lead_verb(lead, ask("Reply DONE.")).unwrap()["item"].as_str().unwrap().to_string();
+        d.lead_verb(lead, WeaveVerb::Ready { item: done.clone(), text: "Done.".into() }).unwrap();
+        d.verb(WeaveVerb::Stop { folder: d.folder(), name: "demo".into() }).unwrap();
+
+        let status = |d: &mut Daemon| {
+            d.verb(WeaveVerb::Status { folder: d.folder(), name: "demo".into() }).unwrap()
+        };
+        let stopped = status(&mut d);
+        assert_eq!(stopped["items"][&on]["state"], "stopped", "{stopped}");
+        assert_eq!(stopped["items"][&done]["state"], "ready");
+
+        seal(&d, "accepted", None, None);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let sealed = loop {
+            let v = status(&mut d);
+            if v["items"][&done]["state"] == "sealed" || Instant::now() > deadline {
+                break v;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(sealed["items"][&done]["state"], "sealed", "{sealed}");
     }
 
     /// A team that ran when Weft stopped runs again once its project opens,

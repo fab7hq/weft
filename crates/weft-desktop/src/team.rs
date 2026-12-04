@@ -184,6 +184,8 @@ pub struct Work {
     pub said: Option<String>,
     /// When it started, as its row says it.
     pub when: String,
+    /// It waits for the person's Eval and no card offers it: its row does.
+    pub eval: bool,
 }
 
 /// A team, as its screens show it.
@@ -469,7 +471,8 @@ impl Team {
                     (word("team.done"), Tone::Teal, true)
                 }
                 "ready" => (word("team.waits_for_eval"), Tone::Amber, true),
-                "stopped" => (word("team.needs_you"), Tone::Amber, false),
+                // Its team stopped before it was ready: Start goes on with it.
+                "stopped" => (word("team.stopped"), Tone::Faint, false),
                 _ if asks_you => (word("team.needs_you"), Tone::Amber, false),
                 _ => (word("team.working"), Tone::Muted, false),
             };
@@ -492,6 +495,12 @@ impl Team {
                         tone,
                         said: (!said.is_empty()).then(|| said.join(" · ")),
                         when: said_at(at(i), now, zone),
+                        // Dismissing its card leaves its Eval on the row.
+                        eval: tone == Tone::Amber
+                            && state == "ready"
+                            && !cards
+                                .iter()
+                                .any(|c| c["kind"] == "ready" && c["item"] == id.as_str()),
                     },
                 ),
             );
@@ -953,6 +962,29 @@ mod tests {
         let mut none = delivery();
         none["cards"] = json!([]);
         assert!(!Team::of(&none, &titles, NOON, 0).dismiss_all, "nothing to dismiss");
+    }
+
+    #[test]
+    fn dismissing_ready_works_card_leaves_its_eval_on_its_row() {
+        let mut view = delivery();
+        view["team"]["auto_eval"] = false.into();
+        let eval = |v: &Value| -> Vec<bool> {
+            Team::of(v, &titles, NOON, 0).work.iter().map(|w| w.eval).collect()
+        };
+        assert_eq!(eval(&view), [false, false, false], "its card offers the Eval");
+        let cards = view["cards"].as_array_mut().unwrap();
+        cards.retain(|c| c["kind"] != "ready");
+        assert_eq!(eval(&view), [false, false, true], "dismissed, its row does");
+    }
+
+    #[test]
+    fn work_its_team_stopped_before_it_was_ready_reads_stopped() {
+        let mut view = delivery();
+        view["running"] = false.into();
+        view["items"]["ask_1"]["state"] = "stopped".into();
+        let team = Team::of(&view, &titles, NOON, 0);
+        let w = team.work.iter().find(|w| w.item == "ask_1").unwrap();
+        assert_eq!((w.status.as_str(), w.tone, w.eval), ("stopped", Tone::Faint, false));
     }
 
     #[test]

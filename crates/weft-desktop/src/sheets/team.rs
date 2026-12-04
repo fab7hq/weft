@@ -8,7 +8,7 @@ use std::path::Path;
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
-use crate::action::{Action, Focus, TeamAct, TeamSetting};
+use crate::action::{Action, Focus, SheetAct, TeamAct, TeamSetting};
 use crate::gpui::{Element, div, palette, svg_el, textarea_el};
 use crate::team::{Line, Row, RowAct, Rows, Standing, Start, Team, Tone, Under};
 use crate::team_lines::{Look, PAGE, PANEL};
@@ -345,7 +345,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     if !team.work.is_empty() {
         let mut list = Vec::new();
         for (i, w) in team.work.iter().enumerate() {
-            list.push(work_row(w));
+            list.push(work_row(project, w));
             let here = team.needs_you.iter().filter(|r| r.under == Some(Under::Work(i)));
             list.extend(here.map(|r| item(props, r, &[], 0.0).style("margin-left", "24px")));
         }
@@ -357,8 +357,12 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
 }
 
 /// A work: its title and what was last decided of it, how it stands over
-/// when it started.
-fn work_row(w: &crate::team::Work) -> Element {
+/// when it started; its Eval once no card offers it.
+fn work_row(project: &Path, w: &crate::team::Work) -> Element {
+    let eval = w.eval.then(|| {
+        let on = SheetAct::EvalWork { project: project.to_path_buf(), unit: w.item.clone() };
+        btn("btn Eval", word("act.eval"), on, true, false).style("align-self", "center")
+    });
     let main = div()
         .flex_1()
         .style("min-width", "0px")
@@ -384,6 +388,7 @@ fn work_row(w: &crate::team::Work) -> Element {
         .pad(9, 14)
         .font_size(14)
         .child(main)
+        .children(eval)
         .child(right)
 }
 

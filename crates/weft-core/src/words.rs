@@ -39,7 +39,6 @@ pub const WORDS: &[(&str, &str)] = &[
     ("tree.eval", "Eval {n}"),
     ("tree.judging", "not read yet"),
     ("tree.sealed_earlier", "{n} sealed earlier"),
-    ("tree.done", "Done · {n}"),
     // Done: every sealed unit of a project, in the sidebar.
     ("done.title", "Done"),
     ("done.search", "Title, harness, decision or reason"),

@@ -327,16 +327,18 @@ pub fn render_tree(props: &TreeProps) -> Element {
             });
             tree_el = tree_el.child(render_work_row(root, w, selected, doing, of_team));
         }
-        // Done is one click away once anything is sealed.
-        if proj.work.sealed > 0 {
+        if proj.work.earlier > 0 {
             let selected =
                 props.selection == Some(&TreeSelection::SealedEarlier { project: root.clone() });
             tree_el = tree_el.child(
-                row("row done", 36, 32, selected)
+                row("row sealed earlier", 36, 32, selected)
                     .on_click(TreeAct::OpenDone(root.to_path_buf()))
                     .child(div().font_size(12).color(palette::BLUE_BORDER).text(format!(
                         "{} ›",
-                        words::fill("tree.done", &[("n", &proj.work.sealed.to_string())])
+                        words::fill(
+                            "tree.sealed_earlier",
+                            &[("n", &proj.work.earlier.to_string())]
+                        )
                     ))),
             );
         }
@@ -1021,6 +1023,8 @@ fn render_work_row(
     };
     let mark = of_team.map(|(_, work)| match work.tone {
         crate::team::Tone::Amber => ("■", palette::AMBER),
+        // Its team stopped before it was ready.
+        crate::team::Tone::Faint => ("○", palette::DIM),
         _ => ("●", palette::TEAL),
     });
     let by = of_team.map_or(w.harness.as_str(), |(team, _)| team);

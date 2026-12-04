@@ -1345,18 +1345,12 @@ fn a_projects_git_note_is_turned_on_in_one_dialog() {
     assert_eq!(calls, [("project".to_string(), key, None)], "off asks nothing");
 }
 
-/// "Done · n ›" ends WORK once anything is sealed, n every sealed unit, and
-/// turns the sidebar into Done: every sealed unit, the search narrowing it by
-/// its words, a row opening its unit on the right, and ‹ going back to the tree.
+/// "n sealed earlier ›" turns the sidebar into Done: every sealed unit, the
+/// search narrowing it by its words, a row opening its unit on the right, and
+/// ‹ going back to the tree.
 #[test]
 fn sealed_work_is_found_in_done_in_the_sidebar() {
     let (_tmp, mut app) = sample_app(false);
-    let dom = app.render();
-    let done = dom.find_layer("row done").expect("Done ends WORK");
-    let sealed = app.client(&weft()).unwrap().work.units.iter().filter(|u| u.sealed()).count();
-    assert!(sealed > 0);
-    assert_eq!(done.all_text(), format!("Done · {sealed} ›"));
-    assert_eq!(done.action, Some(TreeAct::OpenDone(weft()).into()));
     app.dispatch(TreeAct::OpenDone(weft()));
     let side = |app: &mut WeftDesktopApp| {
         app.render().find_layer("sidebar Done").map(|l| l.all_text()).unwrap_or_default()
@@ -2732,6 +2726,17 @@ pub(crate) fn answer_view(
     assert!(matches!(call, Call::Read { ref unit, .. } if unit == "evl_3"));
     wire.answer(id, serde_json::to_value(view).unwrap());
     pumped(app, |a| !a.clients[0].owes_any(|t| matches!(t, Then::EvalView { .. })));
+}
+
+/// Sealed work is not sealed again: its Eval view offers no Seal….
+#[test]
+fn a_sealed_evals_view_offers_no_seal() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    open_view(&mut app, &mut wire, &an_eval_view());
+    assert!(app.render().find_layer("sheet EvalView").unwrap().find_layer("btn Seal").is_some());
+    app.clients[0].work.record.seals = vec![seal("sel_4", 4, Some("evl_3"))];
+    let sheet = app.render().find_layer("sheet EvalView").unwrap().clone();
+    assert!(sheet.find_layer("btn Seal").is_none(), "{}", sheet.all_text());
 }
 
 #[test]

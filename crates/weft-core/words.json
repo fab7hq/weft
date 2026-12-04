@@ -725,7 +725,6 @@
   "title.needs_you": "needs you",
   "tree.agents": "AGENTS",
   "tree.commit_how": "commit once",
-  "tree.done": "Done · {n}",
   "tree.earlier": "{n} earlier sessions",
   "tree.earlier_more": "Show {n} more",
   "tree.earlier_one": "1 earlier session",

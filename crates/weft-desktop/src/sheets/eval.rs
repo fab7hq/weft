@@ -756,13 +756,18 @@ pub(super) fn render_view(
         }
     };
     let close = crate::ui::close_button();
+    // Sealed work is not sealed again: no Seal… under it.
+    let sealed =
+        client.and_then(|c| weft_core::work::sealed_already(&c.work.record, eval_id)).is_some();
     let act = if runs {
         let stop = SheetAct::StopEval { project: project.to_path_buf(), eval: eval_id.to_string() };
         let said = word("dialog.stop_eval.go");
-        button(format!("btn {said}"), said, stop, Tone::Plain, Size::Sheet)
+        Some(button(format!("btn {said}"), said, stop, Tone::Plain, Size::Sheet))
+    } else if sealed {
+        None
     } else {
         let seal = SheetAct::Seal { project: project.to_path_buf(), eval: eval_id.to_string() };
-        button("btn Seal", seal_said(), seal, Tone::Primary, Size::Sheet)
+        Some(button("btn Seal", seal_said(), seal, Tone::Primary, Size::Sheet))
     };
     let foot = div()
         .self_stretch()
@@ -773,6 +778,6 @@ pub(super) fn render_view(
         .border_top(palette::LINE)
         .child(close)
         .child(div().flex_1())
-        .child(act);
+        .children(act);
     div().layer("sheet EvalView").flex_1().self_stretch().flex_col().child(panes).child(foot)
 }
