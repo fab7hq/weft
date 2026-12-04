@@ -171,6 +171,8 @@ pub enum BarAct {
     },
     /// An answer to the Seal's question shown: picked, never sent.
     SealAnswer(String),
+    /// One of the readings of the question shown, picked as the person's words.
+    SealReading(usize),
     /// On to the Seal's next question, or to its review after the last.
     SealNext,
     SealBack,

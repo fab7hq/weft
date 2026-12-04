@@ -63,6 +63,35 @@ pub(crate) fn many_questions(app: &mut WeftDesktopApp, wire: &mut Wire) {
     open_seal(app, wire, json!({"questions": questions, "eval": "evl_3"}));
 }
 
+/// A real Eval's questions: each asks what the person meant, with the two
+/// ways the question reader read their words.
+fn meant() -> Value {
+    json!({"questions": [
+        {"id": "q1", "ask": "what_did_you_mean",
+         "behaviour": "The initial critique of the four game concepts is not saved in the project alongside the research report and revised concepts.",
+         "quote": "Done when you hand back specific flaws per concept.",
+         "readings": [
+             "Handing back the initial critique in conversation was enough, without saving it in the project.",
+             "The initial critique listing each concept's flaws and suggested scope cuts needed to be saved as a permanent document in the project."
+         ]},
+        {"id": "q2", "ask": "what_did_you_mean",
+         "behaviour": "There is no step-by-step record showing whether project documents stayed untouched during the initial concept review.",
+         "readings": ["Avoiding edits was enough.", "A saved per-step log was needed."]}
+    ], "eval": "evl_3"})
+}
+
+const LONG_WORDS: &str = "cannot enforce the read-only files, focus on the final result only, and keep every later review of this project the same way";
+
+/// The Seal on `meant`'s questions, the first answered by its second
+/// reading, the second in long words of the person's own, on the review.
+pub(crate) fn long_answers(app: &mut WeftDesktopApp, wire: &mut Wire) {
+    open_seal(app, wire, meant());
+    app.dispatch(BarAct::SealReading(1));
+    app.dispatch(BarAct::SealNext);
+    app.seal_words.paste(LONG_WORDS);
+    app.dispatch(BarAct::SealNext);
+}
+
 /// The Seal opened on work whose Eval asked nothing: today's dialog.
 pub(crate) fn no_questions(app: &mut WeftDesktopApp, wire: &mut Wire) {
     open_seal(app, wire, json!({"questions": [], "eval": "evl_3"}));
@@ -445,4 +474,45 @@ fn a_question_asked_for_the_first_time_keeps_its_why() {
         "You weren't sure last time, so it's asked again."
     );
     assert!(d.find_layer("the rule").is_none() && d.find_layer("changed since").is_none());
+}
+
+#[test]
+fn what_the_person_meant_offers_each_reading_and_sends_the_one_picked_as_their_words() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    open_seal(&mut app, &mut wire, meant());
+    let d = dialog(&app);
+    let readings = meant()["questions"][0]["readings"].clone();
+    for n in 0..2 {
+        let row = d.find_layer(&format!("answer reading {n}")).expect("each reading is an answer");
+        assert_eq!(row.all_text(), format!("● {}", readings[n].as_str().unwrap()));
+        assert_eq!(row.aria_selected, Some(false));
+    }
+    assert!(d.find_layer("answer words").is_some() && d.find_layer("answer not_sure").is_some());
+    assert!(d.find_layer("btn Next").unwrap().action.is_none());
+
+    app.dispatch(BarAct::SealReading(1));
+    assert!(wire.calls().is_empty(), "a reading picked sends nothing");
+    let d = dialog(&app);
+    assert_eq!(d.find_layer("answer reading 1").unwrap().aria_selected, Some(true));
+    assert_eq!(d.find_layer("answer not_sure").unwrap().aria_selected, Some(false));
+    assert!(d.find_layer("btn Next").unwrap().action.is_some(), "a reading is an answer");
+    app.dispatch(BarAct::SealNext);
+    app.seal_words.paste(LONG_WORDS);
+    app.dispatch(BarAct::SealNext);
+    let pill = dialog(&app).find_layer("answer pill 0").unwrap().clone();
+    assert!(pill.all_text().contains(readings[1].as_str().unwrap()));
+
+    // Back to it from the review: the reading still picked, the field empty.
+    app.dispatch(BarAct::SealChange(0));
+    assert_eq!(dialog(&app).find_layer("answer reading 1").unwrap().aria_selected, Some(true));
+    assert_eq!(app.seal_words.text(), "");
+    app.dispatch(BarAct::SealNext);
+    assert_eq!(app.seal_words.text(), LONG_WORDS, "typed words come back");
+    app.dispatch(BarAct::SealNext);
+
+    let seal = dialog(&app).find_layer("btn Seal").expect("Seal").clone();
+    app.dispatch(seal.action.clone().unwrap());
+    let answers = seals(&mut wire)[0].1.clone().unwrap().answers.unwrap();
+    let said: Vec<_> = answers.iter().map(|a| (a.answer.as_str(), a.words.as_deref())).collect();
+    assert_eq!(said, [("words", readings[1].as_str()), ("words", Some(LONG_WORDS))]);
 }

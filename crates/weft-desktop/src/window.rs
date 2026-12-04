@@ -3048,6 +3048,30 @@ mod tests {
         });
     }
 
+    /// The Seal's review with answers longer than their column: each wraps
+    /// beside its question, never over it.
+    #[test]
+    fn a_long_answer_stays_beside_its_question_in_the_seals_review() {
+        windowed(|cx| {
+            let (_tmp, shared, _view, mut wire, cx) = opened_view(cx);
+            {
+                let mut g = shared.lock().unwrap();
+                crate::app::seal_tests::long_answers(&mut g.app, &mut wire);
+                g.dirty = true;
+            }
+            for (text, pill, change) in [
+                ("review text 0", "answer pill 0", "btn Change 0"),
+                ("review text 1", "answer pill 1", "btn Change 1"),
+            ] {
+                let (text, pill, change) =
+                    (laid_out(cx, text), laid_out(cx, pill), laid_out(cx, change));
+                assert!(text.right() <= pill.left(), "{text:?} ends before {pill:?}");
+                assert!(pill.right() <= change.left(), "{pill:?} ends before {change:?}");
+                assert!(change.right() <= px(960.0), "{change:?} inside the window");
+            }
+        });
+    }
+
     /// Each child of a scrolling column keeps its height, one clipped with
     /// `overflow: hidden` among them; one that says its own shrink keeps it,
     /// and a column that does not scroll squeezes as before.

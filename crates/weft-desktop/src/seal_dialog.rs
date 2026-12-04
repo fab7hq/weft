@@ -120,9 +120,35 @@ fn question(props: &SealProps, a: &Answering, q: &Question) -> Element {
     let done = QUESTION_WIDTH * (a.at as u32 + 1) / n.max(1);
     let given = a.given[a.at].as_ref();
     let typed = q.answers().contains(&"words") && !props.words.trim().is_empty();
-    // Typed words are the answer; Not sure only while nothing is typed.
-    let picked = |answer: &str| !typed && given.is_some_and(|g| g.answer == answer);
-    let ready = typed || given.is_some_and(|g| g.answer != "words");
+    let reading = q.is_reading(given);
+    // Typed words are the answer; a reading or Not sure only while nothing is typed.
+    let picked = |answer: &str| !typed && !reading && given.is_some_and(|g| g.answer == answer);
+    let ready = typed || reading || given.is_some_and(|g| g.answer != "words");
+
+    // A reading is a sentence: it wraps inside its row.
+    let readings = q.readings();
+    let reading_row = |(n, r): (usize, &String)| -> Element {
+        let (fill, _, _) = tone(answer_tone("words"));
+        let on = !typed && reading && given.and_then(|g| g.words.as_deref()) == Some(r.as_str());
+        div()
+            .layer(format!("answer reading {n}"))
+            .on_click(BarAct::SealReading(n))
+            .aria_selected(on)
+            .self_stretch()
+            .flex_row()
+            .items_center()
+            .gap(12)
+            .style("min-height", "48px")
+            .pad(12, 18)
+            .bg(if on { fill } else { palette::SURFACE })
+            .border(if on { fill } else { palette::LINE })
+            .font_size(14)
+            .font_weight(if on { 600 } else { 400 })
+            .color(if on { palette::CANVAS } else { palette::TEXT })
+            .child(dot(if on { palette::CANVAS } else { fill }, 10))
+            .child(div().flex_1().style("min-width", "0").text(r.clone()))
+            .children(on.then(|| span("✓")))
+    };
 
     let answer = |answer: &str| -> Element {
         let (fill, _, _) = tone(answer_tone(answer));
@@ -234,6 +260,7 @@ fn question(props: &SealProps, a: &Answering, q: &Question) -> Element {
                 .self_stretch()
                 .flex_col()
                 .gap(8)
+                .children(readings.iter().enumerate().map(reading_row))
                 .children(q.answers().iter().map(|a| answer(a))),
         )
         .child(gap(40))
@@ -264,19 +291,24 @@ fn review(props: &SealProps, a: &Answering) -> Element {
         let (answer, words) =
             g.as_ref().map_or(("not_sure", None), |g| (g.answer.as_str(), g.words.as_deref()));
         let (_, text, ground) = tone(answer_tone(answer));
+        // Words of any length wrap inside the answer's column, never over the question.
         let pill = div()
             .layer(format!("answer pill {i}"))
             .flex_row()
             .items_center()
             .gap(6)
             .pad(2, 10)
+            .style("min-width", "0")
+            .style("flex-shrink", "1")
             .bg(ground)
             .border(text)
             .font_size(14)
             .font_weight(600)
             .color(text)
             .child(dot(text, 8))
-            .child(span(said(answer, words)));
+            .child(
+                div().style("min-width", "0").style("flex-shrink", "1").text(said(answer, words)),
+            );
         div()
             .layer(format!("review {i}"))
             .self_stretch()
@@ -287,6 +319,7 @@ fn review(props: &SealProps, a: &Answering) -> Element {
             .border_bottom(palette::LINE)
             .child(
                 div()
+                    .layer(format!("review text {i}"))
                     .flex_1()
                     .flex_col()
                     .style("min-width", "0px")
@@ -306,6 +339,7 @@ fn review(props: &SealProps, a: &Answering) -> Element {
                     .child(pill)
                     .child(
                         span(word("seal.q.change"))
+                            .shrink_0()
                             .layer(format!("btn Change {i}"))
                             .on_click(BarAct::SealChange(i))
                             .font_size(14)

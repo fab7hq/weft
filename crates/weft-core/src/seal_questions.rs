@@ -61,6 +61,10 @@ pub struct Question {
     /// The rules of the project it goes against.
     #[serde(default)]
     pub rules: Vec<QuestionRule>,
+    /// For `what_did_you_mean`: the ways the person's words can be read,
+    /// each one an answer.
+    #[serde(default)]
+    pub readings: Option<Vec<String>>,
 }
 
 impl Question {
@@ -72,6 +76,27 @@ impl Question {
             "still_want" => &["now", "later", "drop", "not_sure"],
             _ => &["words", "not_sure"],
         }
+    }
+
+    /// The readings a `what_did_you_mean` offers as answers, before the
+    /// person's own words; picked, one is sent as their words.
+    pub fn readings(&self) -> Vec<String> {
+        if self.ask != "what_did_you_mean" {
+            return Vec::new();
+        }
+        self.readings
+            .iter()
+            .flatten()
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
+            .collect()
+    }
+
+    /// Whether an answer given is one of its readings, picked rather than
+    /// typed.
+    pub fn is_reading(&self, g: Option<&Given>) -> bool {
+        g.and_then(|g| (g.answer == "words").then_some(g.words.as_deref()).flatten())
+            .is_some_and(|w| self.readings().iter().any(|r| r == w))
     }
 
     /// What it asks: `Did you want this?`, `Still want it?` or `What did you
@@ -420,5 +445,28 @@ mod tests {
         assert_eq!(q("q", "did_you_want").label(), "Did you want this?");
         assert_eq!(q("q", "still_want").label(), "Still want it?");
         assert_eq!(q("q", "what_did_you_mean").label(), "What did you mean?");
+    }
+
+    #[test]
+    fn what_the_person_meant_offers_each_reading_sent_as_their_words() {
+        let parsed: Question = serde_json::from_value(serde_json::json!({
+            "id": "q1", "ask": "what_did_you_mean", "behaviour": "b",
+            "quote": "Change nothing.", "readings": [" Only no edits. ", "", "A saved log too."]
+        }))
+        .unwrap();
+        assert_eq!(parsed.readings(), ["Only no edits.", "A saved log too."]);
+        let mut a = Answering::new(vec![parsed]);
+        assert!(a.answer("words", Some("A saved log too."), 700));
+        assert!(a.questions[0].is_reading(a.given[0].as_ref()));
+        assert!(a.answer("words", Some("my own"), 800));
+        assert!(!a.questions[0].is_reading(a.given[0].as_ref()), "typed, not picked");
+        // Null readings, and readings on another kind of question, offer none.
+        let none: Question = serde_json::from_value(serde_json::json!({
+            "id": "q2", "ask": "what_did_you_mean", "behaviour": "b", "readings": null
+        }))
+        .unwrap();
+        assert!(none.readings().is_empty());
+        let other = Question { readings: Some(vec!["x".into()]), ..q("q3", "did_you_want") };
+        assert!(other.readings().is_empty());
     }
 }

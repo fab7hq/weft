@@ -450,8 +450,10 @@ impl WeftDesktopApp {
         };
         a.shown = std::time::Instant::now();
         let at = a.answering.at;
-        let words = a.answering.shown().filter(|q| q.answers().contains(&"words")).map(|_| {
-            a.answering.given[at].as_ref().and_then(|g| g.words.clone()).unwrap_or_default()
+        let given = a.answering.given.get(at).and_then(Option::as_ref);
+        // A reading picked stays picked, its field empty.
+        let words = a.answering.shown().filter(|q| q.answers().contains(&"words")).map(|q| {
+            given.filter(|_| !q.is_reading(given)).and_then(|g| g.words.clone()).unwrap_or_default()
         });
         match words {
             Some(w) => {
@@ -541,6 +543,17 @@ impl WeftDesktopApp {
                     }
                 }
             }
+            BarAct::SealReading(n) => {
+                if let Some((a, words)) = self.seal_asking_mut() {
+                    let ms = a.shown.elapsed().as_millis() as u64;
+                    let reading = a.answering.shown().and_then(|q| q.readings().get(n).cloned());
+                    if let Some(r) = reading
+                        && a.answering.answer("words", Some(&r), ms)
+                    {
+                        words.set_text("");
+                    }
+                }
+            }
             BarAct::SealNext => {
                 let moved = self.seal_asking_mut().is_some_and(|(a, words)| {
                     let ms = a.shown.elapsed().as_millis() as u64;
@@ -551,10 +564,9 @@ impl WeftDesktopApp {
                         let typed = words.text().trim().to_string();
                         if !typed.is_empty() {
                             a.answering.answer("words", Some(&typed), ms);
-                        } else if a.answering.given[at]
-                            .as_ref()
-                            .is_some_and(|g| g.answer == "words")
-                        {
+                        } else if a.answering.given[at].as_ref().is_some_and(|g| {
+                            g.answer == "words" && !a.answering.questions[at].is_reading(Some(g))
+                        }) {
                             // Words taken back: the question waits for an answer again.
                             a.answering.given[at] = None;
                         }
