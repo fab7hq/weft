@@ -30,9 +30,12 @@ pub struct Listen {
     pub on: Vec<Row>,
     /// Sent in order on a connection of its own, after the hello, once Weft
     /// closed a pane whose session the server runs: what ends that session's
-    /// turn. See [`Listen::stop_request`].
+    /// turn and what it started. See [`Listen::stop_request`].
     #[serde(default)]
     pub stop: Vec<Value>,
+    /// The hello of `stop`'s connection, when not the stream's.
+    #[serde(default)]
+    pub stop_hello: Vec<Value>,
 }
 
 /// One meaning: a message with this method, whose `when` fields match, puts
@@ -71,7 +74,7 @@ impl Listen {
     /// The `stop` request at `at`, filled in for `session`: a string
     /// `"{session}"` is the session's id, and any other `"{path}"` the text
     /// at that dotted path of the answer to the request before it. None when
-    /// a path holds no text: that request is not sent, nor any after it.
+    /// a path holds no text: that request is not sent.
     pub fn stop_request(&self, at: usize, session: &str, answer: Option<&Value>) -> Option<Value> {
         fn fill(v: &Value, session: &str, answer: Option<&Value>) -> Option<Value> {
             Some(match v {
@@ -219,6 +222,8 @@ mod tests {
         );
         let none = json!({"id": 2, "result": {"data": []}});
         assert_eq!(l.stop_request(1, "t1", Some(&none)), None, "no turn");
+        let refused = json!({"id": 2, "error": {"message": "no"}});
+        assert_eq!(l.stop_request(1, "t1", Some(&refused)), None, "a refusal");
         assert_eq!(l.stop_request(2, "t1", Some(&answer)), None, "past the last");
     }
 

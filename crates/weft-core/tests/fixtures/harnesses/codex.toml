@@ -132,12 +132,19 @@ on = [
   { method = "thread/status/changed", when = { "params.status.type" = "systemError" },               state = "turn_ended" },
 ]
 # Its server runs a session's turn on after the pane holding it closed, and
-# what the turn started with it (weft-team-stop-q01, Codex 0.166): Weft ends
-# it. A bare client hears no turn ids, so the newest turn is asked for first;
-# one already ended refuses the interrupt, which changes nothing.
+# the commands it left in background terminals run on after the turn
+# (weft-team-stop-q01 and q02, Codex 0.166): Weft ends both. The terminals are
+# its experimental API, which a connection takes up in its hello. A bare
+# client hears no turn ids, so the newest turn is asked for; one already ended
+# refuses the interrupt, which changes nothing.
+stop_hello = [
+  { id = 1, method = "initialize", params = { clientInfo = { name = "weft", version = "1" }, capabilities = { experimentalApi = true } } },
+  { method = "initialized" },
+]
 stop = [
-  { id = 2, method = "thread/turns/list", params = { threadId = "{session}", limit = 1 } },
-  { id = 3, method = "turn/interrupt", params = { threadId = "{session}", turnId = "{result.data.0.id}" } },
+  { id = 2, method = "thread/backgroundTerminals/clean", params = { threadId = "{session}" } },
+  { id = 3, method = "thread/turns/list", params = { threadId = "{session}", limit = 1 } },
+  { id = 4, method = "turn/interrupt", params = { threadId = "{session}", turnId = "{result.data.0.id}" } },
 ]
 
 # Its own transcript, the rollout file (codex-cli 0.162.1, recorded in
