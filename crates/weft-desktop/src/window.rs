@@ -2906,6 +2906,53 @@ mod tests {
         });
     }
 
+    /// Settings take the pane's whole width, and the Rules preview keeps
+    /// its picks, its count and Show inside its box.
+    #[test]
+    fn settings_fill_the_pane_and_the_rules_preview_stays_in_its_box() {
+        use crate::action::SettingsTab;
+        use crate::app::ActiveSheet;
+        windowed(|cx| {
+            let (_tmp, shared, _view, _wire, cx) = opened_view(cx);
+            {
+                let mut g = shared.lock().unwrap();
+                g.app.state.settings.advanced = true;
+                g.app.preview = ["agy".into(), "native_plan".into(), "implement".into()];
+                g.app.clients[0].read.insert(
+                    crate::daemon::Then::Preview { unit: "agy|native_plan|implement".into() },
+                    serde_json::json!({"text": "Rules:\n- a rule", "kept": 63}),
+                );
+                g.app.clients[0].read.insert(
+                    crate::daemon::Then::Rules { project: false },
+                    serde_json::json!({"domains": [], "catalogs": [
+                        {"catalog": "practices/software-development",
+                         "entries": [{"id": "r1", "text": "A rule.", "source": "shipped"}]}]}),
+                );
+                g.app.active_sheet = Some(ActiveSheet::Settings { tab: SettingsTab::Rules });
+                g.dirty = true;
+            }
+            // A wide window: the section takes the whole pane, less its padding.
+            cx.simulate_resize(size(px(1600.0), px(900.0)));
+            for _ in 0..2 {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+            }
+            let at = |cx: &mut VisualTestContext, name: &'static str| {
+                cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} was not drawn"))
+            };
+            let (body, section) = (at(cx, "sheet body"), at(cx, "settings section Rules"));
+            assert!(
+                section.size.width >= body.size.width - px(49.0),
+                "{section:?} takes {body:?}'s width"
+            );
+            let preview = laid_out(cx, "preview");
+            for inside in ["preview kept", "show preview", "preview pick 2"] {
+                let b = laid_out(cx, inside);
+                assert!(b.right() <= preview.right(), "{inside} {b:?} inside {preview:?}");
+            }
+        });
+    }
+
     /// The dialogs over the window, each with more than a short window
     /// holds, by the scroll each has: the Seal's, an Eval's with many
     /// findings, an Ask's long prompt. Each of their scrolls ends inside the

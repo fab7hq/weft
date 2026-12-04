@@ -3994,7 +3994,7 @@ fn a_project_s_own_settings_list_what_differs_and_reset_it() {
     );
     // Its rules as this project has them, and every project's beside them.
     let rules = |tier: &str| {
-        json!({"domains": [], "catalogs": [{"catalog": base, "render": {"core_cap": 5}, "entries": [
+        json!({"domains": [], "catalogs": [{"catalog": base, "entries": [
         {"id": "practice.kiss", "label": "KISS", "tier": tier, "source": "weft-project"},
         {"id": "practice.yagni", "label": "YAGNI", "tier": "core", "source": "shipped"}]}]})
     };
@@ -4037,9 +4037,6 @@ fn a_project_s_own_settings_list_what_differs_and_reset_it() {
     let list = dom.find_layer("choices add").expect("what can be set here");
     assert!(list.find_layer("choice Ask").is_some() && list.find_layer("choice Seal").is_some());
     assert!(list.find_layer("choice RingFrame · YAGNI").is_some(), "a rule not set here");
-    assert!(
-        list.find_layer(&format!("choice {}", words::word("desktop.settings.core_cap"))).is_some()
-    );
     assert!(list.find_layer("choice Turbo").is_none(), "Turbo is every project's only");
 }
 
@@ -4201,20 +4198,17 @@ fn rules_show_and_write_each_change_as_ringframe_reads_it() {
     );
     wire.answer(id, json!({
         "domains": [{"domain": "software-development", "base": true}, {"domain": "autonomous-trading", "base": false, "description": "Trading"}],
-        "catalogs": [{"catalog": base, "render": {"core_cap": 5}, "entries": [
+        "catalogs": [{"catalog": base, "entries": [
             {"id": "practice.kiss", "label": "KISS", "text": "Keep it simple.", "tier": "core", "enabled": false, "source": "weft", "applies_to": ["implement"]},
             {"id": "practice.yagni", "label": "YAGNI", "text": "Only what is needed.", "tier": "core", "source": "shipped"}]}],
         "judges": {"deny": ["Push to any remote."], "from": "default"}}));
     let (id, call) = wire.call();
     assert!(matches!(call, Call::Read { ref what, ref unit, .. }
         if what == "preview" && unit == "antigravity|native_plan|implement"));
-    wire.answer(id, json!({"text": "Rules:\n- KISS: Keep it simple.\n", "kept": 5, "left_out": 2}));
+    wire.answer(id, json!({"text": "Rules:\n- KISS: Keep it simple.\n", "kept": 5}));
     pumped(&mut app, |a| a.clients[0].read.len() == 2);
     let dom = app.render();
-    assert_eq!(
-        dom.find_layer("preview kept").unwrap().all_text(),
-        "5 core rules kept · 2 left out by the cap"
-    );
+    assert_eq!(dom.find_layer("preview kept").unwrap().all_text(), "5 rules");
     assert!(dom.find_layer("preview text").is_none(), "the text waits for Show");
     assert!(dom.find_layer("deny 0").is_none(), "in Eval");
     let kiss = dom.find_layer("rule practice.kiss").expect("KISS");

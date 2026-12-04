@@ -178,33 +178,6 @@ pub(super) fn ringframe_rows(props: &SheetProps, project: &Path) -> Vec<Element>
     let key = |parts: &[&str]| parts.iter().map(|p| p.to_string()).collect::<Vec<_>>();
     let mut rows = Vec::new();
 
-    let cap_key = key(&["ringframe", "deltas", BASE, "render", "core_cap"]);
-    let cap_dotted = cap_key.join(".");
-    if !mine["deltas"][BASE]["render"]["core_cap"].is_null()
-        || props.choice == Some(cap_dotted.as_str())
-    {
-        let options = (1..=9)
-            .map(|n| {
-                (
-                    n.to_string(),
-                    SheetAct::Choose {
-                        project: Some(project.to_path_buf()),
-                        key: cap_key.clone(),
-                        value: Some(json!(n)),
-                    },
-                )
-            })
-            .collect();
-        rows.push(ring_row(
-            props,
-            "ringframe.core_cap",
-            word("desktop.settings.core_cap").to_string(),
-            every["render"]["core_cap"].as_u64().unwrap_or(5).to_string(),
-            here["render"]["core_cap"].as_u64().unwrap_or(5).to_string(),
-            (cap_key, project),
-            options,
-        ));
-    }
     let set_here: Vec<String> = mine["deltas"][BASE]["entries"]
         .as_array()
         .into_iter()
@@ -267,18 +240,12 @@ pub(super) fn ringframe_rows(props: &SheetProps, project: &Path) -> Vec<Element>
     rows
 }
 
-/// What can be added here from RingFrame: the cap, and each rule not set.
+/// What can be added here from RingFrame: each rule not set.
 pub(super) fn ringframe_addable(props: &SheetProps, project: &Path) -> Vec<(String, Vec<String>)> {
     use crate::daemon::Then;
     const BASE: &str = "practices/software-development";
     let mine = now(props, Some(project), &["ringframe"]);
     let mut out = Vec::new();
-    if mine["deltas"][BASE]["render"]["core_cap"].is_null() {
-        out.push((
-            word("desktop.settings.core_cap").to_string(),
-            ["ringframe", "deltas", BASE, "render", "core_cap"].map(String::from).to_vec(),
-        ));
-    }
     let rules = props.client(project).and_then(|c| c.read.get(&Then::Rules { project: true }));
     let set: Vec<&str> = mine["deltas"][BASE]["entries"]
         .as_array()

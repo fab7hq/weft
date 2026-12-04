@@ -127,14 +127,13 @@ fn line(layer: impl Into<String>, label: &str, what: &str) -> Element {
 
 /// Rules: what the person works on, and each practice's rules, switched on
 /// and off; a practice opens its rules in place. Advanced settings adds the
-/// core rules per phase, each rule's tier and Edit, and the preview.
+/// each rule's tier and Edit, and the preview.
 pub(super) fn render(props: &SheetProps) -> Element {
     let Some(rules) = rules_read(props) else {
         return div().self_stretch().flex_col().pad(12, 0).child(rules_waiting(props));
     };
     let layer = layer_of(props);
     let catalogs = rules["catalogs"].as_array().cloned().unwrap_or_default();
-    let base = catalogs.iter().find(|c| c["catalog"] == BASE).cloned().unwrap_or(Value::Null);
     let mut body = div()
         .self_stretch()
         .flex_col()
@@ -170,44 +169,6 @@ pub(super) fn render(props: &SheetProps) -> Element {
                     value,
                 })
                 .child(toggle(on, false)),
-        );
-    }
-    if props.advanced {
-        // The core rules per phase: the base practice's cap.
-        let cap_key = key(&["ringframe", "deltas", BASE, "render", "core_cap"]);
-        let cap = base["render"]["core_cap"].as_u64().unwrap_or(5);
-        let dotted = cap_key.join(".");
-        let options: Vec<(String, SheetAct)> = (1..=9)
-            .map(|n| {
-                let act =
-                    SheetAct::Choose { project: None, key: cap_key.clone(), value: Some(json!(n)) };
-                (n.to_string(), act)
-            })
-            .collect();
-        body = body.child(group(word("settings.rules.cap"), true, None)).child(
-            div()
-                .layer("setting Core rules per phase")
-                .self_stretch()
-                .flex_col()
-                .child(
-                    line(
-                        "core cap",
-                        word("desktop.settings.core_cap"),
-                        word("desktop.settings.core_cap_what"),
-                    )
-                    .child(
-                        div()
-                            .layer("setting value")
-                            .on_click(SheetAct::OpenChoice(cap_key.clone()))
-                            .w(70)
-                            .pad(6, 10)
-                            .bg(palette::SURFACE_ALT)
-                            .border(palette::LINE)
-                            .font_size(13)
-                            .text(format!("{cap} ▾")),
-                    ),
-                )
-                .children(choices(props, &dotted, options)),
         );
     }
     // The rules of the base practice, then of each practice turned on here.
@@ -583,6 +544,8 @@ fn preview(props: &SheetProps) -> Element {
             div()
                 .self_stretch()
                 .flex_row()
+                // A narrow pane: the count and Show go on the next line, inside the box.
+                .style("flex-wrap", "wrap")
                 .gap(10)
                 .pad(8, 14)
                 .items_start()
@@ -593,10 +556,12 @@ fn preview(props: &SheetProps) -> Element {
                 .child(div().flex_1())
                 .children(shown.map(|v| {
                     let n = |k: &str| v[k].as_u64().unwrap_or(0).to_string();
-                    div().layer("preview kept").font_size(12).color(palette::MUTED).text(fill(
-                        "desktop.settings.preview_kept",
-                        &[("kept", &n("kept")), ("left_out", &n("left_out"))],
-                    ))
+                    div()
+                        .layer("preview kept")
+                        .style("min-width", "0")
+                        .font_size(12)
+                        .color(palette::MUTED)
+                        .text(fill("desktop.settings.preview_kept", &[("kept", &n("kept"))]))
                 }))
                 .child(link("show preview", SheetAct::ShowPreview, word("desktop.settings.show"))),
         );

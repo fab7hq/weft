@@ -43,8 +43,8 @@ pub fn profile(project: Option<&Path>, host: &str) -> Result<Value, Error> {
 }
 
 /// The Rules block an Ask on `host`'s route `capability` for a task of `task`
-/// would carry, through these layers: `{"text", "kept", "left_out"}`, the
-/// practices it offers and none left out.
+/// would carry, through these layers: `{"text", "kept"}`, the practices it
+/// offers.
 pub fn preview(
     project: Option<&Path>,
     layers: Option<&str>,
@@ -69,8 +69,7 @@ pub fn preview(
         text.push("For this route:".into());
         text.extend(rules.route.iter().map(line));
     }
-    Ok(serde_json::json!({"text": text.join("\n"), "kept": rules.practices.len(),
-                          "left_out": 0}))
+    Ok(serde_json::json!({"text": text.join("\n"), "kept": rules.practices.len()}))
 }
 
 /// Whether RingFrame reads these override layers: every catalog listed

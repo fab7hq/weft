@@ -126,7 +126,6 @@ pub(super) fn render(props: &SheetProps, tab: SettingsTab) -> Element {
                 .layer(format!("settings section {title}"))
                 .self_stretch()
                 .flex_col()
-                .style("max-width", "640px")
                 .child(div().font_weight(600).font_size(16).text(title.to_string()))
                 .child(body),
         );
