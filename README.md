@@ -10,6 +10,7 @@
 </p>
 <p align="center"><sub>Weft's own screens, illustrative, with sample data.
 <a href="https://docs.getfab7.com/weft/getting-started">Get started</a> ·
+<a href="https://docs.getfab7.com/weft/teams">Teams</a> ·
 <a href="https://docs.getfab7.com/weft/sdlc">Map your SDLC</a></sub></p>
 
 Weft checks what your coding agents call "done". An Eval reads the whole
@@ -17,6 +18,12 @@ change at once with an independent reader you pick, re-reads only what it is
 unsure of, and shows what to look at with cited lines and confidence dots —
 never calling the work done. Seal asks what you meant, one question at a time,
 and every later Eval remembers your decisions.
+
+With **[Teams](https://docs.getfab7.com/weft/teams)**, a lead and worker agents
+run one kind of work on their own within your limits — started by your word, a
+schedule, or a watched command, from four templates (software delivery, market
+research, content writing, sales prospecting). Teams are plain files in your
+repository, never seal, and learn from your Seals.
 
 Around the check, every agent is in one place, at your desk or on your
 phone. It has no cloud model of its own: Sense, a small model that runs
