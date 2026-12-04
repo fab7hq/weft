@@ -39,6 +39,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("tree.eval", "Eval {n}"),
     ("tree.judging", "not read yet"),
     ("tree.sealed_earlier", "{n} sealed earlier"),
+    ("tree.done", "Done · {n}"),
     // Done: every sealed unit of a project, in the sidebar.
     ("done.title", "Done"),
     ("done.search", "Title, harness, decision or reason"),
@@ -72,6 +73,9 @@ pub const WORDS: &[(&str, &str)] = &[
     ("seal.q.next", "Next"),
     ("seal.q.back", "‹ Back"),
     ("seal.q.decision", "Decision"),
+    ("seal.q.git", "Git"),
+    ("seal.q.note_in_git", "Note this Seal in Git…"),
+    ("seal.q.git_off", "off for {project}"),
     ("seal.q.why", "Why"),
     ("seal.a.now", "Now"),
     ("seal.a.later", "Later"),

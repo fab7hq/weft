@@ -1197,13 +1197,20 @@ fn a_unit_of_work_opens_as_its_workflow_and_its_acts_name_it() {
         disposition: "rejected".into(),
         reason: Some("not_what_i_asked".into()),
     });
-    let sealed = wire.calls().into_iter().rev().find_map(|(_, c)| match c {
-        Call::Act { act, text, draft, .. } if act == "seal" => Some((text, draft)),
+    let sealed = wire.calls().into_iter().rev().find_map(|(id, c)| match c {
+        Call::Act { act, text, draft, .. } if act == "seal" => Some((id, text, draft)),
         _ => None,
     });
-    let (text, draft) = sealed.expect("a Seal");
+    let (id, text, draft) = sealed.expect("a Seal");
     assert_eq!(text.as_deref(), Some("rejected"));
     assert_eq!(draft.and_then(|d| d.reason).as_deref(), Some("not_what_i_asked"));
+    // Rejected, it opens its work, where what can follow is offered.
+    app.active_sheet = None;
+    wire.answer(id, json!({"receipt": {"disposition": "rejected"}}));
+    pumped(
+        &mut app,
+        |a| matches!(&a.active_sheet, Some(ActiveSheet::Unit { unit, .. }) if unit == "ask_3"),
+    );
     app.bottom_bar = BottomBarState::None;
     app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_1".into() });
     app.dispatch(BarAct::Eval);
@@ -1338,12 +1345,18 @@ fn a_projects_git_note_is_turned_on_in_one_dialog() {
     assert_eq!(calls, [("project".to_string(), key, None)], "off asks nothing");
 }
 
-/// "n sealed earlier ›" turns the sidebar into Done: every sealed unit, the
-/// search narrowing it by its words, a row opening its unit on the right, and
-/// ‹ going back to the tree.
+/// "Done · n ›" ends WORK once anything is sealed, n every sealed unit, and
+/// turns the sidebar into Done: every sealed unit, the search narrowing it by
+/// its words, a row opening its unit on the right, and ‹ going back to the tree.
 #[test]
 fn sealed_work_is_found_in_done_in_the_sidebar() {
     let (_tmp, mut app) = sample_app(false);
+    let dom = app.render();
+    let done = dom.find_layer("row done").expect("Done ends WORK");
+    let sealed = app.client(&weft()).unwrap().work.units.iter().filter(|u| u.sealed()).count();
+    assert!(sealed > 0);
+    assert_eq!(done.all_text(), format!("Done · {sealed} ›"));
+    assert_eq!(done.action, Some(TreeAct::OpenDone(weft()).into()));
     app.dispatch(TreeAct::OpenDone(weft()));
     let side = |app: &mut WeftDesktopApp| {
         app.render().find_layer("sidebar Done").map(|l| l.all_text()).unwrap_or_default()

@@ -516,3 +516,38 @@ fn what_the_person_meant_offers_each_reading_and_sends_the_one_picked_as_their_w
     let said: Vec<_> = answers.iter().map(|a| (a.answer.as_str(), a.words.as_deref())).collect();
     assert_eq!(said, [("words", readings[1].as_str()), ("words", Some(LONG_WORDS))]);
 }
+
+/// While the project's Git note is off, the review offers it: its question
+/// opens over the Seal, and Cancel or Turn on bring the Seal back as it was;
+/// once on, the review no longer offers it.
+#[test]
+fn the_review_offers_the_git_note_while_it_is_off() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    app.clients[0].config =
+        Some(json!({"machine": {}, "project": {"export": {"git_note": false}}}));
+    open_seal(&mut app, &mut wire, two_questions());
+    app.dispatch(BarAct::SealAnswer("not_wanted".into()));
+    app.dispatch(BarAct::SealNext);
+    app.seal_words.paste("A short message under the field, in red.");
+    app.dispatch(BarAct::SealNext);
+    let row = dialog(&app).find_layer("git note").expect("offered while off").all_text();
+    assert!(row.contains("Note this Seal in Git…") && row.contains("off for weft"), "{row}");
+    let review = app.bottom_bar.clone();
+
+    let open = || SheetAct::GitNote { project: weft(), on: true };
+    app.dispatch(open());
+    assert!(app.render().find_layer("Git note bar").is_some(), "its question");
+    app.dispatch(BarAct::Cancel);
+    assert_eq!(app.bottom_bar, review, "Cancel brings the Seal back");
+
+    app.dispatch(open());
+    app.dispatch(BarAct::TurnOnGitNote);
+    assert_eq!(app.bottom_bar, review, "Turn on brings the Seal back");
+    let on = wire.calls().into_iter().any(|(_, c)| {
+        matches!(c, Call::ConfigSet { ref key, value: Some(ref v), .. }
+            if key == &["export", "git_note"] && v == &json!(true))
+    });
+    assert!(on, "turned on for the project");
+    app.clients[0].config = Some(json!({"machine": {}, "project": {"export": {"git_note": true}}}));
+    assert!(dialog(&app).find_layer("git note").is_none(), "not offered once on");
+}

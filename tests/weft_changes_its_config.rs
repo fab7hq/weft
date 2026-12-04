@@ -304,7 +304,7 @@ fn the_ringframe_tab_reads_rules_and_a_preview_through_the_daemon() {
     let text = preview["text"].as_str().unwrap();
     assert!(text.starts_with("Rules:\n") && text.contains("For this route:"), "{text}");
     assert!(!text.contains("KISS"), "a rule turned off is not offered: {text}");
-    assert_eq!(preview["left_out"].as_u64(), Some(0));
+    assert!(preview["kept"].as_u64().is_some_and(|n| n > 0), "the rules kept: {preview}");
     assert!(
         read(&mut one, "preview", "claude-code").is_err(),
         "a preview names a host, a route and a task"

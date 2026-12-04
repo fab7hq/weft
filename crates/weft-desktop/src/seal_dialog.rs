@@ -423,6 +423,21 @@ fn review(props: &SealProps, a: &Answering) -> Element {
                 .child(chips)
                 .child(span(word("dialog.seal.optional")).font_size(14).color(palette::DIM))
         }))
+        .children(git_note(props).map(|offer| {
+            div()
+                .layer("git note")
+                .flex_row()
+                .items_center()
+                .gap(16)
+                .pad(10, 0)
+                .child(label("seal.q.git"))
+                .child(offer)
+                .child(
+                    span(fill("seal.q.git_off", &[("project", &project_name(props.project))]))
+                        .font_size(14)
+                        .color(palette::DIM),
+                )
+        }))
         .children(
             props
                 .warning
@@ -461,6 +476,36 @@ fn capital(word: &str) -> String {
 
 /// The decision, each in its own colour: the one picked fills with it, the
 /// others are outlined with a dot of theirs.
+/// While the project's Git note is off, the review offers it: its question
+/// (17.19) opens over the Seal, which waits behind it.
+fn git_note(props: &SealProps) -> Option<Element> {
+    let config = props.client.and_then(|c| c.config.as_ref())?;
+    if config["project"]["export"]["git_note"] == serde_json::Value::Bool(true) {
+        return None;
+    }
+    let act = crate::action::SheetAct::GitNote { project: props.project.to_path_buf(), on: true };
+    Some(
+        div()
+            .layer("btn Note this Seal in Git")
+            .on_click(act)
+            .flex_row()
+            .items_center()
+            .gap(8)
+            .h(34)
+            .pad(0, 14)
+            .bg(palette::SURFACE)
+            .border(palette::LINE)
+            .font_size(14)
+            .color(palette::TEXT)
+            .child(dot(palette::BLUE_BORDER, 8))
+            .child(span(word("seal.q.note_in_git"))),
+    )
+}
+
+fn project_name(project: &Path) -> String {
+    project.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 pub fn decision_chips(project: &Path, eval: &str, selected: &str) -> Element {
     let chip = |(i, d): (usize, &&str)| {
         let on = selected == *d;

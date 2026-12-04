@@ -327,18 +327,16 @@ pub fn render_tree(props: &TreeProps) -> Element {
             });
             tree_el = tree_el.child(render_work_row(root, w, selected, doing, of_team));
         }
-        if proj.work.earlier > 0 {
+        // Done is one click away once anything is sealed.
+        if proj.work.sealed > 0 {
             let selected =
                 props.selection == Some(&TreeSelection::SealedEarlier { project: root.clone() });
             tree_el = tree_el.child(
-                row("row sealed earlier", 36, 32, selected)
+                row("row done", 36, 32, selected)
                     .on_click(TreeAct::OpenDone(root.to_path_buf()))
                     .child(div().font_size(12).color(palette::BLUE_BORDER).text(format!(
                         "{} ›",
-                        words::fill(
-                            "tree.sealed_earlier",
-                            &[("n", &proj.work.earlier.to_string())]
-                        )
+                        words::fill("tree.done", &[("n", &proj.work.sealed.to_string())])
                     ))),
             );
         }

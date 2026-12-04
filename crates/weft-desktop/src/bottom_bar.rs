@@ -105,7 +105,7 @@ pub fn render_bottom_bar(props: &BottomBarProps) -> Element {
                 }
             }
         }
-        BottomBarState::GitNoteConfirm { project } => render_git_note_bar(project),
+        BottomBarState::GitNoteConfirm { project, .. } => render_git_note_bar(project),
         BottomBarState::Undo { commits, picked, .. } => render_undo_bar(commits, *picked),
         // A yes still waiting on the machine keeps the bar as its working
         // bar until the answer comes; what failed is said beneath it.

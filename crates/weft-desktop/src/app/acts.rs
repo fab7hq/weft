@@ -528,7 +528,13 @@ impl WeftDesktopApp {
                 _ => self.why_not_for(Act::Seal),
             },
             BarAct::Cancel => {
-                (self.bottom_bar, self.act_warning) = (BottomBarState::None, None);
+                let bar = std::mem::replace(&mut self.bottom_bar, BottomBarState::None);
+                // The Seal the Git note was asked from comes back as it was.
+                if let BottomBarState::GitNoteConfirm { back: Some(seal), .. } = bar {
+                    self.bottom_bar = *seal;
+                    return;
+                }
+                self.act_warning = None;
                 if self.focus == Focus::SealWords {
                     self.focus = Focus::Terminal;
                 }
@@ -609,10 +615,11 @@ impl WeftDesktopApp {
                 }
             }
             BarAct::TurnOnGitNote => {
-                if let BottomBarState::GitNoteConfirm { project } = self.bottom_bar.clone() {
+                let bar = std::mem::replace(&mut self.bottom_bar, BottomBarState::None);
+                if let BottomBarState::GitNoteConfirm { project, back } = bar {
                     self.git_note(&project, Some(serde_json::json!(true)));
+                    self.bottom_bar = back.map_or(BottomBarState::None, |b| *b);
                 }
-                self.bottom_bar = BottomBarState::None;
             }
             BarAct::Resolve { project, pending, answer } => {
                 self.act_warning = None;
@@ -1065,7 +1072,12 @@ impl WeftDesktopApp {
             SheetAct::FollowUp { project, unit } => self.open_ask(project, None, Some(unit)),
             SheetAct::Offer { project, unit, offer } => self.offer(project, unit, offer),
             SheetAct::GitNote { project, on: true } => {
-                self.bottom_bar = BottomBarState::GitNoteConfirm { project }
+                // Asked from the Seal's review, the Seal waits behind it.
+                let back =
+                    matches!(self.bottom_bar, BottomBarState::SealDisposition { .. }).then(|| {
+                        Box::new(std::mem::replace(&mut self.bottom_bar, BottomBarState::None))
+                    });
+                self.bottom_bar = BottomBarState::GitNoteConfirm { project, back }
             }
             SheetAct::GitNote { project, on: false } => self.git_note(&project, None),
             SheetAct::Proceed { project, unit } => {

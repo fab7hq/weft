@@ -103,6 +103,8 @@ pub struct Work {
     pub units: Vec<WorkRow>,
     /// The sealed units past those listed: `n sealed earlier`.
     pub earlier: usize,
+    /// Every sealed unit, listed or not: `Done · n`.
+    pub sealed: usize,
 }
 
 /// The sealed units WORK lists before folding the rest away.
@@ -329,6 +331,7 @@ fn project(f: &Facts, folded: &dyn Fn(Fold) -> bool) -> Project {
                 })
                 .collect(),
             earlier: w.units.len() - listed,
+            sealed,
         },
     };
     if out.folded {

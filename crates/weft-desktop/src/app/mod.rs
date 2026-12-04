@@ -219,6 +219,8 @@ pub enum BottomBarState {
     /// Turning a project's Git note on: what a note holds, and Turn on.
     GitNoteConfirm {
         project: PathBuf,
+        /// The Seal it was asked from, waiting behind it.
+        back: Option<Box<BottomBarState>>,
     },
     /// Undo's one dialog: the commits from where the work started, newest
     /// first, and the one picked.
@@ -1622,6 +1624,17 @@ impl WeftDesktopApp {
                 if let Some(work) = w.work {
                     self.eval_view_wanted = Some((root.to_path_buf(), work));
                     self.open_wanted_eval_view();
+                }
+            }
+            // A rejected Seal opens its work, where what can follow is offered.
+            (Then::Working(w), Ok(v)) if w.doing == Doing::Sealing => {
+                if v["receipt"]["disposition"] == "rejected"
+                    && let Some(unit) = w.work
+                {
+                    self.dispatch(crate::action::TreeAct::SelectWork {
+                        project: root.to_path_buf(),
+                        unit,
+                    });
                 }
             }
             // RingFrame's own refusal says it could not open the Eval; the
