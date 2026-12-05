@@ -23,6 +23,8 @@ pub struct SealProps<'a> {
     pub asking: &'a SealAsking,
     /// What is typed in the own-words field.
     pub words: &'a str,
+    /// The own-words field is open: picked, or with words in it.
+    pub words_open: bool,
     /// What Weft reads of the setup of the harness the Seal goes to.
     pub warning: Option<&'a str>,
 }
@@ -152,6 +154,25 @@ fn question(props: &SealProps, a: &Answering, q: &Question) -> Element {
 
     let answer = |answer: &str| -> Element {
         let (fill, _, _) = tone(answer_tone(answer));
+        // Your own words…: an answer like the others, until picked opens its field.
+        if answer == "words" && !props.words_open {
+            return div()
+                .layer("answer words")
+                .on_click(BarAct::SealAnswer(answer.to_string()))
+                .aria_selected(false)
+                .self_stretch()
+                .flex_row()
+                .items_center()
+                .gap(12)
+                .h(48)
+                .pad(0, 18)
+                .bg(palette::SURFACE)
+                .border(palette::LINE)
+                .font_size(14)
+                .color(palette::TEXT)
+                .child(dot(fill, 10))
+                .child(span(answer_words(answer)));
+        }
         if answer == "words" {
             return div()
                 .layer("answer words")

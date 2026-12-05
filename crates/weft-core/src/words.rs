@@ -79,7 +79,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("seal.a.now", "Now"),
     ("seal.a.later", "Later"),
     ("seal.a.drop", "Drop"),
-    ("seal.a.words", "Your own words"),
+    ("seal.a.words", "Your own words…"),
     ("work.since_seal", "{n} Asks since your last Seal"),
     ("work.since_seal_one", "1 Ask since your last Seal"),
     ("report.found", "{n} found"),

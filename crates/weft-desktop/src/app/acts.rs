@@ -441,7 +441,8 @@ impl WeftDesktopApp {
     }
 
     /// A Seal's question is shown: its time counts from now, and one that
-    /// takes words has them back in its field, which takes the keyboard.
+    /// takes words has them back in its field. The field is open, and takes
+    /// the keyboard, with words in it or with no reading to pick instead.
     pub(super) fn show_seal_question(&mut self) {
         let BottomBarState::SealDisposition { questions: SealQuestions::Asking(a), .. } =
             &mut self.bottom_bar
@@ -453,15 +454,20 @@ impl WeftDesktopApp {
         let given = a.answering.given.get(at).and_then(Option::as_ref);
         // A reading picked stays picked, its field empty.
         let words = a.answering.shown().filter(|q| q.answers().contains(&"words")).map(|q| {
-            given.filter(|_| !q.is_reading(given)).and_then(|g| g.words.clone()).unwrap_or_default()
+            let w = given
+                .filter(|_| !q.is_reading(given))
+                .and_then(|g| g.words.clone())
+                .unwrap_or_default();
+            let open = !w.is_empty() || q.readings().is_empty();
+            (w, open)
         });
+        if let Some((w, _)) = &words {
+            self.seal_words.set_text(w);
+        }
         match words {
-            Some(w) => {
-                self.seal_words.set_text(&w);
-                self.focus = Focus::SealWords;
-            }
-            None if self.focus == Focus::SealWords => self.focus = Focus::Terminal,
-            None => {}
+            Some((_, true)) => self.focus = Focus::SealWords,
+            _ if self.focus == Focus::SealWords => self.focus = Focus::Terminal,
+            _ => {}
         }
     }
 
@@ -541,12 +547,22 @@ impl WeftDesktopApp {
             }
             // Picking an answer sends nothing: only Seal does.
             BarAct::SealAnswer(answer) => {
+                // Your own words… opens its field; another answer closes it.
+                if answer == "words" {
+                    if self.seal_asking_mut().is_some() {
+                        self.focus = Focus::SealWords;
+                    }
+                    return;
+                }
                 if let Some((a, words)) = self.seal_asking_mut() {
                     let ms = a.shown.elapsed().as_millis() as u64;
-                    // Own words are typed; Not sure in their place clears them.
-                    if answer != "words" && a.answering.answer(&answer, None, ms) {
+                    // Not sure in place of own words clears them.
+                    if a.answering.answer(&answer, None, ms) {
                         words.set_text("");
                     }
+                }
+                if self.focus == Focus::SealWords {
+                    self.focus = Focus::Terminal;
                 }
             }
             BarAct::SealReading(n) => {
@@ -558,6 +574,9 @@ impl WeftDesktopApp {
                     {
                         words.set_text("");
                     }
+                }
+                if self.focus == Focus::SealWords {
+                    self.focus = Focus::Terminal;
                 }
             }
             BarAct::SealNext => {

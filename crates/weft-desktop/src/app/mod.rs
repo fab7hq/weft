@@ -2170,6 +2170,8 @@ impl WeftDesktopApp {
                 picked: (selected, reason.as_deref()),
                 asking,
                 words: self.seal_words.text(),
+                words_open: self.focus == Focus::SealWords
+                    || !self.seal_words.text().trim().is_empty(),
                 warning: self.act_warning.as_deref(),
             })),
             _ => None,

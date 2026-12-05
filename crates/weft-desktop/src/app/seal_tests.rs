@@ -487,16 +487,27 @@ fn what_the_person_meant_offers_each_reading_and_sends_the_one_picked_as_their_w
         assert_eq!(row.all_text(), format!("● {}", readings[n].as_str().unwrap()));
         assert_eq!(row.aria_selected, Some(false));
     }
-    assert!(d.find_layer("answer words").is_some() && d.find_layer("answer not_sure").is_some());
+    assert!(d.find_layer("answer not_sure").is_some());
     assert!(d.find_layer("btn Next").unwrap().action.is_none());
+    // Your own words… is an answer like the others; picked, it opens its field.
+    let own = d.find_layer("answer words").unwrap();
+    assert_eq!(own.all_text(), "● Your own words…");
+    assert!(own.action.is_some());
+    assert_ne!(app.focus, Focus::SealWords, "the field waits to be picked");
+    app.dispatch(BarAct::SealAnswer("words".into()));
+    assert_eq!(app.focus, Focus::SealWords);
+    assert!(dialog(&app).find_layer("answer words").unwrap().action.is_none(), "now a field");
 
+    // A reading picked closes it.
     app.dispatch(BarAct::SealReading(1));
+    assert_ne!(app.focus, Focus::SealWords);
     assert!(wire.calls().is_empty(), "a reading picked sends nothing");
     let d = dialog(&app);
     assert_eq!(d.find_layer("answer reading 1").unwrap().aria_selected, Some(true));
     assert_eq!(d.find_layer("answer not_sure").unwrap().aria_selected, Some(false));
     assert!(d.find_layer("btn Next").unwrap().action.is_some(), "a reading is an answer");
     app.dispatch(BarAct::SealNext);
+    app.dispatch(BarAct::SealAnswer("words".into()));
     app.seal_words.paste(LONG_WORDS);
     app.dispatch(BarAct::SealNext);
     let pill = dialog(&app).find_layer("answer pill 0").unwrap().clone();
