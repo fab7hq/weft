@@ -87,8 +87,13 @@ pub struct Row {
     pub when: String,
     /// Its one button.
     pub button: Option<RowAct>,
-    /// It asks nothing: ✕ puts it away.
+    /// It asks nothing and is unread: ✕ marks it read.
     pub dismiss: bool,
+    /// The person read it: it stays, with its button, and no longer counts.
+    pub read: bool,
+    /// It is one of the bell's Notifications: any but a change offered, and
+    /// an agent app asking, which is its agent's.
+    pub notice: bool,
     /// What a click on the row does.
     pub click: Option<RowAct>,
     /// What the row offers once opened in place.
@@ -184,8 +189,8 @@ pub struct Work {
     pub said: Option<String>,
     /// When it started, as its row says it.
     pub when: String,
-    /// It waits for the person's Eval and no card offers it: its row does.
-    pub eval: bool,
+    /// It waited for the person and they read all of it: it no longer counts.
+    pub read: bool,
 }
 
 /// A team, as its screens show it.
@@ -204,8 +209,8 @@ pub struct Team {
     pub needs: usize,
     /// NEEDS YOU: staged steps and cards, newest first.
     pub needs_you: Vec<Row>,
-    /// Dismiss all: a card the person may leave unanswered is there (any
-    /// but a change offered; a staged step has its Drop).
+    /// Dismiss all: an unread card the person may leave unanswered is there
+    /// (any but a change offered; a staged step has its Drop).
     pub dismiss_all: bool,
     pub starts: Vec<Start>,
     pub rows: Rows,
@@ -314,6 +319,7 @@ impl Team {
         };
         let silent = minutes(team["limits"]["silent_after"].as_str().unwrap_or("10m"));
         let at = |v: &Value| v["at"].as_i64().unwrap_or(0);
+        let read = |v: &Value| v["read"] == true;
 
         let mut needs_you: Vec<(Owner, Row)> = Vec::new();
         for st in list(&view["staged"]) {
@@ -333,6 +339,8 @@ impl Team {
                     when: said_at(at(st), now, zone),
                     button: Some(RowAct::Send),
                     dismiss: false,
+                    read: read(st),
+                    notice: true,
                     click: Some(RowAct::Show),
                     more: vec![RowAct::Edit, RowAct::Drop],
                     under: None,
@@ -417,7 +425,9 @@ impl Team {
                     at: at(c),
                     when: said_at(at(c), now, zone),
                     button,
-                    dismiss,
+                    dismiss: dismiss && !read(c),
+                    read: read(c),
+                    notice: !matches!(kind, "proposal" | "asks_you"),
                     click,
                     more,
                     under: None,
@@ -463,6 +473,12 @@ impl Team {
             let asks_you = cards.iter().any(|c| {
                 c["item"] == id.as_str() && matches!(c["kind"].as_str(), Some("exited" | "stalled"))
             });
+            // What it waits for, all of it read: it no longer counts.
+            let notices: Vec<&&Value> = cards
+                .iter()
+                .filter(|c| c["item"] == id.as_str() && c["kind"] != "proposal")
+                .collect();
+            let all_read = !notices.is_empty() && notices.iter().all(|c| read(c));
             let (status, tone, done) = match state {
                 // A test run has no Eval. With the team's own Eval, ready
                 // work is done; else it waits.
@@ -483,6 +499,8 @@ impl Team {
                 });
             let learned = i["learned"].as_str().map(|what| fill("team.learned", &[("what", what)]));
             let said: Vec<String> = said.into_iter().chain(learned).collect();
+            let read = tone == Tone::Amber && all_read;
+            let tone = if read { Tone::Muted } else { tone };
             work.insert(
                 0,
                 (
@@ -495,12 +513,7 @@ impl Team {
                         tone,
                         said: (!said.is_empty()).then(|| said.join(" · ")),
                         when: said_at(at(i), now, zone),
-                        // Dismissing its card leaves its Eval on the row.
-                        eval: tone == Tone::Amber
-                            && state == "ready"
-                            && !cards
-                                .iter()
-                                .any(|c| c["kind"] == "ready" && c["item"] == id.as_str()),
+                        read,
                     },
                 ),
             );
@@ -518,7 +531,7 @@ impl Team {
             trial,
             standing,
             needs: weft_core::weave::needs_you(view),
-            dismiss_all: cards.iter().any(|c| c["kind"] != "proposal"),
+            dismiss_all: cards.iter().any(|c| c["kind"] != "proposal" && !read(c)),
             needs_you,
             starts,
             rows,
@@ -569,14 +582,6 @@ fn placed(
         }
     }
     placed
-}
-
-/// How many things wait on the person, as a section's head says it.
-pub fn need_count(n: usize) -> String {
-    match n {
-        1 => word("team.need_one").to_string(),
-        n => fill("team.need_n", &[("n", &n.to_string())]),
-    }
 }
 
 /// The rows `weft_core` laid out, with the words each one says: an agent's
@@ -965,16 +970,32 @@ mod tests {
     }
 
     #[test]
-    fn dismissing_ready_works_card_leaves_its_eval_on_its_row() {
+    fn a_read_card_stays_with_its_eval_and_its_work_no_longer_waits_for_the_person() {
         let mut view = delivery();
         view["team"]["auto_eval"] = false.into();
-        let eval = |v: &Value| -> Vec<bool> {
-            Team::of(v, &titles, NOON, 0).work.iter().map(|w| w.eval).collect()
-        };
-        assert_eq!(eval(&view), [false, false, false], "its card offers the Eval");
-        let cards = view["cards"].as_array_mut().unwrap();
-        cards.retain(|c| c["kind"] != "ready");
-        assert_eq!(eval(&view), [false, false, true], "dismissed, its row does");
+        let team = Team::of(&view, &titles, NOON, 0);
+        let ready = &team.needs_you[0];
+        assert_eq!((ready.button, ready.dismiss, ready.read), (Some(RowAct::Eval), true, false));
+        let w = &team.work[2];
+        assert_eq!((w.status.as_str(), w.tone, w.read), ("waits for Eval", Tone::Amber, false));
+
+        // Read, it keeps its Eval and loses its ✕; its work is no longer amber.
+        view["cards"][0]["read"] = true.into();
+        let team = Team::of(&view, &titles, NOON, 0);
+        let ready = &team.needs_you[0];
+        assert_eq!((ready.button, ready.dismiss, ready.read), (Some(RowAct::Eval), false, true));
+        let w = &team.work[2];
+        assert_eq!((w.status.as_str(), w.tone, w.read), ("waits for Eval", Tone::Muted, true));
+        assert_eq!(team.needs, 1, "only the staged step counts");
+        assert!(!team.dismiss_all, "nothing unread to dismiss");
+
+        // A staged step read stays, with its Send; a change offered is no
+        // notification, nor an agent app asking, which is its agent's.
+        view["staged"][0]["read"] = true.into();
+        let team = Team::of(&view, &titles, NOON, 0);
+        let rows: Vec<(bool, bool)> = team.needs_you.iter().map(|r| (r.read, r.notice)).collect();
+        assert_eq!(rows, [(true, true), (true, true), (false, false)]);
+        assert_eq!(team.needs, 0);
     }
 
     #[test]
@@ -984,7 +1005,7 @@ mod tests {
         view["items"]["ask_1"]["state"] = "stopped".into();
         let team = Team::of(&view, &titles, NOON, 0);
         let w = team.work.iter().find(|w| w.item == "ask_1").unwrap();
-        assert_eq!((w.status.as_str(), w.tone, w.eval), ("stopped", Tone::Faint, false));
+        assert_eq!((w.status.as_str(), w.tone, w.read), ("stopped", Tone::Faint, false));
     }
 
     #[test]

@@ -387,6 +387,25 @@ impl Remote {
             };
             return self.ask(at, call, conn, req, Carries::Weave);
         }
+        // The bell's Notifications: an agent's wait read, by the agent; or
+        // all of a project's.
+        if let Some(act) = m["act"].as_str().filter(|a| a.starts_with("notice.")) {
+            let (at, pane) = match act {
+                "notice.read" => self.agent(m).map(|(at, pane)| (at, Some(pane)))?,
+                "notice.read_all" => (self.project_named(m)?, None),
+                _ => return Err(("not_allowed", format!("{act} is no act on a notification"))),
+            };
+            let call = Call::Act {
+                act: act.into(),
+                unit: None,
+                pane,
+                text: None,
+                eval: None,
+                start: None,
+                draft: None,
+            };
+            return self.ask(at, call, conn, req, Carries::Nothing);
+        }
         let (at, pane) = match m["act"].as_str() {
             // Into a new agent of a harness the project starts (remote.md §6).
             Some("ask" | "follow_up") if m["start"].is_string() => (self.project_named(m)?, None),

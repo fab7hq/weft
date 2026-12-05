@@ -18,7 +18,8 @@ use weft_proto::{Call, Event, Line, Lines};
 
 use super::*;
 use crate::action::{
-    Action, Answer, BarAct, Focus, PaneAct, Setting, SettingsTab, SheetAct, TreeAct, WindowAct,
+    Action, Answer, BarAct, Focus, Notified, PaneAct, Setting, SettingsTab, SheetAct, TreeAct,
+    WindowAct,
 };
 use crate::gpui::{Element, palette};
 
@@ -354,10 +355,8 @@ fn renders_header_and_collapsible_tree() {
     // Turbo is on the agents' titles and Updates in ☰, never in the bar.
     assert!(root.find_layer("turbo pill").is_none());
     assert!(root.find_layer("updates pill").is_none());
-    assert_eq!(
-        root.find_layer("needs you tag").expect("needs you tag").all_text(),
-        "■ NEEDS YOU 1 ›"
-    );
+    // The bell, amber, counts what is unread.
+    assert_eq!(root.find_layer("bell count").expect("the bell's count").all_text(), "1");
 
     let tree = root.find_layer("tree").expect("tree open");
     for layer in [
@@ -1775,6 +1774,7 @@ fn a_popover_is_drawn_over_the_backdrop_that_closes_it() {
     for (open, popover) in [
         (Action::from(PaneAct::ToggleLayoutMenu(0)), "layout menu"),
         (WindowAct::ToggleMenu.into(), "menu popover"),
+        (WindowAct::ToggleNotices.into(), "notifications"),
         (TreeAct::TogglePlus(weft()).into(), "plus popover"),
     ] {
         app.dispatch(open.clone());
@@ -2223,6 +2223,8 @@ fn screens(app: &mut WeftDesktopApp) -> Vec<Element> {
     for a in [
         Action::from(WindowAct::ToggleMenu),
         WindowAct::ClosePopovers.into(),
+        WindowAct::ToggleNotices.into(),
+        WindowAct::ClosePopovers.into(),
         TreeAct::TogglePlus(weft()).into(),
         WindowAct::ClosePopovers.into(),
         TreeAct::SelectAsk { project: weft(), unit: "ask_1".into() }.into(),
@@ -2302,6 +2304,7 @@ fn a_conversation_is_read_again_when_the_agent_moves_not_when_its_read_is_answer
     }
     assert!(wire.calls().is_empty(), "its own answer asks nothing again");
     wire.event(Event::Agents {
+        read: Vec::new(),
         panes: vec![Some(Turn::Working)],
         changed: Vec::new(),
         gone: Vec::new(),
@@ -2512,6 +2515,7 @@ fn the_tree_follows_what_moved_and_counts_the_earlier_sessions() {
     s1.turn = Some(Turn::Working);
     let today = Row::of("codex", "s-new", State::Ended, None, 1200);
     wire.event(Event::Agents {
+        read: Vec::new(),
         panes: vec![Some(Turn::Working)],
         changed: vec![s1, today],
         gone: vec![kept[3].clone()],
@@ -2553,6 +2557,7 @@ fn earlier_sessions_open_a_page_at_a_time() {
     let (_tmp, mut app, mut wire) = wired_app();
     let root = app.clients[0].root.clone();
     wire.event(Event::Agents {
+        read: Vec::new(),
         panes: vec![Some(Turn::Working)],
         changed: vec![],
         gone: vec![],
@@ -2621,6 +2626,7 @@ fn earlier_sessions_open_a_page_at_a_time() {
 fn a_search_finds_earlier_sessions_through_the_daemon() {
     let (_tmp, mut app, mut wire) = wired_app();
     wire.event(Event::Agents {
+        read: Vec::new(),
         panes: vec![Some(Turn::Working)],
         changed: vec![],
         gone: vec![],
@@ -3038,6 +3044,7 @@ fn an_agent_that_starts_waiting_off_screen_is_told_once() {
     let second = start(&mut app, &mut wire, "codex");
     // codex is in front: its own wait is not told; claude's is, once.
     let turns = |a: Option<Turn>, b: Option<Turn>| Event::Agents {
+        read: Vec::new(),
         panes: vec![a, b],
         changed: Vec::new(),
         gone: Vec::new(),
@@ -3407,6 +3414,7 @@ fn two_waiting(app: &mut WeftDesktopApp, wire: &mut Wire) -> (u32, u32) {
     // The sample's sessions went: only these two are carried.
     let gone = app.clients[0].sessions.iter().map(Row::key).collect();
     wire.event(Event::Agents {
+        read: Vec::new(),
         panes: vec![Some(Turn::Waiting), Some(Turn::Waiting)],
         changed: vec![hooked, read],
         gone,
@@ -3439,28 +3447,133 @@ fn the_square_on_a_waiting_agent_says_plainly_why() {
     assert!(rows.find_layer("why waiting s-b").is_some(), "its ■ says why");
 }
 
+/// The next act call the desktop makes, skipping any other.
+fn act_call(wire: &mut Wire) -> Call {
+    loop {
+        let (_, call) = wire.call();
+        if matches!(call, Call::Act { .. }) {
+            return call;
+        }
+    }
+}
+
+/// Each notification's place, whether it is read, in the list's order.
+fn listed(app: &WeftDesktopApp) -> Vec<(String, bool)> {
+    app.notices().into_iter().map(|n| (n.place, n.read)).collect()
+}
+
 #[test]
-fn needs_you_goes_to_each_waiting_agent_in_turn() {
+fn the_bell_lists_each_waiting_agent_and_opening_one_reads_it_and_shows_its_pane() {
     let (_tmp, mut app, mut wire) = wired_app();
     let (a, b) = two_waiting(&mut app, &mut wire);
+    assert_eq!(
+        listed(&app),
+        [("weft · claude".to_string(), false), ("weft · codex".to_string(), false)],
+        "newest first"
+    );
+    assert_eq!(app.notices()[0].title, words::word("notice.waits"));
+    let count = |app: &WeftDesktopApp| app.render().find_layer("bell count").map(Element::all_text);
+    assert_eq!(count(&app).as_deref(), Some("2"));
+
+    // The bell opens the list, and again closes it.
+    assert!(app.render().find_layer("notifications").is_none());
+    app.dispatch(WindowAct::ToggleNotices);
+    assert!(app.render().find_layer("notifications").is_some());
+    app.dispatch(WindowAct::ToggleNotices);
+    assert!(app.render().find_layer("notifications").is_none());
+
+    // A row opened: its wait read, its pane in front, the list closed.
     assert_eq!(app.active_tab().map(|t| t.pane), Some(b), "codex in front");
-    app.dispatch(WindowAct::NextNeedsYou);
+    app.dispatch(WindowAct::ToggleNotices);
+    let row = app.render().find_layer("notice weft · claude").unwrap().action.clone().unwrap();
+    app.dispatch(row);
+    let Call::Act { act, pane, unit, .. } = act_call(&mut wire) else { unreachable!() };
+    assert_eq!((act.as_str(), pane, unit), ("notice.read", Some(a), None));
     assert_eq!(app.active_tab().map(|t| t.pane), Some(a));
-    app.dispatch(WindowAct::NextNeedsYou);
-    assert_eq!(app.active_tab().map(|t| t.pane), Some(b));
+    assert!(!app.notices_open);
+
+    // The daemon says it read: unread first, the read one stays.
     wire.event(Event::Agents {
-        panes: vec![Some(Turn::Working), Some(Turn::Working)],
+        read: vec![true, false],
+        panes: vec![Some(Turn::Waiting), Some(Turn::Waiting)],
         changed: Vec::new(),
         gone: Vec::new(),
         earlier: 0,
         zone: 0,
     });
-    pumped(&mut app, |a| a.clients[0].view(b).is_some_and(|v| v.turn == Some(Turn::Working)));
-    app.dispatch(WindowAct::NextNeedsYou);
+    pumped(&mut app, |app| app.clients[0].view(a).is_some_and(|v| v.read));
     assert_eq!(
-        app.bottom_bar,
-        BottomBarState::WhyNot { sentence: words::word("why.nothing_needs_you").to_string() }
+        listed(&app),
+        [("weft · codex".to_string(), false), ("weft · claude".to_string(), true)]
     );
+    assert_eq!(count(&app).as_deref(), Some("1"));
+    // Opened again, it is only shown: there is nothing to read.
+    app.dispatch(WindowAct::OpenNotice(Notified::Agent { project: weft(), pane: a }));
+    assert!(!wire.calls().iter().any(|(_, c)| matches!(c, Call::Act { .. })), "read already");
+}
+
+#[test]
+fn mark_all_as_read_asks_every_project_and_the_bell_goes_grey() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    let (a, b) = two_waiting(&mut app, &mut wire);
+    app.dispatch(WindowAct::ToggleNotices);
+    let read_all = WindowAct::ReadAllNotices.into();
+    assert!(app.render().find_action(&read_all).is_some(), "in the list's head");
+    app.dispatch(read_all);
+    let Call::Act { act, pane, unit, .. } = act_call(&mut wire) else { unreachable!() };
+    assert_eq!((act.as_str(), pane, unit), ("notice.read_all", None, None));
+    assert!(app.notices_open, "every row stays, the list open");
+    wire.event(Event::Agents {
+        read: vec![true, true],
+        panes: vec![Some(Turn::Waiting), Some(Turn::Waiting)],
+        changed: Vec::new(),
+        gone: Vec::new(),
+        earlier: 0,
+        zone: 0,
+    });
+    pumped(&mut app, |app| [a, b].iter().all(|p| app.clients[0].view(*p).is_some_and(|v| v.read)));
+    let el = app.render();
+    assert!(el.find_layer("bell count").is_none(), "nothing unread: no count");
+    assert!(el.find_layer("bell").is_some(), "the bell is always there");
+    assert!(listed(&app).iter().all(|(_, read)| *read));
+}
+
+#[test]
+fn an_agent_whose_reply_asked_its_person_is_in_the_bell() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    app.state.panes.groups.clear();
+    let (a, b) = (start(&mut app, &mut wire, "claude"), start(&mut app, &mut wire, "codex"));
+    // A plain question in its reply, no question tool: the turn ended asking.
+    let mut asked = Row::of("claude", "s-a", State::Running, Some(Turn::TurnEnded), 1);
+    (asked.pane, asked.asked, asked.title) = (Some(a), true, Some("fix login".into()));
+    let gone = app.clients[0].sessions.iter().map(Row::key).collect();
+    wire.event(Event::Agents {
+        read: Vec::new(),
+        panes: vec![Some(Turn::TurnEnded), Some(Turn::Working)],
+        changed: vec![asked],
+        gone,
+        earlier: 0,
+        zone: 0,
+    });
+    pumped(&mut app, |a| a.clients[0].sessions.len() == 1);
+    assert_eq!(listed(&app), [("weft · claude · fix login".to_string(), false)]);
+    assert_eq!(app.active_tab().map(|t| t.pane), Some(b));
+    app.dispatch(WindowAct::OpenNotice(Notified::Agent { project: weft(), pane: a }));
+    assert_eq!(app.active_tab().map(|t| t.pane), Some(a), "the one that asked, in front");
+}
+
+#[test]
+fn an_agent_waiting_in_another_program_is_not_in_the_bell() {
+    let (_tmp, mut app, _wire) = wired_app();
+    // The only one waiting runs in a program Weft does not show.
+    app.clients[0].sessions = vec![Row::of("codex", "s-x", State::Running, Some(Turn::Waiting), 1)];
+    assert_eq!(app.tree_projects()[0].project.needs, 1, "counted in the tree");
+    assert!(app.notices().is_empty());
+    let el = app.render();
+    assert!(el.find_layer("bell count").is_none());
+    app.dispatch(WindowAct::ToggleNotices);
+    let list = app.render().find_layer("notifications").unwrap().all_text();
+    assert!(list.contains(words::word("why.nothing_needs_you")), "{list}");
 }
 
 #[test]
@@ -3504,40 +3617,6 @@ fn updates_does_not_open_on_a_view_still_being_asked() {
         a.clients[0].setup.as_ref().is_some_and(|v| v.rows[0].state != SetupState::Checking)
     });
     assert!(app.active_sheet.is_none(), "claude is ready");
-}
-
-#[test]
-fn needs_you_goes_to_an_agent_whose_reply_asked_its_person() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    app.state.panes.groups.clear();
-    let (a, b) = (start(&mut app, &mut wire, "claude"), start(&mut app, &mut wire, "codex"));
-    // A plain question in its reply, no question tool: the turn ended asking.
-    let mut asked = Row::of("claude", "s-a", State::Running, Some(Turn::TurnEnded), 1);
-    (asked.pane, asked.asked) = (Some(a), true);
-    let gone = app.clients[0].sessions.iter().map(Row::key).collect();
-    wire.event(Event::Agents {
-        panes: vec![Some(Turn::TurnEnded), Some(Turn::Working)],
-        changed: vec![asked],
-        gone,
-        earlier: 0,
-        zone: 0,
-    });
-    pumped(&mut app, |a| a.clients[0].sessions.len() == 1);
-    assert_eq!(app.tree_projects()[0].project.needs, 1, "counted");
-    assert_eq!(app.active_tab().map(|t| t.pane), Some(b));
-    app.dispatch(WindowAct::NextNeedsYou);
-    assert_eq!(app.active_tab().map(|t| t.pane), Some(a), "the one that asked, in front");
-}
-
-#[test]
-fn needs_you_says_so_when_the_one_waiting_runs_elsewhere() {
-    let (_tmp, mut app, _wire) = wired_app();
-    // The only one waiting runs in a program Weft does not show.
-    app.clients[0].sessions = vec![Row::of("codex", "s-x", State::Running, Some(Turn::Waiting), 1)];
-    assert_eq!(app.tree_projects()[0].project.needs, 1, "counted");
-    app.dispatch(WindowAct::NextNeedsYou);
-    let said = words::fill("why.elsewhere", &[("harness", "codex")]);
-    assert_eq!(app.bottom_bar, BottomBarState::WhyNot { sentence: said });
 }
 
 #[test]

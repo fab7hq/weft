@@ -3,20 +3,23 @@
 use weft_core::words;
 
 use crate::action::WindowAct;
-use crate::gpui::{Element, div, img_el, palette, span};
+use crate::gpui::{Element, div, img_el, palette, span, svg_el};
 
 #[derive(Debug, Clone)]
 pub struct HeaderProps {
     pub machine: String,
     pub sidebar_open: bool,
-    pub needs_you: usize,
+    /// How many notifications are unread: the bell's count.
+    pub unread: usize,
+    /// The bell's Notifications are open.
+    pub notices_open: bool,
     /// What the link to Weft on this machine is doing, while it is not up.
     pub link: Option<&'static str>,
     pub menu_open: bool,
 }
 
-/// Render the top bar: the list's toggle, the woven mark, the machine, what
-/// needs you, and `☰`. Turbo shows on each agent's title, Updates in `☰`.
+/// Render the top bar: the list's toggle, the woven mark, the machine, the
+/// bell, and `☰`. Turbo shows on each agent's title, Updates in `☰`.
 pub fn render_header(props: &HeaderProps) -> Element {
     let toggle_label = if props.sidebar_open {
         words::word("web.list.hide")
@@ -87,29 +90,7 @@ pub fn render_header(props: &HeaderProps) -> Element {
                 .child(span(link)),
         );
     }
-    if props.needs_you > 0 {
-        bar = bar.child(
-            div()
-                .layer("needs you tag")
-                .on_click(crate::action::WindowAct::NextNeedsYou)
-                .flex_row()
-                .gap(6)
-                .pad(4, 10)
-                .items_center()
-                .bg(palette::AMBER_BG)
-                .border(palette::AMBER_BORDER)
-                .font_mono()
-                .font_size(12)
-                .color(palette::AMBER)
-                .child(span("■"))
-                .child(span(format!(
-                    "{} {}",
-                    words::word("title.needs_you").to_uppercase(),
-                    props.needs_you
-                )))
-                .child(span("›").color(palette::AMBER_BORDER)),
-        );
-    }
+    bar = bar.child(bell(props.unread, props.notices_open));
 
     bar.child(
         div()
@@ -122,4 +103,76 @@ pub fn render_header(props: &HeaderProps) -> Element {
             .font_size(18)
             .text("☰"),
     )
+}
+
+/// The bell's drawing, stroked in `colour`.
+fn bell_svg(colour: &str) -> String {
+    format!(
+        concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" "##,
+            r##"fill="none" stroke="{c}" stroke-width="1.5" stroke-linejoin="round" "##,
+            r##"stroke-linecap="round"><path d="M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8z"/>"##,
+            r##"<path d="M6.5 14a1.5 1.5 0 0 0 3 0"/></svg>"##
+        ),
+        c = colour
+    )
+}
+
+/// The bell: grey with nothing unread; amber, with how many, when anything
+/// is. Open, a ring round it.
+pub fn bell(unread: usize, open: bool) -> Element {
+    let (line, bg, stroke) = match unread {
+        0 => (palette::LINE, palette::SURFACE, palette::DIM),
+        _ => (palette::AMBER_BORDER, palette::AMBER_BG, palette::AMBER),
+    };
+    let mut bell = div()
+        .layer("bell")
+        .role("button")
+        .aria_label(words::word("notice.title"))
+        .on_click(WindowAct::ToggleNotices)
+        .shrink_0()
+        .style("position", "relative")
+        .w(32)
+        .h(32)
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .bg(bg)
+        .border(line)
+        .child(svg_el(bell_svg(stroke)).w(16).h(16));
+    if open {
+        bell = bell.child(
+            div()
+                .layer("bell open")
+                .style("position", "absolute")
+                .style("top", "-4px")
+                .style("left", "-4px")
+                .w(38)
+                .h(38)
+                .border(if unread > 0 { palette::AMBER_BORDER } else { palette::LINE_HOVER }),
+        );
+    }
+    if unread > 0 {
+        bell = bell.child(
+            div()
+                .layer("bell count")
+                .style("position", "absolute")
+                .style("top", "-7px")
+                .style("right", "-7px")
+                .style("min-width", "16px")
+                .h(16)
+                .pad(0, 4)
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .bg(palette::AMBER_BORDER)
+                .style("border-radius", format!("{}px", palette::RADIUS_CONTROL))
+                .font_mono()
+                .font_weight(600)
+                .style("font-size", "10.5px")
+                .color(palette::CANVAS)
+                .text(unread.to_string()),
+        );
+    }
+    bell
 }

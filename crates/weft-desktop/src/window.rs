@@ -767,6 +767,12 @@ impl GpuiDesktopView {
             }
         }
 
+        // Escape closes the bell's Notifications, whatever has the keyboard.
+        if chord(ks) == "escape" && self.shared.lock().is_ok_and(|g| g.app.notices_open) {
+            cx.stop_propagation();
+            return self.dispatch_action(WindowAct::ClosePopovers.into(), window, cx);
+        }
+
         // A text field takes its keys from the table; a character goes on to
         // the window's text input, which an input method composes. The
         // window's own shortcuts still work there.

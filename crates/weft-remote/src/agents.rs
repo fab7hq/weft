@@ -35,6 +35,8 @@ pub struct Project {
     pub name: String,
     panes: Vec<PaneInfo>,
     turns: Vec<Option<Turn>>,
+    /// Whether the person read each pane's wait, in the panes' order.
+    read: Vec<bool>,
     /// Each harness's title, by id.
     titles: HashMap<String, String>,
     /// Each pane's turn as last listed, and since when (milliseconds).
@@ -141,6 +143,7 @@ impl Project {
             ),
             panes: weft_proto::panes_of(&answer["panes"]).unwrap_or_default(),
             turns: serde_json::from_value(answer["agents"]["panes"].clone()).unwrap_or_default(),
+            read: serde_json::from_value(answer["agents"]["read"].clone()).unwrap_or_default(),
             titles,
             since: HashMap::new(),
             units: serde_json::from_value(answer["units"].clone()).unwrap_or_default(),
@@ -226,9 +229,10 @@ impl Project {
                 Some(p) => p.running = false,
                 None => return false,
             },
-            Event::Agents { panes, changed, gone, earlier, zone } => {
+            Event::Agents { panes, read, changed, gone, earlier, zone } => {
                 self.zone = *zone;
                 self.turns = panes.clone();
+                self.read = read.clone();
                 weft_core::sessions::apply(&mut self.sessions, changed, gone);
                 self.earlier = *earlier;
                 // A row read earlier that is carried now is the daemon's word.
@@ -374,6 +378,7 @@ impl Project {
                     "harness": harness,
                     "title": title,
                     "turn": self.turn(i),
+                    "read": self.read.get(i).copied().unwrap_or(false),
                     "running": p.running,
                     "since": self.since.get(&p.pane).map_or(0, |(_, at)| *at),
                     "next": self.next_act(i),

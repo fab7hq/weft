@@ -347,8 +347,10 @@ pub fn needs_you(view: &serde_json::Value) -> usize {
     if view["trial"] == true {
         return 0;
     }
-    let staged = view["staged"].as_array().map_or(0, Vec::len);
-    let cards = view["cards"].as_array().into_iter().flatten();
+    // What the person read no longer counts.
+    let unread = |v: &&serde_json::Value| v["read"] != true;
+    let staged = view["staged"].as_array().into_iter().flatten().filter(unread).count();
+    let cards = view["cards"].as_array().into_iter().flatten().filter(unread);
     // An agent app that asks the person is counted as its agent, by the tree.
     staged + cards.filter(|c| c["kind"] != "proposal" && c["kind"] != "asks_you").count()
 }
@@ -1280,7 +1282,7 @@ mod tests {
     }
 
     #[test]
-    fn a_weave_needs_you_for_each_staged_step_and_card_but_a_proposal() {
+    fn a_weave_needs_you_for_each_unread_staged_step_and_card_but_a_proposal() {
         let view = serde_json::json!({"staged": [{"id": "w/st-1"}], "cards": [{"id": "w/c-1"}, {"id": "w/c-2"}]});
         assert_eq!(needs_you(&view), 3);
         let offered = serde_json::json!({"cards": [{"id": "w/c-3", "kind": "proposal"}]});
@@ -1292,6 +1294,10 @@ mod tests {
         // An agent app that asks the person is counted as its agent, once.
         let asks = serde_json::json!({"cards": [{"id": "w/c-4", "kind": "asks_you", "pane": 4}]});
         assert_eq!(needs_you(&asks), 0, "its pane is the one counted");
+        let mut read = view.clone();
+        read["staged"][0]["read"] = true.into();
+        read["cards"][1]["read"] = true.into();
+        assert_eq!(needs_you(&read), 1, "what the person read stays, uncounted");
     }
 
     #[test]

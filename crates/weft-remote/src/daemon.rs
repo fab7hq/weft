@@ -153,6 +153,7 @@ pub fn allowed(call: &Call) -> bool {
         Call::Act { act, .. } => {
             matches!(act.as_str(), "ask" | "follow_up" | "send" | "check" | "decide" | "undo")
                 || WEAVE_ACTS.contains(&act.as_str())
+                || NOTICE_ACTS.contains(&act.as_str())
         }
         // The person's weave verbs, never as a pane: a lead's are its own.
         Call::Weave { pane: None, token: None, verb } => persons_verb(verb),
@@ -210,6 +211,9 @@ pub const WEAVE_ACTS: [&str; 9] = [
     "weave.dismiss",
     "weave.dismiss_all",
 ];
+
+/// The person read a notification of the bell, or all of them.
+pub const NOTICE_ACTS: [&str; 2] = ["notice.read", "notice.read_all"];
 
 /// Whether a weave verb is the person's (start, stop, check, test, new and
 /// Save), not a lead's.

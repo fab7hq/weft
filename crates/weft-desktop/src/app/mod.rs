@@ -3,6 +3,7 @@
 //! and the element tree drawn from it.
 
 mod acts;
+mod notices;
 #[cfg(test)]
 pub(crate) mod seal_tests;
 mod team;
@@ -31,8 +32,7 @@ use weft_core::conversation::Item;
 use weft_core::harness::Harnesses;
 use weft_core::sessions::State as SessionState;
 use weft_core::state::{PaneViewMode, SavedPaneTab, SavedTabGroup, WeftState, WindowBounds};
-use weft_core::tree::{self, Agent, Facts, Fold};
-use weft_core::turns;
+use weft_core::tree::{self, Facts, Fold};
 use weft_core::words;
 
 use crate::action::Focus;
@@ -298,6 +298,8 @@ pub struct WeftDesktopApp {
     pub(crate) all_rules: HashSet<String>,
     pub plus_popover_project: Option<PathBuf>,
     pub menu_open: bool,
+    /// The bell's Notifications are open.
+    pub notices_open: bool,
     pub layout_menu_pane: Option<usize>,
     /// The project whose Done list stands in the tree's place.
     pub done_of: Option<PathBuf>,
@@ -422,6 +424,7 @@ impl WeftDesktopApp {
             all_rules: HashSet::new(),
             plus_popover_project: None,
             menu_open: false,
+            notices_open: false,
             layout_menu_pane: None,
             done_of: None,
             unfolded_earlier: HashSet::new(),
@@ -1787,47 +1790,6 @@ impl WeftDesktopApp {
         self.bring_to_front(PathBuf::from(root), pane);
     }
 
-    /// The next agent waiting for the person in front: this project's
-    /// first, then the others', after the one in front now; said when none
-    /// waits.
-    pub fn next_needs_you(&mut self) {
-        let front = self.active_tab().map(|t| (t.project, t.pane));
-        let here = front.as_ref().map(|(p, _)| p.clone());
-        let mut projects = self.tree_projects();
-        // This project's agents first, each project's in the tree's order.
-        projects.sort_by_key(|l| Some(&l.root) != here.as_ref());
-        let asking: Vec<(PathBuf, Agent)> = projects
-            .into_iter()
-            .flat_map(|l| {
-                let root = l.root;
-                l.project.agents.rows.into_iter().map(move |a| (root.clone(), a))
-            })
-            .filter(|(_, a)| a.state == SessionState::Running && turns::needs_you(a.turn, a.asked))
-            .collect();
-        let shown: Vec<(PathBuf, u32)> =
-            asking.iter().filter_map(|(root, a)| Some((root.clone(), a.pane?))).collect();
-        let after = front.and_then(|f| shown.iter().position(|w| *w == f)).map_or(0, |i| i + 1);
-        // With no agent asking, a team that needs the person: its page.
-        let team = || {
-            self.clients.iter().find_map(|c| {
-                let view = c.weaves.iter().find(|v| weft_core::weave::needs_you(v) > 0)?;
-                Some((c.root.clone(), view["weave"].as_str()?.to_string()))
-            })
-        };
-        if asking.is_empty()
-            && let Some((project, weave)) = team()
-        {
-            return self.team_act(crate::action::TeamAct::Show { project, weave });
-        }
-        let sentence = match (shown.get(after % shown.len().max(1)).cloned(), asking.first()) {
-            (Some((root, pane)), _) => return self.bring_to_front(root, pane),
-            // It waits in a program Weft does not show.
-            (None, Some((_, a))) => words::fill("why.elsewhere", &[("harness", &a.harness)]),
-            (None, None) => words::word("why.nothing_needs_you").to_string(),
-        };
-        self.bottom_bar = BottomBarState::WhyNot { sentence };
-    }
-
     /// `pane` of `root` in front: its tab where it is, else a new one.
     fn bring_to_front(&mut self, root: PathBuf, pane: u32) {
         let shown = self.state.panes.groups.iter().enumerate().find_map(|(g, group)| {
@@ -2119,16 +2081,15 @@ impl WeftDesktopApp {
     pub fn render(&self) -> Element {
         let projects = self.tree_projects();
         let harnesses = self.harnesses();
-        let teams_need: usize =
-            self.clients.iter().flat_map(|c| &c.weaves).map(weft_core::weave::needs_you).sum();
-        let needs_you = projects.iter().map(|p| p.project.needs).sum::<usize>() + teams_need;
+        let notices = self.notices_of(&projects);
         let updates_available = self.updates_available_count();
 
         let machine = self.machine_name();
         let header = render_header(&HeaderProps {
             machine: machine.clone(),
             sidebar_open: self.state.settings.sidebar_open,
-            needs_you,
+            unread: crate::notices::unread(&notices),
+            notices_open: self.notices_open,
             link: self.clients.iter().find(|c| !c.is_connected()).map(|c| {
                 words::word(if c.lost { "web.link.reconnecting" } else { "web.link.connecting" })
             }),
@@ -2144,7 +2105,10 @@ impl WeftDesktopApp {
             .style("position", "relative");
         // Under everything: a click nothing else takes closes the popovers, and
         // each popover, a pane's layout menu among them, is drawn over it.
-        if self.menu_open || self.plus_popover_project.is_some() || self.layout_menu_pane.is_some()
+        if self.menu_open
+            || self.notices_open
+            || self.plus_popover_project.is_some()
+            || self.layout_menu_pane.is_some()
         {
             body = body.child(
                 div()
@@ -2280,6 +2244,7 @@ impl WeftDesktopApp {
                     making: &self.making_panes(),
                     width: self.panes_width(),
                     covered: self.menu_open
+                        || self.notices_open
                         || self.plus_popover_project.is_some()
                         || self.layout_menu_pane.is_some()
                         || self.project_menu.is_some(),
@@ -2289,6 +2254,9 @@ impl WeftDesktopApp {
 
         if let Some(root) = &self.plus_popover_project {
             body = body.child(render_plus_popover(root, &harnesses, self.turbo()));
+        }
+        if self.notices_open {
+            body = body.child(crate::notices::render(&notices));
         }
         if self.menu_open {
             body = body.child(render_menu_popover(&MenuProps {

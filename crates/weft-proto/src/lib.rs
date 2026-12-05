@@ -652,6 +652,9 @@ pub enum Event {
     /// Mac does.
     Agents {
         panes: Vec<Option<Turn>>,
+        /// Whether the person read each pane's wait, in the same order: a
+        /// pane whose agent needs no one is never read.
+        read: Vec<bool>,
         changed: Vec<weft_core::sessions::Row>,
         gone: Vec<String>,
         earlier: usize,
@@ -975,10 +978,10 @@ impl Event {
             Event::Opening { panes } => ("panes.opening", json!({"panes": panes})),
             Event::Setup { view } => ("setup", json!({"view": view})),
             Event::Workspace { setup, gap } => ("workspace", json!({"setup": setup, "gap": gap})),
-            Event::Agents { panes, changed, gone, earlier, zone } => (
+            Event::Agents { panes, read, changed, gone, earlier, zone } => (
                 "agents",
-                json!({"panes": panes, "changed": changed, "gone": gone, "earlier": earlier,
-                       "zone": zone}),
+                json!({"panes": panes, "read": read, "changed": changed, "gone": gone,
+                       "earlier": earlier, "zone": zone}),
             ),
             Event::Signal(sent) => ("signal", serde_json::to_value(sent).unwrap_or_default()),
         }
@@ -1061,6 +1064,10 @@ impl Event {
             },
             "agents" => Event::Agents {
                 panes: serde_json::from_value(p.get("panes")?.clone()).ok()?,
+                read: p
+                    .get("read")
+                    .and_then(|r| serde_json::from_value(r.clone()).ok())
+                    .unwrap_or_default(),
                 changed: serde_json::from_value(p.get("changed")?.clone()).ok()?,
                 gone: serde_json::from_value(p.get("gone")?.clone()).ok()?,
                 earlier: n("earlier").unwrap_or(0) as usize,
@@ -1807,6 +1814,7 @@ mod tests {
             Event::Workspace { setup: None, gap: None },
             Event::Agents {
                 panes: vec![Some(Turn::TurnEnded), None],
+                read: vec![true, false],
                 gone: vec!["codex/s0".into(), "grok/pane 3".into()],
                 earlier: 1_204,
                 changed: vec![weft_core::sessions::Row {

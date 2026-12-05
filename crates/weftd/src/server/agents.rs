@@ -32,6 +32,8 @@ pub(super) struct Index {
 pub(super) struct Told {
     /// Each pane's state, when anything was told.
     panes: Option<Vec<Option<Turn>>>,
+    /// Whether each pane's wait was read, when anything was told.
+    read: Vec<bool>,
     /// The index's version the rows were picked at.
     version: u64,
     /// The sessions carried as they are (the running, those panes hold, and
@@ -45,6 +47,10 @@ pub(super) struct Told {
 impl Told {
     pub(super) fn panes(&self) -> &[Option<Turn>] {
         self.panes.as_deref().unwrap_or_default()
+    }
+
+    pub(super) fn read(&self) -> &[bool] {
+        &self.read
     }
 }
 
@@ -299,6 +305,35 @@ impl Session {
         (index.live, index.stale, index.built) = (live, false, built);
     }
 
+    /// The bell's Notifications: `notice.read` marks the wait of the agent
+    /// in `pane` read; `notice.read_all` marks every agent's wait and every
+    /// weave's cards and staged steps read. What is read stays, and no
+    /// longer counts.
+    pub(super) fn notice_act(&mut self, at: usize, act: &str, pane: Option<u32>) -> Answer {
+        match act {
+            "notice.read" => {
+                let Some(pane) = pane else { return Answer::No("gone", "no agent named".into()) };
+                let slots = &mut self.projects[at].panes;
+                let Some(slot) = slots.iter_mut().find(|s| s.map.pane == pane) else {
+                    return Answer::No("gone", "that agent is no longer there".into());
+                };
+                // A wait that just ended has nothing left to read.
+                slot.wait.read = slot.wait.needs;
+                self.tell_agents(at);
+                Answer::nothing()
+            }
+            "notice.read_all" => {
+                for slot in self.projects[at].panes.iter_mut() {
+                    slot.wait.read = slot.wait.needs;
+                }
+                self.tell_agents(at);
+                self.read_all_notices(at);
+                Answer::nothing()
+            }
+            _ => Answer::No("not_allowed", format!("{act} is no act on a notification")),
+        }
+    }
+
     /// Tell a project's clients what moved: each pane's state, and the
     /// sessions carried as they are that changed, came or went. The rows are
     /// picked again only when the index moved.
@@ -308,6 +343,14 @@ impl Session {
         let panes = self.states_of(at);
         let zone = crate::turns::zone();
         let p = &mut self.projects[at];
+        // A wait that begins is unread; one that ends forgets it was read.
+        for (slot, turn) in p.panes.iter_mut().zip(&panes) {
+            let id = slot.map.pane;
+            let asked = p.index.rows.iter().any(|r| r.pane == Some(id) && r.asked);
+            let needs = weft_core::turns::needs_you(*turn, asked);
+            slot.wait = Wait { needs, read: needs && slot.wait.needs && slot.wait.read };
+        }
+        let read: Vec<bool> = p.panes.iter().map(|s| s.wait.read).collect();
         let told = &mut p.told;
         let (version, first, was_earlier) = (p.index.version, told.panes.is_none(), told.earlier);
         let (mut changed, mut gone) = (Vec::new(), Vec::new());
@@ -321,12 +364,13 @@ impl Session {
             (told.shown, told.version) = (shown, version);
         }
         let still = changed.is_empty() && gone.is_empty() && told.earlier == was_earlier;
-        if !first && still && told.panes.as_ref() == Some(&panes) {
+        if !first && still && told.panes.as_ref() == Some(&panes) && told.read == read {
             return;
         }
         told.panes = Some(panes.clone());
+        told.read = read.clone();
         let earlier = told.earlier;
-        self.clients.broadcast(at, &Out::Agents { panes, changed, gone, earlier, zone });
+        self.clients.broadcast(at, &Out::Agents { panes, read, changed, gone, earlier, zone });
     }
 
     /// Tell a project's clients the panes opening, once what they show moved.
@@ -777,6 +821,7 @@ impl Session {
                         types: false,
                         typed: false,
                     }),
+                    wait: Default::default(),
                 });
                 self.write_map(project);
                 self.listen(project, &harness_name);

@@ -91,8 +91,6 @@ pub(super) struct Running {
     pub tester: Option<u32>,
     /// The test round is done: its lead said its work ready.
     pub tested: bool,
-    /// Panes whose app asks the person, the card of which they dismissed.
-    pub dismissed_asking: Vec<u32>,
 }
 
 /// A lead's step the gate stopped for the person's Send.
@@ -111,6 +109,8 @@ pub(super) struct Staged {
     pub why: &'static str,
     /// The person changed its words.
     pub edited: bool,
+    /// The person read it (the bell's Notifications): it no longer counts.
+    pub read: bool,
 }
 
 /// A message for the lead: an agent's report, kept whole, typed trimmed; or
@@ -360,6 +360,7 @@ impl Session {
             build,
             why,
             edited: false,
+            read: false,
         };
         match gate {
             weft_core::weave::Gate::Refused(_) => Answer::No("over_limit", refused),
@@ -938,7 +939,6 @@ impl Session {
             trial,
             tester: None,
             tested: false,
-            dismissed_asking: Vec::new(),
         };
         keep(&self.projects[at].root, &running);
         if !trial {
@@ -1521,13 +1521,6 @@ impl Session {
                 panes.into_iter().filter(|(p, ..)| self.signs(at, *p).asking).collect();
             let root = self.projects[at].root.clone();
             let running = &mut self.projects[at].weaves[weave];
-            // Dismissed, it stays away while that pane asks; asking again later
-            // brings it back.
-            running.dismissed_asking.retain(|d| asking.iter().any(|(p, ..)| p == d));
-            let asking: Vec<_> = asking
-                .into_iter()
-                .filter(|(p, ..)| !running.dismissed_asking.contains(p))
-                .collect();
             let shown =
                 |c: &serde_json::Value, pane: u32| c["kind"] == "asks_you" && c["pane"] == pane;
             let before = running.cards.len();
@@ -1757,64 +1750,73 @@ impl Session {
             .collect()
     }
 
-    /// The person is done with a card, whatever it says: they may not want
-    /// an Eval, or a fix. A proposal is answered with its own Drop. A
-    /// stopped team's cards are dismissed where it keeps them.
+    /// The person read a card or a staged step, whatever it says: they may
+    /// not want an Eval, or a fix. It stays, with its action, and no longer
+    /// counts. A proposal is answered with its own Drop. A stopped team's
+    /// cards are read where it keeps them.
     fn dismiss_card(&mut self, at: usize, id: Option<&str>) -> Answer {
         let Some(id) = id else { return Answer::No("gone", "no card named".into()) };
         let Some(name) = id.split_once('/').map(|(w, _)| w.to_string()) else {
             return Answer::No("gone", "that card is no longer there".into());
         };
-        let gone = self.drop_cards(at, &name, |c| c["id"] == id);
-        match gone {
+        let found = self.read_notices(at, &name, Some(id));
+        self.tell_weaves(at);
+        match found {
             0 => Answer::No("gone", "that card is no longer there".into()),
             _ => Answer::nothing(),
         }
     }
 
-    /// Dismiss all: every card of the weave `name`, but a proposal.
+    /// Dismiss all: every card and staged step of the weave `name` is read,
+    /// but a proposal.
     fn dismiss_all(&mut self, at: usize, name: Option<&str>) -> Answer {
         let Some(name) = name else { return Answer::No("unknown_weave", "no weave named".into()) };
-        self.drop_cards(at, name, |_| true);
+        self.read_notices(at, name, None);
         Answer::nothing()
     }
 
-    /// Take the weave's cards `which` picks, but a proposal, from its running
-    /// state or, stopped, from what it keeps: how many went. An agent app
-    /// that asks the person, dismissed, is not put back while it asks.
-    fn drop_cards(
-        &mut self,
-        at: usize,
-        name: &str,
-        which: impl Fn(&serde_json::Value) -> bool,
-    ) -> usize {
-        let goes = |c: &serde_json::Value| c["kind"] != "proposal" && which(c);
+    /// Every weave's cards and staged steps read, for Mark all as read.
+    pub(super) fn read_all_notices(&mut self, at: usize) {
+        let views = self.weave_views(at);
+        for name in views.iter().filter_map(|v| v["weave"].as_str()) {
+            self.read_notices(at, name, None);
+        }
+        self.tell_weaves(at);
+    }
+
+    /// Mark the weave's card or staged step `id` read, or all of them with
+    /// none, but a proposal, in its running state or, stopped, in what it
+    /// keeps: how many there were.
+    fn read_notices(&mut self, at: usize, name: &str, id: Option<&str>) -> usize {
+        let which =
+            |c: &serde_json::Value| c["kind"] != "proposal" && id.is_none_or(|id| c["id"] == id);
         let root = self.projects[at].root.clone();
         if let Some(running) = self.projects[at].weaves.iter_mut().find(|w| w.name == name) {
-            let asked: Vec<u32> = running
-                .cards
-                .iter()
-                .filter(|c| goes(c) && c["kind"] == "asks_you")
-                .filter_map(|c| c["pane"].as_u64().map(|p| p as u32))
-                .collect();
-            running.dismissed_asking.extend(asked);
-            let before = running.cards.len();
-            running.cards.retain(|c| !goes(c));
-            let gone = before - running.cards.len();
+            let mut found = 0;
+            for c in running.cards.iter_mut().filter(|c| which(c)) {
+                c["read"] = true.into();
+                found += 1;
+            }
+            for s in running.staged.iter_mut().filter(|s| id.is_none_or(|id| s.id == id)) {
+                s.read = true;
+                found += 1;
+            }
             keep(&root, running);
-            return gone;
+            return found;
         }
         let mut kept = kept_state(&root, name);
         let Some(cards) = kept["cards"].as_array_mut() else { return 0 };
-        let before = cards.len();
-        cards.retain(|c| !goes(c));
-        let gone = before - cards.len();
-        if gone > 0 {
+        let mut found = 0;
+        for c in cards.iter_mut().filter(|c| which(c)) {
+            c["read"] = true.into();
+            found += 1;
+        }
+        if found > 0 {
             let mut text = serde_json::to_string_pretty(&kept).unwrap_or_default();
             text.push('\n');
             write_whole(&state_file(&root, name), text);
         }
-        gone
+        found
     }
 
     /// The person's Save of one of a weave's files: written whole, only over
@@ -2983,7 +2985,8 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
         .flat_map(|r| &r.staged)
         .map(|s| {
             serde_json::json!({"id": s.id, "agent": s.agent, "item": s.item, "from": s.from,
-                                    "text": s.text, "why": s.why, "at": s.at})
+                                    "text": s.text, "why": s.why, "at": s.at,
+                                    "read": s.read})
         })
         .collect();
     let queued: Vec<_> = running
@@ -4144,7 +4147,8 @@ mod tests {
     }
 
     /// Every card can be dismissed, and all of a team's at once: the person
-    /// may not want an Eval, or a fix.
+    /// may not want an Eval, or a fix. A dismissed card stays, read, with
+    /// its action, and no longer counts.
     #[test]
     fn any_card_is_dismissed_and_all_of_a_teams_at_once() {
         let mut d = Daemon::start();
@@ -4169,11 +4173,78 @@ mod tests {
         let path = d.root.display().to_string();
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
         let first = cards(&d)[0]["id"].clone();
+        let read = |d: &Daemon| cards(d).iter().map(|c| c["read"] == true).collect::<Vec<_>>();
         d.call(act("weave.dismiss", &first, None)).unwrap();
-        assert_eq!(cards(&d).len(), 1, "a ready run's card, dismissed");
+        assert_eq!(read(&d), [true, false], "a ready run's card, dismissed");
+        assert_eq!(weft_core::weave::needs_you(&d.state()), 1);
         d.call(act("weave.dismiss_all", &"demo".into(), None)).unwrap();
-        assert_eq!(cards(&d), Vec::<serde_json::Value>::new(), "all of the team's");
+        assert_eq!(read(&d), [true, true], "all of the team's");
+        assert_eq!(weft_core::weave::needs_you(&d.state()), 0);
         assert_eq!(d.state()["items"][&items[0]]["state"], "ready", "the runs stay");
+    }
+
+    /// The bell's Notifications: an agent's wait, read, stays read until it
+    /// ends; a new wait is unread. Mark all as read reads every wait and
+    /// every card, and they stay.
+    #[test]
+    fn a_wait_read_stays_read_until_a_new_one_and_all_are_read_at_once() {
+        use weft_core::turns::Turn;
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        type Seen<'a> = &'a dyn Fn(&[Option<Turn>], &[bool]) -> bool;
+        let until = |d: &mut Daemon, what: &str, f: Seen| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if let Ok(Some(Line::Event(Event::Agents { panes, read, .. }))) = d.reader.next()
+                    && f(&panes, &read)
+                {
+                    return;
+                }
+            }
+            panic!("never {what}");
+        };
+        let read_by = |pane: u32, read: bool| Call::Act {
+            act: if read { "notice.read" } else { "notice.read_all" }.into(),
+            unit: None,
+            pane: Some(pane),
+            text: None,
+            eval: None,
+            start: None,
+            draft: None,
+        };
+        d.signal(d.hook(lead, "lead-1", "waiting"));
+        until(&mut d, "unread", &|p, r| p[0] == Some(Turn::Waiting) && !r[0]);
+        // Its event comes before the act's answer: the open answer says it.
+        let read_now = |d: &mut Daemon| {
+            let path = d.root.display().to_string();
+            let open = d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+            open["agents"]["read"][0] == true
+        };
+        d.call(read_by(lead, true)).unwrap();
+        assert!(read_now(&mut d), "read");
+        d.signal(d.hook(lead, "lead-1", "working"));
+        until(&mut d, "the wait ended", &|p, r| p[0] == Some(Turn::Working) && !r[0]);
+        d.signal(d.hook(lead, "lead-1", "waiting"));
+        until(&mut d, "a new wait, unread", &|p, r| p[0] == Some(Turn::Waiting) && !r[0]);
+        assert_eq!(d.call(read_by(lead + 9, true)), Err("gone".into()), "no such wait");
+
+        let ready = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "One.".into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ready).unwrap()["step"].as_str().unwrap().to_string();
+        d.lead_verb(lead, WeaveVerb::Ready { item, text: "Done.".into() }).unwrap();
+        assert_eq!(weft_core::weave::needs_you(&d.state()), 1, "its Eval");
+        d.call(read_by(lead, false)).unwrap();
+        assert!(read_now(&mut d), "every wait read");
+        assert_eq!(d.state()["cards"][0]["read"], true, "the card stays, read");
+        assert_eq!(weft_core::weave::needs_you(&d.state()), 0);
     }
 
     /// Stop ends the whole team: its lead and every agent it started.
@@ -4799,7 +4870,8 @@ mod tests {
         read_when(&mail, |t| t.contains("the watch `exit 3` failed"));
         assert_eq!(failing.state()["cards"], serde_json::json!([]), "the lead decides");
 
-        // A team of one has no lead: the person is told, and dismisses it.
+        // A team of one has no lead: the person is told, and dismisses it:
+        // it stays, read, and no longer counts.
         let mut alone = watching(&[("exit 3", "")]);
         std::fs::remove_file(alone.root.join(".fab7/weaves/demo/agents/lead.md")).unwrap();
         alone.verb(WeaveVerb::Start { folder: alone.folder(), name: "demo".into() }).unwrap();
@@ -4811,8 +4883,9 @@ mod tests {
         let path = alone.root.display().to_string();
         alone.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
         alone.call(act("weave.dismiss", &card["id"], None)).unwrap();
-        assert_eq!(alone.state()["cards"], serde_json::json!([]));
-        assert_eq!(alone.call(act("weave.dismiss", &card["id"], None)), Err("gone".into()));
+        assert_eq!(alone.state()["cards"][0]["read"], true);
+        assert_eq!(weft_core::weave::needs_you(&alone.state()), 0);
+        assert_eq!(alone.call(act("weave.dismiss", &"demo/c-9".into(), None)), Err("gone".into()));
     }
 
     #[test]

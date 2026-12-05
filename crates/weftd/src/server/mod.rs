@@ -136,6 +136,17 @@ struct Slot {
     /// While Weft opens it: until its agent is ready and took what Weft
     /// typed into it.
     opened: Option<typing::Opened>,
+    /// Its agent needs the person, and whether they have read that: a new
+    /// wait is unread again.
+    wait: Wait,
+}
+
+/// Whether a pane's agent needs its person, as last told, and whether they
+/// read it (the bell's Notifications).
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Wait {
+    needs: bool,
+    read: bool,
 }
 
 impl Slot {
@@ -2932,8 +2943,8 @@ impl Session {
             // `skip` event follows once the check this open began is done.
             "skip": self.projects[at].skip.shown(),
             "routing": routing_json(&self.projects[at].routing),
-            "agents": {"panes": agent_panes, "sessions": sessions, "earlier": earlier,
-                       "zone": crate::turns::zone()},
+            "agents": {"panes": agent_panes, "read": told.read(), "sessions": sessions,
+                       "earlier": earlier, "zone": crate::turns::zone()},
             // The panes Weft is opening: then a `panes.opening` event each time they move.
             "opening": opening,
             "notify": self.projects[at].notify,
@@ -3118,6 +3129,9 @@ impl Session {
                 if act.starts_with("weave.") {
                     let (unit, text) = (unit.as_deref(), text.as_deref());
                     return Ok(self.weave_act((client, call_id), at, &act, unit, text));
+                }
+                if act.starts_with("notice.") {
+                    return Ok(self.notice_act(at, &act, pane));
                 }
                 let on = On {
                     unit: unit.as_deref(),

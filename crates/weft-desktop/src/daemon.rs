@@ -39,6 +39,8 @@ pub struct PaneView {
     /// The Eval it judges, for a judge pane: shown under that Eval.
     pub judge: Option<String>,
     pub turn: Option<Turn>,
+    /// The person read its agent's wait (the bell's Notifications).
+    pub read: bool,
     term: weft_term::Term,
     /// The number of the last chunk the terminal holds: a chunk numbered no
     /// higher is already on the screen the daemon gave.
@@ -66,6 +68,7 @@ impl PaneView {
             turbo: false,
             judge: None,
             turn: None,
+            read: false,
             term: Self::terminal(24, 80),
             seq: 0,
             screen: Vec::new(),
@@ -932,6 +935,7 @@ impl ProjectClient {
     fn take_agents(&mut self, agents: &Value) {
         let field = |k: &str| agents.get(k).cloned().unwrap_or_default();
         self.set_turns(serde_json::from_value(field("panes")).unwrap_or_default());
+        self.set_read(serde_json::from_value(field("read")).unwrap_or_default());
         self.sessions = serde_json::from_value(field("sessions")).unwrap_or_default();
         self.zone = field("zone").as_i64().unwrap_or(0);
         self.earlier_moved(field("earlier").as_u64().unwrap_or(0) as usize);
@@ -1031,6 +1035,13 @@ impl ProjectClient {
     pub fn set_turns(&mut self, turns: Vec<Option<Turn>>) {
         for (i, p) in self.panes.iter_mut().enumerate() {
             p.turn = turns.get(i).copied().flatten();
+        }
+    }
+
+    /// Whether the person read each pane's wait, in the panes' order.
+    pub fn set_read(&mut self, read: Vec<bool>) {
+        for (i, p) in self.panes.iter_mut().enumerate() {
+            p.read = read.get(i).copied().unwrap_or(false);
         }
     }
 
@@ -1400,8 +1411,9 @@ impl ProjectClient {
             }
             Event::Setup { view } => self.setup = serde_json::from_value(view).ok(),
             Event::Workspace { setup, gap } => (self.needs, self.gap) = (setup, gap),
-            Event::Agents { panes, changed, gone, earlier, zone } => {
+            Event::Agents { panes, read, changed, gone, earlier, zone } => {
                 self.set_turns(panes);
+                self.set_read(read);
                 weft_core::sessions::apply(&mut self.sessions, &changed, &gone);
                 self.zone = zone;
                 self.earlier_moved(earlier);

@@ -9,7 +9,7 @@ use weft_proto::{Call, Event, WeaveVerb};
 
 use super::super::tests::{Wire, pumped, wired_app};
 use super::*;
-use crate::action::{TeamAct, TeamSetting};
+use crate::action::{Notified, TeamAct, TeamSetting, WindowAct};
 use crate::gpui::{Element, palette};
 use crate::team::RowAct;
 
@@ -153,11 +153,10 @@ fn teams_are_listed_above_agents_and_what_they_need_is_counted_in_the_header() {
     let delivery = texts(layer(&el, "row team delivery").unwrap());
     assert_eq!(delivery, ["■", "delivery", "■ 3"], "its lead gone; a proposal is no need");
     assert_eq!(texts(layer(&el, "row team research").unwrap()), ["○", "research", "stopped"]);
-    // The header counts them with the agents that need you.
+    // The bell counts them with the agents that need you.
     let count = |app: &WeftDesktopApp| -> usize {
         let el = app.render();
-        let tag = layer(&el, "needs you tag").map(texts).unwrap_or_default();
-        tag.iter().find_map(|t| t.strip_prefix("NEEDS YOU ")?.parse().ok()).unwrap_or(0)
+        layer(&el, "bell count").and_then(|c| c.text.as_deref()?.parse().ok()).unwrap_or(0)
     };
     let mut without = app;
     let with = count(&without);
@@ -187,6 +186,8 @@ fn a_teams_page_has_change_settings_and_stop_one_needs_you_list_its_rows_and_no_
     let el = app.render();
     let head = layer(&el, "team head").unwrap();
     assert_eq!(layers(head, &["btn "]), ["btn Change", "btn Settings", "btn Stop"]);
+    // Its lead gone, it waits for the person: the bell and its rows say so.
+    assert!(!texts(head).iter().any(|t| t.starts_with('■')), "{:?}", texts(head));
     assert!(layer(&el, "tree bar").is_none(), "no Ask · Eval · Seal on a team's page");
 
     // What needs you sits under what it is about: the lead stopped under
@@ -206,7 +207,11 @@ fn a_teams_page_has_change_settings_and_stop_one_needs_you_list_its_rows_and_no_
         ]
     );
     assert_eq!(layers(layer(&el, "work").unwrap(), &["row "]), ["row delivery/c-4"]);
-    assert!(texts(&el).contains(&"■ 4 need you".to_string()), "counted at TEAM's head");
+    let counts: Vec<String> = texts(layer(&el, "team").unwrap())
+        .into_iter()
+        .filter(|t| t.ends_with("need you"))
+        .collect();
+    assert_eq!(counts, ["■ 2 need you"], "no count at a section's head, only builder's own");
     let buttons = |id: &str| layers(layer(&el, &format!("row {id}")).unwrap(), &["btn "]);
     assert_eq!(buttons("delivery/c-3"), ["btn Restart", "btn ✕"], "any card can be dismissed");
     assert_eq!(buttons("delivery/st-1"), ["btn Send"]);
@@ -705,14 +710,108 @@ fn change_opens_the_same_picker_on_the_team_and_its_panel_saves_what_changed() {
     assert_eq!(app.team.made.len(), 1, "a refusal keeps the panel");
 }
 
+/// Each notification's place, title and whether it is read, a team's only.
+fn team_notices(app: &WeftDesktopApp) -> Vec<(String, String, bool)> {
+    let teams = app.notices().into_iter().filter(|n| matches!(n.about, Notified::Team { .. }));
+    teams.map(|n| (n.place, n.title, n.read)).collect()
+}
+
 #[test]
-fn needs_you_opens_a_team_that_needs_you_when_no_agent_asks() {
+fn the_bell_lists_a_teams_cards_and_steps_and_opening_one_reads_it_on_the_teams_page() {
     let (_tmp, mut app, mut wire) = with_teams(vec![research(), delivery()]);
-    // The sample's agents went: none asks.
-    let gone = app.clients[0].sessions.iter().map(weft_core::sessions::Row::key).collect();
-    let (changed, earlier, zone) = (Vec::new(), 0, 0);
-    wire.event(Event::Agents { panes: Vec::new(), changed, gone, earlier, zone });
-    pumped(&mut app, |a| a.clients[0].sessions.is_empty());
-    app.dispatch(crate::action::WindowAct::NextNeedsYou);
+    let s = |p: &str, t: &str, read: bool| (p.to_string(), t.to_string(), read);
+    // A change offered is no notification; each sits by its agent.
+    assert_eq!(
+        team_notices(&app),
+        [
+            s("delivery · lead", "Stopped and could not restart", false),
+            s("delivery · builder", "Next step waits for your yes", false),
+            s("delivery · builder", "No news for 10 min", false),
+        ]
+    );
+    app.dispatch(WindowAct::ToggleNotices);
+    let open =
+        Notified::Team { project: root(), weave: "delivery".into(), id: "delivery/c-2".into() };
+    let row = app.render().find_action(&WindowAct::OpenNotice(open.clone()).into()).cloned();
+    assert_eq!(row.and_then(|r| r.layer_name), Some("notice delivery · builder".into()));
+    app.dispatch(WindowAct::OpenNotice(open.clone()));
+    assert_eq!(act_call(&mut wire), ("weave.dismiss".into(), Some("delivery/c-2".into()), None));
     assert_eq!(app.team_open(), Some((root(), "delivery".to_string())));
+    assert_eq!(app.team.notice.as_deref(), Some("delivery/c-2"), "the page at its notice");
+    assert!(!app.notices_open);
+
+    // Read, it stays: last, hollow; opened again, nothing to read.
+    let mut read = delivery();
+    read["cards"][0]["read"] = true.into();
+    app.clients[0].weaves = vec![research(), read];
+    assert_eq!(team_notices(&app)[2], s("delivery · builder", "No news for 10 min", true));
+    app.dispatch(WindowAct::OpenNotice(open));
+    assert!(!wire.calls().iter().any(|(_, c)| matches!(c, Call::Act { .. })));
+
+    // Mark all as read reads every team's too, in one call a project.
+    app.dispatch(WindowAct::ReadAllNotices);
+    assert_eq!(act_call(&mut wire), ("notice.read_all".into(), None, None));
+
+    // A test round puts nothing in the bell.
+    let mut trial = delivery();
+    trial["trial"] = true.into();
+    app.clients[0].weaves = vec![trial];
+    assert!(team_notices(&app).is_empty());
+}
+
+#[test]
+fn a_read_notice_keeps_its_button_loses_its_x_and_its_edge_goes_grey() {
+    let mut view = delivery();
+    view["cards"][0]["read"] = true.into();
+    view["staged"][0]["read"] = true.into();
+    let (_tmp, mut app, _wire) = with_teams(vec![view]);
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    let el = app.render();
+    let row = |id: &str| layer(&el, &format!("row {id}")).unwrap();
+    let edge = |id: &str| {
+        every(row(id)).into_iter().find_map(|e| style(e, "border-left")).unwrap().to_string()
+    };
+    assert_eq!(layers(row("delivery/c-2"), &["btn "]), ["btn Open"], "read: no ✕");
+    assert_eq!(layers(row("delivery/st-1"), &["btn "]), ["btn Send"]);
+    assert_eq!(layers(row("delivery/c-3"), &["btn "]), ["btn Restart", "btn ✕"], "unread");
+    let grey = format!("2px solid {}", palette::LINE);
+    assert_eq!((edge("delivery/c-2"), edge("delivery/st-1")), (grey.clone(), grey));
+    assert_eq!(edge("delivery/c-3"), format!("2px solid {}", palette::AMBER_BORDER));
+    // The bell counts only the unread one.
+    assert_eq!(texts(layer(&el, "row team delivery").unwrap()).last().unwrap(), "■ 1");
+}
+
+/// A team whose run is ready: its card offers the Eval, under its row.
+fn ready() -> Value {
+    let mut view = delivery();
+    view["team"]["auto_eval"] = false.into();
+    view["items"]["ask_1"]["state"] = "ready".into();
+    view["cards"] = json!([{"id": "delivery/c-5", "kind": "ready", "item": "ask_1", "at": 6000}]);
+    told(view)
+}
+
+#[test]
+fn no_work_row_carries_a_button_and_read_work_goes_grey_in_its_row_and_the_tree() {
+    let (_tmp, mut app, _wire) = with_teams(vec![ready()]);
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    let el = app.render();
+    let work = layer(&el, "work").unwrap();
+    assert_eq!(layers(work, &["btn "]), ["btn Eval", "btn ✕"], "the notice carries the Eval");
+    let status = |app: &WeftDesktopApp| {
+        let el = app.render();
+        let row = layer(&el, "work fix login").unwrap();
+        let tree = layer(&el, "row unit fix login").unwrap();
+        (texts(row).into_iter().find(|t| t.contains("waits")), texts(tree)[0].clone())
+    };
+    assert_eq!(status(&app), (Some("■ waits for Eval".into()), "■".into()));
+
+    // Its card read: it stays with its Eval, no row offers one, and the work
+    // no longer counts.
+    let mut read = ready();
+    read["cards"][0]["read"] = true.into();
+    app.clients[0].weaves = vec![read];
+    let el = app.render();
+    assert_eq!(layers(layer(&el, "work").unwrap(), &["btn "]), ["btn Eval"]);
+    assert!(layer(layer(&el, "work fix login").unwrap(), "btn Eval").is_none());
+    assert_eq!(status(&app), (Some("waits for Eval".into()), "○".into()));
 }

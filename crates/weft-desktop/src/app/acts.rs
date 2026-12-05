@@ -36,7 +36,11 @@ impl WeftDesktopApp {
         if !matches!(
             action,
             Action::Window(
-                WindowAct::ToggleMenu | WindowAct::ToggleTurbo | WindowAct::ToggleStartAtLogin
+                WindowAct::ToggleMenu
+                    | WindowAct::ToggleTurbo
+                    | WindowAct::ToggleStartAtLogin
+                    | WindowAct::ToggleNotices
+                    | WindowAct::ReadAllNotices
             ) | Action::Tree(TreeAct::TogglePlus(_) | TreeAct::ToggleProjectMenu(_))
                 | Action::Pane(PaneAct::ToggleLayoutMenu(_))
         ) {
@@ -56,6 +60,7 @@ impl WeftDesktopApp {
 
     fn close_popovers(&mut self) {
         self.menu_open = false;
+        self.notices_open = false;
         self.project_menu = None;
         self.plus_popover_project = None;
         self.layout_menu_pane = None;
@@ -73,6 +78,7 @@ impl WeftDesktopApp {
             }
             WindowAct::ToggleMenu => {
                 self.menu_open = !self.menu_open;
+                self.notices_open = false;
                 self.plus_popover_project = None;
                 self.layout_menu_pane = None;
             }
@@ -118,7 +124,15 @@ impl WeftDesktopApp {
                 }
                 self.active_sheet = Some(ActiveSheet::Updates);
             }
-            WindowAct::NextNeedsYou => self.next_needs_you(),
+            WindowAct::ToggleNotices => {
+                self.notices_open = !self.notices_open;
+                self.menu_open = false;
+                self.plus_popover_project = None;
+                self.layout_menu_pane = None;
+                self.project_menu = None;
+            }
+            WindowAct::ReadAllNotices => self.read_all_notices(),
+            WindowAct::OpenNotice(about) => self.open_notice_of(about),
             WindowAct::OpenRemote => {
                 self.remote_pick = None;
                 self.active_sheet = Some(ActiveSheet::Remote);

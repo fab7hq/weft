@@ -1023,8 +1023,10 @@ fn render_work_row(
     };
     let mark = of_team.map(|(_, work)| match work.tone {
         crate::team::Tone::Amber => ("■", palette::AMBER),
-        // Its team stopped before it was ready.
+        // Its team stopped before it was ready, or the person read what it
+        // waits for.
         crate::team::Tone::Faint => ("○", palette::DIM),
+        _ if work.read => ("○", palette::DIM),
         _ => ("●", palette::TEAL),
     });
     let by = of_team.map_or(w.harness.as_str(), |(team, _)| team);

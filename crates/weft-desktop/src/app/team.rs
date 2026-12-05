@@ -35,7 +35,7 @@ impl WeftDesktopApp {
         client.units.iter().find(|u| u.ask_id == item).map(|u| u.title.clone())
     }
 
-    fn now() -> i64 {
+    pub(super) fn now() -> i64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64)
@@ -97,6 +97,7 @@ impl WeftDesktopApp {
         match a {
             TeamAct::Show { project, weave } => {
                 self.leave_team_edit();
+                self.team.notice = None;
                 self.active_sheet = Some(ActiveSheet::Team { project, weave });
             }
             TeamAct::New(project) => {

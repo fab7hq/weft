@@ -8,7 +8,7 @@ use std::path::Path;
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
-use crate::action::{Action, Focus, SheetAct, TeamAct, TeamSetting};
+use crate::action::{Action, Focus, TeamAct, TeamSetting};
 use crate::gpui::{Element, div, palette, svg_el, textarea_el};
 use crate::team::{Line, Row, RowAct, Rows, Standing, Start, Team, Tone, Under};
 use crate::team_lines::{Look, PAGE, PANEL};
@@ -251,7 +251,7 @@ fn between(list: Element) -> Element {
 }
 
 /// A section's head: its label and, where what needs the person first sits,
-/// how many and Dismiss all.
+/// Dismiss all.
 fn section(label: &str, team: &Team, here: bool) -> Element {
     let mut head = div()
         .self_stretch()
@@ -268,13 +268,14 @@ fn section(label: &str, team: &Team, here: bool) -> Element {
                 .color(palette::DIM)
                 .text(label.to_string()),
         );
-    if here && !team.needs_you.is_empty() {
-        let count = crate::team::need_count(team.needs_you.len());
-        head = head.child(small(format!("■ {count}"), palette::AMBER).font_size(12)).children(
-            team.dismiss_all.then(|| {
-                btn("btn Dismiss all", word("team.dismiss_all"), TeamAct::DismissAll, false, false)
-            }),
-        );
+    if here && team.dismiss_all {
+        head = head.child(btn(
+            "btn Dismiss all",
+            word("team.dismiss_all"),
+            TeamAct::DismissAll,
+            false,
+            false,
+        ));
     }
     head
 }
@@ -290,11 +291,12 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         .style("overflow-y", "auto")
         .style("padding", "16px 24px");
     let Some(team) = model(props, project, weave) else { return pane };
-    let (mark, said, tone) = match team.standing {
-        _ if team.draft => ("○", word("team.draft"), palette::DIM),
-        Standing::Working => ("●", word("team.working"), palette::TEAL),
-        Standing::WaitsForYou => ("■", word("team.waits"), palette::AMBER),
-        Standing::Stopped => ("○", word("team.stopped"), palette::DIM),
+    // A team that waits for the person says so in the bell and its rows.
+    let standing = match team.standing {
+        _ if team.draft => Some(("○", word("team.draft"), palette::DIM)),
+        Standing::Working => Some(("●", word("team.working"), palette::TEAL)),
+        Standing::WaitsForYou => None,
+        Standing::Stopped => Some(("○", word("team.stopped"), palette::DIM)),
     };
     let b = |layer: &str, key: &str, act: TeamAct| btn(layer, word(key), act, false, false);
     // A draft never runs: it is deleted or changed.
@@ -328,9 +330,9 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
                 .child(div().font_size(18).font_weight(600).text(team.title.clone()))
                 .child(div().font_size(13).color(palette::MUTED).text(team.does.clone())),
         )
-        .child(
-            div().shrink_0().font_mono().font_size(12).color(tone).text(format!("{mark} {said}")),
-        )
+        .children(standing.map(|(mark, said, tone)| {
+            div().shrink_0().font_mono().font_size(12).color(tone).text(format!("{mark} {said}"))
+        }))
         .children(acts);
     let pane = pane.child(head);
     if team.draft {
@@ -339,13 +341,14 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     }
     let team_rows =
         rows(project, &team.rows, &team.starts, false, false, Some((props, &team.needs_you)));
-    // The count and Dismiss all head the section where the first of them sits.
-    let in_team = team.needs_you.iter().any(|r| !matches!(r.under, Some(Under::Work(_))));
+    // Dismiss all heads the section where the first unread one sits.
+    let in_team =
+        team.needs_you.iter().any(|r| !r.read && !matches!(r.under, Some(Under::Work(_))));
     let mut pane = pane.child(section(word("team.team_label"), &team, in_team)).child(team_rows);
     if !team.work.is_empty() {
         let mut list = Vec::new();
         for (i, w) in team.work.iter().enumerate() {
-            list.push(work_row(project, w));
+            list.push(work_row(w));
             let here = team.needs_you.iter().filter(|r| r.under == Some(Under::Work(i)));
             list.extend(here.map(|r| item(props, r, &[], 0.0).style("margin-left", "24px")));
         }
@@ -353,16 +356,22 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
             .child(section(word("team.work_label"), &team, !in_team))
             .child(boxed("work", list));
     }
-    pane
+    // Opened from the bell: the box its notice is in, in view.
+    let notice = props.team.notice.as_deref();
+    match team.needs_you.iter().find(|r| Some(r.id.as_str()) == notice) {
+        Some(r) if matches!(r.under, Some(Under::Work(_))) => pane.shows(4),
+        Some(_) => pane.shows(2),
+        None => pane,
+    }
 }
 
 /// A work: its title and what was last decided of it, how it stands over
-/// when it started; its Eval once no card offers it.
-fn work_row(project: &Path, w: &crate::team::Work) -> Element {
-    let eval = w.eval.then(|| {
-        let on = SheetAct::EvalWork { project: project.to_path_buf(), unit: w.item.clone() };
-        btn("btn Eval", word("act.eval"), on, true, false).style("align-self", "center")
-    });
+/// when it started. What it needs of the person is under it, with its act.
+fn work_row(w: &crate::team::Work) -> Element {
+    let status = match w.tone {
+        Tone::Amber => format!("■ {}", w.status),
+        _ => w.status.clone(),
+    };
     let main = div()
         .flex_1()
         .style("min-width", "0px")
@@ -378,7 +387,7 @@ fn work_row(project: &Path, w: &crate::team::Work) -> Element {
         .style("text-align", "right")
         .font_mono()
         .font_size(12)
-        .child(div().color(colour(w.tone)).text(w.status.clone()))
+        .child(div().color(colour(w.tone)).text(status))
         .child(div().font_size(11).color(palette::DIM).text(w.when.clone()));
     div()
         .layer(format!("work {}", w.title))
@@ -388,7 +397,6 @@ fn work_row(project: &Path, w: &crate::team::Work) -> Element {
         .pad(9, 14)
         .font_size(14)
         .child(main)
-        .children(eval)
         .child(right)
 }
 
@@ -463,7 +471,11 @@ fn item_body(props: &SheetProps, r: &Row) -> Element {
         .flex_col()
         .gap(10)
         .style("padding", "8px 14px 8px 12px")
-        .style("border-left", format!("2px solid {}", palette::AMBER_BORDER))
+        // Read, it no longer counts: its edge goes grey.
+        .style(
+            "border-left",
+            format!("2px solid {}", if r.read { palette::LINE } else { palette::AMBER_BORDER }),
+        )
         .bg(palette::SURFACE_ALT);
     if editing {
         let field = textarea_el(Focus::TeamRow)

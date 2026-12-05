@@ -48,10 +48,23 @@ pub enum WindowAct {
     OpenUpdates,
     OpenRemote,
     OpenSettings,
-    /// ■ NEEDS YOU: the next agent waiting.
-    NextNeedsYou,
+    /// The bell: its Notifications opened or closed.
+    ToggleNotices,
+    /// Notifications' Mark all as read, in every open project.
+    ReadAllNotices,
+    /// A notification opened: marked read, and what it is about in front.
+    OpenNotice(Notified),
     RequestQuit,
     Focus(Focus),
+}
+
+/// What a notification is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notified {
+    /// An agent whose turn waits for the person, by its pane.
+    Agent { project: PathBuf, pane: u32 },
+    /// A team's card or staged step, by its id.
+    Team { project: PathBuf, weave: String, id: String },
 }
 
 /// Settings' sections, listed beside the one shown.

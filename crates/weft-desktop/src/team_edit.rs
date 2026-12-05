@@ -26,6 +26,8 @@ pub struct TeamUi {
     pub harness: Option<String>,
     /// The panes opened to make or change a team.
     pub made: Vec<Made>,
+    /// The notice the bell opened the team's page at.
+    pub notice: Option<String>,
 }
 
 impl Default for TeamUi {
@@ -36,6 +38,7 @@ impl Default for TeamUi {
             row: TextField::new(Shape::Area),
             harness: None,
             made: Vec::new(),
+            notice: None,
         }
     }
 }
