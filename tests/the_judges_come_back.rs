@@ -22,6 +22,8 @@ struct Client {
     stream: UnixStream,
     lines: Lines<UnixStream>,
     id: u64,
+    /// Lines that came while a call waited for its answer, for the next pump.
+    kept: Vec<Line>,
 }
 
 impl Client {
@@ -35,7 +37,7 @@ impl Client {
             std::thread::sleep(Duration::from_millis(20));
         };
         let lines = Lines::new(stream.try_clone().expect("clone"));
-        Client { stream, lines, id: 0 }
+        Client { stream, lines, id: 0, kept: Vec::new() }
     }
 
     fn call(&mut self, call: Call) -> u64 {
@@ -47,7 +49,7 @@ impl Client {
     /// Every line that arrives within `within`.
     fn pump(&mut self, within: Duration) -> Vec<Line> {
         let deadline = Instant::now() + within;
-        let mut got = Vec::new();
+        let mut got = std::mem::take(&mut self.kept);
         while Instant::now() < deadline {
             self.stream.set_read_timeout(Some(Duration::from_millis(20))).expect("timeout");
             if let Ok(Some(line)) = self.lines.next() {
@@ -57,7 +59,8 @@ impl Client {
         got
     }
 
-    /// Open the project: the panes it holds, as its answer lists them.
+    /// Open the project: the panes it holds, as its answer lists them. What
+    /// came before the answer, such as a judge started, is kept.
     fn open(&mut self, root: &Path) -> Vec<weft::board::PaneInfo> {
         self.call(Call::Hello { client: "test".into(), protocol: PROTOCOL });
         let path = root.to_string_lossy().into_owned();
@@ -65,10 +68,11 @@ impl Client {
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             for line in self.pump(Duration::from_millis(100)) {
-                if let Line::Result { id, result } = line
-                    && id == open
-                {
-                    return protocol::panes_of(&result["panes"]).unwrap_or_default();
+                match line {
+                    Line::Result { id, result } if id == open => {
+                        return protocol::panes_of(&result["panes"]).unwrap_or_default();
+                    }
+                    other => self.kept.push(other),
                 }
             }
         }

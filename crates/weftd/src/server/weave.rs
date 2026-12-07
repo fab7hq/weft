@@ -4365,7 +4365,7 @@ mod tests {
         assert_ne!(helper, lead);
         let prompt_file = d.root.join(format!(".fab7/rf/asks/{step}/prompt.txt"));
         let prompt = std::fs::read_to_string(prompt_file).unwrap();
-        let typed = d.typed(helper, "Reply OK.");
+        let typed = d.typed(helper, prompt.trim());
         assert_eq!(typed.trim(), prompt.trim());
         // In a new pane: the lead's words first, its title, then the helper's
         // own prompt, what it hands back last.
