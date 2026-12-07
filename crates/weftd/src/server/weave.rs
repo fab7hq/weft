@@ -3045,7 +3045,45 @@ fn view(
         (agent["state"], agent["panes"]) = (state.into(), panes.into());
     }
     view["agents"] = agents;
+    // Each step's pane, while it runs: where that copy of its agent stands.
+    if let Some(r) = running {
+        let items = view["items"].as_object_mut().into_iter().flat_map(|m| m.values_mut());
+        for step in items.flat_map(|i| i["steps"].as_array_mut().into_iter().flatten()) {
+            let Some(pane) = step["pane"].as_u64().and_then(|p| u32::try_from(p).ok()) else {
+                continue;
+            };
+            if let Some(mark) = pane_mark(r, pane, step["state"] == "reported", turns) {
+                step["mark"] = mark.into();
+            }
+        }
+    }
     view
+}
+
+/// Where one live pane of a team's agent stands, in the words of
+/// [`agent_state`]: `stopped_twice`, `silent` or `waits_for_you`; `working`
+/// while its turn runs or its step at work was heard from; `reported` once
+/// its step reported; else `idle`. None once the pane no longer runs.
+fn pane_mark(
+    r: &Running,
+    pane: u32,
+    reported: bool,
+    turns: &std::collections::HashMap<u32, Option<Turn>>,
+) -> Option<&'static str> {
+    let turn = *turns.get(&pane)?;
+    Some(if r.exited.contains(&pane) {
+        "stopped_twice"
+    } else if r.stalled.contains(&pane) {
+        "silent"
+    } else if turn == Some(Turn::Waiting) {
+        "waits_for_you"
+    } else if turn == Some(Turn::Working) || r.heard.iter().any(|(h, _)| *h == pane) {
+        "working"
+    } else if reported {
+        "reported"
+    } else {
+        "idle"
+    })
 }
 
 /// An agent's state now, from what weftd knows of its panes, and its live
@@ -3598,6 +3636,7 @@ mod tests {
         let working = w.told("the item at work", |v| v["items"][&step]["state"] == "working");
         assert_eq!(working["items"][&step]["steps"][0]["state"], "delivered");
         assert_eq!(agent(&working, "helper")["panes"], serde_json::json!([pane]));
+        assert_eq!(working["items"][&step]["steps"][0]["mark"], "working", "its pane stands");
 
         d.verb(WeaveVerb::Stop { folder: d.folder(), name: "demo".into() }).unwrap();
         let stopped = w.told("it stopped", |v| v["running"] == false);

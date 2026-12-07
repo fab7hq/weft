@@ -2142,6 +2142,7 @@ impl WeftDesktopApp {
         };
 
         if self.state.settings.sidebar_open && seal.is_none() {
+            let front = self.active_tab();
             body = body.child(render_tree(&TreeProps {
                 projects: &projects,
                 selection: self.selection.as_ref(),
@@ -2155,6 +2156,7 @@ impl WeftDesktopApp {
                 project_menu: self.project_menu.as_deref(),
                 done: self.done_rows(),
                 team: self.tree_team(),
+                front: front.as_ref().map(|t| (t.project.as_path(), t.pane)),
             }));
         }
 

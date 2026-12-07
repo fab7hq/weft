@@ -7,7 +7,8 @@
 use serde_json::{Value, json};
 
 /// The rows of a weave, from its view as clients are shown it:
-/// `{"rows": [...], "edges": [{"from", "to", "back"}], "lanes": n}`.
+/// `{"rows": [...], "edges": [{"from", "to", "back"}], "lanes": n,
+/// "panes": [...]}`.
 ///
 /// A row is `{"kind", "agent", "app", "mark", "pane", "lane", "for_each",
 /// "back", "after", "changed", "missing", "auto"}`: `kind` is `lead`, `step`,
@@ -16,6 +17,11 @@ use serde_json::{Value, json};
 /// whether the Eval starts on its own (a Seal is always the person's). An edge joins two rows by
 /// their index: a step to one that waits for it, the last steps to Eval,
 /// Eval to Seal; `back` is a step's findings going back to an earlier one.
+///
+/// `panes` are the lead's agents at work, one per pane that runs: `{"agent",
+/// "pane", "item", "mark"}`, `item` the work of the newest step typed into
+/// it and `mark` where that pane stands (the daemon's word). They come in
+/// their agents' rows' order, each agent's oldest first.
 pub fn of(view: &Value) -> Value {
     let agents: Vec<&Value> = list(&view["agents"]).collect();
     let team = &view["team"];
@@ -120,7 +126,26 @@ pub fn of(view: &Value) -> Value {
     rows.push(end("seal", false));
     edges.extend(last.into_iter().map(|from| edge(from, eval, false)));
     edges.push(edge(eval, eval + 1, false));
-    json!({"rows": rows, "edges": edges, "lanes": lanes})
+    let panes = panes(view, &rows);
+    json!({"rows": rows, "edges": edges, "lanes": lanes, "panes": panes})
+}
+
+/// Each running pane of a step, by the newest step typed into it.
+fn panes(view: &Value, rows: &[Value]) -> Vec<Value> {
+    let mut panes: Vec<(u64, Value)> = Vec::new();
+    for (item, i) in view["items"].as_object().into_iter().flatten() {
+        for s in list(&i["steps"]).filter(|s| !s["mark"].is_null()) {
+            let Some(pane) = s["pane"].as_u64() else { continue };
+            let p = json!({"agent": s["agent"], "pane": pane, "item": item, "mark": s["mark"]});
+            match panes.iter_mut().find(|(at, _)| *at == pane) {
+                Some(found) => found.1 = p,
+                None => panes.push((pane, p)),
+            }
+        }
+    }
+    let rank = |p: &Value| rows.iter().position(|r| r["agent"] == p["agent"]);
+    panes.sort_by_key(|(_, p)| rank(p).unwrap_or(usize::MAX));
+    panes.into_iter().map(|(_, p)| p).collect()
 }
 
 /// What a round says of each agent now.
@@ -295,6 +320,30 @@ mod tests {
         );
         assert_eq!(rows["rows"][2]["for_each"], "rival");
         assert_eq!(rows["rows"][2]["app"], "analyst app");
+    }
+
+    /// Every pane that runs a step is listed, by its newest step's item: two
+    /// copies of one agent both, in the steps' order; a pane gone, never.
+    #[test]
+    fn each_running_pane_of_a_step_is_listed_by_its_newest_item() {
+        let mut v = view(
+            vec![step("implementer", &[], None, None), step("watcher", &[], None, None)],
+            ["lead", "implementer", "watcher"].iter().map(|n| agent(n, "working", &[])).collect(),
+        );
+        v["items"] = json!({
+            "i1": {"steps": [{"agent": "watcher", "pane": 3, "mark": "reported"}]},
+            "i2": {"steps": [{"agent": "implementer", "pane": 5, "mark": "reported"}]},
+            "i3": {"steps": [{"agent": "implementer", "pane": 6, "mark": "working"},
+                             {"agent": "implementer", "pane": 9, "mark": null}]},
+            "i4": {"steps": [{"agent": "watcher", "pane": 3, "mark": "working"}]}});
+        let panes: Vec<String> = list(&of(&v)["panes"])
+            .map(|p| format!("{}:{}:{}:{}", p["agent"], p["pane"], p["item"], p["mark"]))
+            .map(|s| s.replace('"', ""))
+            .collect();
+        assert_eq!(
+            panes,
+            ["implementer:5:i2:reported", "implementer:6:i3:working", "watcher:3:i4:working"]
+        );
     }
 
     /// With no steps the lead picks among its agents: no lines but Eval to

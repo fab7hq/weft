@@ -43,7 +43,7 @@ fn delivery() -> Value {
              "execution": {"harness": "claude", "title": "Claude Code"}}
         ],
         "items": {"ask_1": {"state": "working", "said": "sent it back to builder, the test was missing",
-                            "at": 2000, "steps": [{"ask": "ask_1", "agent": "builder", "pane": 2}]}},
+                            "at": 2000, "steps": [{"ask": "ask_1", "agent": "builder", "pane": 2, "mark": "silent"}]}},
         "staged": [{"id": "delivery/st-1", "agent": "builder", "item": "ask_1", "text": "Fix it.", "why": "needs_me", "at": 4000}],
         "cards": [
             {"id": "delivery/c-2", "kind": "stalled", "item": "ask_1", "step": "ask_1", "pane": 2, "at": 3000},
@@ -557,7 +557,12 @@ fn a_test_round_shows_live_in_the_panel_its_start_the_leads_decision_and_who_wor
 
 #[test]
 fn a_teams_panes_are_under_its_row_lead_first_and_left_out_of_agents() {
-    let (_tmp, mut app, _wire) = with_teams(vec![delivery()]);
+    // A second copy of builder, at work on another item: a row of its own.
+    let mut two = delivery();
+    two["items"]["ask_9"] = json!({"state": "working", "at": 6000,
+        "steps": [{"ask": "ask_9", "agent": "builder", "pane": 3, "mark": "working"}]});
+    two["agents"][1]["panes"] = json!([2, 3]);
+    let (_tmp, mut app, _wire) = with_teams(vec![told(two)]);
     let el = app.render();
     let tree = layer(&el, "tree").unwrap();
     let rows: Vec<&str> = every(tree)
@@ -567,12 +572,19 @@ fn a_teams_panes_are_under_its_row_lead_first_and_left_out_of_agents() {
         .collect();
     assert_eq!(
         rows,
-        ["row team delivery", "team agent delivery lead", "team agent delivery builder"]
+        [
+            "row team delivery",
+            "team agent delivery lead",
+            "team agent delivery builder 2",
+            "team agent delivery builder 3"
+        ]
     );
     let lead = layer(tree, "team agent delivery lead").unwrap();
-    assert_eq!(texts(lead), ["●", "lead", "working"]);
-    let builder = layer(tree, "team agent delivery builder").unwrap();
-    assert_eq!(texts(builder), ["■", "builder", "2 need you"], "its step and its silence");
+    assert_eq!(texts(lead), ["●", "lead", "codex · working"]);
+    let builder = layer(tree, "team agent delivery builder 2").unwrap();
+    assert_eq!(texts(builder), ["■", "fix login", "builder · no news for 10 min"], "its work");
+    let copy = layer(tree, "team agent delivery builder 3").unwrap();
+    assert_eq!(texts(copy), ["●", "builder", "builder · working"], "no title known: its agent");
 
     // Panes 1 and 2 are the team's; pane 0's agent stays in AGENTS.
     assert!(layer(tree, "row agent antigravity fix login").is_some());
@@ -583,6 +595,12 @@ fn a_teams_panes_are_under_its_row_lead_first_and_left_out_of_agents() {
     assert_eq!(open, TeamAct::OpenPane { project: root(), pane: 2 }.into());
     app.dispatch(open);
     assert_eq!(app.active_tab().map(|t| t.pane), Some(2));
+
+    // The row of the pane in front is the one highlighted, and only it.
+    let el = app.render();
+    let selected = |name: &str| style(layer(&el, name).unwrap(), "background").is_some();
+    assert!(selected("team agent delivery builder 2"));
+    assert!(!selected("team agent delivery builder 3") && !selected("team agent delivery lead"));
 }
 
 #[test]

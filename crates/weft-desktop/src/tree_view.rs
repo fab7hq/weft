@@ -73,6 +73,9 @@ pub struct TreeProps<'a> {
     pub done: Option<(PathBuf, Vec<weft_core::done::Done>)>,
     /// The team open, or New team.
     pub team: TeamShown<'a>,
+    /// The tab in front: its project and pane. A team's row of that pane is
+    /// the one highlighted.
+    pub front: Option<(&'a Path, u32)>,
 }
 
 /// What TEAMS shows as open: a team of a project, or New team in it (no
@@ -232,7 +235,8 @@ pub fn render_tree(props: &TreeProps) -> Element {
         for (view, team) in views.iter().zip(&teams) {
             let selected = here && props.team.weave == Some(team.name.as_str());
             tree_el = tree_el.child(render_team_row(root, view, team, selected));
-            tree_el = tree_el.children(render_team_agent_rows(root, team));
+            let front = props.front.filter(|(p, _)| *p == root.as_path()).map(|(_, pane)| pane);
+            tree_el = tree_el.children(render_team_agent_rows(root, team, proj, front));
         }
         let new_selected = here && props.team.weave.is_none();
         tree_el = tree_el.child(
@@ -760,31 +764,81 @@ fn render_team_row(
         .child(div().shrink_0().font_mono().font_size(11).color(said_colour).text(said))
 }
 
-/// Under a team's row, each of its agents with a live pane, the lead
-/// first: its name and its state; a click puts its pane in front.
-fn render_team_agent_rows(project: &Path, team: &crate::team::Team) -> Vec<Element> {
-    use crate::team::Tone;
-    let live = team.rows.lines.iter().filter_map(|l| Some((l, l.pane?)));
-    live.map(|(l, pane)| {
-        let waits = l.state.as_ref().is_some_and(|(_, t)| *t == Tone::Amber);
-        let (shape, colour) = if waits { ("■", palette::AMBER) } else { ("●", palette::TEAL) };
-        let said =
-            l.state.as_ref().map(|(s, _)| s.trim_start_matches(['●', '○', '■', '✓']).trim_start());
-        row(format!("team agent {} {}", team.name, l.name), 30, 52, false)
+/// Under a team's row, its lead while its pane runs, and under the lead each
+/// pane its agents work in, two copies of one agent both (card 20.13): the
+/// work it is on, then its agent and where it stands. A click puts its pane
+/// in front; the row of the pane in front, `front`, is highlighted.
+fn render_team_agent_rows(
+    project: &Path,
+    team: &crate::team::Team,
+    proj: &Project,
+    front: Option<u32>,
+) -> Vec<Element> {
+    use crate::team::{Kind, Tone};
+    let colour = |t: Tone| match t {
+        Tone::Teal => palette::TEAL,
+        Tone::Amber => palette::AMBER,
+        _ => palette::DIM,
+    };
+    // Its mark, and the words after it.
+    let split = |said: &str| -> (String, String) {
+        let mark = said.chars().next().filter(|c| matches!(c, '●' | '○' | '■' | '✓'));
+        let rest = said.trim_start_matches(['●', '○', '■', '✓']).trim_start();
+        (mark.map_or_else(|| "●".to_string(), String::from), rest.to_string())
+    };
+    let two_lines = |layer: String,
+                     indent: u32,
+                     mark: (String, &'static str),
+                     name: String,
+                     about: String,
+                     pane: u32| {
+        let selected = front == Some(pane);
+        let name = line(name).style("font-size", "12.5px").color(palette::TEXT);
+        let text = div()
+            .flex_1()
+            .style("min-width", "0")
+            .flex_col()
+            .gap(2)
+            .child(name.font_weight(if selected { 600 } else { 400 }))
+            .child(line(about).font_mono().font_size(11).color(palette::DIM));
+        row(layer, 52, indent, selected)
+            .style("align-items", "flex-start")
+            .style("padding", format!("8px 16px 8px {indent}px"))
             .on_click(crate::action::TeamAct::OpenPane { project: project.to_path_buf(), pane })
-            .style("font-size", "12.5px")
-            .child(div().shrink_0().font_mono().font_size(10).color(colour).text(shape))
-            .child(line(l.name.clone()).flex_1().color(palette::TEXT))
-            .child(
-                div()
-                    .shrink_0()
-                    .font_mono()
-                    .font_size(11)
-                    .color(palette::DIM)
-                    .text(said.unwrap_or_default().to_string()),
-            )
-    })
-    .collect()
+            .child(div().shrink_0().w(10).font_mono().font_size(11).color(mark.1).text(mark.0))
+            .child(text)
+    };
+    let harness = |pane: u32| {
+        proj.agents.rows.iter().find(|a| a.pane == Some(pane)).map(|a| a.harness.clone())
+    };
+    let mut rows = Vec::new();
+    let lead = team.rows.lines.iter().find(|l| l.kind == Kind::Lead);
+    let lead = lead.and_then(|l| Some((l, l.pane?)));
+    if let Some((l, pane)) = lead {
+        let (mark, said) = l.state.as_ref().map_or_else(Default::default, |(s, _)| split(s));
+        let tone = l.state.as_ref().map_or(Tone::Teal, |(_, t)| *t);
+        let about = [harness(pane), Some(said).filter(|s| !s.is_empty())].into_iter().flatten();
+        let about = about.collect::<Vec<_>>().join(" · ");
+        let mark = (if mark.is_empty() { "●".into() } else { mark }, colour(tone));
+        rows.push(two_lines(
+            format!("team agent {} {}", team.name, l.name),
+            52,
+            mark,
+            l.name.clone(),
+            about,
+            pane,
+        ));
+    }
+    let indent = if lead.is_some() { 72 } else { 52 };
+    for p in &team.rows.panes {
+        let (mark, said) = split(&p.state.0);
+        let title = proj.work.units.iter().find(|w| w.unit == p.item).map(|w| w.title.clone());
+        let name = title.unwrap_or_else(|| p.agent.clone());
+        let about = format!("{} · {said}", p.agent);
+        let layer = format!("team agent {} {} {}", team.name, p.agent, p.pane);
+        rows.push(two_lines(layer, indent, (mark, colour(p.state.1)), name, about, p.pane));
+    }
+    rows
 }
 
 /// An agent in a team's pane: it is under its team's row, not in AGENTS.

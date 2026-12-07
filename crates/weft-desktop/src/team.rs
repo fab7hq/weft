@@ -173,6 +173,19 @@ pub struct Rows {
     pub lines: Vec<Line>,
     pub edges: Vec<Edge>,
     pub lanes: usize,
+    /// Each pane the lead's agents work in, under the lead in the tree.
+    pub panes: Vec<AgentPane>,
+}
+
+/// One running pane of a step's agent: two copies of an agent are two.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentPane {
+    pub agent: String,
+    pub pane: u32,
+    /// The work of the newest step typed into it.
+    pub item: String,
+    /// Where it stands, its mark first.
+    pub state: (String, Tone),
 }
 
 /// A work of the team.
@@ -606,12 +619,7 @@ fn rows_of(
             return word("team.may_not_have").to_string();
         }
         let agent = list(&view["agents"]).find(|a| a["name"] == name);
-        match agent.and_then(|a| a["state"].as_str()) {
-            Some("waits_for_you") => word("team.waits").to_string(),
-            Some("stopped_twice") => word("team.stopped_twice_state").to_string(),
-            Some("silent") => fill("team.no_news", &[("n", silent)]),
-            _ => word("team.stopped").to_string(),
-        }
+        needs_said(agent.and_then(|a| a["state"].as_str()), silent)
     };
     let has_steps = list(&view["team"]["steps"]).next().is_some();
     let lines: Vec<Line> = list(&laid["rows"])
@@ -714,7 +722,34 @@ fn rows_of(
         })
         .copied()
         .collect();
-    Rows { lines, edges, lanes: laid["lanes"].as_u64().unwrap_or(1).max(1) as usize }
+    let panes = list(&laid["panes"])
+        .filter_map(|p| {
+            let state = match p["mark"].as_str()? {
+                "working" => (format!("● {}", word("team.working")), Tone::Teal),
+                "reported" => (format!("✓ {}", word("team.reported")), Tone::Faint),
+                "idle" => (format!("○ {}", word("team.idle")), Tone::Faint),
+                needs => (format!("■ {}", needs_said(Some(needs), silent)), Tone::Amber),
+            };
+            Some(AgentPane {
+                agent: s(&p["agent"]),
+                pane: u32::try_from(p["pane"].as_u64()?).ok()?,
+                item: s(&p["item"]),
+                state,
+            })
+        })
+        .collect();
+    Rows { lines, edges, lanes: laid["lanes"].as_u64().unwrap_or(1).max(1) as usize, panes }
+}
+
+/// What an agent, or one of its panes, that needs the person says of itself,
+/// by the daemon's word for where it stands.
+fn needs_said(state: Option<&str>, silent: &str) -> String {
+    match state {
+        Some("waits_for_you") => word("team.waits").to_string(),
+        Some("stopped_twice") => word("team.stopped_twice_state").to_string(),
+        Some("silent") => fill("team.no_news", &[("n", silent)]),
+        _ => word("team.stopped").to_string(),
+    }
 }
 
 /// How a file of a team being made stands against when its pane opened.

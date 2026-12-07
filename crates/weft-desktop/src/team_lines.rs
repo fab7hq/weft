@@ -220,6 +220,7 @@ mod tests {
                 edge(4, 5, false),
             ],
             lanes: 2,
+            panes: Vec::new(),
         }
     }
 
