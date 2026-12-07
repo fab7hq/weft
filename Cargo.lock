@@ -5292,7 +5292,7 @@ dependencies = [
 
 [[package]]
 name = "ringframe"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "libc",
  "serde_json",
@@ -7018,7 +7018,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "weft"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "anyhow",
  "ringframe",
@@ -7035,7 +7035,7 @@ dependencies = [
 
 [[package]]
 name = "weft-core"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "pulldown-cmark",
  "serde",
@@ -7048,7 +7048,7 @@ dependencies = [
 
 [[package]]
 name = "weft-desktop"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "anyhow",
  "gpui-pre",
@@ -7070,7 +7070,7 @@ dependencies = [
 
 [[package]]
 name = "weft-proto"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -7079,7 +7079,7 @@ dependencies = [
 
 [[package]]
 name = "weft-remote"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "anyhow",
  "base64ct",
@@ -7102,7 +7102,7 @@ dependencies = [
 
 [[package]]
 name = "weft-sense"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "anyhow",
  "ort",
@@ -7115,7 +7115,7 @@ dependencies = [
 
 [[package]]
 name = "weft-term"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "alacritty_terminal",
  "serde_json",
@@ -7124,7 +7124,7 @@ dependencies = [
 
 [[package]]
 name = "weftd"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "anyhow",
  "libc",
