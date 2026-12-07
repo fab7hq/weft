@@ -1972,7 +1972,12 @@ impl Session {
 
     /// Whether Weft may type into this running pane of the weave now, as
     /// [`ReadyWait::running`] says: what waits for it waits from the first ask.
+    /// Never while something Weft types into it waits for it to be ready,
+    /// such as the lead's playbook: that goes first.
     fn may_type_on_own(&mut self, at: usize, weave: usize, pane: u32) -> bool {
+        if self.typing_into(at, pane) {
+            return false;
+        }
         let signs = self.signs(at, pane);
         let running = &mut self.projects[at].weaves[weave];
         let over = running.waiting.get_or_insert_with(ReadyWait::running).over(signs, None);

@@ -360,6 +360,12 @@ impl Session {
         }
     }
 
+    /// Whether something Weft types into this pane waits for its agent to be
+    /// ready.
+    pub(super) fn typing_into(&self, project: usize, pane: u32) -> bool {
+        self.projects[project].starting.iter().any(|s| s.w.pane == pane)
+    }
+
     /// Type a prompt that was said yes to. Into the person's own agent it
     /// goes at once, whatever state the agent reads as: when to send is the
     /// person's, and a harness at work queues what is typed into it. Into an
