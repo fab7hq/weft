@@ -119,7 +119,8 @@ fn bell_svg(colour: &str) -> String {
 }
 
 /// The bell: grey with nothing unread; amber, with how many, when anything
-/// is. Open, a ring round it.
+/// is. Open, a ring round it. The count sits beside the bell, not in it: a
+/// box's border is drawn over what it holds.
 pub fn bell(unread: usize, open: bool) -> Element {
     let (line, bg, stroke) = match unread {
         0 => (palette::LINE, palette::SURFACE, palette::DIM),
@@ -152,8 +153,9 @@ pub fn bell(unread: usize, open: bool) -> Element {
                 .border(if unread > 0 { palette::AMBER_BORDER } else { palette::LINE_HOVER }),
         );
     }
+    let mut at = div().layer("bell at").shrink_0().style("position", "relative").child(bell);
     if unread > 0 {
-        bell = bell.child(
+        at = at.child(
             div()
                 .layer("bell count")
                 .style("position", "absolute")
@@ -175,5 +177,5 @@ pub fn bell(unread: usize, open: bool) -> Element {
                 .text(unread.to_string()),
         );
     }
-    bell
+    at
 }
