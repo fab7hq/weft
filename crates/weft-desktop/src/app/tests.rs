@@ -157,8 +157,24 @@ fn sample_harnesses() -> Harnesses {
     ])
 }
 
+/// Every sample harness installed with Weft's plugin in it: each can be started.
+pub(crate) fn all_ready(harnesses: &Harnesses) -> SetupView {
+    let rows = harnesses
+        .iter()
+        .map(|h| SetupRow {
+            name: h.name.clone(),
+            title: h.title.clone(),
+            program: h.program.clone(),
+            state: SetupState::Ready { version: None },
+            version: None,
+        })
+        .collect();
+    SetupView { rows, ..Default::default() }
+}
+
 fn populate_sample_project(c: &mut ProjectClient) {
     c.harnesses = sample_harnesses();
+    c.setup = Some(all_ready(&c.harnesses));
     let u1 = Unit {
         ask_id: "ask_1".into(),
         title: "fix login".into(),
@@ -420,12 +436,14 @@ fn a_harness_not_ready_is_greyed_in_the_plus_and_starts_nothing() {
     let codex = pop.find_layer("plus harness codex").unwrap();
     assert!(codex.action.is_none());
     assert!(codex.all_text().contains(words::word("settings.apps.setup")));
-    // Ready, and one that would not say, start; the first that can is put forward.
-    for h in ["claude", "grok"] {
-        let el = pop.find_layer(&format!("plus harness {h}")).unwrap();
-        assert!(el.action.is_some(), "{h}");
-        assert!(el.find_layer("plus harness not ready").is_none(), "{h}");
-    }
+    // One that would not say is not known to have the plugin: greyed too.
+    let grok = pop.find_layer("plus harness grok").unwrap();
+    assert!(grok.action.is_none());
+    assert!(grok.all_text().contains(words::word("settings.apps.unknown")));
+    // Only the one installed with the plugin in it starts, put forward.
+    let el = pop.find_layer("plus harness claude").unwrap();
+    assert!(el.action.is_some());
+    assert!(el.find_layer("plus harness not ready").is_none());
     let claude = pop.find_layer("plus harness claude").unwrap();
     let bg = claude.styles.iter().find(|(k, _)| k == "background").map(|(_, v)| v.as_str());
     assert_eq!(bg, Some(palette::SELECTED_BG), "the first that can start, put forward");
@@ -1628,7 +1646,9 @@ fn updates_with_no_project_shows_what_weft_s_own_link_was_told() {
     assert!(asking.contains(words::word("desktop.updates.asking")), "{asking}");
 
     let mut own = ProjectClient::disconnected(PathBuf::new(), String::new());
+    own.harnesses = sample_harnesses();
     own.setup = Some(SetupView {
+        weft: "0.8.0".into(),
         rows: vec![SetupRow {
             name: "claude".into(),
             title: "Claude Code".into(),
@@ -1639,10 +1659,16 @@ fn updates_with_no_project_shows_what_weft_s_own_link_was_told() {
         ..Default::default()
     });
     app.integrate_own_link(own);
-    let upd = app.render();
-    let row = upd.find_layer("update row Claude Code").unwrap().all_text();
-    assert!(row.contains("2.1.316") || row.contains(&SetupState::NotSetUp.words()), "{row}");
-    assert!(upd.find_layer("btn Set up claude").is_some());
+    let upd = app.render().find_layer("sheet Updates").unwrap().clone();
+    assert!(upd.all_text().contains("0.8.0"), "{}", upd.all_text());
+    // Updates is Weft's versions: a harness is set up in Agent apps.
+    assert!(upd.find_layer("update row Claude Code").is_none());
+    assert!(upd.find_layer("btn Set up claude").is_none());
+    app.active_sheet = Some(ActiveSheet::Settings { tab: SettingsTab::Apps });
+    let apps = app.render();
+    let row = apps.find_layer("harness Claude Code").unwrap();
+    assert!(row.all_text().contains(words::word("settings.apps.setup")), "{}", row.all_text());
+    assert!(row.find_layer("btn Set up claude").is_some());
     // This one is not connected: it is made again, without starting a daemon
     // the person may have stopped.
     assert_eq!(app.wants_own_link(), Some(false));
@@ -1689,6 +1715,7 @@ fn settings_work_with_no_project_open_through_weft_s_own_link() {
 #[test]
 fn updates_says_each_state_with_cores_own_mark_and_words() {
     let (_tmp, mut app) = sample_app(false);
+    app.clients[0].setup = None;
     app.dispatch(WindowAct::OpenUpdates);
     let asking = app.render().find_layer("sheet Updates").unwrap().all_text();
     assert!(asking.contains(words::word("desktop.updates.asking")), "no view yet: {asking}");
@@ -1727,20 +1754,31 @@ fn updates_says_each_state_with_cores_own_mark_and_words() {
     // Sense's row says where it stands, as Weft's does.
     let sense_row = upd.find_layer("update row Sense").unwrap().all_text();
     assert!(sense_row.contains("0.1.0 → 0.1.1 · update available"), "{sense_row}");
-    assert!(upd.find_layer("btn Find app… codex").is_some());
     assert!(upd.find_layer("btn Update all").is_some());
     // Weft is updated the way it was installed: its row says so, with no act.
     assert!(upd.find_layer("btn Update Weft").is_none());
     assert!(upd.find_layer("btn Update RingFrame").is_none(), "RingFrame is current");
-    for (name, state) in [("grok", SetupState::CannotInstall), ("agy", SetupState::Unknown)] {
-        let r = upd.find_layer(&format!("update row {name}")).unwrap().all_text();
-        assert!(r.starts_with(state.mark()), "{r}");
-        assert!(r.contains(&state.words()), "{r}");
-        assert!(!r.contains("Ready"), "{r}");
+    // Only Weft's own versions: no harness is listed here.
+    for name in ["claude", "codex", "grok", "agy"] {
+        assert!(upd.find_layer(&format!("update row {name}")).is_none(), "{name}");
     }
+    assert!(upd.find_layer("btn Find app… codex").is_none());
+    // The header counts Weft's rows behind: Weft and Sense, not a plugin.
+    assert_eq!(app.updates_available_count(), 2);
     for forbidden in ["sha256:", "/Users/", ".onnx", "weft-sense"] {
         assert!(!upd.all_text().contains(forbidden), "{forbidden}");
     }
+
+    // Each harness, and what it needs, is in Settings › Agent apps.
+    app.active_sheet = Some(ActiveSheet::Settings { tab: SettingsTab::Apps });
+    let dom = app.render();
+    let apps = dom.find_layer("harnesses").unwrap();
+    let claude = apps.find_layer("harness Claude Code").unwrap();
+    assert!(claude.find_layer("btn Update claude").is_some(), "its plugin behind");
+    let codex = apps.find_layer("harness Codex").unwrap();
+    assert!(codex.find_layer("btn Find app… codex").is_some(), "not found");
+    let grok = apps.find_layer("harness Grok Build").unwrap();
+    assert!(grok.find_layer("btn Set up grok").is_none(), "set up by hand: no act");
 }
 
 #[test]
@@ -1936,6 +1974,7 @@ fn two_projects_of_the_same_folder_name_stay_two() {
     let mut wire = Wire::on(&mut app.clients[1]);
     for c in &mut app.clients {
         c.harnesses = sample_harnesses();
+        c.setup = Some(all_ready(&c.harnesses));
     }
     app.clients[1].name = "app".into();
     let listed = app.tree_projects();
@@ -3398,15 +3437,16 @@ fn a_failed_step_shows_its_own_last_lines_under_its_row() {
         }],
         ..Default::default()
     });
-    app.dispatch(WindowAct::OpenUpdates);
+    app.active_sheet = Some(ActiveSheet::Settings { tab: SettingsTab::Apps });
     let dom = app.render();
     let out = dom.find_layer("failed step output").expect("its lines").all_text();
     assert!(out.contains("not found in marketplace") && out.contains("Run it again."), "{out}");
-    assert!(dom.find_layer("btn Set up claude").is_some(), "Set up runs it again");
+    let row = dom.find_layer("harness Claude Code").unwrap();
+    assert!(row.find_layer("btn Set up claude").is_some(), "Set up runs it again");
 }
 
 #[test]
-fn updates_opens_by_itself_once_when_nothing_is_set_up_and_something_could_be() {
+fn agent_apps_opens_by_itself_once_when_nothing_is_set_up_and_something_could_be() {
     let (_tmp, mut app, mut wire) = wired_app();
     let row = |state| SetupRow {
         name: "claude".into(),
@@ -3422,10 +3462,11 @@ fn updates_opens_by_itself_once_when_nothing_is_set_up_and_something_could_be() 
     });
     pumped(&mut app, |a| a.clients[0].setup.is_some());
     assert!(app.active_sheet.is_none());
-    // Nothing ready and it could be set up: Updates opens.
+    // Nothing ready and it could be set up: Settings › Agent apps opens,
+    // where it is set up.
     wire.event(Event::Setup { view: serde_json::to_value(view(SetupState::NotSetUp)).unwrap() });
     pumped(&mut app, |a| a.active_sheet.is_some());
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::Updates)));
+    assert_eq!(app.active_sheet, Some(ActiveSheet::Settings { tab: SettingsTab::Apps }));
     // Closed: it does not open again by itself.
     app.dispatch(SheetAct::Close);
     wire.event(Event::Setup { view: serde_json::to_value(view(SetupState::NotSetUp)).unwrap() });

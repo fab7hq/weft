@@ -83,17 +83,20 @@ impl State {
     }
 
     /// Why a new agent of this harness is not offered, as the words key the
-    /// pickers say beside it: its program is not here, or Weft's plugin is
-    /// not in it yet. A harness that would not say, or is still being asked,
-    /// is offered: not knowing is not knowing it is missing.
+    /// pickers say beside it. Only a harness that is installed with Weft's
+    /// plugin in it is offered (an older plugin is still in it); anything
+    /// else, a harness that would not say or is still being asked among
+    /// them, is not.
     pub fn not_ready(&self) -> Option<&'static str> {
         match self {
+            State::Ready { .. } | State::Behind { .. } => None,
             State::NotFound => Some("settings.apps.missing"),
             State::NotSetUp | State::CannotInstall | State::Failed { .. } => {
                 Some("settings.apps.setup")
             }
             State::Running(_) => Some("settings.apps.setting_up"),
-            State::Ready { .. } | State::Behind { .. } | State::Unknown | State::Checking => None,
+            State::Checking => Some("settings.apps.checking"),
+            State::Unknown => Some("settings.apps.unknown"),
         }
     }
 
@@ -194,9 +197,13 @@ pub struct View {
 
 impl View {
     /// Why a new agent of this harness is not offered, if it is not: what
-    /// its row says, when the view has one.
+    /// its row says. A harness the view has no row for is not known to be
+    /// installed, so it is not offered either.
     pub fn not_ready(&self, harness: &str) -> Option<&'static str> {
-        self.rows.iter().find(|r| r.name == harness).and_then(|r| r.state.not_ready())
+        match self.rows.iter().find(|r| r.name == harness) {
+            Some(r) => r.state.not_ready(),
+            None => Some("settings.apps.unknown"),
+        }
     }
 
     /// Nothing is ready and something could be: what makes the view open by
@@ -266,13 +273,11 @@ impl View {
             && !self.rows.iter().any(|r| matches!(r.state, State::Behind { .. }))
     }
 
-    /// Whether Proceed has anything to run: the configuration, Sense, and
-    /// every harness to set up or update. Finding a program, and updating
-    /// Weft, are the person's.
+    /// Whether Update all has anything to run: RingFrame's configuration
+    /// and Sense. Updating Weft is the person's; each harness is set up, and
+    /// its plugin updated, from its own row in Settings › Agent apps.
     pub fn proceeds(&self) -> bool {
-        self.configuration_behind
-            || self.sense_behind
-            || self.rows.iter().any(|r| matches!(r.state.next(), Some(Next::SetUp | Next::Update)))
+        self.configuration_behind || self.sense_behind
     }
 
     pub fn row(&self, name: &str) -> Option<&Row> {
@@ -404,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn a_harness_not_here_or_not_set_up_is_not_offered_and_one_not_known_is() {
+    fn only_a_harness_installed_with_the_plugin_in_it_is_offered() {
         let row = |name: &str, state| Row {
             name: name.into(),
             title: name.into(),
@@ -432,11 +437,13 @@ mod tests {
             .map(|r| r.name.as_str())
             .filter(|h| view.not_ready(h).is_none())
             .collect();
-        assert_eq!(offered, ["claude", "codex", "s", "t"]);
+        assert_eq!(offered, ["claude", "codex"], "installed, with the plugin in it");
         assert_eq!(view.not_ready("agy"), Some("settings.apps.missing"));
         assert_eq!(view.not_ready("grok"), Some("settings.apps.setup"));
         assert_eq!(view.not_ready("r"), Some("settings.apps.setting_up"));
-        assert_eq!(view.not_ready("no-such-row"), None, "a harness the view has no row for");
+        assert_eq!(view.not_ready("s"), Some("settings.apps.unknown"));
+        assert_eq!(view.not_ready("t"), Some("settings.apps.checking"));
+        assert_eq!(view.not_ready("no-such-row"), Some("settings.apps.unknown"));
     }
 
     #[test]
@@ -634,7 +641,8 @@ mod tests {
         let not_set = |h: &Harness| row(h, Some((Readiness::Missing(Gap::Plugin), None)), None);
         let mut v =
             View { rows: vec![not_set(&claude), row(&codex, None, None)], ..View::default() };
-        assert!(v.wants_setting_up() && v.needs_anything() && v.proceeds());
+        assert!(v.wants_setting_up() && v.needs_anything());
+        assert!(!v.proceeds(), "a harness is set up from its own row, not by Update all");
         v.rows[0] = row(&claude, Some((Readiness::Ready, None)), None);
         assert!(!v.wants_setting_up(), "one ready is enough");
         assert!(

@@ -2320,7 +2320,7 @@ impl Session {
             );
         }
         std::thread::spawn(move || {
-            use crate::onboarding::{look, look_as_they_answer, pending, run, runs, with};
+            use crate::onboarding::{look, look_as_they_answer, pending, run, with};
             let weft_dir = config_path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
             let show = |v: &weft_core::onboarding::View| {
                 let view = serde_json::to_value(v).unwrap_or_default();
@@ -2403,10 +2403,12 @@ impl Session {
                                 .or(note);
                         }
                         let (base, _) = look(out, &harnesses, &check, &weft);
+                        // A harness is set up, or its plugin updated, from its
+                        // own row in Agent apps: Update all is Weft's versions.
                         let todo: Vec<String> = base
                             .rows
                             .iter()
-                            .filter(|r| if act == "run" { r.name == harness } else { runs(r) })
+                            .filter(|r| act == "run" && r.name == harness)
                             .map(|r| r.name.clone())
                             .collect();
                         for name in todo {

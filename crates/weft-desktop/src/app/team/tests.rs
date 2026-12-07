@@ -379,7 +379,12 @@ fn new_team_greys_an_agent_not_ready_and_never_picks_it() {
         version: None,
     };
     app.clients[0].setup = Some(View {
-        rows: vec![row("antigravity", State::NotFound), row("codex", State::NotSetUp)],
+        rows: vec![
+            row("antigravity", State::NotFound),
+            row("claude", State::Ready { version: None }),
+            row("codex", State::NotSetUp),
+            row("grok", State::Unknown),
+        ],
         ..Default::default()
     });
     app.dispatch(TeamAct::New(root()));
@@ -391,6 +396,7 @@ fn new_team_greys_an_agent_not_ready_and_never_picks_it() {
     assert!(agy.action.is_none(), "not clickable");
     assert!(layer(agy, "agent not ready").is_some());
     assert!(layer(sheet, "agent codex").unwrap().action.is_none());
+    assert!(layer(sheet, "agent grok").unwrap().action.is_none(), "not known to be set up");
     let claude = layer(sheet, "agent claude").unwrap();
     assert_eq!(style(claude, "background"), Some(palette::SELECTED_BG));
 

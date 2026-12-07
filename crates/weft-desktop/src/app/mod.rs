@@ -877,16 +877,25 @@ impl WeftDesktopApp {
     /// What is installed, as the daemon last said: through a project, or
     /// through Weft's own link when none is open.
     pub fn setup_view(&self) -> Option<&weft_core::onboarding::View> {
+        self.setup_link()?.setup.as_ref()
+    }
+
+    /// The link whose setup view is the one shown: a project's, or Weft's own.
+    fn setup_link(&self) -> Option<&ProjectClient> {
         self.clients
             .iter()
-            .find_map(|c| c.setup.as_ref())
-            .or_else(|| self.own_link.as_ref()?.setup.as_ref())
+            .find(|c| c.setup.is_some())
+            .or_else(|| self.own_link.as_ref().filter(|c| c.setup.is_some()))
     }
 
     /// Why a new agent of this harness is not offered, as a words key: what
-    /// the setup view says of it. Nothing while the view has not come.
+    /// the setup view says of it, or that it is still being asked while the
+    /// view has not come.
     pub fn not_ready(&self, harness: &str) -> Option<&'static str> {
-        self.setup_view()?.not_ready(harness)
+        match self.setup_link() {
+            Some(c) => c.not_ready(harness),
+            None => Some("settings.apps.checking"),
+        }
     }
 
     /// The links a setup act goes through: every project's, or Weft's own
@@ -1330,13 +1339,14 @@ impl WeftDesktopApp {
         }
     }
 
-    /// Nothing is set up and something could be: Updates opens by itself,
-    /// once, when nothing else is open.
+    /// No agent app is set up and one could be: Settings › Agent apps opens
+    /// by itself, once, when nothing else is open.
     fn offer_updates(&mut self) {
         let wants = self.setup_view().is_some_and(|v| v.wants_setting_up());
         if wants && !self.updates_offered && self.active_sheet.is_none() {
             self.updates_offered = true;
-            self.active_sheet = Some(ActiveSheet::Updates);
+            self.active_sheet =
+                Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
         }
     }
 
@@ -2197,6 +2207,7 @@ impl WeftDesktopApp {
                 .is_some_and(|c| c.owes_any(|t| matches!(t, Then::AskSheet { .. }))),
             _ => false,
         };
+        let not_ready = |h: &str| self.not_ready(h);
         let sheet = self.active_sheet.as_ref().map(|sheet| {
             render_sheet(&SheetProps {
                 sheet,
@@ -2204,6 +2215,7 @@ impl WeftDesktopApp {
                 clients: &self.clients,
                 own_link: self.own_link.as_ref(),
                 setup: self.setup_view(),
+                not_ready: &not_ready,
                 harnesses: &harnesses,
                 bottom_bar: &self.bottom_bar,
                 ask_draft: self.ask.text(),
@@ -2264,7 +2276,6 @@ impl WeftDesktopApp {
         }
 
         if let Some(root) = &self.plus_popover_project {
-            let not_ready = |h: &str| self.not_ready(h);
             body = body.child(render_plus_popover(root, &harnesses, self.turbo(), &not_ready));
         }
         if self.notices_open {

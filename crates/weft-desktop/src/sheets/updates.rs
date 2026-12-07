@@ -1,9 +1,10 @@
-//! Updates: Weft, RingFrame and Sense, and every harness Weft has a file for,
-//! each with its mark and what it needs, as the daemon's setup view says.
+//! Updates: Weft, RingFrame and Sense, each with its mark and what it needs,
+//! as the daemon's setup view says. Each harness, and its plugin, is set up
+//! and updated in Settings › Agent apps.
 
 use std::time::Instant;
 
-use weft_core::onboarding::{Next, State as SetupState, View as SetupView};
+use weft_core::onboarding::{State as SetupState, View as SetupView};
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
@@ -15,11 +16,10 @@ use crate::ui::{
 };
 use crate::waiting::Progress;
 
-/// How many things the view says are behind: Weft, RingFrame, Sense and
-/// each harness's plugin.
+/// How many of Updates' rows are behind: Weft, RingFrame and Sense. A
+/// harness's plugin is Settings › Agent apps'.
 pub fn behind(view: &SetupView) -> usize {
     [view.weft_behind, view.configuration_behind, view.sense_behind].iter().filter(|b| **b).count()
-        + view.rows.iter().filter(|r| matches!(r.state, SetupState::Behind { .. })).count()
 }
 
 fn mark_colour(mark: &str) -> &'static str {
@@ -53,7 +53,7 @@ fn row(layer: String, mark: &str, name: &str, said: String, act: Option<Element>
 
 /// A row that is working: the dot where its mark was, what it says, then
 /// its words (and the time so far), and, while it updates, the moving bar.
-fn working_row(
+pub(super) fn working_row(
     layer: String,
     name: &str,
     said: String,
@@ -133,7 +133,7 @@ fn job_row(layer: String, name: &str, version: &str, p: &Progress) -> Element {
 
 /// A harness's setup the machine says how it goes: which step of how many,
 /// what it runs, and that step's own time.
-fn setup_row(layer: String, name: &str, p: &Progress) -> Element {
+pub(super) fn setup_row(layer: String, name: &str, p: &Progress) -> Element {
     let now = Instant::now();
     let step = p.now_step();
     let time = step
@@ -172,7 +172,7 @@ fn setup_row(layer: String, name: &str, p: &Progress) -> Element {
 }
 
 /// Why an update failed, under its row, until the person runs it again.
-fn job_failed(p: &Progress) -> Option<Element> {
+pub(super) fn job_failed(p: &Progress) -> Option<Element> {
     let why = p.failure()?;
     Some(
         list_row()
@@ -210,6 +210,46 @@ fn with_version(version: &str, said: &str) -> String {
     if version.is_empty() { said.to_string() } else { format!("{version} · {said}") }
 }
 
+/// What is updating now, and since when, and the name of what an act
+/// elsewhere waits for meanwhile: Update all past RingFrame and Sense waits on
+/// the harness it runs.
+fn running_and_waits(
+    props: &SheetProps,
+    v: &SetupView,
+) -> (Option<(String, Instant)>, Option<String>) {
+    let running = props.updating.clone();
+    let title_of = |name: &str| match name {
+        "ringframe" => "RingFrame".to_string(),
+        "sense" => "Sense".to_string(),
+        other => v.row(other).map_or_else(|| other.to_string(), |r| r.title.clone()),
+    };
+    let waits = running.as_ref().and_then(|(name, _)| match name.as_str() {
+        "all" => v
+            .rows
+            .iter()
+            .find(|r| matches!(r.state, SetupState::Running(_)))
+            .map(|r| r.title.clone()),
+        name => Some(title_of(name)),
+    });
+    (running, waits)
+}
+
+/// An act that rests while an update runs, and says what it waits for.
+pub(super) fn resting_while_updating(props: &SheetProps, v: &SetupView, b: Element) -> Element {
+    match running_and_waits(props, v) {
+        (None, _) => b,
+        (Some(_), None) => resting(b),
+        (Some(_), Some(name)) => {
+            div().flex_row().gap(10).items_center().child(resting(b)).child(waits_for(&name))
+        }
+    }
+}
+
+/// "checking…", breathing.
+pub(super) fn checking() -> Element {
+    crate::waiting::busy_line(word("wait.checking"), palette::MUTED)
+}
+
 pub(super) fn render(props: &SheetProps) -> Element {
     let Some(v) = props.setup.cloned() else {
         return sheet(
@@ -230,39 +270,19 @@ pub(super) fn render(props: &SheetProps) -> Element {
     // An update running: its row says so, and every other act rests and
     // says what it waits for.
     let running = props.updating.as_ref().map(|(name, since)| (name.as_str(), *since));
-    let title_of = |name: &str| match name {
-        "ringframe" => "RingFrame".to_string(),
-        "sense" => "Sense".to_string(),
-        other => v.row(other).map_or_else(|| other.to_string(), |r| r.title.clone()),
-    };
-    // Update all past RingFrame and Sense waits on the harness it runs.
-    let waits = running.and_then(|(name, _)| match name {
-        "all" => v
-            .rows
-            .iter()
-            .find(|r| matches!(r.state, SetupState::Running(_)))
-            .map(|r| r.title.clone()),
-        name => Some(title_of(name)),
-    });
-    let act_of = |b: Element| -> Element {
-        match (running, &waits) {
-            (None, _) => b,
-            (Some(_), None) => resting(b),
-            (Some(_), Some(name)) => {
-                div().flex_row().gap(10).items_center().child(resting(b)).child(waits_for(name))
-            }
-        }
-    };
     let update = |name: &str, act: SheetAct| {
-        act_of(button(
-            format!("btn Update {name}"),
-            word("desktop.updates.update"),
-            act,
-            Tone::Plain,
-            Size::Row,
-        ))
+        resting_while_updating(
+            props,
+            &v,
+            button(
+                format!("btn Update {name}"),
+                word("desktop.updates.update"),
+                act,
+                Tone::Plain,
+                Size::Row,
+            ),
+        )
     };
-    let checking = || crate::waiting::busy_line(word("wait.checking"), palette::MUTED);
     let updating = || {
         div()
             .layer("updating")
@@ -313,76 +333,7 @@ pub(super) fn render(props: &SheetProps) -> Element {
         ),
     ]);
 
-    let harnesses = v
-        .rows
-        .iter()
-        .flat_map(|r| {
-            let act = r.state.next().map(|next| {
-                let (label, act) = match next {
-                    Next::Locate => ("desktop.updates.locate", SheetAct::Locate(r.name.clone())),
-                    Next::SetUp => ("desktop.updates.set_up", SheetAct::SetupRun(r.name.clone())),
-                    Next::Update => ("desktop.updates.update", SheetAct::SetupRun(r.name.clone())),
-                };
-                let b = button(
-                    format!("btn {} {}", word(label), r.name),
-                    word(label),
-                    act,
-                    Tone::Plain,
-                    Size::Row,
-                );
-                if matches!(next, Next::Locate) { b } else { act_of(b) }
-            });
-            let layer = format!("update row {}", r.title);
-            let job = props.machine_job("update", Some(&r.name));
-            let row = match &r.state {
-                // Its setup, as the machine says it goes.
-                _ if job.is_some_and(Progress::running) => {
-                    setup_row(layer, &r.title, job.expect("running"))
-                }
-                // A program the person found, being checked.
-                _ if running.is_some_and(|(n, _)| n == r.name) => {
-                    working_row(layer, &r.title, String::new(), Some(checking()), (None, false))
-                }
-                // Running a step: it breathes, and says how long.
-                // Still asked: "checking…", never a state it has not said.
-                SetupState::Checking => {
-                    row(layer, r.state.mark(), &r.title, word("wait.checking").to_string(), act)
-                }
-                SetupState::Running(_) => {
-                    let since = props.running_since.get(&r.name).copied();
-                    working_row(layer, &r.title, r.state.words(), None, (since, false))
-                }
-                _ => row(layer, r.state.mark(), &r.title, r.state.words(), act),
-            };
-            // A step that failed shows what it printed last, as it printed it.
-            let said = match &r.state {
-                SetupState::Failed { said, .. } if !said.is_empty() => Some(
-                    list_row().style("padding", "0 16px 12px 44px").child(
-                        div()
-                            .layer("failed step output")
-                            .flex_1()
-                            .pad(10, 14)
-                            .bg(palette::TERMINAL_BG)
-                            .style("border-left", format!("2px solid {}", palette::RED))
-                            .font_mono()
-                            .font_size(12)
-                            .style("white-space", "pre")
-                            .text(said.clone()),
-                    ),
-                ),
-                _ => job.and_then(job_failed),
-            };
-            std::iter::once(row).chain(said)
-        })
-        .collect::<Vec<_>>();
-
     let mut body = sheet_body().child(section_label("Weft")).child(ours);
-    body = body.child(section_label(word("tree.agents")));
-    body = if harnesses.is_empty() {
-        body.child(note(word("desktop.updates.no_harness"), palette::MUTED))
-    } else {
-        body.child(note(word("desktop.updates.sign_in"), palette::MUTED)).child(row_list(harnesses))
-    };
     if let Some(said) = &v.note {
         body = body.child(note(said.clone(), palette::AMBER));
     }

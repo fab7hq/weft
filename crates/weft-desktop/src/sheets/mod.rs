@@ -44,6 +44,8 @@ pub struct SheetProps<'a> {
     pub own_link: Option<&'a ProjectClient>,
     /// What is installed, as the daemon last said.
     pub setup: Option<&'a weft_core::onboarding::View>,
+    /// Why a new agent of a harness is not offered, as a words key.
+    pub not_ready: &'a dyn Fn(&str) -> Option<&'static str>,
     pub harnesses: &'a Harnesses,
     pub bottom_bar: &'a BottomBarState,
     /// What the open Ask's field holds.

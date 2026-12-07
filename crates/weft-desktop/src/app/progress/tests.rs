@@ -271,8 +271,8 @@ fn setup_row(name: &str, title: &str, state: SetupState) -> SetupRow {
     SetupRow { name: name.into(), title: title.into(), program: name.into(), state, version: None }
 }
 
-/// Updates: RingFrame's steps on one line, Sense's MB counted, a
-/// harness's step of three; a failed update says why until run again.
+/// Updates: RingFrame's steps on one line, Sense's MB counted; Agent apps:
+/// a harness's step of three; a failed update says why until run again.
 #[test]
 fn updates_show_each_updates_steps_and_count() {
     let (_tmp, mut app, mut wire) = wired_app();
@@ -334,7 +334,11 @@ fn updates_show_each_updates_steps_and_count() {
     let said = sense.all_text();
     assert!(said.contains("Downloading") && said.contains("41 of 94 MB"), "{said}");
     assert_eq!(sense.find_layer("working time").unwrap().all_text(), "0:21", "its step's own");
-    let claude = sheet.find_layer("update row Claude Code").unwrap().all_text();
+    assert!(sheet.find_layer("update row Claude Code").is_none(), "a harness is Agent apps'");
+    app.active_sheet = Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
+    let apps = app.render();
+    let claude = apps.find_layer("harness Claude Code").unwrap().all_text();
+    app.active_sheet = Some(ActiveSheet::Updates);
     assert!(claude.contains("step 2 of 3"), "{claude}");
     assert!(claude.contains("running: claude plugin install rf@fab7"), "{claude}");
     assert!(claude.contains("0:05"), "{claude}");

@@ -581,8 +581,7 @@ fn updates_say_checking_and_updating_and_rest_the_others() {
         assert!(r.contains(words::word("wait.checking")), "{r}");
         assert!(!r.contains(words::word("desktop.updates.unknown")), "{r}");
     }
-    let grok = sheet.find_layer("update row grok").unwrap().all_text();
-    assert!(grok.contains(words::word("wait.checking")), "{grok}");
+    assert!(sheet.find_layer("update row grok").is_none(), "a harness is Agent apps'");
 
     let behind = SetupView {
         weft: "0.8.0".into(),
@@ -611,9 +610,13 @@ fn updates_say_checking_and_updating_and_rest_the_others() {
     assert!(sense.all_text().contains(&waits), "{}", sense.all_text());
     assert!(sense.find_layer("btn Update Sense").unwrap().action.is_none(), "it rests");
     assert!(sheet.find_layer("btn Update all").unwrap().action.is_none(), "Update all waits");
-    let claude = sheet.find_layer("update row claude").unwrap();
+    // In Agent apps, a harness's step runs as it goes, and its act rests.
+    app.active_sheet = Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
+    let apps = app.render();
+    let claude = apps.find_layer("harness Claude Code").unwrap();
     assert!(claude.find_layer("breathing dot").is_some());
     assert!(claude.find_layer("working time").is_some(), "{}", claude.all_text());
+    app.active_sheet = Some(ActiveSheet::Updates);
     // Pressed again while it runs, nothing more is asked.
     app.dispatch(SheetAct::SetupRun("sense".into()));
     assert!(wire.calls().iter().all(|(_, c)| !matches!(c, Call::Setup { .. })));
@@ -720,14 +723,14 @@ fn a_program_found_is_checked_on_its_row() {
     };
     let view = |state| SetupView { rows: vec![row(state)], ..Default::default() };
     app.clients[0].setup = Some(view(SetupState::NotFound));
-    app.active_sheet = Some(ActiveSheet::Updates);
+    app.active_sheet = Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
     app.locate("codex", std::path::Path::new("/opt/bin/codex"));
     let (id, _) = call_of(&mut wire, |c| matches!(c, Call::Setup { act, .. } if act == "locate"));
-    let r = app.render().find_layer("update row Codex").unwrap().clone();
+    let r = app.render().find_layer("harness Codex").unwrap().clone();
     assert!(r.find_layer("busy").is_some(), "{}", r.all_text());
     let ready = view(SetupState::Ready { version: None });
     wire.event(Event::Setup { view: serde_json::to_value(&ready).unwrap() });
     wire.answer(id, json!({}));
     pumped(&mut app, |a| a.updating().is_none());
-    assert!(app.render().find_layer("update row Codex").unwrap().find_layer("busy").is_none());
+    assert!(app.render().find_layer("harness Codex").unwrap().find_layer("busy").is_none());
 }

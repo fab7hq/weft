@@ -86,7 +86,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, change: Option<&str>) -
     let harnesses = props.client(project).map(|c| &c.harnesses);
     let names: Vec<&str> =
         harnesses.into_iter().flat_map(|h| h.iter()).map(|h| h.name.as_str()).collect();
-    let not_ready = |h: &str| props.setup.and_then(|v| v.not_ready(h));
+    let not_ready = props.not_ready;
     let ready: Vec<&str> = names.iter().copied().filter(|&h| not_ready(h).is_none()).collect();
     let picked =
         props.team.harness.as_deref().filter(|h| ready.contains(h)).or(ready.first().copied());

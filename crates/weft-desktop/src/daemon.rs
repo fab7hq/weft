@@ -532,6 +532,9 @@ pub struct ProjectClient {
     pub units: Vec<Unit>,
     pub readiness: Value,
     pub setup: Option<weft_core::onboarding::View>,
+    /// Each harness's last answer that was not "being asked": while it is
+    /// asked again, it stays offered or greyed as it was.
+    pub settled: HashMap<String, weft_core::onboarding::State>,
     pub remote: Option<Value>,
     pub records: Value,
     pub work: Work,
@@ -631,6 +634,7 @@ impl ProjectClient {
             units: Vec::new(),
             readiness: serde_json::json!({}),
             setup: None,
+            settled: HashMap::new(),
             remote: None,
             records: serde_json::json!({}),
             work: Default::default(),
@@ -1066,6 +1070,20 @@ impl ProjectClient {
         self.panes.iter().map(|p| p.turn).collect()
     }
 
+    /// Why a new agent of this harness is not offered, as a words key, by
+    /// this link's setup view: only one installed with Weft's plugin in it
+    /// is. One being asked again keeps its last answer meanwhile.
+    pub fn not_ready(&self, harness: &str) -> Option<&'static str> {
+        use weft_core::onboarding::State;
+        let Some(view) = &self.setup else { return Some("settings.apps.checking") };
+        match view.rows.iter().find(|r| r.name == harness).map(|r| &r.state) {
+            Some(State::Checking) => {
+                self.settled.get(harness).map_or(Some("settings.apps.checking"), State::not_ready)
+            }
+            _ => view.not_ready(harness),
+        }
+    }
+
     pub fn readiness_of(&self, harness: &str) -> Readiness {
         match self.readiness.get(harness).and_then(Value::as_str) {
             Some(w) => Readiness::of_word(Some(w)),
@@ -1409,7 +1427,13 @@ impl ProjectClient {
                     }
                 }
             }
-            Event::Setup { view } => self.setup = serde_json::from_value(view).ok(),
+            Event::Setup { view } => {
+                self.setup = serde_json::from_value(view).ok();
+                let answered = self.setup.iter().flat_map(|v| &v.rows);
+                for r in answered.filter(|r| r.state != weft_core::onboarding::State::Checking) {
+                    self.settled.insert(r.name.clone(), r.state.clone());
+                }
+            }
             Event::Workspace { setup, gap } => (self.needs, self.gap) = (setup, gap),
             Event::Agents { panes, read, changed, gone, earlier, zone } => {
                 self.set_turns(panes);
