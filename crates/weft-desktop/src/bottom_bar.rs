@@ -38,6 +38,8 @@ pub struct BottomBarProps<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReadBy {
     pub harnesses: Vec<(String, String)>,
+    /// Those not ready to read it, and why, as a words key: greyed, not picked.
+    pub not_ready: Vec<(String, &'static str)>,
     pub picked: String,
     /// The word saying why the one it started on.
     pub note: Option<&'static str>,
@@ -313,8 +315,23 @@ fn render_read_by(r: &ReadBy) -> Element {
             .panel_corners()
             .font_size(14);
         for (name, t) in &r.harnesses {
-            let mut row = div()
-                .layer(format!("read by {name}"))
+            let why = r.not_ready.iter().find(|(n, _)| n == name).map(|(_, w)| *w);
+            let mut row = div().layer(format!("read by {name}"));
+            if let Some(why) = why.filter(|_| *name != r.picked) {
+                list = list.child(
+                    row.flex_row()
+                        .gap(8)
+                        .pad(0, 12)
+                        .h(34)
+                        .items_center()
+                        .shrink_0()
+                        .color(palette::DIM)
+                        .child(one_line(div().flex_1().text(t.clone())))
+                        .child(span(word(why)).font_size(12)),
+                );
+                continue;
+            }
+            row = row
                 .on_click(BarAct::ReadBy(name.clone()))
                 .flex_row()
                 .gap(8)

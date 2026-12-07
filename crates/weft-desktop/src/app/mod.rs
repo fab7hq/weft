@@ -883,6 +883,12 @@ impl WeftDesktopApp {
             .or_else(|| self.own_link.as_ref()?.setup.as_ref())
     }
 
+    /// Why a new agent of this harness is not offered, as a words key: what
+    /// the setup view says of it. Nothing while the view has not come.
+    pub fn not_ready(&self, harness: &str) -> Option<&'static str> {
+        self.setup_view()?.not_ready(harness)
+    }
+
     /// The links a setup act goes through: every project's, or Weft's own
     /// when no project is connected.
     pub(crate) fn setup_links(&mut self) -> Vec<&mut ProjectClient> {
@@ -1477,8 +1483,11 @@ impl WeftDesktopApp {
         }
         let why = if set { "dialog.eval.from_settings" } else { "dialog.eval.from_work" };
         let note = (picked == default).then_some(why);
+        let not_ready =
+            harnesses.iter().filter_map(|(n, _)| Some((n.clone(), self.not_ready(n)?))).collect();
         Some(crate::bottom_bar::ReadBy {
             harnesses,
+            not_ready,
             picked,
             note,
             open: pick.open,
@@ -2255,7 +2264,8 @@ impl WeftDesktopApp {
         }
 
         if let Some(root) = &self.plus_popover_project {
-            body = body.child(render_plus_popover(root, &harnesses, self.turbo()));
+            let not_ready = |h: &str| self.not_ready(h);
+            body = body.child(render_plus_popover(root, &harnesses, self.turbo(), &not_ready));
         }
         if self.notices_open {
             body = body.child(crate::notices::render(&notices));

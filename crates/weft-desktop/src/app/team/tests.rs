@@ -368,6 +368,38 @@ fn settings_switch_eval_on_its_own_and_learning_one_at_a_time() {
 }
 
 #[test]
+fn new_team_greys_an_agent_not_ready_and_never_picks_it() {
+    use weft_core::onboarding::{Row, State, View};
+    let (_tmp, mut app, mut wire) = with_teams(vec![delivery()]);
+    let row = |name: &str, state| Row {
+        name: name.into(),
+        title: name.into(),
+        program: name.into(),
+        state,
+        version: None,
+    };
+    app.clients[0].setup = Some(View {
+        rows: vec![row("antigravity", State::NotFound), row("codex", State::NotSetUp)],
+        ..Default::default()
+    });
+    app.dispatch(TeamAct::New(root()));
+    // The first, not ready, is passed over: the first that is, is picked.
+    app.dispatch(TeamAct::Pick("codex".into()));
+    let el = app.render();
+    let sheet = layer(&el, "make team").expect("the picker");
+    let agy = layer(sheet, "agent antigravity").unwrap();
+    assert!(agy.action.is_none(), "not clickable");
+    assert!(layer(agy, "agent not ready").is_some());
+    assert!(layer(sheet, "agent codex").unwrap().action.is_none());
+    let claude = layer(sheet, "agent claude").unwrap();
+    assert_eq!(style(claude, "background"), Some(palette::SELECTED_BG));
+
+    app.dispatch(TeamAct::Make);
+    let (_, verb) = weave_call(&mut wire);
+    assert_eq!(verb, WeaveVerb::Make { folder: folder(), harness: "claude".into(), name: None });
+}
+
+#[test]
 fn new_team_picks_the_agent_that_makes_it_and_shows_its_pane_with_the_panel_beside() {
     let (_tmp, mut app, mut wire) = with_teams(vec![delivery()]);
     app.dispatch(TeamAct::New(root()));

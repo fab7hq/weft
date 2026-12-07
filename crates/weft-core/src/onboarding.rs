@@ -82,6 +82,21 @@ impl State {
         }
     }
 
+    /// Why a new agent of this harness is not offered, as the words key the
+    /// pickers say beside it: its program is not here, or Weft's plugin is
+    /// not in it yet. A harness that would not say, or is still being asked,
+    /// is offered: not knowing is not knowing it is missing.
+    pub fn not_ready(&self) -> Option<&'static str> {
+        match self {
+            State::NotFound => Some("settings.apps.missing"),
+            State::NotSetUp | State::CannotInstall | State::Failed { .. } => {
+                Some("settings.apps.setup")
+            }
+            State::Running(_) => Some("settings.apps.setting_up"),
+            State::Ready { .. } | State::Behind { .. } | State::Unknown | State::Checking => None,
+        }
+    }
+
     /// What `Enter` does on this row.
     pub fn next(&self) -> Option<Next> {
         match self {
@@ -178,6 +193,12 @@ pub struct View {
 }
 
 impl View {
+    /// Why a new agent of this harness is not offered, if it is not: what
+    /// its row says, when the view has one.
+    pub fn not_ready(&self, harness: &str) -> Option<&'static str> {
+        self.rows.iter().find(|r| r.name == harness).and_then(|r| r.state.not_ready())
+    }
+
     /// Nothing is ready and something could be: what makes the view open by
     /// itself. Not while a harness is still answering: it may be ready.
     pub fn wants_setting_up(&self) -> bool {
@@ -380,6 +401,42 @@ mod tests {
         }
         assert_eq!(program_version("no number here"), None);
         assert_eq!(program_version("build 7"), None, "a version has a dot");
+    }
+
+    #[test]
+    fn a_harness_not_here_or_not_set_up_is_not_offered_and_one_not_known_is() {
+        let row = |name: &str, state| Row {
+            name: name.into(),
+            title: name.into(),
+            program: name.into(),
+            state,
+            version: None,
+        };
+        let view = View {
+            rows: vec![
+                row("claude", State::Ready { version: None }),
+                row("codex", State::Behind { have: "0.1".into(), latest: "0.2".into() }),
+                row("agy", State::NotFound),
+                row("grok", State::NotSetUp),
+                row("pi", State::CannotInstall),
+                row("q", State::Failed { step: "x".into(), said: String::new() }),
+                row("r", State::Running("x".into())),
+                row("s", State::Unknown),
+                row("t", State::Checking),
+            ],
+            ..Default::default()
+        };
+        let offered: Vec<&str> = view
+            .rows
+            .iter()
+            .map(|r| r.name.as_str())
+            .filter(|h| view.not_ready(h).is_none())
+            .collect();
+        assert_eq!(offered, ["claude", "codex", "s", "t"]);
+        assert_eq!(view.not_ready("agy"), Some("settings.apps.missing"));
+        assert_eq!(view.not_ready("grok"), Some("settings.apps.setup"));
+        assert_eq!(view.not_ready("r"), Some("settings.apps.setting_up"));
+        assert_eq!(view.not_ready("no-such-row"), None, "a harness the view has no row for");
     }
 
     #[test]

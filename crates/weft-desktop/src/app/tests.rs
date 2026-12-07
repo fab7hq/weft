@@ -393,6 +393,53 @@ fn renders_header_and_collapsible_tree() {
 }
 
 #[test]
+fn a_harness_not_ready_is_greyed_in_the_plus_and_starts_nothing() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    let row = |name: &str, state| SetupRow {
+        name: name.into(),
+        title: name.into(),
+        program: name.into(),
+        state,
+        version: None,
+    };
+    app.clients[0].setup = Some(SetupView {
+        rows: vec![
+            row("antigravity", SetupState::NotFound),
+            row("claude", SetupState::Ready { version: None }),
+            row("codex", SetupState::NotSetUp),
+            row("grok", SetupState::Unknown),
+        ],
+        ..Default::default()
+    });
+    app.dispatch(TreeAct::TogglePlus(weft()));
+    let root = app.render();
+    let pop = root.find_layer("plus popover").expect("plus popover shown");
+    let agy = pop.find_layer("plus harness antigravity").unwrap();
+    assert!(agy.action.is_none(), "not clickable");
+    assert!(agy.all_text().contains(words::word("settings.apps.missing")), "{}", agy.all_text());
+    let codex = pop.find_layer("plus harness codex").unwrap();
+    assert!(codex.action.is_none());
+    assert!(codex.all_text().contains(words::word("settings.apps.setup")));
+    // Ready, and one that would not say, start; the first that can is put forward.
+    for h in ["claude", "grok"] {
+        let el = pop.find_layer(&format!("plus harness {h}")).unwrap();
+        assert!(el.action.is_some(), "{h}");
+        assert!(el.find_layer("plus harness not ready").is_none(), "{h}");
+    }
+    let claude = pop.find_layer("plus harness claude").unwrap();
+    let bg = claude.styles.iter().find(|(k, _)| k == "background").map(|(_, v)| v.as_str());
+    assert_eq!(bg, Some(palette::SELECTED_BG), "the first that can start, put forward");
+
+    // Asked for anyway, it says why and asks the daemon nothing.
+    app.dispatch(TreeAct::StartAgent { project: weft(), harness: "antigravity".into() });
+    assert!(wire.calls().is_empty(), "no StartAgent");
+    let BottomBarState::WhyNot { sentence } = &app.bottom_bar else {
+        panic!("why not: {:?}", app.bottom_bar)
+    };
+    assert!(sentence.contains("Antigravity is not ready to start: not installed"), "{sentence}");
+}
+
+#[test]
 fn an_agent_starts_from_the_plus_and_its_tab_opens_when_the_daemon_gives_its_pane() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();

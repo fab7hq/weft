@@ -144,7 +144,10 @@ impl WeftDesktopApp {
                 self.team.open = None;
                 self.focus = Focus::Terminal;
             }
-            TeamAct::Pick(harness) => self.team.harness = Some(harness),
+            TeamAct::Pick(harness) if self.not_ready(&harness).is_none() => {
+                self.team.harness = Some(harness)
+            }
+            TeamAct::Pick(_) => {}
             TeamAct::Make => {
                 let Some(ActiveSheet::MakeTeam { project, change }) = self.active_sheet.clone()
                 else {
@@ -200,11 +203,14 @@ impl WeftDesktopApp {
     }
 
     /// The harness the picker has picked: the person's pick while the
-    /// project has it, else its first.
+    /// project has it and it is ready, else its first that is.
     pub(crate) fn picked_harness(&self, project: &Path) -> Option<String> {
         let harnesses = &self.client(project)?.harnesses;
-        let picked = self.team.harness.as_deref().filter(|h| harnesses.find(h).is_some());
-        picked.map(str::to_string).or_else(|| harnesses.iter().next().map(|h| h.name.clone()))
+        let ready = |h: &str| harnesses.find(h).is_some() && self.not_ready(h).is_none();
+        let picked = self.team.harness.as_deref().filter(|&h| ready(h));
+        picked.map(str::to_string).or_else(|| {
+            harnesses.iter().map(|h| h.name.clone()).find(|h| self.not_ready(h).is_none())
+        })
     }
 
     /// Whatever was being changed goes, unsent.

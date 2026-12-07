@@ -206,7 +206,18 @@ impl WeftDesktopApp {
                 }
             }
             TreeAct::StartAgent { project, harness } => {
-                self.start_agent_in_project(&project, &harness, None);
+                // One not ready is offered greyed; were it asked for anyway, it says why.
+                if let Some(why) = self.not_ready(&harness) {
+                    let harnesses = self.harnesses();
+                    let title = harnesses.find(&harness).map_or(harness, |h| h.title.clone());
+                    let why = words::word(why).to_lowercase();
+                    self.why_not(words::fill(
+                        "desktop.plus.not_ready",
+                        &[("harness", &title), ("why", &why)],
+                    ));
+                } else {
+                    self.start_agent_in_project(&project, &harness, None);
+                }
             }
             TreeAct::SelectAgent { project, session, pane } => {
                 self.selection = Some(TreeSelection::Agent {
@@ -795,7 +806,8 @@ impl WeftDesktopApp {
                     pick.open = !pick.open;
                 }
             }
-            BarAct::ReadBy(harness) => self.read_by(harness),
+            BarAct::ReadBy(harness) if self.not_ready(&harness).is_none() => self.read_by(harness),
+            BarAct::ReadBy(_) => {}
             BarAct::ReadAll(all) => {
                 if let Some(pick) = self.eval_pick.as_mut() {
                     pick.read_all = all;

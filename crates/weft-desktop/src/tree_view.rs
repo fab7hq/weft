@@ -352,7 +352,14 @@ pub fn render_tree(props: &TreeProps) -> Element {
 }
 
 /// The `+` popover: a new agent of each harness in this project, in one click.
-pub fn render_plus_popover(root: &Path, harnesses: &Harnesses, turbo: bool) -> Element {
+/// A harness that is not ready (`not_ready` says why, as a words key) is
+/// listed greyed, with why, and starts nothing.
+pub fn render_plus_popover(
+    root: &Path,
+    harnesses: &Harnesses,
+    turbo: bool,
+    not_ready: &dyn Fn(&str) -> Option<&'static str>,
+) -> Element {
     let project_name = crate::daemon::ProjectClient::name_of(root);
     let mut pop = div()
         .layer("plus popover")
@@ -377,15 +384,30 @@ pub fn render_plus_popover(root: &Path, harnesses: &Harnesses, turbo: bool) -> E
                 ),
         );
 
+    // The first harness that can start is the one put forward.
+    let first = harnesses.0.iter().position(|h| not_ready(h.name.as_str()).is_none());
     for (idx, h) in harnesses.0.iter().enumerate() {
         let mut row = div()
             .layer(format!("plus harness {}", h.name))
-            .on_click(TreeAct::StartAgent { project: root.to_path_buf(), harness: h.name.clone() })
             .flex_row()
             .pad(8, 12)
             .items_center()
             .justify_between();
-        if idx == 0 {
+        if let Some(why) = not_ready(h.name.as_str()) {
+            pop = pop.child(
+                row.child(div().font_size(13).color(palette::DIM).text(h.title.clone())).child(
+                    div()
+                        .layer("plus harness not ready")
+                        .font_size(11)
+                        .color(palette::DIM)
+                        .text(words::word(why)),
+                ),
+            );
+            continue;
+        }
+        row = row
+            .on_click(TreeAct::StartAgent { project: root.to_path_buf(), harness: h.name.clone() });
+        if Some(idx) == first {
             row = row
                 .style("position", "relative")
                 .bg(palette::SELECTED_BG)

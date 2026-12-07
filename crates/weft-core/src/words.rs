@@ -1005,6 +1005,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("settings.apps.setup_what", "Set it up on {machine}, in Updates."),
     ("settings.apps.missing", "Not installed"),
     ("settings.apps.missing_what", "Not installed on {machine}"),
+    ("settings.apps.setting_up", "Setting up"),
     ("settings.apps.needs_update", "1 needs an update"),
     ("settings.apps.needs_setup", "1 needs setting up"),
     ("settings.apps.need", "{n} need you"),
@@ -1106,6 +1107,10 @@ pub const WORDS: &[(&str, &str)] = &[
         "Sign in to each agent first. Weft sets up its plugin without touching your settings.",
     ),
     ("desktop.plus.title", "New agent in {project}"),
+    (
+        "desktop.plus.not_ready",
+        "{harness} is not ready to start: {why}. See Settings › Agent apps.",
+    ),
     ("panes.n", "{n} PANES"),
     ("panes.to_end", "Scroll to end"),
     ("panes.focused", "· FOCUSED:"),

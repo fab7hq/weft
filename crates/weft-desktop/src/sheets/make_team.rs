@@ -22,8 +22,31 @@ fn said(project: &str, change: Option<&str>) -> (String, &'static str) {
     }
 }
 
-/// One harness to pick: its box, filled when picked.
-fn option(name: &str, picked: bool) -> Element {
+/// One harness to pick: its box, filled when picked. One not ready (the
+/// words key says why) is greyed, says why, and cannot be picked.
+fn option(name: &str, picked: bool, not_ready: Option<&'static str>) -> Element {
+    if let Some(why) = not_ready {
+        return div()
+            .layer(format!("agent {name}"))
+            .self_stretch()
+            .h(43)
+            .flex_row()
+            .items_center()
+            .gap(12)
+            .pad(0, 14)
+            .font_size(16)
+            .color(palette::DIM)
+            .child(
+                div()
+                    .w(12)
+                    .h(12)
+                    .shrink_0()
+                    .style("border", format!("1px solid {}", palette::LINE))
+                    .style("border-radius", "2px"),
+            )
+            .child(div().flex_1().text(name.to_string()))
+            .child(div().layer("agent not ready").font_size(12).text(word(why)));
+    }
     let mut mark = div()
         .w(12)
         .h(12)
@@ -63,9 +86,11 @@ pub(super) fn render(props: &SheetProps, project: &Path, change: Option<&str>) -
     let harnesses = props.client(project).map(|c| &c.harnesses);
     let names: Vec<&str> =
         harnesses.into_iter().flat_map(|h| h.iter()).map(|h| h.name.as_str()).collect();
+    let not_ready = |h: &str| props.setup.and_then(|v| v.not_ready(h));
+    let ready: Vec<&str> = names.iter().copied().filter(|&h| not_ready(h).is_none()).collect();
     let picked =
-        props.team.harness.as_deref().filter(|h| names.contains(h)).or(names.first().copied());
-    let rows = names.iter().map(|h| option(h, Some(*h) == picked)).collect();
+        props.team.harness.as_deref().filter(|h| ready.contains(h)).or(ready.first().copied());
+    let rows = names.iter().map(|&h| option(h, Some(h) == picked, not_ready(h))).collect();
     let head = div()
         .layer("head")
         .self_stretch()
