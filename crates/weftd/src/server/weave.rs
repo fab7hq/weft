@@ -5344,7 +5344,7 @@ mod tests {
         kill(&d, first);
         until("resumed in a new pane", || pane(&d) != first);
         let second = pane(&d);
-        let args = read_when(&d.dir.path().join(format!("args-{second}")), |_| true);
+        let args = read_when(&d.dir.path().join(format!("args-{second}")), |a| !a.is_empty());
         assert!(args.contains("--resume helper-1"), "{args}");
         std::thread::sleep(Duration::from_secs(2));
         let retyped = std::fs::read_to_string(d.dir.path().join(format!("typed-{second}")))
