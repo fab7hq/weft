@@ -170,6 +170,7 @@ pub fn bell(unread: usize, open: bool) -> Element {
                 .font_mono()
                 .font_weight(600)
                 .style("font-size", "10.5px")
+                .style("line-height", "16px")
                 .color(palette::CANVAS)
                 .text(unread.to_string()),
         );
