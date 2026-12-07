@@ -2283,8 +2283,8 @@ impl Session {
 
     /// The RINGFRAME view: `look` at RingFrame's configuration and every
     /// harness file, `locate` one's program at `path`, `run` one's setup or
-    /// update, or run `all` that is behind (the configuration first, then each
-    /// harness by title). Off the run loop: asking a harness costs processes,
+    /// update, or run `all` of Weft's own that is behind: RingFrame's
+    /// configuration first, then Sense. Off the run loop: asking a harness costs processes,
     /// and its commands can take a minute. Every change goes to the clients as
     /// `Event::Setup`, and each harness's readiness is told as it is asked.
     /// A client's call is answered once it is all done, so the client knows

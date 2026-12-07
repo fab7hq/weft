@@ -544,7 +544,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("details.seal_asks", "Seal asks you {n} questions, then records your decision."),
     ("details.seal_asks_one", "Seal asks you 1 question, then records your decision."),
     // Why an act cannot run.
-    ("why.set_up_here", "Updates… in ☰ sets it up."),
+    ("why.set_up_here", "Settings › Agent apps sets it up."),
     ("why.not_set_up", "{harness} is not set up for RingFrame."),
     ("why.cannot_ask", "Weft could not ask {harness} whether it is set up."),
     ("why.start_an_agent", "Start an agent first: + on a project."),
@@ -589,7 +589,7 @@ pub const WORDS: &[(&str, &str)] = &[
     // same on a phone and a desktop.
     ("web.tree.ask_for_something", "Ask for something and Weft writes it down."),
     ("web.why.start_an_agent", "Start an agent first — on {machine}."),
-    ("web.why.set_up_on", "Set it up on {machine} from ☰ › Updates…"),
+    ("web.why.set_up_on", "Set it up on {machine}, in Settings › Agent apps."),
     ("web.act.keys", "Keys"),
     ("web.agent.back", "Back to the tree"),
     ("web.back.tree", "‹ weft"),
@@ -755,7 +755,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ),
     (
         "web.harness.foot",
-        "The harnesses this Weft supports. Finding, updating and setting one up is done on {machine}, in Updates.",
+        "The harnesses this Weft supports. Finding, updating and setting one up is done on {machine}, in Settings › Agent apps.",
     ),
     (
         "web.project.foot_phone",
@@ -831,7 +831,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("web.start.in", "Start an agent in {project}"),
     (
         "web.start.none",
-        "No harness is set up for RingFrame yet. Updates… in ☰ on {machine} sets one up.",
+        "No harness is set up for RingFrame yet. Settings › Agent apps on {machine} sets one up.",
     ),
     // The desktop app's own: its menu, sheets and bars.
     ("desktop.not_connected", "Not connected to Weft on this machine yet."),
@@ -1100,7 +1100,6 @@ pub const WORDS: &[(&str, &str)] = &[
     ("desktop.updates.waiting", "installed, starts once no agent runs"),
     ("desktop.updates.unknown", "could not check"),
     ("desktop.updates.current", "up to date"),
-    ("desktop.updates.no_harness", "Weft has no harness files in ~/.fab7/weft/harnesses."),
     (
         "desktop.updates.sign_in",
         "Sign in to each agent first. Weft sets up its plugin without touching your settings.",

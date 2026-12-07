@@ -933,7 +933,7 @@ fn a_harness_read_as_not_set_up_warns_in_the_dialog_and_never_stops_the_act() {
     app.selection = Some(TreeSelection::Agent { project: weft(), session: "s3".into() });
     app.dispatch(BarAct::Ask);
     assert!(matches!(app.active_sheet, Some(ActiveSheet::Ask { .. })), "{:?}", app.bottom_bar);
-    let warning = "antigravity is not set up for RingFrame. Updates… in ☰ sets it up.";
+    let warning = "antigravity is not set up for RingFrame. Settings › Agent apps sets it up.";
     let drawn = app.render().find_layer("sheet Ask").unwrap().all_text();
     assert!(drawn.contains(warning), "{drawn}");
     app.dispatch(SheetAct::Close);
@@ -956,7 +956,10 @@ fn a_harness_read_as_not_set_up_warns_in_the_dialog_and_never_stops_the_act() {
     });
     pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
     let said = app.render().find_layer("Cancel / Send bar").unwrap().all_text();
-    assert!(said.contains("is not set up for RingFrame. Updates… in ☰ sets it up."), "{said}");
+    assert!(
+        said.contains("is not set up for RingFrame. Settings › Agent apps sets it up."),
+        "{said}"
+    );
 }
 
 /// The Eval dialog's staged for `harness`: the daemon's dialog `id`, named
@@ -1672,6 +1675,30 @@ fn updates_with_no_project_shows_what_weft_s_own_link_was_told() {
     // This one is not connected: it is made again, without starting a daemon
     // the person may have stopped.
     assert_eq!(app.wants_own_link(), Some(false));
+}
+
+/// The desktop opens its projects on a daemon already running: what is
+/// installed is asked through the first, else every agent app would read as
+/// being checked until Updates opens; once it is known, no other asks again.
+#[test]
+fn a_project_connecting_asks_what_is_installed_while_no_link_knows() {
+    let tmp = home_with(WeftState { open_projects: vec![weft()], ..Default::default() });
+    let mut app = WeftDesktopApp::new(tmp.path().to_path_buf(), "studio");
+    let mut client = ProjectClient::disconnected(weft(), "weft");
+    let mut wire = Wire::on(&mut client);
+    assert_eq!(app.not_ready("claude"), Some("settings.apps.checking"));
+    app.integrate_connected_client(client);
+    let (_, call) = wire.call();
+    assert!(matches!(&call, Call::Setup { act, .. } if act == "look"), "asked at once: {call:?}");
+
+    app.clients[0].setup = Some(weft_core::onboarding::View::default());
+    let other = PathBuf::from("/tmp/other");
+    app.clients.push(ProjectClient::disconnected(other.clone(), "other"));
+    let mut second = ProjectClient::disconnected(other, "other");
+    let mut second_wire = Wire::on(&mut second);
+    app.integrate_connected_client(second);
+    let asked = second_wire.calls().into_iter().filter(|(_, c)| matches!(c, Call::Setup { .. }));
+    assert_eq!(asked.count(), 0, "known already: not asked again");
 }
 
 /// A new machine, no project open: Settings reads and writes through Weft's

@@ -821,6 +821,11 @@ impl WeftDesktopApp {
         {
             self.why_not(e.to_string());
         }
+        // What is installed is asked once no link knows it: a daemon already
+        // running told it only to the projects open when it last looked.
+        if self.setup_link().is_none() {
+            let _ = client.setup("look", "", "");
+        }
         let running: Vec<u32> =
             client.panes.iter().filter(|v| v.running && v.judge.is_none()).map(|v| v.id).collect();
         self.clients[pos] = client;

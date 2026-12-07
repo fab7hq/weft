@@ -572,7 +572,7 @@ mod tests {
         let b = board(&units, &panes, missing, &none);
         let said = b.unavailable(Act::Proceed).expect("not set up");
         assert!(said.contains("codex is not set up"), "{said}");
-        assert!(said.contains("Updates… in ☰"), "and says what fixes it: {said}");
+        assert!(said.contains("Settings › Agent apps"), "and says what fixes it: {said}");
     }
 
     #[test]

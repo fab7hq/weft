@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use weft_core::onboarding::{Next, Row, State, View, checking, row, steps};
+use weft_core::onboarding::{Row, State, View, checking, row, steps};
 use weft_core::sync::{Mark, Step};
 
 use crate::harness::{Harness, Harnesses};
@@ -333,11 +333,6 @@ pub fn proceed(
         .iter()
         .find(|s| s.mark == Mark::Failed)
         .map(|s| State::Failed { step: s.line(), said: s.said.clone() })
-}
-
-/// Whether Proceed runs this row: set up or updated, never located.
-pub fn runs(r: &Row) -> bool {
-    matches!(r.state.next(), Some(Next::SetUp | Next::Update))
 }
 
 /// A view with one row's state set.

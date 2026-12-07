@@ -124,7 +124,15 @@ pub(super) fn render(props: &SheetProps, project: &Path, change: Option<&str>) -
         .pad(0, 20)
         .border_top(palette::LINE)
         .child(btn("btn Cancel", word("act.cancel"), TeamAct::Cancel, false, true))
-        .child(btn("btn Start", word("act.start"), TeamAct::Make, true, true));
+        .child(match picked {
+            // No agent here can start a team yet: Start rests.
+            None => crate::gpui::Element {
+                action: None,
+                ..btn("btn Start", word("act.start"), TeamAct::Make, true, true)
+            }
+            .style("opacity", "0.45"),
+            Some(_) => btn("btn Start", word("act.start"), TeamAct::Make, true, true),
+        });
     div()
         .layer("make team")
         .flex_1()
