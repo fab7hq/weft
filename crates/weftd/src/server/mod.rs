@@ -2225,6 +2225,21 @@ impl Session {
                 Some(r) => Answer::Ok(serde_json::to_value(&r).unwrap_or(serde_json::Value::Null)),
                 None => Answer::No("no_record", "that check's record is not on disk".into()),
             },
+            // `unit` is an Ask: what its work changed in each repository, as
+            // its Eval would read it. Off the run loop: it runs git.
+            "changes" => {
+                let (tx, unit) = (self.tx.clone(), unit.to_string());
+                std::thread::spawn(move || {
+                    let answer = match crate::ringframe::work_changes(&root, &unit) {
+                        Ok(repos) => Answer::Ok(serde_json::json!({ "repos": repos })),
+                        Err(crate::ringframe::Error::Refused { message, .. }) => {
+                            Answer::No("refused", message)
+                        }
+                    };
+                    let _ = tx.send(Wake::Answer { client, call_id, answer });
+                });
+                Answer::Later
+            }
             // `unit` is an eval id: the Eval view, from RingFrame's files as
             // they are now, so it can be read while the Eval runs.
             "eval" => match crate::record::eval_view(&root, unit) {

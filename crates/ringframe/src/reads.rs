@@ -139,6 +139,37 @@ pub(crate) fn range(ws: &Workspace, ask: &str) -> Result<Range, EvalError> {
     })
 }
 
+/// What the work `ask` is in changed, as its Eval would read it now: each
+/// repository its Asks recorded, the workspace's first, named by its folder,
+/// with each file's lines added and removed and the totals:
+/// `[{"repo", "files": [{"path", "status", "added", "removed"}],
+/// "total_added", "total_removed"}]`.
+pub fn work_changes(ws: &Workspace, ask: &str) -> Result<Vec<Value>, EvalError> {
+    let r = range(ws, ask)?;
+    let here = |root: &Path| serde_json::json!({"kind": "worktree", "ref": root.to_string_lossy()});
+    let own = match &r.until {
+        Some((end, _)) => serde_json::json!({"kind": "git_commit", "ref": end}),
+        None => here(&ws.root),
+    };
+    let name = |root: &Path| {
+        root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into())
+    };
+    let mut repos = vec![(name(&ws.root), r.anchor.clone(), own, r.began)];
+    let first = r.asks.first().map(|a| str_of(a, "time"));
+    let mut limits = Vec::new();
+    for o in crate::evidence::other_repos(ws, &r.asks, &[], first.as_deref(), &mut limits)? {
+        repos.push((name(&o.root), o.anchor, here(&o.root), o.since));
+    }
+    repos
+        .into_iter()
+        .map(|(repo, anchor, subject, since)| {
+            let mut changed = evaluate::changes(ws, &anchor, &subject, since)?;
+            changed["repo"] = repo.into();
+            Ok(changed)
+        })
+        .collect()
+}
+
 /// What the Eval of the work `ask` is in would read now.
 pub fn preview(ws: &Workspace, ask: &str) -> Result<EvalPreview, EvalError> {
     let Range { since, when, anchor: anchor_ref, tracked, untracked, until, .. } = range(ws, ask)?;
@@ -491,6 +522,31 @@ mod tests {
             ]
         );
         assert_eq!(folders(vec!["a.png", "b.png"]), [(String::new(), 2)], "several at the top");
+    }
+
+    /// A work's change is read per repository, from where its Eval would
+    /// start: each file with its lines, the untracked ones made since among
+    /// them.
+    #[test]
+    fn a_works_change_is_each_file_with_its_lines() {
+        eval_bench(|ws| {
+            let a = crate::testing::confirm_ask(ws, b"Fix the login bug.\n");
+            let a = str_of(&a, "ask_id");
+            commit(&ws.root, &[("src/uptime.js", Some("a\nb\n"))], "work");
+            std::fs::write(ws.root.join("notes.txt"), "one\n").unwrap();
+            let repos = work_changes(ws, &a).unwrap();
+            assert_eq!(repos.len(), 1);
+            let files: Vec<(String, u64)> = repos[0]["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| (str_of(f, "path"), f["added"].as_u64().unwrap()))
+                .collect();
+            assert_eq!(files, [("notes.txt".to_string(), 1), ("src/uptime.js".to_string(), 2)]);
+            assert_eq!(repos[0]["total_added"], 3);
+            let folder = ws.root.file_name().unwrap().to_string_lossy().to_string();
+            assert_eq!(repos[0]["repo"], folder.as_str());
+        });
     }
 
     /// An opened Eval records what its readers count and do not read, by

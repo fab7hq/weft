@@ -566,6 +566,12 @@ pub fn eval_preview(ws: &Workspace, ask: &str) -> Result<EvalPreview, Error> {
     Ok(crate::reads::preview(ws, ask)?)
 }
 
+/// What the work `ask` is in changed in each repository, as its Eval would
+/// read it now, recording nothing: each file with its lines added and removed.
+pub fn work_changes(ws: &Workspace, ask: &str) -> Result<Vec<serde_json::Value>, Error> {
+    Ok(crate::reads::work_changes(ws, ask)?)
+}
+
 pub use crate::read_check::{Finding, Fix};
 
 /// What the readers would read that `.gitignore` or `.gitattributes` could

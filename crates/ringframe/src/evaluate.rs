@@ -318,7 +318,7 @@ pub(crate) fn binary_added(name: &str) -> Vec<u8> {
 
 /// `since` is when the work began, in milliseconds since the epoch: an
 /// untracked file older than that is not part of its change.
-fn changes(
+pub(crate) fn changes(
     ws: &Workspace,
     anchor: &str,
     subject: &Value,

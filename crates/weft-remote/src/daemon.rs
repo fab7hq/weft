@@ -193,6 +193,7 @@ pub fn allowed(call: &Call) -> bool {
                     | "remedy"
                     | "commits"
                     | "questions"
+                    | "changes"
             )
         }
         _ => false,
@@ -465,6 +466,15 @@ mod tests {
             Call::Read {
                 what: "window".into(),
                 unit: "ev_1/w_1".into(),
+                pane: None,
+                lines: None,
+                before: None,
+                after: None,
+                q: None,
+            },
+            Call::Read {
+                what: "changes".into(),
+                unit: "ask_1".into(),
                 pane: None,
                 lines: None,
                 before: None,

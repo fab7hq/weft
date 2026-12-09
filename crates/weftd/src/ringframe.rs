@@ -718,6 +718,14 @@ pub fn eval_preview(project: &Path, ask: &str) -> Result<Value, Error> {
     }))
 }
 
+/// What the work `ask` is in changed in each repository, as its Eval would
+/// read it now: `[{repo, files: [{path, status, added, removed}],
+/// total_added, total_removed}]`, the workspace's first.
+pub fn work_changes(project: &Path, ask: &str) -> Result<Value, Error> {
+    let repos = api::work_changes(&workspace(project)?, ask).map_err(refused)?;
+    Ok(Value::Array(repos))
+}
+
 /// What RingFrame's read check finds that git could be told to skip: the
 /// project's findings, and, with `ask`, the findings in the range of that
 /// Ask's work. Nothing is written; nothing found outside Git.
