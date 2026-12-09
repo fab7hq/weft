@@ -2766,7 +2766,10 @@ impl Session {
         }
         let Some(lead) = running.lead else { return };
         if running.replace_lead {
-            if self.may_type_on_own(at, weave, lead) {
+            // Replacing closes the lead's pane: never while its turn works,
+            // however long that is.
+            let working = self.pane_state(at, lead) == Some(Turn::Working);
+            if !working && self.may_type_on_own(at, weave, lead) {
                 self.replace_lead(at, weave, lead);
             }
             return;
@@ -4770,6 +4773,31 @@ mod tests {
             playbook,
             "the lead is not typed again"
         );
+    }
+
+    /// A reload closes the lead's pane, so it waits for the lead's idle
+    /// however long its turn works, past the wait after which Weft types
+    /// into an agent anyway.
+    #[test]
+    fn a_working_lead_is_not_replaced_however_long_its_turn_works() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        let playbook = d.typed(lead, "then wait for what wakes you.");
+        d.signal(weft_core::signal::Sent {
+            forward: Some("prompt".into()),
+            prompt: Some(playbook.trim().into()),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        let w = d.watcher();
+        let team = file(&w.opened["weaves"][0], "team.md")["hash"].clone();
+        let twice = TEAM_MD.replace("reply OK.", "reply OK twice.");
+        assert_eq!(d.save("team.md", &twice, Some(&team)).unwrap()["saved"], true);
+        std::thread::sleep(super::super::typing::STARTED_TIMEOUT + Duration::from_secs(2));
+        d.signal(d.hook(lead, "lead-1", "working"));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(d.state()["lead"]["pane"], lead, "a working lead is not replaced");
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        until("the lead is replaced at its idle", || d.state()["lead"]["pane"] != lead);
     }
 
     /// A saved change reloads the team: the lead is replaced at its next
