@@ -247,6 +247,8 @@ pub enum WeaveVerb {
         text: String,
         build: Option<String>,
     },
+    /// Take back a queued or staged step, by its id.
+    Unask { step: String },
     /// The item is ready for the person.
     Ready { item: String, text: String },
     /// The weave's state; an item's steps; a step's whole last reply.
@@ -297,6 +299,7 @@ impl WeaveVerb {
         match self {
             WeaveVerb::Ask { agent, from, after, text, build } => json!({"verb": "ask",
                 "agent": agent, "from": from, "after": after, "text": text, "build": build}),
+            WeaveVerb::Unask { step } => json!({"verb": "unask", "step": step}),
             WeaveVerb::Ready { item, text } => json!({"verb": "ready", "item": item, "text": text}),
             WeaveVerb::State { item, step } => json!({"verb": "state", "item": item, "step": step}),
             WeaveVerb::Propose { diff } => json!({"verb": "propose", "diff": diff}),
@@ -347,6 +350,7 @@ impl WeaveVerb {
                 text: s("text")?,
                 build: s("build"),
             },
+            "unask" => WeaveVerb::Unask { step: s("step")? },
             "ready" => WeaveVerb::Ready { item: s("item")?, text: s("text")? },
             "state" => WeaveVerb::State { item: s("item"), step: s("step") },
             "propose" => WeaveVerb::Propose { diff: s("diff")? },
@@ -1519,6 +1523,11 @@ mod tests {
                 pane: Some(2),
                 token: Some("t0k".into()),
                 verb: WeaveVerb::Ready { item: "ask_1".into(), text: "done".into() },
+            },
+            Call::Weave {
+                pane: Some(2),
+                token: Some("t0k".into()),
+                verb: WeaveVerb::Unask { step: "demo/q-1".into() },
             },
             Call::Weave {
                 pane: Some(2),

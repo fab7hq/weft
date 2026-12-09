@@ -33,7 +33,7 @@ pub fn run(args: &[String], at: &Where, here: &Path, out: &mut impl Write) -> i3
 }
 
 const USAGE: &str = "weft ask <agent> [--from SRC] [--after ITEM [--build PLAN]] [TEXT] | \
-                     weft ready --item ITEM TEXT | weft propose --file DIFF | \
+                     weft unask STEP | weft ready --item ITEM TEXT | weft propose --file DIFF | \
                      weft weave [--item ITEM | --step STEP | making | \
                      start|stop|check|test|status NAME | new NAME [--template T | --self] [--yes]]";
 
@@ -67,6 +67,7 @@ fn parse(args: &[String], here: &Path) -> Result<WeaveVerb, (String, String)> {
             };
             WeaveVerb::Ask { agent: agent.to_string(), from, after, text, build }
         }
+        ["unask", step] => WeaveVerb::Unask { step: step.to_string() },
         ["ready", "--item", item, rest @ ..] => {
             WeaveVerb::Ready { item: item.to_string(), text: text(rest).ok_or_else(usage)? }
         }
@@ -178,6 +179,8 @@ mod tests {
         assert_eq!(status, Ok(WeaveVerb::Status { folder: "/work".into(), name: "demo".into() }));
         let ready = parsed(&["ready", "--item", "ask_1", "Done."]);
         assert_eq!(ready, Ok(WeaveVerb::Ready { item: "ask_1".into(), text: "Done.".into() }));
+        let unask = parsed(&["unask", "demo/q-2"]);
+        assert_eq!(unask, Ok(WeaveVerb::Unask { step: "demo/q-2".into() }));
         let step = parsed(&["weave", "--step", "ask_2"]);
         assert_eq!(step, Ok(WeaveVerb::State { item: None, step: Some("ask_2".into()) }));
         let start = parsed(&["weave", "start", "demo"]);
