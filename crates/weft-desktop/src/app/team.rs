@@ -1,6 +1,7 @@
 //! A team's acts: its screen's rows, Stop and Start, its Settings, Delete of
-//! a draft, and making or changing a team with the person's own agent in a
-//! pane, then Test and Save. Every one is the daemon's to do; this only asks.
+//! a draft, its coach and To review, and making or changing a team with the
+//! person's own agent in a pane, then Test and Save. Every one is the
+//! daemon's to do; this only asks.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -10,15 +11,20 @@ use weft_proto::WeaveVerb;
 
 use super::{ActiveSheet, WeftDesktopApp};
 use crate::action::{Focus, SheetAct, TeamAct, TeamSetting, TreeAct};
-use crate::team::{Making, RowAct, Team};
+use crate::daemon::Then;
+use crate::team::{Making, RowAct, Run, Team};
 use crate::team_edit::Made;
 
 impl WeftDesktopApp {
-    /// The team open, on its page or its Settings, by its project and name.
+    /// The team open, on its page, its Settings, its coach or To review,
+    /// by its project and name.
     pub(crate) fn team_open(&self) -> Option<(PathBuf, String)> {
         match &self.active_sheet {
             Some(
-                ActiveSheet::Team { project, weave } | ActiveSheet::TeamSettings { project, weave },
+                ActiveSheet::Team { project, weave }
+                | ActiveSheet::TeamSettings { project, weave }
+                | ActiveSheet::Coach { project, weave }
+                | ActiveSheet::Review { project, weave, .. },
             ) => Some((project.clone(), weave.clone())),
             _ => None,
         }
@@ -44,8 +50,54 @@ impl WeftDesktopApp {
     /// A team, as its screen shows it.
     pub(crate) fn team_model(&self, root: &Path, name: &str) -> Option<Team> {
         let view = self.team_view(root, name)?;
-        let zone = self.client(root).map_or(0, |c| c.zone);
-        Some(Team::of(view, &|item| self.item_title(root, item), Self::now(), zone))
+        let client = self.client(root)?;
+        let mut team =
+            Team::of(view, &|item| self.item_title(root, item), Self::now(), client.zone);
+        team.judged(&|item| crate::team::judged_of(&client.work, item).is_some());
+        Some(team)
+    }
+
+    /// The runs of a team that wait for review, oldest first.
+    pub(crate) fn review_runs(&self, root: &Path, name: &str) -> Vec<Run> {
+        let (Some(view), Some(c)) = (self.team_view(root, name), self.client(root)) else {
+            return Vec::new();
+        };
+        let title = |item: &str| self.item_title(root, item);
+        let judged = |item: &str| crate::team::judged_of(&c.work, item);
+        crate::team::to_review(view, &title, &judged, Self::now(), c.zone)
+    }
+
+    /// To review's run picked: the one named, else the oldest.
+    fn review_picked(&self) -> Option<(PathBuf, Run)> {
+        let Some(ActiveSheet::Review { project, weave, item }) = &self.active_sheet else {
+            return None;
+        };
+        let runs = self.review_runs(project, weave);
+        let picked = runs.iter().position(|r| Some(&r.item) == item.as_ref()).unwrap_or(0);
+        runs.into_iter().nth(picked).map(|r| (project.clone(), r))
+    }
+
+    /// The Eval of To review's run picked, read for its findings.
+    fn read_review_eval(&mut self) {
+        let Some((project, run)) = self.review_picked() else { return };
+        let Some(eval) = run.eval.map(|j| j.eval) else { return };
+        if let Some(c) = self.client_mut(&project) {
+            let _ = c.read("eval", &eval, None, Then::EvalView { eval: eval.clone() });
+        }
+    }
+
+    /// On the coach's screen, its pane in front once a round has one, so
+    /// what the person types goes to it.
+    pub(super) fn coach_in_front(&mut self) {
+        let Some(ActiveSheet::Coach { project, weave }) = self.active_sheet.clone() else {
+            return;
+        };
+        let pane = self.team_model(&project, &weave).and_then(|t| t.coach?.pane);
+        let front = self.active_tab().map(|t| (t.project, t.pane));
+        if let Some(pane) = pane.filter(|p| front != Some((project.clone(), *p))) {
+            self.bring_to_front(project, pane);
+            self.focus = Focus::Terminal;
+        }
     }
 
     /// What each pane making or changing a team shows beside it: what its
@@ -121,9 +173,45 @@ impl WeftDesktopApp {
                 self.weave_verb(&root, &name, verb);
             }
             TeamAct::Row { act, id } => self.row_act(act, id),
-            TeamAct::DismissAll => {
-                if let Some((root, name)) = self.team_open() {
-                    self.weave_act(&root, "weave.dismiss_all", &name, None);
+            TeamAct::Coach => {
+                let Some((project, weave)) = self.team_open() else { return };
+                self.leave_team_edit();
+                if self.team_model(&project, &weave).is_some_and(|t| t.running) {
+                    self.weave_act(&project, "weave.coach", &weave, None);
+                }
+                self.active_sheet = Some(ActiveSheet::Coach { project, weave });
+                self.coach_in_front();
+            }
+            TeamAct::DropProposal(id) => self.coach_act("weave.drop_proposal", &id),
+            TeamAct::SaveProposal(id) => self.coach_act("weave.accept", &id),
+            TeamAct::Undo(commit) => self.coach_act("weave.undo", &commit),
+            TeamAct::Review(item) => {
+                let Some((project, weave)) = self.team_open() else { return };
+                self.leave_team_edit();
+                self.active_sheet = Some(ActiveSheet::Review { project, weave, item });
+                self.read_review_eval();
+            }
+            TeamAct::SealRun => {
+                if let Some((project, run)) = self.review_picked() {
+                    self.dispatch(SheetAct::SealWork { project, unit: run.item });
+                }
+            }
+            // One Seal for each run whose Eval found nothing, each the
+            // person's, accepted.
+            TeamAct::SealClean => {
+                let Some((root, name)) = self.team_open() else { return };
+                let evals: Vec<String> = self
+                    .review_runs(&root, &name)
+                    .into_iter()
+                    .filter(Run::clean)
+                    .filter_map(|r| r.eval.map(|j| j.eval))
+                    .collect();
+                for eval in evals {
+                    let sealed =
+                        self.client_mut(&root).map(|c| c.seal(&eval, "accepted", None, None));
+                    if let Some(Err(e)) = sealed {
+                        self.why_not(e.to_string());
+                    }
                 }
             }
             TeamAct::OpenPane { project, pane } => {
@@ -214,6 +302,13 @@ impl WeftDesktopApp {
         })
     }
 
+    /// One of the coach's screen's acts, on the team open.
+    fn coach_act(&mut self, act: &str, id: &str) {
+        if let Some((root, _)) = self.team_open() {
+            self.weave_act(&root, act, id, None);
+        }
+    }
+
     /// Whatever was being changed goes, unsent.
     fn leave_team_edit(&mut self) {
         (self.team.open, self.team.shown) = (None, None);
@@ -226,8 +321,6 @@ impl WeftDesktopApp {
         match act {
             RowAct::Drop => self.weave_act(&root, "weave.drop", &id, None),
             RowAct::Send => self.weave_act(&root, "weave.send", &id, None),
-            RowAct::DropProposal => self.weave_act(&root, "weave.drop_proposal", &id, None),
-            RowAct::Accept => self.weave_act(&root, "weave.accept", &id, None),
             RowAct::Dismiss => self.weave_act(&root, "weave.dismiss", &id, None),
             RowAct::Resume => self.weave_act(&root, "weave.resume", &name, None),
             RowAct::Edit => {
@@ -238,11 +331,6 @@ impl WeftDesktopApp {
             RowAct::Show => {
                 let shown = self.team.shown.as_deref() == Some(id.as_str());
                 self.team.shown = (!shown).then_some(id);
-            }
-            RowAct::Eval => {
-                if let Some(unit) = row.item {
-                    self.dispatch(SheetAct::EvalWork { project: root, unit });
-                }
             }
             RowAct::Work => {
                 if let Some(unit) = row.item {

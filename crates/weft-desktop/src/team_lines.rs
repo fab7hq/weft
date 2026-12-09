@@ -1,10 +1,11 @@
-//! What a team's rows draw in their gutter: a dot per step, a square for
-//! Eval and Seal, and the lines `weft_core` gives between rows, at the lane
-//! and row each one has. Nothing is laid out here: a row's centre is its
-//! index times the row's height, a lane's x is fixed by the look.
+//! What a team's rows draw in their gutter: a dot per step and for the
+//! coach, a square for Eval and Seal, and the lines `weft_core` gives
+//! between rows, at the lane and row each one has. Nothing is laid out
+//! here: a row's centre is its index times the row's height, a lane's x is
+//! fixed by the look.
 
 use crate::gpui::palette;
-use crate::team::{Dot, Rows};
+use crate::team::{Dot, Kind, Rows};
 
 /// Where a look draws: its rows' height, the first lane's x, the step from
 /// one lane to the next, and the gutter's least width.
@@ -79,6 +80,15 @@ pub fn shapes(rows: &Rows, look: Look) -> Vec<Shape> {
             std::cmp::Ordering::Less => vec![(xa, ya), (xa, yb - 16.0), (xb, yb)],
         };
         out.push(Shape::Path { points, dashed: false });
+    }
+    // The coach, after the Seal, is joined to it by no step: a dashed line,
+    // as it learns from the Seals.
+    for (i, l) in rows.lines.iter().enumerate().skip(1) {
+        if l.kind == Kind::Coach && rows.lines[i - 1].kind == Kind::Seal {
+            let x = look.x(l.lane);
+            let points = vec![(x, look.y(i - 1) + 5.0), (x, look.y(i) - 5.0)];
+            out.push(Shape::Path { points, dashed: true });
+        }
     }
     for (i, l) in rows.lines.iter().enumerate() {
         let (x, y) = (look.x(l.lane), look.y(i));
@@ -167,7 +177,7 @@ fn framed(rows: &Rows, look: Look, top: f32, h: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::team::{Edge, Kind, Line};
+    use crate::team::{Edge, Line};
 
     fn line(kind: Kind, lane: usize, dot: Dot) -> Line {
         Line {
@@ -176,6 +186,7 @@ mod tests {
             app: String::new(),
             state: None,
             note: None,
+            on: None,
             dot,
             pane: None,
             lane,

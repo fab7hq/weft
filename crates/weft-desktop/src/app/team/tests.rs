@@ -21,14 +21,16 @@ fn folder() -> String {
     "/work/weft".into()
 }
 
-/// A view as the daemon tells it, its rows laid out as it lays them.
+/// A view as the daemon tells it, its rows and work laid out as it lays them.
 fn told(mut view: Value) -> Value {
     view["rows"] = weft_core::weave::rows::of(&view);
+    view["work"] = weft_core::weave::rows::work(&view).into();
     view
 }
 
 /// A running team as the daemon says it: a staged step, a healing card, its
-/// lead gone, and a proposal; its work with what the lead decided of it.
+/// lead gone, and a proposal, which is its coach's; its work with what the
+/// lead decided of it.
 fn delivery() -> Value {
     told(json!({
         "weave": "delivery", "running": true, "trial": false, "making": null,
@@ -48,8 +50,8 @@ fn delivery() -> Value {
         "cards": [
             {"id": "delivery/c-2", "kind": "stalled", "item": "ask_1", "step": "ask_1", "pane": 2, "at": 3000},
             {"id": "delivery/c-3", "kind": "lead_gone", "at": 5000},
-            {"id": "delivery/c-4", "kind": "proposal", "item": "ask_1", "at": 1000,
-             "diff": "--- a/agents/builder.md\n+++ b/agents/builder.md\n+Run the tests first.\n"}
+            {"id": "delivery/c-4", "kind": "proposal", "at": 1000,
+             "line": "builder runs the tests first", "files": ["agents/builder.md"]}
         ],
         "problems": []
     }))
@@ -179,7 +181,7 @@ fn a_teams_view_is_kept_as_the_daemon_tells_it() {
 }
 
 #[test]
-fn a_teams_page_has_change_settings_and_stop_one_needs_you_list_its_rows_and_no_bar() {
+fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
     let (_tmp, mut app, _wire) = with_teams(vec![delivery()]);
     assert!(layer(&app.render(), "tree bar").is_some());
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
@@ -191,9 +193,9 @@ fn a_teams_page_has_change_settings_and_stop_one_needs_you_list_its_rows_and_no_
     assert!(layer(&el, "tree bar").is_none(), "no Ask · Eval · Seal on a team's page");
 
     // TEAM is there to watch; what needs you is in WORK, a leaf of its
-    // work: the builder's step, its silence and the change learned from it
-    // under that work, the lead stopped, about no work, first; each with
-    // one button.
+    // work: the builder's step and its silence under that work, the lead
+    // stopped, about no work, first; each with one button. A change offered
+    // is the coach's.
     let rows = layer(&el, "team rows").unwrap();
     assert_eq!(
         layers(rows, &["line ", "row "]),
@@ -201,13 +203,7 @@ fn a_teams_page_has_change_settings_and_stop_one_needs_you_list_its_rows_and_no_
     );
     assert_eq!(
         layers(layer(&el, "work").unwrap(), &["work ", "row "]),
-        [
-            "row delivery/c-3",
-            "work fix login",
-            "row delivery/st-1",
-            "row delivery/c-2",
-            "row delivery/c-4"
-        ]
+        ["row delivery/c-3", "work fix login", "row delivery/st-1", "row delivery/c-2"]
     );
     let counts: Vec<String> = texts(layer(&el, "team").unwrap())
         .into_iter()
@@ -218,9 +214,7 @@ fn a_teams_page_has_change_settings_and_stop_one_needs_you_list_its_rows_and_no_
     assert_eq!(buttons("delivery/c-3"), ["btn Restart", "btn ✕"], "any card can be dismissed");
     assert_eq!(buttons("delivery/st-1"), ["btn Send"]);
     assert_eq!(buttons("delivery/c-2"), ["btn Open", "btn ✕"]);
-    assert_eq!(buttons("delivery/c-4"), ["btn Accept"]);
-    assert!(layer(&el, "offered").is_none());
-    assert!(layer(&el, "btn Dismiss all").is_some(), "and all of them at once");
+    assert!(layer(&el, "btn Dismiss all").is_none(), "each is answered where it is");
 
     // Its rows: the lead, its agent, the run's Eval and Seal, their lines
     // beside them, and what starts the team under them. A row with two
@@ -300,16 +294,6 @@ fn each_row_answers_through_the_daemon_with_one_confirmation() {
 
     app.dispatch(TeamAct::Row { act: RowAct::Dismiss, id: "delivery/c-2".into() });
     assert_eq!(act_call(&mut wire), ("weave.dismiss".into(), Some("delivery/c-2".into()), None));
-
-    // The proposal: its change shown on a click, then taken.
-    app.dispatch(TeamAct::Row { act: RowAct::Show, id: "delivery/c-4".into() });
-    let el = app.render();
-    assert_eq!(
-        layers(layer(&el, "row delivery/c-4").unwrap(), &["btn "]),
-        ["btn Accept", "btn Drop"]
-    );
-    app.dispatch(TeamAct::Row { act: RowAct::Accept, id: "delivery/c-4".into() });
-    assert_eq!(act_call(&mut wire), ("weave.accept".into(), Some("delivery/c-4".into()), None));
 
     app.dispatch(TeamAct::Row { act: RowAct::Restart, id: "delivery/c-3".into() });
     let (_, verb) = weave_call(&mut wire);
@@ -860,41 +844,99 @@ fn a_read_notice_keeps_its_button_loses_its_x_and_its_edge_goes_grey() {
     assert_eq!(texts(layer(&el, "row team delivery").unwrap()).last().unwrap(), "■ 1");
 }
 
-/// A team whose run is ready: its card offers the Eval, under its row.
+/// A team whose run, health endpoint, is ready and its Eval found
+/// nothing; the team has a coach, mid-round, with a change proposed and one
+/// made.
 fn ready() -> Value {
     let mut view = delivery();
-    view["team"]["auto_eval"] = false.into();
-    view["items"]["ask_1"]["state"] = "ready".into();
-    view["cards"] = json!([{"id": "delivery/c-5", "kind": "ready", "item": "ask_1", "at": 6000}]);
+    view["items"]["ask_3"] = json!({"state": "ready", "said": "the endpoint answers", "at": 1500,
+        "steps": [{"ask": "ask_3", "agent": "builder", "state": "reported", "sent_at": 1500,
+                   "reported_at": 1800}]});
+    let coach = json!({"name": "coach", "role": "coach", "state": "idle", "panes": [],
+        "execution": {"harness": "claude", "title": "Claude Code"}});
+    view["agents"].as_array_mut().unwrap().push(coach);
+    view["coach"] = json!({"pane": 9, "round": true, "at": null, "issues": [],
+        "changes": [{"commit": "c1", "line": "builder reads the board first", "at": 500,
+                     "undone": false, "before": {}, "after": {}}]});
+    view["went_wrong"] = json!([]);
     told(view)
 }
 
 #[test]
-fn no_work_row_carries_a_button_and_read_work_goes_grey_in_its_row_and_the_tree() {
-    let (_tmp, mut app, _wire) = with_teams(vec![ready()]);
+fn a_ready_run_waits_in_its_work_with_review_and_to_review_seals_each_found_clean() {
+    let (_tmp, mut app, mut wire) = with_teams(vec![ready()]);
+    let el = app.render();
+    assert_eq!(texts(layer(&el, "row team delivery").unwrap()).last().unwrap(), "■ 1");
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
     let el = app.render();
-    let work = layer(&el, "work").unwrap();
-    assert_eq!(
-        layers(work, &["btn "]),
-        ["btn Eval", "btn ✕", "btn Send"],
-        "its leaves carry the Eval and the staged step's Send"
-    );
-    let status = |app: &WeftDesktopApp| {
-        let el = app.render();
-        let row = layer(&el, "work fix login").unwrap();
-        let tree = layer(&el, "row unit fix login").unwrap();
-        (texts(row).into_iter().find(|t| t.contains("waits")), texts(tree)[0].clone())
-    };
-    assert_eq!(status(&app), (Some("■ waits for Eval".into()), "■".into()));
+    let row = layer(&el, "work health endpoint").expect("its work row");
+    assert!(texts(row).contains(&"■ waits for your Seal".to_string()), "{:?}", texts(row));
+    let review = layer(row, "btn Review").unwrap().action.clone().unwrap();
+    assert_eq!(review, TeamAct::Review(Some("ask_3".into())).into());
+    assert!(layer(&el, "row team delivery").is_some());
 
-    // Its card read: it stays with its Eval, no row offers one, and the work
-    // no longer counts.
-    let mut read = ready();
-    read["cards"][0]["read"] = true.into();
-    app.clients[0].weaves = vec![read];
+    // To review takes the tree's place, its Eval read for what it found.
+    app.dispatch(review);
+    let read = wire.calls().into_iter().find_map(|(_, c)| match c {
+        Call::Read { what, unit, .. } if what == "eval" => Some(unit),
+        _ => None,
+    });
+    assert_eq!(read.as_deref(), Some("evl_3"));
     let el = app.render();
-    assert_eq!(layers(layer(&el, "work").unwrap(), &["btn "]), ["btn Eval", "btn Send"]);
-    assert!(layer(layer(&el, "work fix login").unwrap(), "btn Eval").is_none());
-    assert_eq!(status(&app), (Some("waits for Eval".into()), "○".into()));
+    assert!(layer(&el, "tree").is_none());
+    assert!(layer(&el, "run health endpoint").is_some());
+    assert!(texts(&el).contains(&"nothing found".to_string()));
+    let foot = layers(&el, &["btn "]);
+    assert!(foot.contains(&"btn Seal the 1 with nothing found"), "{foot:?}");
+
+    // One press, one Seal for each run whose Eval found nothing, accepted.
+    app.dispatch(TeamAct::SealClean);
+    let seals: Vec<(Option<String>, Option<String>)> = wire
+        .calls()
+        .into_iter()
+        .filter_map(|(_, c)| match c {
+            Call::Act { act, eval, text, .. } if act == "seal" => Some((eval, text)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(seals, [(Some("evl_3".into()), Some("accepted".into()))]);
+
+    // Close is the team's page.
+    let close = layer(&app.render(), "btn Close").unwrap().action.clone().unwrap();
+    app.dispatch(close);
+    assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
+}
+
+#[test]
+fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() {
+    let (_tmp, mut app, mut wire) = with_teams(vec![ready()]);
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    let head = layers(layer(&app.render(), "team head").unwrap(), &["btn "])
+        .into_iter()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    assert_eq!(head, ["btn Coach", "btn Settings", "btn Stop"]);
+    app.dispatch(TeamAct::Coach);
+    assert_eq!(act_call(&mut wire), ("weave.coach".into(), Some("delivery".into()), None));
+    assert!(matches!(app.active_sheet, Some(ActiveSheet::Coach { .. })));
+    // Its pane in front, so what the person types goes to it.
+    assert_eq!(app.active_tab().map(|t| t.pane), Some(9));
+    let el = app.render();
+    let coach = layer(&el, "coach").unwrap();
+    assert!(layer(coach, "terminal").is_some());
+    assert!(texts(coach).contains(&"● proposing".to_string()), "a change waits for Save");
+    assert!(layer(&el, "team agent delivery coach").is_some(), "the coach under its team");
+
+    app.dispatch(TeamAct::Undo("c1".into()));
+    assert_eq!(act_call(&mut wire), ("weave.undo".into(), Some("c1".into()), None));
+    app.dispatch(TeamAct::SaveProposal("delivery/c-4".into()));
+    assert_eq!(act_call(&mut wire), ("weave.accept".into(), Some("delivery/c-4".into()), None));
+    app.dispatch(TeamAct::DropProposal("delivery/c-4".into()));
+    assert_eq!(
+        act_call(&mut wire),
+        ("weave.drop_proposal".into(), Some("delivery/c-4".into()), None)
+    );
+    let el = app.render();
+    assert!(layer(&el, "proposed").is_some());
+    assert_eq!(layers(layer(&el, "proposed").unwrap(), &["btn "]), ["btn Drop", "btn Save"]);
 }

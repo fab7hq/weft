@@ -1,9 +1,11 @@
 //! The sheets that take the workspace's place, one file per screen: a work's,
 //! an Eval's, a Seal's and a session's Details, the Eval view, Updates and
-//! Remote, a team and the agent that makes one; the Ask docked under the
-//! panes; the panel beside a pane making a team; and the `☰` menu.
+//! Remote, a team, its coach, its runs to review and the agent that makes
+//! one; the Ask docked under the panes; the panel beside a pane making a
+//! team; and the `☰` menu.
 
 pub(crate) mod ask;
+mod coach;
 mod eval;
 mod harnesses;
 mod make_team;
@@ -11,6 +13,7 @@ mod making;
 mod menu;
 mod project;
 mod remote;
+mod review;
 mod ringframe;
 mod seal;
 pub mod send_to;
@@ -171,6 +174,10 @@ fn sheet_of(props: &SheetProps) -> Element {
         ActiveSheet::Team { project, weave } => team::render(props, project, weave),
         ActiveSheet::TeamSettings { project, weave } => {
             team::render_settings(props, project, weave)
+        }
+        ActiveSheet::Coach { project, weave } => coach::render(props, project, weave),
+        ActiveSheet::Review { project, weave, item } => {
+            review::render(props, project, weave, item.as_deref())
         }
         ActiveSheet::MakeTeam { project, change } => {
             make_team::render(props, project, change.as_deref())

@@ -473,10 +473,21 @@ pub enum TeamAct {
     New(PathBuf),
     /// The team open, changed: the agent that changes it, picked.
     Change,
+    /// The team open's coach: its screen, and a round started.
+    Coach,
+    /// The coach's proposal, by its card: let go, or saved.
+    DropProposal(String),
+    SaveProposal(String),
+    /// One of the coach's changes, by its commit, undone.
+    Undo(String),
+    /// The runs of the team open that wait for review, at one of them.
+    Review(Option<String>),
+    /// To review's run picked, sealed; or every run whose Eval found
+    /// nothing, each sealed.
+    SealRun,
+    SealClean,
     Stop,
     Start,
-    /// NEEDS YOU's Dismiss all: every card of the team open.
-    DismissAll,
     /// An act of a NEEDS YOU row, by its id.
     Row {
         act: crate::team::RowAct,

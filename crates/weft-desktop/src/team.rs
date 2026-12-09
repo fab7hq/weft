@@ -1,9 +1,10 @@
 //! A team, as its screens show it, from the daemon's view of it: its head,
 //! what it puts in front of the person (NEEDS YOU), its rows (TEAM), what
-//! starts its work, and its work (WORK); and what a pane making or changing
-//! a team shows beside it. Nothing here is decided again: the rows, their
-//! lanes and their lines are `weft_core`'s, the states the daemon's, and how
-//! many things need the person is `weft_core`'s.
+//! starts its work, and its work (WORK); its coach's screen and the runs
+//! waiting for review; and what a pane making or changing a team shows
+//! beside it. Nothing here is decided again: the rows, their lanes and their
+//! lines, each work's state and stage are `weft_core`'s, the states the
+//! daemon's, and how many things need the person is `weft_core`'s.
 
 use serde_json::Value;
 use weft_core::sessions::day_time;
@@ -41,11 +42,6 @@ pub enum RowAct {
     Send,
     Edit,
     Drop,
-    /// Work the lead said is ready.
-    Eval,
-    /// A change the team could learn, taken or let go.
-    Accept,
-    DropProposal,
     /// The lead stopped and could not restart.
     Restart,
     /// A step failed and the team is held: each failed step typed again.
@@ -54,7 +50,7 @@ pub enum RowAct {
     Open,
     /// A row that asks nothing, put away.
     Dismiss,
-    /// A row opened in place: a staged step's words, a change's diff.
+    /// A row opened in place: a staged step's words.
     Show,
     /// The work it is about.
     Work,
@@ -83,7 +79,7 @@ pub struct Row {
     pub item: Option<String>,
     /// The agent's pane it is about.
     pub pane: Option<u32>,
-    /// The staged step's words, or the proposal's diff.
+    /// The staged step's words.
     pub text: String,
     /// When it came, in milliseconds, and as the row says it.
     pub at: i64,
@@ -94,8 +90,8 @@ pub struct Row {
     pub dismiss: bool,
     /// The person read it: it stays, with its button, and no longer counts.
     pub read: bool,
-    /// It is one of the bell's Notifications: any but a change offered, and
-    /// an agent app asking, which is its agent's.
+    /// It is one of the bell's Notifications: any but an agent app asking,
+    /// which is its agent's.
     pub notice: bool,
     /// What a click on the row does.
     pub click: Option<RowAct>,
@@ -123,6 +119,8 @@ pub enum Kind {
     Step,
     Eval,
     Seal,
+    /// The coach, after the Seal: it changes the team, it takes no steps.
+    Coach,
 }
 
 /// What a row draws in its gutter.
@@ -139,7 +137,8 @@ pub enum Dot {
     Square,
 }
 
-/// One of a team's rows: the lead, a step, the run's Eval or its Seal.
+/// One of a team's rows: the lead, a step, the run's Eval or its Seal, its
+/// coach.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     pub kind: Kind,
@@ -150,6 +149,9 @@ pub struct Line {
     pub state: Option<(String, Tone)>,
     /// Who it waits for, where its findings go, who starts it.
     pub note: Option<String>,
+    /// What it is on: the work it has at work or waits on, the runs that
+    /// wait for the person's Eval, the coach's last change.
+    pub on: Option<String>,
     pub dot: Dot,
     /// The live pane a click opens.
     pub pane: Option<u32>,
@@ -192,22 +194,73 @@ pub struct AgentPane {
     pub state: (String, Tone),
 }
 
-/// A work of the team.
+/// A work of the team, on three lines: its title and how it stands, its
+/// stage, and the lead's latest word.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Work {
     pub item: String,
     pub title: String,
-    /// The agent of its latest step, ticked once it is done.
-    pub agent: String,
+    /// How it stands, its mark first.
     pub status: String,
     pub tone: Tone,
+    /// Its steps in the order sent, `›` between one and the next, `·`
+    /// between those side by side, then what comes next; each part in its
+    /// tone.
+    pub stage: Vec<(String, Tone)>,
     /// What the lead last decided of it, or what a team of one's agent
     /// said it decided, and what the team learned from it.
     pub said: Option<String>,
     /// When it started, as its row says it.
     pub when: String,
-    /// It waited for the person and they read all of it: it no longer counts.
-    pub read: bool,
+    /// It waits for the person's review: an amber edge, and Review.
+    pub review: bool,
+}
+
+/// The team's coach and what its screen shows beside its pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Coach {
+    pub name: String,
+    pub app: String,
+    /// Its pane while a round runs.
+    pub pane: Option<u32>,
+    /// Where it stands: proposing while a change waits, coaching while a
+    /// round runs.
+    pub state: Option<String>,
+    /// WHAT WENT WRONG's head: since its last round, when it had one.
+    pub since: String,
+    /// What went wrong, grouped, the largest first; then Weft's own
+    /// defects, with no count.
+    pub wrong: Vec<Wrong>,
+    /// The change it proposed, waiting for Save or Drop.
+    pub proposed: Option<Proposed>,
+    /// Every change it made, newest first.
+    pub changes: Vec<Change>,
+}
+
+/// One group of what went wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wrong {
+    pub title: String,
+    pub about: String,
+    pub count: Option<usize>,
+}
+
+/// A change the coach proposed: its card, its line, the files it touches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proposed {
+    pub id: String,
+    pub line: String,
+    pub files: Vec<String>,
+}
+
+/// A change the coach made: its commit, its line, and what it did since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub commit: String,
+    pub line: String,
+    pub about: String,
+    /// Undone: drawn faint, with no Undo.
+    pub undone: bool,
 }
 
 /// A team, as its screens show it.
@@ -226,9 +279,10 @@ pub struct Team {
     pub needs: usize,
     /// NEEDS YOU: staged steps and cards, newest first.
     pub needs_you: Vec<Row>,
-    /// Dismiss all: an unread card the person may leave unanswered is there
-    /// (any but a change offered; a staged step has its Drop).
-    pub dismiss_all: bool,
+    /// How many runs wait for the person's review.
+    pub review: usize,
+    /// Its coach, when it has one.
+    pub coach: Option<Coach>,
     pub starts: Vec<Start>,
     pub rows: Rows,
     pub work: Vec<Work>,
@@ -391,7 +445,9 @@ impl Team {
                 },
             ));
         }
-        for c in &cards {
+        let coach = list(&view["agents"]).find(|a| a["role"] == "coach").map(|a| s(&a["name"]));
+        // A change offered is the coach's screen's.
+        for c in cards.iter().filter(|c| c["kind"] != "proposal") {
             let item = item_of(c);
             let on_item = || {
                 let shown = item.as_deref().map(title_of_item).unwrap_or_default();
@@ -399,23 +455,18 @@ impl Team {
             };
             let pane = c["pane"].as_u64().map(|p| p as u32);
             let kind = c["kind"].as_str().unwrap_or_default();
+            let coach_name = coach.clone().unwrap_or_default();
             let (title, about, text) = match kind {
-                // What the run's lead said of it is on its work's row.
-                "ready" => (
-                    word("team.ready_title").to_string(),
-                    word("team.ready_about").to_string(),
+                "coach_failed" => (
+                    fill("team.kind_failed", &[("agent", &coach_name)]),
+                    s(&c["text"]),
                     String::new(),
                 ),
-                "proposal" => {
-                    let diff = s(&c["diff"]);
-                    // What the change adds, in its first line.
-                    let first = diff
-                        .lines()
-                        .find(|l| l.starts_with('+') && !l.starts_with("+++"))
-                        .map(|l| l[1..].trim().to_string())
-                        .unwrap_or_default();
-                    (word("team.learn_title").to_string(), first, diff)
-                }
+                "coach_off" => (
+                    format!("{}: {}", word("team.learn"), word("team.stopped")),
+                    String::new(),
+                    String::new(),
+                ),
                 "lead_gone" => (
                     word("team.lead_gone").to_string(),
                     word("team.lead_gone_about").to_string(),
@@ -453,20 +504,17 @@ impl Team {
             };
             let open = pane.map(|_| RowAct::Open);
             let (button, dismiss, click, more) = match kind {
-                // Every card may go unanswered: no Eval wanted, no fix needed.
-                "ready" => (Some(RowAct::Eval), true, Some(RowAct::Work), Vec::new()),
-                "proposal" => {
-                    (Some(RowAct::Accept), false, Some(RowAct::Show), vec![RowAct::DropProposal])
-                }
+                // Every card may go unanswered: no fix needed.
                 "lead_gone" => (Some(RowAct::Restart), true, open, Vec::new()),
                 "failed" => (Some(RowAct::Resume), true, open, Vec::new()),
-                "watch_failed" => (None, true, None, Vec::new()),
+                "watch_failed" | "coach_failed" | "coach_off" => (None, true, None, Vec::new()),
                 // It goes once its person has answered it, in its pane.
                 "asks_you" => (open, true, open, Vec::new()),
                 _ => (open, true, open.or(item.as_ref().map(|_| RowAct::Work)), Vec::new()),
             };
             let owner = match kind {
-                "ready" | "proposal" | "watch_failed" => Owner::Work,
+                "watch_failed" => Owner::Work,
+                "coach_failed" | "coach_off" => Owner::Agent(coach_name),
                 "lead_gone" => Owner::Lead,
                 "asks_you" => Owner::Agent(s(&c["agent"])),
                 _ => Owner::Agent(agent_of(c)),
@@ -499,7 +547,7 @@ impl Team {
                     button,
                     dismiss: dismiss && !read(c),
                     read: read(c),
-                    notice: !matches!(kind, "proposal" | "asks_you"),
+                    notice: kind != "asks_you",
                     click,
                     more,
                     work: None,
@@ -532,87 +580,42 @@ impl Team {
             })
             .collect();
 
-        let mut rows = rows_of(view, &cards, &agent_of, &silent);
+        let mut rows = rows_of(view, &cards, &agent_of, &silent, &title_of_item, now, zone);
 
-        // The work not yet sealed, newest first, each with what was decided
-        // of it last and what the team learned from it.
+        // The work not yet sealed, newest first, as `weft_core` says it
+        // stands, with what was decided of it last and what the team learned
+        // from it.
         let lead = list(&view["agents"]).any(|a| a["role"] == "lead");
-        let mut work: Vec<(i64, Work)> = Vec::new();
-        for (id, i) in items.into_iter().flatten() {
-            let state = i["state"].as_str().unwrap_or_default();
-            if state == "sealed" {
-                continue;
-            }
-            let agent = list(&i["steps"]).last().map(|st| s(&st["agent"])).unwrap_or_default();
-            // Its leaves the person has not read.
-            let leaves = needs_you
-                .iter()
-                .filter(|(_, r)| !r.read && r.item.as_deref() == Some(id.as_str()))
-                .count();
-            let wake = list(&view["wakes"])
-                .filter(|w| w["item"] == id.as_str())
-                .filter_map(|w| w["at"].as_i64())
-                .min();
-            // What it waits for, all of it read: it no longer counts.
-            let notices: Vec<&&Value> = cards
-                .iter()
-                .filter(|c| c["item"] == id.as_str() && c["kind"] != "proposal")
-                .collect();
-            let all_read = !notices.is_empty() && notices.iter().all(|c| read(c));
-            let (status, tone, done) = match state {
-                // A test run has no Eval. With the team's own Eval, ready
-                // work is done; else it waits.
-                "ready" if i["trial"] == true => {
-                    (word("team.test_run").to_string(), Tone::Muted, true)
+        let work: Vec<Work> = list(&view["work"])
+            .map(|w| {
+                let id = s(&w["item"]);
+                let i = &view["items"][&id];
+                let agent = list(&i["steps"]).last().map(|st| s(&st["agent"])).unwrap_or_default();
+                let said =
+                    i["said"].as_str().filter(|said| !said.trim().is_empty()).map(
+                        |said| match lead {
+                            true => fill("team.lead_said", &[("said", said)]),
+                            false => fill("team.agent_said", &[("agent", &agent), ("said", said)]),
+                        },
+                    );
+                let learned =
+                    i["learned"].as_str().map(|what| fill("team.learned", &[("what", what)]));
+                let said: Vec<String> = said.into_iter().chain(learned).collect();
+                let (status, tone) = work_status(view, w, now, zone);
+                Work {
+                    title: title_of_item(&id),
+                    status,
+                    tone,
+                    stage: stage_of(view, w),
+                    said: (!said.is_empty()).then(|| said.join(" · ")),
+                    when: said_at(at(i), now, zone),
+                    review: w["state"] == "review",
+                    item: id,
                 }
-                "ready" if view["team"]["auto_eval"] == true => {
-                    (word("team.done").to_string(), Tone::Teal, true)
-                }
-                "ready" => (word("team.waits_for_eval").to_string(), Tone::Amber, true),
-                // Its team stopped before it was ready: Start goes on with it.
-                "stopped" => (word("team.stopped").to_string(), Tone::Faint, false),
-                _ if held && leaves > 0 => {
-                    (fill("team.held_need_n", &[("n", &leaves.to_string())]), Tone::Amber, false)
-                }
-                _ if held => (format!("◌ {}", word("team.held")), Tone::Muted, false),
-                _ if leaves > 0 => (word("team.needs_you").to_string(), Tone::Amber, false),
-                _ => match wake {
-                    Some(at) => {
-                        let time = crate::tree_view::clock(at, zone);
-                        (format!("◆ {} · {time}", word("team.pending")), Tone::Orange, false)
-                    }
-                    None => (word("team.working").to_string(), Tone::Muted, false),
-                },
-            };
-            let said =
-                i["said"].as_str().filter(|said| !said.trim().is_empty()).map(|said| match lead {
-                    true => fill("team.lead_said", &[("said", said)]),
-                    false => fill("team.agent_said", &[("agent", &agent), ("said", said)]),
-                });
-            let learned = i["learned"].as_str().map(|what| fill("team.learned", &[("what", what)]));
-            let said: Vec<String> = said.into_iter().chain(learned).collect();
-            let read = tone == Tone::Amber && all_read;
-            let tone = if read { Tone::Muted } else { tone };
-            work.insert(
-                0,
-                (
-                    at(i),
-                    Work {
-                        item: id.clone(),
-                        title: title_of_item(id),
-                        agent: if done { format!("{agent} ✓") } else { agent },
-                        status,
-                        tone,
-                        said: (!said.is_empty()).then(|| said.join(" · ")),
-                        when: said_at(at(i), now, zone),
-                        read,
-                    },
-                ),
-            );
-        }
-        work.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-        let work: Vec<Work> = work.into_iter().map(|(_, w)| w).collect();
+            })
+            .collect();
         let needs_you = placed(needs_you, &mut rows, &work);
+        let review = work.iter().filter(|w| w.review).count();
 
         Team {
             title: title_of(&name),
@@ -623,8 +626,9 @@ impl Team {
             trial,
             standing,
             needs: weft_core::weave::needs_you(view),
-            dismiss_all: cards.iter().any(|c| c["kind"] != "proposal" && !read(c)),
             needs_you,
+            review,
+            coach: coach_of(view, &cards, &title_of_item, now, zone),
             starts,
             rows,
             work,
@@ -632,12 +636,340 @@ impl Team {
             auto_coach: team["auto_coach"] == true,
         }
     }
+
+    /// Each run waiting for review says it waits for the person's Seal
+    /// once its Eval judged it, by `judged` (its root Ask).
+    pub fn judged(&mut self, judged: &dyn Fn(&str) -> bool) {
+        for w in self.work.iter_mut().filter(|w| w.review && judged(&w.item)) {
+            w.status = format!("■ {}", word("team.waits_seal"));
+        }
+    }
+}
+
+/// A time as a short duration: minutes within the hour, else hours.
+fn lasted(ms: i64) -> String {
+    let n = ms.max(0) / 60_000;
+    match n {
+        0..60 => fill("team.minutes", &[("n", &n.to_string())]),
+        _ => fill("team.hours", &[("n", &(n / 60).to_string())]),
+    }
+}
+
+/// A day as a row says it, without its time: `Nov 28`, `Today`.
+fn day(at: i64, now: i64, zone: i64) -> String {
+    let said = day_time(at, now, zone);
+    said.rsplit_once(' ').map_or(said.clone(), |(d, _)| d.to_string())
+}
+
+/// When the newest of `agent`'s steps at work on run `item` was sent, or
+/// any agent's when none is named.
+fn at_work_since(view: &Value, item: &str, agent: Option<&str>) -> Option<i64> {
+    let at_work = |st: &&Value| {
+        ["sending", "delivered", "unproven"].iter().any(|k| st["state"] == *k)
+            && agent.is_none_or(|a| st["agent"] == a)
+    };
+    list(&view["items"][item]["steps"])
+        .filter(at_work)
+        .filter_map(|st| st["sent_at"].as_i64())
+        .max()
+}
+
+/// How a work row says its run stands, by `weft_core`'s state for it.
+fn work_status(view: &Value, w: &Value, now: i64, zone: i64) -> (String, Tone) {
+    let n = |k: &str| w[k].as_u64().unwrap_or(0).to_string();
+    let item = s(&w["item"]);
+    match w["state"].as_str().unwrap_or_default() {
+        "trial" => (word("team.test_run").to_string(), Tone::Muted),
+        "review" => (format!("■ {}", word("team.waits_eval")), Tone::Amber),
+        "done" => (word("team.done").to_string(), Tone::Teal),
+        // Its team stopped before it was ready: Start goes on with it.
+        "stopped" => (word("team.stopped").to_string(), Tone::Faint),
+        "held" if w["needs"].as_u64().unwrap_or(0) > 0 => {
+            (format!("■ {}", fill("team.held_need_n", &[("n", &n("needs"))])), Tone::Amber)
+        }
+        "held" => (format!("◌ {}", word("team.held")), Tone::Muted),
+        "needs_you" => (format!("■ {}", word("team.needs_you")), Tone::Amber),
+        "pending" => {
+            let time = crate::tree_view::clock(w["wake"].as_i64().unwrap_or(0), zone);
+            (format!("◆ {}", fill("team.pending_until", &[("time", &time)])), Tone::Orange)
+        }
+        _ if w["at_work"].as_u64().unwrap_or(0) > 1 => {
+            (format!("● {}", fill("team.n_at_work", &[("n", &n("at_work"))])), Tone::Teal)
+        }
+        _ => match at_work_since(view, &item, None) {
+            Some(sent) => {
+                (format!("● {} · {}", word("team.working"), lasted(now - sent)), Tone::Teal)
+            }
+            None => (format!("● {}", word("team.working")), Tone::Teal),
+        },
+    }
+}
+
+/// A work's stage: its steps in the order sent, then what comes next, what
+/// it waits for on its own, or its Eval, waiting for the person.
+fn stage_of(view: &Value, w: &Value) -> Vec<(String, Tone)> {
+    let mut out: Vec<(String, Tone)> = Vec::new();
+    let next = |out: &mut Vec<(String, Tone)>, sep: &str| {
+        if !out.is_empty() {
+            out.push((format!(" {sep} "), Tone::Faint));
+        }
+    };
+    for group in list(&w["stage"]) {
+        next(&mut out, "›");
+        for (i, e) in list(group).enumerate() {
+            if i > 0 {
+                out.push((" · ".into(), Tone::Faint));
+            }
+            let (mark, tone) = match e["mark"].as_str() {
+                Some("working") => ("●", Tone::Teal),
+                Some("failed") => ("■", Tone::Amber),
+                _ => ("✓", Tone::Muted),
+            };
+            let copies = match e["copies"].as_u64().unwrap_or(1) {
+                1 => String::new(),
+                n => format!(" ×{n}"),
+            };
+            out.push((format!("{} {mark}{copies}", s(&e["agent"])), tone));
+        }
+    }
+    let item = s(&w["item"]);
+    let wake = list(&view["wakes"])
+        .filter(|k| k["item"] == item.as_str())
+        .min_by_key(|k| k["at"].as_i64().unwrap_or(0))
+        .and_then(|k| k["text"].as_str())
+        .filter(|t| !t.trim().is_empty());
+    if let Some(n) = w["next"].as_object() {
+        let after: Vec<&str> = list(&n["after"]).filter_map(Value::as_str).collect();
+        let why = match after.is_empty() {
+            true => word("team.next").to_string(),
+            false => fill("team.after_agent", &[("agent", &after.join(", "))]),
+        };
+        next(&mut out, "›");
+        out.push((format!("{} ◌ {why}", s(&n["agent"])), Tone::Muted));
+    } else if let Some(text) = wake {
+        next(&mut out, "›");
+        out.push((text.to_string(), Tone::Muted));
+    } else if w["state"] == "review" {
+        next(&mut out, "›");
+        out.push((format!("{} ■", word("act.eval")), Tone::Amber));
+    }
+    out
+}
+
+/// The team's coach, and what its screen shows: what went wrong since its
+/// last round, the change it proposed, every change it made.
+fn coach_of(
+    view: &Value,
+    cards: &[&Value],
+    title: &dyn Fn(&str) -> String,
+    now: i64,
+    zone: i64,
+) -> Option<Coach> {
+    let row = list(&view["rows"]["rows"]).find(|r| r["kind"] == "coach")?;
+    let c = &view["coach"];
+    let proposed = cards
+        .iter()
+        .filter(|card| card["kind"] == "proposal" && card["read"] != true)
+        .max_by_key(|card| card["at"].as_i64().unwrap_or(0))
+        .map(|card| Proposed {
+            id: s(&card["id"]),
+            line: s(&card["line"]),
+            files: list(&card["files"]).filter_map(Value::as_str).map(str::to_string).collect(),
+        });
+    let state = match (&proposed, c["round"] == true) {
+        (Some(_), _) => Some(word("team.proposing").to_string()),
+        (None, true) => Some(word("team.coaching").to_string()),
+        _ => None,
+    };
+    let since = match c["at"].as_i64() {
+        Some(at) => fill("team.went_wrong_since", &[("when", &day(at, now, zone).to_uppercase())]),
+        None => word("team.went_wrong").to_string(),
+    };
+    let mut wrong: Vec<Wrong> = list(&view["went_wrong"])
+        .map(|g| {
+            let newest = list(&g["cases"]).last().cloned().unwrap_or_default();
+            let kind = s(&g["kind"]);
+            let about = match newest["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                Some(text) => text.to_string(),
+                None => newest["item"].as_str().map(title).unwrap_or_default(),
+            };
+            Wrong {
+                title: fill(&format!("team.kind_{kind}"), &[("agent", &s(&newest["agent"]))]),
+                about,
+                count: g["count"].as_u64().map(|n| n as usize),
+            }
+        })
+        .collect();
+    wrong.extend(list(&c["issues"]).map(|i| Wrong {
+        title: fill("team.weft_issue", &[("text", &s(&i["text"]))]),
+        about: String::new(),
+        count: None,
+    }));
+    let changes = c["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .map(|ch| {
+            let when = day(ch["at"].as_i64().unwrap_or(0), now, zone);
+            let undone = ch["undone"] == true;
+            let before = ch["before"].as_object();
+            let largest = before
+                .into_iter()
+                .flatten()
+                .max_by(|(ka, a), (kb, b)| a.as_u64().cmp(&b.as_u64()).then_with(|| kb.cmp(ka)));
+            let about = match largest {
+                _ if undone => {
+                    let at = ch["undone_at"].as_i64().unwrap_or(0);
+                    fill("team.change_undone", &[("when", &when), ("undone", &day(at, now, zone))])
+                }
+                Some((kind, n)) => fill(
+                    "team.change_since",
+                    &[
+                        ("when", &when),
+                        ("kind", word(&format!("team.count_{kind}"))),
+                        ("before", &n.to_string()),
+                        ("after", &ch["after"][kind].as_u64().unwrap_or(0).to_string()),
+                    ],
+                ),
+                None => when,
+            };
+            Change { commit: s(&ch["commit"]), line: s(&ch["line"]), about, undone }
+        })
+        .collect();
+    Some(Coach {
+        name: s(&row["agent"]),
+        app: s(&row["app"]),
+        pane: c["pane"].as_u64().or(row["pane"].as_u64()).map(|p| p as u32),
+        state,
+        since,
+        wrong,
+        proposed,
+        changes,
+    })
+}
+
+/// A run's Eval, as the record says it: the one a Seal on the run seals,
+/// what it found, and when it was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Judged {
+    pub eval: String,
+    pub found: usize,
+    /// It found nothing at all: nothing wrong, nothing unsettled.
+    pub nothing: bool,
+    pub at: Option<i64>,
+}
+
+/// The Eval a Seal on the run `item` (its root Ask) seals, once judged.
+pub fn judged_of(work: &weft_core::work::Work, item: &str) -> Option<Judged> {
+    let unit = work.of_ask(item)?;
+    let eval = work.to_seal(unit)?;
+    let report = eval.report.as_ref()?;
+    Some(Judged {
+        eval: eval.id.clone(),
+        found: report.faults,
+        nothing: report.faults + report.cannot_settle + report.against_decisions == 0,
+        at: eval.completed_at.as_deref().and_then(weft_core::turns::millis),
+    })
+}
+
+/// A run waiting for the person's review, as To review shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    pub item: String,
+    pub title: String,
+    /// When it was ready, as its row says it, and as a time of day.
+    pub when: String,
+    pub time: String,
+    /// Its steps, and each agent that took them with how many.
+    pub steps: usize,
+    pub agents: String,
+    /// What its lead, or a team of one's agent, said of it last, and who.
+    pub said: Option<String>,
+    pub by: String,
+    /// Its Eval, once judged.
+    pub eval: Option<Judged>,
+}
+
+impl Run {
+    /// Its Eval found nothing: it may be sealed with the others like it.
+    pub fn clean(&self) -> bool {
+        self.eval.as_ref().is_some_and(|j| j.nothing)
+    }
+
+    /// Its line under its title: `ready · ` and its Eval's, in its tone.
+    pub fn eval_said(&self) -> (String, String, Tone) {
+        let ready = format!("{} · ", word("team.ready"));
+        match &self.eval {
+            None => (ready, word("team.no_eval_yet").to_string(), Tone::Muted),
+            Some(j) => {
+                let ready = format!("{ready}{}", fill("team.eval_of", &[("said", "")]));
+                match j.nothing {
+                    true => (ready, word("team.nothing_found").to_string(), Tone::Teal),
+                    false => {
+                        let n = j.found.to_string();
+                        (ready, fill("team.found", &[("n", &n)]), Tone::Amber)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The runs of a team that wait for the person's review, oldest first.
+pub fn to_review(
+    view: &Value,
+    title: &dyn Fn(&str) -> Option<String>,
+    judged: &dyn Fn(&str) -> Option<Judged>,
+    now: i64,
+    zone: i64,
+) -> Vec<Run> {
+    let lead = list(&view["agents"]).find(|a| a["role"] == "lead").map(|a| s(&a["name"]));
+    let mut runs: Vec<Run> = list(&view["work"])
+        .filter(|w| w["state"] == "review")
+        .map(|w| {
+            let item = s(&w["item"]);
+            let i = &view["items"][&item];
+            let steps: Vec<&Value> =
+                list(&i["steps"]).filter(|st| st["state"] != "superseded").collect();
+            let mut agents: Vec<(String, usize)> = Vec::new();
+            for st in &steps {
+                let a = s(&st["agent"]);
+                match agents.iter_mut().find(|(n, _)| *n == a) {
+                    Some((_, n)) => *n += 1,
+                    None => agents.push((a, 1)),
+                }
+            }
+            let ready = steps.iter().filter_map(|st| st["reported_at"].as_i64()).max();
+            let ready = ready.unwrap_or_else(|| i["at"].as_i64().unwrap_or(0));
+            let by = lead.clone().or_else(|| steps.last().map(|st| s(&st["agent"])));
+            Run {
+                title: title(&item).unwrap_or_else(|| item.clone()),
+                when: said_at(ready, now, zone),
+                time: crate::tree_view::clock(ready, zone),
+                steps: steps.len(),
+                agents: agents
+                    .iter()
+                    .map(|(a, n)| if *n > 1 { format!("{a} ×{n}") } else { a.clone() })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                said: i["said"].as_str().filter(|t| !t.trim().is_empty()).map(str::to_string),
+                by: by.unwrap_or_default(),
+                eval: judged(&item),
+                item,
+            }
+        })
+        .collect();
+    runs.reverse();
+    runs
 }
 
 /// Each row put as a leaf of the work it is about, if that work is shown.
 /// An agent's row with more than one unread says how many.
 fn placed(rows_of: Vec<(Owner, Row)>, rows: &mut Rows, work: &[Work]) -> Vec<Row> {
-    for l in rows.lines.iter_mut().filter(|l| matches!(l.kind, Kind::Lead | Kind::Step)) {
+    for l in
+        rows.lines.iter_mut().filter(|l| matches!(l.kind, Kind::Lead | Kind::Step | Kind::Coach))
+    {
         let theirs = |(o, r): &&(Owner, Row)| {
             !r.read
                 && (matches!(o, Owner::Agent(a) if *a == l.name)
@@ -659,12 +991,15 @@ fn placed(rows_of: Vec<(Owner, Row)>, rows: &mut Rows, work: &[Work]) -> Vec<Row
 }
 
 /// The rows `weft_core` laid out, with the words each one says: an agent's
-/// state in its own words when it needs the person.
+/// state in its own words when it needs the person, and what it is on.
 fn rows_of(
     view: &Value,
     cards: &[&Value],
     agent_of: &dyn Fn(&Value) -> String,
     silent: &str,
+    title: &dyn Fn(&str) -> String,
+    now: i64,
+    zone: i64,
 ) -> Rows {
     let laid = &view["rows"];
     let running = view["running"] == true;
@@ -689,28 +1024,81 @@ fn rows_of(
                 Some("lead") => Kind::Lead,
                 Some("eval") => Kind::Eval,
                 Some("seal") => Kind::Seal,
+                Some("coach") => Kind::Coach,
                 _ => Kind::Step,
             };
             let agent = s(&r["agent"]);
             let end = matches!(kind, Kind::Eval | Kind::Seal);
             let mark = r["mark"].as_str();
+            let n = |k: &str| r[k].as_u64().unwrap_or(0);
+            let queued = list(&r["queued"]).next();
             let state = match (kind, mark) {
+                (Kind::Eval, _) if n("waiting") > 0 => {
+                    let said = fill("team.eval_waits", &[("n", &n("waiting").to_string())]);
+                    Some((format!("■ {said}"), Tone::Amber))
+                }
                 (Kind::Eval, _) if running && !trial => {
                     Some((format!("○ {}", word("team.after_run")), Tone::Faint))
                 }
                 (Kind::Seal, _) if running && !trial => {
                     Some((format!("○ {}", word("team.after_eval")), Tone::Faint))
                 }
+                (_, Some("working")) if n("at_work") > 1 => {
+                    let said = fill("team.n_working", &[("n", &n("at_work").to_string())]);
+                    Some((format!("● {said}"), Tone::Teal))
+                }
                 (_, Some("working")) => Some((format!("● {}", word("team.working")), Tone::Teal)),
+                (_, Some("needs_you")) => Some((format!("■ {}", needs_word(&agent)), Tone::Amber)),
+                _ if queued.is_some() => Some((format!("◌ {}", word("team.queued")), Tone::Muted)),
                 (_, Some("reported")) => {
                     Some((format!("✓ {}", word("team.reported")), Tone::Plain))
+                }
+                // The coach takes no steps: it is never asked one.
+                (Kind::Coach, Some("not_asked")) => {
+                    Some((format!("○ {}", word("team.idle")), Tone::Faint))
                 }
                 (_, Some("not_asked")) => {
                     Some((format!("○ {}", word("team.not_asked")), Tone::Faint))
                 }
                 (_, Some("idle")) => Some((format!("○ {}", word("team.idle")), Tone::Faint)),
-                (_, Some("needs_you")) => Some((format!("■ {}", needs_word(&agent)), Tone::Amber)),
                 _ => None,
+            };
+            // What it is on: the work its steps are at, each with how long;
+            // else the work a step of its waits on, and after whom.
+            let items: Vec<&str> = list(&r["items"]).filter_map(Value::as_str).collect();
+            let on = match kind {
+                Kind::Lead => items.iter().map(|i| title(i)).collect::<Vec<_>>(),
+                Kind::Eval => items.first().map(|i| title(i)).into_iter().collect(),
+                Kind::Step if !items.is_empty() => items
+                    .iter()
+                    .map(|i| match at_work_since(view, i, Some(&agent)) {
+                        Some(sent) => format!("{} · {}", title(i), lasted(now - sent)),
+                        None => title(i),
+                    })
+                    .collect(),
+                Kind::Step => queued
+                    .map(|q| {
+                        let after: Vec<&str> =
+                            list(&q["after"]).filter_map(Value::as_str).collect();
+                        let shown = title(q["item"].as_str().unwrap_or_default());
+                        match after.is_empty() {
+                            true => shown,
+                            false => {
+                                let after =
+                                    fill("team.after_agent", &[("agent", &after.join(", "))]);
+                                format!("{shown} · {after}")
+                            }
+                        }
+                    })
+                    .into_iter()
+                    .collect(),
+                Kind::Coach => list(&view["coach"]["changes"])
+                    .filter_map(|c| c["at"].as_i64())
+                    .max()
+                    .map(|at| fill("team.coach_last", &[("when", &day(at, now, zone))]))
+                    .into_iter()
+                    .collect(),
+                Kind::Seal => Vec::new(),
             };
             let app = match kind {
                 _ if end && trial => word("team.not_in_test").to_string(),
@@ -759,6 +1147,7 @@ fn rows_of(
                 app,
                 state,
                 note: (!notes.is_empty()).then(|| notes.join(" · ")),
+                on: (!on.is_empty()).then(|| on.join(", ")),
                 dot,
                 pane: r["pane"].as_u64().map(|p| p as u32),
                 lane: r["lane"].as_u64().unwrap_or(0) as usize,
@@ -928,9 +1317,11 @@ mod tests {
     const NOON: i64 = 1_796_040_000_000;
     const HOUR: i64 = 3_600_000;
 
-    /// A view as the daemon tells it, its rows laid out as it lays them.
+    /// A view as the daemon tells it, its rows and work laid out as it lays
+    /// them.
     fn told(mut view: Value) -> Value {
         view["rows"] = weft_core::weave::rows::of(&view);
+        view["work"] = weft_core::weave::rows::work(&view).into();
         view
     }
 
@@ -970,10 +1361,8 @@ mod tests {
             "staged": [{"id": "delivery/st-1", "agent": "promoter", "item": "ask_1", "at": NOON - 2 * HOUR,
                         "text": "Promote the PROD stop fix\nto PROD.", "why": "you_decide"}],
             "cards": [
-                {"id": "delivery/c-1", "kind": "ready", "item": "ask_2", "text": "Checked in DEV",
-                 "at": NOON - HOUR},
                 {"id": "delivery/c-2", "kind": "proposal", "item": "ask_4", "at": NOON - 3 * 24 * HOUR,
-                 "diff": "--- a/agents/builder.md\n+++ b/agents/builder.md\n+Run the tests before you hand back.\n"}
+                 "line": "builder runs the tests before it hands back", "files": ["agents/builder.md"]}
             ]
         }))
     }
@@ -1010,92 +1399,48 @@ mod tests {
     #[test]
     fn needs_you_is_one_list_newest_first_each_row_with_its_time_and_one_button() {
         let team = Team::of(&delivery(), &titles, NOON, 0);
-        assert_eq!(
-            (team.standing, team.needs),
-            (Standing::Working, 1),
-            "a proposal and a ready run are no need"
-        );
+        assert_eq!((team.standing, team.needs), (Standing::Working, 1), "a proposal is no need");
         assert_eq!(
             said(&team.needs_you),
-            [
-                (
-                    "Ready for Eval",
-                    "The run is over · you start its Eval",
-                    "Today 11:00",
-                    Some(RowAct::Eval),
-                    true
-                ),
-                (
-                    "Next step waits for your yes: Promote the PROD stop fix",
-                    "Click to read or change it before it goes",
-                    "Today 10:00",
-                    Some(RowAct::Send),
-                    false
-                ),
-                (
-                    "The team can learn from your Seal",
-                    "Run the tests before you hand back.",
-                    "Nov 27 12:00",
-                    Some(RowAct::Accept),
-                    false
-                ),
-            ]
+            [(
+                "Next step waits for your yes: Promote the PROD stop fix",
+                "Click to read or change it before it goes",
+                "Today 10:00",
+                Some(RowAct::Send),
+                false
+            )],
+            "a change offered is the coach's, a ready run its work's"
         );
-        // Each a leaf of its work; a change learned from sealed work, first.
-        assert_eq!(under(&team), ["work Fill check skip", "work Missing PROD stop", "first"]);
-        let agents: Vec<Option<&str>> = team.needs_you.iter().map(|r| r.agent.as_deref()).collect();
-        assert_eq!(agents, [None, Some("promoter"), None], "the bell names the agent");
-        // A click opens what a row is about; Edit and Drop live in the opened step.
-        let clicks: Vec<(Option<RowAct>, &[RowAct])> =
-            team.needs_you.iter().map(|r| (r.click, &r.more[..])).collect();
-        assert_eq!(
-            clicks,
-            [
-                (Some(RowAct::Work), &[][..]),
-                (Some(RowAct::Show), &[RowAct::Edit, RowAct::Drop][..]),
-                (Some(RowAct::Show), &[RowAct::DropProposal][..]),
-            ]
-        );
-        assert_eq!(
-            team.needs_you[1].text, "Promote the PROD stop fix\nto PROD.",
-            "Edit starts from all of it"
-        );
+        assert_eq!(under(&team), ["work Missing PROD stop"]);
+        assert_eq!(team.needs_you[0].agent.as_deref(), Some("promoter"), "the bell names it");
+        // A click opens the step; Edit and Drop live in the opened step.
+        let r = &team.needs_you[0];
+        assert_eq!((r.click, &r.more[..]), (Some(RowAct::Show), &[RowAct::Edit, RowAct::Drop][..]));
+        assert_eq!(r.text, "Promote the PROD stop fix\nto PROD.", "Edit starts from all of it");
         assert!(team.auto_eval && team.auto_coach);
-        // Every card can go unanswered: Dismiss all takes them, never a step
-        // waiting for its Send or a change offered, which have their Drop.
-        assert!(team.dismiss_all);
-        let mut none = delivery();
-        none["cards"] = json!([]);
-        assert!(!Team::of(&none, &titles, NOON, 0).dismiss_all, "nothing to dismiss");
-    }
 
-    #[test]
-    fn a_read_card_stays_with_its_eval_and_its_work_no_longer_waits_for_the_person() {
+        // Read, it stays with its Send and no longer counts.
         let mut view = delivery();
-        view["team"]["auto_eval"] = false.into();
-        let team = Team::of(&view, &titles, NOON, 0);
-        let ready = &team.needs_you[0];
-        assert_eq!((ready.button, ready.dismiss, ready.read), (Some(RowAct::Eval), true, false));
-        let w = &team.work[2];
-        assert_eq!((w.status.as_str(), w.tone, w.read), ("waits for Eval", Tone::Amber, false));
-
-        // Read, it keeps its Eval and loses its ✕; its work is no longer amber.
-        view["cards"][0]["read"] = true.into();
-        let team = Team::of(&view, &titles, NOON, 0);
-        let ready = &team.needs_you[0];
-        assert_eq!((ready.button, ready.dismiss, ready.read), (Some(RowAct::Eval), false, true));
-        let w = &team.work[2];
-        assert_eq!((w.status.as_str(), w.tone, w.read), ("waits for Eval", Tone::Muted, true));
-        assert_eq!(team.needs, 1, "only the staged step counts");
-        assert!(!team.dismiss_all, "nothing unread to dismiss");
-
-        // A staged step read stays, with its Send; a change offered is no
-        // notification, nor an agent app asking, which is its agent's.
         view["staged"][0]["read"] = true.into();
         let team = Team::of(&view, &titles, NOON, 0);
-        let rows: Vec<(bool, bool)> = team.needs_you.iter().map(|r| (r.read, r.notice)).collect();
-        assert_eq!(rows, [(true, true), (true, true), (false, false)]);
-        assert_eq!(team.needs, 0);
+        let r = &team.needs_you[0];
+        assert_eq!((r.read, r.notice, r.button, team.needs), (true, true, Some(RowAct::Send), 0));
+    }
+
+    /// A ready run is work, not a card: its row waits for the person's
+    /// Eval, then their Seal, with an amber edge and Review; TEAMS counts it.
+    #[test]
+    fn a_run_ready_for_review_is_its_work_rows_and_counted_beside_the_team() {
+        let mut team = Team::of(&delivery(), &titles, NOON, 0);
+        let w = &team.work[2];
+        assert_eq!(
+            (w.title.as_str(), w.status.as_str(), w.tone, w.review),
+            ("Fill check skip", "■ waits for your Eval", Tone::Amber, true)
+        );
+        assert_eq!(team.review, 1);
+        assert!(team.work.iter().filter(|w| w.item != "ask_2").all(|w| !w.review));
+        team.judged(&|item| item == "ask_2");
+        assert_eq!(team.work[2].status, "■ waits for your Seal");
     }
 
     #[test]
@@ -1103,45 +1448,32 @@ mod tests {
         let mut view = delivery();
         view["running"] = false.into();
         view["items"]["ask_1"]["state"] = "stopped".into();
-        let team = Team::of(&view, &titles, NOON, 0);
+        let team = Team::of(&told(view), &titles, NOON, 0);
         let w = team.work.iter().find(|w| w.item == "ask_1").unwrap();
-        assert_eq!((w.status.as_str(), w.tone, w.read), ("stopped", Tone::Faint, false));
+        assert_eq!((w.status.as_str(), w.tone), ("stopped", Tone::Faint));
     }
 
     #[test]
     fn each_work_says_its_time_what_the_lead_decided_and_what_the_team_learned() {
-        // Ready work waits for the person's Eval; with the team's own, it is done.
-        let mut view = delivery();
-        view["team"]["auto_eval"] = false.into();
-        let team = Team::of(&view, &titles, NOON, 0);
-        let work: Vec<(&str, &str, &str, Option<&str>, &str)> = team
+        let team = Team::of(&delivery(), &titles, NOON, 0);
+        let work: Vec<(&str, &str, Option<&str>, &str)> = team
             .work
             .iter()
-            .map(|w| {
-                (
-                    w.title.as_str(),
-                    w.agent.as_str(),
-                    w.status.as_str(),
-                    w.said.as_deref(),
-                    w.when.as_str(),
-                )
-            })
+            .map(|w| (w.title.as_str(), w.status.as_str(), w.said.as_deref(), w.when.as_str()))
             .collect();
         assert_eq!(
             work,
             [
-                ("Retention job", "builder", "working", None, "Today 11:00"),
+                ("Retention job", "● working", None, "Today 11:00"),
                 (
                     "Missing PROD stop",
-                    "builder",
-                    "needs you",
+                    "■ needs you",
                     Some("lead: sent it back to builder, the test was missing"),
                     "Today 09:00"
                 ),
                 (
                     "Fill check skip",
-                    "reviewer ✓",
-                    "waits for Eval",
+                    "■ waits for your Eval",
                     Some(
                         "lead: ready, reviewer found nothing wrong · the team learned: Run the tests first."
                     ),
@@ -1150,13 +1482,282 @@ mod tests {
             ],
             "sealed work is in Done, not here; a step staged for your yes needs you"
         );
-        assert_eq!(team.work[2].tone, Tone::Amber);
-        let own = Team::of(&delivery(), &titles, NOON, 0);
-        assert_eq!((own.work[2].status.as_str(), own.work[2].tone), ("done", Tone::Teal));
         // A test run has no Eval or Seal: it waits for none.
+        let mut view = delivery();
         view["items"]["ask_2"]["trial"] = true.into();
-        let tried = Team::of(&view, &titles, NOON, 0);
+        let tried = Team::of(&told(view), &titles, NOON, 0);
         assert_eq!((tried.work[2].status.as_str(), tried.work[2].tone), ("test run", Tone::Muted));
+    }
+
+    const MIN: i64 = 60_000;
+    const DAY: i64 = 24 * HOUR;
+
+    /// The game research team, as the cards show it: a scout on one run,
+    /// three analysts and a listener on another with the designer queued
+    /// after them, one waiting on its own until a set time, two ready for
+    /// review; its coach mid-round with a change proposed, three changes
+    /// made (one undone), and what went wrong since its last round.
+    fn game_research() -> Value {
+        let step = |agent: &str, after: &[&str]| json!({"agent": agent, "after": after});
+        let agent = |name: &str, role: &str, state: &str, app: &str| {
+            json!({"name": name, "role": role, "state": state, "panes": [],
+                   "execution": {"title": app}})
+        };
+        let done = |ask: &str, agent: &str, sent: i64, reported: i64| json!({"ask": ask, "agent": agent, "state": "reported", "sent_at": sent, "reported_at": reported});
+        let open = |ask: &str, agent: &str, sent: i64| json!({"ask": ask, "agent": agent, "state": "delivered", "sent_at": sent});
+        let mut view = json!({
+            "weave": "game-research", "running": true, "trial": false,
+            "team": {"does": "Looks at what rival games ship", "on": [],
+                     "steps": [step("scout", &[]), step("analyst", &["scout"]), step("pricer", &["scout"]),
+                               step("listener", &["scout"]),
+                               step("designer", &["analyst", "pricer", "listener"]),
+                               step("critic", &["designer"])]},
+            "agents": [agent("lead", "lead", "working", "Claude Code"), agent("scout", "", "working", "Codex"),
+                       agent("analyst", "", "working", "Antigravity"), agent("pricer", "", "idle", "Grok Build"),
+                       agent("listener", "", "working", "Claude Code"), agent("designer", "", "idle", "Claude Code"),
+                       agent("critic", "", "idle", "Codex"), agent("coach", "coach", "idle", "Claude Code")],
+            "items": {
+                "bp": {"state": "working", "at": NOON - 20 * MIN, "said": "scout finds the passes",
+                       "steps": [open("b1", "scout", NOON - 4 * MIN)]},
+                "r30": {"state": "working", "at": NOON - 3 * HOUR, "said": "three rivals shipped",
+                        "steps": [done("r1", "scout", NOON - 3 * HOUR, NOON - 2 * HOUR),
+                                  open("r2", "analyst", NOON - 14 * MIN), open("r3", "analyst", NOON - 13 * MIN),
+                                  open("r4", "analyst", NOON - 12 * MIN),
+                                  done("r5", "pricer", NOON - 12 * MIN, NOON - 5 * MIN),
+                                  open("r6", "listener", NOON - 8 * MIN)]},
+                "pn": {"state": "working", "at": NOON - 4 * HOUR,
+                       "steps": [done("p1", "scout", NOON - 4 * HOUR, NOON - 230 * MIN)]},
+                "r29": {"state": "ready", "at": NOON - 27 * HOUR, "said": "ready, critic found nothing",
+                        "steps": [done("q1", "scout", NOON - 27 * HOUR, NOON - 26 * HOUR)]},
+                "r28": {"state": "ready", "at": NOON - 51 * HOUR, "said": "ready, one price unsourced",
+                        "steps": [done("o1", "scout", NOON - 51 * HOUR, NOON - 50 * HOUR),
+                                  done("o2", "analyst", NOON - 50 * HOUR, NOON - 49 * HOUR),
+                                  done("o3", "analyst", NOON - 50 * HOUR, NOON - 49 * HOUR)]}},
+            "queued": [{"id": "g/q-1", "agent": "designer", "item": "r30", "why": "after"}],
+            "wakes": [{"item": "pn", "at": NOON + 3 * HOUR, "text": "waits for the store's 15:00 update"}],
+            "staged": [],
+            "cards": [
+                {"id": "g/c-1", "kind": "proposal", "line": "pricer cites the store page for every price",
+                 "files": ["agents/pricer.md", "team.md"], "at": NOON - MIN},
+                {"id": "g/c-2", "kind": "coach_off", "at": NOON - 2 * MIN},
+                {"id": "g/c-3", "kind": "coach_failed", "text": "the folder does not read", "at": NOON - 3 * MIN}],
+            "friction": [
+                {"kind": "stall", "item": "r30", "agent": "analyst", "at": NOON - 3 * DAY},
+                {"kind": "stall", "item": "r30", "agent": "analyst", "at": NOON - 3 * DAY + 1},
+                {"kind": "stall", "item": "r30", "agent": "analyst", "at": NOON - 3 * DAY + 2},
+                {"kind": "stall", "item": "r30", "agent": "analyst", "at": NOON - 3 * DAY + 3},
+                {"kind": "stall", "item": "r30", "agent": "analyst", "at": NOON - 30 * MIN},
+                {"kind": "stall", "item": "r30", "agent": "analyst", "at": NOON - 20 * MIN},
+                {"kind": "typed", "item": "bp", "agent": "scout", "at": NOON - 10 * MIN}],
+            "coach": {"pane": 9, "round": true, "at": NOON - 2 * DAY,
+                      "issues": [{"text": "a step's pane closed before its report", "at": NOON - HOUR}],
+                      "changes": [
+                          {"commit": "a1", "line": "listener reads Discord too", "at": NOON - 8 * DAY,
+                           "undone": true, "undone_at": NOON - 6 * DAY},
+                          {"commit": "b2", "line": "critic checks one rival at a time", "at": NOON - 5 * DAY,
+                           "undone": false},
+                          {"commit": "c3", "line": "analyst reads the patch notes first", "at": NOON - 2 * DAY,
+                           "undone": false}]}
+        });
+        view["team"]["steps"][1]["for_each"] = "rival".into();
+        // As the daemon tells it: what went wrong since the coach's last
+        // round, and what each change did since.
+        view["went_wrong"] = weft_core::weave::rows::friction(&view, NOON - 2 * DAY);
+        view["coach"]["changes"] = weft_core::weave::rows::changes(&view).into();
+        told(view)
+    }
+
+    fn game_titles(item: &str) -> Option<String> {
+        let t = match item {
+            "bp" => "Battle-pass prices",
+            "r30" => "Round · Nov 30",
+            "pn" => "Patch notes digest",
+            "r29" => "Round · Nov 29",
+            "r28" => "Round · Nov 28",
+            _ => return None,
+        };
+        Some(t.into())
+    }
+
+    /// Each agent's row says every open run it is on, how many of its
+    /// steps are at work, and a queued step after whom; the Eval row counts
+    /// the runs that wait for the person; the coach comes after the Seal
+    /// with its last change.
+    #[test]
+    fn each_row_says_every_run_it_is_on_and_the_coach_its_last_change() {
+        let team = Team::of(&game_research(), &game_titles, NOON, 0);
+        let rows: Vec<(&str, Option<&str>, Option<&str>)> = team
+            .rows
+            .lines
+            .iter()
+            .map(|l| (l.name.as_str(), l.state.as_ref().map(|s| s.0.as_str()), l.on.as_deref()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("lead", Some("● working"), None),
+                ("scout", Some("● working"), Some("Battle-pass prices · 4 min")),
+                ("analyst", Some("● 3 working"), Some("Round · Nov 30 · 12 min")),
+                ("pricer", Some("✓ reported"), None),
+                ("listener", Some("● working"), Some("Round · Nov 30 · 8 min")),
+                ("designer", Some("◌ queued"), Some("Round · Nov 30 · after analyst, listener")),
+                ("critic", Some("○ not asked yet"), None),
+                ("Eval", Some("■ 2 waits"), Some("Round · Nov 28")),
+                ("Seal", Some("○ after the Eval"), None),
+                ("coach", Some("■ 2 need you"), Some("last change Nov 28")),
+            ]
+        );
+        let mut quiet = game_research();
+        quiet["cards"] = json!([]);
+        let team = Team::of(&quiet, &game_titles, NOON, 0);
+        assert_eq!(team.rows.lines[9].state, Some(("○ idle".into(), Tone::Faint)), "never asked");
+        assert_eq!((team.rows.lines[9].kind, team.review), (Kind::Coach, 2));
+    }
+
+    /// Each work row: its state, its stage (steps in the order sent, side
+    /// by side while one was at work, then what comes next, what it waits
+    /// for on its own, or its Eval) and the lead's latest word.
+    #[test]
+    fn each_work_row_says_its_state_its_stage_and_the_leads_word() {
+        let team = Team::of(&game_research(), &game_titles, NOON, 0);
+        let stage = |w: &Work| w.stage.iter().map(|(s, _)| s.as_str()).collect::<String>();
+        let rows: Vec<(&str, &str, Tone, String, bool)> = team
+            .work
+            .iter()
+            .map(|w| (w.title.as_str(), w.status.as_str(), w.tone, stage(w), w.review))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Battle-pass prices", "● working · 4 min", Tone::Teal, "scout ● › analyst ◌ after scout".into(), false),
+                (
+                    "Round · Nov 30",
+                    "● 4 at work",
+                    Tone::Teal,
+                    "scout ✓ › analyst ● ×3 · pricer ✓ · listener ● › designer ◌ after analyst, listener"
+                        .into(),
+                    false
+                ),
+                (
+                    "Patch notes digest",
+                    "◆ pending · 15:00",
+                    Tone::Orange,
+                    "scout ✓ › waits for the store's 15:00 update".into(),
+                    false
+                ),
+                ("Round · Nov 29", "■ waits for your Eval", Tone::Amber, "scout ✓ › Eval ■".into(), true),
+                ("Round · Nov 28", "■ waits for your Eval", Tone::Amber, "scout ✓ › analyst ✓ ×2 › Eval ■".into(), true),
+            ]
+        );
+        let tones: Vec<Tone> = team.work[1].stage.iter().map(|(_, t)| *t).collect();
+        assert_eq!(tones[2], Tone::Teal, "analysts at work");
+        assert_eq!(team.work[3].stage.last().unwrap().1, Tone::Amber, "its Eval waits");
+        assert_eq!(team.work[0].said.as_deref(), Some("lead: scout finds the passes"));
+    }
+
+    /// The coach's screen: what went wrong since its last round, largest
+    /// first, then Weft's own defects with no count; the change it proposed;
+    /// every change newest first, with what it did since, and an undone one
+    /// with no Undo. Its cards are the bell's, by the coach.
+    #[test]
+    fn the_coach_shows_what_went_wrong_its_proposal_and_every_change() {
+        let team = Team::of(&game_research(), &game_titles, NOON, 0);
+        let c = team.coach.clone().expect("a coach");
+        assert_eq!(
+            (c.name.as_str(), c.app.as_str(), c.pane, c.state.as_deref()),
+            ("coach", "Claude Code", Some(9), Some("proposing"))
+        );
+        assert_eq!(c.since, "WHAT WENT WRONG · SINCE NOV 28");
+        let wrong: Vec<(&str, &str, Option<usize>)> =
+            c.wrong.iter().map(|w| (w.title.as_str(), w.about.as_str(), w.count)).collect();
+        assert_eq!(
+            wrong,
+            [
+                ("analyst stalled", "Round · Nov 30", Some(2)),
+                ("you typed into scout's pane", "Battle-pass prices", Some(1)),
+                ("Weft: a step's pane closed before its report", "", None),
+            ]
+        );
+        assert_eq!(
+            c.proposed,
+            Some(Proposed {
+                id: "g/c-1".into(),
+                line: "pricer cites the store page for every price".into(),
+                files: vec!["agents/pricer.md".into(), "team.md".into()],
+            })
+        );
+        let changes: Vec<(&str, &str, bool)> =
+            c.changes.iter().map(|ch| (ch.commit.as_str(), ch.about.as_str(), ch.undone)).collect();
+        assert_eq!(
+            changes,
+            [
+                ("c3", "Nov 28 · stalls since: 4 → 2", false),
+                ("b2", "Nov 25", false),
+                ("a1", "Nov 22 · undone Nov 24", true),
+            ]
+        );
+
+        // No proposal: it coaches while its round runs; none, it says nothing.
+        let mut view = game_research();
+        view["cards"] = json!([]);
+        let coach = |v: &Value| Team::of(v, &game_titles, NOON, 0).coach.unwrap().state;
+        assert_eq!(coach(&view).as_deref(), Some("coaching"));
+        view["coach"]["round"] = false.into();
+        assert_eq!(coach(&view), None);
+        // A team with no coach has none.
+        assert!(Team::of(&delivery(), &titles, NOON, 0).coach.is_none());
+
+        // Its failing and its turning off are the bell's, by the coach.
+        let rows: Vec<(&str, &str, Option<&str>, bool)> = team
+            .needs_you
+            .iter()
+            .map(|r| (r.title.as_str(), r.about.as_str(), r.agent.as_deref(), r.notice))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Coach the team on its own: stopped", "", Some("coach"), true),
+                ("coach's step failed", "the folder does not read", Some("coach"), true),
+            ]
+        );
+    }
+
+    /// To review: the runs waiting, oldest first, each with what its Eval
+    /// found; only those whose Eval found nothing are sealed together.
+    #[test]
+    fn to_review_lists_the_runs_oldest_first_and_only_those_with_nothing_found_seal_together() {
+        let judged = |item: &str| match item {
+            "r29" => Some(Judged { eval: "e2".into(), found: 0, nothing: true, at: Some(NOON) }),
+            "r28" => Some(Judged { eval: "e1".into(), found: 1, nothing: false, at: Some(NOON) }),
+            _ => None,
+        };
+        let runs = to_review(&game_research(), &game_titles, &judged, NOON, 0);
+        let shown: Vec<(&str, &str, usize, &str, bool)> = runs
+            .iter()
+            .map(|r| (r.title.as_str(), r.when.as_str(), r.steps, r.agents.as_str(), r.clean()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Round · Nov 28", "Nov 28 11:00", 3, "scout, analyst ×2", false),
+                ("Round · Nov 29", "Yesterday 10:00", 1, "scout", true),
+            ]
+        );
+        let said: Vec<(String, String, Tone)> = runs.iter().map(Run::eval_said).collect();
+        assert_eq!(
+            said,
+            [
+                ("ready · Eval: ".into(), "1 found".into(), Tone::Amber),
+                ("ready · Eval: ".into(), "nothing found".into(), Tone::Teal),
+            ]
+        );
+        assert_eq!(
+            (runs[1].said.as_deref(), runs[1].by.as_str()),
+            (Some("ready, critic found nothing"), "lead")
+        );
+        let none = to_review(&game_research(), &game_titles, &|_| None, NOON, 0);
+        assert_eq!(none[0].eval_said().1, "no Eval yet");
+        assert!(none.iter().all(|r| !r.clean()), "no Eval: nothing to seal yet");
     }
 
     #[test]
@@ -1205,7 +1806,7 @@ mod tests {
                 ("builder", "Claude Code", Some("● working"), None),
                 ("reviewer", "Codex", Some("○ not asked yet"), Some("findings back to builder")),
                 ("promoter", "Claude Code", Some("■ waits for you"), None),
-                ("Eval", "the whole run", Some("○ after the run"), Some("runs on its own")),
+                ("Eval", "the whole run", Some("■ 1 waits"), Some("runs on its own")),
                 ("Seal", "the whole run", Some("○ after the Eval"), Some("you start it")),
             ]
         );
@@ -1304,8 +1905,8 @@ mod tests {
             work,
             [
                 ("Retention job", "◌ held", Tone::Muted),
-                ("Missing PROD stop", "held · 1 need you", Tone::Amber),
-                ("Fill check skip", "done", Tone::Teal),
+                ("Missing PROD stop", "■ held · 1 need you", Tone::Amber),
+                ("Fill check skip", "■ waits for your Eval", Tone::Amber),
             ]
         );
         // Not held: the work its lead will be woken for is pending till then.

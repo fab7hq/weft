@@ -156,6 +156,17 @@ pub enum ActiveSheet {
         project: PathBuf,
         weave: String,
     },
+    /// A team's coach: its pane, what went wrong, its changes.
+    Coach {
+        project: PathBuf,
+        weave: String,
+    },
+    /// The runs of a team that wait for review, `item` the one picked.
+    Review {
+        project: PathBuf,
+        weave: String,
+        item: Option<String>,
+    },
     /// The agent that makes a new team, or changes the team `change`
     /// names, picked.
     MakeTeam {
@@ -971,6 +982,7 @@ impl WeftDesktopApp {
             self.drop_gone_tabs();
             self.note_running();
             self.open_wanted_eval_view();
+            self.coach_in_front();
             let remotes: u64 = self.clients.iter().map(|c| c.remotes).sum();
             if self.remote_asked.is_some_and(|was| was != remotes) {
                 self.remote_asked = None;
@@ -2094,6 +2106,7 @@ impl WeftDesktopApp {
             Some(
                 ActiveSheet::Team { project, weave } | ActiveSheet::TeamSettings { project, weave },
             ) => crate::tree_view::TeamShown { project: Some(project), weave: Some(weave) },
+            // On its coach's screen, the coach's row is the one picked.
             Some(ActiveSheet::MakeTeam { project, change }) => {
                 crate::tree_view::TeamShown { project: Some(project), weave: change.as_deref() }
             }
@@ -2165,7 +2178,9 @@ impl WeftDesktopApp {
             _ => None,
         };
 
-        if self.state.settings.sidebar_open && seal.is_none() {
+        // To review lists its runs in the tree's place.
+        let reviewing = matches!(self.active_sheet, Some(ActiveSheet::Review { .. }));
+        if self.state.settings.sidebar_open && seal.is_none() && !reviewing {
             let front = self.active_tab();
             body = body.child(render_tree(&TreeProps {
                 projects: &projects,
@@ -2329,7 +2344,12 @@ impl WeftDesktopApp {
                 failed: self.failed.as_deref(),
                 team_page: matches!(
                     self.active_sheet,
-                    Some(ActiveSheet::Team { .. } | ActiveSheet::TeamSettings { .. })
+                    Some(
+                        ActiveSheet::Team { .. }
+                            | ActiveSheet::TeamSettings { .. }
+                            | ActiveSheet::Coach { .. }
+                            | ActiveSheet::Review { .. }
+                    )
                 ),
             }))
     }

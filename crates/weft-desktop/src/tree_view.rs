@@ -743,8 +743,9 @@ fn render_section_header(layer: &str, title: &str) -> Element {
 }
 
 /// A team's row: ● working or testing, ■ waiting for the person (its lead
-/// gone, or held), ◌ stopping, ○ stopped or a draft; then a draft or its test round, how many
-/// things need the person, or how it stands.
+/// gone, or held), ◌ stopping, ○ stopped or a draft; then a draft or its
+/// test round, how many runs wait for review, else how many things need the
+/// person, or how it stands.
 fn render_team_row(
     project: &Path,
     view: &serde_json::Value,
@@ -760,14 +761,17 @@ fn render_team_row(
     };
     let changing = view["making"]["kind"] == "change";
     let trial = view["trial"] == true;
+    let coaching = view["coach"]["round"] == true;
     let (said, said_colour) = match (team.needs, team.running) {
         _ if team.draft && !trial => (words::word("team.draft").to_string(), palette::DIM),
         _ if trial => (words::word("team.testing").to_string(), palette::DIM),
+        _ if team.review > 0 => (format!("■ {}", team.review), palette::AMBER),
         (n, _) if n > 0 => (format!("■ {n}"), palette::AMBER),
         _ if team.standing == Standing::Stopping => {
             (words::word("team.stopping").to_string(), palette::DIM)
         }
         _ if changing => (words::word("team.changing").to_string(), palette::DIM),
+        _ if coaching => (words::word("team.coaching").to_string(), palette::DIM),
         (_, true) => (
             words::word("team.working").to_string(),
             if selected { palette::TEAL } else { palette::DIM },
@@ -792,8 +796,9 @@ fn render_team_row(
 
 /// Under a team's row, its lead while its pane runs, and under the lead each
 /// pane its agents work in, two copies of one agent both (card 20.13): the
-/// work it is on, then its agent and where it stands. A click puts its pane
-/// in front; the row of the pane in front, `front`, is highlighted.
+/// work it is on, then its agent and where it stands; then its coach while
+/// its pane runs (card 20.6). A click puts its pane in front; the row of the
+/// pane in front, `front`, is highlighted.
 fn render_team_agent_rows(
     project: &Path,
     team: &crate::team::Team,
@@ -863,6 +868,23 @@ fn render_team_agent_rows(
         let about = format!("{} · {said}", p.agent);
         let layer = format!("team agent {} {} {}", team.name, p.agent, p.pane);
         rows.push(two_lines(layer, indent, (mark, colour(p.state.1)), name, about, p.pane));
+    }
+    let coach = team.coach.as_ref().and_then(|c| Some((c, c.pane?)));
+    if let Some((c, pane)) = coach {
+        let shown = team.rows.lines.iter().find(|l| l.kind == Kind::Coach);
+        let state = shown.and_then(|l| l.state.as_ref());
+        let (mark, said) = state.map_or_else(Default::default, |(s, _)| split(s));
+        let said = c.state.clone().unwrap_or(said);
+        let mark = if mark.is_empty() { "●".to_string() } else { mark };
+        let selected = front == Some(pane);
+        rows.push(
+            row(format!("team agent {} {}", team.name, c.name), 30, 52, selected)
+                .style("font-size", "12.5px")
+                .on_click(crate::action::TeamAct::OpenPane { project: project.to_path_buf(), pane })
+                .child(div().shrink_0().font_mono().font_size(10).color(palette::TEAL).text(mark))
+                .child(line(c.name.clone()).flex_1().color(palette::TEXT))
+                .child(div().shrink_0().font_mono().font_size(11).color(palette::DIM).text(said)),
+        );
     }
     rows
 }
@@ -1108,7 +1130,6 @@ fn render_work_row(
         // Its team stopped before it was ready, or the person read what it
         // waits for.
         crate::team::Tone::Faint => ("○", palette::DIM),
-        _ if work.read => ("○", palette::DIM),
         _ => ("●", palette::TEAL),
     });
     let by = of_team.map_or(w.harness.as_str(), |(team, _)| team);
