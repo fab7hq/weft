@@ -459,16 +459,10 @@ impl Team {
             let kind = c["kind"].as_str().unwrap_or_default();
             let coach_name = coach.clone().unwrap_or_default();
             let (title, about, text) = match kind {
-                "coach_failed" => (
-                    fill("team.kind_failed", &[("agent", &coach_name)]),
-                    s(&c["text"]),
-                    String::new(),
-                ),
-                "coach_off" => (
-                    format!("{}: {}", word("team.learn"), word("team.stopped")),
-                    String::new(),
-                    String::new(),
-                ),
+                "coach_failed" => {
+                    (word("team.coach_failed").to_string(), s(&c["text"]), String::new())
+                }
+                "coach_off" => (word("team.coach_off").to_string(), String::new(), String::new()),
                 "lead_gone" => (
                     word("team.lead_gone").to_string(),
                     word("team.lead_gone_about").to_string(),
@@ -648,12 +642,26 @@ impl Team {
     }
 }
 
-/// A time as a short duration: minutes within the hour, else hours.
+/// A time as a short duration: minutes within the hour, hours within the
+/// day, else days.
 fn lasted(ms: i64) -> String {
     let n = ms.max(0) / 60_000;
-    match n {
-        0..60 => fill("team.minutes", &[("n", &n.to_string())]),
-        _ => fill("team.hours", &[("n", &(n / 60).to_string())]),
+    let (key, n) = match n {
+        0..60 => ("team.short_minutes", n),
+        60..1440 => ("team.short_hours", n / 60),
+        _ => ("team.short_days", n / 1440),
+    };
+    fill(key, &[("n", &n.to_string())])
+}
+
+/// The app line of `agent`: its app, and its effort when it has one.
+fn with_effort(view: &Value, agent: &str, app: String) -> String {
+    let effort = list(&view["agents"])
+        .find(|a| a["name"] == agent)
+        .and_then(|a| a["execution"]["effort"].as_str());
+    match effort {
+        Some(e) => format!("{app} · effort {e}"),
+        None => app,
     }
 }
 
@@ -842,7 +850,7 @@ fn coach_of(
         .collect();
     Some(Coach {
         name: s(&row["agent"]),
-        app: s(&row["app"]),
+        app: with_effort(view, &s(&row["agent"]), s(&row["app"])),
         pane: c["pane"].as_u64().or(row["pane"].as_u64()).map(|p| p as u32),
         state,
         since,
@@ -895,6 +903,13 @@ pub struct Run {
 }
 
 impl Run {
+    /// Its head's line: its steps, who took them, when it was ready.
+    pub fn about(&self) -> String {
+        let key = if self.steps == 1 { "team.review_step" } else { "team.review_steps" };
+        let n = self.steps.to_string();
+        fill(key, &[("n", &n), ("agents", &self.agents), ("time", &self.time)])
+    }
+
     /// Its Eval found nothing: it may be sealed with the others like it.
     pub fn clean(&self) -> bool {
         self.eval.as_ref().is_some_and(|j| j.nothing)
@@ -943,8 +958,7 @@ pub fn to_review(
                     None => agents.push((a, 1)),
                 }
             }
-            let ready = steps.iter().filter_map(|st| st["reported_at"].as_i64()).max();
-            let ready = ready.unwrap_or_else(|| i["at"].as_i64().unwrap_or(0));
+            let ready = i["ready_at"].as_i64().or(i["at"].as_i64()).unwrap_or(0);
             let by = lead.clone().or_else(|| steps.last().map(|st| s(&st["agent"])));
             Run {
                 title: title(&item).unwrap_or_else(|| item.clone()),
@@ -1050,6 +1064,9 @@ fn rows_of(
                     let said = fill("team.n_working", &[("n", &n("at_work").to_string())]);
                     Some((format!("● {said}"), Tone::Teal))
                 }
+                (Kind::Lead, Some("working")) => {
+                    Some((format!("● {}", word("team.deciding")), Tone::Teal))
+                }
                 (_, Some("working")) => Some((format!("● {}", word("team.working")), Tone::Teal)),
                 (_, Some("needs_you")) => Some((format!("■ {}", needs_word(&agent)), Tone::Amber)),
                 _ if queued.is_some() => Some((format!("◌ {}", word("team.queued")), Tone::Muted)),
@@ -1107,6 +1124,7 @@ fn rows_of(
                 _ if end && trial => word("team.not_in_test").to_string(),
                 _ if end => word("team.whole_run").to_string(),
                 _ if r["missing"] == true => word("team.being_written").to_string(),
+                Kind::Coach => with_effort(view, &agent, s(&r["app"])),
                 _ => match r["for_each"].as_str() {
                     Some(thing) => {
                         format!("{} · {}", s(&r["app"]), fill("team.for_each", &[("thing", thing)]))
@@ -1530,9 +1548,9 @@ mod tests {
                                   open("r6", "listener", NOON - 8 * MIN)]},
                 "pn": {"state": "working", "at": NOON - 4 * HOUR,
                        "steps": [done("p1", "scout", NOON - 4 * HOUR, NOON - 230 * MIN)]},
-                "r29": {"state": "ready", "at": NOON - 27 * HOUR, "said": "ready, critic found nothing",
+                "r29": {"state": "ready", "at": NOON - 27 * HOUR, "ready_at": NOON - 25 * HOUR, "said": "ready, critic found nothing",
                         "steps": [done("q1", "scout", NOON - 27 * HOUR, NOON - 26 * HOUR)]},
-                "r28": {"state": "ready", "at": NOON - 51 * HOUR, "said": "ready, one price unsourced",
+                "r28": {"state": "ready", "at": NOON - 51 * HOUR, "ready_at": NOON - 48 * HOUR, "said": "ready, one price unsourced",
                         "steps": [done("o1", "scout", NOON - 51 * HOUR, NOON - 50 * HOUR),
                                   done("o2", "analyst", NOON - 50 * HOUR, NOON - 49 * HOUR),
                                   done("o3", "analyst", NOON - 50 * HOUR, NOON - 49 * HOUR)]}},
@@ -1563,6 +1581,7 @@ mod tests {
                            "undone": false}]}
         });
         view["team"]["steps"][1]["for_each"] = "rival".into();
+        view["agents"][7]["execution"]["effort"] = "high".into();
         // As the daemon tells it: what went wrong since the coach's last
         // round, and what each change did since.
         view["went_wrong"] = weft_core::weave::rows::friction(&view, NOON - 2 * DAY);
@@ -1598,11 +1617,11 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("lead", Some("● working"), None),
-                ("scout", Some("● working"), Some("Battle-pass prices · 4 min")),
-                ("analyst", Some("● 3 working"), Some("Round · Nov 30 · 12 min")),
+                ("lead", Some("● deciding"), None),
+                ("scout", Some("● working"), Some("Battle-pass prices · 4m")),
+                ("analyst", Some("● 3 working"), Some("Round · Nov 30 · 12m")),
                 ("pricer", Some("✓ reported"), None),
-                ("listener", Some("● working"), Some("Round · Nov 30 · 8 min")),
+                ("listener", Some("● working"), Some("Round · Nov 30 · 8m")),
                 ("designer", Some("◌ queued"), Some("Round · Nov 30 · after analyst, listener")),
                 ("critic", Some("○ not asked yet"), None),
                 ("Eval", Some("■ 2 waits"), Some("Round · Nov 28")),
@@ -1610,6 +1629,8 @@ mod tests {
                 ("coach", Some("■ 2 need you"), Some("last change Nov 28")),
             ]
         );
+        assert_eq!(team.rows.lines[9].app, "Claude Code · effort high");
+        assert_eq!(team.rows.lines[0].app, "Claude Code", "no effort, none said");
         let mut quiet = game_research();
         quiet["cards"] = json!([]);
         let team = Team::of(&quiet, &game_titles, NOON, 0);
@@ -1632,7 +1653,7 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("Battle-pass prices", "● working · 4 min", Tone::Teal, "scout ● › analyst ◌ after scout".into(), false),
+                ("Battle-pass prices", "● working · 4m", Tone::Teal, "scout ● › analyst ◌ after scout".into(), false),
                 (
                     "Round · Nov 30",
                     "● 4 at work",
@@ -1668,7 +1689,7 @@ mod tests {
         let c = team.coach.clone().expect("a coach");
         assert_eq!(
             (c.name.as_str(), c.app.as_str(), c.pane, c.state.as_deref()),
-            ("coach", "Claude Code", Some(9), Some("proposing"))
+            ("coach", "Claude Code · effort high", Some(9), Some("proposing"))
         );
         assert_eq!(c.since, "WHAT WENT WRONG · SINCE NOV 28");
         let wrong: Vec<(&str, &str, Option<usize>)> =
@@ -1726,8 +1747,18 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("Coach the team on its own: stopped", "", Some("coach"), true),
-                ("coach's step failed", "the folder does not read", Some("coach"), true),
+                (
+                    "Two changes undone: the coach no longer changes the team on its own",
+                    "",
+                    Some("coach"),
+                    true
+                ),
+                (
+                    "The coach's change did not read, twice",
+                    "the folder does not read",
+                    Some("coach"),
+                    true
+                ),
             ]
         );
     }
@@ -1749,9 +1780,14 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("Round · Nov 28", "Nov 28 11:00", 3, "scout, analyst ×2", false),
-                ("Round · Nov 29", "Yesterday 10:00", 1, "scout", true),
+                ("Round · Nov 28", "Nov 28 12:00", 3, "scout, analyst ×2", false),
+                ("Round · Nov 29", "Yesterday 11:00", 1, "scout", true),
             ]
+        );
+        let about: Vec<String> = runs.iter().map(Run::about).collect();
+        assert_eq!(
+            about,
+            ["3 steps · scout, analyst ×2 · ready 12:00", "1 step · scout · ready 11:00"]
         );
         let said: Vec<(String, String, Tone)> = runs.iter().map(Run::eval_said).collect();
         assert_eq!(
@@ -1768,6 +1804,11 @@ mod tests {
         let none = to_review(&game_research(), &game_titles, &|_| None, NOON, 0);
         assert_eq!(none[0].eval_said().1, "no Eval yet");
         assert!(none.iter().all(|r| !r.clean()), "no Eval: nothing to seal yet");
+    }
+
+    #[test]
+    fn a_time_at_work_says_itself_short() {
+        assert_eq!([4 * MIN, 125 * MIN, 50 * HOUR].map(lasted), ["4m", "2h", "2d"]);
     }
 
     #[test]
@@ -1812,7 +1853,7 @@ mod tests {
         assert_eq!(
             lines(&team),
             [
-                ("lead", "Claude Code", Some("● working"), Some("hands out each step")),
+                ("lead", "Claude Code", Some("● deciding"), Some("hands out each step")),
                 ("builder", "Claude Code", Some("● working"), None),
                 ("reviewer", "Codex", Some("○ not asked yet"), Some("findings back to builder")),
                 ("promoter", "Claude Code", Some("■ waits for you"), None),

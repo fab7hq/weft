@@ -89,10 +89,7 @@ fn run_pane(props: &SheetProps, project: &Path, r: &Run, zone: i64) -> Element {
         Some(_) => word("team.waits_seal"),
         None => word("team.waits_eval"),
     };
-    let about = fill(
-        "team.review_steps",
-        &[("n", &r.steps.to_string()), ("agents", &r.agents), ("time", &r.time)],
-    );
+    let about = r.about();
     let head = div()
         .layer("run head")
         .self_stretch()

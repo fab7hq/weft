@@ -580,7 +580,7 @@ fn a_test_round_shows_live_in_the_panel_its_start_the_leads_decision_and_who_wor
     let line = |name: &str| texts(layer(panel, &format!("line {name}")).expect(name));
     assert_eq!(
         line("lead"),
-        ["lead", "↗", "Claude Code · decided: research first, then the check", "● working"]
+        ["lead", "↗", "Claude Code · decided: research first, then the check", "● deciding"]
     );
     assert_eq!(line("researcher"), ["researcher", "↗", "Claude Code", "● working"]);
     assert_eq!(
@@ -625,7 +625,7 @@ fn a_teams_panes_are_under_its_row_lead_first_and_left_out_of_agents() {
         ]
     );
     let lead = layer(tree, "team agent delivery lead").unwrap();
-    assert_eq!(texts(lead), ["●", "lead", "codex · working"]);
+    assert_eq!(texts(lead), ["●", "lead", "codex · deciding"]);
     let builder = layer(tree, "team agent delivery builder 2").unwrap();
     assert_eq!(texts(builder), ["■", "fix login", "builder · no news for 10 min"], "its work");
     let copy = layer(tree, "team agent delivery builder 3").unwrap();
