@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 ///
 /// A row is `{"kind", "agent", "app", "mark", "pane", "lane", "for_each",
 /// "back", "after", "changed", "missing", "auto"}`: `kind` is `lead`, `step`,
-/// `eval` or `seal`; `mark` one of `working`, `reported`, `not_asked`,
+/// `eval`, `seal` or `coach` (after the Seal, joined to none); `mark` one of `working`, `reported`, `not_asked`,
 /// `idle`, `needs_you` or null; `pane` the live pane a click opens; `auto`
 /// whether the Eval starts on its own (a Seal is always the person's).
 /// Every open run counts, not only the newest: `at_work` is how many of the
@@ -64,6 +64,7 @@ pub fn of(view: &Value) -> Value {
         .into_iter()
         .collect();
     let lead_name = lead.and_then(|l| l["name"].as_str());
+    let coach = agents.iter().find(|a| a["role"] == "coach").and_then(|a| a["name"].as_str());
     let declared: Vec<&Value> = list(&team["steps"]).collect();
     let first = rows.len();
     for step in &declared {
@@ -75,7 +76,7 @@ pub fn of(view: &Value) -> Value {
     let named = |n: &str| declared.iter().any(|s| s["agent"] == n);
     for a in &agents {
         let name = a["name"].as_str().unwrap_or_default();
-        if Some(name) != lead_name && !named(name) {
+        if Some(name) != lead_name && Some(name) != coach && !named(name) {
             rows.push(row("step", name, None));
         }
     }
@@ -139,6 +140,10 @@ pub fn of(view: &Value) -> Value {
     (eval_row["waiting"], eval_row["items"]) = (review.len().into(), review.into());
     rows.push(eval_row);
     rows.push(end("seal", false));
+    // The coach takes no steps: it changes the team, after the Seal.
+    if let Some(name) = coach {
+        rows.push(row("coach", name, None));
+    }
     edges.extend(last.into_iter().map(|from| edge(from, eval, false)));
     edges.push(edge(eval, eval + 1, false));
     let panes = panes(view, &rows);
@@ -504,7 +509,8 @@ mod tests {
     use super::*;
 
     fn agent(name: &str, state: &str, panes: &[u32]) -> Value {
-        json!({"name": name, "role": if name == "lead" { "lead" } else { "" },
+        let role = if matches!(name, "lead" | "coach") { name } else { "" };
+        json!({"name": name, "role": role,
                "state": state, "panes": panes, "execution": {"title": format!("{name} app")}})
     }
 
@@ -617,6 +623,25 @@ mod tests {
         assert_eq!(
             panes,
             ["implementer:5:i2:reported", "implementer:6:i3:working", "watcher:3:i4:working"]
+        );
+    }
+
+    /// The coach takes no steps: its row comes after Seal, joined to none,
+    /// with its own state and pane.
+    #[test]
+    fn the_coach_is_a_row_after_seal() {
+        let agents = vec![
+            agent("lead", "idle", &[]),
+            agent("builder", "idle", &[]),
+            agent("coach", "working", &[7]),
+        ];
+        let rows = of(&view(vec![step("builder", &[], None, None)], agents));
+        assert_eq!(names(&rows), ["lead", "builder:0:idle", "eval", "seal", "coach"]);
+        assert_eq!(edges(&rows), [(1, 2, false), (2, 3, false)]);
+        let coach = &rows["rows"][4];
+        assert_eq!(
+            (&coach["agent"], &coach["mark"], &coach["pane"]),
+            (&"coach".into(), &"working".into(), &7.into())
         );
     }
 
