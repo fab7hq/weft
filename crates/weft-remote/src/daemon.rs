@@ -200,7 +200,7 @@ pub fn allowed(call: &Call) -> bool {
 }
 
 /// The person's answers to a weave's cards, by the card's id.
-pub const WEAVE_ACTS: [&str; 9] = [
+pub const WEAVE_ACTS: [&str; 10] = [
     "weave.send",
     "weave.edit",
     "weave.drop",
@@ -210,6 +210,7 @@ pub const WEAVE_ACTS: [&str; 9] = [
     "weave.drop_proposal",
     "weave.dismiss",
     "weave.dismiss_all",
+    "weave.resume",
 ];
 
 /// The person read a notification of the bell, or all of them.

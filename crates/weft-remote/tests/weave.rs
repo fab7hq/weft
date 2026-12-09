@@ -93,6 +93,9 @@ fn a_weave_and_the_templates_reach_a_device_and_the_persons_save_goes_through() 
     d.send(json!({"type": "act", "req": 6, "project": "work", "act": "weave.dismiss_all",
                   "id": "demo"}));
     assert_eq!(d.answer(6)["type"], "ok", "Dismiss all goes too");
+    d.send(json!({"type": "act", "req": 7, "project": "work", "act": "weave.resume",
+                  "id": "demo"}));
+    assert_eq!(d.answer(7)["code"], "gone", "Resume goes too: this team is not held");
     d.send(json!({"type": "act", "req": 4, "project": "work", "act": "weave.anything",
                   "id": "demo/c-1"}));
     assert_eq!(d.answer(4)["code"], "not_allowed");
