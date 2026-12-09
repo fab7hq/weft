@@ -475,8 +475,10 @@ pub enum TeamAct {
     Change,
     /// The team open's coach: its screen, and a round started.
     Coach,
-    /// The coach's proposal, by its card: let go, or saved.
+    /// The coach's proposal, by its card: let go, tried in a test round of
+    /// the team, or saved.
     DropProposal(String),
+    TestProposal(String),
     SaveProposal(String),
     /// One of the coach's changes, by its commit, undone.
     Undo(String),

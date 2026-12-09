@@ -245,12 +245,14 @@ pub struct Wrong {
     pub count: Option<usize>,
 }
 
-/// A change the coach proposed: its card, its line, the files it touches.
+/// A change the coach proposed: its card, its line, the files it touches,
+/// and whether a test round of the team runs with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proposed {
     pub id: String,
     pub line: String,
     pub files: Vec<String>,
+    pub testing: bool,
 }
 
 /// A change the coach made: its commit, its line, and what it did since.
@@ -775,6 +777,7 @@ fn coach_of(
             id: s(&card["id"]),
             line: s(&card["line"]),
             files: list(&card["files"]).filter_map(Value::as_str).map(str::to_string).collect(),
+            testing: card["testing"] == true,
         });
     let state = match (&proposed, c["round"] == true) {
         (Some(_), _) => Some(word("team.proposing").to_string()),
@@ -1684,6 +1687,7 @@ mod tests {
                 id: "g/c-1".into(),
                 line: "pricer cites the store page for every price".into(),
                 files: vec!["agents/pricer.md".into(), "team.md".into()],
+                testing: false,
             })
         );
         let changes: Vec<(&str, &str, bool)> =
@@ -1696,6 +1700,12 @@ mod tests {
                 ("a1", "Nov 22 · undone Nov 24", true),
             ]
         );
+
+        // Its change under test: Test waits for the test round.
+        let mut view = game_research();
+        view["cards"][0]["testing"] = true.into();
+        let p = Team::of(&view, &game_titles, NOON, 0).coach.unwrap().proposed.unwrap();
+        assert!(p.testing);
 
         // No proposal: it coaches while its round runs; none, it says nothing.
         let mut view = game_research();

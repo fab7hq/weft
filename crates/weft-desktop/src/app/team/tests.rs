@@ -937,6 +937,28 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
         ("weave.drop_proposal".into(), Some("delivery/c-4".into()), None)
     );
     let el = app.render();
-    assert!(layer(&el, "proposed").is_some());
-    assert_eq!(layers(layer(&el, "proposed").unwrap(), &["btn "]), ["btn Drop", "btn Save"]);
+    let proposed = layer(&el, "proposed").unwrap();
+    assert_eq!(layers(proposed, &["btn "]), ["btn Drop", "btn Test", "btn Save"]);
+    let test = layer(proposed, "btn Test").unwrap();
+    assert_eq!(test.text.as_deref(), Some("Test"));
+    app.dispatch(test.action.clone().unwrap());
+    assert_eq!(
+        act_call(&mut wire),
+        ("weave.test_proposal".into(), Some("delivery/c-4".into()), None)
+    );
+
+    // Its test round at work: Testing, faint, does nothing; Drop and Save
+    // still answer it.
+    let mut view = ready();
+    view["cards"][2]["testing"] = true.into();
+    (view["trial"], view["running"]) = (json!(true), json!(true));
+    wire.event(Event::Weave { state: told(view) });
+    pumped(&mut app, |a| a.clients[0].weaves.iter().any(|w| w["cards"][2]["testing"] == true));
+    let el = app.render();
+    let proposed = layer(&el, "proposed").unwrap();
+    let test = layer(proposed, "btn Test").unwrap();
+    assert_eq!(test.text.as_deref(), Some("Testing"));
+    assert!(test.action.is_none() && style(test, "opacity") == Some("0.45"));
+    assert!(layer(proposed, "btn Drop").unwrap().action.is_some());
+    assert!(layer(proposed, "btn Save").unwrap().action.is_some());
 }

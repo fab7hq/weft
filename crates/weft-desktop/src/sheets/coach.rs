@@ -11,7 +11,7 @@ use super::SheetProps;
 use super::team::{eyebrow, model, small};
 use crate::action::TeamAct;
 use crate::gpui::{Element, div, edge_bar, palette, terminal_el};
-use crate::team::{Change, Coach, Wrong};
+use crate::team::{Change, Coach, Proposed, Wrong};
 use crate::ui::{Size, Tone, button};
 
 /// A box of rows, a line between each.
@@ -115,6 +115,7 @@ fn side(coach: &Coach) -> Element {
                 Tone::Plain,
                 Size::Row,
             ))
+            .child(test_button(p))
             .child(button(
                 "btn Save",
                 word("team.save"),
@@ -213,4 +214,18 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         .child(term)
         .child(side(coach));
     page.child(head).child(cols)
+}
+
+/// Test, or Testing while the team's test round runs with the change: then
+/// faint, and it does nothing.
+fn test_button(p: &Proposed) -> Element {
+    let label = if p.testing { word("team.testing_button") } else { word("team.test") };
+    let act = TeamAct::TestProposal(p.id.clone());
+    let el = button("btn Test", label, act, Tone::Plain, Size::Row);
+    if !p.testing {
+        return el;
+    }
+    let mut el = el.style("opacity", "0.45");
+    el.action = None;
+    el
 }

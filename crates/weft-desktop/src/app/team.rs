@@ -183,6 +183,7 @@ impl WeftDesktopApp {
                 self.coach_in_front();
             }
             TeamAct::DropProposal(id) => self.coach_act("weave.drop_proposal", &id),
+            TeamAct::TestProposal(id) => self.coach_act("weave.test_proposal", &id),
             TeamAct::SaveProposal(id) => self.coach_act("weave.accept", &id),
             TeamAct::Undo(commit) => self.coach_act("weave.undo", &commit),
             TeamAct::Review(item) => {
