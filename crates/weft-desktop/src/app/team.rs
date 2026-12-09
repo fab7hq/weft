@@ -228,6 +228,7 @@ impl WeftDesktopApp {
             RowAct::DropProposal => self.weave_act(&root, "weave.drop_proposal", &id, None),
             RowAct::Accept => self.weave_act(&root, "weave.accept", &id, None),
             RowAct::Dismiss => self.weave_act(&root, "weave.dismiss", &id, None),
+            RowAct::Resume => self.weave_act(&root, "weave.resume", &name, None),
             RowAct::Edit => {
                 self.team.fill_row(&row.text);
                 self.team.open = Some(id);

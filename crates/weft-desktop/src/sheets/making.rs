@@ -16,7 +16,7 @@ use crate::team::{FileState, Making};
 /// and what starts it, in the accent when `team.md` changed.
 fn team(project: &Path, m: &Making) -> Element {
     match &m.team {
-        Some(team) => rows(project, &team.rows, &team.starts, true, m.changed("team.md"), None),
+        Some(team) => rows(project, &team.rows, &team.starts, true, m.changed("team.md")),
         None => div().layer("team rows").self_stretch().bg(palette::SURFACE).border(palette::LINE),
     }
 }

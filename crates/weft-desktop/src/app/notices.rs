@@ -7,7 +7,7 @@ use weft_core::turns;
 use super::WeftDesktopApp;
 use crate::action::{Notified, TeamAct};
 use crate::notices::{Notice, said_at, sort};
-use crate::team::{Team, Under};
+use crate::team::Team;
 
 impl WeftDesktopApp {
     /// Every notification: each agent with a pane whose turn waits for the
@@ -47,22 +47,16 @@ impl WeftDesktopApp {
                 let title = |item: &str| self.item_title(&listed.root, item);
                 let team = Team::of(view, &title, now, zone);
                 for r in team.needs_you.iter().filter(|r| r.notice) {
-                    let of = match r.under {
-                        Some(Under::Line(i)) => team.rows.lines.get(i).map(|l| l.name.clone()),
-                        Some(Under::Work(i)) => team.work.get(i).map(|w| w.title.clone()),
-                        _ => None,
-                    };
+                    // Its agent's, else its work's.
+                    let of = r
+                        .agent
+                        .clone()
+                        .or(r.work.and_then(|i| team.work.get(i).map(|w| w.title.clone())));
                     let place = match of {
                         Some(of) => format!("{} · {of}", team.title),
                         None => team.title.clone(),
                     };
-                    // A staged step's words are on the team's page.
-                    let title = match r.button {
-                        Some(crate::team::RowAct::Send) => {
-                            weft_core::words::word("team.staged_title_short").to_string()
-                        }
-                        _ => r.title.clone(),
-                    };
+                    let title = r.short.clone();
                     out.push(Notice {
                         place,
                         title,

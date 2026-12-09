@@ -190,23 +190,25 @@ fn a_teams_page_has_change_settings_and_stop_one_needs_you_list_its_rows_and_no_
     assert!(!texts(head).iter().any(|t| t.starts_with('■')), "{:?}", texts(head));
     assert!(layer(&el, "tree bar").is_none(), "no Ask · Eval · Seal on a team's page");
 
-    // What needs you sits under what it is about: the lead stopped under
-    // the lead, the builder's step and its silence under the builder, the
-    // change learned from a work under that work; each with one button.
+    // TEAM is there to watch; what needs you is in WORK, a leaf of its
+    // work: the builder's step, its silence and the change learned from it
+    // under that work, the lead stopped, about no work, first; each with
+    // one button.
     let rows = layer(&el, "team rows").unwrap();
     assert_eq!(
         layers(rows, &["line ", "row "]),
+        ["line lead", "line builder", "line Eval", "line Seal"]
+    );
+    assert_eq!(
+        layers(layer(&el, "work").unwrap(), &["work ", "row "]),
         [
-            "line lead",
             "row delivery/c-3",
-            "line builder",
+            "work fix login",
             "row delivery/st-1",
             "row delivery/c-2",
-            "line Eval",
-            "line Seal"
+            "row delivery/c-4"
         ]
     );
-    assert_eq!(layers(layer(&el, "work").unwrap(), &["row "]), ["row delivery/c-4"]);
     let counts: Vec<String> = texts(layer(&el, "team").unwrap())
         .into_iter()
         .filter(|t| t.ends_with("need you"))
@@ -239,6 +241,27 @@ fn a_teams_page_has_change_settings_and_stop_one_needs_you_list_its_rows_and_no_
     app.dispatch(builder);
     assert_eq!(app.active_sheet, None);
     assert!(layer(&app.render(), "tab delivery · builder").is_some());
+}
+
+/// A held team: its failed step a leaf with Resume, which goes on with the
+/// whole team; in the bell by its agent.
+#[test]
+fn resume_on_a_failed_steps_leaf_goes_on_with_the_held_team() {
+    let mut view = delivery();
+    view["held"] = true.into();
+    view["staged"] = json!([]);
+    view["cards"] = json!([{"id": "delivery/c-9", "kind": "failed", "item": "ask_1",
+                            "step": "ask_1", "pane": 2, "at": 6000, "why": "builder's step failed"}]);
+    let (_tmp, mut app, mut wire) = with_teams(vec![told(view)]);
+    let s = |p: &str, t: &str| (p.to_string(), t.to_string(), false);
+    assert_eq!(team_notices(&app), [s("delivery · builder", "Its step failed: the team is held")]);
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    let el = app.render();
+    assert!(texts(layer(&el, "team head").unwrap()).iter().any(|t| t == "■ held"));
+    let leaf = layer(&el, "row delivery/c-9").unwrap();
+    assert_eq!(layers(leaf, &["btn "]), ["btn Resume", "btn ✕"]);
+    app.dispatch(TeamAct::Row { act: RowAct::Resume, id: "delivery/c-9".into() });
+    assert_eq!(act_call(&mut wire), ("weave.resume".into(), Some("delivery".into()), None));
 }
 
 #[test]
@@ -852,7 +875,11 @@ fn no_work_row_carries_a_button_and_read_work_goes_grey_in_its_row_and_the_tree(
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
     let el = app.render();
     let work = layer(&el, "work").unwrap();
-    assert_eq!(layers(work, &["btn "]), ["btn Eval", "btn ✕"], "the notice carries the Eval");
+    assert_eq!(
+        layers(work, &["btn "]),
+        ["btn Eval", "btn ✕", "btn Send"],
+        "its leaves carry the Eval and the staged step's Send"
+    );
     let status = |app: &WeftDesktopApp| {
         let el = app.render();
         let row = layer(&el, "work fix login").unwrap();
@@ -867,7 +894,7 @@ fn no_work_row_carries_a_button_and_read_work_goes_grey_in_its_row_and_the_tree(
     read["cards"][0]["read"] = true.into();
     app.clients[0].weaves = vec![read];
     let el = app.render();
-    assert_eq!(layers(layer(&el, "work").unwrap(), &["btn "]), ["btn Eval"]);
+    assert_eq!(layers(layer(&el, "work").unwrap(), &["btn "]), ["btn Eval", "btn Send"]);
     assert!(layer(layer(&el, "work fix login").unwrap(), "btn Eval").is_none());
     assert_eq!(status(&app), (Some("waits for Eval".into()), "○".into()));
 }

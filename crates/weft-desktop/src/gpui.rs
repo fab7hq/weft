@@ -21,6 +21,7 @@ pub mod palette {
     pub const AMBER: &str = "#edbb5b";
     pub const AMBER_BORDER: &str = "#d29922";
     pub const AMBER_BG: &str = "#2a2011";
+    pub const ORANGE: &str = "#f0883e";
     pub const TEAL: &str = "#39c5bb";
     pub const TEAL_BG: &str = "#0c2628";
     pub const BLUE: &str = "#388bfd";

@@ -10,7 +10,7 @@ use weft_core::words::{fill, word};
 use super::SheetProps;
 use crate::action::{Action, Focus, TeamAct, TeamSetting};
 use crate::gpui::{Element, div, palette, svg_el, textarea_el};
-use crate::team::{Line, Row, RowAct, Rows, Standing, Start, Team, Tone, Under};
+use crate::team::{Line, Row, RowAct, Rows, Standing, Start, Team, Tone};
 use crate::team_lines::{Look, PAGE, PANEL};
 
 /// The team the daemon last said, as its screen shows it.
@@ -32,6 +32,7 @@ pub(super) fn colour(tone: Tone) -> &'static str {
         Tone::Teal => palette::TEAL,
         Tone::Amber => palette::AMBER,
         Tone::Faint => palette::DIM,
+        Tone::Orange => palette::ORANGE,
     }
 }
 
@@ -147,33 +148,17 @@ fn state(l: &Line) -> Element {
 /// A team's rows, on its page or, with `panel`, beside a making pane: the
 /// lines and dots in their gutter, each row's name, app line and state,
 /// then what starts the team. A click on a row with a pane puts it in front.
-/// On its page, what needs the person sits under the row or the trigger it
-/// is about, the lines going on beside it.
+/// It is there to watch: what needs the person is in WORK.
 pub(super) fn rows(
     project: &Path,
     rows: &Rows,
     starts: &[Start],
     panel: bool,
     accent: bool,
-    needs: Option<(&SheetProps, &[Row])>,
 ) -> Element {
     let look: Look = if panel { PANEL } else { PAGE };
     let gut = crate::team_lines::width(rows, look);
-    let under = |at: Under| -> Vec<Element> {
-        let Some((props, needs)) = needs else { return Vec::new() };
-        let lines = match at {
-            Under::Line(i) => crate::team_lines::crossing(rows, look, i),
-            _ => Vec::new(),
-        };
-        needs.iter().filter(|r| r.under == Some(at)).map(|r| item(props, r, &lines, gut)).collect()
-    };
     let mut list = div().layer("rows").self_stretch().flex_col();
-    // A row with nothing to sit under: first, before every row.
-    if let Some((props, needs)) = needs {
-        for r in needs.iter().filter(|r| r.under.is_none()) {
-            list = list.child(item(props, r, &[], gut));
-        }
-    }
     for (i, l) in rows.lines.iter().enumerate() {
         let slice = crate::team_lines::slice(rows, look, i);
         let gutter = div()
@@ -202,7 +187,6 @@ pub(super) fn rows(
             row = row.on_click(TeamAct::OpenPane { project: project.to_path_buf(), pane });
         }
         list = list.child(row);
-        list = list.children(under(Under::Line(i)));
     }
     let mut team = div()
         .layer("team rows")
@@ -232,9 +216,6 @@ pub(super) fn rows(
             foot = foot.child(small(s.said.clone(), c));
         }
         team = team.child(foot);
-        for i in 0..starts.len() {
-            team = team.children(under(Under::Start(i)));
-        }
     }
     team
 }
@@ -296,6 +277,8 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         _ if team.draft => Some(("○", word("team.draft"), palette::DIM)),
         Standing::Working => Some(("●", word("team.working"), palette::TEAL)),
         Standing::WaitsForYou => None,
+        Standing::Held => Some(("■", word("team.held"), palette::AMBER)),
+        Standing::Stopping => Some(("◌", word("team.stopping"), palette::MUTED)),
         Standing::Stopped => Some(("○", word("team.stopped"), palette::DIM)),
     };
     let b = |layer: &str, key: &str, act: TeamAct| btn(layer, word(key), act, false, false);
@@ -336,32 +319,27 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         .children(acts);
     let pane = pane.child(head);
     if team.draft {
-        let team_rows = rows(project, &team.rows, &team.starts, false, false, None);
+        let team_rows = rows(project, &team.rows, &team.starts, false, false);
         return pane.child(eyebrow(word("team.team_label"), 16)).child(team_rows);
     }
-    let team_rows =
-        rows(project, &team.rows, &team.starts, false, false, Some((props, &team.needs_you)));
-    // Dismiss all heads the section where the first unread one sits.
-    let in_team =
-        team.needs_you.iter().any(|r| !r.read && !matches!(r.under, Some(Under::Work(_))));
-    let mut pane = pane.child(section(word("team.team_label"), &team, in_team)).child(team_rows);
-    if !team.work.is_empty() {
-        let mut list = Vec::new();
-        for (i, w) in team.work.iter().enumerate() {
-            list.push(work_row(w));
-            let here = team.needs_you.iter().filter(|r| r.under == Some(Under::Work(i)));
-            list.extend(here.map(|r| item(props, r, &[], 0.0).style("margin-left", "24px")));
-        }
-        pane = pane
-            .child(section(word("team.work_label"), &team, !in_team))
-            .child(boxed("work", list));
+    let team_rows = rows(project, &team.rows, &team.starts, false, false);
+    let mut pane = pane.child(section(word("team.team_label"), &team, false)).child(team_rows);
+    // WORK, a tree without lines: what is about no work shown first, then
+    // each work and, under it, its leaves.
+    let leaves = |at: Option<usize>| team.needs_you.iter().filter(move |r| r.work == at);
+    let mut list: Vec<Element> = leaves(None).map(|r| item(props, r)).collect();
+    for (i, w) in team.work.iter().enumerate() {
+        list.push(work_row(w));
+        list.extend(leaves(Some(i)).map(|r| item(props, r)));
     }
-    // Opened from the bell: the box its notice is in, in view.
+    if !list.is_empty() {
+        pane = pane.child(section(word("team.work_label"), &team, true)).child(boxed("work", list));
+    }
+    // Opened from the bell: WORK, where its notice is, in view.
     let notice = props.team.notice.as_deref();
-    match team.needs_you.iter().find(|r| Some(r.id.as_str()) == notice) {
-        Some(r) if matches!(r.under, Some(Under::Work(_))) => pane.shows(4),
-        Some(_) => pane.shows(2),
-        None => pane,
+    match team.needs_you.iter().any(|r| Some(r.id.as_str()) == notice) {
+        true => pane.shows(4),
+        false => pane,
     }
 }
 
@@ -407,6 +385,7 @@ fn act_btn(act: RowAct, id: &str) -> Element {
         RowAct::Eval => ("act.eval", true),
         RowAct::Accept => ("team.accept", true),
         RowAct::Restart => ("team.restart", true),
+        RowAct::Resume => ("team.resume", true),
         RowAct::Open => ("team.open", false),
         RowAct::Edit => ("team.edit", false),
         RowAct::Drop | RowAct::DropProposal => ("team.drop", false),
@@ -415,34 +394,16 @@ fn act_btn(act: RowAct, id: &str) -> Element {
     btn(format!("btn {}", word(key)), word(key), on, primary, false)
 }
 
-/// What needs the person, under what it is about: the lines that go on
-/// past it in its gutter, then its two lines (what, and when and about) and
-/// its actions in fixed places, the main one and ✕; opened, a staged step's
-/// words or a change's diff, and what it offers then. Edit opens the step's
-/// words, with Cancel and Send.
-fn item(props: &SheetProps, r: &Row, lines: &[(f32, bool)], gut: f32) -> Element {
-    let mut gutter = div().w(gut as u32).shrink_0().self_stretch().style("position", "relative");
-    for (x, _) in lines {
-        gutter = gutter.child(
-            div()
-                .style("position", "absolute")
-                .style("left", format!("{}px", x - 0.75))
-                .style("top", "0")
-                .style("bottom", "0")
-                .style("width", "1.5px")
-                .bg(palette::DIM),
-        );
-    }
-    let body = item_body(props, r);
+/// What needs the person, a leaf of its work: its two lines (what, and when
+/// and about) indented, and its actions in fixed places, the main one and ✕;
+/// opened, a staged step's words or a change's diff, and what it offers
+/// then. Edit opens the step's words, with Cancel and Send.
+fn item(props: &SheetProps, r: &Row) -> Element {
     let mut row = div().layer(format!("row {}", r.id)).self_stretch().flex_row();
     if let Some(click) = r.click {
         row = row.on_click(TeamAct::Row { act: click, id: r.id.clone() });
     }
-    match r.under {
-        // Under a work: indented by its list, no gutter.
-        Some(Under::Work(_)) => row.child(body),
-        _ => row.child(gutter).child(body),
-    }
+    row.child(item_body(props, r))
 }
 
 fn item_body(props: &SheetProps, r: &Row) -> Element {
@@ -470,7 +431,7 @@ fn item_body(props: &SheetProps, r: &Row) -> Element {
         .style("min-width", "0px")
         .flex_col()
         .gap(10)
-        .style("padding", "8px 14px 8px 12px")
+        .style("padding", "8px 14px 8px 52px")
         // Read, it no longer counts: its edge goes grey.
         .style(
             "border-left",

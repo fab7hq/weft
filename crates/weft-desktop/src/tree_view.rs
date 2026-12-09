@@ -754,7 +754,8 @@ fn render_team_row(
     use crate::team::Standing;
     let (shape, colour) = match team.standing {
         Standing::Working => ("●", palette::TEAL),
-        Standing::WaitsForYou => ("■", palette::AMBER),
+        Standing::WaitsForYou | Standing::Held => ("■", palette::AMBER),
+        Standing::Stopping => ("◌", palette::MUTED),
         Standing::Stopped => ("○", palette::DIM),
     };
     let changing = view["making"]["kind"] == "change";
@@ -762,6 +763,9 @@ fn render_team_row(
     let (said, said_colour) = match (team.needs, team.running) {
         _ if team.draft && !trial => (words::word("team.draft").to_string(), palette::DIM),
         _ if trial => (words::word("team.testing").to_string(), palette::DIM),
+        _ if team.standing == Standing::Stopping => {
+            (words::word("team.stopping").to_string(), palette::DIM)
+        }
         (n, _) if n > 0 => (format!("■ {n}"), palette::AMBER),
         _ if changing => (words::word("team.changing").to_string(), palette::DIM),
         (_, true) => (
