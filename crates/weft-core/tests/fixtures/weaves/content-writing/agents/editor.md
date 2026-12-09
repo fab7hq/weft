@@ -3,6 +3,7 @@ name: editor
 does: Edits one draft for its reader, the style guide and its facts
 execution:
   route: direct
+  changes: nothing
 output:
   expect: What to change, quoting each line, or that the draft is ready
 ---

@@ -4,6 +4,7 @@ does: Reviews one change with a clean context and says what is wrong
 execution:
   harness: codex
   route: direct
+  changes: nothing
 output:
   expect: What is wrong, with file and line, or that the change is ready
 ---

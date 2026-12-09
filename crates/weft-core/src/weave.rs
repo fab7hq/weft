@@ -997,6 +997,7 @@ mod tests {
     fn software_delivery() -> (&'static str, Vec<(&'static str, &'static str)>) {
         let agents = vec![
             ("builder.md", fixture!("software-delivery/agents/builder.md")),
+            ("coach.md", fixture!("software-delivery/agents/coach.md")),
             ("lead.md", fixture!("software-delivery/agents/lead.md")),
             ("reviewer.md", fixture!("software-delivery/agents/reviewer.md")),
         ];
@@ -1025,7 +1026,8 @@ mod tests {
         assert_eq!(t.on, [board]);
         assert!(t.body.starts_with("\nKeep delivery moving"), "{:?}", t.body);
         let names: Vec<&str> = folder.agents.iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(names, ["builder", "lead", "reviewer"]);
+        assert_eq!(names, ["builder", "coach", "lead", "reviewer"]);
+        assert_eq!(folder.coach().map(|c| c.name.as_str()), Some("coach"));
         let lead = folder.lead().unwrap();
         assert_eq!(lead.name, "lead");
         assert!(lead.body.contains("# What counts as a work item"), "{}", lead.body);
@@ -1038,7 +1040,10 @@ mod tests {
         assert!(builder.output.expect.starts_with("The branch"), "merged only once reviewed");
         assert!(lead.body.contains("then the builder merged the branch"), "{}", lead.body);
         assert!(builder.body.contains("git worktree of your own"), "builders side by side");
-        assert_eq!(folder.agents[2].execution.harness, "codex", "its own");
+        let reviewer = &folder.agents[3];
+        assert_eq!(reviewer.execution.harness, "codex", "its own");
+        assert!(reviewer.execution.read_only && !builder.execution.read_only, "the reviewer reads");
+        assert!(!folder.ends_done(&["builder", "reviewer"]) && folder.ends_done(&["reviewer"]));
     }
 
     /// The templates for work beyond software: each on one harness, the
@@ -1059,16 +1064,29 @@ mod tests {
                 .unwrap()
             };
         }
-        let market =
-            template!("market-research", ["analyst.md", "checker.md", "lead.md", "scout.md"]);
-        let content = template!("content-writing", ["editor.md", "lead.md", "writer.md"]);
-        let sales =
-            template!("sales-prospecting", ["checker.md", "lead.md", "researcher.md", "writer.md"]);
-        for (folder, order) in [
-            (&market, &["scout", "analyst", "checker"][..]),
-            (&content, &["writer", "editor"][..]),
-            (&sales, &["researcher", "writer", "checker"][..]),
+        let market = template!(
+            "market-research",
+            ["analyst.md", "checker.md", "coach.md", "lead.md", "scout.md"]
+        );
+        let content =
+            template!("content-writing", ["coach.md", "editor.md", "lead.md", "writer.md"]);
+        let sales = template!(
+            "sales-prospecting",
+            ["checker.md", "coach.md", "lead.md", "researcher.md", "writer.md"]
+        );
+        for (folder, order, reads) in [
+            (&market, &["scout", "analyst", "checker"][..], "checker"),
+            (&content, &["writer", "editor"][..], "editor"),
+            (&sales, &["researcher", "writer", "checker"][..], "checker"),
         ] {
+            assert!(folder.coach().is_some(), "{}: a coach", folder.team.name);
+            let read_only: Vec<&str> = folder
+                .agents
+                .iter()
+                .filter(|a| a.execution.read_only)
+                .map(|a| a.name.as_str())
+                .collect();
+            assert_eq!(read_only, [reads], "{}: changes nothing", folder.team.name);
             let t = &folder.team;
             assert_eq!(t.defaults.harness.as_deref(), Some("claude-code"), "{}", t.name);
             assert!(folder.agents.iter().all(|a| a.execution.harness == "claude-code"));
@@ -1248,7 +1266,7 @@ mod tests {
             let (team_md, mut agents) = (software_delivery().0, agents.clone());
             let lead = fixture!("software-delivery/agents/lead.md")
                 .replace("output:", &format!("execution:\n  {key}: {value}\noutput:"));
-            agents[1] = ("lead.md", &lead);
+            agents[2] = ("lead.md", &lead);
             let p = only(read("software-delivery", team_md, &agents, &HARNESSES).unwrap_err());
             assert_eq!(
                 (p.check, p.file.as_str(), p.line),
