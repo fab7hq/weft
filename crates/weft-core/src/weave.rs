@@ -24,6 +24,17 @@ impl Folder {
         self.agents.iter().find(|a| a.is_lead())
     }
 
+    /// The agent that changes the team from what went wrong; none in a team
+    /// without one.
+    pub fn coach(&self) -> Option<&Agent> {
+        self.agents.iter().find(|a| a.role == Some(Role::Coach))
+    }
+
+    /// The agents the lead sends steps to: neither the lead nor the coach.
+    pub fn takers(&self) -> impl Iterator<Item = &Agent> {
+        self.agents.iter().filter(|a| a.role.is_none())
+    }
+
     /// A run whose steps went to `agents` ends done at the lead's ready, with
     /// nothing to review: every one of them is an agent of the team that
     /// changes nothing. A run of no steps proves nothing, so it waits.
@@ -58,10 +69,6 @@ pub struct Team {
     /// The run's Eval starts on its own once the lead says it is ready.
     #[serde(default)]
     pub auto_eval: bool,
-    /// A proposal after a Seal is applied by Weft; off, it waits for the
-    /// person's Accept.
-    #[serde(default = "yes")]
-    pub learn: bool,
     /// The coach changes the team on its own, after a Seal or once enough
     /// went wrong; off, its change waits for the person's Save.
     #[serde(default)]
@@ -1146,7 +1153,7 @@ mod tests {
     /// A team's steps name its agents once each; a plain name follows the
     /// step before it, `after` names earlier steps (a list waits for all of
     /// them), `back` an earlier step; settings default to the person's
-    /// Eval and Seal and to learning.
+    /// Eval and Seal, and the coach off.
     #[test]
     fn steps_wait_for_earlier_steps_only_and_name_each_agent_once() {
         let worker = |name: &str, extra: &str| {
@@ -1186,7 +1193,7 @@ mod tests {
             ]
         );
         let t = &folder.team;
-        assert_eq!((t.auto_eval, t.learn), (true, true));
+        assert_eq!((t.auto_eval, t.auto_coach), (true, false));
 
         for (steps, says) in [
             ("steps: [scout, lead]\n", "'lead', which is no agent of this team that takes steps"),

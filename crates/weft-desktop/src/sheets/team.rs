@@ -502,7 +502,7 @@ fn item_body(props: &SheetProps, r: &Row) -> Element {
 }
 
 /// A team's Settings (card 20.11): whether its run's Eval starts on its
-/// own, and whether it learns from Seals. A switch says the team's own
+/// own, and whether its coach changes it on its own. A switch says the team's own
 /// setting; a click sets it the other way.
 pub(super) fn render_settings(props: &SheetProps, project: &Path, weave: &str) -> Element {
     let page = div()
@@ -552,8 +552,8 @@ pub(super) fn render_settings(props: &SheetProps, project: &Path, weave: &str) -
         ))
         .child(eyebrow(word("team.learning"), 20))
         .child(switch(
-            TeamSetting::Learn,
-            team.learn,
+            TeamSetting::AutoCoach,
+            team.auto_coach,
             word("team.learn"),
             word("team.learn_about"),
         ));

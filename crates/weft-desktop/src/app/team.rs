@@ -186,12 +186,13 @@ impl WeftDesktopApp {
             TeamAct::Switch(setting) => {
                 let Some((root, name)) = self.team_open() else { return };
                 let Some(team) = self.team_model(&root, &name) else { return };
-                let (auto_eval, learn) = match setting {
+                let (auto_eval, auto_coach) = match setting {
                     TeamSetting::AutoEval => (Some(!team.auto_eval), None),
-                    TeamSetting::Learn => (None, Some(!team.learn)),
+                    TeamSetting::AutoCoach => (None, Some(!team.auto_coach)),
                 };
                 let folder = Self::folder(&root);
-                let verb = WeaveVerb::Settings { folder, name: name.clone(), auto_eval, learn };
+                let verb =
+                    WeaveVerb::Settings { folder, name: name.clone(), auto_eval, auto_coach };
                 self.weave_verb(&root, &name, verb);
             }
             TeamAct::Delete => {

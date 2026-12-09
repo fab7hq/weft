@@ -33,9 +33,10 @@ pub fn run(args: &[String], at: &Where, here: &Path, out: &mut impl Write) -> i3
 }
 
 const USAGE: &str = "weft ask <agent> [--from SRC] [--after ITEM [--build PLAN]] [TEXT] | \
-                     weft unask STEP | weft wake ITEM HH:MM|30m TEXT | weft ready --item ITEM TEXT | \
-                     weft propose --file DIFF | \
-                     weft weave [--item ITEM | --step STEP | making | \
+                     weft unask STEP | weft wake ITEM HH:MM|30m TEXT | \
+                     weft ready --item ITEM [--not-done] TEXT | \
+                     weft weave [--item ITEM | --step STEP | making | coach NAME | \
+                     learned [--weft] TEXT | \
                      start|stop|check|test|status NAME | new NAME [--template T | --self] [--yes]]";
 
 fn usage() -> (String, String) {
@@ -75,13 +76,23 @@ fn parse(args: &[String], here: &Path) -> Result<WeaveVerb, (String, String)> {
             text: text(rest).ok_or_else(usage)?,
         },
         ["ready", "--item", item, rest @ ..] => {
-            WeaveVerb::Ready { item: item.to_string(), text: text(rest).ok_or_else(usage)? }
-        }
-        ["propose", "--file", file] => {
-            let read = std::fs::read_to_string(here.join(file));
-            WeaveVerb::Propose {
-                diff: read.map_err(|e| ("unreadable".to_string(), format!("{file}: {e}")))?,
+            let (not_done, rest) = match rest {
+                ["--not-done", rest @ ..] => (true, rest),
+                rest => (false, rest),
+            };
+            WeaveVerb::Ready {
+                item: item.to_string(),
+                text: text(rest).ok_or_else(usage)?,
+                not_done,
             }
+        }
+        ["weave", "coach", name] => WeaveVerb::Coach { name: name.to_string() },
+        ["weave", "learned", rest @ ..] => {
+            let (weft, rest) = match rest {
+                ["--weft", rest @ ..] => (true, rest),
+                rest => (false, rest),
+            };
+            WeaveVerb::Learned { text: text(rest).ok_or_else(usage)?, weft }
         }
         ["weave"] => WeaveVerb::State { item: None, step: None },
         ["weave", "--item", item] => WeaveVerb::State { item: Some(item.to_string()), step: None },
@@ -184,7 +195,19 @@ mod tests {
         let status = parsed(&["weave", "status", "demo"]);
         assert_eq!(status, Ok(WeaveVerb::Status { folder: "/work".into(), name: "demo".into() }));
         let ready = parsed(&["ready", "--item", "ask_1", "Done."]);
-        assert_eq!(ready, Ok(WeaveVerb::Ready { item: "ask_1".into(), text: "Done.".into() }));
+        let want = WeaveVerb::Ready { item: "ask_1".into(), text: "Done.".into(), not_done: false };
+        assert_eq!(ready, Ok(want));
+        let gave_up = parsed(&["ready", "--item", "ask_1", "--not-done", "No", "access."]);
+        let want =
+            WeaveVerb::Ready { item: "ask_1".into(), text: "No access.".into(), not_done: true };
+        assert_eq!(gave_up, Ok(want));
+        let coach = parsed(&["weave", "coach", "demo"]);
+        assert_eq!(coach, Ok(WeaveVerb::Coach { name: "demo".into() }));
+        let learned = parsed(&["weave", "learned", "helper", "replies", "in", "a", "line"]);
+        let want = WeaveVerb::Learned { text: "helper replies in a line".into(), weft: false };
+        assert_eq!(learned, Ok(want));
+        let issue = parsed(&["weave", "learned", "--weft", "a", "report", "came", "late"]);
+        assert_eq!(issue, Ok(WeaveVerb::Learned { text: "a report came late".into(), weft: true }));
         let unask = parsed(&["unask", "demo/q-2"]);
         assert_eq!(unask, Ok(WeaveVerb::Unask { step: "demo/q-2".into() }));
         let wake = parsed(&["wake", "ask_1", "15:00", "Check", "the", "deploy."]);
@@ -206,6 +229,8 @@ mod tests {
             &["ask"],
             no_item,
             &["wake", "ask_1", "15:00"],
+            &["weave", "learned"],
+            &["weave", "learned", "--weft"],
         ] {
             assert_eq!(parsed(wrong), Err("usage".into()), "{wrong:?}");
         }

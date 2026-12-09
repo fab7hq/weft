@@ -519,8 +519,8 @@ pub enum TeamAct {
 pub enum TeamSetting {
     /// Its run's Eval starts on its own.
     AutoEval,
-    /// What a Seal teaches changes its agents.
-    Learn,
+    /// Its coach changes it on its own.
+    AutoCoach,
 }
 
 macro_rules! area {

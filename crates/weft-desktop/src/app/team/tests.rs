@@ -335,9 +335,9 @@ fn a_teams_work_in_the_tree_leads_with_how_it_stands_and_names_its_team() {
 }
 
 #[test]
-fn settings_switch_eval_on_its_own_and_learning_one_at_a_time() {
+fn settings_switch_eval_and_the_coach_on_their_own_one_at_a_time() {
     let mut team = delivery();
-    team["team"]["learn"] = json!(true);
+    team["team"]["auto_coach"] = json!(true);
     let (_tmp, mut app, mut wire) = with_teams(vec![team]);
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
     app.dispatch(TeamAct::Settings);
@@ -346,7 +346,7 @@ fn settings_switch_eval_on_its_own_and_learning_one_at_a_time() {
     let shown = texts(page);
     assert!(shown.contains(&"delivery · Settings".to_string()), "{shown:?}");
     let switches: Vec<(&str, &str)> =
-        ["setting Eval the run on its own", "setting Learn from your Seals"]
+        ["setting Eval the run on its own", "setting Coach the team on its own"]
             .into_iter()
             .map(|name| {
                 let s = layer(page, name).expect(name);
@@ -356,7 +356,7 @@ fn settings_switch_eval_on_its_own_and_learning_one_at_a_time() {
             .collect();
     assert_eq!(
         switches,
-        [("setting Eval the run on its own", "off"), ("setting Learn from your Seals", "on")]
+        [("setting Eval the run on its own", "off"), ("setting Coach the team on its own", "on")]
     );
     assert!(
         layer(&el, "row team delivery")
@@ -373,14 +373,14 @@ fn settings_switch_eval_on_its_own_and_learning_one_at_a_time() {
             folder: folder(),
             name: name.clone(),
             auto_eval: Some(true),
-            learn: None
+            auto_coach: None
         }
     );
-    app.dispatch(TeamAct::Switch(TeamSetting::Learn));
+    app.dispatch(TeamAct::Switch(TeamSetting::AutoCoach));
     let (_, verb) = weave_call(&mut wire);
     assert_eq!(
         verb,
-        WeaveVerb::Settings { folder: folder(), name, auto_eval: None, learn: Some(false) }
+        WeaveVerb::Settings { folder: folder(), name, auto_eval: None, auto_coach: Some(false) }
     );
 
     // Back is the team's page.

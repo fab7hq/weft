@@ -363,7 +363,7 @@ fn team_json(t: &weft_core::weave::Team) -> Value {
                       "silent_after": duration(l.silent_after)},
            "steps": t.steps().iter().map(|s| json!({"agent": s.agent, "after": s.after,
                     "for_each": s.for_each, "back": s.back})).collect::<Vec<_>>(),
-           "auto_eval": t.auto_eval, "learn": t.learn,
+           "auto_eval": t.auto_eval, "auto_coach": t.auto_coach,
            "body": t.body})
 }
 
@@ -378,11 +378,16 @@ fn agent_json(harnesses: &weft_core::harness::Harnesses, a: &Agent) -> Value {
         Route::Goal => "goal",
         Route::Plan => "plan",
     });
-    json!({"name": a.name, "role": a.is_lead().then_some("lead"), "does": a.does, "file": file,
+    let role = a.role.map(|r| match r {
+        weft_core::weave::Role::Lead => "lead",
+        weft_core::weave::Role::Coach => "coach",
+    });
+    json!({"name": a.name, "role": role, "does": a.does, "file": file,
            "input": {"skills": a.input.skills, "tools": a.input.tools, "mcp": a.input.mcp},
            "execution": {"harness": e.harness, "title": title, "model": e.model,
                          "effort": e.effort, "route": route, "repos": e.repos,
-                         "needs_me": e.needs_me},
+                         "needs_me": e.needs_me,
+                         "changes": e.read_only.then_some("nothing")},
            "output": {"expect": a.output.expect}, "body": a.body})
 }
 

@@ -1257,7 +1257,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.auto_eval", "Eval the run on its own"),
     ("team.auto_eval_about", "When a run ends, its Eval starts without you"),
     ("team.learning", "LEARNING"),
-    ("team.learn", "Learn from your Seals"),
+    ("team.learn", "Coach the team on its own"),
     ("team.held", "held"),
     ("team.held_need_n", "held · {n} need you"),
     ("team.stopping", "stopping"),
@@ -1278,7 +1278,8 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.day_sun", "Sun"),
     (
         "team.learn_about",
-        "What a Seal teaches changes the team's agents; WORK says what it learned",
+        "After each Seal, or when work goes wrong three times, the coach changes the team \
+         without you; one change an hour at most, six a day",
     ),
 ];
 

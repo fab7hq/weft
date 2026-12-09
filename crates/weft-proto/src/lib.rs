@@ -251,13 +251,18 @@ pub enum WeaveVerb {
     Unask { step: String },
     /// Type `text` to the lead at `at` ("HH:MM" or a duration), about `item`.
     Wake { item: String, at: String, text: String },
-    /// The item is ready for the person.
-    Ready { item: String, text: String },
+    /// The item is ready for the person; `not_done`, it ends without what
+    /// it was for, and that is noted as something that went wrong.
+    Ready { item: String, text: String, not_done: bool },
     /// The weave's state; an item's steps; a step's whole last reply.
     State { item: Option<String>, step: Option<String> },
-    /// A change to the weave's own files, as a unified diff, in the turn
-    /// weftd gave the lead after a Seal.
-    Propose { diff: String },
+    /// What the team's coach reads for its round: what went wrong since its
+    /// last round, the Seals and Evals, and its earlier changes.
+    Coach { name: String },
+    /// The coach's change to the team's folder is made: `text`, in one line,
+    /// what it changes. With `weft`, `text` is a defect of Weft's own, noted
+    /// for the person, and no change.
+    Learned { text: String, weft: bool },
     /// Run the weave's lead, in the project whose root holds `folder`.
     Start { folder: String, name: String },
     /// Stop the weave's lead.
@@ -276,9 +281,9 @@ pub enum WeaveVerb {
     /// with it. Never from a pane.
     Save { folder: String, name: String, file: String, text: String, base: Option<String> },
     /// The person's settings of a team, in its `team.md`: whether its run's
-    /// Eval starts on its own, and whether it learns from Seals.
+    /// Eval starts on its own, and whether its coach changes it on its own.
     /// Each one named is set; never from a pane.
-    Settings { folder: String, name: String, auto_eval: Option<bool>, learn: Option<bool> },
+    Settings { folder: String, name: String, auto_eval: Option<bool>, auto_coach: Option<bool> },
     /// The person's agent on `harness`, in a new pane with the `weave` skill,
     /// to make a new team, or to change the one `name` names. Never from a
     /// pane.
@@ -305,9 +310,14 @@ impl WeaveVerb {
             WeaveVerb::Wake { item, at, text } => {
                 json!({"verb": "wake", "item": item, "at": at, "text": text})
             }
-            WeaveVerb::Ready { item, text } => json!({"verb": "ready", "item": item, "text": text}),
+            WeaveVerb::Ready { item, text, not_done } => {
+                json!({"verb": "ready", "item": item, "text": text, "not_done": not_done})
+            }
             WeaveVerb::State { item, step } => json!({"verb": "state", "item": item, "step": step}),
-            WeaveVerb::Propose { diff } => json!({"verb": "propose", "diff": diff}),
+            WeaveVerb::Coach { name } => json!({"verb": "coach", "name": name}),
+            WeaveVerb::Learned { text, weft } => {
+                json!({"verb": "learned", "text": text, "weft": weft})
+            }
             WeaveVerb::Start { folder, name } => {
                 json!({"verb": "start", "folder": folder, "name": name})
             }
@@ -325,9 +335,9 @@ impl WeaveVerb {
                 "write": write}),
             WeaveVerb::Save { folder, name, file, text, base } => json!({"verb": "save",
                 "folder": folder, "name": name, "file": file, "text": text, "base": base}),
-            WeaveVerb::Settings { folder, name, auto_eval, learn } => json!({
+            WeaveVerb::Settings { folder, name, auto_eval, auto_coach } => json!({
                 "verb": "settings", "folder": folder, "name": name, "auto_eval": auto_eval,
-                "learn": learn}),
+                "auto_coach": auto_coach}),
             WeaveVerb::Make { folder, harness, name } => {
                 json!({"verb": "make", "folder": folder, "harness": harness, "name": name})
             }
@@ -357,9 +367,17 @@ impl WeaveVerb {
             },
             "unask" => WeaveVerb::Unask { step: s("step")? },
             "wake" => WeaveVerb::Wake { item: s("item")?, at: s("at")?, text: s("text")? },
-            "ready" => WeaveVerb::Ready { item: s("item")?, text: s("text")? },
+            "ready" => WeaveVerb::Ready {
+                item: s("item")?,
+                text: s("text")?,
+                not_done: p.get("not_done").and_then(Value::as_bool).unwrap_or(false),
+            },
             "state" => WeaveVerb::State { item: s("item"), step: s("step") },
-            "propose" => WeaveVerb::Propose { diff: s("diff")? },
+            "coach" => WeaveVerb::Coach { name: s("name")? },
+            "learned" => WeaveVerb::Learned {
+                text: s("text")?,
+                weft: p.get("weft").and_then(Value::as_bool).unwrap_or(false),
+            },
             "start" => WeaveVerb::Start { folder: s("folder")?, name: s("name")? },
             "stop" => WeaveVerb::Stop { folder: s("folder")?, name: s("name")? },
             "check" => WeaveVerb::Check { folder: s("folder")?, name: s("name")? },
@@ -384,7 +402,7 @@ impl WeaveVerb {
                     folder: s("folder")?,
                     name: s("name")?,
                     auto_eval: b("auto_eval"),
-                    learn: b("learn"),
+                    auto_coach: b("auto_coach"),
                 }
             }
             "make" => {
@@ -1528,7 +1546,11 @@ mod tests {
             Call::Weave {
                 pane: Some(2),
                 token: Some("t0k".into()),
-                verb: WeaveVerb::Ready { item: "ask_1".into(), text: "done".into() },
+                verb: WeaveVerb::Ready {
+                    item: "ask_1".into(),
+                    text: "done".into(),
+                    not_done: true,
+                },
             },
             Call::Weave {
                 pane: Some(2),
@@ -1547,7 +1569,12 @@ mod tests {
             Call::Weave {
                 pane: Some(2),
                 token: Some("t0k".into()),
-                verb: WeaveVerb::Propose { diff: "--- a/x\n+++ b/x\n".into() },
+                verb: WeaveVerb::Learned { text: "pricer cites its source".into(), weft: false },
+            },
+            Call::Weave {
+                pane: Some(5),
+                token: Some("t0k".into()),
+                verb: WeaveVerb::Coach { name: "research".into() },
             },
             Call::Weave {
                 pane: Some(2),

@@ -232,9 +232,9 @@ pub struct Team {
     pub starts: Vec<Start>,
     pub rows: Rows,
     pub work: Vec<Work>,
-    /// Its settings: its run's Eval on its own, learning from Seals.
+    /// Its settings: its run's Eval on its own, its coach on its own.
     pub auto_eval: bool,
-    pub learn: bool,
+    pub auto_coach: bool,
 }
 
 /// A team's name as the screens say it: `release-notes` is "release notes".
@@ -629,7 +629,7 @@ impl Team {
             rows,
             work,
             auto_eval: team["auto_eval"] == true,
-            learn: team["learn"] == true,
+            auto_coach: team["auto_coach"] == true,
         }
     }
 }
@@ -945,7 +945,7 @@ mod tests {
                      "steps": [{"agent": "builder", "after": []},
                                {"agent": "reviewer", "after": ["builder"], "back": "builder"},
                                {"agent": "promoter", "after": ["reviewer"]}],
-                     "auto_eval": true, "learn": true,
+                     "auto_eval": true, "auto_coach": true,
                      "limits": {"silent_after": "10m"}},
             "agents": [
                 {"name": "lead", "role": "lead", "state": "working", "panes": [1],
@@ -1060,7 +1060,7 @@ mod tests {
             team.needs_you[1].text, "Promote the PROD stop fix\nto PROD.",
             "Edit starts from all of it"
         );
-        assert!(team.auto_eval && team.learn);
+        assert!(team.auto_eval && team.auto_coach);
         // Every card can go unanswered: Dismiss all takes them, never a step
         // waiting for its Send or a change offered, which have their Drop.
         assert!(team.dismiss_all);
