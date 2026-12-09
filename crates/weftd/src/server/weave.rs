@@ -6018,6 +6018,20 @@ mod tests {
         let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
         let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "First.");
+        let prompt =
+            std::fs::read_to_string(d.root.join(format!(".fab7/rf/asks/{item}/prompt.txt")))
+                .unwrap();
+        let received = |d: &mut Daemon| {
+            d.signal(weft_core::signal::Sent {
+                forward: Some("prompt".into()),
+                prompt: Some(prompt.trim_end().into()),
+                ..d.hook(helper, "helper-0", "working")
+            });
+            until("received as the step", || {
+                d.state()["items"][&item]["steps"][0]["state"] == "delivered"
+            });
+        };
+        received(&mut d);
         let fail = |d: &mut Daemon| {
             d.signal(weft_core::signal::Sent {
                 outcome: Some("failed".into()),
@@ -6034,6 +6048,7 @@ mod tests {
             t.matches("First.").count() >= 2
         });
         until("typed again", || d.state()["items"][&item]["steps"][0]["state"] != "failed");
+        received(&mut d);
         fail(&mut d);
         until("held again", || d.state()["held"] == true);
         d.call(act("weave.resume", &"demo".into(), None)).unwrap();

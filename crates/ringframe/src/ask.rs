@@ -309,6 +309,27 @@ pub fn submission_as(
     )?))
 }
 
+/// The Ask whose prompt, already observed submitted, this is again: one
+/// typed a second time, as after a failed turn. Nothing is recorded.
+pub fn observed_again(
+    ws: &Workspace,
+    host: &str,
+    sha256: &str,
+) -> Result<Option<String>, AskError> {
+    let mut hits: Vec<String> = Vec::new();
+    for (ask_id, v) in by_id(ws)? {
+        let Some(compiled) = &v.compiled else { continue };
+        if !v.submissions.iter().any(|s| s["data"]["state"] == "observed") {
+            continue;
+        }
+        // An Ask whose prompt can no longer be read is no Ask's prompt again.
+        if prompt_match(ws, &compiled["data"], sha256, host).ok().flatten().is_some() {
+            hits.push(ask_id);
+        }
+    }
+    Ok(if hits.len() == 1 { hits.pop() } else { None })
+}
+
 fn prompt_match(
     ws: &Workspace,
     compiled: &Value,

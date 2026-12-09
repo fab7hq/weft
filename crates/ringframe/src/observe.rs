@@ -38,8 +38,18 @@ pub fn prompt(
         let inner = crate::digest::sha256_bytes(inner.as_bytes());
         sub = ask::submission_as(ws, host, session, &inner, by, Some("host_paste_unwrapped"))?;
     }
-    if let Some(s) = sub {
-        out["submission"] = s;
+    match sub {
+        Some(s) => out["submission"] = s,
+        // An Ask's prompt typed again: that Ask's, its submission already kept.
+        None => {
+            let inner = unwrapped(host, prompt).map(|p| crate::digest::sha256_bytes(p.as_bytes()));
+            for sha in std::iter::once(sha.to_string()).chain(inner) {
+                if let Some(id) = ask::observed_again(ws, host, &sha)? {
+                    out["again"] = id.into();
+                    break;
+                }
+            }
+        }
     }
     Ok(out)
 }
@@ -67,7 +77,13 @@ pub fn layered(
         let sha = crate::digest::sha256_bytes(other.as_bytes());
         if let Some(s) = ask::submission_from_capture(ws, host, session, &sha, by)? {
             out["submission"] = s;
+            out["again"] = Value::Null;
             break;
+        }
+        if out["again"].is_null()
+            && let Some(id) = ask::observed_again(ws, host, &sha)?
+        {
+            out["again"] = id.into();
         }
     }
     Ok(out)
@@ -201,6 +217,23 @@ mod tests {
             let sub = events(ws).into_iter().find(|e| e["type"] == "ask.submission").unwrap();
             assert_eq!(sub["data"]["state"], "observed");
             assert_eq!(sub["data"]["observed_by"], "weft");
+        });
+    }
+
+    /// An Ask's prompt typed again, as after a failed turn, is that Ask's
+    /// prompt `again`: its one submission stays the first.
+    #[test]
+    fn an_asks_prompt_typed_again_is_that_ask_again() {
+        bench(|ws| {
+            let ask = confirm_ask(ws, b"Fix login.\n");
+            prompt(ws, "weft", "claude-code", "s1", &typed(ws, &ask), None).unwrap();
+            let out = prompt(ws, "weft", "claude-code", "s1", &typed(ws, &ask), None).unwrap();
+            assert!(out["submission"].is_null());
+            assert_eq!(out["again"], ask["ask_id"]);
+            let subs = events(ws).into_iter().filter(|e| e["type"] == "ask.submission").count();
+            assert_eq!(subs, 1);
+            let other = prompt(ws, "weft", "claude-code", "s1", "hello", None).unwrap();
+            assert!(other["again"].is_null());
         });
     }
 

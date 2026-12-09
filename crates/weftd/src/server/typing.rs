@@ -300,8 +300,10 @@ fn only_one(waiting: &[u32], fresh: &dyn Fn(u32) -> bool) -> Option<u32> {
 /// Whether RingFrame's answer to a received prompt says it is this Ask's
 /// submission: the one comparison is RingFrame's (`observe prompt`), with
 /// its allowances; Weft compares no bytes.
+/// The prompt received is the Ask's: its submission, or, typed again after a
+/// failed turn, its prompt again.
 fn is_the_ask(answer: &serde_json::Value, ask: &str) -> bool {
-    answer["submission"]["ask_id"].as_str() == Some(ask)
+    answer["submission"]["ask_id"].as_str() == Some(ask) || answer["again"].as_str() == Some(ask)
 }
 
 /// Where a send goes instead of the agent it was staged for.
@@ -941,6 +943,16 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A step typed again after its turn failed is received as that step.
+    #[test]
+    fn an_asks_prompt_again_is_the_ask() {
+        let again = serde_json::json!({"recorded": true, "submission": null, "again": "ask_1"});
+        assert!(is_the_ask(&again, "ask_1"));
+        assert!(!is_the_ask(&again, "ask_2"));
+        let first = serde_json::json!({"submission": {"ask_id": "ask_1"}});
+        assert!(is_the_ask(&first, "ask_1"));
+    }
 
     /// A prompt an agent took shows on its screen, wrapped or not; one a
     /// dialog swallowed does not.
