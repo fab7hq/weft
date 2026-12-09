@@ -743,7 +743,7 @@ fn render_section_header(layer: &str, title: &str) -> Element {
 }
 
 /// A team's row: ● working or testing, ■ waiting for the person (its lead
-/// gone), ○ stopped or a draft; then a draft or its test round, how many
+/// gone, or held), ◌ stopping, ○ stopped or a draft; then a draft or its test round, how many
 /// things need the person, or how it stands.
 fn render_team_row(
     project: &Path,
@@ -763,10 +763,10 @@ fn render_team_row(
     let (said, said_colour) = match (team.needs, team.running) {
         _ if team.draft && !trial => (words::word("team.draft").to_string(), palette::DIM),
         _ if trial => (words::word("team.testing").to_string(), palette::DIM),
+        (n, _) if n > 0 => (format!("■ {n}"), palette::AMBER),
         _ if team.standing == Standing::Stopping => {
             (words::word("team.stopping").to_string(), palette::DIM)
         }
-        (n, _) if n > 0 => (format!("■ {n}"), palette::AMBER),
         _ if changing => (words::word("team.changing").to_string(), palette::DIM),
         (_, true) => (
             words::word("team.working").to_string(),
@@ -1103,6 +1103,8 @@ fn render_work_row(
     };
     let mark = of_team.map(|(_, work)| match work.tone {
         crate::team::Tone::Amber => ("■", palette::AMBER),
+        // It waits on its own until a set time.
+        crate::team::Tone::Orange => ("◆", palette::ORANGE),
         // Its team stopped before it was ready, or the person read what it
         // waits for.
         crate::team::Tone::Faint => ("○", palette::DIM),
