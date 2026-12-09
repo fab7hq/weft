@@ -61,6 +61,12 @@ pub(super) struct Running {
     /// Agent panes closed for being idle, with their harness and session: a
     /// later step on their item resumes it.
     pub closed_idle: Vec<(u32, String, String)>,
+    /// Agent panes started under a prompt a change replaced: each closes
+    /// once its step reports.
+    pub stale: Vec<u32>,
+    /// A change replaced the lead's prompt: a new lead takes over at its
+    /// next idle.
+    pub replace_lead: bool,
     /// When each of its triggers (`on`) is next due, in milliseconds.
     pub next: Vec<Option<i64>>,
     /// Each item's agent panes restarted after an exit, and the lead's.
@@ -1027,6 +1033,8 @@ impl Session {
             idle: Vec::new(),
             typed_in: Vec::new(),
             closed_idle: Vec::new(),
+            stale: Vec::new(),
+            replace_lead: false,
             cards_made,
             heals: Default::default(),
             lead_heals: 0,
@@ -1379,8 +1387,15 @@ impl Session {
         };
         append_mail(&p.root, &running.name, &mail);
         running.mail.push(mail);
-        running.idle.push((pane, std::time::Instant::now()));
+        let stale = running.stale.contains(&pane);
+        match stale {
+            true => running.stale.retain(|p| *p != pane),
+            false => running.idle.push((pane, std::time::Instant::now())),
+        }
         keep(&p.root, running);
+        if stale {
+            self.close(at, pane);
+        }
         if let Some((item, said)) = done {
             let _ = self.ready((at, weave), &item, said);
         }
@@ -1649,13 +1664,14 @@ impl Session {
             let words = (&item[..], true);
             if let Ok(folder) = commit_proposal(&p.root, &running.folder, &diff, words, &harnesses)
             {
-                running.folder = folder;
+                let old = std::mem::replace(&mut running.folder, folder);
                 if let Some(i) = running.items.iter_mut().find(|i| i.id == item) {
                     i.learned = learned_of(&diff);
                 }
                 keep(&p.root, running);
                 let name = running.name.clone();
                 self.read_weave(at, &name);
+                self.reload(at, weave, &old);
                 return Answer::Ok(serde_json::json!({"learned": true}));
             }
         }
@@ -1682,12 +1698,13 @@ impl Session {
         };
         let p = &mut self.projects[at];
         let running = &mut p.weaves[weave];
+        let mut old = None;
         if act == "weave.accept" {
             let diff = running.cards[i]["diff"].as_str().unwrap_or_default().to_string();
             let item = running.cards[i]["item"].as_str().unwrap_or_default().to_string();
             let harnesses: Vec<String> = p.harnesses.iter().map(|h| h.name.clone()).collect();
             match commit_proposal(&p.root, &running.folder, &diff, (&item, false), &harnesses) {
-                Ok(folder) => running.folder = folder,
+                Ok(folder) => old = Some(std::mem::replace(&mut running.folder, folder)),
                 Err((code, why)) => return Answer::No(code, why),
             }
         }
@@ -1695,6 +1712,9 @@ impl Session {
         keep(&p.root, running);
         let name = running.name.clone();
         self.read_weave(at, &name);
+        if let Some(old) = old {
+            self.reload(at, weave, &old);
+        }
         Answer::nothing()
     }
 
@@ -1879,10 +1899,17 @@ impl Session {
             return;
         };
         running.lead_heals += 1;
+        self.type_new_lead(at, weave, pane, "You were restarted.");
+    }
+
+    /// A new lead's pane, typed its playbook and the weave's state.
+    fn type_new_lead(&mut self, at: usize, weave: usize, pane: u32, why: &str) {
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
         let snapshot = serde_json::to_string_pretty(&state_value(&running.name, Some(running)))
             .unwrap_or_default();
         let prompt = format!(
-            "{}\n\nYou were restarted. The weave's state now (weft weave):\n{snapshot}",
+            "{}\n\n{why} The weave's state now (weft weave):\n{snapshot}",
             lead_prompt(&running.folder)
         );
         (running.lead, running.prompt, running.received, running.batch) =
@@ -1890,6 +1917,57 @@ impl Session {
         let name = running.name.clone();
         keep(&p.root, running);
         self.type_it(at, typed_into(pane, &name, &prompt), Typing::Started);
+    }
+
+    /// The lead is idle and a change replaced its prompt: a new lead takes
+    /// over, and the old one's pane closes. It holds no work: the weave's
+    /// state is all a lead knows.
+    fn replace_lead(&mut self, at: usize, weave: usize, old: u32) {
+        let running = &self.projects[at].weaves[weave];
+        let Some(harness) = running.folder.lead().map(|l| l.execution.harness.clone()) else {
+            return;
+        };
+        let started = self.start_for(NOBODY.0, at, &harness);
+        let running = &mut self.projects[at].weaves[weave];
+        running.replace_lead = false;
+        // Not started: the old lead goes on, its mail with it.
+        let Some(pane) = started else { return self.deliver(at, weave) };
+        running.waiting = None;
+        self.type_new_lead(at, weave, pane, "The team was changed.");
+        self.close(at, old);
+    }
+
+    /// A change to a running team's folder (a Save, an applied proposal)
+    /// reloads it: the lead is replaced at its next idle when its prompt
+    /// changed; an agent's pane whose prompt changed closes after its step,
+    /// at once when idle, and is never resumed; the queue is looked at again.
+    fn reload(&mut self, at: usize, weave: usize, old: &Folder) {
+        let running = &mut self.projects[at].weaves[weave];
+        let new = &running.folder;
+        running.replace_lead |= running.lead.is_some() && lead_prompt(old) != lead_prompt(new);
+        let agent = |f: &'_ Folder, name: &str| f.agents.iter().find(|a| a.name == name).cloned();
+        let changed =
+            |name: &str| need_of(old) != need_of(new) || agent(old, name) != agent(new, name);
+        let (mut closing, mut theirs) = (Vec::new(), Vec::new());
+        for item in &running.items {
+            for step in item.steps.iter().filter(|s| changed(&s.agent)) {
+                let pane = step.pane;
+                theirs.push(pane);
+                if running.idle.iter().any(|(p, _)| *p == pane) {
+                    closing.push(pane);
+                } else if !ended(step) && !running.stale.contains(&pane) {
+                    running.stale.push(pane);
+                }
+            }
+        }
+        running.idle.retain(|(p, _)| !closing.contains(p));
+        running.closed_idle.retain(|(p, ..)| !theirs.contains(p));
+        keep(&self.projects[at].root, &self.projects[at].weaves[weave]);
+        for pane in closing {
+            self.close(at, pane);
+        }
+        self.start_queued(at, weave);
+        self.deliver(at, weave);
     }
 
     /// Tell the project's clients each weave whose view changed, and each
@@ -2114,16 +2192,15 @@ impl Session {
             return Answer::No("not_written", format!("{}: {e}", path.display()));
         }
         let p = &mut self.projects[at];
-        if let Some(running) = p.weaves.iter_mut().find(|w| w.name == name) {
+        if let Some(weave) = p.weaves.iter().position(|w| w.name == name) {
+            let running = &mut p.weaves[weave];
             // Triggers that changed start their periods again.
             if running.folder.team.on != read.team.on {
                 (running.next, running.last, running.failing) = Default::default();
             }
-            running.folder = read;
+            let old = std::mem::replace(&mut running.folder, read);
             keep(&p.root, running);
-        }
-        if let Some(weave) = self.projects[at].weaves.iter().position(|w| w.name == name) {
-            self.start_queued(at, weave);
+            self.reload(at, weave, &old);
         }
         self.read_weave(at, name);
         self.tell_weaves(at);
@@ -2190,6 +2267,12 @@ impl Session {
             return;
         }
         let Some(lead) = running.lead else { return self.propose_alone(at, weave) };
+        if running.replace_lead {
+            if self.may_type_on_own(at, weave, lead) {
+                self.replace_lead(at, weave, lead);
+            }
+            return;
+        }
         let queued: Vec<usize> =
             (0..running.mail.len()).filter(|i| running.mail[*i].state == "queued").collect();
         if queued.is_empty() || running.batch.is_some() || !self.may_type_on_own(at, weave, lead) {
@@ -4072,6 +4155,118 @@ mod tests {
             playbook,
             "the lead is not typed again"
         );
+    }
+
+    /// A saved change reloads the team: the lead is replaced at its next
+    /// idle with its playbook and the team's state, an agent's pane under the
+    /// old prompt closes after its step, and the next step opens a new one.
+    #[test]
+    fn a_saved_change_replaces_the_lead_at_its_idle_and_an_agents_pane_after_its_step() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        let playbook = d.typed(lead, "then wait for what wakes you.");
+        let working = weft_core::signal::Sent {
+            forward: Some("prompt".into()),
+            prompt: Some(playbook.trim().into()),
+            ..d.hook(lead, "lead-1", "working")
+        };
+        d.signal(working);
+        let ask = |text: &str| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: text.into(),
+            build: None,
+        };
+        let step = d.lead_verb(lead, ask("First.")).unwrap()["step"].as_str().unwrap().to_string();
+        let helper = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(helper, "First.");
+
+        let w = d.watcher();
+        let team = file(&w.opened["weaves"][0], "team.md")["hash"].clone();
+        let agent = file(&w.opened["weaves"][0], "agents/helper.md")["hash"].clone();
+        let twice = TEAM_MD.replace("reply OK.", "reply OK twice.");
+        assert_eq!(d.save("team.md", &twice, Some(&team)).unwrap()["saved"], true);
+        let terse = HELPER_MD.replace("Answer in one word.", "Answer in one short word.");
+        assert_eq!(d.save("agents/helper.md", &terse, Some(&agent)).unwrap()["saved"], true);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(d.state()["lead"]["pane"], lead, "a working lead is not replaced");
+        let open = |d: &Daemon, pane: u32| {
+            let panes = std::fs::read_to_string(d.root.join(".fab7/weft/panes.json")).unwrap();
+            let panes: serde_json::Value = serde_json::from_str(&panes).unwrap();
+            panes["panes"].as_array().unwrap().iter().any(|p| p["pane"] == pane)
+        };
+        assert!(open(&d, helper), "a working agent finishes its step");
+
+        let ended = weft_core::signal::Sent {
+            transcript: Some(d.transcript("helper-0", "First done.")),
+            ..d.hook(helper, "helper-0", "turn_ended")
+        };
+        d.signal(ended);
+        until("its pane closes after its step", || !open(&d, helper));
+
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        until("the lead is replaced at its idle", || d.state()["lead"]["pane"] != lead);
+        let new = d.state()["lead"]["pane"].as_u64().unwrap() as u32;
+        let told = d.typed(new, "then wait for what wakes you.");
+        assert!(told.contains("reply OK twice."), "its playbook as saved: {told}");
+        assert!(told.contains("The team was changed"), "and the team's state: {told}");
+        until("the old lead's pane closes", || !open(&d, lead));
+        let received = weft_core::signal::Sent {
+            forward: Some("prompt".into()),
+            prompt: Some(told.trim().into()),
+            ..d.hook(new, "lead-2", "working")
+        };
+        d.signal(received);
+        d.signal(d.hook(new, "lead-2", "turn_ended"));
+        assert!(d.typed(new, "First done.").contains("[weave demo]"), "the report reaches it");
+
+        let next = d.lead_verb(new, ask("Second.")).unwrap()["step"].as_str().unwrap().to_string();
+        let second = d.state()["items"][&next]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        assert_ne!(second, helper);
+        assert!(d.typed(second, "Second.").contains("Answer in one short word."));
+        let args = std::fs::read_to_string(d.dir.path().join(format!("args-{second}")));
+        let args = args.unwrap_or_default();
+        assert!(!args.contains("--resume"), "a new pane, not the old session: {args}");
+    }
+
+    #[test]
+    fn a_change_closes_an_idle_agents_pane_at_once_and_one_it_leaves_alone_stays() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let verb = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "First.".into(),
+            build: None,
+        };
+        let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
+        let helper = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(helper, "First.");
+        let ended = weft_core::signal::Sent {
+            transcript: Some(d.transcript("helper-0", "First done.")),
+            ..d.hook(helper, "helper-0", "turn_ended")
+        };
+        d.signal(ended);
+        until("reported", || d.mail_states().len() == 1);
+        let open = |d: &Daemon, pane: u32| {
+            let panes = std::fs::read_to_string(d.root.join(".fab7/weft/panes.json")).unwrap();
+            let panes: serde_json::Value = serde_json::from_str(&panes).unwrap();
+            panes["panes"].as_array().unwrap().iter().any(|p| p["pane"] == pane)
+        };
+        let w = d.watcher();
+        let lead_md = file(&w.opened["weaves"][0], "agents/lead.md")["hash"].clone();
+        let lead_words = LEAD_MD.replace("Say when it is done.", "Say when it is done, briefly.");
+        assert_eq!(d.save("agents/lead.md", &lead_words, Some(&lead_md)).unwrap()["saved"], true);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(open(&d, helper), "the helper's prompt did not change");
+
+        let agent = file(&w.opened["weaves"][0], "agents/helper.md")["hash"].clone();
+        let terse = HELPER_MD.replace("Answer in one word.", "Answer in one short word.");
+        assert_eq!(d.save("agents/helper.md", &terse, Some(&agent)).unwrap()["saved"], true);
+        until("an idle pane under the old prompt closes at once", || !open(&d, helper));
     }
 
     #[test]
