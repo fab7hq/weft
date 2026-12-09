@@ -1937,6 +1937,7 @@ impl Session {
         }
         if !running.coach.round {
             running.coach.due = Some(true);
+            keep(&self.projects[at].root, &self.projects[at].weaves[weave]);
         }
         self.coach_round(at, weave);
         let pane = self.projects[at].weaves[weave].coach.pane;
@@ -1973,6 +1974,7 @@ impl Session {
                     .sum();
                 if count >= FRICTION_ROUND {
                     running.coach.due = Some(false);
+                    keep(&p.root, running);
                 }
             }
             self.coach_round(at, weave);
@@ -7349,6 +7351,8 @@ mod tests {
         let later = Instant::now() + Duration::from_millis(1500);
         d.wait_for("a while", |_| Instant::now() > later);
         assert!(d.state()["coach"]["pane"].is_null(), "not while the lead works");
+        let kept = super::super::weave::kept_state(&d.root, "demo");
+        assert_eq!(kept["coach"]["due"], true, "kept while it waits: {kept}");
         d.signal(d.hook(lead, "lead-1", "turn_ended"));
         let coach = coach_pane(&mut d);
         d.wait_for("its round", |d| rounds(d, coach) == 1);
@@ -7530,10 +7534,13 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(d.lead_verb(lead, ask("nobody")), Err("unknown_agent".into()));
         }
+        d.wait_for("a round due", |d| d.state()["coach"]["due"] == false);
         let later = Instant::now() + Duration::from_millis(1500);
         d.wait_for("a while", |_| Instant::now() > later);
         assert_eq!(rounds(&d, coach), 1, "one change an hour");
         assert_eq!(d.state()["coach"]["round"], false);
+        let kept = super::super::weave::kept_state(&d.root, "demo");
+        assert_eq!(kept["coach"]["due"], false, "the round due is kept: {kept}");
         helper_says(&d, "Add an entry to CHANGES.md.\nOutside a round.\n");
         let outside = d.lead_verb(coach, learned("outside a round")).unwrap();
         assert!(outside["card"].is_string(), "outside a round it waits for Save: {outside}");
