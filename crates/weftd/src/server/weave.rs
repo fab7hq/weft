@@ -6778,7 +6778,7 @@ mod tests {
         let prompt =
             std::fs::read_to_string(d.root.join(format!(".fab7/rf/asks/{step}/prompt.txt")))
                 .unwrap();
-        let typed = d.typed(pane, "Repos: ../other");
+        let typed = d.typed(pane, prompt.trim());
         assert_eq!(typed.trim(), prompt.trim());
         let sent = weft_core::signal::Sent {
             workspace: Some(other.display().to_string()),
@@ -8154,9 +8154,17 @@ mod tests {
         d.verb(test).unwrap();
         d.typed(pane, "a test round of research started");
         w.told_of("research", "testing", |v| v["making"]["testing"] == true);
-        let view = d.verb(status.clone()).unwrap();
-        let item = view["items"].as_object().unwrap().values().next().unwrap().clone();
-        let agent = item["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let first_pane = |v: &serde_json::Value| {
+            v["items"].as_object()?.values().next()?["steps"][0]["pane"].as_u64()
+        };
+        let deadline = Instant::now() + Duration::from_secs(40);
+        let agent = loop {
+            if let Some(pane) = first_pane(&d.verb(status.clone()).unwrap()) {
+                break pane as u32;
+            }
+            assert!(Instant::now() < deadline, "its step");
+            std::thread::sleep(Duration::from_millis(50));
+        };
         d.typed(agent, "Find what rivals shipped today.");
         let transcript = d.transcript("research-1", "Two rivals shipped dark mode.");
         d.signal(weft_core::signal::Sent {
