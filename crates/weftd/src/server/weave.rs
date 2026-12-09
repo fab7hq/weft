@@ -2007,7 +2007,7 @@ impl Session {
         let name = running.name.clone();
         // The team as it is now is what the change is made on.
         let folder = format!(".fab7/weaves/{name}/");
-        let _ = git_in(&root, &["add", "-A", "--", &folder], None);
+        let _ = git_in(&root, &["add", "-A", "-f", "--", &folder], None);
         let message = format!("weave {name}: as it was before its coach's round");
         let _ = git_in(&root, &["commit", "-q", "-m", &message, "--", &folder], None);
         let c = &mut running.coach;
@@ -3004,14 +3004,15 @@ fn coach_words(name: &str) -> String {
 }
 
 /// The change made in the team's folder since its last commit, as a diff,
-/// and the folder put back as committed.
+/// and the folder put back as committed. The folder is wholly the team's, kept
+/// in git even where the home repo ignores `.fab7/`.
 fn take_change(root: &Path, name: &str) -> Result<String, String> {
     let folder = format!(".fab7/weaves/{name}/");
-    git_in(root, &["add", "-A", "--", &folder], None)?;
+    git_in(root, &["add", "-A", "-f", "--", &folder], None)?;
     let diff = git_in(root, &["diff", "--cached", "--", &folder], None);
     let _ = git_in(root, &["reset", "-q", "--", &folder], None);
     let _ = git_in(root, &["checkout", "-q", "--", &folder], None);
-    let _ = git_in(root, &["clean", "-fdq", "--", &folder], None);
+    let _ = git_in(root, &["clean", "-fdqx", "--", &folder], None);
     diff
 }
 
@@ -7273,6 +7274,31 @@ mod tests {
     /// what went wrong, and its change waits for Save, which commits it;
     /// Undo puts the team back. A change to the person's settings is put
     /// back and refused, and the second in a row goes on the bell.
+    /// A home repo that ignores `.fab7/` still keeps its teams: the coach's
+    /// change, a new file among them, is taken, put back, and saved.
+    #[test]
+    fn a_coach_s_change_lands_where_the_home_repo_ignores_fab7() {
+        let mut d = coached(TEAM_MD);
+        std::fs::write(d.root.join(".git/info/exclude"), ".fab7/\n").unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        d.call(act("weave.coach", &"demo".into(), None)).unwrap();
+        let coach = coach_pane(&mut d);
+        d.wait_for("its round", |d| rounds(d, coach) == 1);
+        let helper = helper_says(&d, "Reply in one line.\n");
+        let extra = d.root.join(".fab7/weaves/demo/notes.md");
+        std::fs::write(&extra, "What the team learned.\n").unwrap();
+        let line = "helper replies in one line";
+        let card = d.lead_verb(coach, learned(line)).unwrap()["card"].clone();
+        assert_eq!(read(&helper), HELPER_MD, "put back until Save");
+        assert!(!extra.exists(), "its new file put back too");
+        d.call(act("weave.accept", &card, None)).unwrap();
+        assert!(read(&helper).ends_with("Reply in one line.\n"));
+        assert!(extra.exists());
+        let files = git(&d.root, &["show", "--name-only", "--format=", "HEAD"]);
+        assert!(files.contains(".fab7/weaves/demo/notes.md"), "{files}");
+    }
+
     #[test]
     fn the_persons_coach_round_waits_for_the_leads_idle_and_its_change_for_save() {
         let mut d = coached(TEAM_MD);
