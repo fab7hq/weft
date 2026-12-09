@@ -200,6 +200,8 @@ pub(super) struct Item {
     /// What its lead last decided of it, in its own first line; in a team
     /// of one, what its agent said it decided.
     pub said: Option<String>,
+    /// When it was said ready or done, in milliseconds.
+    pub ready_at: Option<i64>,
 }
 
 pub(super) struct Step {
@@ -854,6 +856,7 @@ impl Session {
                     id: ask.clone(),
                     at: now_ms(),
                     learned: None,
+                    ready_at: None,
                     from,
                     steps: vec![step],
                     in_flight: 0,
@@ -975,6 +978,7 @@ impl Session {
         let found = &mut running.items[i];
         found.state = if done { "done" } else { "ready" };
         found.said = Some(said_of(&text));
+        found.ready_at = Some(now_ms());
         // A test round's work is the maker's to read, not the person's to seal.
         if running.trial {
             running.tested = true;
@@ -1566,8 +1570,7 @@ impl Session {
             kind: "report",
             state: "queued",
         };
-        append_mail(&p.root, &running.name, &mail);
-        running.mail.push(mail);
+        post(&p.root, running, mail);
         let stale = running.stale.contains(&pane);
         match stale {
             true => running.stale.retain(|p| *p != pane),
@@ -1874,17 +1877,13 @@ impl Session {
         }
         let name = running.name.clone();
         let diff = running.cards[i]["diff"].as_str().unwrap_or_default().to_string();
-        if let Err(why) = git_in(&p.root, &["apply", "-"], Some(&diff)) {
-            return Answer::No("does_not_apply", why);
-        }
         let harnesses: Vec<String> = p.harnesses.iter().map(|h| h.name.clone()).collect();
-        let folder = match read_folder(&p.root, &name, &harnesses) {
+        let folder = match apply_proposal(&p.root, &running.folder, &diff, &harnesses) {
             Ok(folder) => folder,
-            Err(why) => {
-                let _ = take_change(&p.root, &name);
-                return Answer::No("weave_unreadable", why);
-            }
+            Err((code, why)) => return Answer::No(code, why),
         };
+        // In the folder for the round, not staged: Save stages it again.
+        let _ = git_in(&p.root, &["reset", "-q", "--", &format!(".fab7/weaves/{name}/")], None);
         running.cards[i]["testing"] = true.into();
         keep(&p.root, running);
         let tester = running.coach.pane;
@@ -3149,16 +3148,15 @@ fn check_diff(diff: &str, name: &str) -> Result<(), (&'static str, String)> {
     }
 }
 
-/// Apply a change in the home repo and commit the weave's folder alone,
-/// failing closed: every path git reports must be the weave's, only its
-/// files may be staged, the folder must read, and the person's settings
-/// must read as before. Else nothing is left applied. What is checked is
-/// the files as applied, never the diff's own account of where it goes.
-fn commit_proposal(
+/// Apply a change in the home repo, staged, failing closed: every path git
+/// reports must be the weave's, only its plain text files may be staged, the
+/// folder must read, and the person's settings must read as before. Else
+/// nothing is left applied. What is checked is the files as applied, never
+/// the diff's own account of where it goes. Test and Save both go through it.
+fn apply_proposal(
     root: &Path,
     before: &Folder,
     diff: &str,
-    line: &str,
     harnesses: &[String],
 ) -> Result<Folder, (&'static str, String)> {
     let name = &before.team.name;
@@ -3199,10 +3197,25 @@ fn commit_proposal(
         let why = "you_decide, starts_work, needs_me, auto_eval and auto_coach are the person's";
         return Err(("the_persons_setting", why.into()));
     }
+    Ok(after)
+}
+
+/// Apply a change as [`apply_proposal`] does and commit the weave's folder
+/// alone.
+fn commit_proposal(
+    root: &Path,
+    before: &Folder,
+    diff: &str,
+    line: &str,
+    harnesses: &[String],
+) -> Result<Folder, (&'static str, String)> {
+    let after = apply_proposal(root, before, diff, harnesses)?;
+    let name = &before.team.name;
+    let folder = format!(".fab7/weaves/{name}/");
     let message = format!("weave {name}: {line}");
     if let Err(why) = git_in(root, &["commit", "-q", "-m", &message, "--", &folder], None) {
-        let _ = undo();
-        return Err(refused(why));
+        let _ = git_in(root, &["apply", "-R", "--index", "-"], Some(diff));
+        return Err(("does_not_apply", why));
     }
     Ok(after)
 }
@@ -3764,6 +3777,7 @@ fn restored(root: &Path, name: &str) -> Restored {
             id: id.clone(),
             at: i["at"].as_i64().unwrap_or_default(),
             learned: text(&i["learned"]),
+            ready_at: i["ready_at"].as_i64(),
             from: text(&i["from"]),
             steps: i["steps"]
                 .as_array()
@@ -3903,7 +3917,7 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
                 })
                 .collect();
             let item = serde_json::json!({"from": i.from, "state": i.state, "steps": steps,
-                                          "said": i.said, "at": i.at,
+                                          "said": i.said, "at": i.at, "ready_at": i.ready_at,
                                           "learned": i.learned, "by_person": i.by_person,
                                           "trial": i.trial});
             (i.id.clone(), item)
@@ -6306,6 +6320,7 @@ mod tests {
             id: "i1".into(),
             at: 0,
             learned: None,
+            ready_at: None,
             from: None,
             steps: vec![step("helper", 3), step("checker", 4)],
             in_flight: 0,
@@ -7512,6 +7527,7 @@ mod tests {
             let state = if not_done { "ready" } else { "done" };
             assert_eq!(said["state"], state, "{said}");
             assert_eq!(d.state()["items"][&item]["state"], state);
+            assert!(d.state()["items"][&item]["ready_at"].as_i64().is_some(), "when it was");
         }
         let state = d.state();
         assert_eq!(state["cards"], serde_json::json!([]), "nothing on the bell: {state}");
