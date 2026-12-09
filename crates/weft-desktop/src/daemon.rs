@@ -250,6 +250,10 @@ pub enum Then {
     Judges {
         eval: String,
     },
+    /// What a work changed in each repository, by its root Ask.
+    Changes {
+        unit: String,
+    },
     /// An Eval's view: its parts, steps and changes.
     EvalView {
         eval: String,
@@ -361,6 +365,7 @@ impl Then {
                 self,
                 Then::Judges { .. }
                     | Then::EvalView { .. }
+                    | Then::Changes { .. }
                     | Then::Window { .. }
                     | Then::Seal { .. }
                     | Then::Source { .. }

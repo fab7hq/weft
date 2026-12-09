@@ -77,11 +77,13 @@ impl WeftDesktopApp {
         runs.into_iter().nth(picked).map(|r| (project.clone(), r))
     }
 
-    /// The Eval of To review's run picked, read for its findings.
-    fn read_review_eval(&mut self) {
+    /// To review's run picked, read for what it changed and what its Eval
+    /// found.
+    fn read_review(&mut self) {
         let Some((project, run)) = self.review_picked() else { return };
-        let Some(eval) = run.eval.map(|j| j.eval) else { return };
-        if let Some(c) = self.client_mut(&project) {
+        let Some(c) = self.client_mut(&project) else { return };
+        let _ = c.read("changes", &run.item, None, Then::Changes { unit: run.item.clone() });
+        if let Some(eval) = run.eval.map(|j| j.eval) {
             let _ = c.read("eval", &eval, None, Then::EvalView { eval: eval.clone() });
         }
     }
@@ -190,7 +192,7 @@ impl WeftDesktopApp {
                 let Some((project, weave)) = self.team_open() else { return };
                 self.leave_team_edit();
                 self.active_sheet = Some(ActiveSheet::Review { project, weave, item });
-                self.read_review_eval();
+                self.read_review();
             }
             TeamAct::SealRun => {
                 if let Some((project, run)) = self.review_picked() {

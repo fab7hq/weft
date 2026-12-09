@@ -981,6 +981,79 @@ pub fn to_review(
     runs
 }
 
+/// What a run changed in one repository, as To review shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repo {
+    pub name: String,
+    pub added: u64,
+    pub removed: u64,
+    pub files: Vec<Changed>,
+}
+
+/// One file a run changed, with its lines added and removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changed {
+    pub path: String,
+    pub added: u64,
+    pub removed: u64,
+}
+
+impl Repo {
+    /// Its lines added and removed, and how many files, each in its tone.
+    pub fn said(&self) -> Vec<(String, Tone)> {
+        let mut out = lines_said(self.added, self.removed);
+        let n = match self.files.len() {
+            1 => word("reads.one_file").to_string(),
+            n => fill("reads.files", &[("n", &n.to_string())]),
+        };
+        let sep = if out.is_empty() { "" } else { " · " };
+        out.push((format!("{sep}{n}"), Tone::Muted));
+        out
+    }
+}
+
+impl Changed {
+    /// Its lines added and removed, only those it has.
+    pub fn said(&self) -> Vec<(String, Tone)> {
+        lines_said(self.added, self.removed)
+    }
+}
+
+fn lines_said(added: u64, removed: u64) -> Vec<(String, Tone)> {
+    let mut out = Vec::new();
+    if added > 0 {
+        out.push((format!("+{added}"), Tone::Teal));
+    }
+    if removed > 0 {
+        if !out.is_empty() {
+            out.push((" ".into(), Tone::Muted));
+        }
+        out.push((format!("−{removed}"), Tone::Amber));
+    }
+    out
+}
+
+/// What a run changed, by the daemon's read of it: each repository with
+/// files, the workspace's first.
+pub fn changed_of(read: &Value) -> Vec<Repo> {
+    let n = |v: &Value, k: &str| v[k].as_u64().unwrap_or(0);
+    list(&read["repos"])
+        .map(|r| Repo {
+            name: s(&r["repo"]),
+            added: n(r, "total_added"),
+            removed: n(r, "total_removed"),
+            files: list(&r["files"])
+                .map(|f| Changed {
+                    path: s(&f["path"]),
+                    added: n(f, "added"),
+                    removed: n(f, "removed"),
+                })
+                .collect(),
+        })
+        .filter(|r| !r.files.is_empty())
+        .collect()
+}
+
 /// Each row put as a leaf of the work it is about, if that work is shown.
 /// An agent's row with more than one unread says how many.
 fn placed(rows_of: Vec<(Owner, Row)>, rows: &mut Rows, work: &[Work]) -> Vec<Row> {
@@ -1804,6 +1877,51 @@ mod tests {
         let none = to_review(&game_research(), &game_titles, &|_| None, NOON, 0);
         assert_eq!(none[0].eval_said().1, "no Eval yet");
         assert!(none.iter().all(|r| !r.clean()), "no Eval: nothing to seal yet");
+    }
+
+    /// What a run changed, as To review shows it: each repo with its
+    /// lines and files, each file with only the counts it has; a repo with
+    /// no files is left out.
+    #[test]
+    fn a_runs_changes_are_each_repo_and_its_files_with_their_lines() {
+        let read = json!({"repos": [
+            {"repo": "game-notes", "total_added": 142, "total_removed": 8, "files": [
+                {"path": "features/2026-11-28.md", "status": "added", "added": 96, "removed": 0},
+                {"path": "prices/rivals.csv", "status": "modified", "added": 38, "removed": 8},
+                {"path": "sources.md", "status": "modified", "added": 8, "removed": 0}]},
+            {"repo": "site", "total_added": 0, "total_removed": 0, "files": []},
+            {"repo": "art", "total_added": 0, "total_removed": 3, "files": [
+                {"path": "old.png", "status": "deleted", "added": 0, "removed": 3}]}]});
+        let repos = changed_of(&read);
+        let said =
+            |parts: Vec<(String, Tone)>| parts.into_iter().map(|(t, _)| t).collect::<String>();
+        type Shown = (String, String, Vec<(String, String)>);
+        let shown: Vec<Shown> = repos
+            .iter()
+            .map(|r| {
+                let files = r.files.iter().map(|f| (f.path.clone(), said(f.said()))).collect();
+                (r.name.clone(), said(r.said()), files)
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    "game-notes".into(),
+                    "+142 −8 · 3 files".into(),
+                    vec![
+                        ("features/2026-11-28.md".into(), "+96".into()),
+                        ("prices/rivals.csv".into(), "+38 −8".into()),
+                        ("sources.md".into(), "+8".into()),
+                    ]
+                ),
+                ("art".into(), "−3 · 1 file".into(), vec![("old.png".into(), "−3".into())]),
+            ]
+        );
+        assert_eq!(repos[0].said()[0], ("+142".into(), Tone::Teal));
+        assert_eq!(repos[0].said()[1], (" ".into(), Tone::Muted));
+        assert_eq!(repos[0].said()[2], ("−8".into(), Tone::Amber));
+        assert!(changed_of(&Value::Null).is_empty(), "nothing while it loads");
     }
 
     #[test]

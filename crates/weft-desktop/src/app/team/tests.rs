@@ -875,14 +875,32 @@ fn a_ready_run_waits_in_its_work_with_review_and_to_review_seals_each_found_clea
     assert_eq!(review, TeamAct::Review(Some("ask_3".into())).into());
     assert!(layer(&el, "row team delivery").is_some());
 
-    // To review takes the tree's place, its Eval read for what it found.
+    // To review takes the tree's place, the run read for what it changed
+    // and its Eval for what it found; nothing of its changes until answered.
     app.dispatch(review);
-    let read = wire.calls().into_iter().find_map(|(_, c)| match c {
-        Call::Read { what, unit, .. } if what == "eval" => Some(unit),
-        _ => None,
-    });
-    assert_eq!(read.as_deref(), Some("evl_3"));
+    let calls = wire.calls();
+    let read = |what: &str| {
+        calls.iter().find_map(|(id, c)| match c {
+            Call::Read { what: w, unit, .. } if w == what => Some((*id, unit.clone())),
+            _ => None,
+        })
+    };
+    assert_eq!(read("eval").map(|r| r.1).as_deref(), Some("evl_3"));
+    let (changes, unit) = read("changes").expect("its changes read");
+    assert_eq!(unit, "ask_3");
+    assert!(layer(&app.render(), "changes").is_none(), "nothing while it loads");
+    wire.answer(
+        changes,
+        json!({"repos": [
+        {"repo": "api", "total_added": 12, "total_removed": 2, "files": [
+            {"path": "src/health.rs", "status": "modified", "added": 12, "removed": 2}]},
+        {"repo": "docs", "total_added": 0, "total_removed": 0, "files": []}]}),
+    );
+    pumped(&mut app, |a| a.clients[0].read.contains_key(&Then::Changes { unit: "ask_3".into() }));
     let el = app.render();
+    let shown = layer(&el, "changes").expect("its changes");
+    assert_eq!(texts(shown), ["api", "+12 −2 · 1 file", "src/health.rs", "+12 −2"]);
+    assert!(layer(shown, "repo docs").is_none(), "a repo with no files says nothing");
     assert!(layer(&el, "tree").is_none());
     assert!(layer(&el, "run health endpoint").is_some());
     assert!(texts(&el).contains(&"nothing found".to_string()));

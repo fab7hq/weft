@@ -1343,6 +1343,7 @@ impl WeftDesktopApp {
             Then::Wording { unit } => ("wording", unit.clone()),
             Then::Judges { eval } => ("judges", eval.clone()),
             Then::EvalView { eval } => ("eval", eval.clone()),
+            Then::Changes { unit } => ("changes", unit.clone()),
             Then::Window { eval, window } => ("window", format!("{eval}/{window}")),
             // What Settings asks is asked again as it is shown.
             Then::Rules { .. } | Then::Preview { .. } | Then::Profile { .. } => {

@@ -1,6 +1,7 @@
 //! To review (card 20.14), in the tree's place: every run of a team that
 //! waits for the person, oldest first; beside them the one picked: the
-//! lead's ready note, what its Eval read, and what it found. Seal it, or
+//! lead's ready note, what it changed in each repository, and what its
+//! Eval found. Seal it, or
 //! Seal every run whose Eval found nothing, one Seal each.
 
 use std::path::Path;
@@ -9,11 +10,11 @@ use weft_core::eval_view::{EvalView, Kind};
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
-use super::team::{colour, model, now};
+use super::team::{colour, model, now, toned};
 use crate::action::{SheetAct, TeamAct};
 use crate::daemon::Then;
 use crate::gpui::{Element, div, edge_bar, palette};
-use crate::team::{Run, Tone};
+use crate::team::{Repo, Run, Tone};
 use crate::ui::{Size, Tone as Button, button};
 
 fn line(text: impl Into<String>) -> Element {
@@ -83,6 +84,28 @@ fn section(label: &str, top: u32, body: Element) -> Vec<Element> {
     vec![label, body]
 }
 
+/// A file's or a repo's line: its name, then its counts at the right.
+fn counted(name: Element, parts: &[(String, Tone)]) -> Element {
+    div()
+        .self_stretch()
+        .flex_row()
+        .gap(10)
+        .font_mono()
+        .font_size(12)
+        .child(name.flex_1().style("min-width", "0px"))
+        .child(toned(parts).shrink_0())
+}
+
+/// One repository the run changed: its name and counts, then each file.
+fn repo(r: &Repo) -> Element {
+    let head = counted(div().font_weight(600).text(r.name.clone()), &r.said());
+    div().layer(format!("repo {}", r.name)).self_stretch().flex_col().gap(6).child(head).children(
+        r.files
+            .iter()
+            .map(|f| counted(div().color(palette::BLUE_BORDER).text(f.path.clone()), &f.said())),
+    )
+}
+
 /// The run picked: its head, READY, CHANGES and EVAL.
 fn run_pane(props: &SheetProps, project: &Path, r: &Run, zone: i64) -> Element {
     let waits = match r.eval {
@@ -121,25 +144,20 @@ fn run_pane(props: &SheetProps, project: &Path, r: &Run, zone: i64) -> Element {
         );
         pane = pane.children(section(word("team.ready_label"), 12, ready));
     }
+    let repos = props
+        .client(project)
+        .and_then(|c| c.read.get(&Then::Changes { unit: r.item.clone() }))
+        .map(crate::team::changed_of)
+        .unwrap_or_default();
+    if !repos.is_empty() {
+        let list = div().layer("changes").flex_col().gap(10).children(repos.iter().map(repo));
+        pane = pane.children(section(word("team.changes"), 16, list));
+    }
     let Some(judged) = &r.eval else { return pane };
     let view: Option<EvalView> = props
         .client(project)
         .and_then(|c| c.read.get(&Then::EvalView { eval: judged.eval.clone() }))
         .and_then(|v| serde_json::from_value(v.clone()).ok());
-    // What the Eval read of the run's changes.
-    let mut files: Vec<&str> = Vec::new();
-    for w in view.iter().flat_map(|v| &v.windows) {
-        if !files.contains(&w.path.as_str()) {
-            files.push(&w.path);
-        }
-    }
-    if !files.is_empty() {
-        let list =
-            div().flex_col().gap(6).font_mono().font_size(12).children(
-                files.iter().map(|f| div().color(palette::BLUE_BORDER).text(f.to_string())),
-            );
-        pane = pane.children(section(word("team.changes"), 16, list));
-    }
     let (_, said, tone) = r.eval_said();
     let first = view
         .as_ref()
