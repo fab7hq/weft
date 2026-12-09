@@ -4911,7 +4911,7 @@ mod tests {
         let read = |d: &Daemon| cards(d).iter().map(|c| c["read"] == true).collect::<Vec<_>>();
         d.call(act("weave.dismiss", &first, None)).unwrap();
         assert_eq!(read(&d), [true, false], "a ready run's card, dismissed");
-        assert_eq!(weft_core::weave::needs_you(&d.state()), 1);
+        assert_eq!(weft_core::weave::needs_you(&d.state()), 0, "a ready run is work, not a notice");
         d.call(act("weave.dismiss_all", &"demo".into(), None)).unwrap();
         assert_eq!(read(&d), [true, true], "all of the team's");
         assert_eq!(weft_core::weave::needs_you(&d.state()), 0);
@@ -4975,7 +4975,7 @@ mod tests {
         };
         let item = d.lead_verb(lead, ready).unwrap()["step"].as_str().unwrap().to_string();
         d.lead_verb(lead, WeaveVerb::Ready { item, text: "Done.".into() }).unwrap();
-        assert_eq!(weft_core::weave::needs_you(&d.state()), 1, "its Eval");
+        assert_eq!(weft_core::weave::needs_you(&d.state()), 0, "its Eval is work, not a notice");
         d.call(read_by(lead, false)).unwrap();
         assert!(read_now(&mut d), "every wait read");
         assert_eq!(d.state()["cards"][0]["read"], true, "the card stays, read");

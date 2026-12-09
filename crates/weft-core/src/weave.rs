@@ -23,6 +23,15 @@ impl Folder {
     pub fn lead(&self) -> Option<&Agent> {
         self.agents.iter().find(|a| a.is_lead())
     }
+
+    /// A run whose steps went to `agents` ends done at the lead's ready, with
+    /// nothing to review: every one of them is an agent of the team that
+    /// changes nothing. A run of no steps proves nothing, so it waits.
+    pub fn ends_done(&self, agents: &[&str]) -> bool {
+        let read_only =
+            |n: &&str| self.agents.iter().any(|a| a.name == *n && a.execution.read_only);
+        !agents.is_empty() && agents.iter().all(read_only)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -53,6 +62,10 @@ pub struct Team {
     /// person's Accept.
     #[serde(default = "yes")]
     pub learn: bool,
+    /// The coach changes the team on its own, after a Seal or once enough
+    /// went wrong; off, its change waits for the person's Save.
+    #[serde(default)]
+    pub auto_coach: bool,
     /// The person's need, after the frontmatter.
     #[serde(skip)]
     pub body: String,
@@ -190,6 +203,9 @@ impl Agent {
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Lead,
+    /// Learns from what went wrong and the Seals, and changes the team; the
+    /// lead never sends it a step.
+    Coach,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -213,6 +229,8 @@ pub struct Execution {
     pub repos: Vec<String>,
     /// Every step to this agent waits for the person's Send.
     pub needs_me: bool,
+    /// `changes: nothing`: it only reads, so its steps need no review.
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -256,6 +274,14 @@ struct ExecutionFile {
     route: Option<Route>,
     repos: Option<Vec<String>>,
     needs_me: Option<bool>,
+    changes: Option<Changes>,
+}
+
+/// What an agent changes, when it says: only `nothing`.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Changes {
+    Nothing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -352,7 +378,8 @@ pub fn hash(text: &str) -> String {
 
 /// How many things a weave, as clients are shown it, puts in front of the
 /// person: each step staged for their Send, and each card but a proposal,
-/// which the team's page offers and nothing waits on. A test round puts
+/// which the team's page offers and nothing waits on, and a ready run, which
+/// waits in the team's Work. A test round puts
 /// nothing there: what it finds is the pane's that makes the team.
 pub fn needs_you(view: &serde_json::Value) -> usize {
     if view["trial"] == true {
@@ -363,7 +390,9 @@ pub fn needs_you(view: &serde_json::Value) -> usize {
     let staged = view["staged"].as_array().into_iter().flatten().filter(unread).count();
     let cards = view["cards"].as_array().into_iter().flatten().filter(unread);
     // An agent app that asks the person is counted as its agent, by the tree.
-    staged + cards.filter(|c| c["kind"] != "proposal" && c["kind"] != "asks_you").count()
+    let work =
+        |c: &&serde_json::Value| ["proposal", "asks_you", "ready"].iter().any(|k| c["kind"] == *k);
+    staged + cards.filter(|c| !work(c)).count()
 }
 
 /// One of a weave's files with its frontmatter changed: each `(key, value)`
@@ -443,6 +472,8 @@ pub enum Gate {
 pub fn gate(team: &Team, agent: &Agent, item_steps: Option<usize>, working: usize) -> Gate {
     if item_steps.is_none() && !team.starts_work {
         Gate::Staged("starts_work")
+    } else if agent.role == Some(Role::Coach) {
+        Gate::Refused("coach")
     } else if agent.execution.needs_me {
         Gate::Staged("needs_me")
     } else if item_steps.is_some_and(|n| n >= team.limits.steps_per_item as usize) {
@@ -740,6 +771,7 @@ fn resolved(a: AgentFile, body: String, defaults: &Defaults) -> Agent {
             route: e.route,
             repos: e.repos.unwrap_or_else(|| vec![".".into()]),
             needs_me: e.needs_me.unwrap_or(false),
+            read_only: e.changes == Some(Changes::Nothing),
         },
         output: a.output,
         body,
@@ -754,8 +786,8 @@ fn resolved(a: AgentFile, body: String, defaults: &Defaults) -> Agent {
 /// `for_each` names something. A file that does not read is its own
 /// problem, not the steps'.
 fn steps_problems(team: &Team, (files, agents): (&[&str], &[Agent]), line: usize) -> Vec<Problem> {
-    let lead = agents.iter().find(|a| a.is_lead()).map(|a| a.name.as_str());
-    let takers: Vec<&str> = files.iter().copied().filter(|f| Some(*f) != lead).collect();
+    let takes = |f: &&str| agents.iter().find(|a| a.name == *f).is_none_or(|a| a.role.is_none());
+    let takers: Vec<&str> = files.iter().copied().filter(takes).collect();
     let problem =
         |message: String, fix: String| Problem::new("steps", "team.md", Some(line), message, fix);
     let mut out = Vec::new();
@@ -804,7 +836,31 @@ fn lead_problems(files: &[(&str, &str)], agents: &[Agent]) -> Vec<Problem> {
         text.and_then(|(_, t)| split(t)).map(|(front, _)| key_line(front, "role"))
     };
     let leads: Vec<&Agent> = agents.iter().filter(|a| a.is_lead()).collect();
-    match (agents.len(), leads.as_slice()) {
+    let coaches: Vec<&Agent> = agents.iter().filter(|a| a.role == Some(Role::Coach)).collect();
+    let mut out: Vec<Problem> = match coaches.as_slice() {
+        [one, ..] if leads.is_empty() => vec![Problem::new(
+            "coach",
+            &file_of(one),
+            role_line(one),
+            "a coach changes a team its lead runs, and this team has no lead".into(),
+            "remove role: coach, or add a lead and the agents it hands steps to".into(),
+        )],
+        [_, others @ ..] => others
+            .iter()
+            .map(|a| {
+                Problem::new(
+                    "coach",
+                    &file_of(a),
+                    role_line(a),
+                    format!("{} is a second coach: a team has one", a.name),
+                    "remove role: coach from all agents but one".into(),
+                )
+            })
+            .collect(),
+        [] => Vec::new(),
+    };
+    let workers = agents.len() - coaches.len();
+    out.extend(match (workers, leads.as_slice()) {
         (0, _) if files.is_empty() => vec![problem(
             "agents/",
             None,
@@ -838,7 +894,8 @@ fn lead_problems(files: &[(&str, &str)], agents: &[Agent]) -> Vec<Problem> {
             })
             .collect(),
         _ => Vec::new(),
-    }
+    });
+    out
 }
 
 fn problem(file: &str, line: Option<usize>, message: String, fix: String) -> Problem {
@@ -1436,6 +1493,96 @@ mod tests {
         read["staged"][0]["read"] = true.into();
         read["cards"][1]["read"] = true.into();
         assert_eq!(needs_you(&read), 1, "what the person read stays, uncounted");
+    }
+
+    /// A ready run waits in its team's Work, not on the bell; what stops the
+    /// team still rings it.
+    #[test]
+    fn a_ready_run_is_work_not_a_notification() {
+        let view = serde_json::json!({"cards": [{"id": "w/c-1", "kind": "ready", "item": "i1"},
+                                                {"id": "w/c-2", "kind": "failed"}]});
+        assert_eq!(needs_you(&view), 1);
+    }
+
+    /// An agent that changes nothing says so, a coach is an agent of the team
+    /// that the lead never sends a step, and coaching on its own is off until
+    /// the person turns it on.
+    #[test]
+    fn a_read_only_agent_and_the_coach_read_and_are_checked() {
+        let worker = |name: &str, extra: &str, exec: &str| {
+            format!(
+                "---\nname: {name}\n{extra}does: d\nexecution:\n  harness: codex\n{exec}output:\n  expect: e\n---\n"
+            )
+        };
+        let files = [
+            ("lead.md", worker("lead", "role: lead\n", "")),
+            ("watcher.md", worker("watcher", "", "  changes: nothing\n")),
+            ("builder.md", worker("builder", "", "")),
+            ("coach.md", worker("coach", "role: coach\n", "")),
+        ];
+        let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (*f, t.as_str())).collect();
+        let folder = read("w", ONE, &files, &HARNESSES).unwrap();
+        let by = |n: &str| folder.agents.iter().find(|a| a.name == n).unwrap();
+        assert_eq!(
+            (by("watcher").execution.read_only, by("builder").execution.read_only),
+            (true, false)
+        );
+        assert_eq!(by("coach").role, Some(Role::Coach));
+        assert_eq!(folder.lead().unwrap().name, "lead", "a coach is no second lead");
+        assert!(!folder.team.auto_coach, "off by default");
+        let on = read("w", "---\nname: w\ndoes: d\nauto_coach: true\n---\n", &files, &HARNESSES);
+        assert!(on.unwrap().team.auto_coach);
+
+        let bad = worker("watcher", "", "  changes: little\n");
+        let p = only(
+            read("w", ONE, &[files[0], ("watcher.md", &bad), files[2]], &HARNESSES).unwrap_err(),
+        );
+        assert_eq!((p.check, p.file.as_str()), ("reads", "agents/watcher.md"));
+
+        let second = worker("builder", "role: coach\n", "");
+        let p = only(
+            read("w", ONE, &[files[0], files[1], files[3], ("builder.md", &second)], &HARNESSES)
+                .unwrap_err(),
+        );
+        assert_eq!((p.check, p.file.as_str()), ("coach", "agents/builder.md"));
+        assert!(p.message.contains("second coach"), "{}", p.message);
+
+        let alone = only(read("w", ONE, &[files[2], files[3]], &HARNESSES).unwrap_err());
+        assert_eq!((alone.check, alone.file.as_str()), ("coach", "agents/coach.md"));
+
+        let steps = "---\nname: w\ndoes: d\nsteps: [builder, coach]\n---\n";
+        let p = only(read("w", steps, &files, &HARNESSES).unwrap_err());
+        assert!(p.message.contains("'coach', which is no agent of this team that takes steps"));
+
+        let team = &folder.team;
+        assert_eq!(gate(team, by("coach"), Some(0), 0), Gate::Refused("coach"));
+        assert_eq!(gate(team, by("builder"), Some(0), 0), Gate::Sent);
+    }
+
+    /// A run whose every step went to agents that change nothing ends done:
+    /// there is nothing to review.
+    #[test]
+    fn a_run_of_read_only_steps_needs_no_review() {
+        let worker = |name: &str, exec: &str| {
+            format!(
+                "---\nname: {name}\ndoes: d\nexecution:\n  harness: codex\n{exec}output:\n  expect: e\n---\n"
+            )
+        };
+        let (lead, watcher, builder) = (
+            "---\nname: lead\nrole: lead\ndoes: d\nexecution:\n  harness: codex\noutput:\n  expect: e\n---\n".to_string(),
+            worker("watcher", "  changes: nothing\n"),
+            worker("builder", ""),
+        );
+        let files =
+            [("lead.md", lead.as_str()), ("watcher.md", &watcher), ("builder.md", &builder)];
+        let folder = read("w", ONE, &files, &HARNESSES).unwrap();
+        assert!(folder.ends_done(&["watcher", "watcher"]));
+        assert!(!folder.ends_done(&["watcher", "builder"]));
+        assert!(
+            !folder.ends_done(&["gone"]),
+            "an agent no longer in the team may have changed things"
+        );
+        assert!(!folder.ends_done(&[]), "no step, no proof it changed nothing");
     }
 
     #[test]

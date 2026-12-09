@@ -1010,7 +1010,11 @@ mod tests {
     #[test]
     fn needs_you_is_one_list_newest_first_each_row_with_its_time_and_one_button() {
         let team = Team::of(&delivery(), &titles, NOON, 0);
-        assert_eq!((team.standing, team.needs), (Standing::Working, 2), "a proposal is no need");
+        assert_eq!(
+            (team.standing, team.needs),
+            (Standing::Working, 1),
+            "a proposal and a ready run are no need"
+        );
         assert_eq!(
             said(&team.needs_you),
             [
