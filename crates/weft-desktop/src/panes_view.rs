@@ -551,6 +551,7 @@ fn render_pane_group(
         let mut el = div()
             .layer(format!("tab {label}"))
             .on_click(PaneAct::SelectTab { group: g_idx, tab: t_idx })
+            .on_right_click(PaneAct::TabMenu { group: g_idx, tab: t_idx })
             .drag(TabDrag { group: g_idx, tab: t_idx, label: label.clone(), shape })
             .drop_on(DropTarget::TabBar { group: g_idx, index: t_idx })
             .self_stretch()
@@ -765,6 +766,50 @@ fn render_layout_menu(g_idx: usize) -> Element {
                 .pad(8, 14)
                 .text(words::word("web.layout.join")),
         )
+}
+
+/// A tab's right-click menu: the pane, the tab, and the pointer where it opened.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TabMenu {
+    pub group: usize,
+    pub tab: usize,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// A tab's right-click menu, as a browser's: close it, the others, or those
+/// after it; one that would close nothing is left out. Each hides; the
+/// agents run on.
+pub fn render_tab_menu(m: &TabMenu, tabs: usize) -> Element {
+    let (group, tab) = (m.group, m.tab);
+    let item = |layer: &str, word: &str, act: Option<PaneAct>| {
+        act.map(|act| {
+            div().layer(layer).on_click(act).self_stretch().pad(7, 14).text(words::word(word))
+        })
+    };
+    div()
+        .layer("tab menu")
+        .style("position", "absolute")
+        .style("left", format!("{:.0}px", m.x))
+        .style("top", format!("{:.0}px", m.y))
+        .w(220)
+        .pad(6, 0)
+        .flex_col()
+        .bg(palette::SURFACE)
+        .border(palette::LINE)
+        .panel_corners()
+        .font_size(13)
+        .children(item("tab menu Close", "tab.close", Some(PaneAct::CloseTab { group, tab })))
+        .children(item(
+            "tab menu Close other tabs",
+            "tab.close_others",
+            (tabs > 1).then_some(PaneAct::CloseOtherTabs { group, tab }),
+        ))
+        .children(item(
+            "tab menu Close tabs to the right",
+            "tab.close_right",
+            (tab + 1 < tabs).then_some(PaneAct::CloseTabsRight { group, tab }),
+        ))
 }
 
 /// How wide a pane is: the panes side by side share the width evenly.

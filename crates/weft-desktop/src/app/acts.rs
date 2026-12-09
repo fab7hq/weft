@@ -46,6 +46,9 @@ impl WeftDesktopApp {
         ) {
             self.close_popovers();
         }
+        // The tree follows the agent in front, unless the tree itself was clicked.
+        let front = self.front();
+        let tree = matches!(action, Action::Tree(_));
         match action {
             Action::Window(a) => self.window_act(a),
             Action::Tree(a) => self.tree_act(a),
@@ -55,7 +58,36 @@ impl WeftDesktopApp {
             Action::Team(a) => self.team_act(a),
             Action::File(_) => {}
         }
+        if !tree && self.front() != front {
+            self.select_front();
+        }
         self.want_ask_sheet_at(std::time::Instant::now());
+    }
+
+    /// The agent in front: the focused pane's tab in front.
+    pub(super) fn front(&self) -> Option<(PathBuf, u32)> {
+        self.active_tab().map(|t| (t.project, t.pane))
+    }
+
+    /// The tree's selection is the agent in front; a team's agent, which has
+    /// no row of its own, leaves no other row selected.
+    pub(super) fn select_front(&mut self) {
+        let Some((project, pane)) = self.front() else { return };
+        let Some(c) = self.client(&project) else { return };
+        if crate::team::pane_of(&c.weaves, pane).is_some() {
+            self.selection = None;
+            return;
+        }
+        let running =
+            |r: &&weft_core::sessions::Row| r.state == weft_core::sessions::State::Running;
+        let mut held = c.sessions.iter().filter(|r| r.pane == Some(pane));
+        let session = held
+            .clone()
+            .find(running)
+            .or(held.next_back())
+            .map(|r| r.id.clone())
+            .unwrap_or_default();
+        self.selection = Some(TreeSelection::Agent { project, session });
     }
 
     fn close_popovers(&mut self) {
@@ -64,6 +96,7 @@ impl WeftDesktopApp {
         self.project_menu = None;
         self.plus_popover_project = None;
         self.layout_menu_pane = None;
+        self.tab_menu = None;
     }
 
     pub(super) fn why_not(&mut self, sentence: impl Into<String>) {
@@ -1413,6 +1446,7 @@ impl WeftDesktopApp {
                 if g < self.state.panes.groups.len() {
                     self.state.panes.focused_group = g;
                     let _ = self.save_state();
+                    self.select_front();
                 }
                 self.focus = Focus::Terminal;
             }
@@ -1423,11 +1457,29 @@ impl WeftDesktopApp {
                     gr.active_tab = tab;
                     self.state.panes.focused_group = group;
                     let _ = self.save_state();
+                    self.select_front();
                 }
                 self.focus = Focus::Terminal;
             }
             PaneAct::DropTab { group, tab, target } => self.drag_pane_tab(group, tab, target),
             PaneAct::CloseTab { group, tab } => self.close_tab(group, tab),
+            PaneAct::TabMenu { group, tab } => {
+                let (x, y) = self.pointer;
+                self.tab_menu = Some(crate::panes_view::TabMenu { group, tab, x, y });
+            }
+            // Hidden from the last, so each tab keeps its place until it goes.
+            PaneAct::CloseOtherTabs { group, tab } => {
+                let tabs = self.state.panes.groups.get(group).map_or(0, |g| g.tabs.len());
+                for t in (0..tabs).rev().filter(|&t| t != tab) {
+                    self.close_tab(group, t);
+                }
+            }
+            PaneAct::CloseTabsRight { group, tab } => {
+                let tabs = self.state.panes.groups.get(group).map_or(0, |g| g.tabs.len());
+                for t in (tab + 1..tabs).rev() {
+                    self.close_tab(group, t);
+                }
+            }
             PaneAct::SetView { group, tab, view } => {
                 let Some(t) =
                     self.state.panes.groups.get_mut(group).and_then(|g| g.tabs.get_mut(tab))

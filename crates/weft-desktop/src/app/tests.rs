@@ -4663,3 +4663,72 @@ fn an_eval_item_against_a_rule_shows_the_rule_under_why() {
     assert!(at("AGENTS.md") < at(words::word("eval_view.lines")), "{said}");
     assert!(said.starts_with("■ Against a rule of this project"), "{said}");
 }
+
+/// A tab's right click opens its menu at the pointer: close it, the others,
+/// or those after it, each hiding while the agents run on.
+#[test]
+fn a_tabs_right_click_menu_closes_it_the_others_or_those_after_it() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    app.state.panes.groups.clear();
+    let panes: Vec<u32> = ["claude", "codex", "grok"].map(|h| start(&mut app, &mut wire, h)).into();
+    let tab = app.render().find_layer("tab weft · codex").cloned().expect("codex tab");
+    assert_eq!(tab.menu, Some(PaneAct::TabMenu { group: 0, tab: 1 }.into()));
+
+    app.pointer = (300.0, 40.0);
+    app.dispatch(PaneAct::TabMenu { group: 0, tab: 1 });
+    let root = app.render();
+    let menu = root.find_layer("tab menu").expect("tab menu");
+    assert!(menu.styles.contains(&("left".into(), "300px".into())));
+    assert!(menu.styles.contains(&("top".into(), "40px".into())));
+    assert!(root.find_layer("popover backdrop").is_some());
+    let right = menu.find_layer("tab menu Close tabs to the right").unwrap().action.clone();
+    app.dispatch(right.expect("a tab after it"));
+    assert!(app.tab_menu.is_none(), "the menu closes");
+    let tabs = |app: &WeftDesktopApp| -> Vec<u32> {
+        app.state.panes.groups[0].tabs.iter().map(|t| t.pane).collect()
+    };
+    assert_eq!(tabs(&app), panes[..2]);
+    assert_eq!(app.state.panes.hidden.last().map(|t| t.pane), Some(panes[2]));
+
+    app.dispatch(PaneAct::TabMenu { group: 0, tab: 0 });
+    app.dispatch(PaneAct::CloseOtherTabs { group: 0, tab: 0 });
+    assert_eq!(tabs(&app), panes[..1]);
+
+    // One tab left: only Close, as nothing else would close anything.
+    app.dispatch(PaneAct::TabMenu { group: 0, tab: 0 });
+    let root = app.render();
+    let menu = root.find_layer("tab menu").unwrap();
+    assert!(menu.find_layer("tab menu Close other tabs").is_none());
+    assert!(menu.find_layer("tab menu Close tabs to the right").is_none());
+    assert!(menu.find_layer("tab menu Close").is_some());
+    app.dispatch(WindowAct::ClosePopovers);
+    assert!(app.tab_menu.is_none());
+}
+
+/// The tree selects the agent in front, however it came to the front: a
+/// notice, a tab, a pane.
+#[test]
+fn the_tree_selects_the_agent_in_front() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    let (a, b) = two_waiting(&mut app, &mut wire);
+    let agent = |s: &str| Some(TreeSelection::Agent { project: weft(), session: s.into() });
+    app.dispatch(TreeAct::SelectAgent { project: weft(), session: "s-b".into(), pane: Some(b) });
+    assert_eq!(app.selection, agent("s-b"));
+
+    app.dispatch(WindowAct::OpenNotice(Notified::Agent { project: weft(), pane: a }));
+    assert_eq!(app.active_tab().map(|t| t.pane), Some(a));
+    assert_eq!(app.selection, agent("s-a"), "a notice's agent is selected");
+
+    let at = app.state.panes.groups[0].tabs.iter().position(|t| t.pane == b).unwrap();
+    app.dispatch(PaneAct::SelectTab { group: 0, tab: at });
+    assert_eq!(app.selection, agent("s-b"), "a tab's agent is selected");
+
+    // The system's notice too.
+    app.open_notice(&format!("{}#{a}", weft().display()));
+    assert_eq!(app.selection, agent("s-a"));
+
+    // A tab closed brings another to the front, and the tree follows.
+    let at = app.state.panes.groups[0].tabs.iter().position(|t| t.pane == a).unwrap();
+    app.dispatch(PaneAct::CloseTab { group: 0, tab: at });
+    assert_eq!(app.selection, agent("s-b"));
+}

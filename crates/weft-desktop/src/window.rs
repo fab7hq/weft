@@ -767,8 +767,10 @@ impl GpuiDesktopView {
             }
         }
 
-        // Escape closes the bell's Notifications, whatever has the keyboard.
-        if chord(ks) == "escape" && self.shared.lock().is_ok_and(|g| g.app.notices_open) {
+        // Escape closes the bell's Notifications and a tab's menu, whatever has the keyboard.
+        if chord(ks) == "escape"
+            && self.shared.lock().is_ok_and(|g| g.app.notices_open || g.app.tab_menu.is_some())
+        {
             cx.stop_propagation();
             return self.dispatch_action(WindowAct::ClosePopovers.into(), window, cx);
         }
@@ -1416,7 +1418,7 @@ impl GpuiDesktopView {
         }
 
         // Stateful elements: scrollable containers, clickable actions, dragged tabs
-        if scroll_x || scroll_y || el.action.is_some() || el.drag.is_some() {
+        if scroll_x || scroll_y || el.action.is_some() || el.menu.is_some() || el.drag.is_some() {
             // A scroll with an id keeps its place under that id, not its
             // place on screen: one pane shows many agents in turn.
             let id_str = match (&el.layer_name, el.id.as_ref().filter(|_| scroll_x || scroll_y)) {
@@ -1443,6 +1445,18 @@ impl GpuiDesktopView {
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
+                        this.dispatch_action(action.clone(), window, cx);
+                    }),
+                );
+            }
+            if let Some(action) = el.menu.clone() {
+                stateful = stateful.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        if let Ok(mut guard) = this.shared.lock() {
+                            guard.app.pointer = (f32::from(e.position.x), f32::from(e.position.y));
+                        }
                         this.dispatch_action(action.clone(), window, cx);
                     }),
                 );

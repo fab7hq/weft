@@ -47,6 +47,8 @@ pub struct Element {
     pub attrs: Vec<(String, String)>,
     pub text: Option<String>,
     pub action: Option<Action>,
+    /// What a right click asks for, as a menu at the pointer.
+    pub menu: Option<Action>,
     /// A scroll: what scrolling up past its top asks for. Its children
     /// named by `id` keep their place when more goes in above them.
     pub at_top: Option<Action>,
@@ -97,6 +99,7 @@ pub fn div() -> Element {
         attrs: Vec::new(),
         text: None,
         action: None,
+        menu: None,
         at_top: None,
         shows: None,
         ends: None,
@@ -391,6 +394,12 @@ impl Element {
 
     pub fn on_click(mut self, action: impl Into<Action>) -> Self {
         self.action = Some(action.into());
+        self
+    }
+
+    /// A right click: its menu, at the pointer.
+    pub fn on_right_click(mut self, action: impl Into<Action>) -> Self {
+        self.menu = Some(action.into());
         self
     }
 

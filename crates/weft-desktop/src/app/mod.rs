@@ -312,6 +312,10 @@ pub struct WeftDesktopApp {
     /// The bell's Notifications are open.
     pub notices_open: bool,
     pub layout_menu_pane: Option<usize>,
+    /// A tab's right-click menu: its pane, the tab, and where it opened.
+    pub tab_menu: Option<crate::panes_view::TabMenu>,
+    /// Where the last right click was, in the window.
+    pub pointer: (f32, f32),
     /// The project whose Done list stands in the tree's place.
     pub done_of: Option<PathBuf>,
     pub unfolded_earlier: HashSet<PathBuf>,
@@ -437,6 +441,8 @@ impl WeftDesktopApp {
             menu_open: false,
             notices_open: false,
             layout_menu_pane: None,
+            tab_menu: None,
+            pointer: (0.0, 0.0),
             done_of: None,
             unfolded_earlier: HashSet::new(),
             sheet_back: Vec::new(),
@@ -1842,6 +1848,7 @@ impl WeftDesktopApp {
                 view: self.state.settings.default_view,
             }),
         }
+        self.select_front();
         let _ = self.save_state();
     }
 
@@ -2026,7 +2033,7 @@ impl WeftDesktopApp {
     }
 
     /// The tab in front of the focused pane group.
-    fn active_tab(&self) -> Option<SavedPaneTab> {
+    pub(super) fn active_tab(&self) -> Option<SavedPaneTab> {
         let panes = &self.state.panes;
         let group =
             panes.groups.get(panes.focused_group.min(panes.groups.len().saturating_sub(1)))?;
@@ -2146,6 +2153,7 @@ impl WeftDesktopApp {
             || self.notices_open
             || self.plus_popover_project.is_some()
             || self.layout_menu_pane.is_some()
+            || self.tab_menu.is_some()
         {
             body = body.child(
                 div()
@@ -2290,6 +2298,7 @@ impl WeftDesktopApp {
                         || self.notices_open
                         || self.plus_popover_project.is_some()
                         || self.layout_menu_pane.is_some()
+                        || self.tab_menu.is_some()
                         || self.project_menu.is_some(),
                 }))
             }
@@ -2317,6 +2326,11 @@ impl WeftDesktopApp {
         let staged_to = self.clients.iter().find_map(|c| {
             let staged = c.waiting.last()?;
             Some(self.send_to_view(&c.root, Some(&self.staged_send_to(staged))))
+        });
+        // A tab's right-click menu, at the pointer, over everything.
+        let tab_menu = self.tab_menu.as_ref().and_then(|m| {
+            let tabs = self.state.panes.groups.get(m.group)?.tabs.len();
+            Some(crate::panes_view::render_tab_menu(m, tabs))
         });
         div()
             .layer("window")
@@ -2352,5 +2366,6 @@ impl WeftDesktopApp {
                     )
                 ),
             }))
+            .children(tab_menu)
     }
 }

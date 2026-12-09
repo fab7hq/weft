@@ -407,6 +407,21 @@ pub enum PaneAct {
         group: usize,
         tab: usize,
     },
+    /// A tab's right-click menu, at the pointer.
+    TabMenu {
+        group: usize,
+        tab: usize,
+    },
+    /// Every tab of the pane but this one hidden.
+    CloseOtherTabs {
+        group: usize,
+        tab: usize,
+    },
+    /// The tabs after this one hidden.
+    CloseTabsRight {
+        group: usize,
+        tab: usize,
+    },
     SetView {
         group: usize,
         tab: usize,

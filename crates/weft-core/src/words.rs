@@ -573,6 +573,10 @@ pub const WORDS: &[(&str, &str)] = &[
     ("web.layout.split_down", "Split down"),
     ("web.layout.next_pane", "Move tab to the next pane"),
     ("web.layout.join", "Join all panes"),
+    // A tab's right-click menu.
+    ("tab.close", "Close tab"),
+    ("tab.close_others", "Close other tabs"),
+    ("tab.close_right", "Close tabs to the right"),
     // An agent's two views, Terminal and Conversation (web app only).
     ("web.view.terminal", "Terminal"),
     ("web.view.conversation", "Conversation"),
