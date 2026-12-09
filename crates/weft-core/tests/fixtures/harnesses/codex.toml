@@ -129,7 +129,7 @@ on = [
   { method = "thread/status/changed", when = { "params.status.activeFlags" = "waitingOnUserInput" }, state = "waiting" },
   { method = "thread/status/changed", when = { "params.status.type" = "active" },                    state = "working" },
   { method = "thread/status/changed", when = { "params.status.type" = "idle" },                      state = "turn_ended" },
-  { method = "thread/status/changed", when = { "params.status.type" = "systemError" },               state = "turn_ended" },
+  { method = "thread/status/changed", when = { "params.status.type" = "systemError" },               state = "turn_ended", outcome = "failed" },
 ]
 # Its server runs a session's turn on after the pane holding it closed, and
 # the commands it left in background terminals run on after the turn

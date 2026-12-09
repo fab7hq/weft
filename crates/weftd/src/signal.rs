@@ -228,7 +228,7 @@ mod tests {
         assert_eq!(hook(&b.at, &["--reply", "{}", "antigravity", "Stop"], "not json"), "{}\n");
         assert_eq!(hook(&b.at, &["--reply", "{}", "nobody", "Stop"], "{}"), "{}\n");
         assert_eq!(hook(&b.at, &["--reply", "{}"], ""), "{}\n");
-        assert_eq!(hook(&b.at, &["claude-code", "Stop"], r#"{"session_id":"s1"}"#), "");
+        assert_eq!(hook(&b.at, &["claude-code", "TurnComplete"], r#"{"session_id":"s1"}"#), "");
         assert_eq!(hook(&b.at, &[], ""), "");
     }
 
@@ -304,7 +304,7 @@ mod tests {
         let (_, sent) = heard(&b.at, &["codex", "Stop"], &payload);
         assert_eq!(sent.expect("weftd heard it").asking, Some(false));
         // A harness that names no questions says nothing of them.
-        let (_, sent) = heard(&b.at, &["claude-code", "Stop"], &payload);
+        let (_, sent) = heard(&b.at, &["claude-code", "TurnComplete"], &payload);
         assert_eq!(sent.expect("weftd heard it").asking, None);
     }
 
@@ -317,7 +317,7 @@ mod tests {
             r#"{"session_id":"s1","tool_name":"Bash"}"#,
         );
         assert_eq!(sent, None);
-        let (_, sent) = heard(&b.at, &["claude-code", "Stop"], r#"{"cwd":"/w"}"#);
+        let (_, sent) = heard(&b.at, &["claude-code", "TurnComplete"], r#"{"cwd":"/w"}"#);
         assert_eq!(sent, None, "no session");
     }
 

@@ -58,12 +58,16 @@ on = ["enabled"]
 # (claude-code 2.1.296).
 # A turn an API error ends sends `StopFailure`, not `Stop`; one the person
 # interrupts sends no classic hook at all. The plugin's hooks module reports
-# every end of a turn, whatever ended it, as `TurnComplete`
-# (claude-code 2.1.314).
+# every end of a turn, whatever ended it, as `TurnComplete`, with its `reason`
+# (`answer`, `aborted`, `refusal` or `error`) and its final text as `answer`
+# (claude-code 2.1.314): Weft reads the turn's end there alone. Stop's
+# `last_assistant_message` can hold an earlier text when the final message
+# starts with thinking, and the transcript is written after the hook
+# (gl's team, claude-code 2.1.339).
 [signal]
 session = "session_id"
 # A hook that ends a turn has the agent's last reply.
-said = "last_assistant_message"
+said = "answer"
 workspace = "cwd"
 # `dialog`: it can show a dialog of its own after it says it is ready (a hooks
 # review, a folder's trust, a server's approval); Sense reading one there
@@ -84,8 +88,7 @@ on = [
   { hook = "PermissionRequest",                        state = "waiting" },
   { hook = "PostToolUse",                              state = "working", forward = "tool", outcome = "succeeded" },
   { hook = "PostToolUseFailure",                       state = "working", forward = "tool", outcome = "failed" },
-  { hook = "Stop",                                     state = "turn_ended" },
-  { hook = "StopFailure",                              state = "turn_ended" },
+  { hook = "TurnComplete", when = { reason = "error" },  state = "turn_ended", outcome = "failed" },
   { hook = "TurnComplete",                             state = "turn_ended" },
   { hook = "SessionEnd",                               state = "ended" },
 ]

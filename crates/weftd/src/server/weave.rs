@@ -1045,8 +1045,15 @@ impl Session {
 
     /// A hook from a pane. From the lead: the prompt it received proves its
     /// playbook or the batch last typed, and its turn's end lets the next
-    /// batch be typed. From an item's agent: its turn's end is a report.
-    pub(super) fn weave_heard(&mut self, at: usize, pane: u32, sent: &weft_core::signal::Sent) {
+    /// batch be typed. From an item's agent: its turn's end is a report, the
+    /// final text `said` when the hook carried it.
+    pub(super) fn weave_heard(
+        &mut self,
+        at: usize,
+        pane: u32,
+        sent: &weft_core::signal::Sent,
+        said: Option<&str>,
+    ) {
         let prompt = sent.prompt.as_deref().filter(|_| sent.forward.as_deref() == Some("prompt"));
         let ended = matches!(sent.state.as_deref(), Some("turn_ended" | "ended"));
         for weave in 0..self.projects[at].weaves.len() {
@@ -1063,7 +1070,7 @@ impl Session {
                 running.heard.retain(|(p, _)| *p != pane);
                 running.stalled.retain(|p| *p != pane);
                 if ended {
-                    self.report(at, weave, item, step);
+                    self.report(at, weave, item, step, said);
                 } else {
                     running.heard.push((pane, std::time::Instant::now()));
                 }
@@ -1105,15 +1112,19 @@ impl Session {
     }
 
     /// The agent's turn ended: what it said last is a report to the lead,
-    /// once per step. Its session ending after it is no second report.
-    fn report(&mut self, at: usize, weave: usize, item: usize, step: usize) {
+    /// once per step. Its session ending after it is no second report. The
+    /// final text the hook carried, else the transcript's newest reply.
+    fn report(&mut self, at: usize, weave: usize, item: usize, step: usize, said: Option<&str>) {
         let running = &self.projects[at].weaves[weave];
         let s = &running.items[item].steps[step];
         let (ask, agent, pane) = (s.ask.clone(), s.agent.clone(), s.pane);
         if running.mail.iter().any(|m| m.step == ask) {
             return;
         }
-        let text = self.last_reply_of(at, pane).unwrap_or_else(|| "(it said nothing)".into());
+        let said = said.filter(|s| !s.trim().is_empty()).map(str::to_string);
+        let text = said
+            .or_else(|| self.last_reply_of(at, pane))
+            .unwrap_or_else(|| "(it said nothing)".into());
         let written: Vec<String> = match &running.items[item].steps[step].plans {
             Some(before) => {
                 let now = crate::ringframe::plans(&self.projects[at].root);
@@ -4562,6 +4573,36 @@ mod tests {
         );
         let verb = WeaveVerb::Ready { item: "ask_nope".into(), text: "x".into() };
         assert_eq!(d.lead_verb(lead, verb), Err("unknown_item".into()));
+    }
+
+    /// The transcript lags a turn's end: the report is the final text the
+    /// hook carries, not the transcript's newest reply.
+    #[test]
+    fn a_step_s_report_is_the_final_text_its_turn_s_end_carries() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "First.".into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(helper, "First.");
+        let transcript = d.transcript("helper-0", "Next I'll run the tests.");
+        d.signal(weft_core::signal::Sent {
+            transcript: Some(transcript),
+            said: Some("All done: the tests pass.".into()),
+            ..d.hook(helper, "helper-0", "turn_ended")
+        });
+        until("the step is reported", || d.mail_states().len() == 1);
+        let mail =
+            std::fs::read_to_string(d.root.join(".fab7/weft/weave/demo/mail.jsonl")).unwrap();
+        assert!(mail.contains("All done: the tests pass."), "{mail}");
+        assert!(!mail.contains("Next I'll run the tests."), "{mail}");
     }
 
     #[test]

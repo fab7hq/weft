@@ -953,10 +953,14 @@ impl Session {
         if let Some(at) = at {
             self.listen(at, &sent.harness);
         }
-        // A turn that ended: whether its last reply asks the person, by Sense.
-        if let Some(said) = sent.said.take() {
+        // A turn that ended: whether its last reply asks the person, by Sense
+        // from its end.
+        let said = sent.said.take();
+        if let Some(said) = &said {
+            let skip = said.chars().count().saturating_sub(weft_core::signal::SAID_CHARS);
+            let end: String = said.chars().skip(skip).collect();
             let model = self.sense.read().ok();
-            sent.asked = model.as_ref().and_then(|m| m.as_ref()?.turn_end(&said)).map(|t| t.asks);
+            sent.asked = model.as_ref().and_then(|m| m.as_ref()?.turn_end(&end)).map(|t| t.asks);
         }
         self.write_receipt(&root, &sent);
         // A shared server's open stream speaks of every session it holds,
@@ -985,7 +989,7 @@ impl Session {
             return;
         }
         if let (Some(at), Some(pane)) = (at, sent.pane) {
-            self.weave_heard(at, pane, &sent);
+            self.weave_heard(at, pane, &sent, said.as_deref());
         }
         let answered = at.and_then(|at| self.answers_a_send(at, &sent));
         // A turn that ended with nothing received: the send's wait is over.
@@ -1126,7 +1130,7 @@ impl Session {
     /// The stream names no workspace, so a session no hook tied to a project
     /// is no one's.
     pub(super) fn heard(&mut self, harness: String, heard: weft_core::listen::Heard) {
-        let weft_core::listen::Heard { session, state, workspace } = heard;
+        let weft_core::listen::Heard { session, state, workspace, outcome } = heard;
         if !weft_core::sessions::is_id(&harness) || !weft_core::sessions::is_id(&session) {
             return;
         }
@@ -1151,6 +1155,7 @@ impl Session {
             harness,
             session: session.clone(),
             state: Some(state),
+            outcome,
             ..Default::default()
         };
         self.write_receipt(&root, &sent);
@@ -1168,7 +1173,7 @@ impl Session {
             |p: u32| self.projects[at].panes.iter().any(|s| s.map.pane == p && s.judge.is_some());
         // A weave's agent: its turn's end is its report, as a hook's would be.
         if let Some(pane) = held_pane.filter(|&p| !judge(p)) {
-            self.weave_heard(at, pane, &sent);
+            self.weave_heard(at, pane, &sent, None);
         }
         // A send into the pane that holds it was waiting for this turn's end.
         if ended && let Some(pane) = held_pane {

@@ -48,6 +48,9 @@ pub struct Row {
     #[serde(default)]
     pub when: serde_json::Map<String, Value>,
     pub state: String,
+    /// `failed`: a turn the server ended on an error.
+    #[serde(default)]
+    pub outcome: Option<String>,
     /// Where this message names its session, when not where the table says.
     #[serde(default)]
     pub session: Option<String>,
@@ -64,6 +67,7 @@ pub struct Heard {
     pub session: String,
     pub state: String,
     pub workspace: Option<String>,
+    pub outcome: Option<String>,
 }
 
 impl Listen {
@@ -113,6 +117,7 @@ impl Listen {
             session: at(row.session.as_deref().unwrap_or(&self.session))?,
             state: row.state.clone(),
             workspace: row.workspace.as_deref().and_then(at),
+            outcome: row.outcome.clone(),
         })
     }
 }
@@ -158,7 +163,7 @@ mod tests {
     }
 
     fn said(session: &str, state: &str) -> Option<Heard> {
-        Some(Heard { session: session.into(), state: state.into(), workspace: None })
+        Some(Heard { session: session.into(), state: state.into(), workspace: None, outcome: None })
     }
 
     /// A new session, named where its message names it, with its working
@@ -181,9 +186,26 @@ mod tests {
             session: "t9".into(),
             state: "ready".into(),
             workspace: Some("/work/weft".into()),
+            outcome: None,
         };
         assert_eq!(l.heard(&started(false)), Some(heard));
         assert_eq!(l.heard(&started(true)), None);
+    }
+
+    #[test]
+    fn a_turn_its_server_ends_on_an_error_is_failed() {
+        let codex = crate::harness::fixture::file("codex");
+        let l = Listen::of(&codex["listen"]).expect("codex's [listen]");
+        let status = |kind: &str| {
+            json!({"method": "thread/status/changed",
+                                         "params": {"threadId": "t1", "status": {"type": kind}}})
+        };
+        let failed = l.heard(&status("systemError")).unwrap();
+        assert_eq!(
+            (failed.state.as_str(), failed.outcome.as_deref()),
+            ("turn_ended", Some("failed"))
+        );
+        assert_eq!(l.heard(&status("idle")).unwrap().outcome, None);
     }
 
     #[test]

@@ -240,7 +240,8 @@ pub struct Row {
     /// `prompt` or `tool`: weftd may pass it to RingFrame.
     #[serde(default)]
     pub forward: Option<String>,
-    /// `succeeded` or `failed`, for a row that forwards a tool.
+    /// `succeeded` or `failed`, for a row that forwards a tool; `failed`
+    /// for a turn the harness ended on an error.
     #[serde(default)]
     pub outcome: Option<String>,
     #[serde(default)]
@@ -300,8 +301,8 @@ pub struct Sent {
     /// kept per pane in weftd's memory, never recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<String>,
-    /// The agent's last reply, its end, when this hook ended a turn: read
-    /// by weftd's Sense, never recorded.
+    /// The agent's last reply, whole, when this hook ended a turn: a team's
+    /// step's report, and its end read by weftd's Sense; never recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
     /// Whether that reply asks its person: weftd's, from Sense.
@@ -309,7 +310,7 @@ pub struct Sent {
     pub asked: Option<bool>,
 }
 
-/// How much of a reply's end a turn's signal carries: what Sense reads.
+/// How much of a reply's end Sense reads.
 pub const SAID_CHARS: usize = 1200;
 
 impl Signal {
@@ -348,6 +349,7 @@ impl Signal {
             workspace: text_at(payload, &self.workspace).filter(|w| !w.is_empty()),
             state: row.state.clone(),
             forward: row.forward.clone(),
+            outcome: row.outcome.clone(),
             ..Sent::default()
         };
         match row.forward.as_deref() {
@@ -358,7 +360,6 @@ impl Signal {
             Some("tool") => {
                 sent.tool = at(&self.tool);
                 sent.command = at(&self.command);
-                sent.outcome = row.outcome.clone();
             }
             _ => {}
         }
@@ -429,8 +430,8 @@ impl Signal {
         Some(q.pending(&end))
     }
 
-    /// The agent's last reply, its last [`SAID_CHARS`] characters, when this
-    /// hook ends a turn and the table says where the reply is.
+    /// The agent's last reply, whole, when this hook ends a turn and the
+    /// table says where the reply is.
     pub fn said(
         &self,
         hook: &str,
@@ -440,15 +441,13 @@ impl Signal {
         if self.row(hook, payload)?.state.as_deref() != Some("turn_ended") {
             return None;
         }
-        let text = match self.said.as_ref()? {
-            Place::At(path) => text_at(payload, path)?,
+        match self.said.as_ref()? {
+            Place::At(path) => text_at(payload, path),
             Place::InFile(f) => {
                 let (_, end) = tail(&text_at(payload, &f.file)?)?;
-                f.text(&f.line(&end)?.1)?
+                f.text(&f.line(&end)?.1)
             }
-        };
-        let skip = text.chars().count().saturating_sub(SAID_CHARS);
-        Some(text.chars().skip(skip).collect())
+        }
     }
 
     /// What this hook prints: its row's reply, else the table's.
@@ -542,7 +541,7 @@ mod tests {
             let tail = tail.to_string();
             signal(name).said(hook, &payload, &move |_| Some((0, tail.clone())))
         };
-        for name in ["claude-code", "codex", "grok"] {
+        for name in ["codex", "grok"] {
             let stop = json!({"session_id": "s1", "hook_event_name": "Stop", "reason": "end_turn",
                               "last_assistant_message": "Should I also update the docs?"});
             assert_eq!(
@@ -551,6 +550,14 @@ mod tests {
                 "{name}"
             );
         }
+        // Claude Code's turn's end carries its final text; its Stop hook's
+        // field can hold an earlier one, and its transcript lags.
+        let complete = json!({"session_id": "s1", "reason": "answer",
+                              "answer": "Should I also update the docs?"});
+        assert_eq!(
+            reply("claude-code", "TurnComplete", complete, ""),
+            Some("Should I also update the docs?".into())
+        );
         let lines = [
             json!({"type": "USER_INPUT", "content": "<USER_REQUEST>\nplan it\n</USER_REQUEST>"}),
             json!({"type": "PLANNER_RESPONSE", "content": "1. Parse. 2. Test. Approve?"}),
@@ -568,13 +575,25 @@ mod tests {
             None,
             "only a turn that ends"
         );
-        let long = json!({"session_id": "s1", "last_assistant_message": format!("{}end", "é".repeat(2000))});
-        let got = reply("codex", "Stop", long, "").unwrap();
-        assert_eq!(
-            (got.chars().count(), got.ends_with("end")),
-            (SAID_CHARS, true),
-            "its end, kept"
-        );
+        let long = format!("{}end", "é".repeat(2000));
+        let stop = json!({"session_id": "s1", "last_assistant_message": long});
+        assert_eq!(reply("codex", "Stop", stop, ""), Some(long), "whole: it is a step's report");
+    }
+
+    #[test]
+    fn a_turn_the_harness_ends_on_an_error_is_failed() {
+        let outcome = |name: &str, hook: &str, payload: Value| {
+            signal(name).sent(name, hook, &payload).and_then(|s| s.outcome)
+        };
+        let failed = Some("failed".to_string());
+        let ended = |reason: &str| json!({"session_id": "s1", "reason": reason, "answer": "x"});
+        assert_eq!(outcome("claude-code", "TurnComplete", ended("error")), failed);
+        assert_eq!(outcome("claude-code", "TurnComplete", ended("answer")), None);
+        let grok = json!({"session_id": "s1", "error": "rate_limit"});
+        assert_eq!(outcome("grok", "StopFailure", grok), failed);
+        let agy = |why: &str| json!({"conversationId": "c1", "terminationReason": why});
+        assert_eq!(outcome("antigravity", "Stop", agy("ERROR")), failed);
+        assert_eq!(outcome("antigravity", "Stop", agy("NO_TOOL_CALL")), None);
     }
 
     #[test]
@@ -618,25 +637,22 @@ mod tests {
     }
 
     /// Every way a Claude Code turn ends reaches a state Weft types into: its
-    /// Stop; an API error, where Stop never comes; and its plugin's report of
-    /// any end, an interrupt's included.
+    /// plugin's report of any end, an API error's and an interrupt's
+    /// included. Its classic Stop is not read: its plugin's report has the
+    /// final text.
     #[test]
-    fn a_claude_turn_ends_on_stop_an_api_error_or_any_end_its_plugin_reports() {
+    fn a_claude_turn_ends_on_any_end_its_plugin_reports() {
         let s = signal("claude-code");
         let state = |hook: &str, extra: Value| {
             let mut p = json!({"session_id": "s1", "cwd": "/w"});
             p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             s.sent("claude-code", hook, &p).and_then(|m| m.state)
         };
-        assert_eq!(state("Stop", json!({})).as_deref(), Some("turn_ended"));
-        assert_eq!(
-            state("StopFailure", json!({"error": "rate_limit"})).as_deref(),
-            Some("turn_ended")
-        );
-        assert_eq!(
-            state("TurnComplete", json!({"reason": "aborted"})).as_deref(),
-            Some("turn_ended")
-        );
+        assert_eq!(state("Stop", json!({})), None);
+        for reason in ["answer", "aborted", "refusal", "error"] {
+            let got = state("TurnComplete", json!({"reason": reason}));
+            assert_eq!(got.as_deref(), Some("turn_ended"), "{reason}");
+        }
         assert_eq!(state("Notification", json!({"notification_type": "idle_prompt"})), None);
     }
 
@@ -746,7 +762,7 @@ mod tests {
         let payload = json!({"session_id": "s1", "cwd": "/w", "prompt": "/rf:ask fix it"});
         let asked = s.sent("claude-code", "UserPromptSubmit", &payload).unwrap();
         assert_eq!(asked.prompt.as_deref(), Some("/rf:ask fix it"));
-        let stopped = s.sent("claude-code", "Stop", &payload).unwrap();
+        let stopped = s.sent("claude-code", "TurnComplete", &payload).unwrap();
         assert_eq!((stopped.prompt, stopped.state.as_deref()), (None, Some("turn_ended")));
         let ended = s.sent("claude-code", "SessionEnd", &payload).unwrap();
         assert_eq!(ended.state.as_deref(), Some("ended"));
@@ -784,7 +800,7 @@ mod tests {
         let sent = s.sent("claude-code", "UserPromptSubmit", &payload).unwrap();
         let f = forward(&sent, &json!(null)).expect("a prompt goes");
         assert_eq!(f, Forward::Prompt { layers: vec![typed.to_string()] });
-        let stopped = s.sent("claude-code", "Stop", &payload).unwrap();
+        let stopped = s.sent("claude-code", "TurnComplete", &payload).unwrap();
         assert_eq!(forward(&stopped, &json!(null)), None, "a turn state is never forwarded");
     }
 
@@ -1245,8 +1261,8 @@ mod tests {
     #[test]
     fn a_payload_with_no_session_sends_nothing() {
         let s = signal("claude-code");
-        assert_eq!(s.sent("claude-code", "Stop", &json!({"cwd": "/w"})), None);
-        assert_eq!(s.sent("claude-code", "Stop", &json!({"session_id": ""})), None);
-        assert_eq!(s.sent("claude-code", "Stop", &json!("not an object")), None);
+        assert_eq!(s.sent("claude-code", "TurnComplete", &json!({"cwd": "/w"})), None);
+        assert_eq!(s.sent("claude-code", "TurnComplete", &json!({"session_id": ""})), None);
+        assert_eq!(s.sent("claude-code", "TurnComplete", &json!("not an object")), None);
     }
 }

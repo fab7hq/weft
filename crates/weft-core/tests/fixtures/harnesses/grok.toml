@@ -76,7 +76,7 @@ on = [
   { hook = "PostToolUseFailure",                       state = "working",    forward = "tool", outcome = "failed" },
   { hook = "Stop",        when = { reason = "end_turn" }, state = "turn_ended" },
   { hook = "StopCancelled",                            state = "turn_ended" },
-  { hook = "StopFailure",                              state = "turn_ended" },
+  { hook = "StopFailure",                              state = "turn_ended", outcome = "failed" },
   { hook = "SessionEnd",                               state = "ended" },
   { hook = "SubagentStart", parent = true,             forward = "prompt" },
 ]

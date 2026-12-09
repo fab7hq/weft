@@ -61,10 +61,13 @@ gaps = ["interrupt", "permission", "dialog"]
 # when PreInvocation follows a typed prompt its last line is that prompt.
 prompt = { file = "transcriptPath", last = { type = "USER_INPUT" }, field = "content", between = ["<USER_REQUEST>\n", "\n</USER_REQUEST>"] }
 reply = "{}"
+# A turn a failed model call ends sends Stop with `terminationReason` `ERROR`
+# (agy, HostLab's runs); an answered one says `NO_TOOL_CALL`.
 on = [
   { hook = "PreInvocation", state = "working", forward = "prompt" },
   { hook = "PreToolUse",    state = "waiting", reply = '{"decision":"allow"}' },
   { hook = "PostToolUse",   state = "working" },
+  { hook = "Stop",          when = { terminationReason = "ERROR" }, state = "turn_ended", outcome = "failed" },
   { hook = "Stop",          state = "turn_ended" },
 ]
 
