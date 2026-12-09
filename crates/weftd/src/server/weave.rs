@@ -91,6 +91,9 @@ pub(super) struct Running {
     pub tester: Option<u32>,
     /// The test round is done: its lead said its work ready.
     pub tested: bool,
+    /// A turn ended on an error: nothing is typed into its panes until a
+    /// turn ends well or the person resumes it.
+    pub held: bool,
 }
 
 /// A lead's step the gate stopped for the person's Send.
@@ -166,11 +169,16 @@ pub(super) struct Step {
     /// `sending`; then `delivered` once RingFrame says the pane received
     /// this Ask, `not_the_ask` when it received something else, or
     /// `unproven` when RingFrame could not say; `reported` at its turn's end
-    /// once delivered.
+    /// once delivered; `failed` when its harness ended the turn on an error.
     pub state: &'static str,
     /// The first line of its report, as kept for a run from before this one
     /// began: that report's mail is not read again.
     pub reply: Option<String>,
+    /// Why it failed, in its harness's words.
+    pub cause: Option<String>,
+    /// What was typed for it, to type again once after it failed.
+    pub typed: Option<(Vec<u8>, weft_core::inject::Handoff)>,
+    pub retried: bool,
 }
 
 /// The pane of a step from an earlier run: gone, and never one running now.
@@ -341,6 +349,7 @@ impl Session {
         }
         let steps = item.map(|i| steps_of(running, i));
         let gate = match wait {
+            _ if running.held => weft_core::weave::Gate::Queued,
             weft_core::weave::Wait::Held(_) => weft_core::weave::Gate::Queued,
             _ => weft_core::weave::gate(&running.folder.team, a, steps, working(running)),
         };
@@ -380,7 +389,11 @@ impl Session {
             weft_core::weave::Gate::Queued => {
                 let p = &mut self.projects[at];
                 let running = &mut p.weaves[weave];
-                let why = if held_by.is_some() { "after" } else { "agents_at_once" };
+                let why = match (running.held, held_by.is_some()) {
+                    (true, _) => "held",
+                    (_, true) => "after",
+                    _ => "agents_at_once",
+                };
                 let queued = held(why);
                 let answer = serde_json::json!({"item": queued.item, "step": null,
                                                 "state": "queued", "why": why,
@@ -557,6 +570,9 @@ impl Session {
         if act == "weave.dismiss" {
             return self.dismiss_card(at, id);
         }
+        if act == "weave.resume" {
+            return self.resume_held(at, id);
+        }
         if act == "weave.dismiss_all" {
             let answer = self.dismiss_all(at, id);
             self.tell_weaves(at);
@@ -674,13 +690,24 @@ impl Session {
             }
         };
         send.sends = Some(ask.clone());
+        let typed = Some((send.payload.clone(), send.how.clone()));
         let when = if started { Typing::Started } else { Typing::Running };
         self.type_it(at, send, when);
         if let Some(running) = self.projects[at].weaves.iter_mut().find(|w| w.name == weave) {
             running.heard.retain(|(p, _)| *p != pane);
             running.heard.push((pane, std::time::Instant::now()));
         }
-        let step = Step { ask: ask.clone(), agent, pane, plans, state: "sending", reply: None };
+        let step = Step {
+            ask: ask.clone(),
+            agent,
+            pane,
+            plans,
+            state: "sending",
+            reply: None,
+            cause: None,
+            typed,
+            retried: false,
+        };
         let p = &mut self.projects[at];
         let Some(running) = p.weaves.iter_mut().find(|w| w.name == weave) else {
             return Answer::No("not_running", format!("weave {weave} stopped"));
@@ -939,6 +966,7 @@ impl Session {
             trial,
             tester: None,
             tested: false,
+            held: false,
         };
         keep(&self.projects[at].root, &running);
         if !trial {
@@ -1056,16 +1084,25 @@ impl Session {
     ) {
         let prompt = sent.prompt.as_deref().filter(|_| sent.forward.as_deref() == Some("prompt"));
         let ended = matches!(sent.state.as_deref(), Some("turn_ended" | "ended"));
+        let failed = ended && sent.outcome.as_deref() == Some("failed");
         for weave in 0..self.projects[at].weaves.len() {
             let running = &self.projects[at].weaves[weave];
-            if running.lead == Some(pane) || running.proposer == Some(pane) {
+            let lead = running.lead == Some(pane) || running.proposer == Some(pane);
+            let open = step_in(running, pane)
+                .filter(|&(i, s)| running.items[i].steps[s].state != "failed");
+            let mine = lead || running.items.iter().any(|i| i.steps.iter().any(|s| s.pane == pane));
+            if failed && lead {
+                self.hold(at, weave, None, said.unwrap_or("the lead's turn ended on an error"));
+            } else if failed && let Some((item, step)) = open {
+                self.fail_step(at, weave, (item, step), said);
+            } else if lead {
                 if let Some(prompt) = prompt {
                     self.lead_received(at, weave, prompt);
                 }
                 if ended {
                     self.propose_turn_ended(at, weave);
                 }
-            } else if let Some((item, step)) = step_in(running, pane) {
+            } else if let Some((item, step)) = open {
                 let running = &mut self.projects[at].weaves[weave];
                 running.heard.retain(|(p, _)| *p != pane);
                 running.stalled.retain(|p| *p != pane);
@@ -1075,8 +1112,97 @@ impl Session {
                     running.heard.push((pane, std::time::Instant::now()));
                 }
             }
+            if ended && !failed && mine && self.projects[at].weaves[weave].held {
+                self.go_on(at, weave);
+            }
             self.deliver(at, weave);
         }
+    }
+
+    /// The step's turn ended on an error: no report. The step failed, and
+    /// the team holds.
+    fn fail_step(
+        &mut self,
+        at: usize,
+        weave: usize,
+        (item, step): (usize, usize),
+        said: Option<&str>,
+    ) {
+        let running = &mut self.projects[at].weaves[weave];
+        let s = &mut running.items[item].steps[step];
+        let cause =
+            said.filter(|c| !c.trim().is_empty()).unwrap_or("its app ended the turn on an error");
+        (s.state, s.cause) = ("failed", Some(cause.to_string()));
+        let pane = s.pane;
+        running.heard.retain(|(p, _)| *p != pane);
+        running.stalled.retain(|p| *p != pane);
+        let why = format!("{}'s step failed: {cause}", s.agent);
+        self.hold(at, weave, Some((item, step)), &why);
+    }
+
+    /// Hold the team: nothing more is typed into its panes; one card says
+    /// why, whatever else fails meanwhile.
+    fn hold(&mut self, at: usize, weave: usize, step: Option<(usize, usize)>, why: &str) {
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        if !running.held {
+            running.held = true;
+            let (item, ask, pane) = match step {
+                Some((i, s)) => {
+                    let st = &running.items[i].steps[s];
+                    (Some(running.items[i].id.clone()), Some(st.ask.clone()), Some(st.pane))
+                }
+                None => (None, None, running.lead),
+            };
+            let mut card = serde_json::json!({"kind": "failed", "item": item, "step": ask,
+                                              "pane": pane, "why": one_line(why, EVIDENCE_CHARS)});
+            card["id"] = card_id(running).into();
+            card["at"] = now_ms().into();
+            running.cards.push(card);
+        }
+        keep(&p.root, running);
+    }
+
+    /// The team goes on after a hold: its card goes, and each failed step
+    /// not yet typed again is typed again once, into its own pane.
+    fn go_on(&mut self, at: usize, weave: usize) {
+        let running = &mut self.projects[at].weaves[weave];
+        running.held = false;
+        running.cards.retain(|c| c["kind"] != "failed");
+        let mut again = Vec::new();
+        for step in running.items.iter_mut().flat_map(|i| &mut i.steps) {
+            if step.state != "failed" || step.retried || step.pane == GONE {
+                continue;
+            }
+            let Some((payload, how)) = step.typed.clone() else { continue };
+            (step.state, step.retried) = ("sending", true);
+            let mut send = typed_into(step.pane, &running.name, "");
+            (send.what, send.payload, send.how, send.sends) = (
+                format!("weave {}: {}", running.name, step.agent),
+                payload,
+                how,
+                Some(step.ask.clone()),
+            );
+            running.heard.push((step.pane, std::time::Instant::now()));
+            again.push(send);
+        }
+        keep(&self.projects[at].root, &self.projects[at].weaves[weave]);
+        for send in again {
+            self.type_it(at, send, Typing::Running);
+        }
+        self.start_queued(at, weave);
+    }
+
+    /// The person's Resume on a held team.
+    fn resume_held(&mut self, at: usize, name: Option<&str>) -> Answer {
+        let found = self.projects[at].weaves.iter().position(|w| Some(w.name.as_str()) == name);
+        let Some(weave) = found.filter(|&w| self.projects[at].weaves[w].held) else {
+            return Answer::No("gone", "that team is not held".into());
+        };
+        self.go_on(at, weave);
+        self.deliver(at, weave);
+        self.tell_weaves(at);
+        Answer::nothing()
     }
 
     /// The prompt the lead's pane received: its playbook, or the batch last
@@ -1190,7 +1316,7 @@ impl Session {
         loop {
             let running = &mut self.projects[at].weaves[weave];
             let limit = running.folder.team.limits.agents_at_once as usize;
-            if running.queued.is_empty() || working(running) >= limit {
+            if running.held || running.queued.is_empty() || working(running) >= limit {
                 return;
             }
             // The first that waits for no earlier step any more.
@@ -1962,6 +2088,9 @@ impl Session {
         let running = &self.projects[at].weaves[weave];
         // With no lead the mail is the weave's record, typed to no one, but
         // the propose turn: that goes to its agent.
+        if running.held {
+            return;
+        }
         let Some(lead) = running.lead else { return self.propose_alone(at, weave) };
         let queued: Vec<usize> =
             (0..running.mail.len()).filter(|i| running.mail[*i].state == "queued").collect();
@@ -2912,7 +3041,8 @@ fn card_number(card: &serde_json::Value) -> Option<usize> {
 /// new run of it goes on from. Each step's pane is gone.
 fn restored(root: &Path, name: &str) -> (Vec<Item>, Vec<serde_json::Value>) {
     const ITEM: [&str; 4] = ["open", "working", "ready", "sealed"];
-    const STEP: [&str; 5] = ["sending", "delivered", "not_the_ask", "unproven", "reported"];
+    const STEP: [&str; 6] =
+        ["sending", "delivered", "not_the_ask", "unproven", "reported", "failed"];
     let known = |v: &serde_json::Value, all: &[&'static str]| -> &'static str {
         all.iter().copied().find(|s| v.as_str() == Some(*s)).unwrap_or(all[0])
     };
@@ -2938,6 +3068,9 @@ fn restored(root: &Path, name: &str) -> (Vec<Item>, Vec<serde_json::Value>) {
                     plans: None,
                     state: known(&st["state"], &STEP),
                     reply: text(&st["reply"]),
+                    cause: text(&st["cause"]),
+                    typed: None,
+                    retried: true,
                 })
                 .collect(),
             in_flight: 0,
@@ -2985,7 +3118,7 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
                     let pane = (s.pane != GONE).then_some(s.pane);
                     serde_json::json!({"ask": s.ask, "agent": s.agent, "pane": pane,
                                        "state": s.state,
-                                       "reply": reply})
+                                       "reply": reply, "cause": s.cause})
                 })
                 .collect();
             let item = serde_json::json!({"from": i.from, "state": i.state, "steps": steps,
@@ -3016,9 +3149,10 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
         .map(|(r, i, n)| serde_json::json!({"next": n, "last": r.last.get(i).cloned().flatten()}))
         .collect();
     let trial = running.is_some_and(|r| r.trial);
+    let held = running.is_some_and(|r| r.held);
     serde_json::json!({"weave": name, "lead": lead, "items": items, "staged": staged,
                        "queued": queued, "triggers": triggers, "cards": cards, "trial": trial,
-                       "running": running.is_some()})
+                       "running": running.is_some(), "held": held})
 }
 
 /// The first line with words of what the step's agent said last, once its
@@ -4573,6 +4707,91 @@ mod tests {
         );
         let verb = WeaveVerb::Ready { item: "ask_nope".into(), text: "x".into() };
         assert_eq!(d.lead_verb(lead, verb), Err("unknown_item".into()));
+    }
+
+    /// A turn the harness ended on an error is no report: its step failed,
+    /// the team holds (nothing more is typed, one card says why), and the
+    /// next turn that ends well, or Resume, types the failed step again once.
+    #[test]
+    fn a_failed_turn_fails_its_step_and_holds_the_team_until_a_turn_ends_well() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = |text: &str| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: text.into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ask("First.")).unwrap()["item"].as_str().unwrap().to_string();
+        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(helper, "First.");
+        d.signal(weft_core::signal::Sent {
+            said: Some("Login expired · Please run /login".into()),
+            outcome: Some("failed".into()),
+            ..d.hook(helper, "helper-0", "turn_ended")
+        });
+        until("the step failed", || d.state()["items"][&item]["steps"][0]["state"] == "failed");
+        let state = d.state();
+        assert_eq!(state["held"], true);
+        let cards: Vec<_> =
+            state["cards"].as_array().unwrap().iter().filter(|c| c["kind"] == "failed").collect();
+        assert_eq!(cards.len(), 1, "{state}");
+        assert!(cards[0]["why"].as_str().unwrap().contains("Login expired"), "{state}");
+        assert!(d.mail_states().is_empty(), "a failed turn is no report");
+
+        // Held: a new step waits.
+        let queued = d.lead_verb(lead, ask("Second.")).unwrap();
+        assert_eq!((&queued["state"], &queued["why"]), (&"queued".into(), &"held".into()));
+
+        // The agent's next turn ends well: the team goes on, and the failed
+        // step is typed again, once.
+        d.signal(d.hook(helper, "helper-0", "turn_ended"));
+        until("the team goes on", || d.state()["held"] == false);
+        let typed = read_when(&d.dir.path().join(format!("typed-{helper}")), |t| {
+            t.matches("First.").count() >= 2
+        });
+        assert_eq!(typed.matches("First.").count(), 2, "{typed}");
+        assert!(d.state()["cards"].as_array().unwrap().iter().all(|c| c["kind"] != "failed"));
+    }
+
+    #[test]
+    fn resume_ends_a_hold_and_a_step_that_fails_again_stays_failed() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "First.".into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(helper, "First.");
+        let fail = |d: &mut Daemon| {
+            d.signal(weft_core::signal::Sent {
+                outcome: Some("failed".into()),
+                ..d.hook(helper, "helper-0", "turn_ended")
+            })
+        };
+        fail(&mut d);
+        until("held", || d.state()["held"] == true);
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        d.call(act("weave.resume", &"demo".into(), None)).unwrap();
+        until("resumed", || d.state()["held"] == false);
+        read_when(&d.dir.path().join(format!("typed-{helper}")), |t| {
+            t.matches("First.").count() >= 2
+        });
+        until("typed again", || d.state()["items"][&item]["steps"][0]["state"] != "failed");
+        fail(&mut d);
+        until("held again", || d.state()["held"] == true);
+        d.call(act("weave.resume", &"demo".into(), None)).unwrap();
+        until("resumed again", || d.state()["held"] == false);
+        assert_eq!(d.state()["items"][&item]["steps"][0]["state"], "failed", "typed again once");
     }
 
     /// The transcript lags a turn's end: the report is the final text the

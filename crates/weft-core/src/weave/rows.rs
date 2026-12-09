@@ -154,7 +154,8 @@ struct Now<'a> {
     on: bool,
     /// The newest work's steps, while it is not ready.
     round: Option<Vec<&'a Value>>,
-    /// The agents a step may not have reached.
+    /// The agents a card is about: a step that may not have reached them,
+    /// or one that failed.
     unproven: Vec<String>,
 }
 
@@ -181,7 +182,7 @@ impl<'a> Now<'a> {
             in_round.then(|| newest.map(|(_, i)| list(&i["steps"]).collect()).unwrap_or_default());
         let steps: Vec<&Value> = items.iter().flat_map(|(_, i)| list(&i["steps"])).collect();
         let unproven = list(&view["cards"])
-            .filter(|c| c["kind"] == "unproven" || c["kind"] == "not_the_ask")
+            .filter(|c| ["unproven", "not_the_ask", "failed"].iter().any(|k| c["kind"] == *k))
             .filter_map(|c| {
                 let of = |s: &&&Value| {
                     (!c["step"].is_null() && s["ask"] == c["step"])
@@ -370,6 +371,20 @@ mod tests {
 
         one["running"] = false.into();
         assert_eq!(names(&of(&one))[0], "writer:0:-");
+    }
+
+    /// A step its agent's app ended on an error holds the team: that agent
+    /// needs the person.
+    #[test]
+    fn an_agent_whose_step_failed_needs_you() {
+        let mut v = view(
+            vec![step("scout", &[], None, None)],
+            vec![agent("lead", "idle", &[1]), agent("scout", "idle", &[4])],
+        );
+        v["items"] = json!({"i1": {"state": "working",
+            "steps": [{"ask": "a1", "agent": "scout", "pane": 4, "state": "failed"}]}});
+        v["cards"] = json!([{"kind": "failed", "step": "a1", "pane": 4}]);
+        assert_eq!(names(&of(&v)), ["lead", "scout:0:needs_you", "eval", "seal"]);
     }
 
     /// While a team is made, a step whose agent is not written yet is
