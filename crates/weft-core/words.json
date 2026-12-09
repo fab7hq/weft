@@ -666,6 +666,7 @@
   "team.draft": "draft",
   "team.drop": "Drop",
   "team.edit": "Edit",
+  "team.effort": "{app} · effort {effort}",
   "team.eval_label": "EVAL",
   "team.eval_of": "Eval: {said}",
   "team.eval_seal": "Eval · Seal",

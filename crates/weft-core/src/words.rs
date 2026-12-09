@@ -1300,6 +1300,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.seal_clean", "Seal the {n} with nothing found"),
     ("team.close", "Close"),
     ("team.deciding", "deciding"),
+    ("team.effort", "{app} · effort {effort}"),
     ("team.review_step", "1 step · {agents} · ready {time}"),
     ("team.coach_off", "Two changes undone: the coach no longer changes the team on its own"),
     ("team.coach_failed", "The coach's change did not read, twice"),

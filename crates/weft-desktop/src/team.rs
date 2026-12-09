@@ -660,7 +660,7 @@ fn with_effort(view: &Value, agent: &str, app: String) -> String {
         .find(|a| a["name"] == agent)
         .and_then(|a| a["execution"]["effort"].as_str());
     match effort {
-        Some(e) => format!("{app} · effort {e}"),
+        Some(e) => fill("team.effort", &[("app", &app), ("effort", e)]),
         None => app,
     }
 }
