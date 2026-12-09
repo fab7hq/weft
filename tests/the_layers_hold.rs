@@ -14,8 +14,18 @@ use std::path::Path;
 const ALLOWED: &[(&str, &[&str], &str)] = &[
     (
         "weft-core",
-        &["pulldown-cmark", "serde", "serde_json", "sha2", "toml", "toml_edit", "yaml_serde"],
-        "the rules parse, hash and decide; they do not do",
+        &[
+            "jiff",
+            "pulldown-cmark",
+            "serde",
+            "serde_json",
+            "sha2",
+            "toml",
+            "toml_edit",
+            "yaml_serde",
+        ],
+        "the rules parse, hash and decide (jiff, a time of day in a zone, from its own zone \
+         database); they do not do",
     ),
     (
         "weft-proto",
@@ -38,6 +48,7 @@ const ALLOWED: &[(&str, &[&str], &str)] = &[
         "weftd",
         &[
             "anyhow",
+            "jiff",
             "libc",
             "portable-pty",
             "ringframe",
@@ -51,8 +62,8 @@ const ALLOWED: &[(&str, &[&str], &str)] = &[
         ],
         "the daemon does: panes, files, processes (libc reads a hook's harness process), \
          records through RingFrame's API, \
-         listens to a harness's own stream (tungstenite frames it), and refines turns/conversations \
-         with weft-sense",
+         listens to a harness's own stream (tungstenite frames it), refines turns/conversations \
+         with weft-sense, and gives the rules the machine's time zone (jiff)",
     ),
     (
         "weft-desktop",

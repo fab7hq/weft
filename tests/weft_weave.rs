@@ -82,6 +82,9 @@ fn ask_is_refused_from_a_plain_shell_and_answered_from_the_leads_pane() {
     let (code, said) = weft(&root, &["weave"], &env);
     assert_eq!(code, 0, "{said}");
     assert_eq!(said["weave"]["weave"], "demo");
+    // Stop gives the lead a wrap-up turn; Stop again stops at once.
+    let (code, said) = weft(&root, &["weave", "stop", "demo"], &on_socket);
+    assert_eq!((code, &said["stopping"]), (0, &true.into()), "{said}");
     let (code, said) = weft(&root, &["weave", "stop", "demo"], &on_socket);
     assert_eq!((code, &said["stopped"]), (0, &true.into()), "{said}");
 }
