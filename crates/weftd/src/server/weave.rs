@@ -675,8 +675,8 @@ impl Session {
         id: Option<&str>,
         text: Option<&str>,
     ) -> Answer {
-        if act == "weave.accept" || act == "weave.drop_proposal" {
-            return self.proposal_act(at, act, id);
+        if matches!(act, "weave.accept" | "weave.drop_proposal" | "weave.test_proposal") {
+            return self.proposal_act((client, call_id), at, act, id);
         }
         if act == "weave.coach" {
             return self.coach_asked(at, id);
@@ -1212,6 +1212,16 @@ impl Session {
             ran(&self.weft_dir()).into_iter().filter(|(r, _)| *r == here).map(|(_, n)| n).collect();
         names.sort();
         for name in names {
+            // A proposal under test when Weft stopped: its change is put
+            // back, and it waits for Save or Drop again.
+            let mut state = kept_state(&root, &name);
+            let cards = state["cards"].as_array_mut().into_iter().flatten();
+            let tested: Vec<_> =
+                cards.filter_map(|c| c.as_object_mut()?.remove("testing")).collect();
+            if !tested.is_empty() {
+                let _ = take_change(&root, &name);
+                write_whole(&state_file(&root, &name), state.to_string());
+            }
             if !self.projects[at].weaves.iter().any(|w| w.name == name) {
                 let _ = self.open_weave(NOBODY.0, &root, &name, false);
             }
@@ -1790,14 +1800,51 @@ impl Session {
 
     /// The coach's change, waiting for the person: Save checks it, commits
     /// it and reloads the team; Drop lets it go.
-    fn proposal_act(&mut self, at: usize, act: &str, id: Option<&str>) -> Answer {
+    fn proposal_act(
+        &mut self,
+        (client, _): (u64, u64),
+        at: usize,
+        act: &str,
+        id: Option<&str>,
+    ) -> Answer {
         let found = id.and_then(|id| {
             let weaves = &self.projects[at].weaves;
             weaves.iter().enumerate().find_map(|(w, r)| {
                 Some((w, r.cards.iter().position(|c| c["id"] == id && c["kind"] == "proposal")?))
             })
         });
-        let Some((weave, i)) = found else {
+        let Some((mut weave, i)) = found else {
+            return Answer::No("gone", "that proposal is no longer waiting".into());
+        };
+        if act == "weave.test_proposal" {
+            return self.test_proposal(client, at, weave, i);
+        }
+        // A tested change ends its test round: the folder is put back and
+        // the team runs again as it was, before Save commits the change.
+        if self.projects[at].weaves[weave].cards[i]["testing"] == true {
+            let name = self.projects[at].weaves[weave].name.clone();
+            self.stop_round(at, &name);
+            let root = self.projects[at].root.clone();
+            let _ = take_change(&root, &name);
+            let harnesses: Vec<String> =
+                self.projects[at].harnesses.iter().map(|h| h.name.clone()).collect();
+            let folder = match read_folder(&root, &name, &harnesses) {
+                Ok(folder) => folder,
+                Err(why) => return Answer::No("weave_unreadable", why),
+            };
+            if let Answer::No(code, why) = self.run_weave(NOBODY.0, at, folder, false) {
+                return Answer::No(code, why);
+            }
+            let Some(w) = self.projects[at].weaves.iter().position(|w| w.name == name) else {
+                return Answer::No("not_running", name);
+            };
+            weave = w;
+        }
+        let Some(i) = self.projects[at].weaves[weave]
+            .cards
+            .iter()
+            .position(|c| c["id"] == id.unwrap_or_default() && c["kind"] == "proposal")
+        else {
             return Answer::No("gone", "that proposal is no longer waiting".into());
         };
         if act == "weave.accept" {
@@ -1815,6 +1862,38 @@ impl Session {
         let name = running.name.clone();
         self.read_weave(at, &name);
         Answer::nothing()
+    }
+
+    /// The proposal's change put in the team's folder, and a test round of
+    /// the team with it: the proposal waits for Save or Drop.
+    fn test_proposal(&mut self, client: u64, at: usize, weave: usize, i: usize) -> Answer {
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        if running.trial {
+            return Answer::No("testing", "a test round of the team runs".into());
+        }
+        let name = running.name.clone();
+        let diff = running.cards[i]["diff"].as_str().unwrap_or_default().to_string();
+        if let Err(why) = git_in(&p.root, &["apply", "-"], Some(&diff)) {
+            return Answer::No("does_not_apply", why);
+        }
+        let harnesses: Vec<String> = p.harnesses.iter().map(|h| h.name.clone()).collect();
+        let folder = match read_folder(&p.root, &name, &harnesses) {
+            Ok(folder) => folder,
+            Err(why) => {
+                let _ = take_change(&p.root, &name);
+                return Answer::No("weave_unreadable", why);
+            }
+        };
+        running.cards[i]["testing"] = true.into();
+        keep(&p.root, running);
+        let tester = running.coach.pane;
+        let answer = self.test_round(client, at, folder, tester);
+        // The team still runs, as committed, should Weft stop meanwhile.
+        if matches!(answer, Answer::Ok(_)) {
+            mark_ran(&self.weft_dir(), &self.projects[at].root, &name, true);
+        }
+        answer
     }
 
     /// Commit a change to the team's folder in the home repo, record it, and
@@ -7233,6 +7312,80 @@ mod tests {
 
         d.signal(d.hook(coach, "coach-1", "turn_ended"));
         d.wait_for("the round ended", |d| d.state()["coach"]["round"] == false);
+    }
+
+    /// Test on a proposal runs a test round of the team with the change in
+    /// its folder, as Test does beside a pane changing it; Drop puts the
+    /// folder back and Save commits the change, and the team runs again.
+    #[test]
+    fn a_proposal_is_tested_with_its_change_then_dropped_or_saved() {
+        for save in [false, true] {
+            let mut d = coached(TEAM_MD);
+            let lead = d.start_demo();
+            d.typed(lead, "then wait for what wakes you.");
+            d.call(act("weave.coach", &"demo".into(), None)).unwrap();
+            d.signal(d.hook(lead, "lead-1", "turn_ended"));
+            let coach = coach_pane(&mut d);
+            d.wait_for("its round", |d| rounds(d, coach) == 1);
+            let helper = helper_says(&d, "Reply in one line.\n");
+            let card =
+                d.lead_verb(coach, learned("helper replies in one line")).unwrap()["card"].clone();
+            assert_eq!(read(&helper), HELPER_MD);
+
+            d.call(act("weave.test_proposal", &card, None)).unwrap();
+            assert!(read(&helper).ends_with("Reply in one line.\n"), "tested with the change");
+            assert_eq!(d.state()["trial"], true);
+            assert_eq!(cards_of(&d, "proposal")[0]["testing"], true, "still waits for an answer");
+
+            let answer = if save { "weave.accept" } else { "weave.drop_proposal" };
+            d.call(act(answer, &card, None)).unwrap();
+            assert_eq!(d.state()["trial"], false, "the team runs again");
+            assert!(cards_of(&d, "proposal").is_empty());
+            let log = git(&d.root, &["log", "-1", "--format=%s"]);
+            match save {
+                true => {
+                    assert!(read(&helper).ends_with("Reply in one line.\n"));
+                    assert_eq!(log, "weave demo: helper replies in one line");
+                    assert_eq!(d.state()["coach"]["changes"].as_array().unwrap().len(), 1);
+                }
+                false => {
+                    assert_eq!(read(&helper), HELPER_MD, "put back");
+                    assert_eq!(log, "the weave");
+                }
+            }
+        }
+    }
+
+    /// Weft stopping during a proposal's test round: once it runs again,
+    /// the team runs as committed, its folder put back, and the proposal
+    /// still waits for Save or Drop.
+    #[test]
+    fn a_proposal_tested_when_weft_stopped_waits_with_the_team_as_committed() {
+        let mut d = Daemon::with_weave(TEAM_MD);
+        git(&d.root, &["config", "user.name", "t"]);
+        git(&d.root, &["config", "user.email", "t@t"]);
+        git(&d.root, &["add", ".fab7/weaves"]);
+        git(&d.root, &["commit", "-qm", "the weave"]);
+        let helper = helper_says(&d, "Reply in one line.\n");
+        let card = serde_json::json!({"id": "demo/c-1", "kind": "proposal", "line": "one line",
+            "diff": "", "files": [], "at": 1, "testing": true});
+        let state = serde_json::json!({"weave": "demo", "running": true, "trial": true,
+            "lead": {"pane": 0, "since": 1, "received": true}, "items": {}, "queued": [],
+            "staged": [], "triggers": [], "cards": [card]});
+        let kept = d.root.join(".fab7/weft/weave/demo/state.json");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(&kept, state.to_string()).unwrap();
+        let ran = serde_json::json!([[d.root.display().to_string(), "demo"]]);
+        std::fs::write(d.dir.path().join("weft/teams.json"), ran.to_string()).unwrap();
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        until("it runs again", || d.state()["lead"]["since"] != 1);
+
+        assert_eq!(read(&helper), HELPER_MD, "put back");
+        assert_eq!(d.state()["trial"], false);
+        let proposal = &cards_of(&d, "proposal")[0];
+        assert_eq!(proposal["line"], "one line");
+        assert!(proposal["testing"].is_null(), "no longer under test: {proposal}");
     }
 
     fn json_null() -> serde_json::Value {

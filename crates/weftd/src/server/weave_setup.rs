@@ -131,6 +131,21 @@ impl Session {
                 }
             }
         }
+        self.test_round(client, at, read, tester)
+    }
+
+    /// One test round of `read`, the team's folder as it is on disk: the
+    /// team's run before it ends, and `tester`, the pane that changes it,
+    /// is told when the round starts and when it is done.
+    pub(super) fn test_round(
+        &mut self,
+        client: u64,
+        at: usize,
+        read: Folder,
+        tester: Option<u32>,
+    ) -> Answer {
+        let name = read.team.name.clone();
+        let name = name.as_str();
         self.end_run(at, name);
         let started = self.run_weave(client, at, read, true);
         let Answer::Ok(started) = started else { return started };
