@@ -141,10 +141,7 @@ impl Session {
         let running = &mut p.weaves[weave];
         running.tester = tester;
         let on = running.folder.team.on.clone();
-        let say = on.iter().find_map(|t| match t {
-            Trigger::Every { say, .. } => Some(say.clone()),
-            Trigger::Watch { .. } => None,
-        });
+        let say = on.iter().find_map(|t| t.say().map(str::to_string));
         let words = match &say {
             Some(say) => format!("with \"{say}\""),
             None => "from its watches".into(),
@@ -349,6 +346,9 @@ fn team_json(t: &weft_core::weave::Team) -> Value {
         .map(|t| match t {
             Trigger::Every { every, say } => json!({"every": duration(*every), "say": say}),
             Trigger::Watch { every, watch } => json!({"every": duration(*every), "watch": watch}),
+            Trigger::At { at, zone, days, say } => {
+                json!({"at": at, "zone": zone, "days": days, "say": say})
+            }
         })
         .collect();
     let you_decide = match t.you_decide {

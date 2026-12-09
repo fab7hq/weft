@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Deserializer};
 
 pub mod rows;
@@ -281,6 +282,16 @@ pub enum Trigger {
         every: Duration,
         watch: String,
     },
+    /// Types `say` into the lead at `at` ("HH:MM") in `zone` (the machine's
+    /// when none), on `days` (`mon` … `sun`; every day when none).
+    At {
+        at: String,
+        #[serde(default)]
+        zone: Option<String>,
+        #[serde(default)]
+        days: Vec<String>,
+        say: String,
+    },
 }
 
 fn yes() -> bool {
@@ -482,10 +493,61 @@ pub fn waits(team: &Team, agent: &str, done: &[(&str, bool)], in_flight: bool) -
 }
 
 impl Trigger {
-    pub fn every(&self) -> Duration {
+    /// Its next time after `now` (milliseconds), `here` being the machine's
+    /// zone; none when its time, zone or days do not read.
+    pub fn next(&self, now: i64, here: &TimeZone) -> Option<i64> {
         match self {
-            Trigger::Every { every, .. } | Trigger::Watch { every, .. } => *every,
+            Trigger::Every { every, .. } | Trigger::Watch { every, .. } => {
+                Some(now + every.as_millis() as i64)
+            }
+            Trigger::At { at, zone, days, .. } => {
+                let zone = match zone {
+                    Some(zone) => TimeZone::get(zone).ok()?,
+                    None => here.clone(),
+                };
+                next_at(at, &zone, days, now)
+            }
         }
+    }
+
+    /// What it types into the lead, when it types words.
+    pub fn say(&self) -> Option<&str> {
+        match self {
+            Trigger::Every { say, .. } | Trigger::At { say, .. } => Some(say),
+            Trigger::Watch { .. } => None,
+        }
+    }
+}
+
+const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+/// The first `at` ("HH:MM") after `now` in `tz` on one of `days`.
+fn next_at(at: &str, tz: &TimeZone, days: &[String], now: i64) -> Option<i64> {
+    let (h, m) = at.split_once(':').filter(|(_, m)| m.len() == 2)?;
+    let h = h.parse::<i8>().ok().filter(|h| (0..24).contains(h))?;
+    let m = m.parse::<i8>().ok().filter(|m| (0..60).contains(m))?;
+    let on: Vec<i8> = days
+        .iter()
+        .map(|d| DAYS.iter().position(|n| n == d).map(|i| i as i8 + 1))
+        .collect::<Option<_>>()?;
+    let now = jiff::Timestamp::from_millisecond(now).ok()?;
+    let mut day = now.to_zoned_datetime(tz.clone()).date();
+    for _ in 0..8 {
+        let when = day.at(h, m, 0, 0).to_zoned_datetime(tz.clone()).ok()?.timestamp();
+        if when > now && (on.is_empty() || on.contains(&day.weekday().to_monday_one_offset())) {
+            return Some(when.as_millisecond());
+        }
+        day = day.tomorrow().ok()?;
+    }
+    None
+}
+
+/// When a wake is due: at the next "HH:MM" in `here`, the machine's zone,
+/// or a duration (`30m`, `2h`, `1d`) from `now`.
+pub fn wake_time(text: &str, now: i64, here: &TimeZone) -> Option<i64> {
+    match parse_duration(text) {
+        Some(d) => Some(now + d.as_millis() as i64),
+        None => next_at(text, here, &[], now),
     }
 }
 
@@ -493,18 +555,22 @@ impl Trigger {
 /// one's next time moved a period on. A trigger with no next time yet gets
 /// one a period from now and is not due: starting is no trigger, and a time
 /// kept from before a restart is honoured as it is.
-pub fn due(triggers: &[Trigger], next: &mut Vec<Option<i64>>, now: i64) -> Vec<usize> {
+pub fn due(
+    triggers: &[Trigger],
+    next: &mut Vec<Option<i64>>,
+    now: i64,
+    here: &TimeZone,
+) -> Vec<usize> {
     next.resize(triggers.len(), None);
     let mut fired = Vec::new();
     for (i, t) in triggers.iter().enumerate() {
-        let period = t.every().as_millis() as i64;
         match next[i] {
             Some(at) if now >= at => {
                 fired.push(i);
-                next[i] = Some(now + period);
+                next[i] = t.next(now, here);
             }
             Some(_) => {}
-            None => next[i] = Some(now + period),
+            None => next[i] = t.next(now, here),
         }
     }
     fired
@@ -572,6 +638,18 @@ pub fn read(
         {
             let line = Some(nested_line(&front, "harness"));
             problems.push(unknown_harness("team.md", line, h, harnesses));
+        }
+        for t in &team.on {
+            if let Trigger::At { at, zone, days, .. } = t
+                && t.next(0, &TimeZone::UTC).is_none()
+            {
+                problems.push(problem(
+                    "team.md",
+                    Some(nested_line(&front, "at")),
+                    format!("at '{at}' in {} on {days:?} does not read", zone.as_deref().unwrap_or("the machine's zone")),
+                    "write at: \"HH:MM\", zone: a time zone such as Europe/Paris, days: [mon, tue, wed, thu, fri, sat, sun]".into(),
+                ));
+            }
         }
         team
     });
@@ -827,7 +905,8 @@ fn value_line(front: &str, message: &str) -> Option<usize> {
 fn nested_line(front: &str, key: &str) -> usize {
     let found = front
         .lines()
-        .position(|l| l.trim_start().strip_prefix(key).is_some_and(|rest| rest.starts_with(':')));
+        .map(|l| l.trim_start().trim_start_matches("- "))
+        .position(|l| l.strip_prefix(key).is_some_and(|rest| rest.starts_with(':')));
     found.map_or(1, |i| i + 2)
 }
 
@@ -1155,6 +1234,61 @@ mod tests {
     }
 
     #[test]
+    fn an_at_trigger_fires_at_its_time_on_its_days_in_its_zone() {
+        let (team_md, agents) = software_delivery();
+        let at = "  - at: \"15:00\"\n    zone: Europe/Paris\n    days: [mon, tue, wed, thu, fri]\n    \
+                  say: Round.";
+        let text = team_md.replacen("  - watch: tools/board\n    every: 10m", at, 1);
+        let folder = read("software-delivery", &text, &agents, &HARNESSES).unwrap();
+        let days = ["mon", "tue", "wed", "thu", "fri"].map(String::from).to_vec();
+        let paris = Trigger::At {
+            at: "15:00".into(),
+            zone: Some("Europe/Paris".into()),
+            days,
+            say: "Round.".into(),
+        };
+        assert_eq!(folder.team.on, [paris]);
+        let in_paris = |d: i8, h: i8| {
+            let t = jiff::civil::date(2026, 12, d).at(h, 0, 0, 0).in_tz("Europe/Paris").unwrap();
+            t.timestamp().as_millisecond()
+        };
+        // Friday 11 December, 14:00 in Paris.
+        let mut next = Vec::new();
+        let here = TimeZone::get("Asia/Tokyo").unwrap();
+        assert!(due(&folder.team.on, &mut next, in_paris(11, 14), &here).is_empty());
+        assert_eq!(next, [Some(in_paris(11, 15))], "today at 15:00 Paris time");
+        assert_eq!(due(&folder.team.on, &mut next, in_paris(11, 15), &here), [0]);
+        assert_eq!(next, [Some(in_paris(14, 15))], "then Monday: no weekend");
+        // Any day, in the machine's zone.
+        let daily = Trigger::At { at: "09:30".into(), zone: None, days: vec![], say: "s".into() };
+        let first = daily.next(in_paris(12, 0), &here).unwrap();
+        let tokyo = jiff::civil::date(2026, 12, 12).at(9, 30, 0, 0).in_tz("Asia/Tokyo").unwrap();
+        assert_eq!(first, tokyo.timestamp().as_millisecond(), "Saturday 09:30 in Tokyo");
+        assert_eq!(daily.next(first, &here), Some(first + 86_400_000), "the next day");
+        for (from, to) in [
+            ("zone: Europe/Paris", "zone: Mars/Base"),
+            ("\"15:00\"", "\"25:00\""),
+            ("[mon, tue, wed, thu, fri]", "[funday]"),
+        ] {
+            let bad = text.replacen(from, to, 1);
+            let p = only(read("software-delivery", &bad, &agents, &HARNESSES).unwrap_err());
+            assert_eq!((p.file.as_str(), p.line), ("team.md", Some(5)), "{to}: {}", p.message);
+        }
+    }
+
+    #[test]
+    fn a_wake_is_a_time_of_day_or_a_while_from_now() {
+        let here = TimeZone::get("America/New_York").unwrap();
+        let now = jiff::civil::date(2026, 12, 11).at(14, 0, 0, 0).to_zoned_datetime(here.clone());
+        let now = now.unwrap().timestamp().as_millisecond();
+        assert_eq!(wake_time("30m", now, &here), Some(now + 30 * 60_000));
+        assert_eq!(wake_time("2h", now, &here), Some(now + 2 * 3_600_000));
+        assert_eq!(wake_time("15:00", now, &here), Some(now + 3_600_000), "today, here");
+        assert_eq!(wake_time("13:00", now, &here), Some(now + 23 * 3_600_000), "tomorrow");
+        assert_eq!(wake_time("soon", now, &here), None);
+    }
+
+    #[test]
     fn a_wrong_field_value_or_duration_is_refused_on_its_line() {
         let cases = [
             ("on:", "you_decide: sometimes\non:", 4),
@@ -1234,16 +1368,20 @@ mod tests {
             |m: u64| Trigger::Every { every: Duration::from_secs(m * 60), say: "round".into() };
         let triggers = [every(30), every(10)];
         let mut next = Vec::new();
-        assert!(due(&triggers, &mut next, 0).is_empty(), "starting fires nothing");
+        assert!(due(&triggers, &mut next, 0, &TimeZone::UTC).is_empty(), "starting fires nothing");
         assert_eq!(next, [Some(30 * minute), Some(10 * minute)]);
-        assert!(due(&triggers, &mut next, 10 * minute - 1).is_empty(), "not yet");
-        assert_eq!(due(&triggers, &mut next, 10 * minute), [1], "on time");
-        assert!(due(&triggers, &mut next, 10 * minute + 250).is_empty(), "once");
+        assert!(due(&triggers, &mut next, 10 * minute - 1, &TimeZone::UTC).is_empty(), "not yet");
+        assert_eq!(due(&triggers, &mut next, 10 * minute, &TimeZone::UTC), [1], "on time");
+        assert!(due(&triggers, &mut next, 10 * minute + 250, &TimeZone::UTC).is_empty(), "once");
         // weftd restarts at 15 min with the times it kept: nothing fires twice.
         let mut kept = next.clone();
-        assert!(due(&triggers, &mut kept, 15 * minute).is_empty());
-        assert_eq!(due(&triggers, &mut kept, 20 * minute), [1]);
-        assert_eq!(due(&triggers, &mut kept, 30 * minute), [0, 1], "both are due at 30");
+        assert!(due(&triggers, &mut kept, 15 * minute, &TimeZone::UTC).is_empty());
+        assert_eq!(due(&triggers, &mut kept, 20 * minute, &TimeZone::UTC), [1]);
+        assert_eq!(
+            due(&triggers, &mut kept, 30 * minute, &TimeZone::UTC),
+            [0, 1],
+            "both are due at 30"
+        );
     }
 
     #[test]

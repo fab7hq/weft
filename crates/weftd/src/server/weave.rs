@@ -73,6 +73,8 @@ pub(super) struct Running {
     pub stopping: bool,
     /// The wrap-up mail, until the lead's turn that received it ends.
     pub wrap: Option<String>,
+    /// The checks the lead asked to have typed back at a time.
+    pub wakes: Vec<Timed>,
     /// When each of its triggers (`on`) is next due, in milliseconds.
     pub next: Vec<Option<i64>>,
     /// Each item's agent panes restarted after an exit, and the lead's.
@@ -307,6 +309,9 @@ impl Session {
             }
             (WeaveVerb::Ready { item, text }, Some((at, w, _))) => self.ready((at, w), &item, text),
             (WeaveVerb::Unask { step }, Some((at, w, _))) => self.unask((at, w), &step),
+            (WeaveVerb::Wake { item, at: when, text }, Some((at, w, _))) => {
+                self.wake((at, w), &item, &when, text)
+            }
             (WeaveVerb::Propose { diff }, Some((at, w, _))) => self.propose((at, w), diff),
             (WeaveVerb::State { item, step }, Some((at, w, _))) => {
                 self.weave_state((at, w), item, step)
@@ -866,6 +871,30 @@ impl Session {
     }
 
     /// The item is ready for the person: a card for them.
+    /// Keep `text` for the lead at `when`, about `item`.
+    fn wake(
+        &mut self,
+        (at, weave): (usize, usize),
+        item: &str,
+        when: &str,
+        text: String,
+    ) -> Answer {
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        if !running.items.iter().any(|i| i.id == item) {
+            return unknown_item(item);
+        }
+        let now = crate::turns::now_millis();
+        let here = jiff::tz::TimeZone::system();
+        let Some(due) = weft_core::weave::wake_time(when, now, &here) else {
+            let why = format!("'{when}' is no time: write HH:MM, or a while such as 30m, 2h, 1d");
+            return Answer::No("bad_time", why);
+        };
+        running.wakes.push(Timed { item: item.into(), at: due, text });
+        keep(&p.root, running);
+        Answer::Ok(serde_json::json!({"item": item, "at": due}))
+    }
+
     fn ready(&mut self, (at, weave): (usize, usize), item: &str, text: String) -> Answer {
         let p = &mut self.projects[at];
         let running = &mut p.weaves[weave];
@@ -1044,6 +1073,7 @@ impl Session {
             replace_lead: false,
             stopping: false,
             wrap: None,
+            wakes: kept_wakes(&self.projects[at].root, name),
             cards_made,
             heals: Default::default(),
             lead_heals: 0,
@@ -1561,7 +1591,17 @@ impl Session {
             let running = &mut p.weaves[weave];
             let on = running.folder.team.on.clone();
             let before = running.next.clone();
-            let fired = weft_core::weave::due(&on, &mut running.next, now);
+            let here = jiff::tz::TimeZone::system();
+            let fired = weft_core::weave::due(&on, &mut running.next, now, &here);
+            let (woken, later) = std::mem::take(&mut running.wakes)
+                .into_iter()
+                .partition::<Vec<Timed>, _>(|w| w.at <= now);
+            running.wakes = later;
+            for w in &woken {
+                let mut mail = trigger_mail(running, &format!("wake on {}", w.item), &w.text);
+                mail.item = w.item.clone();
+                post(&p.root, running, mail);
+            }
             let mut to_send = Vec::new();
             for i in &fired {
                 if let Trigger::Watch { watch, .. } = &on[*i] {
@@ -1572,24 +1612,28 @@ impl Session {
                         let _ = tx.send(Wake::Watched { project: at, weave, trigger, output });
                     });
                 }
+                let Some(say) = on[*i].say() else { continue };
                 // A test round's work comes from Test alone.
-                if running.trial && matches!(on[*i], Trigger::Every { .. }) {
+                if running.trial {
                     continue;
                 }
-                if let (Trigger::Every { every, say }, None) = (&on[*i], running.lead) {
+                let (from, by) = match &on[*i] {
+                    Trigger::At { at, .. } => (format!("at {at}"), format!("at-{at}")),
+                    Trigger::Every { every, .. } | Trigger::Watch { every, .. } => {
+                        let m = every.as_secs() / 60;
+                        (format!("every {m} min"), format!("every-{m}m"))
+                    }
+                };
+                if running.lead.is_none() {
                     let agent = running.folder.agents[0].name.clone();
-                    let trigger = format!("every-{}m", every.as_secs() / 60);
-                    let by = By::Trigger(trigger);
-                    to_send.push((agent, say.clone(), by));
+                    let by = By::Trigger(by);
+                    to_send.push((agent, say.to_string(), by));
                     continue;
                 }
-                if let Trigger::Every { every, say } = &on[*i] {
-                    let from = format!("every {} min", every.as_secs() / 60);
-                    let mail = trigger_mail(running, &from, say);
-                    post(&p.root, running, mail);
-                }
+                let mail = trigger_mail(running, &from, say);
+                post(&p.root, running, mail);
             }
-            if running.next != before {
+            if running.next != before || !woken.is_empty() {
                 keep(&p.root, running);
             }
             for (agent, words, by) in to_send {
@@ -3152,6 +3196,11 @@ fn lead_prompt(folder: &Folder) -> String {
         w.on.iter()
             .map(|t| match t {
                 Trigger::Every { every, say } => format!("- every {} min: {say}\n", minutes(every)),
+                Trigger::At { at, zone, days, say } => {
+                    let zone = zone.as_deref().unwrap_or("this machine's zone");
+                    let days = if days.is_empty() { "every day".into() } else { days.join(", ") };
+                    format!("- at {at}, {zone}, {days}: {say}\n")
+                }
                 Trigger::Watch { every, watch } => {
                     format!("- every {} min, what changed in `{watch}`\n", minutes(every))
                 }
@@ -3202,6 +3251,8 @@ fn lead_prompt(folder: &Folder) -> String {
          - weft ask <agent> --after <item> --build <plan>: build a plan an agent wrote, once you \
          judge it good.\n\
          - weft unask <id>: take back a queued or staged step, by the id weft ask gave it.\n\
+         - weft wake <item> <HH:MM or 30m, 2h> \"<what to check>\": Weft types it back to you \
+         then.\n\
          - weft weave: the weave's state. weft weave --step <step>: a step's whole reply.\n\
          - weft ready --item <item> \"<what was done>\": the item is ready for the person.\n\n\
          Your rules:\n\
@@ -3308,6 +3359,25 @@ fn state_file(root: &Path, name: &str) -> PathBuf {
 }
 
 /// A weave's state as `state.json` keeps it; nothing when there is none.
+/// A check the lead asked to be typed back to it at `at` (milliseconds).
+#[derive(Debug, Clone)]
+pub struct Timed {
+    pub item: String,
+    pub at: i64,
+    pub text: String,
+}
+
+fn kept_wakes(root: &Path, name: &str) -> Vec<Timed> {
+    let state = kept_state(root, name);
+    let wakes = state["wakes"].as_array().into_iter().flatten();
+    wakes
+        .filter_map(|w| {
+            let text = |k: &str| w[k].as_str().map(str::to_string);
+            Some(Timed { item: text("item")?, at: w["at"].as_i64()?, text: text("text")? })
+        })
+        .collect()
+}
+
 fn kept_state(root: &Path, name: &str) -> serde_json::Value {
     let text = std::fs::read_to_string(state_file(root, name)).unwrap_or_default();
     serde_json::from_str(&text).unwrap_or_default()
@@ -3498,9 +3568,15 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
     let trial = running.is_some_and(|r| r.trial);
     let held = running.is_some_and(|r| r.held);
     let stopping = running.is_some_and(|r| r.stopping);
+    let wakes: Vec<_> = running
+        .into_iter()
+        .flat_map(|r| &r.wakes)
+        .map(|w| serde_json::json!({"item": w.item, "at": w.at, "text": w.text}))
+        .collect();
     serde_json::json!({"weave": name, "lead": lead, "items": items, "staged": staged,
                        "queued": queued, "triggers": triggers, "cards": cards, "trial": trial,
-                       "running": running.is_some(), "held": held, "stopping": stopping})
+                       "running": running.is_some(), "held": held, "stopping": stopping,
+                       "wakes": wakes})
 }
 
 /// The first line with words of what the step's agent said last, once its
@@ -5935,6 +6011,75 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1000));
         assert!(fresh.mail_states().is_empty(), "starting is no trigger");
         assert!(fresh.state()["triggers"][0]["next"].as_i64().is_some());
+    }
+
+    #[test]
+    fn an_at_trigger_wakes_the_lead_at_its_time_with_its_words() {
+        let team_md = TEAM_MD.replace(
+            "starts_work: true",
+            "starts_work: true\non:\n  - at: \"09:00\"\n    zone: Europe/Paris\n    say: daily round",
+        );
+        let mut d = Daemon::with_weave(&team_md);
+        let kept = d.root.join(".fab7/weft/weave/demo/state.json");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        let past = crate::turns::now_millis() - 1000;
+        let state = serde_json::json!({"weave": "demo", "triggers": [{"next": past}]});
+        std::fs::write(&kept, state.to_string()).unwrap();
+        d.start_demo();
+        until("it fires", || !d.mail_states().is_empty());
+        let rows =
+            std::fs::read_to_string(d.root.join(".fab7/weft/weave/demo/mail.jsonl")).unwrap();
+        let fired: serde_json::Value = serde_json::from_str(rows.lines().next().unwrap()).unwrap();
+        assert_eq!((&fired["kind"], &fired["text"]), (&"trigger".into(), &"daily round".into()));
+        let next = d.state()["triggers"][0]["next"].as_i64().unwrap();
+        let day = 86_400_000;
+        assert!(next > past && next <= past + day + 1000, "the next 09:00 in Paris: {next}");
+    }
+
+    /// `weft wake` keeps a check for its time; at that time the lead gets
+    /// it, once, even after weftd restarted.
+    #[test]
+    fn a_wake_types_its_check_to_the_lead_at_its_time_and_survives_a_restart() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Deploy.".into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ask).unwrap()["step"].as_str().unwrap().to_string();
+        let wake = |item: &str, at: &str| WeaveVerb::Wake {
+            item: item.into(),
+            at: at.into(),
+            text: "Check the deploy.".into(),
+        };
+        let woken = d.lead_verb(lead, wake(&item, "30m")).unwrap();
+        let at = woken["at"].as_i64().unwrap();
+        assert!(at > crate::turns::now_millis() + 29 * 60_000, "{woken}");
+        assert_eq!(d.lead_verb(lead, wake("ask_9", "30m")), Err("unknown_item".into()));
+        assert_eq!(d.lead_verb(lead, wake(&item, "soon")), Err("bad_time".into()));
+        let state = d.state();
+        assert_eq!(state["wakes"][0]["text"], "Check the deploy.", "in status: {state}");
+        assert_eq!(state["wakes"][0]["item"], item.as_str());
+
+        // weftd restarted with that wake now due.
+        let mut kept = d.state();
+        kept["wakes"][0]["at"] = (crate::turns::now_millis() - 1000).into();
+        let mut again = Daemon::with_weave(TEAM_MD);
+        let file = again.root.join(".fab7/weft/weave/demo/state.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, kept.to_string()).unwrap();
+        again.start_demo();
+        until("it wakes the lead", || !again.mail_states().is_empty());
+        std::thread::sleep(Duration::from_millis(1000));
+        let rows =
+            std::fs::read_to_string(again.root.join(".fab7/weft/weave/demo/mail.jsonl")).unwrap();
+        assert_eq!(rows.lines().count(), 1, "once: {rows}");
+        assert!(rows.contains("Check the deploy.") && rows.contains(&item), "{rows}");
+        assert_eq!(again.state()["wakes"], serde_json::json!([]), "done");
     }
 
     /// A daemon whose weave has these watches, each due now with this last

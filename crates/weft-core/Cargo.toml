@@ -21,6 +21,9 @@ toml_edit = "0.25.15"
 pulldown-cmark = { version = "0.13.4", default-features = false }
 # Reads a weave's frontmatter, which is YAML as harnesses write it.
 yaml_serde = "0.10.7"
+# Times of day in a time zone, from its own copy of the zone database: the
+# machine's zone is the caller's to give.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 
 [features]
 # The fixture harness profiles, for the tests of the crates above.

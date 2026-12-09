@@ -8,6 +8,7 @@ license = "Apache-2.0"
 # per machine, holding every project anyone opens.
 [dependencies]
 anyhow = "1.0.104"
+jiff = "1.1.1"
 libc = "0.2.189"
 portable-pty = "0.9.0"
 # RingFrame, called through `ringframe::api` for every record it offers.

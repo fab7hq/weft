@@ -249,6 +249,8 @@ pub enum WeaveVerb {
     },
     /// Take back a queued or staged step, by its id.
     Unask { step: String },
+    /// Type `text` to the lead at `at` ("HH:MM" or a duration), about `item`.
+    Wake { item: String, at: String, text: String },
     /// The item is ready for the person.
     Ready { item: String, text: String },
     /// The weave's state; an item's steps; a step's whole last reply.
@@ -300,6 +302,9 @@ impl WeaveVerb {
             WeaveVerb::Ask { agent, from, after, text, build } => json!({"verb": "ask",
                 "agent": agent, "from": from, "after": after, "text": text, "build": build}),
             WeaveVerb::Unask { step } => json!({"verb": "unask", "step": step}),
+            WeaveVerb::Wake { item, at, text } => {
+                json!({"verb": "wake", "item": item, "at": at, "text": text})
+            }
             WeaveVerb::Ready { item, text } => json!({"verb": "ready", "item": item, "text": text}),
             WeaveVerb::State { item, step } => json!({"verb": "state", "item": item, "step": step}),
             WeaveVerb::Propose { diff } => json!({"verb": "propose", "diff": diff}),
@@ -351,6 +356,7 @@ impl WeaveVerb {
                 build: s("build"),
             },
             "unask" => WeaveVerb::Unask { step: s("step")? },
+            "wake" => WeaveVerb::Wake { item: s("item")?, at: s("at")?, text: s("text")? },
             "ready" => WeaveVerb::Ready { item: s("item")?, text: s("text")? },
             "state" => WeaveVerb::State { item: s("item"), step: s("step") },
             "propose" => WeaveVerb::Propose { diff: s("diff")? },
@@ -1528,6 +1534,15 @@ mod tests {
                 pane: Some(2),
                 token: Some("t0k".into()),
                 verb: WeaveVerb::Unask { step: "demo/q-1".into() },
+            },
+            Call::Weave {
+                pane: Some(3),
+                token: None,
+                verb: WeaveVerb::Wake {
+                    item: "ask_1".into(),
+                    at: "15:00".into(),
+                    text: "Check the deploy.".into(),
+                },
             },
             Call::Weave {
                 pane: Some(2),
