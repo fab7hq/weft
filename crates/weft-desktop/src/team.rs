@@ -750,7 +750,9 @@ fn stage_of(view: &Value, w: &Value) -> Vec<(String, Tone)> {
         .filter(|t| !t.trim().is_empty());
     if let Some(n) = w["next"].as_object() {
         let after: Vec<&str> = list(&n["after"]).filter_map(Value::as_str).collect();
+        let held = w["state"] == "held" || n.get("why").is_some_and(|y| y == "held");
         let why = match after.is_empty() {
+            _ if held => word("team.held").to_string(),
             true => word("team.next").to_string(),
             false => fill("team.after_agent", &[("agent", &after.join(", "))]),
         };
@@ -1099,8 +1101,14 @@ fn rows_of(
         .filter(|c| matches!(c["kind"].as_str(), Some("unproven" | "not_the_ask")))
         .map(|c| agent_of(c))
         .collect();
+    let failed: Vec<String> =
+        cards.iter().filter(|c| c["kind"] == "failed").map(|c| agent_of(c)).collect();
     // What an agent that needs the person says of itself.
     let needs_word = |name: &str| -> String {
+        let n = failed.iter().filter(|f| *f == name).count();
+        if n > 0 {
+            return fill("team.n_failed", &[("n", &n.to_string())]);
+        }
         if unproven.iter().any(|u| u == name) {
             return word("team.may_not_have").to_string();
         }
@@ -1139,6 +1147,10 @@ fn rows_of(
                 }
                 (Kind::Lead, Some("working")) => {
                     Some((format!("● {}", word("team.deciding")), Tone::Teal))
+                }
+                // Between its turns, the lead of a running team is idle.
+                (Kind::Lead, None) if running && !trial && view["making"].is_null() => {
+                    Some((format!("○ {}", word("team.idle")), Tone::Faint))
                 }
                 (_, Some("working")) => Some((format!("● {}", word("team.working")), Tone::Teal)),
                 (_, Some("needs_you")) => Some((format!("■ {}", needs_word(&agent)), Tone::Amber)),
@@ -1223,11 +1235,11 @@ fn rows_of(
             }
             let dot = match (kind, mark) {
                 (Kind::Eval | Kind::Seal, _) => Dot::Square,
+                // The lead takes no steps: it has no dot.
+                (Kind::Lead, _) => Dot::None,
                 (_, Some("working")) => Dot::Working,
                 (_, Some("reported")) => Dot::Reported,
                 (_, Some("needs_you")) => Dot::NeedsYou,
-                // The lead's dot only once it has a state: a draft's has none.
-                (Kind::Lead, _) if state.is_none() => Dot::None,
                 _ => Dot::Ring,
             };
             let name = match kind {
@@ -1820,12 +1832,7 @@ mod tests {
         assert_eq!(
             rows,
             [
-                (
-                    "Two changes undone: the coach no longer changes the team on its own",
-                    "",
-                    Some("coach"),
-                    true
-                ),
+                ("Two changes undone: it no longer coaches on its own", "", Some("coach"), true),
                 (
                     "The coach's change did not read, twice",
                     "the folder does not read",
@@ -1984,13 +1991,21 @@ mod tests {
         assert_eq!(
             dots,
             [
-                (Dot::Working, Some(1)),
+                (Dot::None, Some(1)),
                 (Dot::Working, Some(3)),
                 (Dot::Ring, None),
                 (Dot::NeedsYou, None),
                 (Dot::Square, None),
                 (Dot::Square, None)
             ]
+        );
+        // Between its turns the lead of a running team is idle, still with no dot.
+        let mut idle = delivery();
+        idle["agents"][0]["state"] = "idle".into();
+        let lead = &Team::of(&told(idle), &titles, NOON, 0).rows.lines[0];
+        assert_eq!(
+            (lead.state.as_ref().map(|s| s.0.as_str()), lead.dot),
+            (Some("○ idle"), Dot::None)
         );
         let back: Vec<(usize, usize)> =
             team.rows.edges.iter().filter(|e| e.back).map(|e| (e.from, e.to)).collect();
@@ -2068,6 +2083,13 @@ mod tests {
             ("Its step failed: the team is held", Some("builder"))
         );
         assert_eq!(under(&team), ["work Missing PROD stop"]);
+        // Its agent's row says how many of its steps failed.
+        let builder = team.rows.lines.iter().find(|l| l.name == "builder").unwrap();
+        assert_eq!(builder.state.as_ref().map(|s| s.0.as_str()), Some("■ 1 failed"));
+        // What a held work does next waits, held.
+        let stages: Vec<String> =
+            team.work.iter().map(|w| w.stage.iter().map(|(s, _)| s.as_str()).collect()).collect();
+        assert!(stages.iter().any(|s| s.ends_with("◌ held")), "{stages:?}");
         let work: Vec<(&str, &str, Tone)> =
             team.work.iter().map(|w| (w.title.as_str(), w.status.as_str(), w.tone)).collect();
         assert_eq!(
