@@ -1117,8 +1117,15 @@ impl Session {
             None => (None, String::new()),
         };
         let since = crate::turns::now_millis();
-        let (items, cards, queued, closed_idle) = restored(&self.projects[at].root, name);
+        let Restored { items, cards, queued, staged, closed_idle, mail } =
+            restored(&self.projects[at].root, name);
         let cards_made = cards.iter().filter_map(card_number).max().unwrap_or(0);
+        // Ids go on from those kept: `<weave>/st-<n>` and `<weave>/q-<n>`.
+        let number = |s: &Staged| s.id.rsplit_once('-').and_then(|(_, n)| n.parse().ok());
+        let next_staged = staged.iter().chain(&queued).filter_map(number).max().unwrap_or(0);
+        for m in &mail {
+            append_mail(&self.projects[at].root, name, m);
+        }
         let running = Running {
             name: name.into(),
             lead,
@@ -1127,11 +1134,11 @@ impl Session {
             received: false,
             folder,
             items,
-            mail: Vec::new(),
+            mail,
             batch: None,
             cards,
-            staged: Vec::new(),
-            next_staged: 0,
+            staged,
+            next_staged,
             queued,
             compiling: 0,
             idle: Vec::new(),
@@ -2853,8 +2860,7 @@ fn tell(
             text: said,
             state: "queued",
         };
-        append_mail(root, &running.name, &mail);
-        running.mail.push(mail);
+        post(root, running, mail);
     } else {
         card["id"] = card_id(running).into();
         card["at"] = now_ms().into();
@@ -2966,6 +2972,7 @@ fn kept_coach(root: &Path, name: &str) -> Coach {
     let list = |k: &str| c[k].as_array().cloned().unwrap_or_default();
     let ms = |k: &str| c[k].as_i64().unwrap_or(0);
     Coach {
+        due: c["due"].as_bool(),
         at: ms("at"),
         reads_from: ms("reads_from"),
         changes: list("changes"),
@@ -2993,10 +3000,12 @@ pub(super) fn trigger_mail(running: &Running, from: &str, say: &str) -> Mail {
     }
 }
 
-/// Mail for the lead, kept and queued.
+/// Mail for the lead, kept and queued: until the lead receives it, a new
+/// run of the team goes on from it.
 pub(super) fn post(root: &Path, running: &mut Running, mail: Mail) {
     append_mail(root, &running.name, &mail);
     running.mail.push(mail);
+    keep(root, running);
 }
 
 fn append_mail(root: &Path, name: &str, m: &Mail) {
@@ -3674,7 +3683,15 @@ fn card_number(card: &serde_json::Value) -> Option<usize> {
 /// What a team kept when it last ran: its items, the cards that outlive
 /// its panes, its queued steps, and the sessions of the steps whose panes
 /// closed with it.
-type Restored = (Vec<Item>, Vec<serde_json::Value>, Vec<Staged>, Vec<(String, String, String)>);
+struct Restored {
+    items: Vec<Item>,
+    cards: Vec<serde_json::Value>,
+    queued: Vec<Staged>,
+    staged: Vec<Staged>,
+    closed_idle: Vec<(String, String, String)>,
+    /// The mail its lead had not received, queued again.
+    mail: Vec<Mail>,
+}
 
 fn restored(root: &Path, name: &str) -> Restored {
     const ITEM: [&str; 5] = ["open", "working", "ready", "done", "sealed"];
@@ -3729,12 +3746,9 @@ fn restored(root: &Path, name: &str) -> Restored {
         .collect();
     let cards = state["cards"].as_array().into_iter().flatten();
     let cards = cards.filter(|c| outlives_its_panes(c)).cloned().collect();
-    const WHY: [&str; 4] = ["agents_at_once", "after", "held", "stopping"];
-    let queued = state["queued"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|q| Staged {
+    let steps = |key: &str, why: &[&'static str]| -> Vec<Staged> {
+        let all = state[key].as_array().into_iter().flatten();
+        all.map(|q| Staged {
             id: text(&q["id"]).unwrap_or_default(),
             at: q["at"].as_i64().unwrap_or_default(),
             agent: text(&q["agent"]).unwrap_or_default(),
@@ -3742,9 +3756,26 @@ fn restored(root: &Path, name: &str) -> Restored {
             from: text(&q["from"]),
             text: text(&q["text"]).unwrap_or_default(),
             build: text(&q["build"]),
-            why: known(&q["why"], &WHY),
-            edited: false,
-            read: false,
+            why: known(&q["why"], why),
+            edited: q["edited"] == true,
+            read: q["read"] == true,
+        })
+        .collect()
+    };
+    let queued = steps("queued", &["agents_at_once", "after", "held", "stopping"]);
+    let staged = steps("staged", &["needs_me", "starts_work", "each_step"]);
+    const KIND: [&str; 4] = ["report", "trigger", "watch", "system"];
+    let unread = state["unread"].as_array().into_iter().flatten();
+    let mail = unread
+        .enumerate()
+        .map(|(n, m)| Mail {
+            id: format!("m-{}", n + 1),
+            kind: known(&m["kind"], &KIND),
+            from: text(&m["from"]).unwrap_or_default(),
+            item: text(&m["item"]).unwrap_or_default(),
+            step: text(&m["step"]).unwrap_or_default(),
+            text: text(&m["text"]).unwrap_or_default(),
+            state: "queued",
         })
         .collect();
     let steps = state["items"].as_object().into_iter().flat_map(|m| m.values());
@@ -3755,7 +3786,7 @@ fn restored(root: &Path, name: &str) -> Restored {
             Some((text(&st["ask"])?, text(&s["harness"])?, text(&s["session"])?))
         })
         .collect();
-    (items, cards, queued, closed)
+    Restored { items, cards, queued, staged, closed_idle: closed, mail }
 }
 
 /// What a new lead is told of the runs it goes on from: none when there
@@ -3782,8 +3813,15 @@ fn kept_runs(root: &Path, name: &str) -> String {
     }
 }
 
+/// A team's state as `state.json` keeps it: what clients show, and the mail
+/// its lead has not received, which a new run goes on from.
 fn state_text(name: &str, running: Option<&Running>) -> String {
-    let mut text = serde_json::to_string_pretty(&state_value(name, running)).unwrap_or_default();
+    let mut state = state_value(name, running);
+    if let Some(r) = running {
+        let unread = r.mail.iter().filter(|m| m.state != "received").map(mail_value);
+        state["unread"] = unread.collect::<Vec<_>>().into();
+    }
+    let mut text = serde_json::to_string_pretty(&state).unwrap_or_default();
     text.push('\n');
     text
 }
@@ -3824,7 +3862,7 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
         .map(|s| {
             serde_json::json!({"id": s.id, "agent": s.agent, "item": s.item, "from": s.from,
                                     "text": s.text, "why": s.why, "at": s.at,
-                                    "read": s.read})
+                                    "read": s.read, "build": s.build, "edited": s.edited})
         })
         .collect();
     let queued: Vec<_> = running
@@ -3851,7 +3889,7 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
     let friction = running.map(|r| r.friction.clone()).unwrap_or_default();
     let coach = running.map(|r| {
         let c = &r.coach;
-        serde_json::json!({"pane": c.pane, "round": c.round, "at": c.at,
+        serde_json::json!({"pane": c.pane, "round": c.round, "due": c.due, "at": c.at,
                            "reads_from": c.reads_from, "changes": c.changes,
                            "issues": c.issues})
     });
@@ -5177,6 +5215,59 @@ mod tests {
         assert_eq!(d.state()["running"], false, "the person's stop is kept");
         let ran = std::fs::read_to_string(d.dir.path().join("weft/teams.json")).unwrap();
         assert_eq!(ran.trim(), "[]", "and Weft's record of it");
+    }
+
+    /// Weft stopping while the team runs loses nothing that waits: a wake
+    /// that fired and was not yet read by the lead, a step that waits for the
+    /// person's Send, a wake still to come and a coach's round still due all
+    /// go on once it runs again, and no id is given twice.
+    #[test]
+    fn what_waits_when_weft_stops_goes_on_once_the_team_runs_again() {
+        let later = crate::turns::now_millis() + 3_600_000;
+        let state = serde_json::json!({"weave": "demo", "running": true, "trial": false,
+            "lead": {"pane": 0, "since": 1, "received": true}, "items": {}, "queued": [],
+            "triggers": [], "cards": [],
+            "unread": [{"id": "m-7", "kind": "trigger", "from": "wake on ask_1",
+                        "item": "ask_1", "step": "", "text": "Check the deploy.",
+                        "state": "typed"}],
+            "staged": [{"id": "demo/st-4", "agent": "helper", "item": null, "from": null,
+                        "text": "Deploy it.", "why": "needs_me", "at": 5, "read": false,
+                        "build": null}],
+            "wakes": [{"item": "ask_1", "at": later, "text": "Look again."}],
+            "coach": {"due": false, "at": 9, "reads_from": 0, "changes": [], "issues": []}});
+        let mut d = Daemon::start();
+        // Each step to the helper waits for the person's Send.
+        let helper =
+            HELPER_MD.replace("harness: claude-code", "harness: claude-code\n  needs_me: true");
+        std::fs::write(d.root.join(".fab7/weaves/demo/agents/helper.md"), helper).unwrap();
+        let kept = d.root.join(".fab7/weft/weave/demo/state.json");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(&kept, state.to_string()).unwrap();
+        let ran = serde_json::json!([[d.root.display().to_string(), "demo"]]);
+        std::fs::write(d.dir.path().join("weft/teams.json"), ran.to_string()).unwrap();
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        until("it runs again", || d.state()["lead"]["since"] != 1);
+
+        let state = d.state();
+        assert_eq!(state["staged"][0]["id"], "demo/st-4", "{state}");
+        assert_eq!(state["staged"][0]["text"], "Deploy it.");
+        assert_eq!(state["wakes"][0]["text"], "Look again.");
+        assert_eq!(state["coach"]["due"], false, "the round still due");
+        assert_eq!(state["unread"][0]["text"], "Check the deploy.", "{state}");
+        let mail = d.root.join(".fab7/weft/weave/demo/mail.jsonl");
+        read_when(&mail, |t| t.contains("Check the deploy.") && t.contains("\"queued\""));
+        let after = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Fix it.".into(),
+            build: None,
+        };
+        let lead = d.state()["lead"]["pane"].as_u64().unwrap() as u32;
+        d.typed(lead, "then wait for what wakes you.");
+        let staged = d.lead_verb(lead, after).unwrap();
+        assert_eq!(staged["staged"], "demo/st-5", "the next id, never one given: {staged}");
     }
 
     /// Every card can be dismissed, and all of a team's at once: the person
