@@ -77,6 +77,8 @@ prompt = [
   "prompt",
   { file = "transcript_path", newest = true, last = { type = "attachment", "attachment.type" = "goal_status" }, field = "attachment.condition" },
 ]
+# A `/goal` goes on while its newest goal_status says it is not met.
+goal_going = { file = "transcript_path", last = { type = "attachment", "attachment.type" = "goal_status" }, field = "attachment.met", going = false }
 # A long paste reaches the prompt hook between `<pasted_content id="…">` tags.
 unwrap = ["pasted_content"]
 tool = "tool_name"

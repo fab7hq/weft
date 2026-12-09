@@ -42,6 +42,10 @@ pub struct Signal {
     /// path, or a line of the file the payload names.
     #[serde(default)]
     pub said: Option<Place>,
+    /// Where a turn's end says a `/goal` goes on: a team's goal step reports
+    /// only once it is over. Without it, a team's step is never a goal.
+    #[serde(default)]
+    pub goal_going: Option<GoalGoing>,
     /// The payload path that marks a hook as fired inside a sub-agent, in
     /// the sub-agent's own session: such a hook is not the pane's.
     #[serde(default)]
@@ -223,6 +227,17 @@ impl InFile {
     }
 }
 
+/// The newest line of a file the payload names with `last`'s fields: the
+/// goal goes on while the value at `field` is `going`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoalGoing {
+    pub file: String,
+    pub last: serde_json::Map<String, Value>,
+    pub field: String,
+    pub going: Value,
+}
+
 /// One hook's meaning.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Row {
@@ -305,6 +320,10 @@ pub struct Sent {
     /// step's report, and its end read by weftd's Sense; never recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
+    /// Whether a `/goal` goes on past this turn's end, where the harness
+    /// can tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_going: Option<bool>,
     /// Whether that reply asks its person: weftd's, from Sense.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<bool>,
@@ -450,6 +469,31 @@ impl Signal {
         }
     }
 
+    /// Whether a `/goal` goes on past this turn's end; none when this hook
+    /// ends no turn, or the table names no place to tell.
+    pub fn goal_going(
+        &self,
+        hook: &str,
+        payload: &Value,
+        tail: &dyn Fn(&str) -> Option<(u64, String)>,
+    ) -> Option<bool> {
+        let g = self.goal_going.as_ref()?;
+        if self.row(hook, payload)?.state.as_deref() != Some("turn_ended") {
+            return None;
+        }
+        let (_, end) = tail(&text_at(payload, &g.file)?)?;
+        let place = InFile {
+            file: g.file.clone(),
+            last: g.last.clone(),
+            newest: true,
+            field: g.field.clone(),
+            between: None,
+            names_file: None,
+        };
+        let Some((_, line)) = place.line(&end) else { return Some(false) };
+        Some(value_at(&line, &g.field) == Some(&g.going))
+    }
+
     /// What this hook prints: its row's reply, else the table's.
     pub fn reply(&self, hook: &str, payload: &Value) -> Option<&str> {
         self.row(hook, payload).and_then(|r| r.reply.as_deref()).or(self.reply.as_deref())
@@ -578,6 +622,25 @@ mod tests {
         let long = format!("{}end", "é".repeat(2000));
         let stop = json!({"session_id": "s1", "last_assistant_message": long});
         assert_eq!(reply("codex", "Stop", stop, ""), Some(long), "whole: it is a step's report");
+    }
+
+    /// A `/goal` goes on past a turn's end while its harness says so; a
+    /// harness that names no place cannot tell.
+    #[test]
+    fn a_goal_goes_on_while_its_harness_says_so() {
+        let going = |met: bool| {
+            let line =
+                json!({"type": "attachment", "attachment": {"type": "goal_status", "met": met}});
+            let tail = format!("{line}\n{}\n", json!({"type": "assistant"}));
+            let ended =
+                json!({"session_id": "s1", "reason": "answer", "transcript_path": "/t.jsonl"});
+            signal("claude-code")
+                .goal_going("TurnComplete", &ended, &move |_| Some((0, tail.clone())))
+        };
+        assert_eq!(going(false), Some(true));
+        assert_eq!(going(true), Some(false));
+        let stop = json!({"session_id": "s1", "transcript_path": "/t.jsonl"});
+        assert_eq!(signal("grok").goal_going("Stop", &stop, &|_| Some((0, String::new()))), None);
     }
 
     #[test]

@@ -58,6 +58,9 @@ pub(super) struct Running {
     pub idle: Vec<(u32, std::time::Instant)>,
     /// Agent panes the person typed in: never closed for being idle.
     pub typed_in: Vec<u32>,
+    /// Agent panes closed for being idle, with their harness and session: a
+    /// later step on their item resumes it.
+    pub closed_idle: Vec<(u32, String, String)>,
     /// When each of its triggers (`on`) is next due, in milliseconds.
     pub next: Vec<Option<i64>>,
     /// Each item's agent panes restarted after an exit, and the lead's.
@@ -184,6 +187,8 @@ pub(super) struct Step {
     pub reported_at: Option<i64>,
     /// The open steps of its pane it superseded: its report answers them too.
     pub answers: Vec<String>,
+    /// It is a `/goal`: a turn's end is no report while the goal goes on.
+    pub goal: bool,
 }
 
 /// The pane of a step from an earlier run: gone, and never one running now.
@@ -211,6 +216,8 @@ pub(super) struct Stepped {
     pub said: Option<String>,
     /// The Ask's id, or why RingFrame refused it.
     pub compiled: Result<String, String>,
+    /// It is a `/goal`: it reports once the goal is over.
+    pub goal: bool,
 }
 
 impl Session {
@@ -445,8 +452,12 @@ impl Session {
         let item = after.as_ref().and_then(|id| running.items.iter().find(|i| i.id == *id));
         let item_at = item.and_then(|i| running.items.iter().position(|x| x.id == i.id));
         let live = item.and_then(|i| self.live_pane(at, i, agent));
-        let earlier = match (item, live) {
-            (Some(item), None) => earlier_reports(running, item),
+        let resumed = match live {
+            None => closed_session(&running.closed_idle, item, agent).cloned(),
+            Some(_) => None,
+        };
+        let earlier = match (item, live, &resumed) {
+            (Some(item), None, None) => earlier_reports(running, item),
             _ => String::new(),
         };
         let invoke = self.projects[at]
@@ -454,8 +465,8 @@ impl Session {
             .find(&a.execution.harness)
             .and_then(|h| h.skills.as_ref().map(|s| s.invoke.clone()));
         let need = need_of(&running.folder);
-        let words =
-            step_words(a, (need, live.is_none().then_some(earlier.as_str())), &text, invoke);
+        let fresh = live.is_none() && resumed.is_none();
+        let words = step_words(a, (need, fresh.then_some(earlier.as_str())), &text, invoke);
         let mut chosen =
             weft_core::ask::Draft { route: route_of(a).map(str::to_string), ..Default::default() };
         if let Some(plan) = build {
@@ -467,6 +478,19 @@ impl Session {
             &self.projects[at].root,
             &work_folder(&self.projects[at].root, a),
         );
+        // A team's goal step reports at its goal's end, which only some
+        // harnesses can tell.
+        let tells_goal = self.projects[at]
+            .harnesses
+            .find(&a.execution.harness)
+            .is_some_and(|h| h.signal.as_ref().is_some_and(|s| s.goal_going.is_some()));
+        if chosen.route.as_deref() == Some("native_goal") && !tells_goal {
+            let why = format!(
+                "{} cannot tell when a goal is over: ask {agent} a step that is not a goal",
+                a.execution.harness
+            );
+            return Answer::No("goal_unsupported", why);
+        }
         let mut draft = draft_for(a, words);
         if let Some(route) = &chosen.route {
             (draft.route, draft.plan) = (route.clone(), chosen.plan.clone());
@@ -494,14 +518,23 @@ impl Session {
             Ok(built) => built,
             Err(why) => return Answer::No("refused", why),
         };
-        let (pane, started) = match live {
-            Some(pane) => (pane, false),
-            None => match self.start_for_in(client, at, &harness, &work_folder(&root, a)) {
-                Some(pane) => (pane, true),
-                None => {
-                    return Answer::No("not_started", format!("Weft could not start {harness}"));
-                }
-            },
+        let folder = work_folder(&root, a);
+        let resume = resumed.and_then(|(_, h, session)| {
+            let spec = self.projects[at].harnesses.find(&h)?.resume_spec(&session)?;
+            Some((h, spec, session))
+        });
+        let opened = match resume {
+            Some((h, spec, session)) => {
+                self.spawn_in(client, at, &h, &spec, Some(session), &folder)
+            }
+            None => self.start_for_in(client, at, &harness, &folder),
+        };
+        let (pane, started) = match (live, opened) {
+            (Some(pane), _) => (pane, false),
+            (None, Some(pane)) => (pane, true),
+            (None, None) => {
+                return Answer::No("not_started", format!("Weft could not start {harness}"));
+            }
         };
         let running = &mut self.projects[at].weaves[weave];
         running.compiling += 1;
@@ -526,11 +559,15 @@ impl Session {
             let sense = |r: &crate::ringframe::Reading| super::sense_ask(&model, &weft_dir, r);
             let pick_plan = |w: &str, c: &[(String, String)]| super::sense_plan(&model, w, c);
             let asked = (draft.harness.clone(), draft.words.clone(), scope);
-            let draft = match as_asked(&root, over.as_deref(), asked, chosen, (&sense, &pick_plan))
-            {
-                Ok(asked) => crate::ringframe::AskDraft { link: draft.link, ..asked },
-                Err(_) => draft,
-            };
+            let mut draft =
+                match as_asked(&root, over.as_deref(), asked, chosen, (&sense, &pick_plan)) {
+                    Ok(asked) => crate::ringframe::AskDraft { link: draft.link, ..asked },
+                    Err(_) => draft,
+                };
+            if draft.route == "native_goal" && !tells_goal {
+                draft.route = "native_direct".into();
+            }
+            let goal = draft.route == "native_goal";
             // A plan step's plans, as they were before it is typed.
             let plans = (draft.route == "native_plan").then(|| crate::ringframe::plans(&root));
             // What is typed is what is recorded: the sensed task and effects
@@ -556,6 +593,7 @@ impl Session {
                 by_person,
                 said,
                 compiled,
+                goal,
             };
             let _ = tx.send(Wake::Stepped(Box::new(stepped)));
         });
@@ -673,6 +711,7 @@ impl Session {
             by_person,
             said,
             compiled,
+            goal,
             ..
         } = stepped;
         let pane = send.pane;
@@ -718,6 +757,7 @@ impl Session {
             sent_at: Some(now_ms()),
             reported_at: None,
             answers: Vec::new(),
+            goal,
         };
         let p = &mut self.projects[at];
         let Some(running) = p.weaves.iter_mut().find(|w| w.name == weave) else {
@@ -986,6 +1026,7 @@ impl Session {
             compiling: 0,
             idle: Vec::new(),
             typed_in: Vec::new(),
+            closed_idle: Vec::new(),
             cards_made,
             heals: Default::default(),
             lead_heals: 0,
@@ -1143,7 +1184,8 @@ impl Session {
                 let running = &mut self.projects[at].weaves[weave];
                 running.heard.retain(|(p, _)| *p != pane);
                 running.stalled.retain(|p| *p != pane);
-                if ended {
+                let goes_on = running.items[item].steps[step].goal && sent.goal_going == Some(true);
+                if ended && !goes_on {
                     self.report(at, weave, item, step, said);
                 } else {
                     running.heard.push((pane, std::time::Instant::now()));
@@ -1400,9 +1442,19 @@ impl Session {
     pub(super) fn close_idle_weave_panes(&mut self, at: usize) {
         let now = std::time::Instant::now();
         let mut closing = Vec::new();
-        for running in &mut self.projects[at].weaves {
+        let p = &mut self.projects[at];
+        for running in &mut p.weaves {
             let idle = idle_to_close(&running.idle, &running.typed_in, now);
             running.idle.retain(|(p, _)| !idle.contains(p));
+            for &pane in &idle {
+                let slot = p.panes.iter().find(|s| s.map.pane == pane);
+                if let Some(slot) = slot
+                    && let Some(session) = &slot.map.session
+                {
+                    let (harness, session) = (slot.map.harness.clone(), session.session.clone());
+                    running.closed_idle.push((pane, harness, session));
+                }
+            }
             closing.extend(idle);
         }
         for pane in closing {
@@ -1682,16 +1734,19 @@ impl Session {
                 .into_iter()
                 .filter_map(|p| Some((p, lead.clone()?, String::new(), String::new())))
                 .collect();
+            // Each agent pane's newest step, while it is open.
+            let mut newest: Vec<(&Item, &Step)> = Vec::new();
             for item in &running.items {
                 for step in &item.steps {
-                    if !panes.iter().any(|(p, ..)| *p == step.pane) {
-                        panes.push((
-                            step.pane,
-                            step.agent.clone(),
-                            item.id.clone(),
-                            step.ask.clone(),
-                        ));
+                    newest.retain(|(_, s)| s.pane != step.pane || s.sent_at > step.sent_at);
+                    if !newest.iter().any(|(_, s)| s.pane == step.pane) {
+                        newest.push((item, step));
                     }
+                }
+            }
+            for (item, step) in newest.into_iter().filter(|(_, s)| !ended(s)) {
+                if !panes.iter().any(|(p, ..)| *p == step.pane) {
+                    panes.push((step.pane, step.agent.clone(), item.id.clone(), step.ask.clone()));
                 }
             }
             let asking: Vec<_> =
@@ -2662,7 +2717,7 @@ pub(super) const NOBODY: (u64, u64) = (u64::MAX, 0);
 pub(super) const ON_ITS_OWN: (u64, u64) = (u64::MAX - 1, 0);
 
 /// How long an agent pane may sit idle before it closes.
-const IDLE_CLOSE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+const IDLE_CLOSE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// The idle panes to close now: idle for [`IDLE_CLOSE`], and not typed in.
 fn idle_to_close(
@@ -2672,6 +2727,17 @@ fn idle_to_close(
 ) -> Vec<u32> {
     let due = |since: &std::time::Instant| now.duration_since(*since) >= IDLE_CLOSE;
     idle.iter().filter(|(p, since)| due(since) && !typed_in.contains(p)).map(|(p, _)| *p).collect()
+}
+
+/// The session of the item's newest pane of `agent`, when that pane closed
+/// for being idle: a later step resumes it.
+fn closed_session<'a>(
+    closed: &'a [(u32, String, String)],
+    item: Option<&Item>,
+    agent: &str,
+) -> Option<&'a (u32, String, String)> {
+    let pane = item?.steps.iter().rev().find(|s| s.agent == agent)?.pane;
+    closed.iter().find(|(p, ..)| *p == pane)
 }
 
 /// Whether a step is over: reported, superseded, received as other words,
@@ -3136,6 +3202,7 @@ fn restored(root: &Path, name: &str) -> (Vec<Item>, Vec<serde_json::Value>) {
                         .flatten()
                         .filter_map(&text)
                         .collect(),
+                    goal: false,
                 })
                 .collect(),
             in_flight: 0,
@@ -5240,10 +5307,132 @@ mod tests {
 
     #[test]
     fn an_idle_pane_closes_after_its_time_unless_the_person_typed_in_it() {
+        assert_eq!(super::IDLE_CLOSE, Duration::from_secs(10 * 60), "ten minutes after its report");
         let now = std::time::Instant::now();
         let long = now - super::IDLE_CLOSE;
         let idle = [(3, long), (4, long), (5, now)];
         assert_eq!(super::idle_to_close(&idle, &[4], now), [3], "4 was typed in; 5 is fresh");
+    }
+
+    /// A later step on an item resumes the session of the agent's pane that
+    /// closed for being idle; a pane closed otherwise is not resumed.
+    #[test]
+    fn a_later_step_resumes_the_session_its_idle_pane_closed_with() {
+        let step = |agent: &str, pane: u32| super::Step {
+            ask: format!("ask-{pane}"),
+            agent: agent.into(),
+            pane,
+            plans: None,
+            state: "reported",
+            reply: None,
+            cause: None,
+            typed: None,
+            retried: false,
+            sent_at: None,
+            reported_at: None,
+            answers: Vec::new(),
+            goal: false,
+        };
+        let item = super::Item {
+            id: "i1".into(),
+            at: 0,
+            learned: None,
+            from: None,
+            steps: vec![step("helper", 3), step("checker", 4)],
+            in_flight: 0,
+            state: "working",
+            by_person: Vec::new(),
+            stalls: 0,
+            trial: false,
+            said: None,
+        };
+        let closed = [(3, "claude-code".to_string(), "s-3".to_string())];
+        let found = super::closed_session(&closed, Some(&item), "helper");
+        assert_eq!(found, Some(&closed[0]));
+        assert_eq!(super::closed_session(&closed, Some(&item), "checker"), None, "not closed idle");
+        assert_eq!(super::closed_session(&closed, None, "helper"), None, "new work");
+    }
+
+    /// Only a pane with an open step raises "asks you", and its card names
+    /// the pane's newest step.
+    #[test]
+    fn asks_you_names_a_pane_s_newest_open_step_and_none_once_it_reported() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = |after: Option<&str>, text: &str| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: after.map(str::to_string),
+            text: text.into(),
+            build: None,
+        };
+        let item =
+            d.lead_verb(lead, ask(None, "First.")).unwrap()["item"].as_str().unwrap().to_string();
+        let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(pane, "First.");
+        let again = d.lead_verb(lead, ask(Some(&item), "Again.")).unwrap()["step"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        d.typed(pane, "Again.");
+        let card = |d: &Daemon| {
+            d.state()["cards"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|c| c["kind"] == "asks_you" && c["pane"] == pane)
+                .cloned()
+        };
+        d.signal(d.hook(pane, "helper-0", "waiting"));
+        until("the person is asked", || card(&d).is_some());
+        assert_eq!(card(&d).unwrap()["step"], again.as_str(), "its newest step");
+
+        d.signal(d.hook(pane, "helper-0", "turn_ended"));
+        until("reported", || d.mail_states().len() == 1);
+        d.signal(d.hook(pane, "helper-0", "waiting"));
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(card(&d), None, "no open step: nothing asks you");
+    }
+
+    /// A goal step reports once its goal is over, where its harness can
+    /// tell; on a harness that cannot, a team's step is never a goal.
+    #[test]
+    fn a_goal_step_reports_at_its_goal_s_end_and_is_refused_where_none_can_tell() {
+        let mut d = Daemon::start();
+        let helper_md = HELPER_MD
+            .replace("  harness: claude-code\n", "  harness: claude-code\n  route: goal\n");
+        std::fs::write(d.root.join(".fab7/weaves/demo/agents/helper.md"), helper_md).unwrap();
+        let grok_md = HELPER_MD
+            .replace("name: helper", "name: griller")
+            .replace("  harness: claude-code\n", "  harness: grok\n  route: goal\n");
+        std::fs::write(d.root.join(".fab7/weaves/demo/agents/griller.md"), grok_md).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = |agent: &str| WeaveVerb::Ask {
+            agent: agent.into(),
+            from: None,
+            after: None,
+            text: "Ship it.".into(),
+            build: None,
+        };
+        assert_eq!(d.lead_verb(lead, ask("griller")), Err("goal_unsupported".into()));
+
+        let item = d.lead_verb(lead, ask("helper")).unwrap()["item"].as_str().unwrap().to_string();
+        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(helper, "Ship it.");
+        let ended = |d: &Daemon, going: bool| weft_core::signal::Sent {
+            said: Some(format!("turn, going {going}")),
+            goal_going: Some(going),
+            ..d.hook(helper, "helper-0", "turn_ended")
+        };
+        let goes_on = ended(&d, true);
+        d.signal(goes_on);
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(d.mail_states().is_empty(), "the goal goes on: no report yet");
+        let over = ended(&d, false);
+        d.signal(over);
+        until("reported at the goal's end", || d.mail_states().len() == 1);
     }
 
     #[test]
