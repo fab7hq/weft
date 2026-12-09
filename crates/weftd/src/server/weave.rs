@@ -1966,23 +1966,7 @@ impl Session {
         let running = &p.weaves[weave];
         let view = state_value(&running.name, Some(running));
         let since = running.coach.reads_from;
-        let all = weft_core::weave::rows::friction(&view, 0);
-        let changes: Vec<serde_json::Value> = running
-            .coach
-            .changes
-            .iter()
-            .enumerate()
-            .map(|(n, c)| {
-                let t = |c: Option<&serde_json::Value>| c.and_then(|c| c["at"].as_i64());
-                let start = t(n.checked_sub(1).and_then(|n| running.coach.changes.get(n)));
-                let end = t(running.coach.changes.get(n + 1)).unwrap_or(i64::MAX);
-                let at = t(Some(c)).unwrap_or(0);
-                let mut c = c.clone();
-                c["before"] = counts(&all, start.unwrap_or(0), at);
-                c["after"] = counts(&all, at, end);
-                c
-            })
-            .collect();
+        let changes = weft_core::weave::rows::changes(&view);
         let touched = |i: &Item| {
             i.at >= since || i.steps.iter().any(|s| s.reported_at.is_some_and(|r| r >= since))
         };
@@ -2109,6 +2093,7 @@ impl Session {
             Err(why) => return Answer::No("weave_unreadable", why),
         };
         running.coach.changes[i]["undone"] = true.into();
+        running.coach.changes[i]["undone_at"] = now_ms().into();
         let old = std::mem::replace(&mut running.folder, folder);
         let changes = &running.coach.changes;
         let two = changes.len() >= 2 && changes.iter().rev().take(2).all(|c| c["undone"] == true);
@@ -2481,6 +2466,9 @@ impl Session {
                     false => c["at"].as_i64(),
                 };
                 v["went_wrong"] = weft_core::weave::rows::friction(&v, since.unwrap_or(0));
+                if v["coach"].is_object() {
+                    v["coach"]["changes"] = weft_core::weave::rows::changes(&v).into();
+                }
                 v
             })
             .collect()
@@ -2921,19 +2909,6 @@ const HOUR_MS: i64 = 3600 * 1000;
 fn note(running: &mut Running, kind: &str, item: Option<&str>, agent: Option<&str>, text: &str) {
     running.friction.push(serde_json::json!({"kind": kind, "item": item, "agent": agent,
         "text": one_line(text, EVIDENCE_CHARS), "at": now_ms()}));
-}
-
-/// What went wrong of each kind from `from` until `to`.
-fn counts(groups: &serde_json::Value, from: i64, to: i64) -> serde_json::Value {
-    let mut out = serde_json::Map::new();
-    for g in groups.as_array().into_iter().flatten() {
-        let cases = g["cases"].as_array().into_iter().flatten();
-        let n = cases.filter(|c| (from..to).contains(&c["at"].as_i64().unwrap_or(0))).count();
-        if n > 0 {
-            out.insert(g["kind"].as_str().unwrap_or_default().into(), n.into());
-        }
-    }
-    out.into()
 }
 
 /// What the coach is typed for a round.
@@ -7253,6 +7228,7 @@ mod tests {
         d.call(act("weave.undo", &change["commit"], None)).unwrap();
         assert_eq!(read(&helper), HELPER_MD, "as before the change");
         assert_eq!(d.state()["coach"]["changes"][0]["undone"], true);
+        assert!(d.state()["coach"]["changes"][0]["undone_at"].as_i64().is_some());
         assert_eq!(d.call(act("weave.undo", &change["commit"], None)), Err("gone".into()));
 
         d.signal(d.hook(coach, "coach-1", "turn_ended"));

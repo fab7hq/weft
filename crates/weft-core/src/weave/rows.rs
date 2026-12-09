@@ -435,6 +435,37 @@ fn next_of(runs: &Runs, id: &str, item: &Value) -> Option<Value> {
     Some(json!({"agent": agent, "after": runs.after(agent, &id.into()), "why": null}))
 }
 
+/// The coach's changes (`coach.changes` in the view), each with what went
+/// wrong of each kind before it (since the change before) and after it (until
+/// the next): `"before"` and `"after"`, `{kind: count}`.
+pub fn changes(view: &Value) -> Vec<Value> {
+    let all = friction(view, 0);
+    let changes: Vec<&Value> = list(&view["coach"]["changes"]).collect();
+    let at = |c: Option<&&Value>| c.and_then(|c| c["at"].as_i64());
+    let counts = |from: i64, to: i64| {
+        let mut out = serde_json::Map::new();
+        for g in list(&all) {
+            let n = list(&g["cases"])
+                .filter(|c| (from..to).contains(&c["at"].as_i64().unwrap_or(0)))
+                .count();
+            if n > 0 {
+                out.insert(g["kind"].as_str().unwrap_or_default().into(), n.into());
+            }
+        }
+        Value::Object(out)
+    };
+    (0..changes.len())
+        .map(|n| {
+            let start = n.checked_sub(1).and_then(|n| at(changes.get(n))).unwrap_or(0);
+            let end = at(changes.get(n + 1)).unwrap_or(i64::MAX);
+            let here = at(changes.get(n)).unwrap_or(0);
+            let mut c = changes[n].clone();
+            (c["before"], c["after"]) = (counts(start, here), counts(here, end));
+            c
+        })
+        .collect()
+}
+
 /// What went wrong on the team since `since` (milliseconds), from its record
 /// only, grouped by kind, the largest group first:
 /// `[{"kind", "count", "cases": [{"item", "agent", "step", "text", "at"}]}]`.
@@ -624,6 +655,22 @@ mod tests {
             panes,
             ["implementer:5:i2:reported", "implementer:6:i3:working", "watcher:3:i4:working"]
         );
+    }
+
+    /// Each change says what went wrong before it and after it, until the
+    /// next change.
+    #[test]
+    fn each_change_counts_what_went_wrong_before_and_after_it() {
+        let mut v = view(Vec::new(), vec![agent("lead", "idle", &[])]);
+        v["friction"] = json!([
+            {"kind": "stall", "item": "i1", "agent": "a", "text": null, "at": 5},
+            {"kind": "stall", "item": "i1", "agent": "a", "text": null, "at": 15},
+            {"kind": "typed", "item": "i1", "agent": "a", "text": null, "at": 25}]);
+        v["coach"] = json!({"changes": [{"line": "one", "at": 10}, {"line": "two", "at": 20}]});
+        let c = changes(&v);
+        assert_eq!((&c[0]["before"], &c[0]["after"]), (&json!({"stall": 1}), &json!({"stall": 1})));
+        assert_eq!((&c[1]["before"], &c[1]["after"]), (&json!({"stall": 1}), &json!({"typed": 1})));
+        assert_eq!(c[1]["line"], "two");
     }
 
     /// The coach takes no steps: its row comes after Seal, joined to none,
