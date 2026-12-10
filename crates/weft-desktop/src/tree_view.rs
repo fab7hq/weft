@@ -1146,8 +1146,21 @@ fn render_work_row(
                 .flex_row()
                 .gap(4)
                 .items_baseline()
-                .child(line(w.title.clone()).font_weight(500).font_size(13).color(palette::TEXT))
-                .child(div().shrink_0().font_size(13).color(palette::DIM).text(format!("· {by}"))),
+                // Its title first; what names its team or app gives way.
+                .child(
+                    line(w.title.clone())
+                        .shrink_0()
+                        .style("max-width", "180px")
+                        .font_weight(500)
+                        .font_size(13)
+                        .color(palette::TEXT),
+                )
+                .child(
+                    line(format!("· {by}"))
+                        .style("min-width", "0px")
+                        .font_size(13)
+                        .color(palette::DIM),
+                ),
         )
         .child(div().shrink_0().font_mono().font_size(11).color(colour).text(status));
     let click = TreeAct::SelectWork { project: project.to_path_buf(), unit: w.unit.clone() };

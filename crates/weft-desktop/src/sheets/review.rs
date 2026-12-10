@@ -74,14 +74,14 @@ fn section(label: &str, top: u32, body: Element) -> Vec<Element> {
         .color(palette::DIM)
         .text(label.to_string());
     let body = div()
-        .style("margin", "0 20px")
         .flex_col()
         .gap(3)
         .style("padding", "12px 16px")
         .bg(palette::SURFACE)
         .border(palette::LINE)
         .child(body);
-    vec![label, body]
+    // The box stands 20 px in from each side, as its label does.
+    vec![label, div().self_stretch().flex_col().style("padding", "0 20px").child(body)]
 }
 
 /// A file's or a repo's line: its name, then its counts at the right.
