@@ -655,6 +655,10 @@ impl Session {
             Err(why) => Err(format!("RingFrame could not judge the prompt it received: {why}")),
         };
         self.weave_step_received(project, ask, verdict);
+        // A native agent's spawn: no pane of its own to tell.
+        if pane == super::weave::NATIVE {
+            return;
+        }
         let said = match answer {
             Ok(v) if is_the_ask(&v, ask) => {
                 if let Some(session) = tie {

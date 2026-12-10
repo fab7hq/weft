@@ -87,7 +87,11 @@ prompt = [
   { file = "transcript_path", newest = true, last = { type = "event_msg", "payload.type" = "thread_goal_updated" }, field = "payload.goal.objective", names_file = ["pasted text file: ", ". Read this file"] },
 ]
 tool = "tool_name"
+# A native agent's spawn, in the lead's hooks, and its end.
+native = { agent = "tool_input.agent_type", prompt = "tool_input.message", ended = "agent_type", said = "last_assistant_message" }
 on = [
+  { hook = "PreToolUse",  tool = "spawn_agent",        state = "working", forward = "native_spawn" },
+  { hook = "SubagentStop", parent = true,              forward = "native_report" },
   { hook = "UserPromptSubmit",                         state = "working",    forward = "prompt" },
   { hook = "PreToolUse",  tool = "request_user_input", state = "waiting" },
   { hook = "PermissionRequest",                        state = "waiting" },

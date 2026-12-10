@@ -50,11 +50,27 @@ pub struct Signal {
     /// the sub-agent's own session: such a hook is not the pane's.
     #[serde(default)]
     pub child: Option<String>,
+    /// Where the lead's hooks say a native agent's spawn and its end.
+    #[serde(default)]
+    pub native: Option<NativePaths>,
     pub on: Vec<Row>,
     /// What the harness sends no hook for, each a move Sense may make on
     /// its pane once the screen shows it (weftd's `turns::pane_turn`).
     #[serde(default)]
     pub gaps: Vec<Gap>,
+}
+
+/// The payload paths of a native agent's spawn (`forward = "native_spawn"`)
+/// and its end (`forward = "native_report"`), in the lead's hooks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativePaths {
+    /// The agent spawned, and the prompt it was spawned with.
+    pub agent: String,
+    pub prompt: String,
+    /// The agent that ended, and its last reply.
+    pub ended: String,
+    pub said: String,
 }
 
 /// A move a harness's hooks never report.
@@ -252,7 +268,8 @@ pub struct Row {
     /// `ready`, `working`, `waiting`, `turn_ended` or `ended`.
     #[serde(default)]
     pub state: Option<String>,
-    /// `prompt` or `tool`: weftd may pass it to RingFrame.
+    /// `prompt` or `tool`: weftd may pass it to RingFrame; `native_spawn`
+    /// or `native_report`: a native agent's spawn or end.
     #[serde(default)]
     pub forward: Option<String>,
     /// `succeeded` or `failed`, for a row that forwards a tool; `failed`
@@ -294,6 +311,9 @@ pub struct Sent {
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
+    /// The native agent spawned or ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// The harness process the hook ran under, and when it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
@@ -379,6 +399,16 @@ impl Signal {
             Some("tool") => {
                 sent.tool = at(&self.tool);
                 sent.command = at(&self.command);
+            }
+            Some("native_spawn") => {
+                let native = self.native.as_ref()?;
+                sent.agent = text_at(payload, &native.agent);
+                sent.prompt = text_at(payload, &native.prompt);
+            }
+            Some("native_report") => {
+                let native = self.native.as_ref()?;
+                sent.agent = text_at(payload, &native.ended);
+                sent.said = text_at(payload, &native.said);
             }
             _ => {}
         }
@@ -515,6 +545,8 @@ pub enum Forward {
 /// `delivery_tool` or `shell_tool`. Turn states are never forwarded.
 pub fn forward(sent: &Sent, observe: &Value) -> Option<Forward> {
     match sent.forward.as_deref()? {
+        // A native agent received its spawn's prompt.
+        "native_spawn" => Some(Forward::Prompt { layers: vec![sent.prompt.clone()?] }),
         "prompt" => {
             let mut layers = vec![sent.prompt.clone()?];
             layers.extend(sent.also.iter().map(|r| r.text.clone()));
@@ -641,6 +673,32 @@ mod tests {
         assert_eq!(going(true), Some(false));
         let stop = json!({"session_id": "s1", "transcript_path": "/t.jsonl"});
         assert_eq!(signal("grok").goal_going("Stop", &stop, &|_| Some((0, String::new()))), None);
+    }
+
+    /// A lead's spawn of a native agent says the agent and its prompt, and
+    /// forwards that prompt as one received; the agent's end says the agent
+    /// and its last reply, and forwards nothing.
+    #[test]
+    fn a_native_agents_spawn_and_end_say_the_agent_its_prompt_and_its_reply() {
+        let spawns = [
+            ("claude-code", "Agent", json!({"subagent_type": "helper", "prompt": "Count."})),
+            ("codex", "spawn_agent", json!({"agent_type": "helper", "message": "Count."})),
+        ];
+        for (name, tool, input) in spawns {
+            let spawn = json!({"session_id": "s1", "tool_name": tool, "tool_input": input});
+            let sent = signal(name).sent(name, "PreToolUse", &spawn).unwrap();
+            let said = (sent.forward.as_deref(), sent.agent.as_deref(), sent.prompt.as_deref());
+            assert_eq!(said, (Some("native_spawn"), Some("helper"), Some("Count.")), "{name}");
+            assert_eq!(sent.state.as_deref(), Some("working"), "{name}");
+            let layers = vec!["Count.".to_string()];
+            assert_eq!(forward(&sent, &Value::Null), Some(Forward::Prompt { layers }), "{name}");
+            let ended = json!({"session_id": "s1", "agent_id": "a1", "agent_type": "helper",
+                               "last_assistant_message": "12 files."});
+            let sent = signal(name).sent(name, "SubagentStop", &ended).unwrap();
+            let said = (sent.forward.as_deref(), sent.agent.as_deref(), sent.said.as_deref());
+            assert_eq!(said, (Some("native_report"), Some("helper"), Some("12 files.")), "{name}");
+            assert_eq!(forward(&sent, &Value::Null), None, "{name}");
+        }
     }
 
     #[test]

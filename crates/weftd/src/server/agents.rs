@@ -978,7 +978,8 @@ impl Session {
         // A turn that ended: whether its last reply asks the person, by Sense
         // from its end.
         let said = sent.said.take();
-        if let Some(said) = &said {
+        let turn_end = sent.forward.as_deref() != Some("native_report");
+        if let Some(said) = said.as_ref().filter(|_| turn_end) {
             let skip = said.chars().count().saturating_sub(weft_core::signal::SAID_CHARS);
             let end: String = said.chars().skip(skip).collect();
             let model = self.sense.read().ok();
@@ -1013,7 +1014,9 @@ impl Session {
         if let (Some(at), Some(pane)) = (at, sent.pane) {
             self.weave_heard(at, pane, &sent, said.as_deref());
         }
-        let answered = at.and_then(|at| self.answers_a_send(at, &sent));
+        let answered = at.and_then(|at| {
+            self.native_spawned(at, &sent).or_else(|| self.answers_a_send(at, &sent))
+        });
         // A turn that ended with nothing received: the send's wait is over.
         if answered.is_none()
             && let (Some(at), Some(pane)) = (at, sent.pane)

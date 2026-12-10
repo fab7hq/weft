@@ -80,7 +80,8 @@ fn sent(harness: &str, hook: &str, payload: &[u8], at: &Where) -> Option<weft_co
     // A question asked without stopping the turn, read on every hook.
     sent.asking = signal.asking(&payload, &end);
     // The agent's last reply, when this hook ended its turn: Sense reads it.
-    sent.said = signal.said(hook, &payload, &end);
+    // A native agent's end has its own, already read.
+    sent.said = signal.said(hook, &payload, &end).or(sent.said.take());
     sent.goal_going = signal.goal_going(hook, &payload, &end);
     sent.transcript = table["conversation"]["path"]
         .as_str()
@@ -256,6 +257,20 @@ mod tests {
             r#"{"conversationId":"a1","workspacePaths":["/w"],"transcript_path":"/t.jsonl"}"#,
         );
         assert_eq!(sent.map(|s| s.transcript), Some(None));
+    }
+
+    /// A native agent's end reaches weftd with its last reply: it is the
+    /// step's report, though it ends no turn of the lead's.
+    #[test]
+    fn a_native_agents_end_reaches_weftd_with_its_reply() {
+        let b = bench();
+        let payload = r#"{"session_id":"s1","agent_id":"a1","agent_type":"helper","last_assistant_message":"12 files."}"#;
+        let (_, sent) = heard(&b.at, &["claude-code", "SubagentStop"], payload);
+        let sent = sent.unwrap();
+        assert_eq!(
+            (sent.agent.as_deref(), sent.said.as_deref()),
+            (Some("helper"), Some("12 files."))
+        );
     }
 
     #[test]

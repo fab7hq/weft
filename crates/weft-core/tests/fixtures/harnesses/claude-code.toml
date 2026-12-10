@@ -83,7 +83,11 @@ goal_going = { file = "transcript_path", last = { type = "attachment", "attachme
 unwrap = ["pasted_content"]
 tool = "tool_name"
 command = "tool_input.command"
+# A native agent's spawn, in the lead's hooks, and its end.
+native = { agent = "tool_input.subagent_type", prompt = "tool_input.prompt", ended = "agent_type", said = "last_assistant_message" }
 on = [
+  { hook = "PreToolUse",  tool = "Agent",              state = "working", forward = "native_spawn" },
+  { hook = "SubagentStop", parent = true,              forward = "native_report" },
   { hook = "SessionStart",                             state = "ready" },
   { hook = "UserPromptSubmit",                         state = "working", forward = "prompt" },
   { hook = "PreToolUse",  tool = "AskUserQuestion",    state = "waiting" },
