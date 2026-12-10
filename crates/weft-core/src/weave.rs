@@ -414,6 +414,48 @@ pub fn needs_you(view: &serde_json::Value) -> usize {
     staged + cards.filter(|c| !work(c)).count()
 }
 
+/// The frontmatter with each top-level key set to a plain value, or taken
+/// out, on its own line, leaving every other line as written, comments
+/// included. None when a key is dotted, a value is no plain value, or a key
+/// holds more than its one line: the whole frontmatter is written again then.
+fn edit_lines(front: &str, sets: &[(&str, Option<serde_json::Value>)]) -> Option<String> {
+    let mut lines: Vec<String> = front.lines().map(str::to_string).collect();
+    for (key, value) in sets {
+        if key.contains('.') || value.as_ref().is_some_and(|v| v.is_object() || v.is_array()) {
+            return None;
+        }
+        let at = lines
+            .iter()
+            .position(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix(':')).is_some());
+        let nested = |i: usize| lines.get(i + 1).is_some_and(|l| l.starts_with([' ', '\t', '-']));
+        if at.is_some_and(nested) {
+            return None;
+        }
+        let line = match value {
+            Some(v) => {
+                let v = yaml_serde::to_string(v).ok()?;
+                Some(format!("{key}: {}", v.trim()))
+            }
+            None => None,
+        };
+        match (at, line) {
+            (Some(i), Some(new)) => {
+                let comment = lines[i].find(" #").map(|c| lines[i][c..].to_string());
+                let value_end =
+                    comment.as_ref().map_or(lines[i].len(), |c| lines[i].len() - c.len());
+                let pad = lines[i][..value_end].len() - lines[i][..value_end].trim_end().len();
+                lines[i] = format!("{new}{}{}", " ".repeat(pad), comment.unwrap_or_default());
+            }
+            (Some(i), None) => {
+                lines.remove(i);
+            }
+            (None, Some(new)) => lines.push(new),
+            (None, None) => {}
+        }
+    }
+    Some(lines.iter().map(|l| format!("{l}\n")).collect())
+}
+
 /// One of a weave's files with its frontmatter changed: each `(key, value)`
 /// set, a dotted key reaching into a mapping (`limits.agents_at_once`), or
 /// taken out with no value; and its body replaced when one is given. What
@@ -426,6 +468,11 @@ pub fn edit(
 ) -> Option<String> {
     use yaml_serde::{Mapping, Value};
     let (front, kept) = split(text)?;
+    if body.is_none()
+        && let Some(front) = edit_lines(front, sets)
+    {
+        return Some(format!("---\n{front}---\n{kept}"));
+    }
     let mut map: Value = match front.trim().is_empty() {
         true => Value::Mapping(Mapping::new()),
         false => yaml_serde::from_str(front).ok()?,
@@ -1708,6 +1755,26 @@ mod tests {
             edit(team, &[], None).map(|t| hash(&t)),
             edit(&edit(team, &[], None).unwrap(), &[], None).map(|t| hash(&t))
         );
+    }
+
+    /// A person's setting changes its own line: their comments, order and
+    /// words elsewhere stay as they wrote them.
+    #[test]
+    fn a_setting_changes_its_line_and_keeps_the_persons_comments() {
+        let text = "---\nname: w   # the team's name\n# Who decides\nauto_coach: false  # off for now\n\
+                    limits:\n  agents_at_once: 2   # the Mac is small\n---\n\nWords.\n";
+        let sets = [
+            ("auto_coach", Some(serde_json::json!(true))),
+            ("auto_eval", Some(serde_json::json!(true))),
+        ];
+        let edited = edit(text, &sets, None).unwrap();
+        assert_eq!(
+            edited,
+            "---\nname: w   # the team's name\n# Who decides\nauto_coach: true  # off for now\n\
+             limits:\n  agents_at_once: 2   # the Mac is small\nauto_eval: true\n---\n\nWords.\n"
+        );
+        let out = edit(&edited, &[("auto_eval", None)], None).unwrap();
+        assert!(!out.contains("auto_eval") && out.contains("# Who decides"), "{out}");
     }
 
     #[test]
