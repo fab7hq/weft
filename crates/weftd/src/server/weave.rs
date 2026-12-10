@@ -238,6 +238,10 @@ pub(super) struct Step {
 /// The pane of a step from an earlier run: gone, and never one running now.
 const GONE: u32 = u32::MAX;
 
+/// The pane of a native agent's step: it runs in the lead's session, in no
+/// pane of its own.
+const NATIVE: u32 = u32::MAX - 1;
+
 /// A lead's step, compiled off the run loop, back to be typed.
 pub(super) struct Stepped {
     pub client: u64,
@@ -431,8 +435,9 @@ impl Session {
             return Answer::No("not_after", why);
         }
         let steps = item.map(|i| steps_of(running, i));
+        let at_work = native_at_work(running, agent);
         let gate = match wait {
-            _ if running.held || running.stopping => weft_core::weave::Gate::Queued,
+            _ if running.held || running.stopping || at_work => weft_core::weave::Gate::Queued,
             weft_core::weave::Wait::Held(_) => weft_core::weave::Gate::Queued,
             _ => weft_core::weave::gate(&running.folder.team, a, steps, working(running)),
         };
@@ -476,6 +481,7 @@ impl Session {
                     (true, ..) => "held",
                     (_, true, _) => "stopping",
                     (.., true) => "after",
+                    _ if at_work => "at_work",
                     _ => "agents_at_once",
                 };
                 let mut queued = held(why);
@@ -522,10 +528,11 @@ impl Session {
         };
         let item = after.as_ref().and_then(|id| running.items.iter().find(|i| i.id == *id));
         let item_at = item.and_then(|i| running.items.iter().position(|x| x.id == i.id));
-        let live = item.and_then(|i| self.live_pane(at, i, agent));
+        let native = a.execution.native;
+        let live = item.filter(|_| !native).and_then(|i| self.live_pane(at, i, agent));
         let resumed = match live {
-            None => closed_session(&running.closed_idle, item, agent).cloned(),
-            Some(_) => None,
+            None if !native => closed_session(&running.closed_idle, item, agent).cloned(),
+            _ => None,
         };
         let earlier = match (item, live, &resumed) {
             (Some(item), None, None) => earlier_reports(running, item),
@@ -550,11 +557,12 @@ impl Session {
             &work_folder(&self.projects[at].root, a),
         );
         // A team's goal step reports at its goal's end, which only some
-        // harnesses can tell.
-        let tells_goal = self.projects[at]
-            .harnesses
-            .find(&a.execution.harness)
-            .is_some_and(|h| h.signal.as_ref().is_some_and(|s| s.goal_going.is_some()));
+        // harnesses can tell, and never a native agent's.
+        let tells_goal = !native
+            && self.projects[at]
+                .harnesses
+                .find(&a.execution.harness)
+                .is_some_and(|h| h.signal.as_ref().is_some_and(|s| s.goal_going.is_some()));
         if chosen.route.as_deref() == Some("native_goal") && !tells_goal {
             let why = format!(
                 "{} cannot tell when a goal is over: ask {agent} a step that is not a goal",
@@ -595,12 +603,14 @@ impl Session {
             Some((h, spec, session))
         });
         let opened = match resume {
+            _ if native => Some(NATIVE),
             Some((h, spec, session)) => {
                 self.spawn_in(client, at, &h, &spec, Some(session), &folder)
             }
             None => self.start_for_in(client, at, &harness, &folder),
         };
         let (pane, started) = match (live, opened) {
+            (_, Some(NATIVE)) => (NATIVE, false),
             (Some(pane), _) => (pane, false),
             (None, Some(pane)) => (pane, true),
             (None, None) => {
@@ -635,7 +645,7 @@ impl Session {
                     Ok(asked) => crate::ringframe::AskDraft { link: draft.link, ..asked },
                     Err(_) => draft,
                 };
-            if draft.route == "native_goal" && !tells_goal {
+            if native || (draft.route == "native_goal" && !tells_goal) {
                 draft.route = "native_direct".into();
             }
             let goal = draft.route == "native_goal";
@@ -815,11 +825,16 @@ impl Session {
         };
         send.sends = Some(ask.clone());
         let typed = Some((send.payload.clone(), send.how.clone()));
-        let when = if started { Typing::Started } else { Typing::Running };
-        self.type_it(at, send, when);
-        if let Some(running) = self.projects[at].weaves.iter_mut().find(|w| w.name == weave) {
-            running.heard.retain(|(p, _)| *p != pane);
-            running.heard.push((pane, std::time::Instant::now()));
+        // A native agent is the lead's to spawn, from this prompt.
+        let spawn = (pane == NATIVE)
+            .then(|| (agent.clone(), String::from_utf8_lossy(&send.payload).to_string()));
+        if spawn.is_none() {
+            let when = if started { Typing::Started } else { Typing::Running };
+            self.type_it(at, send, when);
+            if let Some(running) = self.projects[at].weaves.iter_mut().find(|w| w.name == weave) {
+                running.heard.retain(|(p, _)| *p != pane);
+                running.heard.push((pane, std::time::Instant::now()));
+            }
         }
         let step = Step {
             ask: ask.clone(),
@@ -843,7 +858,7 @@ impl Session {
         // One open step per pane: this one supersedes the pane's open steps.
         let mut step = step;
         for open in running.items.iter_mut().flat_map(|i| &mut i.steps) {
-            if open.pane == pane && !ended(open) {
+            if open.pane == pane && pane != NATIVE && !ended(open) {
                 open.state = "superseded";
                 step.answers.push(open.ask.clone());
             }
@@ -874,7 +889,11 @@ impl Session {
             }
         };
         keep(&p.root, running);
-        Answer::Ok(serde_json::json!({"item": id, "step": ask, "state": "sent"}))
+        match spawn {
+            Some((agent, prompt)) => Answer::Ok(serde_json::json!({"item": id, "step": ask,
+                "state": "spawn", "agent": agent, "prompt": prompt})),
+            None => Answer::Ok(serde_json::json!({"item": id, "step": ask, "state": "sent"})),
+        }
     }
 
     /// What RingFrame said of the prompt a pane received after a weave's
@@ -1648,6 +1667,7 @@ impl Session {
                 let item = running.items.iter().find(|i| Some(&i.id) == q.item.as_ref());
                 !matches!(after_steps(running, item, &q.agent), weft_core::weave::Wait::Held(_))
                     && !busy(running, q.item.as_ref(), &q.agent)
+                    && !native_at_work(running, &q.agent)
             });
             let Some(free) = free else { return };
             let next = running.queued.remove(free);
@@ -3398,20 +3418,26 @@ fn steps_of(running: &Running, item: &Item) -> usize {
     item.steps.len() + item.in_flight + queued
 }
 
-/// The weave's agent panes working: each with a step not yet reported, and
-/// each step being compiled.
+/// The weave's agents working: each pane with a step not yet reported, each
+/// native agent's open step, and each step being compiled.
 fn working(running: &Running) -> usize {
-    let mut panes: Vec<u32> = running
-        .items
-        .iter()
-        .flat_map(|i| &i.steps)
+    let steps = || running.items.iter().flat_map(|i| &i.steps);
+    let mut panes: Vec<u32> = steps()
         // A step of a run before this one: its pane is gone, nothing works there.
-        .filter(|s| s.pane != GONE && !running.mail.iter().any(|m| m.step == s.ask))
+        .filter(|s| s.pane != GONE && s.pane != NATIVE)
+        .filter(|s| !running.mail.iter().any(|m| m.step == s.ask))
         .map(|s| s.pane)
         .collect();
     panes.sort();
     panes.dedup();
-    panes.len() + running.compiling
+    let native = steps().filter(|s| s.pane == NATIVE && !ended(s)).count();
+    panes.len() + native + running.compiling
+}
+
+/// Whether `agent` runs native and has a step open: it takes one at a time.
+fn native_at_work(running: &Running, agent: &str) -> bool {
+    let mut steps = running.items.iter().flat_map(|i| &i.steps);
+    steps.any(|s| s.pane == NATIVE && s.agent == agent && !ended(s))
 }
 
 /// The newest step typed into this pane: its item and its place.
@@ -4004,7 +4030,7 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
                     let reply = running
                         .and_then(|r| first_line_of_report(r, &s.ask))
                         .or_else(|| s.reply.clone());
-                    let pane = (s.pane != GONE).then_some(s.pane);
+                    let pane = (s.pane != GONE && s.pane != NATIVE).then_some(s.pane);
                     serde_json::json!({"ask": s.ask, "agent": s.agent, "pane": pane,
                                        "state": s.state,
                                        "reply": reply, "cause": s.cause,
@@ -4184,6 +4210,7 @@ fn agent_state(
     } else if panes
         .iter()
         .any(|p| turn(p) == Some(Turn::Working) || r.heard.iter().any(|(h, _)| h == p))
+        || native_at_work(r, name)
     {
         "working"
     } else {
@@ -6416,6 +6443,51 @@ mod tests {
         answers.sort();
         assert_eq!(answers, ["over_limit", "sent"], "the lead decides what next");
         assert_eq!(d.state()["staged"], serde_json::json!([]), "nothing put to the person");
+    }
+
+    /// A step to a native agent is recorded as the lead's Ask, opens no pane
+    /// and types nothing: the lead spawns the agent from the answer's
+    /// prompt. The agent takes one step at a time, and its open step counts
+    /// against the agents at once.
+    #[test]
+    fn a_native_agents_step_is_spawned_by_the_lead_one_at_a_time() {
+        let team_md =
+            TEAM_MD.replace("starts_work: true", "starts_work: true\nlimits:\n  agents_at_once: 1");
+        let mut d = Daemon::with_weave(&team_md);
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let native = HELPER_MD.replace("harness: claude-code", "runs: native");
+        std::fs::write(agents.join("helper.md"), native).unwrap();
+        let scout = HELPER_MD.replace("name: helper", "name: scout");
+        std::fs::write(agents.join("scout.md"), scout).unwrap();
+        let mut w = d.watcher();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = |agent: &str, text: &str| WeaveVerb::Ask {
+            agent: agent.into(),
+            from: None,
+            after: None,
+            text: text.into(),
+            build: None,
+        };
+        let spawn = d.lead_verb(lead, ask("helper", "Count the files.")).unwrap();
+        assert_eq!((&spawn["state"], &spawn["agent"]), (&"spawn".into(), &"helper".into()));
+        let prompt = spawn["prompt"].as_str().unwrap();
+        assert!(prompt.contains("Count the files."), "{prompt}");
+        let item = spawn["item"].as_str().unwrap();
+        let step = &d.state()["items"][item]["steps"][0];
+        assert_eq!((&step["agent"], &step["pane"]), (&"helper".into(), &serde_json::Value::Null));
+        let started = std::fs::read_dir(d.dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("cwd-"))
+            .count();
+        assert_eq!(started, 1, "the lead's pane alone");
+        w.told("the native agent at work", |v| agent(v, "helper")["state"] == "working");
+
+        let again = d.lead_verb(lead, ask("helper", "Count them again.")).unwrap();
+        assert_eq!((&again["state"], &again["why"]), (&"queued".into(), &"at_work".into()));
+        let other = d.lead_verb(lead, ask("scout", "Look.")).unwrap();
+        assert_eq!((&other["state"], &other["why"]), (&"queued".into(), &"agents_at_once".into()));
     }
 
     #[test]
