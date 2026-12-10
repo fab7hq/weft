@@ -10,7 +10,7 @@ fn main() {
     led.refresh();
     let units = led.units();
     println!("--- {} · {} units ---", root, units.len());
-    for u in &units {
+    for u in units.iter() {
         println!("  {:<34} {:<12} {}", truncate(&u.title, 34), u.harness, u.status());
         if let Some(c) = &u.check {
             println!("    {} · {}", c.eval_id, c.report.plain());
