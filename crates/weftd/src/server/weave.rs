@@ -1185,9 +1185,12 @@ impl Session {
             heard: Vec::new(),
             stalled: Vec::new(),
             coach: kept_coach(&self.projects[at].root, name),
-            friction: kept(&self.projects[at].root, name, "friction", |v| Some(v.clone()))
+            friction: kept_state(&self.projects[at].root, name)["friction"]
+                .as_array()
                 .into_iter()
                 .flatten()
+                .filter(|f| f.is_object())
+                .cloned()
                 .collect(),
             waiting: None,
             next: kept(&self.projects[at].root, name, "next", |v| v.as_i64()),
@@ -7177,6 +7180,15 @@ mod tests {
         until("typed in, once", || kinds(&d) == ["typed"]);
         assert_eq!(d.state()["friction"][0]["agent"], "helper");
         assert_eq!(d.state()["friction"][0]["item"], item.as_str());
+
+        // weftd restarted: what went wrong is kept as it was, nothing added.
+        let kept = d.state();
+        let mut again = Daemon::with_weave(TEAM_MD);
+        let file = again.root.join(".fab7/weft/weave/demo/state.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, kept.to_string()).unwrap();
+        again.start_demo();
+        assert_eq!(again.state()["friction"], kept["friction"], "kept across a restart");
     }
 
     #[test]
