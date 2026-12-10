@@ -1591,11 +1591,7 @@ impl Session {
             }
         }
         let found = &mut running.items[item];
-        // A report closes the step; one RingFrame could not prove stays as it
-        // was found.
-        if matches!(found.steps[step].state, "sending" | "delivered") {
-            found.steps[step].state = "reported";
-        }
+        found.steps[step].state = on_report(found.steps[step].state);
         found.steps[step].reported_at = Some(now_ms());
         // A team of one has no lead to say an item is ready: its agent's
         // report is the item's end, unless the agent said so itself.
@@ -3346,6 +3342,16 @@ fn asks_in(running: &Running, pane: u32) -> Vec<String> {
     steps.filter(|s| s.pane == pane).map(|s| s.ask.clone()).collect()
 }
 
+/// A step's state once its agent reported. The report closes it, and proves
+/// it arrived where RingFrame could not say. One received as other words
+/// stays so: the report answers those words.
+fn on_report(state: &'static str) -> &'static str {
+    match state {
+        "sending" | "delivered" | "unproven" => "reported",
+        other => other,
+    }
+}
+
 /// Whether a step is over: reported, superseded, received as other words,
 /// failed, or its pane gone (it will never report).
 fn ended(s: &Step) -> bool {
@@ -3826,7 +3832,10 @@ fn restored(root: &Path, name: &str) -> Restored {
     // told of it once (`kept_runs`), and from then it stands stopped.
     let open = |st: &serde_json::Value| {
         matches!(st["state"].as_str(), Some("sending" | "delivered" | "unproven"))
+            && st["reply"].is_null()
     };
+    // Kept unproven with its report, before a report closed it.
+    let reported = |st: &serde_json::Value| st["state"] == "unproven" && !st["reply"].is_null();
     let known = |v: &serde_json::Value, all: &[&'static str]| -> &'static str {
         all.iter().copied().find(|s| v.as_str() == Some(*s)).unwrap_or(all[0])
     };
@@ -3851,9 +3860,10 @@ fn restored(root: &Path, name: &str) -> Restored {
                     agent: text(&st["agent"]).unwrap_or_default(),
                     pane: GONE,
                     plans: None,
-                    state: match open(st) {
-                        true => "stopped",
-                        false => known(&st["state"], &STEP),
+                    state: match (open(st), reported(st)) {
+                        (true, _) => "stopped",
+                        (_, true) => "reported",
+                        _ => known(&st["state"], &STEP),
                     },
                     reply: text(&st["reply"]),
                     cause: match open(st) {
@@ -3938,6 +3948,7 @@ fn kept_runs(root: &Path, name: &str) -> String {
     let steps = steps.flat_map(|i| i["steps"].as_array().into_iter().flatten());
     let open: Vec<&str> = steps
         .filter(|s| matches!(s["state"].as_str(), Some("sending" | "delivered" | "unproven")))
+        .filter(|s| s["reply"].is_null())
         .filter_map(|s| s["ask"].as_str())
         .collect();
     match open.is_empty() {
@@ -4212,6 +4223,31 @@ pub(super) fn keep(root: &Path, running: &Running) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_report_closes_its_step_even_one_weft_could_not_prove() {
+        for open in ["sending", "delivered", "unproven"] {
+            assert_eq!(super::on_report(open), "reported", "{open}");
+        }
+        assert_eq!(super::on_report("not_the_ask"), "not_the_ask");
+
+        // A step kept unproven with its report, before a report closed it:
+        // reported, and never named to a new lead as at work.
+        let root = tempfile::tempdir().unwrap();
+        let file = super::state_file(root.path(), "t");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let steps = serde_json::json!([
+            {"ask": "a1", "agent": "x", "state": "unproven", "reply": "PR #800 is open."},
+            {"ask": "a2", "agent": "x", "state": "unproven", "reply": null}]);
+        let state = serde_json::json!({"items": {"a1": {"state": "working", "steps": steps}}});
+        std::fs::write(&file, state.to_string()).unwrap();
+        assert!(super::kept_runs(root.path(), "t").contains(
+            "effects unknown: read each one's state first (weft weave --step <step>): a2"
+        ));
+        let restored = super::restored(root.path(), "t");
+        let states: Vec<&str> = restored.items[0].steps.iter().map(|s| s.state).collect();
+        assert_eq!(states, ["reported", "stopped"]);
+    }
+
     use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
