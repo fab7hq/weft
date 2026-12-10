@@ -1279,11 +1279,11 @@ impl Session {
     ) -> Option<(Option<u32>, String)> {
         let harness = &folder.lead()?.execution.harness;
         let pane = self.start_for(client, at, harness)?;
+        let lead = lead_prompt(folder, &self.projects[at].harnesses);
         let prompt = match runs.is_empty() {
-            true => lead_prompt(folder),
+            true => lead,
             false => format!(
-                "{}\n\nThe team's runs so far, from before you started (weft weave):\n{runs}",
-                lead_prompt(folder)
+                "{lead}\n\nThe team's runs so far, from before you started (weft weave):\n{runs}"
             ),
         };
         self.type_it(at, typed_into(pane, &folder.team.name, &prompt), Typing::Started);
@@ -2526,7 +2526,7 @@ impl Session {
             .unwrap_or_default();
         let prompt = format!(
             "{}\n\n{why} The weave's state now (weft weave):\n{snapshot}",
-            lead_prompt(&running.folder)
+            lead_prompt(&running.folder, &p.harnesses)
         );
         (running.lead, running.prompt, running.received, running.batch) =
             (Some(pane), prompt.clone(), false, None);
@@ -2558,15 +2558,19 @@ impl Session {
     /// changed; an agent's pane whose prompt changed closes after its step,
     /// at once when idle, and is never resumed; the queue is looked at again.
     fn reload(&mut self, at: usize, weave: usize, old: &Folder) {
-        let running = &mut self.projects[at].weaves[weave];
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
         let new = &running.folder;
-        running.replace_lead |= running.lead.is_some() && lead_prompt(old) != lead_prompt(new);
+        let changed = lead_prompt(old, &p.harnesses) != lead_prompt(new, &p.harnesses);
+        running.replace_lead |= running.lead.is_some() && changed;
         let agent = |f: &'_ Folder, name: &str| f.agents.iter().find(|a| a.name == name).cloned();
         let changed =
             |name: &str| need_of(old) != need_of(new) || agent(old, name) != agent(new, name);
         let (mut closing, mut theirs) = (Vec::new(), Vec::new());
         for item in &running.items {
-            for step in item.steps.iter().filter(|s| changed(&s.agent)) {
+            // A native agent's step goes on in the lead's session.
+            let theirs_now = |s: &&Step| changed(&s.agent) && s.pane != NATIVE;
+            for step in item.steps.iter().filter(theirs_now) {
                 let pane = step.pane;
                 theirs.push(step.ask.clone());
                 if running.idle.iter().any(|(p, _)| *p == pane) {
@@ -2906,8 +2910,9 @@ impl Session {
         let Some(lead) = running.lead else { return };
         if running.replace_lead {
             // Replacing closes the lead's pane: never while its turn works,
-            // however long that is.
-            let working = self.pane_state(at, lead) == Some(Turn::Working);
+            // however long that is, nor while its native agents work in it.
+            let natives = running.items.iter().flat_map(|i| &i.steps).any(native_open);
+            let working = natives || self.pane_state(at, lead) == Some(Turn::Working);
             if !working && self.may_type_on_own(at, weave, lead) {
                 self.replace_lead(at, weave, lead);
             }
@@ -3705,13 +3710,30 @@ pub(super) fn read_folder_problems(
 /// What the lead is typed at its start: the person's need, its playbook,
 /// then what it leads and how. Not an Ask: an Ask would be an open unit of
 /// work forever.
-fn lead_prompt(folder: &Folder) -> String {
+fn lead_prompt(folder: &Folder, harnesses: &weft_core::harness::Harnesses) -> String {
     let w = &folder.team;
     let playbook = folder.lead().map_or("", |l| l.body.trim());
     let agents: String = folder
         .takers()
         .map(|a| format!("- {}: {} — hand back: {}\n", a.name, a.does, a.output.expect.trim()))
         .collect();
+    let spawns: String = folder
+        .takers()
+        .filter(|a| a.execution.native)
+        .filter_map(|a| {
+            let native = harnesses.find(&a.execution.harness)?.native.clone()?;
+            Some(format!("- {}: spawn it with {}\n", a.name, native.spawn(&a.name)))
+        })
+        .collect();
+    let native = match spawns.is_empty() {
+        true => String::new(),
+        false => format!(
+            "Your native agents run in your own session, as your app's subagents. weft ask to \
+             one answers spawn with a prompt: spawn the agent with that prompt, whole and \
+             unchanged, as your app's tool says:\n{spawns}Its reply comes back to you from your \
+             app, not in your mail. Weft holds a second step to it until the first ended.\n\n"
+        ),
+    };
     let minutes = |d: &std::time::Duration| d.as_secs() / 60;
     let triggers: String =
         w.on.iter()
@@ -3765,7 +3787,7 @@ fn lead_prompt(folder: &Folder) -> String {
          your agents, read their reports and say when an item is ready.\n\n\
          What it is for:\n{body}\n\n{playbook}\n\n\
          Your agents:\n{agents}\n\
-         {flow}What wakes you:\n{triggers}\n\
+         {native}{flow}What wakes you:\n{triggers}\n\
          Your verbs, run in your shell:\n\
          - weft ask <agent> \"<what to do, and when it is done>\": a new work item for that agent.\n\
          - weft ask <agent> --after <item> \"<what to do>\": the next step on that item.\n\
@@ -5021,6 +5043,42 @@ mod tests {
         assert_eq!(d.state()["lead"]["pane"], lead, "a working lead is not replaced");
         d.signal(d.hook(lead, "lead-1", "turn_ended"));
         until("the lead is replaced at its idle", || d.state()["lead"]["pane"] != lead);
+    }
+
+    /// A native agent runs in the lead's session: a reload replaces the lead
+    /// only once no native step is open.
+    #[test]
+    fn a_reload_waits_for_the_leads_native_agents() {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let native = HELPER_MD.replace("harness: claude-code", "runs: native");
+        std::fs::write(agents.join("helper.md"), native).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Count the files.".into(),
+            build: None,
+        };
+        assert_eq!(d.lead_verb(lead, ask).unwrap()["state"], "spawn");
+        let w = d.watcher();
+        let team = file(&w.opened["weaves"][0], "team.md")["hash"].clone();
+        let twice = TEAM_MD.replace("reply OK.", "reply OK twice.");
+        assert_eq!(d.save("team.md", &twice, Some(&team)).unwrap()["saved"], true);
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(d.state()["lead"]["pane"], lead, "its native agent is at work");
+        d.signal(weft_core::signal::Sent {
+            hook: "SubagentStop".into(),
+            state: None,
+            forward: Some("native_report".into()),
+            agent: Some("helper".into()),
+            said: Some("12 files.".into()),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        until("the lead is replaced", || d.state()["lead"]["pane"] != lead);
     }
 
     /// A saved change reloads the team: the lead is replaced at its next
@@ -6538,7 +6596,12 @@ mod tests {
         std::fs::write(agents.join("scout.md"), scout).unwrap();
         let mut w = d.watcher();
         let lead = d.start_demo();
-        d.typed(lead, "then wait for what wakes you.");
+        let playbook = d.typed(lead, "then wait for what wakes you.");
+        assert!(
+            playbook.contains("helper: spawn it with the Agent tool with subagent_type \"helper\""),
+            "{playbook}"
+        );
+        assert!(!playbook.contains("scout: spawn"), "a pane agent is asked: {playbook}");
         let ask = |agent: &str, text: &str| WeaveVerb::Ask {
             agent: agent.into(),
             from: None,
