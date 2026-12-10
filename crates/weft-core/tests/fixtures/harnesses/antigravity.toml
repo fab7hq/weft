@@ -39,9 +39,10 @@ on = ["enabled"]
 # two in step. Payload paths are dotted; `forward` passes a prompt or a tool to
 # `ringframe observe` (D9).
 # A PreToolUse answered without a decision is a deny (agy 1.2.12,
-# ringframe-weft-waiting-q01), so that hook answers allow. Its payload's tool
-# field is not recorded yet: its hook file registers PreToolUse and
-# PostToolUse for ask_question only, and these rows name no tool. Its hooks
+# ringframe-weft-waiting-q01), so
+# that hook answers allow. Its payload names the tool at `toolCall.name`: PreToolUse
+# is registered for ask_question and invoke_subagent, its spawn of a native agent.
+# No hook marks a subagent's end. Its hooks
 # run from the plugin's own directory and name no cwd: the workspace is the
 # first of `workspacePaths`; there is no session_id.
 [signal]
@@ -49,6 +50,8 @@ session = "conversationId"
 # No hook carries the reply: the transcript's newest planner response does.
 said = { file = "transcriptPath", newest = true, last = { type = "PLANNER_RESPONSE" }, field = "content" }
 workspace = "workspacePaths"
+tool = "toolCall.name"
+native = { agent = "toolCall.args.Subagents.0.TypeName", prompt = "toolCall.args.Subagents.0.Prompt" }
 # What it sends no hook for, each a move Sense may make on its pane once the
 # screen shows it (weft-rf-next ADR-0005; sense-d 0.1.1 reads its screens at
 # 0.975): Esc, which interrupts with no Stop; its permission prompt. Before its
@@ -65,6 +68,7 @@ reply = "{}"
 # (agy, HostLab's runs); an answered one says `NO_TOOL_CALL`.
 on = [
   { hook = "PreInvocation", state = "working", forward = "prompt" },
+  { hook = "PreToolUse",    tool = "invoke_subagent", state = "working", forward = "native_spawn", reply = '{"decision":"allow"}' },
   { hook = "PreToolUse",    state = "waiting", reply = '{"decision":"allow"}' },
   { hook = "PostToolUse",   state = "working" },
   { hook = "Stop",          when = { terminationReason = "ERROR" }, state = "turn_ended", outcome = "failed" },

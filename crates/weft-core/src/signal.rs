@@ -68,8 +68,10 @@ pub struct NativePaths {
     /// The agent spawned, and the prompt it was spawned with.
     pub agent: String,
     pub prompt: String,
-    /// The agent that ended, and its last reply.
+    /// The agent that ended, and its last reply; none where no hook says it.
+    #[serde(default)]
     pub ended: String,
+    #[serde(default)]
     pub said: String,
 }
 
@@ -680,18 +682,41 @@ mod tests {
     /// and its last reply, and forwards nothing.
     #[test]
     fn a_native_agents_spawn_and_end_say_the_agent_its_prompt_and_its_reply() {
+        let in_input = |tool: &str, input: Value| json!({"session_id": "s1", "tool_name": tool, "tool_input": input});
         let spawns = [
-            ("claude-code", "Agent", json!({"subagent_type": "helper", "prompt": "Count."})),
-            ("codex", "spawn_agent", json!({"agent_type": "helper", "message": "Count."})),
+            (
+                "claude-code",
+                in_input("Agent", json!({"subagent_type": "helper", "prompt": "Count."})),
+            ),
+            (
+                "codex",
+                in_input("spawn_agent", json!({"agent_type": "helper", "message": "Count."})),
+            ),
+            (
+                "grok",
+                in_input("spawn_subagent", json!({"subagent_type": "helper", "prompt": "Count."})),
+            ),
+            (
+                "antigravity",
+                json!({"conversationId": "s1", "toolCall": {"name": "invoke_subagent",
+                       "args": {"Subagents": [{"TypeName": "helper", "Prompt": "Count."}]}}}),
+            ),
         ];
-        for (name, tool, input) in spawns {
-            let spawn = json!({"session_id": "s1", "tool_name": tool, "tool_input": input});
+        for (name, spawn) in spawns {
             let sent = signal(name).sent(name, "PreToolUse", &spawn).unwrap();
             let said = (sent.forward.as_deref(), sent.agent.as_deref(), sent.prompt.as_deref());
             assert_eq!(said, (Some("native_spawn"), Some("helper"), Some("Count.")), "{name}");
             assert_eq!(sent.state.as_deref(), Some("working"), "{name}");
             let layers = vec!["Count.".to_string()];
             assert_eq!(forward(&sent, &Value::Null), Some(Forward::Prompt { layers }), "{name}");
+            // Antigravity has no hook at a subagent's end.
+            if name == "antigravity" {
+                assert_eq!(
+                    signal(name).row("PreToolUse", &spawn).unwrap().reply.as_deref(),
+                    Some(r#"{"decision":"allow"}"#)
+                );
+                continue;
+            }
             let ended = json!({"session_id": "s1", "agent_id": "a1", "agent_type": "helper",
                                "last_assistant_message": "12 files."});
             let sent = signal(name).sent(name, "SubagentStop", &ended).unwrap();

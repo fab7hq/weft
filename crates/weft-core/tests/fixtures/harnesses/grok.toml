@@ -67,10 +67,13 @@ prompt = [
 child = "subagentType"
 tool = "tool_name"
 command = "tool_input.command"
+# A native agent: the lead spawns it with spawn_subagent; its end is SubagentStop.
+native = { agent = "tool_input.subagent_type", prompt = "tool_input.prompt", ended = "agent_type", said = "last_assistant_message" }
 on = [
   { hook = "SessionStart",                             state = "ready" },
   { hook = "UserPromptSubmit",                         state = "working",    forward = "prompt" },
   { hook = "PreToolUse",  tool = "ask_user_question",  state = "waiting" },
+  { hook = "PreToolUse",  tool = "spawn_subagent",     state = "working",    forward = "native_spawn" },
   { hook = "Notification", when = { notificationType = "permission_prompt" }, state = "waiting" },
   { hook = "PostToolUse",                              state = "working",    forward = "tool", outcome = "succeeded" },
   { hook = "PostToolUseFailure",                       state = "working",    forward = "tool", outcome = "failed" },
@@ -79,6 +82,7 @@ on = [
   { hook = "StopFailure",                              state = "turn_ended", outcome = "failed" },
   { hook = "SessionEnd",                               state = "ended" },
   { hook = "SubagentStart", parent = true,             forward = "prompt" },
+  { hook = "SubagentStop",  parent = true,             forward = "native_report" },
 ]
 
 # Its own transcript, `updates.jsonl` in the session's folder: ACP session
@@ -126,5 +130,5 @@ plugin = "/{name}"   # a skill of Fab7's rf plugin
 [native]   # its own subagents: a team's native agents
 dir = ".grok/agents"   # where an agent's definition is, in the home repo
 ext = "md"
-spawn = "the Task tool with subagentType \"{name}\""   # how the lead spawns one
+spawn = "spawn_subagent with subagent_type \"{name}\""   # how the lead spawns one
 
