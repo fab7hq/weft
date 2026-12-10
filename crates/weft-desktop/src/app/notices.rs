@@ -30,13 +30,26 @@ impl WeftDesktopApp {
                 });
             for a in waiting {
                 let Some(pane) = a.pane else { continue };
-                let parts =
-                    [Some(listed.project.name.as_str()), Some(&a.harness), a.title.as_deref()];
-                let place: Vec<&str> =
-                    parts.into_iter().flatten().filter(|p| !p.is_empty()).collect();
+                // A team's agent is named by its team: its app asks its person.
+                let (place, title) = match crate::team::pane_of(&client.weaves, pane) {
+                    Some((weave, agent)) => {
+                        let place = format!("{} · {agent}", crate::team::title_of(&weave));
+                        (place, weft_core::words::word("team.app_asks"))
+                    }
+                    None => {
+                        let parts = [
+                            Some(listed.project.name.as_str()),
+                            Some(&a.harness),
+                            a.title.as_deref(),
+                        ];
+                        let place: Vec<&str> =
+                            parts.into_iter().flatten().filter(|p| !p.is_empty()).collect();
+                        (place.join(" · "), weft_core::words::word("notice.waits"))
+                    }
+                };
                 out.push(Notice {
-                    place: place.join(" · "),
-                    title: weft_core::words::word("notice.waits").to_string(),
+                    place,
+                    title: title.to_string(),
                     at: a.at,
                     when: said_at(a.at, now, zone),
                     read: client.view(pane).is_some_and(|p| p.read),

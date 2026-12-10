@@ -3579,6 +3579,20 @@ fn listed(app: &WeftDesktopApp) -> Vec<(String, bool)> {
     app.notices().into_iter().map(|n| (n.place, n.read)).collect()
 }
 
+/// A team's agent whose app asks its person is named by its team and says
+/// so, as the bell's card draws it.
+#[test]
+fn the_bell_names_a_team_agent_whose_app_asks_its_person() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    let (a, _) = two_waiting(&mut app, &mut wire);
+    app.clients[0].weaves = vec![serde_json::json!({"weave": "game-research",
+        "agents": [{"name": "analyst", "panes": [a]}]})];
+    let notices = app.notices();
+    let team = notices.iter().find(|n| n.place.contains("analyst"));
+    let said = team.map(|n| (n.place.as_str(), n.title.as_str()));
+    assert_eq!(said, Some(("game research · analyst", words::word("team.app_asks"))));
+}
+
 #[test]
 fn the_bell_lists_each_waiting_agent_and_opening_one_reads_it_and_shows_its_pane() {
     let (_tmp, mut app, mut wire) = wired_app();
