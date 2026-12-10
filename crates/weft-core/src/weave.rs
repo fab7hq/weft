@@ -649,6 +649,47 @@ pub fn due(
     fired
 }
 
+/// What each of the `new` triggers keeps of the `old` ones' schedule when a
+/// team is changed: the next time of the trigger with the same times (its
+/// words may differ), and a watch's last output and failing while it runs
+/// the same command. A new trigger, or one whose times changed, starts its
+/// period again.
+pub fn carry_schedule(
+    old: &[Trigger],
+    new: &[Trigger],
+    (next, last, failing): (&[Option<i64>], &[Option<String>], &[bool]),
+) -> (Vec<Option<i64>>, Vec<Option<String>>, Vec<bool>) {
+    let times = |t: &Trigger| match t {
+        Trigger::Every { every, .. } => format!("every {every:?}"),
+        Trigger::Watch { every, watch } => format!("watch {every:?} {watch}"),
+        Trigger::At { at, zone, days, .. } => format!("at {at} {zone:?} {days:?}"),
+    };
+    let watch = |t: &Trigger| match t {
+        Trigger::Watch { watch, .. } => Some(watch.clone()),
+        _ => None,
+    };
+    let mut used = vec![false; old.len()];
+    let mut out = (Vec::new(), Vec::new(), Vec::new());
+    for t in new {
+        // The same trigger first, then one with the same times.
+        let found = (0..old.len())
+            .find(|&i| !used[i] && &old[i] == t)
+            .or_else(|| (0..old.len()).find(|&i| !used[i] && times(&old[i]) == times(t)));
+        let Some(i) = found else {
+            out.0.push(None);
+            out.1.push(None);
+            out.2.push(false);
+            continue;
+        };
+        used[i] = true;
+        let same_watch = watch(t).is_some() && watch(t) == watch(&old[i]);
+        out.0.push(next.get(i).copied().flatten());
+        out.1.push(last.get(i).cloned().flatten().filter(|_| same_watch));
+        out.2.push(failing.get(i).copied().unwrap_or(false) && same_watch);
+    }
+    out
+}
+
 /// What changed between a watch's last output and this one, a line each:
 /// `+ ` for a line that came, `- ` for one that went. Nothing when the same.
 pub fn changed_lines(last: &str, now: &str) -> Vec<String> {
@@ -1391,6 +1432,36 @@ mod tests {
             let p = only(read("software-delivery", &bad, &agents, &HARNESSES).unwrap_err());
             assert_eq!((p.file.as_str(), p.line), ("team.md", Some(5)), "{to}: {}", p.message);
         }
+    }
+
+    #[test]
+    fn a_changed_team_keeps_each_triggers_schedule_unless_its_times_changed() {
+        let every =
+            |e: u64, say: &str| Trigger::Every { every: Duration::from_secs(e), say: say.into() };
+        let watch =
+            |e: u64, w: &str| Trigger::Watch { every: Duration::from_secs(e), watch: w.into() };
+        let old = [watch(600, "bin/board"), every(3600, "Round.")];
+        let kept =
+            (&[Some(10), Some(20)][..], &[Some("a".to_string()), None][..], &[true, false][..]);
+
+        // The round's words changed, and the watch moved after it: both keep theirs.
+        let new = [every(3600, "Observation round."), watch(600, "bin/board")];
+        let (next, last, failing) = carry_schedule(&old, &new, kept);
+        assert_eq!(next, [Some(20), Some(10)]);
+        assert_eq!(last, [None, Some("a".to_string())]);
+        assert_eq!(failing, [false, true]);
+
+        // A new period, a new watch command, a new trigger: each starts again,
+        // and a watch with a new command reads its output afresh.
+        let new = [every(1800, "Round."), watch(600, "bin/tasks"), every(60, "Ping.")];
+        let (next, last, failing) = carry_schedule(&old, &new, kept);
+        assert_eq!(next, [None, None, None]);
+        assert_eq!(last, [None, None, None]);
+        assert_eq!(failing, [false, false, false]);
+
+        // A trigger taken out leaves the others as they were.
+        let (next, last, _) = carry_schedule(&old, &old[1..], kept);
+        assert_eq!((next, last), (vec![Some(20)], vec![None]));
     }
 
     #[test]

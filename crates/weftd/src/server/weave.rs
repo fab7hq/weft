@@ -215,7 +215,8 @@ pub(super) struct Step {
     /// `sending`; then `delivered` once RingFrame says the pane received
     /// this Ask, `not_the_ask` when it received something else, or
     /// `unproven` when RingFrame could not say; `reported` at its turn's end
-    /// once delivered; `failed` when its harness ended the turn on an error.
+    /// once delivered; `failed` when its harness ended the turn on an error;
+    /// `stopped` when the team stopped before it reported.
     pub state: &'static str,
     /// The first line of its report, as kept for a run from before this one
     /// began: that report's mail is not read again.
@@ -2717,10 +2718,13 @@ impl Session {
         let p = &mut self.projects[at];
         if let Some(weave) = p.weaves.iter().position(|w| w.name == name) {
             let running = &mut p.weaves[weave];
-            // Triggers that changed start their periods again.
-            if running.folder.team.on != read.team.on {
-                (running.next, running.last, running.failing) = Default::default();
-            }
+            // A trigger whose times changed starts its period again; the
+            // others keep theirs.
+            (running.next, running.last, running.failing) = weft_core::weave::carry_schedule(
+                &running.folder.team.on,
+                &read.team.on,
+                (&running.next, &running.last, &running.failing),
+            );
             let old = std::mem::replace(&mut running.folder, read);
             keep(&p.root, running);
             self.reload(at, weave, &old);
@@ -3798,8 +3802,21 @@ struct Restored {
 
 fn restored(root: &Path, name: &str) -> Restored {
     const ITEM: [&str; 5] = ["open", "working", "ready", "done", "sealed"];
-    const STEP: [&str; 7] =
-        ["sending", "delivered", "not_the_ask", "unproven", "reported", "failed", "superseded"];
+    const STEP: [&str; 8] = [
+        "sending",
+        "delivered",
+        "not_the_ask",
+        "unproven",
+        "reported",
+        "failed",
+        "superseded",
+        "stopped",
+    ];
+    // A step at work when the team stopped never reports: its new lead is
+    // told of it once (`kept_runs`), and from then it stands stopped.
+    let open = |st: &serde_json::Value| {
+        matches!(st["state"].as_str(), Some("sending" | "delivered" | "unproven"))
+    };
     let known = |v: &serde_json::Value, all: &[&'static str]| -> &'static str {
         all.iter().copied().find(|s| v.as_str() == Some(*s)).unwrap_or(all[0])
     };
@@ -3824,9 +3841,15 @@ fn restored(root: &Path, name: &str) -> Restored {
                     agent: text(&st["agent"]).unwrap_or_default(),
                     pane: GONE,
                     plans: None,
-                    state: known(&st["state"], &STEP),
+                    state: match open(st) {
+                        true => "stopped",
+                        false => known(&st["state"], &STEP),
+                    },
                     reply: text(&st["reply"]),
-                    cause: text(&st["cause"]),
+                    cause: match open(st) {
+                        true => Some("the team stopped before its report".into()),
+                        false => text(&st["cause"]),
+                    },
                     typed: None,
                     retried: true,
                     sent_at: st["sent_at"].as_i64(),
@@ -5635,6 +5658,11 @@ mod tests {
         let new = started["lead"].as_u64().unwrap() as u32;
         let told = d.typed(new, "effects unknown");
         assert!(told.contains(&step), "named: {told}");
+        // Named once: it now stands stopped, so a later start names it no more.
+        let first = &d.state()["items"][&step]["steps"][0];
+        assert_eq!(first["state"], "stopped", "{first}");
+        assert_eq!(first["cause"], "the team stopped before its report");
+        assert!(super::kept_runs(&d.root, "demo").find("effects unknown").is_none());
         let next = d.lead_verb(new, ask("Next.", Some(step.clone()))).unwrap();
         let next = next["step"].as_str().unwrap().to_string();
         let pane = d.state()["items"][&step]["steps"][1]["pane"].as_u64().unwrap() as u32;
@@ -6517,6 +6545,22 @@ mod tests {
         let third = d.lead_verb(lead, ask(Some(item.clone())));
         assert_eq!(third, Err("over_limit".into()), "refused to the lead, not staged");
         assert_eq!(d.state()["staged"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_save_that_changes_a_rounds_words_keeps_its_time() {
+        let on = |say: &str| format!("starts_work: true\non:\n  - every: 1h\n    say: {say}");
+        let team_md = TEAM_MD.replace("starts_work: true", &on("observation round"));
+        let mut d = Daemon::with_weave(&team_md);
+        d.start_demo();
+        let next = |d: &Daemon| d.state()["triggers"][0]["next"].as_i64();
+        until("its time", || next(&d).is_some());
+        let was = next(&d);
+        let base = file(&d.watcher().opened["weaves"][0], "team.md")["hash"].clone();
+        let changed = TEAM_MD.replace("starts_work: true", &on("read UAT, then DEV"));
+        assert_eq!(d.save("team.md", &changed, Some(&base)).unwrap()["saved"], true);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(next(&d), was, "the same hour, new words");
     }
 
     #[test]

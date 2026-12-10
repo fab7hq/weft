@@ -172,10 +172,13 @@ impl Session {
             }
             (false, Some(w)) => {
                 let running = &mut self.projects[at].weaves[w];
-                // Triggers that changed start their periods again.
-                if running.folder.team.on != read.team.on {
-                    (running.next, running.last, running.failing) = Default::default();
-                }
+                // A trigger whose times changed starts its period again; the
+                // others keep theirs.
+                (running.next, running.last, running.failing) = weft_core::weave::carry_schedule(
+                    &running.folder.team.on,
+                    &read.team.on,
+                    (&running.next, &running.last, &running.failing),
+                );
                 running.folder = read;
                 super::weave::keep(&root, running);
                 Answer::Ok(json!({}))
