@@ -4660,7 +4660,8 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
             let stream = UnixStream::connect(&sock).unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            // A loaded machine answers late, not never.
+            stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
             let says_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
             say_ready(dir.path().to_path_buf(), sock.clone(), says_ready.clone());
             let mut d = Daemon {
@@ -4703,7 +4704,7 @@ mod tests {
                 assert!(Instant::now() < deadline, "{what}");
                 while let Ok(Some(_)) = self.reader.next() {}
             }
-            self.writer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            self.writer.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         }
 
         fn verb(&mut self, verb: WeaveVerb) -> Result<serde_json::Value, String> {
@@ -4876,7 +4877,7 @@ mod tests {
             let id = self.next;
             self.next += 1;
             weft_proto::send(&mut self.writer, &Line::Call { id, call }.encode()).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(30);
             while Instant::now() < deadline {
                 if let Ok(Some(Line::Result { id: got, result })) = self.reader.next()
                     && got == id
@@ -5116,7 +5117,12 @@ mod tests {
         };
         let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
         let pane = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
-        assert!(d.typed(pane, "Reply OK.").contains("Answer in one short word."));
+        // Its whole prompt, the definition with the ask, may arrive in pieces.
+        let prompt = read_when(&d.dir.path().join(format!("typed-{pane}")), |t| {
+            t.contains("Reply OK.")
+                && (t.contains("Answer in one word.") || t.contains("Answer in one short word."))
+        });
+        assert!(prompt.contains("Answer in one short word."), "{prompt}");
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(
             d.typed(lead, "then wait for what wakes you."),
@@ -5343,7 +5349,7 @@ mod tests {
     }
 
     fn until(what: &str, holds: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !holds() {
             assert!(Instant::now() < deadline, "{what}");
             std::thread::sleep(Duration::from_millis(20));
@@ -5811,7 +5817,7 @@ mod tests {
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
         type Seen<'a> = &'a dyn Fn(&[Option<Turn>], &[bool]) -> bool;
         let until = |d: &mut Daemon, what: &str, f: Seen| {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(30);
             while Instant::now() < deadline {
                 if let Ok(Some(Line::Event(Event::Agents { panes, read, .. }))) = d.reader.next()
                     && f(&panes, &read)
@@ -7208,6 +7214,7 @@ mod tests {
             std::fs::read_to_string(d.root.join(".fab7/weft/weave/demo/mail.jsonl")).unwrap();
         let fired: serde_json::Value = serde_json::from_str(rows.lines().next().unwrap()).unwrap();
         assert_eq!((&fired["kind"], &fired["text"]), (&"trigger".into(), &"daily round".into()));
+        until("its next time", || d.state()["triggers"][0]["next"].as_i64() != Some(past));
         let next = d.state()["triggers"][0]["next"].as_i64().unwrap();
         let day = 86_400_000;
         assert!(next > past && next <= past + day + 1000, "the next 09:00 in Paris: {next}");
@@ -7527,12 +7534,12 @@ mod tests {
                 && e["data"]["state"] == "observed"
         });
         assert!(received, "{:?}", d.ledger());
-        let map = std::fs::read_to_string(d.root.join(".fab7/weft/panes.json")).unwrap();
+        let map = read_when(&d.root.join(".fab7/weft/panes.json"), |m| m.contains("helper-1"));
         assert!(map.contains("helper-1"), "the pane runs the session: {map}");
 
         d.signal(shared("turn_ended"));
         until("its report", || d.mail_states().len() == 1);
-        assert_eq!(d.state()["items"][&step]["steps"][0]["state"], "reported");
+        until("reported", || d.state()["items"][&step]["steps"][0]["state"] == "reported");
         assert!(!other.join(".fab7").exists(), "nothing recorded in the other repo");
     }
 

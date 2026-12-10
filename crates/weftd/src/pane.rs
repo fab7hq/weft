@@ -969,10 +969,19 @@ while True:
 "#;
         let mut pane =
             Pane::spawn_args("test", "python3", &["-c", host], "/tmp", &[], 24, 80).expect("spawn");
-        std::thread::sleep(std::time::Duration::from_millis(800));
+        let shows = |pane: &Pane, what: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                let text = pane.with_term(|t| t.contents());
+                if text.contains(what) || std::time::Instant::now() > deadline {
+                    return text;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        shows(&pane, "ready");
         pane.inject(b"Return the real build number").expect("allowed to write");
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let text = pane.with_term(|t| t.contents());
+        let text = shows(&pane, "SUBMITTED[");
         assert!(text.contains("SUBMITTED["), "Enter was withheld: {text:?}");
         assert!(text.contains("Return the real build number]"), "{text:?}");
         pane.stop();

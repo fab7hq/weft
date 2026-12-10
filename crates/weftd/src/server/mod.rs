@@ -4055,7 +4055,7 @@ mod tests {
         );
 
         let mut saw_waiting = false;
-        let wait_until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let wait_until = std::time::Instant::now() + std::time::Duration::from_secs(40);
         while std::time::Instant::now() < wait_until && !saw_waiting {
             if let Ok(Some(Line::Event(Out::Agents { panes, .. }))) = reader.next()
                 && panes.first().copied().flatten() == Some(Turn::Waiting)
@@ -4231,7 +4231,7 @@ mod tests {
         call(3, Call::StartAgent { harness: "claude-code".into(), spec, session: None });
 
         let mut ready_at = None;
-        while ready_at.is_none() && started.elapsed() < std::time::Duration::from_secs(9) {
+        while ready_at.is_none() && started.elapsed() < std::time::Duration::from_secs(20) {
             if let Ok(Some(Line::Event(Out::Agents { panes, .. }))) = reader.next()
                 && panes.first().copied().flatten() == Some(Turn::Ready)
             {
