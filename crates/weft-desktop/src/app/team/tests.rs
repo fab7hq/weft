@@ -887,6 +887,25 @@ fn a_ready_run_waits_in_its_work_and_a_click_opens_the_work() {
 }
 
 #[test]
+fn a_work_opened_from_its_team_closes_back_to_the_team_and_from_the_tree_to_the_pane() {
+    let (_tmp, mut app, _wire) = with_teams(vec![ready()]);
+    let team = || ActiveSheet::Team { project: root(), weave: "delivery".into() };
+    let work = || crate::action::TreeAct::SelectWork { project: root(), unit: "ask_3".into() };
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    app.dispatch(work());
+    assert!(matches!(app.active_sheet, Some(ActiveSheet::Unit { .. })));
+    app.dispatch(crate::action::SheetAct::Close);
+    assert_eq!(app.active_sheet, Some(team()), "Close is the screen it came from");
+
+    // Opened from the tree, with no team in front, it closes to the pane.
+    app.dispatch(crate::action::SheetAct::Close);
+    assert_eq!(app.active_sheet, None);
+    app.dispatch(work());
+    app.dispatch(crate::action::SheetAct::Close);
+    assert_eq!(app.active_sheet, None);
+}
+
+#[test]
 fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() {
     let (_tmp, mut app, mut wire) = with_teams(vec![ready()]);
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });

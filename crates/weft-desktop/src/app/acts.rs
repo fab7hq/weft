@@ -294,6 +294,11 @@ impl WeftDesktopApp {
                 self.selection =
                     Some(TreeSelection::Work { project: project.clone(), unit: unit.clone() });
                 self.sheet_back.clear();
+                // Opened from a team's page, its Close goes back to it.
+                if let Some(shown @ ActiveSheet::Team { .. }) = self.active_sheet.take() {
+                    let name = self.sheet_name(&shown);
+                    self.sheet_back.push((shown, name));
+                }
                 self.active_sheet = Some(ActiveSheet::Unit { project, unit });
             }
             TreeAct::SelectAsk { project, unit } => {
@@ -1092,11 +1097,29 @@ impl WeftDesktopApp {
                 };
                 self.turn(key, !on);
             }
+            // Close is the screen it was opened from: the team's page it
+            // came from, else the pane.
             SheetAct::Close => {
                 self.send_to_open = false;
-                self.sheet_back.clear();
-                self.active_sheet = None;
-                self.focus = Focus::Terminal;
+                let details = matches!(
+                    self.active_sheet,
+                    Some(
+                        ActiveSheet::Unit { .. }
+                            | ActiveSheet::WorkDetail { .. }
+                            | ActiveSheet::EvalDetail { .. }
+                            | ActiveSheet::EvalView { .. }
+                            | ActiveSheet::SealDetail { .. }
+                            | ActiveSheet::SessionDetail { .. }
+                    )
+                );
+                let team = match self.sheet_back.drain(..).next() {
+                    Some((team @ ActiveSheet::Team { .. }, _)) if details => Some(team),
+                    _ => None,
+                };
+                if team.is_none() {
+                    self.focus = Focus::Terminal;
+                }
+                self.active_sheet = team;
             }
             SheetAct::ToggleSendTo => self.send_to_open = !self.send_to_open,
             SheetAct::AskTo(key) => {
