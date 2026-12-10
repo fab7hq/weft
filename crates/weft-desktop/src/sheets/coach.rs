@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use weft_core::words::word;
+use weft_core::words::{fill, word};
 
 use super::SheetProps;
 use super::team::{eyebrow, model, small};
@@ -145,8 +145,14 @@ fn side(coach: &Coach) -> Element {
 }
 
 pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element {
-    let page = div()
+    let sheet = div()
         .layer("coach")
+        .flex_1()
+        .self_stretch()
+        .flex_col()
+        .style("min-width", "0px")
+        .style("min-height", "0px");
+    let page = div()
         .flex_1()
         .self_stretch()
         .flex_col()
@@ -154,22 +160,13 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         .style("min-width", "0px")
         .style("min-height", "0px")
         .style("padding", "16px 20px");
-    let Some(team) = model(props, project, weave) else { return page };
-    let Some(coach) = &team.coach else { return page };
+    let Some(team) = model(props, project, weave) else { return sheet };
+    let Some(coach) = &team.coach else { return sheet };
     let back = TeamAct::Show { project: project.to_path_buf(), weave: weave.to_string() };
     let title = div()
-        .flex_row()
-        .items_baseline()
-        .gap(6)
         .font_size(18)
-        .child(
-            div()
-                .layer("coach back")
-                .on_click(back)
-                .color(palette::BLUE_BORDER)
-                .text(format!("{} ›", team.title)),
-        )
-        .child(div().font_weight(600).text(word("team.coach")));
+        .font_weight(600)
+        .text(fill("team.coach_title", &[("team", &team.title)]));
     let about = [coach.name.as_str(), coach.app.as_str(), word("team.coach_about")];
     let about: Vec<&str> = about.into_iter().filter(|s| !s.is_empty()).collect();
     let head = div()
@@ -213,7 +210,9 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         .style("min-height", "0px")
         .child(term)
         .child(side(coach));
-    page.child(head).child(cols)
+    // Close, as every sheet, back to the team's page.
+    let close = button("btn Close", word("team.close"), back, Tone::Plain, Size::Sheet);
+    sheet.child(page.child(head).child(cols)).child(crate::ui::sheet_foot(Vec::new(), vec![close]))
 }
 
 /// Test, or Testing while the team's test round runs with the change: then

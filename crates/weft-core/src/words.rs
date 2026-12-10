@@ -1247,6 +1247,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.app_asks", "Its agent app asks you"),
     ("team.settings", "Settings"),
     ("team.settings_title", "{team} · Settings"),
+    ("team.coach_title", "{team} · Coach"),
     ("team.settings_about", "Who and what the team runs is changed with Change, by your agent."),
     ("team.after_each_run", "AFTER EACH RUN"),
     ("team.auto_eval", "Eval the run on its own"),

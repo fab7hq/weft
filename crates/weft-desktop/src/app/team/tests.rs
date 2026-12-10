@@ -922,7 +922,8 @@ fn a_ready_run_waits_in_its_work_with_review_and_to_review_seals_each_found_clea
         .collect();
     assert_eq!(seals, [(Some("evl_3".into()), Some("accepted".into()))]);
 
-    // Close is the team's page.
+    // No link back: Close is the team's page.
+    assert!(layer(&app.render(), "review back").is_none());
     let close = layer(&app.render(), "btn Close").unwrap().action.clone().unwrap();
     app.dispatch(close);
     assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
@@ -947,6 +948,8 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
     assert!(layer(coach, "terminal").is_some());
     assert!(texts(coach).contains(&"● proposing".to_string()), "a change waits for Save");
     assert!(layer(&el, "team agent delivery coach").is_some(), "the coach under its team");
+    assert!(texts(coach).contains(&"delivery · Coach".to_string()), "{:?}", texts(coach));
+    assert!(layer(coach, "coach back").is_none(), "no link back");
 
     app.dispatch(TeamAct::Undo("c1".into()));
     assert_eq!(act_call(&mut wire), ("weave.undo".into(), Some("c1".into()), None));
@@ -982,4 +985,9 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
     assert!(test.action.is_none() && style(test, "opacity") == Some("0.45"));
     assert!(layer(proposed, "btn Drop").unwrap().action.is_some());
     assert!(layer(proposed, "btn Save").unwrap().action.is_some());
+
+    // Close, as every sheet, is the team's page.
+    let close = layer(layer(&el, "coach").unwrap(), "btn Close").expect("its Close");
+    app.dispatch(close.action.clone().unwrap());
+    assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
 }

@@ -208,7 +208,7 @@ pub(super) fn render(
 ) -> Element {
     let page =
         div().layer("to review").flex_1().self_stretch().flex_row().style("min-height", "0px");
-    let (Some(team), Some(c)) = (model(props, project, weave), props.client(project)) else {
+    let (Some(_), Some(c)) = (model(props, project, weave), props.client(project)) else {
         return page;
     };
     let title = |i: &str| c.units.iter().find(|u| u.ask_id == i).map(|u| u.title.clone());
@@ -225,14 +225,6 @@ pub(super) fn render(
         .gap(10)
         .pad(0, 16)
         .border_bottom(palette::LINE)
-        .child(
-            div()
-                .layer("review back")
-                .on_click(back.clone())
-                .font_size(13)
-                .color(palette::BLUE_BORDER)
-                .text(format!("‹ {}", team.title)),
-        )
         .child(div().font_weight(600).text(word("team.to_review")))
         .child(div().flex_1())
         .child(

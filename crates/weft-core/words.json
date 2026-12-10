@@ -644,6 +644,7 @@
   "team.coach_failed": "The coach's change did not read, twice",
   "team.coach_last": "last change {when}",
   "team.coach_off": "Two changes undone: it no longer coaches on its own",
+  "team.coach_title": "{team} · Coach",
   "team.coaching": "coaching",
   "team.count_failed": "failed steps",
   "team.count_not_done": "not done",
