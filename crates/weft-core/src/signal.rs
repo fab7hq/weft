@@ -699,7 +699,7 @@ mod tests {
             (
                 "antigravity",
                 json!({"conversationId": "s1", "toolCall": {"name": "invoke_subagent",
-                       "args": {"Subagents": [{"TypeName": "helper", "Prompt": "Count."}]}}}),
+                       "args": {"TypeName": "helper", "Role": "helper", "Prompt": "Count."}}}),
             ),
         ];
         for (name, spawn) in spawns {
