@@ -238,6 +238,9 @@ pub struct Execution {
     pub needs_me: bool,
     /// `changes: nothing`: it only reads, so its steps need no review.
     pub read_only: bool,
+    /// `runs: native`: a subagent of the lead's harness, which the lead
+    /// spawns; its harness is the lead's.
+    pub native: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -282,6 +285,15 @@ struct ExecutionFile {
     repos: Option<Vec<String>>,
     needs_me: Option<bool>,
     changes: Option<Changes>,
+    runs: Option<Runs>,
+}
+
+/// Where an agent runs: a pane of its own, or the lead's harness.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Runs {
+    Pane,
+    Native,
 }
 
 /// What an agent changes, when it says: only `nothing`.
@@ -791,7 +803,10 @@ pub fn read(
             ));
         }
         let e = &agent.execution;
+        let native = e.runs == Some(Runs::Native);
+        problems.extend(native_problems(&agent, &file, &front));
         match (&e.harness, &defaults.harness) {
+            _ if native => {}
             (Some(h), _) if !harnesses.contains(&h.as_str()) => {
                 let line = Some(nested_line(&front, "harness"));
                 problems.push(unknown_harness(&file, line, h, harnesses));
@@ -824,6 +839,20 @@ pub fn read(
         read_agents.push(resolved(agent, body, &defaults));
     }
     problems.extend(lead_problems(agents, &read_agents));
+    let lead_harness =
+        read_agents.iter().find(|a| a.is_lead()).map(|l| l.execution.harness.clone());
+    for a in read_agents.iter_mut().filter(|a| a.execution.native) {
+        match &lead_harness {
+            Some(harness) => a.execution.harness = harness.clone(),
+            None => problems.push(Problem::new(
+                "native",
+                &format!("agents/{}.md", a.name),
+                None,
+                format!("{} runs native, and the team has no lead to spawn it", a.name),
+                "remove runs: native, or add a lead".into(),
+            )),
+        }
+    }
     if let Some(team) = &team {
         let files: Vec<&str> = agents.iter().filter_map(|(f, _)| f.strip_suffix(".md")).collect();
         problems.extend(steps_problems(team, (&files, &read_agents), steps_line));
@@ -832,6 +861,36 @@ pub fn read(
         Some(team) if problems.is_empty() => Ok(Folder { team, agents: read_agents }),
         _ => Err(problems),
     }
+}
+
+/// What a native agent may not name: a harness (it runs on the lead's), a
+/// route (a goal or a plan needs a session of its own); and the lead and the
+/// coach run in panes of their own.
+fn native_problems(agent: &AgentFile, file: &str, front: &str) -> Vec<Problem> {
+    let e = &agent.execution;
+    if e.runs != Some(Runs::Native) {
+        return Vec::new();
+    }
+    let at = Some(nested_line(front, "runs"));
+    let problem =
+        |line, message: String, fix: &str| Problem::new("native", file, line, message, fix.into());
+    let name = &agent.name;
+    let mut out = Vec::new();
+    if agent.role.is_some() {
+        let message =
+            format!("{name} runs native, and a lead or a coach runs in a pane of its own");
+        return vec![problem(at, message, "remove runs: native")];
+    }
+    if e.harness.is_some() {
+        let message = format!("{name} runs native, on the lead's harness, so it names no harness");
+        let fix = "remove harness, or remove runs: native to give it a pane of its own";
+        out.push(problem(Some(nested_line(front, "harness")), message, fix));
+    }
+    if e.route.is_some() {
+        let message = format!("{name} runs native, and a route needs a session of its own");
+        out.push(problem(Some(nested_line(front, "route")), message, "remove route"));
+    }
+    out
 }
 
 /// An agent's file with what it leaves out taken from the team.
@@ -855,6 +914,7 @@ fn resolved(a: AgentFile, body: String, defaults: &Defaults) -> Agent {
             repos: e.repos.unwrap_or_else(|| vec![".".into()]),
             needs_me: e.needs_me.unwrap_or(false),
             read_only: e.changes == Some(Changes::Nothing),
+            native: e.runs == Some(Runs::Native),
         },
         output: a.output,
         body,
@@ -1242,6 +1302,45 @@ mod tests {
         assert_eq!((p.check, p.file.as_str(), p.line), ("lead", "agents/b.md", Some(3)));
         let folder = read("w", ONE, &[("a.md", &a)], &HARNESSES).unwrap();
         assert_eq!(folder.lead(), None, "one agent leads no one");
+    }
+
+    /// A native agent is a subagent of the lead's harness: it runs on the
+    /// lead's harness, takes no route of its own, and needs a lead to spawn
+    /// it; the lead and the coach run in panes of their own.
+    #[test]
+    fn a_native_agent_runs_on_the_leads_harness_and_takes_no_harness_or_route() {
+        let file = |name: &str, front: &str| {
+            format!("---\nname: {name}\ndoes: d\n{front}output:\n  expect: e\n---\n")
+        };
+        let lead = file("lead", "role: lead\nexecution:\n  harness: codex\n");
+        let native = file("a", "execution:\n  runs: native\n");
+        let folder = read("w", ONE, &[("a.md", &native), ("lead.md", &lead)], &HARNESSES).unwrap();
+        let a = &folder.agents[0];
+        assert!(a.execution.native, "read as native");
+        assert_eq!(a.execution.harness, "codex", "the lead's harness");
+        assert!(!folder.lead().unwrap().execution.native);
+
+        let refused = |agent: String, with_lead: &str| {
+            let files = [("a.md", agent.as_str()), ("lead.md", with_lead)];
+            let p = only(read("w", ONE, &files, &HARNESSES).unwrap_err());
+            (p.check, p.file, p.message)
+        };
+        let named = file("a", "execution:\n  runs: native\n  harness: grok\n");
+        let (check, f, message) = refused(named, &lead);
+        assert_eq!((check, f.as_str()), ("native", "agents/a.md"));
+        assert!(message.contains("lead's harness"), "{message}");
+        let routed = file("a", "execution:\n  runs: native\n  route: goal\n");
+        let (check, _, message) = refused(routed, &lead);
+        assert_eq!(check, "native");
+        assert!(message.contains("route"), "{message}");
+        let native_lead =
+            file("lead", "role: lead\nexecution:\n  harness: codex\n  runs: native\n");
+        let (check, f, _) = refused(file("a", "execution:\n  harness: codex\n"), &native_lead);
+        assert_eq!((check, f.as_str()), ("native", "agents/lead.md"));
+
+        let alone = file("a", "execution:\n  runs: native\n");
+        let p = only(read("w", ONE, &[("a.md", &alone)], &HARNESSES).unwrap_err());
+        assert_eq!(p.check, "native", "no lead to spawn it: {p:?}");
     }
 
     /// A team's steps name its agents once each; a plain name follows the

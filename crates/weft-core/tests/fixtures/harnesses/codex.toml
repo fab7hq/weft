@@ -183,3 +183,9 @@ effort = ["-c", "model_reasoning_effort={effort}"]
 invoke = "${name}"
 # A space ends the name: Codex closes its skill picker, so Enter sends it.
 plugin = "$rf:{name} "   # a skill of Fab7's rf plugin
+
+[native]   # its own subagents: a team's native agents
+dir = ".codex/agents"   # where an agent's definition is, in the home repo
+ext = "toml"
+spawn = "spawn_agent with agent_type \"{name}\" and fork_turns \"none\""   # how the lead spawns one
+

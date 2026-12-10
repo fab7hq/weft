@@ -25,6 +25,28 @@ pub struct Skills {
     pub plugin: Option<String>,
 }
 
+/// `[native]`: where the harness keeps an agent's own definition, as a
+/// file in the home repo, and how its lead spawns one (`{name}` the agent's
+/// name): a team's native agents run as its subagents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Native {
+    pub dir: String,
+    pub ext: String,
+    pub spawn: String,
+}
+
+impl Native {
+    /// The agent's definition, relative to the home repo.
+    pub fn file(&self, agent: &str) -> String {
+        format!("{}/{agent}.{}", self.dir, self.ext)
+    }
+
+    /// How the lead spawns it, in words.
+    pub fn spawn(&self, agent: &str) -> String {
+        self.spawn.replace("{name}", agent)
+    }
+}
+
 impl Skills {
     /// What the person would type to call the `rf` plugin's skill `name`.
     pub fn plugin(&self, name: &str) -> String {
@@ -78,6 +100,8 @@ pub struct Harness {
     /// How a step names a skill.
     #[serde(default)]
     pub skills: Option<Skills>,
+    /// Its own subagents, for a team's native agents.
+    pub native: Option<Native>,
     /// How this harness is told to pick a recorded session back up. The id is
     /// appended.
     pub resume: Vec<String>,
@@ -228,6 +252,7 @@ impl Harness {
             manifest: text(&plugin["manifest"]),
             // One that does not read leaves the harness offered, without it.
             skills: serde_json::from_value(p["skills"].clone()).ok(),
+            native: serde_json::from_value(p["native"].clone()).ok(),
             resume: argv(&p["resume"])?,
             transcript: text(&p["transcript"]),
             turbo: argv(&p["turbo"]).unwrap_or_default(),
@@ -449,6 +474,21 @@ mod tests {
             let keys: Vec<&String> = file["skills"].as_object().unwrap().keys().collect();
             assert_eq!(keys, ["invoke", "plugin"], "{id}");
         }
+    }
+
+    /// `[native]` says where an agent's own definition lives in the home
+    /// repo and how the lead spawns it; a harness without it has none.
+    #[test]
+    fn native_names_an_agents_definition_file_and_how_to_spawn_it() {
+        let mut file = fixture::file("claude-code");
+        let native = Harness::of("claude-code", &file).unwrap().native.unwrap();
+        assert_eq!(native.file("implementer"), ".claude/agents/implementer.md");
+        assert_eq!(
+            native.spawn("implementer"),
+            "the Agent tool with subagent_type \"implementer\""
+        );
+        file.as_object_mut().unwrap().remove("native");
+        assert_eq!(Harness::of("claude-code", &file).unwrap().native, None);
     }
 
     /// Codex's `[listen]` reads what its server said (Codex 0.162): a turn running,

@@ -421,8 +421,28 @@ fn checks(i: &Installed, folder: &Folder) -> Vec<Problem> {
             continue;
         }
         problems.extend(not_ready(i, &file, harness));
+        if a.execution.native {
+            problems.extend(native_file(i, &file, a));
+        }
     }
     problems
+}
+
+/// A native agent's definition, which the lead's harness reads from the
+/// home repo: its harness must have one, and the `weave` skill writes it.
+fn native_file(i: &Installed, file: &str, a: &Agent) -> Option<Problem> {
+    let harness = &a.execution.harness;
+    let problem = |why: String, fix: String| Some(Problem::new("native", file, None, why, fix));
+    let Some(native) = i.harnesses.find(harness).and_then(|h| h.native.clone()) else {
+        let why = format!("{} runs native, and {harness} runs no subagents", a.name);
+        return problem(why, "remove runs: native, or lead the team from another harness".into());
+    };
+    let definition = native.file(&a.name);
+    if regular(&i.root.join(&definition)) {
+        return None;
+    }
+    let why = format!("{} runs native, and {definition} is not there", a.name);
+    problem(why, format!("write {definition} with the weave skill"))
 }
 
 fn not_ready(i: &Installed, file: &str, harness: &str) -> Option<Problem> {
@@ -491,4 +511,48 @@ fn self_weave(name: &str, harness: &str) -> Vec<(String, String)> {
          expect: What it did this round, and what it left for me\n---\n"
     );
     vec![("team.md".into(), team_md), ("agents/agent.md".into(), agent)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn installed(root: &Path, files: Vec<(String, String)>) -> Installed {
+        let harnesses = weft_core::harness::Harnesses::read(files).0;
+        let on_path = harnesses.iter().map(|h| h.name.clone()).collect();
+        Installed { root: root.to_path_buf(), harnesses, on_path, not_ready: Vec::new() }
+    }
+
+    /// A native agent passes once its definition is where the lead's
+    /// harness reads it, and never on a harness that runs no subagents.
+    #[test]
+    fn a_native_agent_needs_its_definition_where_the_leads_harness_reads_it() {
+        let root = tempfile::tempdir().unwrap();
+        let lead = "---\nname: lead\nrole: lead\ndoes: d\nexecution:\n  harness: codex\n\
+                    output:\n  expect: e\n---\n";
+        let helper = "---\nname: helper\ndoes: d\nexecution:\n  runs: native\n\
+                      output:\n  expect: e\n---\n";
+        let team = "---\nname: demo\ndoes: d\n---\n";
+        let agents = [("helper.md", helper), ("lead.md", lead)];
+        let folder = weft_core::weave::read("demo", team, &agents, &["codex"]).unwrap();
+        let codex =
+            || ("codex".to_string(), weft_core::harness::fixture::text("codex").to_string());
+        let i = installed(root.path(), vec![codex()]);
+        let p = checks(&i, &folder);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert_eq!((p[0].check, p[0].file.as_str()), ("native", "agents/helper.md"));
+        assert!(p[0].message.contains(".codex/agents/helper.toml"), "{}", p[0].message);
+        std::fs::create_dir_all(root.path().join(".codex/agents")).unwrap();
+        std::fs::write(root.path().join(".codex/agents/helper.toml"), "name = \"helper\"\n")
+            .unwrap();
+        assert_eq!(checks(&i, &folder), Vec::new());
+
+        let (name, text) = codex();
+        let without: String =
+            text.lines().filter(|l| !l.starts_with("dir =")).collect::<Vec<_>>().join("\n");
+        let i = installed(root.path(), vec![(name, without)]);
+        let p = checks(&i, &folder);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].message.contains("runs no subagents"), "{}", p[0].message);
+    }
 }

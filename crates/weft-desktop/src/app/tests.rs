@@ -131,6 +131,7 @@ fn sample_harnesses() -> Harnesses {
         listing: None,
         manifest: None,
         skills: None,
+        native: None,
         resume: vec!["--resume".into()],
         transcript: None,
         turbo: vec!["--turbo".into()],
