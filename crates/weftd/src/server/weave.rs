@@ -6613,6 +6613,8 @@ mod tests {
         assert_eq!((&spawn["state"], &spawn["agent"]), (&"spawn".into(), &"helper".into()));
         let prompt = spawn["prompt"].as_str().unwrap();
         assert!(prompt.contains("Count the files."), "{prompt}");
+        // Its definition is thin: the step carries the agent's own prompt.
+        assert!(prompt.contains("Answer in one word."), "{prompt}");
         let item = spawn["item"].as_str().unwrap();
         let step = &d.state()["items"][item]["steps"][0];
         assert_eq!((&step["agent"], &step["pane"]), (&"helper".into(), &serde_json::Value::Null));
