@@ -344,6 +344,13 @@ impl Session {
                 Some((at, w)) => self.learned(at, w, text, weft),
                 None => not_the_coach(),
             },
+            // The coach reads the whole record, as the lead does, to judge the team.
+            (WeaveVerb::State { item, step }, None) => {
+                match self.coach_of(pane, token.as_deref()) {
+                    Some(coach) => self.weave_state(coach, item, step),
+                    None => not_a_lead(),
+                }
+            }
             (_, None) => not_a_lead(),
             (WeaveVerb::Ask { .. }, Some((_, _, false))) => Answer::No(
                 "no_lead_verbs",
@@ -7916,6 +7923,19 @@ mod tests {
         let reads = d.lead_verb(coach, WeaveVerb::Coach { name: "demo".into() }).unwrap();
         assert_eq!(reads["went_wrong"][0]["kind"], "refused", "{reads}");
         assert_eq!(reads["went_wrong"][0]["count"], 1, "{reads}");
+        // The coach reads the whole record, as the lead does, and acts on none of it.
+        let state = d.lead_verb(coach, WeaveVerb::State { item: None, step: None }).unwrap();
+        assert_eq!(state["weave"]["weave"], "demo", "{state}");
+        let step = WeaveVerb::State { item: None, step: Some("nope".into()) };
+        assert_eq!(d.lead_verb(coach, step), Err("unknown_step".into()));
+        let to_helper = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Do it.".into(),
+            build: None,
+        };
+        assert_eq!(d.lead_verb(coach, to_helper), Err("not_a_lead".into()));
         assert_eq!(d.lead_verb(lead, learned("x")), Err("not_the_coach".into()));
         assert_eq!(d.lead_verb(coach, learned("nothing")), Err("no_change".into()));
         let issue = WeaveVerb::Learned { text: "a report came late".into(), weft: true };
