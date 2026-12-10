@@ -607,6 +607,7 @@ impl Session {
             Err(why) => return Answer::No("refused", why),
         };
         let folder = work_folder(&root, a);
+        let taker = a.clone();
         let resume = resumed.and_then(|(_, h, session)| {
             let spec = self.projects[at].harnesses.find(&h)?.resume_spec(&session)?;
             Some((h, spec, session))
@@ -616,7 +617,7 @@ impl Session {
             Some((h, spec, session)) => {
                 self.spawn_in(client, at, &h, &spec, Some(session), &folder)
             }
-            None => self.start_for_in(client, at, &harness, &folder),
+            None => self.start_agent_in(client, at, &taker, &folder),
         };
         let (pane, started) = match (live, opened) {
             (_, Some(NATIVE)) => (NATIVE, false),
@@ -1306,8 +1307,8 @@ impl Session {
         folder: &Folder,
         runs: &str,
     ) -> Option<(Option<u32>, String)> {
-        let harness = &folder.lead()?.execution.harness;
-        let pane = self.start_for(client, at, harness)?;
+        let root = self.projects[at].root.clone();
+        let pane = self.start_agent_in(client, at, folder.lead()?, &root)?;
         let lead = lead_prompt(folder, &self.projects[at].harnesses);
         let prompt = match runs.is_empty() {
             true => lead,
@@ -2184,8 +2185,7 @@ impl Session {
         let (pane, words, when) = match live {
             Some(pane) => (pane, words, Typing::Running),
             None => {
-                let started =
-                    self.start_for_in(NOBODY.0, at, &a.execution.harness, &work_folder(&root, &a));
+                let started = self.start_agent_in(NOBODY.0, at, &a, &work_folder(&root, &a));
                 let Some(pane) = started else {
                     self.projects[at].weaves[weave].coach.round = false;
                     return;
@@ -6767,6 +6767,38 @@ mod tests {
         );
         until("the next step goes", || d.state()["items"].as_object().unwrap().len() == 2);
         assert_eq!(d.state()["queued"], serde_json::json!([]));
+    }
+
+    /// Each agent starts on the model and effort its file names, through its
+    /// harness's launch words: the lead, and an agent a step starts.
+    #[test]
+    fn an_agent_starts_on_its_own_model_and_effort() {
+        let mut d = Daemon::with_weave(TEAM_MD);
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let on = |md: &str| {
+            md.replace(
+                "  harness: claude-code\n",
+                "  harness: claude-code\n  model: opus\n  effort: high\n",
+            )
+        };
+        std::fs::write(agents.join("lead.md"), on(LEAD_MD).replace("opus", "sonnet")).unwrap();
+        std::fs::write(agents.join("helper.md"), on(HELPER_MD)).unwrap();
+        let lead = d.start_demo();
+        let dir = d.dir.path().to_path_buf();
+        let args = |pane: u32| read_when(&dir.join(format!("args-{pane}")), |a| !a.is_empty());
+        assert!(args(lead).contains("--model sonnet --effort high"), "the lead: {}", args(lead));
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Count.".into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+        until("its pane", || d.state()["items"][&item]["steps"][0]["pane"].is_u64());
+        let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        assert!(args(pane).contains("--model opus --effort high"), "the helper: {}", args(pane));
     }
 
     /// A lead's harness whose hooks say a native agent's spawn but not its

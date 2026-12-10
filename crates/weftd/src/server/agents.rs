@@ -123,6 +123,23 @@ impl Session {
         Some(id)
     }
 
+    /// A team's agent's pane, in `folder`, on the model and effort its file
+    /// names.
+    pub(super) fn start_agent_in(
+        &mut self,
+        client: u64,
+        at: usize,
+        agent: &weft_core::weave::Agent,
+        folder: &Path,
+    ) -> Option<u32> {
+        let e = &agent.execution;
+        let harness = self.projects[at].harnesses.find(&e.harness)?;
+        let spec = harness.spec_on(e.model.as_deref(), e.effort.as_deref());
+        let id = self.spawn_in(client, at, &e.harness, &spec, None, folder)?;
+        self.look_at(at, &e.harness);
+        Some(id)
+    }
+
     /// Ask RingFrame for the first prompts of the sessions listed here, at
     /// most every few seconds and never while it is still reading: a prompt
     /// typed now names its agent soon enough. It reads off the run loop, as

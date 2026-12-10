@@ -553,7 +553,7 @@ impl Session {
         let spec = self.projects[at]
             .harnesses
             .find(&harness)
-            .map(|h| h.judge_spec(model.as_deref(), effort.as_deref()));
+            .map(|h| h.spec_on(model.as_deref(), effort.as_deref()));
         let pane = spec.and_then(|spec| self.spawn(client, at, &harness, &spec, None));
         let seat = match pane {
             Some(pane) => {

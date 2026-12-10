@@ -301,10 +301,10 @@ impl Harness {
         std::iter::once(&self.program).chain(&self.args).cloned().collect::<Vec<_>>().join(" ")
     }
 
-    /// The command line that starts an Eval judge on this model and effort:
-    /// the one that starts it fresh, then `[eval.launch]`'s words for each
-    /// that is given and is one word.
-    pub fn judge_spec(&self, model: Option<&str>, effort: Option<&str>) -> String {
+    /// The command line that starts it on this model and effort, a team's
+    /// agent or an Eval judge: the one that starts it fresh, then
+    /// `[eval.launch]`'s words for each that is given and is one word.
+    pub fn spec_on(&self, model: Option<&str>, effort: Option<&str>) -> String {
         let launch = self.eval.as_ref().and_then(|e| e.launch.clone()).unwrap_or_default();
         let mut words = vec![self.spec()];
         for (value, flags, name) in
@@ -813,7 +813,7 @@ mod tests {
     #[test]
     fn a_judge_starts_with_its_model_and_effort_from_eval_launch() {
         let judge = |name: &str, model: Option<&str>, effort: Option<&str>| {
-            Harness::of(name, &file(name)).expect("a harness").judge_spec(model, effort)
+            Harness::of(name, &file(name)).expect("a harness").spec_on(model, effort)
         };
         assert_eq!(
             judge("claude-code", Some("opus"), Some("high")),
@@ -846,7 +846,7 @@ mod tests {
         let mut p = file("codex");
         p["eval"].as_object_mut().unwrap().remove("launch");
         let plain = Harness::of("codex", &p).expect("a harness");
-        assert_eq!(plain.judge_spec(Some("m"), Some("low")), "codex", "no launch words");
+        assert_eq!(plain.spec_on(Some("m"), Some("low")), "codex", "no launch words");
     }
 
     /// A made-up harness, from its file alone, is read and offered.
