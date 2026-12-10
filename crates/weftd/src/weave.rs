@@ -33,7 +33,7 @@ pub fn run(args: &[String], at: &Where, here: &Path, out: &mut impl Write) -> i3
 }
 
 const USAGE: &str = "weft ask <agent> [--from SRC] [--after ITEM [--build PLAN]] [TEXT] | \
-                     weft unask STEP | weft wake ITEM HH:MM|30m TEXT | \
+                     weft unask STEP | weft wake ITEM HH:MM[Z]|30m TEXT | weft unwake ITEM HH:MM[Z] | \
                      weft ready --item ITEM [--not-done] TEXT | \
                      weft weave [--item ITEM | --step STEP | making | coach NAME | \
                      learned [--weft] TEXT | \
@@ -70,6 +70,7 @@ fn parse(args: &[String], here: &Path) -> Result<WeaveVerb, (String, String)> {
             WeaveVerb::Ask { agent: agent.to_string(), from, after, text, build }
         }
         ["unask", step] => WeaveVerb::Unask { step: step.to_string() },
+        ["unwake", item, at] => WeaveVerb::Unwake { item: item.to_string(), at: at.to_string() },
         ["wake", item, at, rest @ ..] => WeaveVerb::Wake {
             item: item.to_string(),
             at: at.to_string(),
@@ -217,6 +218,8 @@ mod tests {
             text: "Check the deploy.".into(),
         };
         assert_eq!(wake, Ok(want));
+        let unwake = parsed(&["unwake", "ask_1", "14:40Z"]);
+        assert_eq!(unwake, Ok(WeaveVerb::Unwake { item: "ask_1".into(), at: "14:40Z".into() }));
         let step = parsed(&["weave", "--step", "ask_2"]);
         assert_eq!(step, Ok(WeaveVerb::State { item: None, step: Some("ask_2".into()) }));
         let start = parsed(&["weave", "start", "demo"]);
@@ -229,6 +232,7 @@ mod tests {
             &["ask"],
             no_item,
             &["wake", "ask_1", "15:00"],
+            &["unwake", "ask_1"],
             &["weave", "learned"],
             &["weave", "learned", "--weft"],
         ] {

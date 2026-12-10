@@ -249,8 +249,11 @@ pub enum WeaveVerb {
     },
     /// Take back a queued or staged step, by its id.
     Unask { step: String },
-    /// Type `text` to the lead at `at` ("HH:MM" or a duration), about `item`.
+    /// Type `text` to the lead at `at` ("HH:MM", "HH:MMZ" or a duration),
+    /// about `item`.
     Wake { item: String, at: String, text: String },
+    /// Take back `item`'s wakes at the clock time `at` ("HH:MM" or "HH:MMZ").
+    Unwake { item: String, at: String },
     /// The item is ready for the person; `not_done`, it ends without what
     /// it was for, and that is noted as something that went wrong.
     Ready { item: String, text: String, not_done: bool },
@@ -310,6 +313,7 @@ impl WeaveVerb {
             WeaveVerb::Wake { item, at, text } => {
                 json!({"verb": "wake", "item": item, "at": at, "text": text})
             }
+            WeaveVerb::Unwake { item, at } => json!({"verb": "unwake", "item": item, "at": at}),
             WeaveVerb::Ready { item, text, not_done } => {
                 json!({"verb": "ready", "item": item, "text": text, "not_done": not_done})
             }
@@ -367,6 +371,7 @@ impl WeaveVerb {
             },
             "unask" => WeaveVerb::Unask { step: s("step")? },
             "wake" => WeaveVerb::Wake { item: s("item")?, at: s("at")?, text: s("text")? },
+            "unwake" => WeaveVerb::Unwake { item: s("item")?, at: s("at")? },
             "ready" => WeaveVerb::Ready {
                 item: s("item")?,
                 text: s("text")?,

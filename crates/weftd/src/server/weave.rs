@@ -365,6 +365,9 @@ impl Session {
                 self.ready((at, w), &item, text, not_done)
             }
             (WeaveVerb::Unask { step }, Some((at, w, _))) => self.unask((at, w), &step),
+            (WeaveVerb::Unwake { item, at: when }, Some((at, w, _))) => {
+                self.unwake((at, w), &item, &when)
+            }
             (WeaveVerb::Wake { item, at: when, text }, Some((at, w, _))) => {
                 self.wake((at, w), &item, &when, text)
             }
@@ -926,7 +929,6 @@ impl Session {
         Answer::Ok(serde_json::json!({"step": id, "state": "taken_back"}))
     }
 
-    /// The item is ready for the person: a card for them.
     /// Keep `text` for the lead at `when`, about `item`.
     fn wake(
         &mut self,
@@ -943,12 +945,36 @@ impl Session {
         let now = crate::turns::now_millis();
         let here = jiff::tz::TimeZone::system();
         let Some(due) = weft_core::weave::wake_time(when, now, &here) else {
-            let why = format!("'{when}' is no time: write HH:MM, or a while such as 30m, 2h, 1d");
+            let why = format!(
+                "'{when}' is no time: write HH:MM here, HH:MMZ in UTC, or a while such as 30m, 2h, 1d"
+            );
             return Answer::No("bad_time", why);
         };
         running.wakes.push(Timed { item: item.into(), at: due, text });
         keep(&p.root, running);
-        Answer::Ok(serde_json::json!({"item": item, "at": due}))
+        let said = weft_core::weave::wake_said(due, &here);
+        Answer::Ok(serde_json::json!({"item": item, "at": due, "due": said}))
+    }
+
+    /// Take back `item`'s wakes at the clock time `when`, set by mistake.
+    fn unwake(&mut self, (at, weave): (usize, usize), item: &str, when: &str) -> Answer {
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        let here = jiff::tz::TimeZone::system();
+        let gone: Vec<i64> = running
+            .wakes
+            .iter()
+            .filter(|w| w.item == item && weft_core::weave::wake_at(w.at, when, &here))
+            .map(|w| w.at)
+            .collect();
+        if gone.is_empty() {
+            return Answer::No("gone", format!("no wake on {item} at {when}"));
+        }
+        running.wakes.retain(|w| !(w.item == item && gone.contains(&w.at)));
+        keep(&p.root, running);
+        let said: Vec<String> =
+            gone.iter().map(|&t| weft_core::weave::wake_said(t, &here)).collect();
+        Answer::Ok(serde_json::json!({"item": item, "taken_back": said}))
     }
 
     /// The lead says a run is ready: it waits for the person's review, or,
@@ -3604,8 +3630,9 @@ fn lead_prompt(folder: &Folder) -> String {
          - weft ask <agent> --after <item> --build <plan>: build a plan an agent wrote, once you \
          judge it good.\n\
          - weft unask <id>: take back a queued or staged step, by the id weft ask gave it.\n\
-         - weft wake <item> <HH:MM or 30m, 2h> \"<what to check>\": Weft types it back to you \
-         then.\n\
+         - weft wake <item> <HH:MM here, HH:MMZ in UTC, or 30m, 2h> \"<what to check>\": Weft \
+         types it back to you then, and says when in both zones.\n\
+         - weft unwake <item> <HH:MM or HH:MMZ>: take back a wake set by mistake.\n\
          - weft weave: the weave's state. weft weave --step <step>: a step's whole reply.\n\
          - weft ready --item <item> \"<what was done>\": the item is ready for the person.\n\n\
          Your rules:\n\
@@ -6573,6 +6600,15 @@ mod tests {
         let woken = d.lead_verb(lead, wake(&item, "30m")).unwrap();
         let at = woken["at"].as_i64().unwrap();
         assert!(at > crate::turns::now_millis() + 29 * 60_000, "{woken}");
+        assert!(woken["due"].as_str().unwrap().ends_with("Z)"), "said in both zones: {woken}");
+
+        // One set by mistake is taken back by its time, in UTC or here.
+        let utc = d.lead_verb(lead, wake(&item, "03:07Z")).unwrap();
+        assert!(utc["due"].as_str().unwrap().ends_with("(03:07Z)"), "{utc}");
+        let unwake = |at: &str| WeaveVerb::Unwake { item: item.clone(), at: at.into() };
+        assert_eq!(d.lead_verb(lead, unwake("03:08Z")), Err("gone".into()));
+        assert_eq!(d.lead_verb(lead, unwake("03:07Z")).unwrap()["taken_back"][0], utc["due"]);
+        assert_eq!(d.state()["wakes"].as_array().unwrap().len(), 1, "the 30m one stays");
         assert_eq!(d.lead_verb(lead, wake("ask_9", "30m")), Err("unknown_item".into()));
         assert_eq!(d.lead_verb(lead, wake(&item, "soon")), Err("bad_time".into()));
         let state = d.state();

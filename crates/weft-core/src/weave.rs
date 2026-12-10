@@ -581,11 +581,46 @@ fn next_at(at: &str, tz: &TimeZone, days: &[String], now: i64) -> Option<i64> {
 }
 
 /// When a wake is due: at the next "HH:MM" in `here`, the machine's zone,
-/// or a duration (`30m`, `2h`, `1d`) from `now`.
+/// the next "HH:MMZ" in UTC, or a duration (`30m`, `2h`, `1d`) from `now`.
 pub fn wake_time(text: &str, now: i64, here: &TimeZone) -> Option<i64> {
     match parse_duration(text) {
         Some(d) => Some(now + d.as_millis() as i64),
-        None => next_at(text, here, &[], now),
+        None => {
+            let (clock, tz) = clock_of(text, here);
+            next_at(clock, &tz, &[], now)
+        }
+    }
+}
+
+/// A wake's time, said in the machine's zone and in UTC:
+/// "2026-12-11 15:00 -05 (20:00Z)".
+pub fn wake_said(at: i64, here: &TimeZone) -> String {
+    let Ok(t) = jiff::Timestamp::from_millisecond(at) else { return at.to_string() };
+    let local = t.to_zoned_datetime(here.clone());
+    let offset = local.offset().seconds();
+    let (sign, offset) = (if offset < 0 { '-' } else { '+' }, offset.abs());
+    let (h, m) = (offset / 3600, offset % 3600 / 60);
+    let zone = if m == 0 { format!("{sign}{h:02}") } else { format!("{sign}{h:02}:{m:02}") };
+    format!(
+        "{} {zone} ({}Z)",
+        local.strftime("%Y-%m-%d %H:%M"),
+        t.to_zoned_datetime(TimeZone::UTC).strftime("%H:%M")
+    )
+}
+
+/// Whether a wake due `at` is at the clock time `text` names, "HH:MM" in
+/// `here` or "HH:MMZ" in UTC.
+pub fn wake_at(at: i64, text: &str, here: &TimeZone) -> bool {
+    let (clock, tz) = clock_of(text, here);
+    let Ok(t) = jiff::Timestamp::from_millisecond(at) else { return false };
+    t.to_zoned_datetime(tz).strftime("%H:%M").to_string() == clock
+}
+
+/// A clock time and the zone it is read in: UTC when it ends in `Z`.
+fn clock_of<'a>(text: &'a str, here: &TimeZone) -> (&'a str, TimeZone) {
+    match text.strip_suffix('Z') {
+        Some(clock) => (clock, TimeZone::UTC),
+        None => (text, here.clone()),
     }
 }
 
@@ -1368,6 +1403,18 @@ mod tests {
         assert_eq!(wake_time("15:00", now, &here), Some(now + 3_600_000), "today, here");
         assert_eq!(wake_time("13:00", now, &here), Some(now + 23 * 3_600_000), "tomorrow");
         assert_eq!(wake_time("soon", now, &here), None);
+
+        // A Z reads the time in UTC: 14:00 in New York is 19:00Z.
+        assert_eq!(wake_time("20:00Z", now, &here), Some(now + 3_600_000), "today, UTC");
+        assert_eq!(wake_time("18:00Z", now, &here), Some(now + 23 * 3_600_000), "tomorrow");
+        assert_eq!(wake_time("25:00Z", now, &here), None);
+
+        // Said in both zones, and found again by either.
+        let due = now + 3_600_000;
+        assert_eq!(wake_said(due, &here), "2026-12-11 15:00 -05 (20:00Z)");
+        assert!(wake_at(due, "15:00", &here) && wake_at(due, "20:00Z", &here));
+        assert!(!wake_at(due, "20:00", &here) && !wake_at(due, "15:00Z", &here));
+        assert!(!wake_at(due, "30m", &here));
     }
 
     #[test]
