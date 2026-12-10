@@ -717,8 +717,14 @@ mod tests {
                 );
                 continue;
             }
-            let ended = json!({"session_id": "s1", "agent_id": "a1", "agent_type": "helper",
-                               "last_assistant_message": "12 files."});
+            let ended = match name {
+                // Grok's end is in the subagent's own session, as HostLab saw it (grok 1.0.77).
+                "grok" => json!({"session_id": "sub1", "subagentId": "sub1",
+                                 "subagentType": "helper", "lastAssistantMessage": "12 files.",
+                                 "last_assistant_message": "12 files."}),
+                _ => json!({"session_id": "s1", "agent_id": "a1", "agent_type": "helper",
+                            "last_assistant_message": "12 files."}),
+            };
             let sent = signal(name).sent(name, "SubagentStop", &ended).unwrap();
             let said = (sent.forward.as_deref(), sent.agent.as_deref(), sent.said.as_deref());
             assert_eq!(said, (Some("native_report"), Some("helper"), Some("12 files.")), "{name}");

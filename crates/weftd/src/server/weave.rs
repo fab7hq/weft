@@ -6739,13 +6739,14 @@ mod tests {
             ..d.hook(lead, "lead-1", "working")
         });
         until("delivered", || d.state()["items"][item]["steps"][0]["state"] == "delivered");
+        // Its end may come in the agent's own session, as Grok's does.
         d.signal(weft_core::signal::Sent {
             hook: "SubagentStop".into(),
             state: None,
             forward: Some("native_report".into()),
             agent: Some("helper".into()),
             said: Some("12 files.".into()),
-            ..d.hook(lead, "lead-1", "working")
+            ..d.hook(lead, "helper-sub", "working")
         });
         until("reported", || d.state()["items"][item]["steps"][0]["state"] == "reported");
         let mail =
