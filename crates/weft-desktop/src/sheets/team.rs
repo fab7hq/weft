@@ -277,24 +277,22 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     };
     let b = |layer: &str, key: &str, act: TeamAct| btn(layer, word(key), act, false, false);
     // A team with a coach is changed on its coach's screen.
-    let change = match team.coach {
-        Some(_) => b("btn Coach", "team.coach", TeamAct::Coach),
-        None => b("btn Change", "team.change", TeamAct::Change),
-    };
-    // A draft never runs: it is deleted or changed.
+    // Change changes the team; Coach, there when it has a coach, opens its
+    // coach. A draft never runs: it is deleted or changed.
+    let change = b("btn Change", "team.change", TeamAct::Change);
     let acts = match (team.draft, team.running) {
-        (true, _) => vec![
-            b("btn Delete", "team.delete", TeamAct::Delete),
-            b("btn Change", "team.change", TeamAct::Change),
-        ],
-        (false, running) => vec![
-            change,
-            b("btn Settings", "team.settings", TeamAct::Settings),
-            match running {
-                true => b("btn Stop", "team.stop", TeamAct::Stop),
-                false => b("btn Start", "act.start", TeamAct::Start),
-            },
-        ],
+        (true, _) => vec![b("btn Delete", "team.delete", TeamAct::Delete), change],
+        (false, running) => [change]
+            .into_iter()
+            .chain(team.coach.as_ref().map(|_| b("btn Coach", "team.coach", TeamAct::Coach)))
+            .chain([
+                b("btn Settings", "team.settings", TeamAct::Settings),
+                match running {
+                    true => b("btn Stop", "team.stop", TeamAct::Stop),
+                    false => b("btn Start", "act.start", TeamAct::Start),
+                },
+            ])
+            .collect(),
     };
     let head = div()
         .layer("team head")

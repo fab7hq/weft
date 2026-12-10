@@ -894,7 +894,7 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
         .into_iter()
         .map(str::to_string)
         .collect::<Vec<_>>();
-    assert_eq!(head, ["btn Coach", "btn Settings", "btn Stop"]);
+    assert_eq!(head, ["btn Change", "btn Coach", "btn Settings", "btn Stop"]);
     app.dispatch(TeamAct::Coach);
     assert_eq!(act_call(&mut wire), ("weave.coach".into(), Some("delivery".into()), None));
     assert!(matches!(app.active_sheet, Some(ActiveSheet::Coach { .. })));
