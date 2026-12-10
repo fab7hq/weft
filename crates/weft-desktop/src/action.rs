@@ -497,12 +497,6 @@ pub enum TeamAct {
     SaveProposal(String),
     /// One of the coach's changes, by its commit, undone.
     Undo(String),
-    /// The runs of the team open that wait for review, at one of them.
-    Review(Option<String>),
-    /// To review's run picked, sealed; or every run whose Eval found
-    /// nothing, each sealed.
-    SealRun,
-    SealClean,
     Stop,
     Start,
     /// An act of a NEEDS YOU row, by its id.

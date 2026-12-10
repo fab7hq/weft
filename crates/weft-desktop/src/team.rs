@@ -207,12 +207,9 @@ pub struct Work {
     /// between those side by side, then what comes next; each part in its
     /// tone.
     pub stage: Vec<(String, Tone)>,
-    /// What the lead last decided of it, or what a team of one's agent
-    /// said it decided, and what the team learned from it.
-    pub said: Option<String>,
     /// When it started, as its row says it.
     pub when: String,
-    /// It waits for the person's review: an amber edge, and Review.
+    /// It waits for the person: an amber edge.
     pub review: bool,
 }
 
@@ -579,31 +576,17 @@ impl Team {
         let mut rows = rows_of(view, &cards, &agent_of, &silent, &title_of_item, now, zone);
 
         // The work not yet sealed, newest first, as `weft_core` says it
-        // stands, with what was decided of it last and what the team learned
-        // from it.
-        let lead = list(&view["agents"]).any(|a| a["role"] == "lead");
+        // stands.
         let work: Vec<Work> = list(&view["work"])
             .map(|w| {
                 let id = s(&w["item"]);
                 let i = &view["items"][&id];
-                let agent = list(&i["steps"]).last().map(|st| s(&st["agent"])).unwrap_or_default();
-                let said =
-                    i["said"].as_str().filter(|said| !said.trim().is_empty()).map(
-                        |said| match lead {
-                            true => fill("team.lead_said", &[("said", said)]),
-                            false => fill("team.agent_said", &[("agent", &agent), ("said", said)]),
-                        },
-                    );
-                let learned =
-                    i["learned"].as_str().map(|what| fill("team.learned", &[("what", what)]));
-                let said: Vec<String> = said.into_iter().chain(learned).collect();
                 let (status, tone) = work_status(view, w, now, zone);
                 Work {
                     title: title_of_item(&id),
                     status,
                     tone,
                     stage: stage_of(view, w),
-                    said: (!said.is_empty()).then(|| said.join(" · ")),
                     when: said_at(at(i), now, zone),
                     review: w["state"] == "review",
                     item: id,
@@ -884,176 +867,6 @@ pub fn judged_of(work: &weft_core::work::Work, item: &str) -> Option<Judged> {
         nothing: report.faults + report.cannot_settle + report.against_decisions == 0,
         at: eval.completed_at.as_deref().and_then(weft_core::turns::millis),
     })
-}
-
-/// A run waiting for the person's review, as To review shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Run {
-    pub item: String,
-    pub title: String,
-    /// When it was ready, as its row says it, and as a time of day.
-    pub when: String,
-    pub time: String,
-    /// Its steps, and each agent that took them with how many.
-    pub steps: usize,
-    pub agents: String,
-    /// What its lead, or a team of one's agent, said of it last, and who.
-    pub said: Option<String>,
-    pub by: String,
-    /// Its Eval, once judged.
-    pub eval: Option<Judged>,
-}
-
-impl Run {
-    /// Its head's line: its steps, who took them, when it was ready.
-    pub fn about(&self) -> String {
-        let key = if self.steps == 1 { "team.review_step" } else { "team.review_steps" };
-        let n = self.steps.to_string();
-        fill(key, &[("n", &n), ("agents", &self.agents), ("time", &self.time)])
-    }
-
-    /// Its Eval found nothing: it may be sealed with the others like it.
-    pub fn clean(&self) -> bool {
-        self.eval.as_ref().is_some_and(|j| j.nothing)
-    }
-
-    /// Its line under its title: `ready · ` and its Eval's, in its tone.
-    pub fn eval_said(&self) -> (String, String, Tone) {
-        let ready = format!("{} · ", word("team.ready"));
-        match &self.eval {
-            None => (ready, word("team.no_eval_yet").to_string(), Tone::Muted),
-            Some(j) => {
-                let ready = format!("{ready}{}", fill("team.eval_of", &[("said", "")]));
-                match j.nothing {
-                    true => (ready, word("team.nothing_found").to_string(), Tone::Teal),
-                    false => {
-                        let n = j.found.to_string();
-                        (ready, fill("team.found", &[("n", &n)]), Tone::Amber)
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The runs of a team that wait for the person's review, oldest first.
-pub fn to_review(
-    view: &Value,
-    title: &dyn Fn(&str) -> Option<String>,
-    judged: &dyn Fn(&str) -> Option<Judged>,
-    now: i64,
-    zone: i64,
-) -> Vec<Run> {
-    let lead = list(&view["agents"]).find(|a| a["role"] == "lead").map(|a| s(&a["name"]));
-    let mut runs: Vec<Run> = list(&view["work"])
-        .filter(|w| w["state"] == "review")
-        .map(|w| {
-            let item = s(&w["item"]);
-            let i = &view["items"][&item];
-            let steps: Vec<&Value> =
-                list(&i["steps"]).filter(|st| st["state"] != "superseded").collect();
-            let mut agents: Vec<(String, usize)> = Vec::new();
-            for st in &steps {
-                let a = s(&st["agent"]);
-                match agents.iter_mut().find(|(n, _)| *n == a) {
-                    Some((_, n)) => *n += 1,
-                    None => agents.push((a, 1)),
-                }
-            }
-            let ready = i["ready_at"].as_i64().or(i["at"].as_i64()).unwrap_or(0);
-            let by = lead.clone().or_else(|| steps.last().map(|st| s(&st["agent"])));
-            Run {
-                title: title(&item).unwrap_or_else(|| item.clone()),
-                when: said_at(ready, now, zone),
-                time: crate::tree_view::clock(ready, zone),
-                steps: steps.len(),
-                agents: agents
-                    .iter()
-                    .map(|(a, n)| if *n > 1 { format!("{a} ×{n}") } else { a.clone() })
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                said: i["said"].as_str().filter(|t| !t.trim().is_empty()).map(str::to_string),
-                by: by.unwrap_or_default(),
-                eval: judged(&item),
-                item,
-            }
-        })
-        .collect();
-    runs.reverse();
-    runs
-}
-
-/// What a run changed in one repository, as To review shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Repo {
-    pub name: String,
-    pub added: u64,
-    pub removed: u64,
-    pub files: Vec<Changed>,
-}
-
-/// One file a run changed, with its lines added and removed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Changed {
-    pub path: String,
-    pub added: u64,
-    pub removed: u64,
-}
-
-impl Repo {
-    /// Its lines added and removed, and how many files, each in its tone.
-    pub fn said(&self) -> Vec<(String, Tone)> {
-        let mut out = lines_said(self.added, self.removed);
-        let n = match self.files.len() {
-            1 => word("reads.one_file").to_string(),
-            n => fill("reads.files", &[("n", &n.to_string())]),
-        };
-        let sep = if out.is_empty() { "" } else { " · " };
-        out.push((format!("{sep}{n}"), Tone::Muted));
-        out
-    }
-}
-
-impl Changed {
-    /// Its lines added and removed, only those it has.
-    pub fn said(&self) -> Vec<(String, Tone)> {
-        lines_said(self.added, self.removed)
-    }
-}
-
-fn lines_said(added: u64, removed: u64) -> Vec<(String, Tone)> {
-    let mut out = Vec::new();
-    if added > 0 {
-        out.push((format!("+{added}"), Tone::Teal));
-    }
-    if removed > 0 {
-        if !out.is_empty() {
-            out.push((" ".into(), Tone::Muted));
-        }
-        out.push((format!("−{removed}"), Tone::Amber));
-    }
-    out
-}
-
-/// What a run changed, by the daemon's read of it: each repository with
-/// files, the workspace's first.
-pub fn changed_of(read: &Value) -> Vec<Repo> {
-    let n = |v: &Value, k: &str| v[k].as_u64().unwrap_or(0);
-    list(&read["repos"])
-        .map(|r| Repo {
-            name: s(&r["repo"]),
-            added: n(r, "total_added"),
-            removed: n(r, "total_removed"),
-            files: list(&r["files"])
-                .map(|f| Changed {
-                    path: s(&f["path"]),
-                    added: n(f, "added"),
-                    removed: n(f, "removed"),
-                })
-                .collect(),
-        })
-        .filter(|r| !r.files.is_empty())
-        .collect()
 }
 
 /// Each row put as a leaf of the work it is about, if that work is shown.
@@ -1560,31 +1373,19 @@ mod tests {
     }
 
     #[test]
-    fn each_work_says_its_time_what_the_lead_decided_and_what_the_team_learned() {
+    fn each_work_says_how_it_stands_and_its_time() {
         let team = Team::of(&delivery(), &titles, NOON, 0);
-        let work: Vec<(&str, &str, Option<&str>, &str)> = team
+        let work: Vec<(&str, &str, &str)> = team
             .work
             .iter()
-            .map(|w| (w.title.as_str(), w.status.as_str(), w.said.as_deref(), w.when.as_str()))
+            .map(|w| (w.title.as_str(), w.status.as_str(), w.when.as_str()))
             .collect();
         assert_eq!(
             work,
             [
-                ("Retention job", "● working", None, "Today 11:00"),
-                (
-                    "Missing PROD stop",
-                    "■ needs you",
-                    Some("lead: sent it back to builder, the test was missing"),
-                    "Today 09:00"
-                ),
-                (
-                    "Fill check skip",
-                    "■ waits for your Eval",
-                    Some(
-                        "lead: ready, reviewer found nothing wrong · the team learned: Run the tests first."
-                    ),
-                    "Yesterday 10:00"
-                ),
+                ("Retention job", "● working", "Today 11:00"),
+                ("Missing PROD stop", "■ needs you", "Today 09:00"),
+                ("Fill check skip", "■ waits for your Eval", "Yesterday 10:00"),
             ],
             "sealed work is in Done, not here; a step staged for your yes needs you"
         );
@@ -1761,7 +1562,6 @@ mod tests {
         let tones: Vec<Tone> = team.work[1].stage.iter().map(|(_, t)| *t).collect();
         assert_eq!(tones[2], Tone::Teal, "analysts at work");
         assert_eq!(team.work[3].stage.last().unwrap().1, Tone::Amber, "its Eval waits");
-        assert_eq!(team.work[0].said.as_deref(), Some("lead: scout finds the passes"));
     }
 
     /// The coach's screen: what went wrong since its last round, largest
@@ -1846,98 +1646,12 @@ mod tests {
     /// To review: the runs waiting, oldest first, each with what its Eval
     /// found; only those whose Eval found nothing are sealed together.
     #[test]
-    fn to_review_lists_the_runs_oldest_first_and_only_those_with_nothing_found_seal_together() {
-        let judged = |item: &str| match item {
-            "r29" => Some(Judged { eval: "e2".into(), found: 0, nothing: true, at: Some(NOON) }),
-            "r28" => Some(Judged { eval: "e1".into(), found: 1, nothing: false, at: Some(NOON) }),
-            _ => None,
-        };
-        let runs = to_review(&game_research(), &game_titles, &judged, NOON, 0);
-        let shown: Vec<(&str, &str, usize, &str, bool)> = runs
-            .iter()
-            .map(|r| (r.title.as_str(), r.when.as_str(), r.steps, r.agents.as_str(), r.clean()))
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                ("Round · Nov 28", "Nov 28 12:00", 3, "scout, analyst ×2", false),
-                ("Round · Nov 29", "Yesterday 11:00", 1, "scout", true),
-            ]
-        );
-        let about: Vec<String> = runs.iter().map(Run::about).collect();
-        assert_eq!(
-            about,
-            ["3 steps · scout, analyst ×2 · ready 12:00", "1 step · scout · ready 11:00"]
-        );
-        let said: Vec<(String, String, Tone)> = runs.iter().map(Run::eval_said).collect();
-        assert_eq!(
-            said,
-            [
-                ("ready · Eval: ".into(), "1 found".into(), Tone::Amber),
-                ("ready · Eval: ".into(), "nothing found".into(), Tone::Teal),
-            ]
-        );
-        assert_eq!(
-            (runs[1].said.as_deref(), runs[1].by.as_str()),
-            (Some("ready, critic found nothing"), "lead")
-        );
-        let none = to_review(&game_research(), &game_titles, &|_| None, NOON, 0);
-        assert_eq!(none[0].eval_said().1, "no Eval yet");
-        assert!(none.iter().all(|r| !r.clean()), "no Eval: nothing to seal yet");
-    }
-
-    /// What a run changed, as To review shows it: each repo with its
-    /// lines and files, each file with only the counts it has; a repo with
-    /// no files is left out.
-    #[test]
-    fn a_runs_changes_are_each_repo_and_its_files_with_their_lines() {
-        let read = json!({"repos": [
-            {"repo": "game-notes", "total_added": 142, "total_removed": 8, "files": [
-                {"path": "features/2026-11-28.md", "status": "added", "added": 96, "removed": 0},
-                {"path": "prices/rivals.csv", "status": "modified", "added": 38, "removed": 8},
-                {"path": "sources.md", "status": "modified", "added": 8, "removed": 0}]},
-            {"repo": "site", "total_added": 0, "total_removed": 0, "files": []},
-            {"repo": "art", "total_added": 0, "total_removed": 3, "files": [
-                {"path": "old.png", "status": "deleted", "added": 0, "removed": 3}]}]});
-        let repos = changed_of(&read);
-        let said =
-            |parts: Vec<(String, Tone)>| parts.into_iter().map(|(t, _)| t).collect::<String>();
-        type Shown = (String, String, Vec<(String, String)>);
-        let shown: Vec<Shown> = repos
-            .iter()
-            .map(|r| {
-                let files = r.files.iter().map(|f| (f.path.clone(), said(f.said()))).collect();
-                (r.name.clone(), said(r.said()), files)
-            })
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                (
-                    "game-notes".into(),
-                    "+142 −8 · 3 files".into(),
-                    vec![
-                        ("features/2026-11-28.md".into(), "+96".into()),
-                        ("prices/rivals.csv".into(), "+38 −8".into()),
-                        ("sources.md".into(), "+8".into()),
-                    ]
-                ),
-                ("art".into(), "−3 · 1 file".into(), vec![("old.png".into(), "−3".into())]),
-            ]
-        );
-        assert_eq!(repos[0].said()[0], ("+142".into(), Tone::Teal));
-        assert_eq!(repos[0].said()[1], (" ".into(), Tone::Muted));
-        assert_eq!(repos[0].said()[2], ("−8".into(), Tone::Amber));
-        assert!(changed_of(&Value::Null).is_empty(), "nothing while it loads");
-    }
-
-    #[test]
     fn a_time_at_work_says_itself_short() {
         assert_eq!([4 * MIN, 125 * MIN, 50 * HOUR].map(lasted), ["4m", "2h", "2d"]);
     }
 
     #[test]
-    fn a_team_of_one_says_what_its_agent_decided() {
+    fn a_team_of_one_has_no_lead() {
         let view = told(json!({
             "weave": "release-notes", "running": true,
             "team": {"does": "Drafts the notes for each merged change", "on": []},
@@ -1948,10 +1662,6 @@ mod tests {
         }));
         let team = Team::of(&view, &|_| Some("Notes for #409".into()), 0, 0);
         assert!(team.starts.is_empty() && team.needs_you.is_empty());
-        assert_eq!(
-            team.work[0].said.as_deref(),
-            Some("writer decided: left out the internal refactor, users see no change")
-        );
         let names: Vec<&str> = team.rows.lines.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names, ["writer", "Eval", "Seal"], "no lead");
     }

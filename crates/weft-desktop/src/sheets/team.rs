@@ -223,18 +223,15 @@ pub(super) fn rows(
         .border(palette::LINE)
         .child(between(list));
     if !starts.is_empty() {
+        // Each start on its own line.
         let mut foot = div()
             .layer("starts")
             .self_stretch()
-            .flex_row()
-            .style("flex-wrap", "wrap")
-            .gap(6)
+            .flex_col()
+            .gap(2)
             .pad(8, if panel { 12 } else { 14 })
             .border_top(palette::LINE);
-        for (i, s) in starts.iter().enumerate() {
-            if i > 0 {
-                foot = foot.child(small("·", palette::DIM));
-            }
+        for s in starts {
             let c = match s.failed {
                 true => palette::AMBER,
                 false if accent => palette::BLUE_BORDER,
@@ -331,7 +328,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     let leaves = |at: Option<usize>| team.needs_you.iter().filter(move |r| r.work == at);
     let mut list: Vec<Element> = leaves(None).map(|r| item(props, r)).collect();
     for (i, w) in team.work.iter().enumerate() {
-        list.push(work_row(w));
+        list.push(work_row(project, w));
         list.extend(leaves(Some(i)).map(|r| item(props, r)));
     }
     if !list.is_empty() {
@@ -345,11 +342,11 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     }
 }
 
-/// A work on three lines: its title and how it stands, its stage and when
-/// it started, the lead's latest word. One that waits for the person's
-/// review has an amber edge and Review. What it needs of the person is under
-/// it, with its act.
-fn work_row(w: &Work) -> Element {
+/// A work on two lines: its title and how it stands, its stage and when it
+/// started. One that waits for the person has an amber edge. A click opens
+/// the work's own screen, where its Eval and Seal are. What it needs of the
+/// person is under it, with its act.
+fn work_row(project: &Path, w: &Work) -> Element {
     let top = div()
         .self_stretch()
         .flex_row()
@@ -362,42 +359,22 @@ fn work_row(w: &Work) -> Element {
     let when = div().shrink_0().font_mono().font_size(11).color(palette::DIM).text(w.when.clone());
     let stage =
         toned(&w.stage).flex_1().style("min-width", "0px").font_mono().style("font-size", "11.5px");
-    let said =
-        w.said.clone().map(|said| line(said).style("font-size", "12.5px").color(palette::MUTED));
-    let mut row = div()
+    let open =
+        crate::action::TreeAct::SelectWork { project: project.to_path_buf(), unit: w.item.clone() };
+    let row = div()
         .layer(format!("work {}", w.title))
+        .on_click(open)
         .self_stretch()
         .flex_col()
         .gap(3)
         .pad(8, 14)
         .font_size(14)
-        .child(top);
-    if w.review {
-        let review = TeamAct::Review(Some(w.item.clone()));
-        let rest = div()
-            .flex_1()
-            .style("min-width", "0px")
-            .flex_col()
-            .gap(3)
-            .child(stage.self_stretch())
-            .children(said);
-        let act = div().shrink_0().flex_row().items_center().gap(10).child(when).child(btn(
-            format!("btn {}", word("team.review")),
-            word("team.review"),
-            review,
-            true,
-            false,
-        ));
-        row = row
-            .style("position", "relative")
-            .child(edge_bar("left", 2, palette::AMBER_BORDER))
-            .child(div().self_stretch().flex_row().gap(16).items_center().child(rest).child(act));
-    } else {
-        row = row
-            .child(div().self_stretch().flex_row().gap(16).items_center().child(stage).child(when))
-            .children(said);
+        .child(top)
+        .child(div().self_stretch().flex_row().gap(16).items_center().child(stage).child(when));
+    match w.review {
+        true => row.style("position", "relative").child(edge_bar("left", 2, palette::AMBER_BORDER)),
+        false => row,
     }
-    row
 }
 
 fn act_btn(act: RowAct, id: &str) -> Element {

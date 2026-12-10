@@ -13,7 +13,6 @@ mod making;
 mod menu;
 mod project;
 mod remote;
-mod review;
 mod ringframe;
 mod seal;
 pub mod send_to;
@@ -176,9 +175,6 @@ fn sheet_of(props: &SheetProps) -> Element {
             team::render_settings(props, project, weave)
         }
         ActiveSheet::Coach { project, weave } => coach::render(props, project, weave),
-        ActiveSheet::Review { project, weave, item } => {
-            review::render(props, project, weave, item.as_deref())
-        }
         ActiveSheet::MakeTeam { project, change } => {
             make_team::render(props, project, change.as_deref())
         }

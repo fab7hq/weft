@@ -10,9 +10,8 @@ use serde_json::Value;
 use weft_proto::WeaveVerb;
 
 use super::{ActiveSheet, WeftDesktopApp};
-use crate::action::{Focus, SheetAct, TeamAct, TeamSetting, TreeAct};
-use crate::daemon::Then;
-use crate::team::{Making, RowAct, Run, Team};
+use crate::action::{Focus, TeamAct, TeamSetting, TreeAct};
+use crate::team::{Making, RowAct, Team};
 use crate::team_edit::Made;
 
 impl WeftDesktopApp {
@@ -23,8 +22,7 @@ impl WeftDesktopApp {
             Some(
                 ActiveSheet::Team { project, weave }
                 | ActiveSheet::TeamSettings { project, weave }
-                | ActiveSheet::Coach { project, weave }
-                | ActiveSheet::Review { project, weave, .. },
+                | ActiveSheet::Coach { project, weave },
             ) => Some((project.clone(), weave.clone())),
             _ => None,
         }
@@ -55,37 +53,6 @@ impl WeftDesktopApp {
             Team::of(view, &|item| self.item_title(root, item), Self::now(), client.zone);
         team.judged(&|item| crate::team::judged_of(&client.work, item).is_some());
         Some(team)
-    }
-
-    /// The runs of a team that wait for review, oldest first.
-    pub(crate) fn review_runs(&self, root: &Path, name: &str) -> Vec<Run> {
-        let (Some(view), Some(c)) = (self.team_view(root, name), self.client(root)) else {
-            return Vec::new();
-        };
-        let title = |item: &str| self.item_title(root, item);
-        let judged = |item: &str| crate::team::judged_of(&c.work, item);
-        crate::team::to_review(view, &title, &judged, Self::now(), c.zone)
-    }
-
-    /// To review's run picked: the one named, else the oldest.
-    fn review_picked(&self) -> Option<(PathBuf, Run)> {
-        let Some(ActiveSheet::Review { project, weave, item }) = &self.active_sheet else {
-            return None;
-        };
-        let runs = self.review_runs(project, weave);
-        let picked = runs.iter().position(|r| Some(&r.item) == item.as_ref()).unwrap_or(0);
-        runs.into_iter().nth(picked).map(|r| (project.clone(), r))
-    }
-
-    /// To review's run picked, read for what it changed and what its Eval
-    /// found.
-    fn read_review(&mut self) {
-        let Some((project, run)) = self.review_picked() else { return };
-        let Some(c) = self.client_mut(&project) else { return };
-        let _ = c.read("changes", &run.item, None, Then::Changes { unit: run.item.clone() });
-        if let Some(eval) = run.eval.map(|j| j.eval) {
-            let _ = c.read("eval", &eval, None, Then::EvalView { eval: eval.clone() });
-        }
     }
 
     /// On the coach's screen, its pane in front once a round has one, so
@@ -188,35 +155,6 @@ impl WeftDesktopApp {
             TeamAct::TestProposal(id) => self.coach_act("weave.test_proposal", &id),
             TeamAct::SaveProposal(id) => self.coach_act("weave.accept", &id),
             TeamAct::Undo(commit) => self.coach_act("weave.undo", &commit),
-            TeamAct::Review(item) => {
-                let Some((project, weave)) = self.team_open() else { return };
-                self.leave_team_edit();
-                self.active_sheet = Some(ActiveSheet::Review { project, weave, item });
-                self.read_review();
-            }
-            TeamAct::SealRun => {
-                if let Some((project, run)) = self.review_picked() {
-                    self.dispatch(SheetAct::SealWork { project, unit: run.item });
-                }
-            }
-            // One Seal for each run whose Eval found nothing, each the
-            // person's, accepted.
-            TeamAct::SealClean => {
-                let Some((root, name)) = self.team_open() else { return };
-                let evals: Vec<String> = self
-                    .review_runs(&root, &name)
-                    .into_iter()
-                    .filter(Run::clean)
-                    .filter_map(|r| r.eval.map(|j| j.eval))
-                    .collect();
-                for eval in evals {
-                    let sealed =
-                        self.client_mut(&root).map(|c| c.seal(&eval, "accepted", None, None));
-                    if let Some(Err(e)) = sealed {
-                        self.why_not(e.to_string());
-                    }
-                }
-            }
             TeamAct::OpenPane { project, pane } => {
                 self.active_sheet = None;
                 self.bring_to_front(project, pane);

@@ -225,9 +225,9 @@ fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
     );
     assert_eq!(texts(layer(rows, "starts").unwrap()), ["watches tools/board"]);
 
-    // Each work says what the lead decided of it.
+    // A work says its title and how it stands, not what the lead decided.
     let work = texts(layer(&el, "work").expect("WORK"));
-    assert!(work.contains(&"lead: sent it back to builder, the test was missing".to_string()));
+    assert!(!work.iter().any(|t| t.starts_with("lead: ")), "{work:?}");
 
     // A row with a pane puts it in front, its tab named by its team.
     let builder = layer(rows, "line builder").unwrap().action.clone().unwrap();
@@ -866,67 +866,24 @@ fn ready() -> Value {
 }
 
 #[test]
-fn a_ready_run_waits_in_its_work_with_review_and_to_review_seals_each_found_clean() {
-    let (_tmp, mut app, mut wire) = with_teams(vec![ready()]);
+fn a_ready_run_waits_in_its_work_and_a_click_opens_the_work() {
+    let (_tmp, mut app, _wire) = with_teams(vec![ready()]);
     let el = app.render();
     assert_eq!(texts(layer(&el, "row team delivery").unwrap()).last().unwrap(), "■ 1");
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
     let el = app.render();
     let row = layer(&el, "work health endpoint").expect("its work row");
-    assert!(texts(row).contains(&"■ waits for your Seal".to_string()), "{:?}", texts(row));
-    let review = layer(row, "btn Review").unwrap().action.clone().unwrap();
-    assert_eq!(review, TeamAct::Review(Some("ask_3".into())).into());
-    assert!(layer(&el, "row team delivery").is_some());
+    let shown = texts(row);
+    assert!(shown.contains(&"■ waits for your Seal".to_string()), "{shown:?}");
+    assert!(layers(row, &["btn "]).is_empty(), "no Review: {:?}", layers(row, &["btn "]));
+    assert!(!shown.iter().any(|t| t.contains("the endpoint answers")), "no lead's line: {shown:?}");
 
-    // To review takes the tree's place, the run read for what it changed
-    // and its Eval for what it found; nothing of its changes until answered.
-    app.dispatch(review);
-    let calls = wire.calls();
-    let read = |what: &str| {
-        calls.iter().find_map(|(id, c)| match c {
-            Call::Read { what: w, unit, .. } if w == what => Some((*id, unit.clone())),
-            _ => None,
-        })
-    };
-    assert_eq!(read("eval").map(|r| r.1).as_deref(), Some("evl_3"));
-    let (changes, unit) = read("changes").expect("its changes read");
-    assert_eq!(unit, "ask_3");
-    assert!(layer(&app.render(), "changes").is_none(), "nothing while it loads");
-    wire.answer(
-        changes,
-        json!({"repos": [
-        {"repo": "api", "total_added": 12, "total_removed": 2, "files": [
-            {"path": "src/health.rs", "status": "modified", "added": 12, "removed": 2}]},
-        {"repo": "docs", "total_added": 0, "total_removed": 0, "files": []}]}),
+    // A click on the work is the work's own screen, where its Eval and Seal are.
+    let open = row.action.clone().expect("a click opens it");
+    assert_eq!(
+        open,
+        crate::action::TreeAct::SelectWork { project: root(), unit: "ask_3".into() }.into()
     );
-    pumped(&mut app, |a| a.clients[0].read.contains_key(&Then::Changes { unit: "ask_3".into() }));
-    let el = app.render();
-    let shown = layer(&el, "changes").expect("its changes");
-    assert_eq!(texts(shown), ["api", "+12 −2 · 1 file", "src/health.rs", "+12 −2"]);
-    assert!(layer(shown, "repo docs").is_none(), "a repo with no files says nothing");
-    assert!(layer(&el, "tree").is_none());
-    assert!(layer(&el, "run health endpoint").is_some());
-    assert!(texts(&el).contains(&"nothing found".to_string()));
-    let foot = layers(&el, &["btn "]);
-    assert!(foot.contains(&"btn Seal the 1 with nothing found"), "{foot:?}");
-
-    // One press, one Seal for each run whose Eval found nothing, accepted.
-    app.dispatch(TeamAct::SealClean);
-    let seals: Vec<(Option<String>, Option<String>)> = wire
-        .calls()
-        .into_iter()
-        .filter_map(|(_, c)| match c {
-            Call::Act { act, eval, text, .. } if act == "seal" => Some((eval, text)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(seals, [(Some("evl_3".into()), Some("accepted".into()))]);
-
-    // No link back: Close is the team's page.
-    assert!(layer(&app.render(), "review back").is_none());
-    let close = layer(&app.render(), "btn Close").unwrap().action.clone().unwrap();
-    app.dispatch(close);
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
 }
 
 #[test]

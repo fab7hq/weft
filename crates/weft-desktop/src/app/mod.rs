@@ -161,12 +161,6 @@ pub enum ActiveSheet {
         project: PathBuf,
         weave: String,
     },
-    /// The runs of a team that wait for review, `item` the one picked.
-    Review {
-        project: PathBuf,
-        weave: String,
-        item: Option<String>,
-    },
     /// The agent that makes a new team, or changes the team `change`
     /// names, picked.
     MakeTeam {
@@ -2186,9 +2180,7 @@ impl WeftDesktopApp {
             _ => None,
         };
 
-        // To review lists its runs in the tree's place.
-        let reviewing = matches!(self.active_sheet, Some(ActiveSheet::Review { .. }));
-        if self.state.settings.sidebar_open && seal.is_none() && !reviewing {
+        if self.state.settings.sidebar_open && seal.is_none() {
             let front = self.active_tab();
             body = body.child(render_tree(&TreeProps {
                 projects: &projects,
@@ -2362,7 +2354,6 @@ impl WeftDesktopApp {
                         ActiveSheet::Team { .. }
                             | ActiveSheet::TeamSettings { .. }
                             | ActiveSheet::Coach { .. }
-                            | ActiveSheet::Review { .. }
                     )
                 ),
             }))
