@@ -2157,11 +2157,7 @@ impl Session {
             return;
         }
         let now = now_ms();
-        let since = |ms: i64| {
-            let at = |c: &serde_json::Value| c["at"].as_i64().unwrap_or(0);
-            running.coach.changes.iter().filter(|c| now - at(c) < ms).count()
-        };
-        if !persons && (since(HOUR_MS) >= 1 || since(24 * HOUR_MS) >= 6) {
+        if !persons && !coach_may_change(&running.coach.changes, now) {
             return;
         }
         if self.pane_state(at, lead) == Some(Turn::Working) {
@@ -2320,7 +2316,7 @@ impl Session {
             })
         });
         let Some((weave, i)) = found else {
-            return Answer::No("gone", "that change is undone or no longer there".into());
+            return self.undo_stopped(at, commit);
         };
         let p = &mut self.projects[at];
         let harnesses: Vec<String> = p.harnesses.iter().map(|h| h.name.clone()).collect();
@@ -2357,6 +2353,61 @@ impl Session {
                 [("auto_eval", None), ("auto_coach", Some(false))],
             );
         }
+        Answer::nothing()
+    }
+
+    /// Undo on a team that is not running: its change is reverted and kept
+    /// undone in its state, as the team will read it when it starts. Two in
+    /// a row turn `auto_coach` off, as on a running team.
+    fn undo_stopped(&mut self, at: usize, commit: Option<&str>) -> Answer {
+        let gone = || Answer::No("gone", "that change is undone or no longer there".into());
+        let Some(commit) = commit.filter(|c| !c.is_empty()) else { return gone() };
+        let p = &self.projects[at];
+        let found = p
+            .weave_shown
+            .folders
+            .keys()
+            .filter(|n| !p.weaves.iter().any(|w| &w.name == *n))
+            .find_map(|name| {
+                let state = kept_state(&p.root, name);
+                let changes = state["coach"]["changes"].as_array()?;
+                let i =
+                    changes.iter().position(|c| c["commit"] == commit && c["undone"] != true)?;
+                Some((name.clone(), state, i))
+            });
+        let Some((name, mut state, i)) = found else { return gone() };
+        let root = p.root.clone();
+        let harnesses: Vec<String> = p.harnesses.iter().map(|h| h.name.clone()).collect();
+        if let Err(why) = git_in(&root, &["revert", "--no-edit", commit], None) {
+            let _ = git_in(&root, &["revert", "--abort"], None);
+            return Answer::No("does_not_undo", why);
+        }
+        let folder = match read_folder(&root, &name, &harnesses) {
+            Ok(folder) => folder,
+            Err(why) => return Answer::No("weave_unreadable", why),
+        };
+        state["coach"]["changes"][i]["undone"] = true.into();
+        state["coach"]["changes"][i]["undone_at"] = now_ms().into();
+        let changes = state["coach"]["changes"].as_array().cloned().unwrap_or_default();
+        let two = changes.len() >= 2 && changes.iter().rev().take(2).all(|c| c["undone"] == true);
+        let off = two && folder.team.auto_coach;
+        if off && let Some(cards) = state["cards"].as_array_mut() {
+            let n = cards.iter().filter_map(card_number).max().unwrap_or(0) + 1;
+            cards.push(serde_json::json!({"id": format!("{name}/c-{n}"), "kind": "coach_off", "at": now_ms()}));
+        }
+        super::write_whole(
+            &state_file(&root, &name),
+            serde_json::to_string_pretty(&state).unwrap_or_default(),
+        );
+        self.read_weave(at, &name);
+        if off {
+            let _ = self.weave_settings(
+                &root,
+                &name,
+                [("auto_eval", None), ("auto_coach", Some(false))],
+            );
+        }
+        self.tell_weaves(at);
         Answer::nothing()
     }
 
@@ -3157,6 +3208,14 @@ fn seal_lines(s: &crate::ringframe::SealEvidence) -> Vec<String> {
 /// What went wrong that starts a round of `auto_coach`'s.
 const FRICTION_ROUND: u64 = 3;
 const HOUR_MS: i64 = 3600 * 1000;
+
+/// Whether the team's coach may make a change of its own now: none in the
+/// last hour, and fewer than six in the last day.
+fn coach_may_change(changes: &[serde_json::Value], now: i64) -> bool {
+    let since =
+        |ms: i64| changes.iter().filter(|c| now - c["at"].as_i64().unwrap_or(0) < ms).count();
+    since(HOUR_MS) == 0 && since(24 * HOUR_MS) < 6
+}
 
 /// Something that went wrong, as the coach reads it.
 fn note(running: &mut Running, kind: &str, item: Option<&str>, agent: Option<&str>, text: &str) {
@@ -7730,6 +7789,44 @@ mod tests {
         assert_eq!(again.state()["friction"], kept["friction"], "kept across a restart");
     }
 
+    /// A step's agent quiet past `silent_after` is a stall the coach reads,
+    /// counted once, and told to the lead; nothing is typed into it.
+    #[test]
+    fn a_quiet_agent_is_friction_for_the_coach_once() {
+        let team = TEAM_MD
+            .replace("starts_work: true\n", "starts_work: true\nlimits:\n  silent_after: 1m\n");
+        let mut d = Daemon::with_weave(&team);
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Count.".into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+        let stalls = |d: &Daemon| {
+            let state = d.state();
+            let friction = state["friction"].as_array().cloned().unwrap_or_default();
+            friction.into_iter().filter(|f| f["kind"] == "stall").collect::<Vec<_>>()
+        };
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while stalls(&d).is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        let found = stalls(&d);
+        assert_eq!(found.len(), 1, "once: {found:?}");
+        assert_eq!(
+            (&found[0]["item"], &found[0]["agent"]),
+            (&serde_json::json!(item), &serde_json::json!("helper"))
+        );
+        let mail = std::fs::read_to_string(d.root.join(".fab7/weft/weave/demo/mail.jsonl"));
+        let mail = mail.unwrap_or_default();
+        assert_eq!(mail.matches("has said nothing for 1 min").count(), 1, "the lead's: {mail}");
+    }
+
     #[test]
     fn a_quiet_agent_is_stalled_once_after_its_time() {
         let now = std::time::Instant::now();
@@ -8008,6 +8105,33 @@ mod tests {
         d.wait_for("the round ended", |d| d.state()["coach"]["round"] == false);
     }
 
+    /// Undo works on a stopped team too: the change's commit is reverted and
+    /// kept as undone for when it starts.
+    #[test]
+    fn a_stopped_teams_change_is_undone() {
+        let mut d = coached(TEAM_MD);
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        d.call(act("weave.coach", &"demo".into(), None)).unwrap();
+        let coach = coach_pane(&mut d);
+        d.wait_for("its round", |d| rounds(d, coach) == 1);
+        let helper = helper_says(&d, "Reply in one line.\n");
+        let card =
+            d.lead_verb(coach, learned("helper replies in one line")).unwrap()["card"].clone();
+        d.call(act("weave.accept", &card, None)).unwrap();
+        let change = d.state()["coach"]["changes"][0]["commit"].clone();
+        let folder = d.folder();
+        let stop = || WeaveVerb::Stop { folder: folder.clone(), name: "demo".into() };
+        d.verb(stop()).unwrap();
+        d.verb(stop()).unwrap();
+        d.wait_for("stopped", |d| d.state()["running"] == false);
+
+        d.call(act("weave.undo", &change, None)).unwrap();
+        assert_eq!(read(&helper), HELPER_MD, "as before the change");
+        assert_eq!(d.state()["coach"]["changes"][0]["undone"], true, "{}", d.state());
+        assert_eq!(d.call(act("weave.undo", &change, None)), Err("gone".into()));
+    }
+
     /// Test on a proposal runs a test round of the team with the change in
     /// its folder, as Test does beside a pane changing it; Drop puts the
     /// folder back and Save commits the change, and the team runs again.
@@ -8155,6 +8279,21 @@ mod tests {
     /// Two Undos in a row of the coach's changes turn `auto_coach` off, with
     /// one card on the bell. The person's own round waits for Save, even
     /// with `auto_coach` on.
+    /// The coach's own changes: one an hour, six a day.
+    #[test]
+    fn the_coach_changes_once_an_hour_and_six_times_a_day() {
+        let now = 100 * super::HOUR_MS;
+        let at = |hours_ago: f64| serde_json::json!({"at": now - (hours_ago * 3_600_000.0) as i64});
+        assert!(super::coach_may_change(&[], now));
+        assert!(!super::coach_may_change(&[at(0.5)], now), "one in the last hour");
+        let five: Vec<_> = [2.0, 4.0, 6.0, 8.0, 10.0].map(at).into();
+        assert!(super::coach_may_change(&five, now), "five in a day");
+        let six: Vec<_> = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0].map(at).into();
+        assert!(!super::coach_may_change(&six, now), "six in a day");
+        let older: Vec<_> = [2.0, 4.0, 6.0, 8.0, 10.0, 25.0].map(at).into();
+        assert!(super::coach_may_change(&older, now), "the sixth was over a day ago");
+    }
+
     #[test]
     fn two_undos_in_a_row_turn_auto_coach_off_with_one_card() {
         let team_md =
