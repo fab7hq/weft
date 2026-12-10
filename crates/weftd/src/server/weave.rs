@@ -5951,6 +5951,45 @@ mod tests {
     /// Stop again stops at once. Start resumes the open step's session for
     /// the item's next step, and tells the new lead that step's effects are
     /// unknown.
+    /// A changed agent's closed session is not resumed: its next step on the
+    /// work starts a new one, on what the agent now is.
+    #[test]
+    fn a_changed_agents_next_step_starts_a_new_session() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = |text: &str, after: Option<String>| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after,
+            text: text.into(),
+            build: None,
+        };
+        let step =
+            d.lead_verb(lead, ask("First.", None)).unwrap()["step"].as_str().unwrap().to_string();
+        let helper = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(helper, "First.");
+        d.signal(d.hook(helper, "helper-0", "working"));
+        let folder = d.folder();
+        let stop = || WeaveVerb::Stop { folder: folder.clone(), name: "demo".into() };
+        d.verb(stop()).unwrap();
+        d.verb(stop()).unwrap();
+        let started = d.verb(WeaveVerb::Start { folder: d.folder(), name: "demo".into() }).unwrap();
+        let new = started["lead"].as_u64().unwrap() as u32;
+        d.typed(new, "effects unknown");
+
+        let file = d.root.join(".fab7/weaves/demo/agents/helper.md");
+        let base = serde_json::json!(weft_core::weave::hash(&read(&file)));
+        d.save("agents/helper.md", &format!("{HELPER_MD}Reply in one line.\n"), Some(&base))
+            .unwrap();
+        d.lead_verb(new, ask("Next.", Some(step.clone()))).unwrap();
+        let pane = d.state()["items"][&step]["steps"][1]["pane"].as_u64().unwrap() as u32;
+        d.typed(pane, "Next.");
+        let args = std::fs::read_to_string(d.dir.path().join(format!("args-{pane}")));
+        let args = args.unwrap_or_default();
+        assert!(!args.contains("--resume"), "a new session: {args}");
+    }
+
     #[test]
     fn stop_again_stops_at_once_and_start_resumes_an_open_steps_session() {
         let mut d = Daemon::start();
