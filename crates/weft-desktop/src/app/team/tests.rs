@@ -625,11 +625,11 @@ fn a_teams_panes_are_under_its_row_lead_first_and_left_out_of_agents() {
         ]
     );
     let lead = layer(tree, "team agent delivery lead").unwrap();
-    assert_eq!(texts(lead), ["●", "lead", "codex · deciding"]);
+    assert_eq!(texts(lead), ["●", "lead", "deciding"]);
     let builder = layer(tree, "team agent delivery builder 2").unwrap();
-    assert_eq!(texts(builder), ["■", "fix login", "builder · no news for 10 min"], "its work");
+    assert_eq!(texts(builder), ["■", "builder", "no news for 10 min"], "one line, as 20.7");
     let copy = layer(tree, "team agent delivery builder 3").unwrap();
-    assert_eq!(texts(copy), ["●", "builder", "builder · working"], "no title known: its agent");
+    assert_eq!(texts(copy), ["●", "builder", "working"]);
 
     // Panes 1 and 2 are the team's; pane 0's agent stays in AGENTS.
     assert!(layer(tree, "row agent antigravity fix login").is_some());

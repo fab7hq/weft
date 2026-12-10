@@ -569,7 +569,7 @@ impl Team {
                 };
                 let said = match (failed, next) {
                     (true, _) => format!("■ {short}: {}", word("team.failed")),
-                    (false, Some(next)) => format!("{short}, {next}"),
+                    (false, Some(next)) => format!("{short} · {next}"),
                     (false, None) => short,
                 };
                 Start { said, failed, watch: t["watch"].as_str().map(str::to_string) }
@@ -2039,7 +2039,10 @@ mod tests {
     fn what_starts_the_work_says_when_it_comes_next() {
         let team = Team::of(&delivery(), &titles, NOON, 0);
         let starts: Vec<&str> = team.starts.iter().map(|s| s.said.as_str()).collect();
-        assert_eq!(starts, ["watches tools/board, next in 2 min", "every 30 min, next in 12 min"]);
+        assert_eq!(
+            starts,
+            ["watches tools/board · next in 2 min", "every 30 min · next in 12 min"]
+        );
 
         let mut view = delivery();
         view["team"]["on"] = json!([
@@ -2049,7 +2052,7 @@ mod tests {
         // Now is midnight where the Mac is, two hours from UTC.
         let team = Team::of(&told(view), &titles, 0, 2 * HOUR);
         let starts: Vec<&str> = team.starts.iter().map(|s| s.said.as_str()).collect();
-        assert_eq!(starts, ["every day, next at 11:00", "every 7 days, next in 3 days"]);
+        assert_eq!(starts, ["every day · next at 11:00", "every 7 days · next in 3 days"]);
     }
 
     /// A failed step holds the team: its leaf names the agent and the cause,

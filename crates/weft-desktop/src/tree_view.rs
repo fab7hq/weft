@@ -236,7 +236,7 @@ pub fn render_tree(props: &TreeProps) -> Element {
             let selected = here && props.team.weave == Some(team.name.as_str());
             tree_el = tree_el.child(render_team_row(root, view, team, selected));
             let front = props.front.filter(|(p, _)| *p == root.as_path()).map(|(_, pane)| pane);
-            tree_el = tree_el.children(render_team_agent_rows(root, team, proj, front));
+            tree_el = tree_el.children(render_team_agent_rows(root, team, front));
         }
         let new_selected = here && props.team.weave.is_none();
         tree_el = tree_el.child(
@@ -794,15 +794,14 @@ fn render_team_row(
         .child(div().shrink_0().font_mono().font_size(11).color(said_colour).text(said))
 }
 
-/// Under a team's row, its lead while its pane runs, and under the lead each
-/// pane its agents work in, two copies of one agent both (card 20.13): the
-/// work it is on, then its agent and where it stands; then its coach while
-/// its pane runs (card 20.6). A click puts its pane in front; the row of the
-/// pane in front, `front`, is highlighted.
+/// Under a team's row, its lead while its pane runs, each pane its agents
+/// work in, two copies of one agent both, then its coach while its pane runs:
+/// one line each, its mark, its agent and where it stands (card 20.7). A click
+/// puts its pane in front; the row of the pane in front, `front`, is
+/// highlighted.
 fn render_team_agent_rows(
     project: &Path,
     team: &crate::team::Team,
-    proj: &Project,
     front: Option<u32>,
 ) -> Vec<Element> {
     use crate::team::{Kind, Tone};
@@ -817,57 +816,41 @@ fn render_team_agent_rows(
         let rest = said.trim_start_matches(['●', '○', '■', '✓']).trim_start();
         (mark.map_or_else(|| "●".to_string(), String::from), rest.to_string())
     };
-    let two_lines = |layer: String,
-                     indent: u32,
-                     mark: (String, &'static str),
-                     name: String,
-                     about: String,
-                     pane: u32| {
-        let selected = front == Some(pane);
-        let name = line(name).style("font-size", "12.5px").color(palette::TEXT);
-        let text = div()
-            .flex_1()
-            .style("min-width", "0")
-            .flex_col()
-            .gap(2)
-            .child(name.font_weight(if selected { 600 } else { 400 }))
-            .child(line(about).font_mono().font_size(11).color(palette::DIM));
-        row(layer, 52, indent, selected)
-            .style("align-items", "flex-start")
-            .style("padding", format!("8px 16px 8px {indent}px"))
-            .on_click(crate::action::TeamAct::OpenPane { project: project.to_path_buf(), pane })
-            .child(div().shrink_0().w(10).font_mono().font_size(11).color(mark.1).text(mark.0))
-            .child(text)
-    };
-    let harness = |pane: u32| {
-        proj.agents.rows.iter().find(|a| a.pane == Some(pane)).map(|a| a.harness.clone())
-    };
+    let one_line =
+        |layer: String, mark: String, tone: Tone, name: String, said: String, pane: u32| {
+            let selected = front == Some(pane);
+            let said_colour = if tone == Tone::Amber { palette::AMBER } else { palette::DIM };
+            row(layer, 30, 52, selected)
+                .style("font-size", "12.5px")
+                .on_click(crate::action::TeamAct::OpenPane { project: project.to_path_buf(), pane })
+                .child(div().shrink_0().font_mono().font_size(10).color(colour(tone)).text(mark))
+                .child(
+                    line(name)
+                        .flex_1()
+                        .font_weight(if selected { 600 } else { 400 })
+                        .color(palette::TEXT),
+                )
+                .child(div().shrink_0().font_mono().font_size(11).color(said_colour).text(said))
+        };
     let mut rows = Vec::new();
     let lead = team.rows.lines.iter().find(|l| l.kind == Kind::Lead);
-    let lead = lead.and_then(|l| Some((l, l.pane?)));
-    if let Some((l, pane)) = lead {
+    if let Some((l, pane)) = lead.and_then(|l| Some((l, l.pane?))) {
         let (mark, said) = l.state.as_ref().map_or_else(Default::default, |(s, _)| split(s));
         let tone = l.state.as_ref().map_or(Tone::Teal, |(_, t)| *t);
-        let about = [harness(pane), Some(said).filter(|s| !s.is_empty())].into_iter().flatten();
-        let about = about.collect::<Vec<_>>().join(" · ");
-        let mark = (if mark.is_empty() { "●".into() } else { mark }, colour(tone));
-        rows.push(two_lines(
+        let mark = if mark.is_empty() { "●".into() } else { mark };
+        rows.push(one_line(
             format!("team agent {} {}", team.name, l.name),
-            52,
             mark,
+            tone,
             l.name.clone(),
-            about,
+            said,
             pane,
         ));
     }
-    let indent = if lead.is_some() { 72 } else { 52 };
     for p in &team.rows.panes {
         let (mark, said) = split(&p.state.0);
-        let title = proj.work.units.iter().find(|w| w.unit == p.item).map(|w| w.title.clone());
-        let name = title.unwrap_or_else(|| p.agent.clone());
-        let about = format!("{} · {said}", p.agent);
         let layer = format!("team agent {} {} {}", team.name, p.agent, p.pane);
-        rows.push(two_lines(layer, indent, (mark, colour(p.state.1)), name, about, p.pane));
+        rows.push(one_line(layer, mark, p.state.1, p.agent.clone(), said, p.pane));
     }
     let coach = team.coach.as_ref().and_then(|c| Some((c, c.pane?)));
     if let Some((c, pane)) = coach {
@@ -876,15 +859,14 @@ fn render_team_agent_rows(
         let (mark, said) = state.map_or_else(Default::default, |(s, _)| split(s));
         let said = c.state.clone().unwrap_or(said);
         let mark = if mark.is_empty() { "●".to_string() } else { mark };
-        let selected = front == Some(pane);
-        rows.push(
-            row(format!("team agent {} {}", team.name, c.name), 30, 52, selected)
-                .style("font-size", "12.5px")
-                .on_click(crate::action::TeamAct::OpenPane { project: project.to_path_buf(), pane })
-                .child(div().shrink_0().font_mono().font_size(10).color(palette::TEAL).text(mark))
-                .child(line(c.name.clone()).flex_1().color(palette::TEXT))
-                .child(div().shrink_0().font_mono().font_size(11).color(palette::DIM).text(said)),
-        );
+        rows.push(one_line(
+            format!("team agent {} {}", team.name, c.name),
+            mark,
+            Tone::Teal,
+            c.name.clone(),
+            said,
+            pane,
+        ));
     }
     rows
 }
