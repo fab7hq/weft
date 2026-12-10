@@ -760,7 +760,7 @@ type LastSensed = Arc<std::sync::Mutex<Vec<((String, String), weft_sense::AskAns
 const SENSED_KEPT: usize = 8;
 
 /// How long the Ask sheet waits for Sense before the person picks.
-const SENSE_DEADLINE: std::time::Duration = std::time::Duration::from_millis(1500);
+const SENSE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
 type SenseModelCell = Arc<std::sync::RwLock<Option<weft_sense::SenseModel>>>;
 
@@ -865,8 +865,8 @@ fn ask_draft(
         let list = sheet[key].as_array()?.iter();
         Some(list.filter_map(|r| r.as_str().or(r["id"].as_str()).map(str::to_string)).collect())
     };
-    // What the sheet showed chosen: Sense's proposals, or every practice.
-    let offered = ids("proposed").or_else(|| ids("practices")).unwrap_or_default();
+    // What the sheet showed chosen: Sense's proposals, none without them.
+    let offered = ids("proposed").unwrap_or_default();
     let rules = chosen.rules.unwrap_or_else(|| offered.clone());
     let (route, task) = (text("route"), text("task"));
     if route.is_empty() {

@@ -1132,6 +1132,7 @@ fn the_ask_sheet_offers_a_route_a_plan_and_rules_and_sends_what_was_kept() {
             "plan": {"slug": "build", "path": "plans/build/plan.md", "title": "Build"},
             "plans": [{"slug": "build", "path": "plans/build/plan.md", "title": "Build"}],
             "practices": [rule("practice.kiss", "KISS"), rule("practice.yagni", "YAGNI"), rule("practice.gall", "Gall"), rule("practice.knuth", "Knuth")],
+            "proposed": ["practice.kiss", "practice.yagni", "practice.gall", "practice.knuth"],
             "route_rules": [rule("route.step_loop", "Step Loop")],
         })
     };

@@ -414,7 +414,6 @@ fn sheet_at(
     // The heads on the words alone first: Sense's own route.
     let reading = Reading { words, route: None, plan: None, routes: &classes, rules: &[] };
     let first = sense(&reading);
-    let failed = first == Sensed::Failed;
     let first = match first {
         Sensed::Answered(a) => Some(*a),
         Sensed::Off | Sensed::Failed => None,
@@ -510,7 +509,7 @@ fn sheet_at(
     let proposed: Option<Vec<&String>> = match &defaults {
         _ if stage == Stage::Heads => None,
         Some(d) => Some(d.rules.iter().filter(offered).collect()),
-        None => failed.then(Vec::new),
+        None => Some(Vec::new()),
     };
     // Sense's ticked practices first, then the rest by its score, best first.
     let mut practices: Vec<&api::Rule> = rules.practices.iter().collect();
@@ -1501,27 +1500,29 @@ pub(crate) mod tests {
         assert!(!sense(&shown.classified_by(&d)) && !sense(&shown.selected_by(&d)));
     }
 
-    /// When Sense fails, as when it takes too long, the route is direct and
-    /// the person picks the practices: none is chosen, and every one is
-    /// offered.
+    /// When Sense fails, as when it takes too long, or is off, the route is
+    /// direct and the person picks the practices: none is chosen, and every
+    /// one is offered.
     #[test]
     fn when_sense_fails_the_route_is_direct_and_the_person_picks_practices() {
         fixture_home();
         let repo = folder("sense-failed", true);
-        let failed = |_: &Reading| Sensed::Failed;
-        let said = sheet(
-            &repo,
-            None,
-            ("claude-code", "fix the typo"),
-            (None, None, None),
-            &failed,
-            &no_plan,
-        )
-        .unwrap();
-        assert_eq!(said["route"], "native_direct");
-        assert_eq!(said["proposed"], serde_json::json!([]));
-        assert!(said["practices"].as_array().is_some_and(|p| !p.is_empty()), "{said}");
-        assert_eq!(said["sense"], Value::Null);
+        for sensed in [Sensed::Failed, Sensed::Off] {
+            let sense = |_: &Reading| sensed.clone();
+            let said = sheet(
+                &repo,
+                None,
+                ("claude-code", "fix the typo"),
+                (None, None, None),
+                &sense,
+                &no_plan,
+            )
+            .unwrap();
+            assert_eq!(said["route"], "native_direct");
+            assert_eq!(said["proposed"], serde_json::json!([]), "{sensed:?}");
+            assert!(said["practices"].as_array().is_some_and(|p| !p.is_empty()), "{said}");
+            assert_eq!(said["sense"], Value::Null);
+        }
         let _ = std::fs::remove_dir_all(repo);
     }
 

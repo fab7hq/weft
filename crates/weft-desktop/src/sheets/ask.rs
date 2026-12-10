@@ -76,12 +76,12 @@ fn practices(sheet: &Value) -> &[Value] {
 }
 
 /// Whether a practice is kept: the person's pick, else whether it was
-/// proposed for the words; with none proposed, every one is.
+/// proposed for the words; with none proposed, none is.
 pub fn is_in(sheet: &Value, picked: &BTreeMap<String, bool>, id: &str) -> bool {
-    picked.get(id).copied().unwrap_or_else(|| match sheet["proposed"].as_array() {
-        Some(proposed) => proposed.iter().any(|p| p == id),
-        None => true,
-    })
+    picked
+        .get(id)
+        .copied()
+        .unwrap_or_else(|| sheet["proposed"].as_array().is_some_and(|p| p.iter().any(|p| p == id)))
 }
 
 /// The practices kept, and those not.
@@ -505,7 +505,7 @@ mod tests {
         }
         let none = sheet(None);
         let (kept, _) = split_practices(&none, &AskChoices::default());
-        assert_eq!(kept.len(), 14, "nothing proposed: every practice is kept");
+        assert_eq!(kept.len(), 0, "nothing proposed: no practice is kept");
     }
 
     #[test]

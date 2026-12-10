@@ -163,7 +163,7 @@ impl Session {
         };
         match (&say, running.lead) {
             (Some(say), Some(_)) => {
-                let mail = super::weave::trigger_mail(running, "test", say);
+                let mail = super::weave::trigger_mail("test", say);
                 super::weave::post(&p.root, running, mail);
             }
             (Some(say), None) => {

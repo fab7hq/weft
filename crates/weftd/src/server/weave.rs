@@ -46,6 +46,8 @@ pub(super) struct Running {
     pub cards: Vec<serde_json::Value>,
     /// How many cards it has made: each card's id is its own.
     pub cards_made: usize,
+    /// The last mail id given, in this run or one before: each is its own.
+    pub mail_made: usize,
     /// Steps the gate put in front of the person, oldest first, and how many
     /// it has staged.
     pub staged: Vec<Staged>,
@@ -528,7 +530,7 @@ impl Session {
         };
         let item = after.as_ref().and_then(|id| running.items.iter().find(|i| i.id == *id));
         let item_at = item.and_then(|i| running.items.iter().position(|x| x.id == i.id));
-        let native = a.execution.native;
+        let (native, read_only) = (a.execution.native, a.execution.read_only);
         let live = item.filter(|_| !native).and_then(|i| self.live_pane(at, i, agent));
         let resumed = match live {
             None if !native => closed_session(&running.closed_idle, item, agent).cloned(),
@@ -647,6 +649,10 @@ impl Session {
                 };
             if native || (draft.route == "native_goal" && !tells_goal) {
                 draft.route = "native_direct".into();
+            }
+            // An agent that changes nothing only reads, whatever its words say.
+            if read_only {
+                draft.effects = vec!["read".into()];
             }
             let goal = draft.route == "native_goal";
             // A plan step's plans, as they were before it is typed.
@@ -1213,6 +1219,7 @@ impl Session {
         for m in &mail {
             append_mail(&self.projects[at].root, name, m);
         }
+        let mail_made = mail_made(&self.projects[at].root, name);
         let running = Running {
             name: name.into(),
             lead,
@@ -1237,6 +1244,7 @@ impl Session {
             wrap: None,
             wakes: kept_wakes(&self.projects[at].root, name),
             cards_made,
+            mail_made,
             heals: Default::default(),
             lead_heals: 0,
             heard: Vec::new(),
@@ -1529,7 +1537,7 @@ impl Session {
         (step.state, step.reported_at) = (on_report(step.state), Some(now_ms()));
         let text = said.filter(|s| !s.trim().is_empty()).unwrap_or("(it said nothing)");
         let mail = Mail {
-            id: format!("m-{}", running.mail.len() + 1),
+            id: String::new(),
             from: format!("agent:{agent}"),
             item,
             step: step.ask.clone(),
@@ -1695,7 +1703,7 @@ impl Session {
         let done = (alone && !matches!(found.state, "ready" | "done") && builds.is_empty())
             .then(|| (found.id.clone(), said_of(&text)));
         let mail = Mail {
-            id: format!("m-{}", running.mail.len() + 1),
+            id: String::new(),
             from: format!("agent:{agent}#{pane}"),
             item: found.id.clone(),
             step: ask,
@@ -1814,7 +1822,7 @@ impl Session {
                 .partition::<Vec<Timed>, _>(|w| w.at <= now);
             running.wakes = later;
             for w in &woken {
-                let mut mail = trigger_mail(running, &format!("wake on {}", w.item), &w.text);
+                let mut mail = trigger_mail(&format!("wake on {}", w.item), &w.text);
                 mail.item = w.item.clone();
                 post(&p.root, running, mail);
             }
@@ -1846,7 +1854,7 @@ impl Session {
                     to_send.push((agent, say.to_string(), by));
                     continue;
                 }
-                let mail = trigger_mail(running, &from, say);
+                let mail = trigger_mail(&from, say);
                 post(&p.root, running, mail);
             }
             if running.next != before || !woken.is_empty() {
@@ -1897,7 +1905,7 @@ impl Session {
                 running.last[trigger] = Some(now);
                 if !changed.is_empty() {
                     let mail = Mail {
-                        id: format!("m-{}", running.mail.len() + 1),
+                        id: String::new(),
                         kind: "watch",
                         from: format!("watch {watch}"),
                         item: String::new(),
@@ -1905,8 +1913,7 @@ impl Session {
                         text: changed.join("\n"),
                         state: "queued",
                     };
-                    append_mail(&p.root, &running.name, &mail);
-                    running.mail.push(mail);
+                    post(&p.root, running, mail);
                 }
             }
         }
@@ -3065,7 +3072,7 @@ fn tell(
 ) {
     if running.lead.is_some() || card.is_null() {
         let mail = Mail {
-            id: format!("m-{}", running.mail.len() + 1),
+            id: String::new(),
             kind: "system",
             from: "weft".into(),
             item,
@@ -3189,9 +3196,9 @@ fn mail_value(m: &Mail) -> serde_json::Value {
 
 /// One line on the weave's `mail.jsonl`: a message, as it is now.
 /// A trigger's words, as mail for the lead.
-pub(super) fn trigger_mail(running: &Running, from: &str, say: &str) -> Mail {
+pub(super) fn trigger_mail(from: &str, say: &str) -> Mail {
     Mail {
-        id: format!("m-{}", running.mail.len() + 1),
+        id: String::new(),
         kind: "trigger",
         from: from.into(),
         item: String::new(),
@@ -3202,11 +3209,21 @@ pub(super) fn trigger_mail(running: &Running, from: &str, say: &str) -> Mail {
 }
 
 /// Mail for the lead, kept and queued: until the lead receives it, a new
-/// run of the team goes on from it.
-pub(super) fn post(root: &Path, running: &mut Running, mail: Mail) {
+/// run of the team goes on from it. Its id is the weave's next.
+pub(super) fn post(root: &Path, running: &mut Running, mut mail: Mail) {
+    running.mail_made += 1;
+    mail.id = format!("m-{}", running.mail_made);
     append_mail(root, &running.name, &mail);
     running.mail.push(mail);
     keep(root, running);
+}
+
+/// The last mail id the weave gave, in any run.
+fn mail_made(root: &Path, name: &str) -> usize {
+    let file = root.join(".fab7/weft/weave").join(name).join("mail.jsonl");
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let rows = text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok());
+    rows.filter_map(|m| m["id"].as_str()?.strip_prefix("m-")?.parse().ok()).max().unwrap_or(0)
 }
 
 fn append_mail(root: &Path, name: &str, m: &Mail) {
@@ -3634,7 +3651,10 @@ fn draft_for(a: &weft_core::weave::Agent, words: String) -> crate::ringframe::As
         harness: a.execution.harness.clone(),
         route: route.into(),
         task: if route == "native_plan" { "plan" } else { "implement" }.into(),
-        effects: vec!["read".into(), "write".into()],
+        effects: match a.execution.read_only {
+            true => vec!["read".into()],
+            false => vec!["read".into(), "write".into()],
+        },
         plan: None,
         rules: Vec::new(),
         link: None,
@@ -4057,7 +4077,7 @@ fn restored(root: &Path, name: &str) -> Restored {
     let mail = unread
         .enumerate()
         .map(|(n, m)| Mail {
-            id: format!("m-{}", n + 1),
+            id: text(&m["id"]).unwrap_or_else(|| format!("m-{}", n + 1)),
             kind: known(&m["kind"], &KIND),
             from: text(&m["from"]).unwrap_or_default(),
             item: text(&m["item"]).unwrap_or_default(),
@@ -5895,6 +5915,18 @@ mod tests {
         let args = read_when(&d.dir.path().join(format!("args-{pane}")), |a| !a.is_empty());
         assert!(args.contains("--resume helper-0"), "its session, resumed: {args}");
         assert!(!next.is_empty());
+
+        // Each run's Stop tells its lead: two messages, two ids.
+        d.verb(stop()).unwrap();
+        let mail = d.root.join(".fab7/weft/weave/demo/mail.jsonl");
+        let rows = read_when(&mail, |t| t.matches("stopped the team").count() >= 2);
+        let ids: std::collections::BTreeSet<String> = rows
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|m| m["kind"] == "system")
+            .map(|m| m["id"].to_string())
+            .collect();
+        assert_eq!(ids.len(), 2, "{rows}");
     }
 
     #[test]
@@ -6630,6 +6662,31 @@ mod tests {
         assert_eq!((&again["state"], &again["why"]), (&"queued".into(), &"at_work".into()));
         let other = d.lead_verb(lead, ask("scout", "Look.")).unwrap();
         assert_eq!((&other["state"], &other["why"]), (&"queued".into(), &"agents_at_once".into()));
+    }
+
+    /// A step to an agent that changes nothing is asked as reading only,
+    /// whatever Sense reads in its words.
+    #[test]
+    fn a_step_to_an_agent_that_changes_nothing_only_reads() {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let reader =
+            HELPER_MD.replace("harness: claude-code", "harness: claude-code\n  changes: nothing");
+        std::fs::write(agents.join("helper.md"), reader).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Fix the typo in the README.".into(),
+            build: None,
+        };
+        d.lead_verb(lead, ask).unwrap();
+        let compiled = || d.ledger().into_iter().find(|e| e["type"] == "ask.compiled");
+        until("compiled", || compiled().is_some());
+        let effects = &compiled().unwrap()["data"]["classification"]["effects"];
+        assert_eq!(effects, &serde_json::json!(["read"]));
     }
 
     /// The lead's hooks follow a native step: its spawn with the step's
@@ -8799,6 +8856,24 @@ mod tests {
             (set.route.as_str(), set.rules.as_slice()),
             ("native_direct", [rule].as_slice())
         );
+        let _ = std::fs::remove_dir_all(repo);
+    }
+
+    /// With Sense off, or past its wait, a step keeps no practice, as the
+    /// person's sheet ticks none: only its route's own rules go.
+    #[test]
+    fn a_step_sense_does_not_read_keeps_no_practice() {
+        use crate::ringframe::Sensed;
+        crate::ringframe::tests::fixture_home();
+        let repo = crate::ringframe::tests::folder("step-no-sense", true);
+        let no_plan = |_: &str, _: &[(String, String)]| None;
+        for sensed in [Sensed::Off, Sensed::Failed] {
+            let sense = |_: &crate::ringframe::Reading| sensed.clone();
+            let asked = ("claude-code".to_string(), "Find the files.".to_string(), None);
+            let chosen = weft_core::ask::Draft::default();
+            let step = super::as_asked(&repo, None, asked, chosen, (&sense, &no_plan)).unwrap();
+            assert_eq!(step.rules, Vec::<String>::new(), "{sensed:?}");
+        }
         let _ = std::fs::remove_dir_all(repo);
     }
 }

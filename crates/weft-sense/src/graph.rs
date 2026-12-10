@@ -69,7 +69,7 @@ impl Graph {
         let session = builder
             .with_optimization_level(GraphOptimizationLevel::All)
             .map_err(ort_error)?
-            .with_intra_threads(READ_THREADS.min(performance_cores()))
+            .with_intra_threads(performance_cores())
             .map_err(ort_error)?
             .with_config_entry("session.disable_quant_qdq", "1")
             .map_err(ort_error)?
@@ -141,10 +141,6 @@ fn environment() -> anyhow::Result<&'static Environment> {
     let env = ort::init().with_name("weft-sense").build().map_err(ort_error)?;
     Ok(ENVIRONMENT.get_or_init(|| env))
 }
-
-/// The threads one read takes: Sense works beside the agents it reads, and
-/// a read on two threads stays well inside the seconds Weft waits on it.
-const READ_THREADS: usize = 2;
 
 /// The performance cores, where a Mac says; else every core.
 fn performance_cores() -> usize {
