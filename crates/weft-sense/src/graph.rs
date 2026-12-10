@@ -69,7 +69,12 @@ impl Graph {
         let session = builder
             .with_optimization_level(GraphOptimizationLevel::All)
             .map_err(ort_error)?
-            .with_intra_threads(performance_cores())
+            // A read is small: past four threads it only costs more CPU, and
+            // threads that spin while they wait burn whole cores on a busy
+            // machine. Four that sleep read as fast for a third of the CPU.
+            .with_intra_threads(performance_cores().min(4))
+            .map_err(ort_error)?
+            .with_config_entry("session.intra_op.allow_spinning", "0")
             .map_err(ort_error)?
             .with_config_entry("session.disable_quant_qdq", "1")
             .map_err(ort_error)?
