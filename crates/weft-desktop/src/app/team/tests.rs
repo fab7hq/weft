@@ -367,9 +367,12 @@ fn settings_switch_eval_and_the_coach_on_their_own_one_at_a_time() {
         WeaveVerb::Settings { folder: folder(), name, auto_eval: None, auto_coach: Some(false) }
     );
 
-    // Back is the team's page.
-    let back = layer(page, "settings back").unwrap().children[0].action.clone().unwrap();
-    app.dispatch(back);
+    // A sheet beside the tree: its title in its head, and Close, as every sheet, back to the team's page.
+    assert!(layer(&el, "tree").is_some(), "the tree stays");
+    assert!(layer(page, "settings back").is_none(), "no back link");
+    let close = layer(page, "btn Close").expect("its Close");
+    assert_eq!(texts(close), ["Close"]);
+    app.dispatch(close.action.clone().unwrap());
     assert_eq!(app.team_open(), Some((root(), "delivery".to_string())));
     assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
 }

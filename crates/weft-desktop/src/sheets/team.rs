@@ -521,26 +521,14 @@ fn item_body(props: &SheetProps, r: &Row) -> Element {
     body
 }
 
-/// A team's Settings (card 20.11): whether its run's Eval starts on its
-/// own, and whether its coach changes it on its own. A switch says the team's own
-/// setting; a click sets it the other way.
+/// A team's Settings (card 20.11), a sheet beside the tree: whether its
+/// run's Eval starts on its own, and whether its coach changes it on its own.
+/// A switch says the team's own setting; a click sets it the other way. Close
+/// goes back to the team's page.
 pub(super) fn render_settings(props: &SheetProps, project: &Path, weave: &str) -> Element {
-    let page = div()
-        .layer("team settings")
-        .flex_1()
-        .self_stretch()
-        .flex_col()
-        .style("min-width", "0px")
-        .style("overflow-y", "auto")
-        .style("padding", "16px 24px");
-    let Some(team) = model(props, project, weave) else { return page };
-    let back = div().layer("settings back").self_stretch().flex_row().justify_end().child(
-        div()
-            .on_click(TeamAct::Show { project: project.to_path_buf(), weave: weave.to_string() })
-            .font_size(15)
-            .color(palette::BLUE_BORDER)
-            .text(format!("‹ {}", team.title)),
-    );
+    let Some(team) = model(props, project, weave) else {
+        return div().layer("team settings").flex_1().self_stretch();
+    };
     let switch = |setting: TeamSetting, on: bool, label: &str, about: &str| {
         super::settings::switch(
             label,
@@ -552,16 +540,15 @@ pub(super) fn render_settings(props: &SheetProps, project: &Path, weave: &str) -
         .style("padding", "11px 0")
         .border_bottom(palette::LINE)
     };
-    let col = div()
-        .w(600)
+    let body = div()
+        .layer("sheet body")
+        .flex_1()
+        .self_stretch()
         .flex_col()
         .gap(4)
-        .child(
-            div()
-                .font_size(18)
-                .font_weight(600)
-                .text(fill("team.settings_title", &[("team", &team.title)])),
-        )
+        .style("overflow-y", "auto")
+        .style("min-width", "0px")
+        .pad(18, 24)
         .child(div().font_size(13).color(palette::MUTED).text(word("team.settings_about")))
         .child(eyebrow(word("team.after_each_run"), 20))
         .child(switch(
@@ -577,5 +564,17 @@ pub(super) fn render_settings(props: &SheetProps, project: &Path, weave: &str) -
             word("team.learn"),
             word("team.learn_about"),
         ));
-    page.child(back).child(div().self_stretch().flex_row().justify_center().child(col))
+    let close = crate::ui::button(
+        "btn Close",
+        word("act.close"),
+        TeamAct::Show { project: project.to_path_buf(), weave: weave.to_string() },
+        crate::ui::Tone::Plain,
+        crate::ui::Size::Sheet,
+    );
+    crate::ui::sheet(
+        "team settings",
+        crate::ui::sheet_head(fill("team.settings_title", &[("team", &team.title)]), None),
+        body,
+        crate::ui::sheet_foot(Vec::new(), vec![close]),
+    )
 }
