@@ -6627,7 +6627,13 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1000));
         let rows =
             std::fs::read_to_string(again.root.join(".fab7/weft/weave/demo/mail.jsonl")).unwrap();
-        assert_eq!(rows.lines().count(), 1, "once: {rows}");
+        // A mail's row is kept again as it moves on (queued, typed): one mail.
+        let ids: std::collections::BTreeSet<String> = rows
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .map(|m| m["id"].to_string())
+            .collect();
+        assert_eq!(ids.len(), 1, "once: {rows}");
         assert!(rows.contains("Check the deploy.") && rows.contains(&item), "{rows}");
         assert_eq!(again.state()["wakes"], serde_json::json!([]), "done");
     }

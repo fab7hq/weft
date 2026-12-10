@@ -39,6 +39,14 @@ const USAGE: &str = "weft ask <agent> [--from SRC] [--after ITEM [--build PLAN]]
                      learned [--weft] TEXT | \
                      start|stop|check|test|status NAME | new NAME [--template T | --self] [--yes]]";
 
+/// The words that start a weave's verb, as `weft <verb>`.
+const VERBS: [&str; 6] = ["ask", "unask", "wake", "unwake", "ready", "weave"];
+
+/// Whether `weft <word>` is one of a weave's verbs.
+pub fn is_verb(word: &str) -> bool {
+    VERBS.contains(&word)
+}
+
 fn usage() -> (String, String) {
     ("usage".into(), USAGE.into())
 }
@@ -218,6 +226,11 @@ mod tests {
             text: "Check the deploy.".into(),
         };
         assert_eq!(wake, Ok(want));
+        // Every verb the usage names reaches this parser from `weft`.
+        let named: Vec<&str> =
+            USAGE.split("weft ").skip(1).filter_map(|v| v.split(' ').next()).collect();
+        assert!(named.iter().all(|v| is_verb(v)), "{named:?}");
+        assert!(VERBS.iter().all(|v| named.contains(v)), "{named:?}");
         let unwake = parsed(&["unwake", "ask_1", "14:40Z"]);
         assert_eq!(unwake, Ok(WeaveVerb::Unwake { item: "ask_1".into(), at: "14:40Z".into() }));
         let step = parsed(&["weave", "--step", "ask_2"]);
