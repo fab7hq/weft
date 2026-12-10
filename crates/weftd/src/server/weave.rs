@@ -878,8 +878,14 @@ impl Session {
     }
 
     /// What RingFrame said of the prompt a pane received after a weave's
-    /// step was typed into it: `Some(true)` it is the step's Ask.
-    pub(super) fn weave_step_received(&mut self, at: usize, ask: &str, verdict: Option<bool>) {
+    /// step was typed into it: `Ok(true)` it is the step's Ask; `Err` why it
+    /// could not be proven.
+    pub(super) fn weave_step_received(
+        &mut self,
+        at: usize,
+        ask: &str,
+        verdict: Result<bool, String>,
+    ) {
         let p = &mut self.projects[at];
         for running in &mut p.weaves {
             let steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
@@ -888,24 +894,25 @@ impl Session {
                 return;
             }
             step.state = match verdict {
-                Some(true) => "delivered",
-                Some(false) => "not_the_ask",
-                None => "unproven",
+                Ok(true) => "delivered",
+                Ok(false) => "not_the_ask",
+                Err(_) => "unproven",
             };
-            if verdict != Some(true) {
+            if let Err(why) = &verdict {
+                step.cause = Some(why.clone());
+            }
+            if verdict != Ok(true) {
                 let (state, pane) = (step.state, step.pane);
                 let card = serde_json::json!({"kind": state, "step": ask, "pane": pane});
                 let said = match state {
                     "not_the_ask" => {
                         format!("the agent in pane {pane} received other words than step {ask}")
                     }
-                    _ => {
-                        format!("Weft could not prove the agent in pane {pane} received step {ask}")
-                    }
+                    _ => unproven_said(pane, ask, step.cause.as_deref().unwrap_or_default()),
                 };
                 tell(&p.root, running, card, String::new(), said);
             }
-            if verdict == Some(true)
+            if verdict == Ok(true)
                 && let Some(item) =
                     running.items.iter_mut().find(|i| i.steps.iter().any(|s| s.ask == ask))
             {
@@ -3342,6 +3349,15 @@ fn asks_in(running: &Running, pane: u32) -> Vec<String> {
     steps.filter(|s| s.pane == pane).map(|s| s.ask.clone()).collect()
 }
 
+/// What the lead is told of a step Weft could not prove its agent received,
+/// with why, so "not received" can be told from "received, not proven".
+fn unproven_said(pane: u32, ask: &str, why: &str) -> String {
+    format!(
+        "Weft could not prove the agent in pane {pane} received step {ask} ({why}). Its \
+         report, when it comes, proves it did."
+    )
+}
+
 /// A step's state once its agent reported. The report closes it, and proves
 /// it arrived where RingFrame could not say. One received as other words
 /// stays so: the report answers those words.
@@ -4229,6 +4245,8 @@ mod tests {
             assert_eq!(super::on_report(open), "reported", "{open}");
         }
         assert_eq!(super::on_report("not_the_ask"), "not_the_ask");
+        let said = super::unproven_said(193, "ask_9", "no prompt reached Weft");
+        assert!(said.contains("(no prompt reached Weft)") && said.contains("proves it did"));
 
         // A step kept unproven with its report, before a report closed it:
         // reported, and never named to a new lead as at work.

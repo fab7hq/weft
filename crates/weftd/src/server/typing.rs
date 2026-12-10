@@ -650,7 +650,10 @@ impl Session {
         answer: Result<serde_json::Value, String>,
         tie: Option<String>,
     ) {
-        let verdict = answer.as_ref().ok().map(|v| is_the_ask(v, ask));
+        let verdict = match &answer {
+            Ok(v) => Ok(is_the_ask(v, ask)),
+            Err(why) => Err(format!("RingFrame could not judge the prompt it received: {why}")),
+        };
         self.weave_step_received(project, ask, verdict);
         let said = match answer {
             Ok(v) if is_the_ask(&v, ask) => {
@@ -742,7 +745,11 @@ impl Session {
                 job.end(Err("NoReceipt".into()));
             }
             // A team's step: its lead, or its person, is told.
-            self.weave_step_received(project, &d.ask, None);
+            let why = format!(
+                "no prompt reached Weft from the agent's hooks within {} minutes",
+                RECEIPT_CAP.as_secs() / 60
+            );
+            self.weave_step_received(project, &d.ask, Err(why));
             let said =
                 Out::Injected { pane: d.pane, refusal: Some("NoReceipt".into()), unrecorded: None };
             self.clients.broadcast(project, &said);
