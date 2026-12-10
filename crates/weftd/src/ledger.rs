@@ -5,6 +5,7 @@
 //! all that happens here.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
 
@@ -17,6 +18,10 @@ pub struct Ledger {
     head: Option<[u8; 32]>,
     events: Vec<Value>,
     moves: u64,
+    /// What the events project to, built on first ask after each move: the
+    /// run loop asks many times a second, and the ledger seldom moves.
+    units: OnceLock<Arc<Vec<Unit>>>,
+    record: OnceLock<Arc<weft_core::work::Record>>,
 }
 
 impl Ledger {
@@ -27,6 +32,8 @@ impl Ledger {
             head: None,
             events: Vec::new(),
             moves: 0,
+            units: OnceLock::new(),
+            record: OnceLock::new(),
         }
     }
 
@@ -36,13 +43,13 @@ impl Ledger {
         self.moves
     }
 
-    pub fn units(&self) -> Vec<Unit> {
-        project(&self.events)
+    pub fn units(&self) -> Arc<Vec<Unit>> {
+        Arc::clone(self.units.get_or_init(|| Arc::new(project(&self.events))))
     }
 
     /// Its Evals and Seals, numbered in ledger order.
-    pub fn record(&self) -> weft_core::work::Record {
-        weft_core::work::record(&self.events)
+    pub fn record(&self) -> Arc<weft_core::work::Record> {
+        Arc::clone(self.record.get_or_init(|| Arc::new(weft_core::work::record(&self.events))))
     }
 
     /// Returns true when anything new was folded in.
@@ -63,6 +70,8 @@ impl Ledger {
             self.consumed = 0;
             self.events.clear();
             self.moves += 1;
+            self.units = OnceLock::new();
+            self.record = OnceLock::new();
         }
         self.head = head;
         let (mut new, used) = parse_prefix(&bytes[self.consumed..]);
@@ -72,6 +81,8 @@ impl Ledger {
         self.consumed += used;
         self.events.append(&mut new);
         self.moves += 1;
+        self.units = OnceLock::new();
+        self.record = OnceLock::new();
         true
     }
 }
@@ -150,7 +161,7 @@ mod tests {
 
         let folded = led.units();
         let (all, _) = parse_prefix(&grown);
-        assert_eq!(folded, project(&all), "folding must equal a full re-read");
+        assert_eq!(*folded, project(&all), "folding must equal a full re-read");
         assert_eq!(folded[0].sent, Sent::ReadyToSend);
 
         std::fs::remove_dir_all(&dir).ok();

@@ -5,11 +5,23 @@ use super::*;
 
 /// How long a pane's output must be still before Sense reads it.
 const SENSE_SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
+/// A screen still this long is read at once; one that keeps moving (an agent
+/// at work) is read at most this often, so many agents at work do not keep
+/// Sense reading.
+const SENSE_STILL: std::time::Duration = std::time::Duration::from_secs(1);
+const SENSE_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Whether a pane printed since Sense last read it (`read`, the output's
 /// number then) and has since been still for [`SENSE_SETTLE`].
-fn settled(seq: u64, read: u64, quiet: std::time::Duration) -> bool {
-    seq != read && quiet >= SENSE_SETTLE
+fn settled(
+    seq: u64,
+    read: u64,
+    quiet: std::time::Duration,
+    since_read: Option<std::time::Duration>,
+) -> bool {
+    seq != read
+        && quiet >= SENSE_SETTLE
+        && (quiet >= SENSE_STILL || since_read.is_none_or(|d| d >= SENSE_EVERY))
 }
 
 /// A project's session index as last built, and what it was built from.
@@ -492,7 +504,12 @@ impl Session {
                 .panes
                 .iter()
                 .filter(|s| {
-                    settled(s.pane.current_seq(), s.sense_settled_seq, s.last_output_at.elapsed())
+                    settled(
+                        s.pane.current_seq(),
+                        s.sense_settled_seq,
+                        s.last_output_at.elapsed(),
+                        s.sensed_at.map(|t| t.elapsed()),
+                    )
                 })
                 .map(|s| s.map.pane)
                 .collect();
@@ -581,6 +598,7 @@ impl Session {
             return;
         }
         slot.sensing = true;
+        slot.sensed_at = Some(std::time::Instant::now());
         let (root, tx) = (p.root.clone(), self.tx.clone());
         std::thread::spawn(move || {
             let read = |m: &weft_sense::SenseModel| m.read_screen(&text, seq);
@@ -589,8 +607,9 @@ impl Session {
         });
     }
 
-    /// Sense's reading of a pane's screen, kept and told; then the pane is
-    /// looked at again, as a hook or its screen may have moved meanwhile.
+    /// Sense's reading of a pane's screen, kept and told; then a screen still
+    /// since is looked at again at once, as a hook may have come meanwhile.
+    /// One still moving is left to the next settle.
     pub(super) fn sensed(
         &mut self,
         root: &Path,
@@ -607,7 +626,9 @@ impl Session {
         slot.sensing = false;
         slot.sensed_text = Some(text);
         slot.sensed_surface = reading;
-        self.sense_pane(at, pane);
+        if slot.last_output_at.elapsed() >= SENSE_STILL {
+            self.sense_pane(at, pane);
+        }
         self.tell_agents(at);
     }
 
@@ -811,6 +832,7 @@ impl Session {
                     sensed_surface: None,
                     sensed_text: None,
                     sensing: false,
+                    sensed_at: None,
                     gap_told: 0,
                     typer: None,
                     judge: None,
@@ -1371,9 +1393,19 @@ mod tests {
     #[test]
     fn output_is_read_once_it_has_been_still_and_not_again() {
         let still = SENSE_SETTLE;
-        assert!(settled(5, 4, still), "printed since the last reading, and still");
-        assert!(!settled(5, 4, still / 2), "still printing");
-        assert!(!settled(5, 5, still * 10), "already read");
+        assert!(settled(5, 4, still, None), "printed since the last reading, and still");
+        assert!(!settled(5, 4, still / 2, None), "still printing");
+        assert!(!settled(5, 5, still * 10, None), "already read");
+    }
+
+    /// A screen that keeps moving between reads is read at most every
+    /// `SENSE_EVERY`; one that has gone still is read at once.
+    #[test]
+    fn a_moving_screen_is_read_at_most_every_two_seconds_and_a_still_one_at_once() {
+        let (settle, every) = (SENSE_SETTLE, SENSE_EVERY);
+        assert!(!settled(5, 4, settle, Some(every / 4)), "read a moment ago, still moving");
+        assert!(settled(5, 4, settle, Some(every)), "read long enough ago");
+        assert!(settled(5, 4, SENSE_STILL, Some(every / 4)), "still since: read at once");
     }
 
     #[test]

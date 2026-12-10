@@ -119,6 +119,8 @@ struct Slot {
     /// again. And whether a read is under way, off the run loop.
     sensed_text: Option<String>,
     sensing: bool,
+    /// When its last read began: a moving screen is read at most every two seconds.
+    sensed_at: Option<std::time::Instant>,
     /// The output sequence at which a still screen was told for a gap its
     /// harness names: told once per screen.
     gap_told: u64,
@@ -2749,7 +2751,7 @@ impl Session {
             })
             .collect::<serde_json::Map<_, _>>();
         let work = weft_core::work::work(&units, &self.projects[at].ledger.record());
-        Out::Units { units, records: serde_json::Value::Object(records), work }
+        Out::Units { units: units.to_vec(), records: serde_json::Value::Object(records), work }
     }
 
     /// The project this client is watching, if it has opened one.
