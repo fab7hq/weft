@@ -866,14 +866,6 @@ impl Session {
             goal,
         };
         let mut step = step;
-        // A harness that says no spawn leaves the step unproven now; one that
-        // says the spawn but not the end, once its spawn proves it.
-        if pane == NATIVE
-            && let Some((harness, false)) = self.native_unfollowed(at, &weave, &step.agent)
-        {
-            step.state = "unproven";
-            step.cause = Some(unended(&harness));
-        }
         let p = &mut self.projects[at];
         let Some(running) = p.weaves.iter_mut().find(|w| w.name == weave) else {
             return Answer::No("not_running", format!("weave {weave} stopped"));
@@ -918,21 +910,6 @@ impl Session {
         }
     }
 
-    /// The lead's harness, when its hooks cannot say a native agent's end,
-    /// and whether they say its spawn.
-    fn native_unfollowed(&self, at: usize, weave: &str, agent: &str) -> Option<(String, bool)> {
-        let p = &self.projects[at];
-        let running = p.weaves.iter().find(|w| w.name == weave)?;
-        let harness = &step_taker(&running.folder, agent)?.execution.harness;
-        let signal = p.harnesses.find(harness).and_then(|h| h.signal.clone());
-        let says = |forward: &str| {
-            signal
-                .as_ref()
-                .is_some_and(|s| s.on.iter().any(|r| r.forward.as_deref() == Some(forward)))
-        };
-        (!says("native_report")).then(|| (harness.clone(), says("native_spawn")))
-    }
-
     /// What RingFrame said of the prompt a pane received after a weave's
     /// step was typed into it: `Ok(true)` it is the step's Ask; `Err` why it
     /// could not be proven.
@@ -942,11 +919,6 @@ impl Session {
         ask: &str,
         verdict: Result<bool, String>,
     ) {
-        // A native step its lead's harness cannot see end holds no one.
-        let unended_by = self.projects[at].weaves.iter().find_map(|w| {
-            let step = w.items.iter().flat_map(|i| &i.steps).find(|s| s.ask == ask)?;
-            (step.pane == NATIVE).then(|| self.native_unfollowed(at, &w.name, &step.agent))?
-        });
         let p = &mut self.projects[at];
         for running in &mut p.weaves {
             let steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
@@ -961,9 +933,6 @@ impl Session {
             };
             if let Err(why) = &verdict {
                 step.cause = Some(why.clone());
-            }
-            if let (Ok(true), Some((harness, _))) = (&verdict, &unended_by) {
-                (step.state, step.cause) = ("unproven", Some(unended(harness)));
             }
             if verdict != Ok(true) {
                 let (state, pane) = (step.state, step.pane);
@@ -3550,11 +3519,6 @@ fn asks_in(running: &Running, pane: u32) -> Vec<String> {
     steps.filter(|s| s.pane == pane).map(|s| s.ask.clone()).collect()
 }
 
-/// Why a native step stays unproven where its lead's harness cannot say its end.
-fn unended(harness: &str) -> String {
-    format!("{harness}'s hooks do not say when a native agent ends")
-}
-
 /// What the lead is told of a step Weft could not prove its agent received,
 /// with why, so "not received" can be told from "received, not proven".
 fn unproven_said(who: &str, ask: &str, why: &str) -> String {
@@ -3626,8 +3590,7 @@ fn native_at_work(running: &Running, agent: &str) -> bool {
     steps.any(|s| s.agent == agent && native_open(s))
 }
 
-/// A native agent's step its end will report: one Weft cannot follow is
-/// left unproven and holds no one.
+/// A native agent's step until its end reports.
 fn native_open(s: &Step) -> bool {
     s.pane == NATIVE && matches!(s.state, "sending" | "delivered")
 }
@@ -6911,50 +6874,6 @@ mod tests {
         until("its pane", || d.state()["items"][&item]["steps"][0]["pane"].is_u64());
         let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
         assert!(args(pane).contains("--model opus --effort high"), "the helper: {}", args(pane));
-    }
-
-    /// A lead's harness whose hooks say a native agent's spawn but not its
-    /// end: the spawn proves the step, which is then unproven, with why,
-    /// and holds no one.
-    #[test]
-    fn a_native_step_its_leads_harness_cannot_end_is_proven_then_holds_no_one() {
-        let all = ["claude-code", "codex", "grok", "antigravity"];
-        let mut d = Daemon::with_programs(TEAM_MD, &all, &["claude-code", "antigravity"]);
-        let agents = d.root.join(".fab7/weaves/demo/agents");
-        std::fs::write(agents.join("lead.md"), LEAD_MD.replace("claude-code", "antigravity"))
-            .unwrap();
-        let native = HELPER_MD.replace("harness: claude-code", "runs: native");
-        std::fs::write(agents.join("helper.md"), native).unwrap();
-        let lead = d.start_demo();
-        d.typed(lead, "then wait for what wakes you.");
-        let ask = |text: &str| WeaveVerb::Ask {
-            agent: "helper".into(),
-            from: None,
-            after: None,
-            text: text.into(),
-            build: None,
-        };
-        let spawn = d.lead_verb(lead, ask("Count the files.")).unwrap();
-        assert_eq!(spawn["state"], "spawn");
-        let (item, prompt) = (spawn["item"].as_str().unwrap(), spawn["prompt"].as_str().unwrap());
-        let (item, prompt) = (item.to_string(), prompt.to_string());
-        let step = |d: &Daemon| d.state()["items"][&item]["steps"][0].clone();
-        assert_eq!(step(&d)["state"], "sending", "until its spawn");
-        d.signal(weft_core::signal::Sent {
-            harness: "antigravity".into(),
-            hook: "PreToolUse".into(),
-            forward: Some("native_spawn".into()),
-            agent: Some("helper".into()),
-            prompt: Some(prompt),
-            ..d.hook(lead, "lead-1", "working")
-        });
-        until("proven", || step(&d)["state"] == "unproven");
-        let cause = step(&d)["cause"].as_str().unwrap().to_string();
-        assert!(cause.contains("antigravity") && cause.contains("native agent ends"), "{cause}");
-        let ask_id = step(&d)["ask"].as_str().unwrap().to_string();
-        let proven = d.ledger().iter().any(|e| e["type"] == "ask.submission" && e["id"] == ask_id);
-        assert!(proven, "its spawn is recorded as the step's Ask");
-        assert_eq!(d.lead_verb(lead, ask("Again.")).unwrap()["state"], "spawn");
     }
 
     #[test]
