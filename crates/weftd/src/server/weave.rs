@@ -2502,6 +2502,14 @@ impl Session {
         self.making_exited(at, pane);
         for weave in 0..self.projects[at].weaves.len() {
             let running = &self.projects[at].weaves[weave];
+            // The coach exited: its round is over, and the next starts anew.
+            if running.coach.pane == Some(pane) {
+                let p = &mut self.projects[at];
+                let running = &mut p.weaves[weave];
+                (running.coach.pane, running.coach.round) = (None, false);
+                keep(&p.root, running);
+                return;
+            }
             if running.lead == Some(pane) {
                 self.heal_lead(at, weave);
                 return;
@@ -8014,6 +8022,27 @@ mod tests {
     fn rounds(d: &Daemon, coach: u32) -> usize {
         let typed = std::fs::read_to_string(d.dir.path().join(format!("typed-{coach}")));
         typed.unwrap_or_default().matches("weft weave coach demo").count()
+    }
+
+    /// A coach whose program exits ends its round: the next round starts in
+    /// a new pane rather than waiting on one that is gone.
+    #[test]
+    fn a_coach_that_exits_ends_its_round() {
+        let mut d = coached(TEAM_MD);
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        d.call(act("weave.coach", &"demo".into(), None)).unwrap();
+        let coach = coach_pane(&mut d);
+        d.wait_for("its round", |d| rounds(d, coach) == 1);
+        kill(&d, coach);
+        until("its round is over", || {
+            let c = &d.state()["coach"];
+            c["round"] == false && c["pane"].is_null()
+        });
+        d.call(act("weave.coach", &"demo".into(), None)).unwrap();
+        let again = coach_pane(&mut d);
+        assert_ne!(again, coach, "a new pane");
+        d.wait_for("the next round", |d| rounds(d, again) == 1);
     }
 
     /// The coach's edit: a line more in the helper's prompt.
