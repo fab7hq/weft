@@ -39,7 +39,10 @@ env = "CODEX_HOME"
 default = ".codex"
 
 [plugin]   # the argv for each, as Weft's readiness and RingFrame views run them
-list = ["plugin", "list", "--json"]
+# Only fab7's marketplace: listing them all waits on OpenAI's remote ones
+# (two minutes on a slow network). `--available` lists rf when only its
+# marketplace is added.
+list = ["plugin", "list", "--json", "--available", "--marketplace", "fab7"]
 # The marketplace at the fab7 release Weft runs with (`{release}`, a tag), so the plugin is
 # that release's; moving to another release adds it again there.
 add_marketplace = ["plugin", "marketplace", "add", "fab7hq/fab7", "--ref", "{release}"]

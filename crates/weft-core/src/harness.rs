@@ -573,7 +573,7 @@ mod tests {
         let h = Harness::of("via", &p).expect("a harness");
         assert_eq!(h.spec(), "launcher agent");
         assert_eq!(h.resume_spec("s1").as_deref(), Some("launcher agent resume s1"));
-        assert_eq!(h.argv(&h.list), ["agent", "plugin", "list", "--json"]);
+        assert_eq!(h.argv(&h.list)[..4], ["agent", "plugin", "list", "--json"]);
         let all = Harnesses(vec![h]).with_programs(|_| Some("/opt/launcher".into()));
         let moved = all.find("via").unwrap();
         assert_eq!(
