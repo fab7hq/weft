@@ -5834,6 +5834,8 @@ mod tests {
         d.lead_verb(lead, WeaveVerb::Ready { item, text: "Done.".into(), not_done: false })
             .unwrap();
         assert_eq!(weft_core::weave::needs_you(&d.state()), 0, "its Eval is work, not a notice");
+        // The lead's wait is a card from the daemon's next look, after its event.
+        d.wait_for("the lead's wait on a card", |d| d.state()["cards"][0]["kind"] == "asks_you");
         d.call(read_by(lead, false)).unwrap();
         assert!(read_now(&mut d), "every wait read");
         assert_eq!(d.state()["cards"][0]["read"], true, "the card stays, read");
