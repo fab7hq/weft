@@ -68,8 +68,8 @@ pub fn installed(h: &Harness, listing: &Value) -> Option<String> {
         plugin
     };
     let beside = shape.name.rsplit_once('.').map(|(at, _)| format!("{at}.version"));
-    crate::readiness::rows(listing, &shape.installed).iter().find_map(|row| {
-        (field(row, &shape.name)?.as_str()? == wanted).then_some(())?;
+    shape.split(listing).0.iter().find_map(|row| {
+        (shape.name_of(row)? == wanted).then_some(())?;
         let version = beside.as_deref().and_then(|b| field(row, b)).or_else(|| row.get("version"));
         version?.as_str().map(str::to_string)
     })

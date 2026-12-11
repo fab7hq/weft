@@ -219,6 +219,15 @@ pub struct Listing {
     /// harness that says so in words.
     #[serde(default)]
     pub none: Option<String>,
+    /// The field naming a row's marketplace, for a listing that keeps it apart
+    /// from the plugin's name: the row is then named `name@marketplace`.
+    #[serde(default)]
+    pub marketplace: Option<String>,
+    /// The field saying whether a row is installed, for a listing that keeps
+    /// what is installed and what is available in one list: a row is installed
+    /// when it reads `installed`, and available otherwise.
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 /// The marketplace and plugin RingFrame publishes. Named here once.

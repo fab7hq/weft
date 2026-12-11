@@ -90,6 +90,8 @@ mod tests {
                 on: argv(&["enabled"]),
                 none: None,
                 want: Vec::new(),
+                marketplace: None,
+                status: None,
             }),
             resume: argv(&["resume"]),
             transcript: None,

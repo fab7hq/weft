@@ -72,10 +72,9 @@ impl Readiness {
 pub fn read(h: &crate::harness::Harness, listing: &Value) -> Readiness {
     let Some(shape) = &h.listing else { return Readiness::Unknown };
     let marketplaces = h.add_marketplace.is_some();
-    let installed = rows(listing, &shape.installed);
-    let known: Vec<Value> =
-        installed.iter().cloned().chain(rows(listing, &shape.available)).collect();
-    let name = |row: &Value| field(row, &shape.name).and_then(Value::as_str).map(str::to_string);
+    let (installed, available) = shape.split(listing);
+    let known: Vec<Value> = installed.iter().cloned().chain(available).collect();
+    let name = |row: &Value| shape.name_of(row);
     let on = |row: &Value| {
         // Absent means on: a listing that says nothing lists what it has.
         shape.on.iter().all(|f| field(row, f).and_then(Value::as_bool).unwrap_or(true))
@@ -109,6 +108,26 @@ pub fn read(h: &crate::harness::Harness, listing: &Value) -> Readiness {
 /// listing that nests what names a plugin.
 pub fn field<'a>(row: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('.').try_fold(row, |v, key| v.get(key))
+}
+
+impl crate::harness::Listing {
+    /// What a listing has installed, and what it could install.
+    pub fn split(&self, listing: &Value) -> (Vec<Value>, Vec<Value>) {
+        let installed = rows(listing, &self.installed);
+        let available = rows(listing, &self.available);
+        let Some(status) = &self.status else { return (installed, available) };
+        let (on, off): (Vec<Value>, Vec<Value>) = installed
+            .into_iter()
+            .partition(|r| field(r, status).and_then(Value::as_str) == Some("installed"));
+        (on, off.into_iter().chain(available).collect())
+    }
+
+    /// A row's name, with its marketplace when the listing keeps that apart.
+    pub fn name_of(&self, row: &Value) -> Option<String> {
+        let name = field(row, &self.name)?.as_str()?;
+        let at = self.marketplace.as_deref().and_then(|m| field(row, m)?.as_str());
+        Some(at.map_or_else(|| name.to_string(), |m| format!("{name}@{m}")))
+    }
 }
 
 /// Every row of these lists in a listing. The list `.` is the listing
@@ -223,6 +242,40 @@ mod tests {
         assert_eq!(read(&with(), &antigravity(&["rf"])), Readiness::Missing(Gap::Marketplace));
     }
 
+    /// Captured from `grok plugin list --json --available` (grok 1.0.104): one
+    /// bare array, each row's `status` saying which it is, and its marketplace
+    /// apart from its name; a plugin installed without a marketplace has none.
+    fn grok(rf: Option<(&str, Option<&str>)>) -> Value {
+        let mut rows = vec![json!({"status": "available", "name": "runpod", "version": "2.6.0",
+                                   "marketplace": "runpod"})];
+        if let Some((status, marketplace)) = rf {
+            rows.push(json!({"status": status, "name": "rf", "version": "0.7.0",
+                             "marketplace": marketplace}));
+        }
+        json!(rows)
+    }
+
+    #[test]
+    fn grok_is_read_from_one_list_by_each_row_s_status_and_marketplace() {
+        let g = harness("grok");
+        assert_eq!(read(&g, &grok(Some(("installed", Some("fab7"))))), Readiness::Ready);
+        assert_eq!(
+            read(&g, &grok(Some(("available", Some("fab7"))))),
+            Readiness::Missing(Gap::Plugin)
+        );
+        assert_eq!(read(&g, &grok(None)), Readiness::Missing(Gap::Marketplace));
+        assert_eq!(
+            read(&g, &grok(Some(("installed", None)))),
+            Readiness::Missing(Gap::Marketplace),
+            "installed without the marketplace"
+        );
+        assert_eq!(
+            crate::sync::installed(&g, &grok(Some(("installed", Some("fab7"))))).as_deref(),
+            Some("0.7.0")
+        );
+        assert_eq!(crate::sync::installed(&g, &grok(Some(("available", Some("fab7"))))), None);
+    }
+
     /// A harness whose listing holds its plugins under `plugins`, named by
     /// `slug`, is read from what its harness file says of that shape.
     #[test]
@@ -282,25 +335,6 @@ mod tests {
         let has = json!({"plugins": [{"active": true, "plugin": {"id": "rf-x"}}]});
         assert_eq!(read(&nested, &has), Readiness::Ready, "a dotted name reaches into the row");
         assert_eq!(read(&nested, &json!({"plugins": []})), Readiness::Missing(Gap::Marketplace));
-    }
-
-    /// Grok Build's own listing, as `grok plugin list --json` prints it
-    /// (1.0.52): a bare array naming `rf`, with its marketplace beside it.
-    #[test]
-    fn grok_is_set_up_when_its_listing_has_rf() {
-        let grok = harness("grok");
-        let listed = json!([{"status": "installed", "name": "rf", "repo_key": "grok-2d0563d8",
-                             "version": "0.2.0", "marketplace": "fab7"}]);
-        assert_eq!(read(&grok, &listed), Readiness::Ready);
-        assert_eq!(
-            read(&grok, &json!([])),
-            Readiness::Missing(Gap::Plugin),
-            "nothing: the plugin, installed straight from the release"
-        );
-        assert_eq!(
-            read(&grok, &json!([{"status": "installed", "name": "other"}])),
-            Readiness::Missing(Gap::Plugin)
-        );
     }
 
     /// The version is read under the same name readiness looks for, so a

@@ -135,7 +135,7 @@ words() { printf '%s' "$1" | tr -d '[]",'; }
 # A release's source in a harness file, pointed at the fab7 checkout: the
 # marketplace (`fab7hq/fab7`), or the repository at a plugin's path.
 from_tree() {
-    printf '%s' "$1" | sed "s#fab7hq/fab7@{release}\##$fab7/#g; s#@{release}##g; s#, \"--ref\", \"{release}\"##g; s#https://github.com/fab7hq/fab7/tree/{release}#$fab7#g; s#fab7hq/fab7#$fab7#g"
+    printf '%s' "$1" | sed "s#fab7hq/fab7@{release}\##$fab7/#g; s#@{release}##g; s#, \"--ref\", \"{release}\"##g; s#, \"--git-ref\", \"{release}\"##g; s#https://github.com/fab7hq/fab7/tree/{release}#$fab7#g; s#fab7hq/fab7#$fab7#g"
 }
 
 # A [plugin] command of harness file $file, from the checkout, run by
@@ -178,7 +178,13 @@ plugins() {
         fi
         added=true
         if [ -n "$(field '[plugin]' add_marketplace "$file")" ]; then
-            run add_marketplace || { ! $force && run update_marketplace; } || added=false
+            if run add_marketplace; then
+                # Just added: a plugin of the same name installed some other
+                # way is taken out, or the harness would run both.
+                $force || run uninstall || true
+            else
+                { ! $force && run update_marketplace; } || added=false
+            fi
         fi
         if $added && { run install || { ! $force && run update; }; }; then
             printf '  plugin  %s, from %s\n' "$id" "$fab7"

@@ -309,6 +309,11 @@ pub fn steps(
     match state {
         Readiness::Missing(gap @ (Gap::Marketplace | Gap::Plugin)) => {
             if let (Gap::Marketplace, Some(add)) = (gap, &h.add_marketplace) {
+                // A plugin of the same name installed some other way is taken
+                // out before ours goes in, or the harness would run both.
+                if h.install_plugin.is_some() {
+                    out.extend(h.uninstall_plugin.iter().map(|u| at(u).may_fail()));
+                }
                 // A harness that already has the marketplace refuses to add it
                 // again; its install is what says whether it is there.
                 let add = at(add);
@@ -466,9 +471,10 @@ mod tests {
     }
 
     /// A harness is set up and updated by its own commands, each at the fab7 release Weft runs
-    /// with: Claude Code and Codex through a marketplace pinned to it, Grok and Antigravity by
-    /// installing straight from it. A plugin behind moves to the release by being taken out and
-    /// installed again there.
+    /// with: Claude Code, Codex and Grok through a marketplace pinned to it, Antigravity by
+    /// installing straight from it. A plugin of ours installed without the marketplace is taken
+    /// out first. A plugin behind moves to the release by being taken out and installed again
+    /// there.
     #[test]
     fn a_harness_is_set_up_or_updated_by_its_own_commands() {
         let claude = harness("claude-code");
@@ -484,12 +490,15 @@ mod tests {
                 Some("v0.8.0")
             )),
             [
+                "claude plugin uninstall rf@fab7",
                 "claude plugin marketplace add fab7hq/fab7@v0.8.0",
                 "claude plugin install rf@fab7 --scope user"
             ]
         );
+        let first = steps(&claude, Readiness::Missing(Gap::Marketplace), None, None, None);
+        assert!(first[0].may_fail, "nothing to take out is no failure");
         assert_eq!(
-            lines(&steps(&claude, Readiness::Missing(Gap::Marketplace), None, None, None))[0],
+            lines(&first)[1],
             "claude plugin marketplace add fab7hq/fab7@main",
             "no release known: the default branch"
         );
@@ -526,9 +535,10 @@ mod tests {
             [
                 "grok plugin uninstall rf",
                 "grok plugin marketplace remove fab7",
-                "grok plugin install fab7hq/fab7@v0.8.0#products/ringframe/plugins/grok --trust"
+                "grok plugin marketplace add fab7hq/fab7 --git-ref v0.8.0",
+                "grok plugin install rf@fab7 --trust"
             ],
-            "no marketplace to add: installed again at the release"
+            "behind: taken out, then added at the release"
         );
         assert!(
             steps(&claude, Readiness::Ready, Some("0.1.3"), Some("0.1.3"), Some("v0.8.0"))
@@ -601,7 +611,7 @@ mod tests {
         let both = steps(&claude, Readiness::Missing(Gap::Marketplace), None, None, None);
         assert_eq!(
             both.iter().map(|s| s.may_fail).collect::<Vec<_>>(),
-            [true, false],
+            [true, true, false],
             "an add that fails because the marketplace is there does not stop its install"
         );
     }
