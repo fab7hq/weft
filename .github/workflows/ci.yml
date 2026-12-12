@@ -84,7 +84,7 @@ jobs:
         with:
           tool: cargo-nextest
       # Each test in a process of its own, as the tests that set HOME need.
-      - run: cargo nextest run --workspace
+      - run: cargo nextest run --workspace --profile ci
 
   release-build:
     # What release.yml builds, built on every push, so a tag never finds out

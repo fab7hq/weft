@@ -26,3 +26,9 @@ test-group = 'daemons'
 [[profile.default.overrides]]
 filter = 'package(weft-sense) & kind(test)'
 threads-required = 'num-cpus'
+
+# CI's runners are smaller and shared, and the tests that wait on a daemon with fixed
+# timeouts miss them there now and then. A failing test runs up to twice more; one that
+# fails every time still fails, and one that passed on a retry is reported as flaky.
+[profile.ci]
+retries = 2
