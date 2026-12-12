@@ -302,7 +302,8 @@ fn the_client_counts_nothing_that_needs_you_itself() {
 /// checkout is beside this one, says the same. Only its plugins' hooks run
 /// `weft signal`, through the `weft-signal` shim, because one release
 /// installs both. The plugins' `weave` skill names `weft` too: it teaches a
-/// weave's lead the `weft` verbs, for the same reason.
+/// weave's lead the `weft` verbs, for the same reason; and `bundle.toml`'s
+/// `[parts]` names the schema of each part that release installs beside it.
 #[test]
 fn ringframe_names_no_weft() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -323,7 +324,11 @@ fn ringframe_names_no_weft() {
     for path in shipped.into_iter().filter(|p| !p.ends_with("weft-signal") && !weave_skill(p)) {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let hook = |l: &str| l.contains("weft-signal") || l.contains("weft signal");
-        for line in text.lines().filter(|l| l.to_lowercase().contains("weft") && !hook(l)) {
+        let bundle = path.ends_with("ringframe/bundle.toml");
+        let part = |l: &str| bundle && l.trim_start().starts_with('"');
+        for line in
+            text.lines().filter(|l| l.to_lowercase().contains("weft") && !hook(l) && !part(l))
+        {
             found.push(format!("{}: {}", path.display(), line.trim()));
         }
     }

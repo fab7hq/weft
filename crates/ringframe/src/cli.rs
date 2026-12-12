@@ -639,7 +639,7 @@ fn dispatch(
         ("sync", None) => {
             let source = ns.one("--from").map(PathBuf::from);
             let done = if ns.has("--check") {
-                workspace::check_config()
+                workspace::check_config(&[])
             } else {
                 workspace::install_config(source.as_deref())
             };
@@ -1456,7 +1456,7 @@ mod tests {
             crate::workspace::copy_tree(&crate::testing::fixture_config(), &source).unwrap();
             let from = source.to_string_lossy().to_string();
             let manifest = product.path().join("bundle.yaml");
-            std::fs::write(&manifest, "schema: ringframe.bundle/2\n").unwrap();
+            std::fs::write(&manifest, "schema: ringframe.bundle/3\n").unwrap();
             let (code, out, _) = c.go(&["sync", "--from", &from]);
             assert_eq!((code, out["error"].as_str()), (2, Some("config.yaml_found")), "{out}");
             let beside = product.path().canonicalize().unwrap();
@@ -1468,7 +1468,7 @@ mod tests {
             assert_eq!(out["detail"], want);
 
             std::fs::remove_file(&manifest).unwrap();
-            std::fs::write(product.path().join("bundle.toml"), "schema = \"ringframe.bundle/2\"\n")
+            std::fs::write(product.path().join("bundle.toml"), "schema = \"ringframe.bundle/3\"\n")
                 .unwrap();
             let host = source.join("deltas/codex.toml");
             std::fs::rename(&host, host.with_extension("yaml")).unwrap();

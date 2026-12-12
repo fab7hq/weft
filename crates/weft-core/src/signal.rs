@@ -46,10 +46,14 @@ pub struct Signal {
     /// only once it is over. Without it, a team's step is never a goal.
     #[serde(default)]
     pub goal_going: Option<GoalGoing>,
-    /// The payload path that marks a hook as fired inside a sub-agent, in
-    /// the sub-agent's own session: such a hook is not the pane's.
+    /// The payload path that marks a hook as fired inside a sub-agent: such
+    /// a hook is not the pane's.
     #[serde(default)]
     pub child: Option<String>,
+    /// The payload path of the session a sub-agent's own session hangs from:
+    /// a hook whose session is not it is a sub-agent's.
+    #[serde(default)]
+    pub root: Option<String>,
     /// Where the lead's hooks say a native agent's spawn and its end.
     #[serde(default)]
     pub native: Option<NativePaths>,
@@ -60,19 +64,42 @@ pub struct Signal {
     pub gaps: Vec<Gap>,
 }
 
-/// The payload paths of a native agent's spawn (`forward = "native_spawn"`)
-/// and its end (`forward = "native_report"`), in the lead's hooks.
+/// The payload paths of a native agent's spawn (`forward = "native_spawn"`),
+/// its start, its own hooks and its end (`forward = "native_report"`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativePaths {
     /// The agent spawned, and the prompt it was spawned with.
     pub agent: String,
     pub prompt: String,
-    /// The agent that ended, and its last reply; none where no hook says it.
+    /// What a prompt the harness hides from its hooks begins with: such a
+    /// spawn proves nothing.
+    #[serde(default)]
+    pub hidden: String,
+    /// The agent a sub-agent's own hook or its end names, and its last
+    /// reply; none where no hook says it.
     #[serde(default)]
     pub ended: String,
     #[serde(default)]
     pub said: String,
+    /// The sub-agent's id in its own hooks and its end; none: its session.
+    #[serde(default)]
+    pub id: String,
+    /// The hook that says a sub-agent started, and of which agent.
+    #[serde(default)]
+    pub start: Option<NativeStart>,
+}
+
+/// The hook that says a native agent started: the agent, and where its id
+/// is, the id itself or a text that holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeStart {
+    pub hook: String,
+    #[serde(default)]
+    pub tool: Option<String>,
+    pub agent: String,
+    pub child: String,
 }
 
 /// A move a harness's hooks never report.
@@ -284,6 +311,10 @@ pub struct Row {
     /// even though its payload carries `child`.
     #[serde(default)]
     pub parent: bool,
+    /// A sub-agent fires this hook in its own session, about itself: only
+    /// `forward = "native_report"`.
+    #[serde(default)]
+    pub child: bool,
 }
 
 /// The `signal` message: one hook, as `weft signal` saw it, and only what
@@ -313,9 +344,16 @@ pub struct Sent {
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
-    /// The native agent spawned or ended.
+    /// The native agent spawned, started, heard from or ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// On a sub-agent's own hook or its end: its id. On its start: its id,
+    /// or a text that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child: Option<String>,
+    /// This hook says the sub-agent `child`, of `agent`, started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub started: bool,
     /// The harness process the hook ran under, and when it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
@@ -364,13 +402,24 @@ impl Signal {
     /// that tool first, else one naming none. A sub-agent's hook has only
     /// the rows its parent fires.
     pub fn row(&self, hook: &str, payload: &Value) -> Option<&Row> {
+        let child = self.is_child(payload);
+        self.row_for(hook, payload, |r| r.parent || r.child == child)
+    }
+
+    /// Whether a sub-agent fired this hook, by `child` or `root`.
+    pub fn is_child(&self, payload: &Value) -> bool {
+        let at = |p: &Option<String>| p.as_deref().and_then(|p| text_at(payload, p));
+        let root = at(&self.root).filter(|r| !r.is_empty());
+        at(&self.child).is_some_and(|c| !c.is_empty())
+            || root.is_some_and(|r| text_at(payload, &self.session).is_some_and(|s| s != r))
+    }
+
+    /// The row for this hook among those `keep` keeps: one naming its tool
+    /// first, else one naming none.
+    fn row_for(&self, hook: &str, payload: &Value, keep: impl Fn(&Row) -> bool) -> Option<&Row> {
         let tool = self.tool.as_deref().and_then(|p| text_at(payload, p));
-        let child =
-            self.child.as_deref().and_then(|p| text_at(payload, p)).is_some_and(|c| !c.is_empty());
         let of_hook = || {
-            self.on.iter().filter(move |r| {
-                r.hook == hook && fields_match(payload, &r.when) && (r.parent || !child)
-            })
+            self.on.iter().filter(|r| r.hook == hook && fields_match(payload, &r.when) && keep(r))
         };
         of_hook()
             .find(|r| r.tool.is_some() && r.tool == tool)
@@ -380,8 +429,11 @@ impl Signal {
     /// What `weft signal` sends for this hook, or nothing when no row is for
     /// it or the payload names no session.
     pub fn sent(&self, harness: &str, hook: &str, payload: &Value) -> Option<Sent> {
-        let row = self.row(hook, payload)?;
         let session = text_at(payload, &self.session).filter(|s| !s.is_empty())?;
+        let child = self.is_child(payload);
+        let Some(row) = self.row(hook, payload) else {
+            return self.childs_own(harness, hook, payload, session).filter(|_| child);
+        };
         let at = |path: &Option<String>| path.as_deref().and_then(|p| text_at(payload, p));
         let mut sent = Sent {
             harness: harness.to_string(),
@@ -405,16 +457,64 @@ impl Signal {
             Some("native_spawn") => {
                 let native = self.native.as_ref()?;
                 sent.agent = text_at(payload, &native.agent);
-                sent.prompt = text_at(payload, &native.prompt);
+                sent.prompt = text_at(payload, &native.prompt)
+                    .filter(|p| native.hidden.is_empty() || !p.starts_with(&native.hidden));
             }
             Some("native_report") => {
                 let native = self.native.as_ref()?;
-                sent.agent = text_at(payload, &native.ended);
+                sent.agent = text_at(payload, &native.ended).filter(|a| !a.is_empty());
                 sent.said = text_at(payload, &native.said);
+                sent.child = self.child_id(payload, &sent.session);
             }
             _ => {}
         }
+        if let Some(start) = self.native.as_ref().and_then(|n| n.start.as_ref())
+            && start.hook == hook
+            && start.tool.as_ref().is_none_or(|t| {
+                self.tool.as_deref().and_then(|p| text_at(payload, p)).as_ref() == Some(t)
+            })
+        {
+            sent.started = true;
+            sent.agent = text_at(payload, &start.agent).filter(|a| !a.is_empty());
+            sent.child = text_at(payload, &start.child).filter(|c| !c.is_empty());
+        } else if child && sent.child.is_none() {
+            sent.child = self.child_id(payload, &sent.session);
+        }
         Some(sent)
+    }
+
+    /// A sub-agent's own hook, for which the table has no row of its own:
+    /// it says how the sub-agent stands, by the row the pane would have,
+    /// and forwards nothing (`forward = "native_child"`).
+    fn childs_own(
+        &self,
+        harness: &str,
+        hook: &str,
+        payload: &Value,
+        session: String,
+    ) -> Option<Sent> {
+        let native = self.native.as_ref()?;
+        let row = self.row_for(hook, payload, |r| !r.parent && !r.child)?;
+        Some(Sent {
+            harness: harness.to_string(),
+            hook: hook.to_string(),
+            child: self.child_id(payload, &session),
+            session,
+            state: row.state.clone(),
+            forward: Some("native_child".into()),
+            outcome: row.outcome.clone(),
+            agent: text_at(payload, &native.ended).filter(|a| !a.is_empty()),
+            ..Sent::default()
+        })
+    }
+
+    /// A sub-agent's id in its own hook: at `native.id`, else its session.
+    fn child_id(&self, payload: &Value, session: &str) -> Option<String> {
+        let path = self.native.as_ref().map(|n| n.id.as_str()).filter(|p| !p.is_empty());
+        match path {
+            Some(p) => text_at(payload, p).filter(|c| !c.is_empty()),
+            None => Some(session.to_string()),
+        }
     }
 
     /// The prompt this hook reports the harness received, when its row
@@ -489,7 +589,10 @@ impl Signal {
         payload: &Value,
         tail: &dyn Fn(&str) -> Option<(u64, String)>,
     ) -> Option<String> {
-        if self.row(hook, payload)?.state.as_deref() != Some("turn_ended") {
+        let row = self.row(hook, payload)?;
+        let native_end = row.forward.as_deref() == Some("native_report")
+            && self.native.as_ref().is_some_and(|n| n.said.is_empty());
+        if row.state.as_deref() != Some("turn_ended") && !native_end {
             return None;
         }
         match self.said.as_ref()? {
@@ -730,6 +833,152 @@ mod tests {
             assert_eq!(said, (Some("native_report"), Some("helper"), Some("12 files.")), "{name}");
             assert_eq!(forward(&sent, &Value::Null), None, "{name}");
         }
+    }
+
+    /// A native agent's start names it and its id; its own hooks say how it
+    /// stands and are never the pane's; its end names its id: each harness
+    /// as HostLab recorded it (weft-native-probe-q10: claude-code 2.1.346,
+    /// codex 0.177.3, grok 1.0.106, agy 1.5.30).
+    #[test]
+    fn a_native_agents_start_own_hooks_and_end_name_it() {
+        struct Seen {
+            start: (&'static str, Value),
+            own: (&'static str, Value),
+            end: (&'static str, Value),
+            id: &'static str,
+        }
+        let lead = "s1";
+        let seen = [
+            (
+                "claude-code",
+                Seen {
+                    start: (
+                        "SubagentStart",
+                        json!({"session_id": lead, "agent_id": "a7", "agent_type": "finder"}),
+                    ),
+                    own: (
+                        "PostToolUse",
+                        json!({"session_id": lead, "agent_id": "a7", "agent_type": "finder",
+                                            "tool_name": "Bash", "tool_input": {"command": "ls"}}),
+                    ),
+                    end: (
+                        "SubagentStop",
+                        json!({"session_id": lead, "agent_id": "a7", "agent_type": "finder",
+                                             "last_assistant_message": "2 files."}),
+                    ),
+                    id: "a7",
+                },
+            ),
+            (
+                "codex",
+                Seen {
+                    start: (
+                        "SubagentStart",
+                        json!({"session_id": lead, "agent_id": "t9", "agent_type": "finder"}),
+                    ),
+                    own: (
+                        "UserPromptSubmit",
+                        json!({"session_id": lead, "agent_id": "t9", "agent_type": "finder",
+                                                 "prompt": "List the files."}),
+                    ),
+                    end: (
+                        "SubagentStop",
+                        json!({"session_id": lead, "agent_id": "t9", "agent_type": "finder",
+                                             "last_assistant_message": "2 files."}),
+                    ),
+                    id: "t9",
+                },
+            ),
+            (
+                "grok",
+                Seen {
+                    start: (
+                        "SubagentStart",
+                        json!({"session_id": lead, "subagentId": "g2", "subagentType": "finder"}),
+                    ),
+                    own: (
+                        "PostToolUse",
+                        json!({"session_id": "g2", "subagentType": "finder", "tool_name": "list_dir"}),
+                    ),
+                    end: (
+                        "SubagentStop",
+                        json!({"session_id": "g2", "subagentId": "g2", "subagentType": "finder",
+                                             "last_assistant_message": "2 files."}),
+                    ),
+                    id: "g2",
+                },
+            ),
+            (
+                "antigravity",
+                Seen {
+                    start: (
+                        "PostToolUse",
+                        json!({"conversationId": lead, "rootConversationId": lead,
+                    "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "finder", "Prompt": "List."}},
+                    "result": "Created the following subagent:\n{\n  \"conversationId\":  \"c2\"\n}"}),
+                    ),
+                    own: (
+                        "PreInvocation",
+                        json!({"conversationId": "c2", "rootConversationId": lead, "lastUserInput": ""}),
+                    ),
+                    end: (
+                        "Stop",
+                        json!({"conversationId": "c2", "rootConversationId": lead,
+                                     "terminationReason": "NO_TOOL_CALL", "transcriptPath": "/t.jsonl"}),
+                    ),
+                    id: "c2",
+                },
+            ),
+        ];
+        for (name, h) in seen {
+            let s = signal(name);
+            let start = s.sent(name, h.start.0, &h.start.1).expect(name);
+            assert!(start.started, "{name}");
+            assert_eq!(start.agent.as_deref(), Some("finder"), "{name}");
+            assert!(start.child.as_deref().is_some_and(|c| c.contains(h.id)), "{name}");
+            assert!(start.state.as_deref() != Some("ready"), "{name}");
+
+            let own = s.sent(name, h.own.0, &h.own.1).expect(name);
+            assert_eq!(own.forward.as_deref(), Some("native_child"), "{name}: not the pane's");
+            assert_eq!(own.child.as_deref(), Some(h.id), "{name}");
+            assert_eq!((own.prompt.as_deref(), own.tool.as_deref()), (None, None), "{name}");
+            assert_eq!(forward(&own, &Value::Null), None, "{name}");
+
+            let end = s.sent(name, h.end.0, &h.end.1).expect(name);
+            assert_eq!(end.forward.as_deref(), Some("native_report"), "{name}");
+            assert_eq!(end.child.as_deref(), Some(h.id), "{name}");
+            assert_eq!(end.state, None, "{name}: the pane's turn goes on");
+        }
+        // The lead's own hooks are the pane's, Antigravity's naming itself its root.
+        let own = json!({"conversationId": lead, "rootConversationId": lead, "terminationReason": "NO_TOOL_CALL"});
+        let sent = signal("antigravity").sent("antigravity", "Stop", &own).unwrap();
+        assert_eq!((sent.state.as_deref(), sent.child.as_deref()), (Some("turn_ended"), None));
+        // Antigravity's subagent ends with the reply its transcript holds.
+        let reply = r#"{"type": "PLANNER_RESPONSE", "content": "2 files."}"#.to_string();
+        let said = signal("antigravity").said(
+            "Stop",
+            &json!({"conversationId": "c2",
+            "rootConversationId": lead, "transcriptPath": "/t.jsonl"}),
+            &move |_| Some((0, reply.clone())),
+        );
+        assert_eq!(said.as_deref(), Some("2 files."));
+    }
+
+    /// Codex's newer multi-agent spawn is a native spawn too; a prompt OpenAI's
+    /// models encrypt proves nothing.
+    #[test]
+    fn codex_s_newer_spawn_is_followed_and_a_hidden_prompt_proves_nothing() {
+        let s = signal("codex");
+        let spawn = |message: &str| {
+            json!({"session_id": "s1", "tool_name": "collaborationspawn_agent",
+            "tool_input": {"agent_type": "finder", "task_name": "finder", "message": message}})
+        };
+        let sent = s.sent("codex", "PreToolUse", &spawn("List.")).unwrap();
+        let said = (sent.forward.as_deref(), sent.agent.as_deref(), sent.prompt.as_deref());
+        assert_eq!(said, (Some("native_spawn"), Some("finder"), Some("List.")));
+        let sent = s.sent("codex", "PreToolUse", &spawn("gAAAAABq_9UXR4X1q7")).unwrap();
+        assert_eq!((sent.agent.as_deref(), sent.prompt.as_deref()), (Some("finder"), None));
+        assert_eq!(forward(&sent, &Value::Null), None);
     }
 
     #[test]
@@ -1232,7 +1481,9 @@ mod tests {
         assert_eq!(got.text, "[goal-short] Reply with the single word ok.");
         let planner = json!({"session_id": "g2", "cwd": "/w", "prompt": "You are the Goal Plan Writer",
             "subagentType": "general-purpose"});
-        assert_eq!(s.sent("grok", "UserPromptSubmit", &planner), None, "the planner's own prompt");
+        let own = s.sent("grok", "UserPromptSubmit", &planner).expect("the planner's own hook");
+        let said = (own.forward.as_deref(), own.prompt.as_deref(), own.child.as_deref());
+        assert_eq!(said, (Some("native_child"), None, Some("g2")), "the planner's, not the pane's");
     }
 
     /// The Claude Code fixture's transcript, as claude-code 2.1.296 writes a

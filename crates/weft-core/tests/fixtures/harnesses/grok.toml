@@ -70,9 +70,10 @@ prompt = [
 child = "subagentType"
 tool = "tool_name"
 command = "tool_input.command"
-# A native agent: the lead spawns it with spawn_subagent; its end is SubagentStop,
-# in the subagent's own session, naming it as `subagentType` (grok 1.0.77).
-native = { agent = "tool_input.subagent_type", prompt = "tool_input.prompt", ended = "subagentType", said = "last_assistant_message" }
+# A native agent: the lead spawns it with spawn_subagent; SubagentStart, in the
+# lead's session, names its session as `subagentId`; its own hooks and its end
+# (SubagentStop) are in that session, naming it as `subagentType` (grok 1.0.106).
+native = { agent = "tool_input.subagent_type", prompt = "tool_input.prompt", ended = "subagentType", said = "last_assistant_message", start = { hook = "SubagentStart", agent = "subagentType", child = "subagentId" } }
 on = [
   { hook = "SessionStart",                             state = "ready" },
   { hook = "UserPromptSubmit",                         state = "working",    forward = "prompt" },

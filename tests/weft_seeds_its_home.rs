@@ -1,5 +1,5 @@
 //! A Weft opened before any installer ran (the app from Homebrew, say) sets
-//! up its home from the newest fab7 release it runs with. With no network and
+//! up its home from the newest fab7 release whose files it reads. With no network and
 //! nothing installed it uses the copy that came with it, recorded as that; a
 //! home it runs with is left alone, and a home it cannot run with is never
 //! overwritten by that copy.
@@ -35,7 +35,16 @@ fn installed(dir: &Path) -> std::path::PathBuf {
         std::fs::create_dir_all(fab7.join(folder)).unwrap();
         std::fs::write(fab7.join(folder).join(file), "# shipped\n").unwrap();
     }
-    std::fs::write(fab7.join(".revision"), format!("v{}\n", weftd::fab7::NEEDS)).unwrap();
+    let parts: String = weftd::fab7::SCHEMAS
+        .iter()
+        .map(|(name, _, schema)| format!("\"weft/{name}\" = \"{schema}\"\n"))
+        .collect();
+    std::fs::write(
+        fab7.join("ringframe/bundle.toml"),
+        format!("schema = \"ringframe.bundle/3\"\n[parts]\n{parts}"),
+    )
+    .unwrap();
+    std::fs::write(fab7.join(".revision"), "v0.8.3\n").unwrap();
     weft
 }
 
@@ -91,7 +100,7 @@ fn a_first_start_sets_up_its_home_from_what_came_with_it() {
     std::fs::create_dir_all(&home).unwrap();
     serve(&weft, &home, &run);
     let read = |p: &str| std::fs::read_to_string(home.join(p)).unwrap_or_default();
-    let bundled = format!("bundled v{}\n", weftd::fab7::NEEDS);
+    let bundled = "bundled v0.8.3\n";
     assert_eq!(read(".fab7/weft/harnesses/claude-code.toml"), "# shipped\n");
     assert_eq!(read(".fab7/weft/tools/cloudflared.toml"), "# shipped\n");
     for dir in [".fab7/rf/config", ".fab7/weft/harnesses", ".fab7/weft/tools"] {
@@ -103,13 +112,11 @@ fn a_first_start_sets_up_its_home_from_what_came_with_it() {
     serve(&weft, &home, &run);
     assert_eq!(read(".fab7/weft/harnesses/claude-code.toml"), "# edited\n");
 
-    // A home of an older fab7, with the network out of reach: it waits for the
-    // network, and the copy that came with this Weft never overwrites it.
-    for dir in [".fab7/rf/config", ".fab7/weft/harnesses", ".fab7/weft/tools"] {
-        std::fs::write(home.join(dir).join(".revision"), "v0.7.1\n").unwrap();
-    }
+    // A home of a schema this Weft does not read, with the network out of reach: it
+    // waits for the network, and the copy that came with this Weft never overwrites it.
+    std::fs::write(home.join(".fab7/weft/harnesses/.schema"), "weft.harnesses/0\n").unwrap();
     serve(&weft, &home, &run);
     assert_eq!(read(".fab7/weft/harnesses/claude-code.toml"), "# edited\n");
-    assert_eq!(read(".fab7/rf/config/.revision"), "v0.7.1\n");
+    assert_eq!(read(".fab7/weft/harnesses/.schema"), "weft.harnesses/0\n");
     let _ = std::fs::remove_dir_all(&run);
 }

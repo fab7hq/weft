@@ -910,10 +910,13 @@ impl Session {
                 // Everything the agent runs inherits the token: a session of
                 // another harness started inside the pane is recorded, and
                 // takes the pane from no one.
-                let ours = self.projects[at]
-                    .panes
-                    .iter()
-                    .any(|s| s.map.pane == pane && s.map.harness == sent.harness);
+                // A sub-agent's hook, or one about it, never ties the pane to
+                // a session: the sub-agent's is not the pane's.
+                let ours = sent.child.is_none()
+                    && self.projects[at]
+                        .panes
+                        .iter()
+                        .any(|s| s.map.pane == pane && s.map.harness == sent.harness);
                 if ours {
                     self.tie(at, pane, &sent.session);
                     // Where its agent says it works: its Ask sheet's plans.
@@ -967,6 +970,19 @@ impl Session {
                 (at, root)
             }
         };
+        // A sub-agent's own hook: how its native agent's step stands, and
+        // nothing of the pane's.
+        if sent.forward.as_deref() == Some("native_child") {
+            if let Some(at) = at {
+                self.native_heard(at, &sent);
+            }
+            return;
+        }
+        if sent.started
+            && let Some(at) = at
+        {
+            self.native_started(at, &sent);
+        }
         // Its hooks say it took what was typed: it went to work, asks, or ended.
         let took = matches!(sent.state.as_deref(), Some("working" | "waiting" | "turn_ended"))
             || sent.forward.as_deref() == Some("prompt");
@@ -985,7 +1001,7 @@ impl Session {
                 .panes
                 .iter_mut()
                 .find(|s| s.map.pane == pane && s.map.harness == sent.harness)
-            && let Some(path) = sent.transcript.take()
+            && let Some(path) = sent.transcript.take().filter(|_| sent.child.is_none())
         {
             slot.transcript = Some(path.into());
         }

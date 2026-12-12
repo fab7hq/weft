@@ -235,6 +235,11 @@ pub(super) struct Step {
     pub answers: Vec<String>,
     /// It is a `/goal`: a turn's end is no report while the goal goes on.
     pub goal: bool,
+    /// A native agent's step: the sub-agent its start named, its id or a
+    /// text that holds it; its own hooks and its end are this step's.
+    pub child: Option<String>,
+    /// A native agent's step whose sub-agent waits for the person.
+    pub asks: bool,
 }
 
 /// The pane of a step from an earlier run: gone, and never one running now.
@@ -880,6 +885,8 @@ impl Session {
             reported_at: None,
             answers: Vec::new(),
             goal,
+            child: None,
+            asks: false,
         };
         let mut step = step;
         let p = &mut self.projects[at];
@@ -1475,10 +1482,8 @@ impl Session {
                 if let Some(prompt) = prompt {
                     self.lead_received(at, weave, prompt);
                 }
-                if sent.forward.as_deref() == Some("native_report")
-                    && let Some(agent) = &sent.agent
-                {
-                    self.native_reported(at, weave, agent, said);
+                if sent.forward.as_deref() == Some("native_report") {
+                    self.native_reported(at, weave, sent, said);
                 }
                 if ended {
                     let running = &mut self.projects[at].weaves[weave];
@@ -1530,23 +1535,30 @@ impl Session {
         }))
     }
 
-    /// A native agent ended: what it said last is its oldest open step's
-    /// report. It is recorded, and not typed to the lead, whose harness
-    /// handed it over already.
-    fn native_reported(&mut self, at: usize, weave: usize, agent: &str, said: Option<&str>) {
+    /// A native agent ended: what it said last is its step's report, the
+    /// step its start bound to it, else its agent's oldest open one. It is
+    /// recorded, and not typed to the lead, whose harness handed it over
+    /// already.
+    fn native_reported(
+        &mut self,
+        at: usize,
+        weave: usize,
+        sent: &weft_core::signal::Sent,
+        said: Option<&str>,
+    ) {
+        let Some((item, step)) = native_step(&mut self.projects[at].weaves[weave], sent) else {
+            return;
+        };
         let p = &mut self.projects[at];
         let running = &mut p.weaves[weave];
-        let open = running.items.iter_mut().find_map(|i| {
-            let id = i.id.clone();
-            i.steps.iter_mut().find(|s| s.agent == agent && native_open(s)).map(|s| (id, s))
-        });
-        let Some((item, step)) = open else { return };
-        (step.state, step.reported_at) = (on_report(step.state), Some(now_ms()));
+        let item_id = running.items[item].id.clone();
+        let step = &mut running.items[item].steps[step];
+        (step.state, step.reported_at, step.asks) = (on_report(step.state), Some(now_ms()), false);
         let text = said.filter(|s| !s.trim().is_empty()).unwrap_or("(it said nothing)");
         let mail = Mail {
             id: String::new(),
-            from: format!("agent:{agent}"),
-            item,
+            from: format!("agent:{}", step.agent),
+            item: item_id,
             step: step.ask.clone(),
             text: text.into(),
             kind: "report",
@@ -1554,6 +1566,50 @@ impl Session {
         };
         post(&p.root, running, mail);
         self.start_queued(at, weave);
+    }
+
+    /// A native agent's start, in the lead's hooks: its agent's oldest open
+    /// step no sub-agent holds is this sub-agent's.
+    pub(super) fn native_started(&mut self, at: usize, sent: &weft_core::signal::Sent) {
+        let (Some(pane), Some(child)) = (sent.pane, sent.child.as_ref()) else { return };
+        let Some(running) = self.projects[at].weaves.iter_mut().find(|w| w.lead == Some(pane))
+        else {
+            return;
+        };
+        let mut steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
+        let free = |s: &&mut Step| {
+            native_open(s) && s.child.is_none() && sent.agent.as_ref().is_none_or(|a| &s.agent == a)
+        };
+        if let Some(step) = steps.find(free) {
+            step.child = Some(child.chars().take(CHILD_CHARS).collect());
+        }
+    }
+
+    /// A native agent's own hook: how its step stands. It waits for the
+    /// person, works again, or its turn failed; nothing of the lead's pane
+    /// moves.
+    pub(super) fn native_heard(&mut self, at: usize, sent: &weft_core::signal::Sent) {
+        let ended = matches!(sent.state.as_deref(), Some("turn_ended" | "ended"));
+        let failed = ended && sent.outcome.as_deref() == Some("failed");
+        for weave in 0..self.projects[at].weaves.len() {
+            let running = &mut self.projects[at].weaves[weave];
+            if sent.pane.is_some() && running.lead != sent.pane {
+                continue;
+            }
+            let Some((item, step)) = native_step(running, sent) else { continue };
+            if failed {
+                self.fail_step(at, weave, (item, step), None);
+            } else {
+                let s = &mut running.items[item].steps[step];
+                match sent.state.as_deref() {
+                    Some("waiting") => s.asks = true,
+                    Some("working") => s.asks = false,
+                    _ => {}
+                }
+            }
+            self.tell_weaves(at);
+            return;
+        }
     }
 
     /// The step's turn ended on an error: no report. The step failed, and
@@ -3627,6 +3683,31 @@ fn native_open(s: &Step) -> bool {
     s.pane == NATIVE && matches!(s.state, "sending" | "delivered")
 }
 
+/// The most of a native start's text a step keeps: enough for the id in it.
+const CHILD_CHARS: usize = 4096;
+
+/// The open step of the native agent a sub-agent's hook is about: the one
+/// its start bound to it, else, when the hook names its agent, that agent's
+/// oldest open step no other sub-agent holds, bound to it now.
+fn native_step(running: &mut Running, sent: &weft_core::signal::Sent) -> Option<(usize, usize)> {
+    let id = sent.child.as_deref().filter(|c| !c.is_empty());
+    let at = |test: &dyn Fn(&Step) -> bool| {
+        running.items.iter().enumerate().find_map(|(i, item)| {
+            item.steps.iter().position(|s| native_open(s) && test(s)).map(|s| (i, s))
+        })
+    };
+    let bound = id.and_then(|id| at(&|s| s.child.as_deref().is_some_and(|c| c.contains(id))));
+    let found = bound.or_else(|| {
+        let agent = sent.agent.as_deref()?;
+        at(&|s| s.agent == agent && s.child.is_none())
+    })?;
+    let step = &mut running.items[found.0].steps[found.1];
+    if step.child.is_none() {
+        step.child = id.map(str::to_string);
+    }
+    Some(found)
+}
+
 /// The newest step typed into this pane: its item and its place.
 fn step_in(running: &Running, pane: u32) -> Option<(usize, usize)> {
     let all = running.items.iter().enumerate().flat_map(|(i, item)| {
@@ -4130,6 +4211,8 @@ fn restored(root: &Path, name: &str) -> Restored {
                         .filter_map(&text)
                         .collect(),
                     goal: false,
+                    child: None,
+                    asks: false,
                 })
                 .collect(),
             in_flight: 0,
@@ -4412,6 +4495,7 @@ fn agent_state(
         "silent"
     } else if r.staged.iter().any(|s| s.agent == name)
         || panes.iter().any(|p| turn(p) == Some(Turn::Waiting))
+        || steps.iter().any(|s| s.asks && native_open(s))
     {
         "waits_for_you"
     } else if panes
@@ -6887,6 +6971,66 @@ mod tests {
         assert_eq!(d.state()["queued"], serde_json::json!([]));
     }
 
+    /// A native agent's start binds its sub-agent to the step; the
+    /// sub-agent's own hooks say how the step stands and never move the
+    /// lead's pane or its session; its end, by its id, is the step's report.
+    #[test]
+    fn a_native_agents_own_hooks_follow_its_step_and_leave_the_lead_alone() {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let native = HELPER_MD.replace("harness: claude-code", "runs: native");
+        std::fs::write(agents.join("helper.md"), native).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Count the files.".into(),
+            build: None,
+        };
+        let spawn = d.lead_verb(lead, ask).unwrap();
+        let item = spawn["item"].as_str().unwrap().to_string();
+        d.signal(d.hook(lead, "lead-1", "working"));
+        let mut w = d.watcher();
+        // Its start, in the lead's hooks, names the sub-agent.
+        d.signal(weft_core::signal::Sent {
+            hook: "SubagentStart".into(),
+            state: None,
+            started: true,
+            agent: Some("helper".into()),
+            child: Some("a7".into()),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        // The sub-agent asks for a permission, in its own session: the
+        // helper waits for the person, and the lead's pane is not moved.
+        let (waiting, working) =
+            (d.hook(lead, "helper-own", "waiting"), d.hook(lead, "helper-own", "working"));
+        let own = |hook: weft_core::signal::Sent| weft_core::signal::Sent {
+            hook: "PermissionRequest".into(),
+            forward: Some("native_child".into()),
+            child: Some("a7".into()),
+            ..hook
+        };
+        d.signal(own(waiting));
+        let view = w.told("the helper waits", |v| agent(v, "helper")["state"] == "waits_for_you");
+        assert_eq!(agent(&view, "lead")["state"], "working", "the lead's turn goes on");
+        d.signal(own(working));
+        w.told("the helper works again", |v| agent(v, "helper")["state"] == "working");
+        let map = std::fs::read_to_string(d.root.join(".fab7/weft/panes.json")).unwrap_or_default();
+        assert!(!map.contains("helper-own"), "the lead's pane keeps its session: {map}");
+        // Its end, by its id, with no agent named (as Antigravity's).
+        d.signal(weft_core::signal::Sent {
+            hook: "Stop".into(),
+            state: None,
+            forward: Some("native_report".into()),
+            child: Some("a7".into()),
+            said: Some("12 files.".into()),
+            ..d.hook(lead, "helper-own", "working")
+        });
+        until("reported", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
+    }
+
     /// Each agent starts on the model and effort its file names, through its
     /// harness's launch words: the lead, and an agent a step starts.
     #[test]
@@ -6984,6 +7128,8 @@ mod tests {
             reported_at: None,
             answers: Vec::new(),
             goal: false,
+            child: None,
+            asks: false,
         };
         let item = super::Item {
             id: "i1".into(),

@@ -80,9 +80,9 @@ pinned to a Weft release.
 
 ## Releases
 
-Tagged `vX.Y.Z`: [Releases](https://github.com/fab7hq/weft/releases). Weft,
-RingFrame and the `rf` plugins in [fab7hq/fab7](https://github.com/fab7hq/fab7)
-share one version.
+Tagged `vX.Y.Z`: [Releases](https://github.com/fab7hq/weft/releases). Weft
+takes the newest [fab7](https://github.com/fab7hq/fab7) release whose files it
+reads: each release names its parts' schemas, and versions are each their own.
 
 ## License
 

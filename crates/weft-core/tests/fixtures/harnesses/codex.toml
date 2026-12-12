@@ -93,10 +93,20 @@ prompt = [
   { file = "transcript_path", newest = true, last = { type = "event_msg", "payload.type" = "thread_goal_updated" }, field = "payload.goal.objective", names_file = ["pasted text file: ", ". Read this file"] },
 ]
 tool = "tool_name"
-# A native agent's spawn, in the lead's hooks, and its end.
-native = { agent = "tool_input.agent_type", prompt = "tool_input.message", ended = "agent_type", said = "last_assistant_message" }
+# A subagent's own hooks carry its `agent_id` and `agent_type`, in the lead's
+# session: they are its, not the pane's (codex 0.177.3).
+child = "agent_id"
+# A native agent's spawn, in the lead's hooks; its start (SubagentStart, before
+# its first model call), its own hooks and its end, by its `agent_id`. The
+# spawn is `spawn_agent`, or `collaborationspawn_agent` on its newer
+# multi-agent tools, the ones OpenAI's models get. There OpenAI's models
+# encrypt the spawn's `message` (`gAAAAA…`): that spawn proves nothing, the
+# harness's limit, and its step is followed from its start on.
+native = { agent = "tool_input.agent_type", prompt = "tool_input.message", hidden = "gAAAAA", ended = "agent_type", said = "last_assistant_message", id = "agent_id", start = { hook = "SubagentStart", agent = "agent_type", child = "agent_id" } }
 on = [
   { hook = "PreToolUse",  tool = "spawn_agent",        state = "working", forward = "native_spawn" },
+  { hook = "PreToolUse",  tool = "collaborationspawn_agent", state = "working", forward = "native_spawn" },
+  { hook = "SubagentStart", parent = true },
   { hook = "SubagentStop", parent = true,              forward = "native_report" },
   { hook = "UserPromptSubmit",                         state = "working",    forward = "prompt" },
   { hook = "PreToolUse",  tool = "request_user_input", state = "waiting" },

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 /// Every file that crosses the boundary names the schema it is written to, and
 /// these are the versions this release reads. Nothing else gates on a version.
-pub const BUNDLE_SCHEMA: &str = "ringframe.bundle/2";
+pub const BUNDLE_SCHEMA: &str = "ringframe.bundle/3";
 pub const PROFILE_SCHEMA: &str = "ringframe.profile/1";
 pub const DELTAS_SCHEMA: &str = "ringframe.deltas/1";
 
@@ -343,7 +343,7 @@ fn bundle_manifest(source: &Path) -> Result<Option<String>, WorkspaceError> {
 
 /// Every file must name a schema this release reads, before anything is
 /// replaced.
-fn validate(staged: &Path, bundle: Option<&str>) -> Result<(), WorkspaceError> {
+fn validate(staged: &Path, bundle: Option<&str>, parts: &[Part]) -> Result<(), WorkspaceError> {
     use crate::config;
 
     for rel in ["harnesses", "deltas/practices"] {
@@ -354,13 +354,11 @@ fn validate(staged: &Path, bundle: Option<&str>) -> Result<(), WorkspaceError> {
             ));
         }
     }
-    if let Some(text) = bundle {
-        let doc = config::load_toml_text(text, "bundle.toml")
-            .map_err(|e| WorkspaceError::new("config.unreadable", e.to_string()))?;
-        let found = doc.get("schema").and_then(serde_json::Value::as_str);
-        if found != Some(BUNDLE_SCHEMA) {
-            return Err(schema_refusal("bundle.toml", found, BUNDLE_SCHEMA));
-        }
+    match bundle {
+        Some(text) => runs_with(text, parts)?,
+        // A folder with no manifest says no part's schema: only RingFrame's own files are read.
+        None if parts.is_empty() => {}
+        None => return Err(WorkspaceError::new("config.bundle", "no bundle.toml beside config/")),
     }
     let mut expected: Vec<(PathBuf, &str)> = Vec::new();
     for (rel, schema) in [
@@ -497,37 +495,23 @@ pub fn newest_first<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String>
     tags.into_iter().map(str::to_string).collect()
 }
 
-/// This build's version, which a release's `[requires] ringframe` is read against.
-pub const THIS_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// Whether `a` is a newer `X.Y.Z` than `b`, part by part.
-fn newer(a: &str, b: &str) -> bool {
-    let parts = |v: &str| -> Vec<u64> {
-        v.trim_start_matches(BUNDLE_TAG_PREFIX).split('.').map(|p| p.parse().unwrap_or(0)).collect()
-    };
-    parts(a) > parts(b)
-}
-
-/// The RingFrame a release's `bundle.toml` says it needs (`[requires] ringframe`), if any.
-fn needs_ringframe(bundle: &str) -> Result<Option<String>, WorkspaceError> {
+/// A release this build runs with: one whose `bundle.toml` is of the schema it reads and
+/// names, for each part it takes, the schema that part is read as (`[parts]`). An optional part
+/// the release does not name is not carried.
+fn runs_with(bundle: &str, parts: &[Part]) -> Result<(), WorkspaceError> {
     let doc = crate::config::load_toml_text(bundle, "bundle.toml")
         .map_err(|e| WorkspaceError::new("config.unreadable", e.to_string()))?;
     let found = doc.get("schema").and_then(Value::as_str);
     if found != Some(BUNDLE_SCHEMA) {
         return Err(schema_refusal("bundle.toml", found, BUNDLE_SCHEMA));
     }
-    Ok(doc.pointer("/requires/ringframe").and_then(Value::as_str).map(str::to_string))
-}
-
-/// A release this build runs with: one whose `bundle.toml` it reads, needing no newer RingFrame.
-fn runs_with(bundle: &str) -> Result<(), WorkspaceError> {
-    match needs_ringframe(bundle)? {
-        Some(need) if newer(&need, THIS_VERSION) => Err(WorkspaceError::new(
-            "config.needs_ringframe",
-            format!("it needs RingFrame {need}; this is {THIS_VERSION}"),
-        )),
-        _ => Ok(()),
+    for p in parts {
+        let named = doc.get("parts").and_then(|t| t.get(&p.from)).and_then(Value::as_str);
+        if named != Some(p.schema.as_str()) && !(named.is_none() && p.optional) {
+            return Err(schema_refusal(&format!("products/{}", p.from), named, &p.schema));
+        }
     }
+    Ok(())
 }
 
 /// What installing the latest configuration is doing, in order.
@@ -570,7 +554,11 @@ const TRIED: usize = 12;
 /// The newest `want` releases this build runs with, newest first: each tag's `bundle.toml` is
 /// read before anything is downloaded, one it cannot run with is passed over for the next
 /// older, and none is read once `want` are found.
-fn compatible(from: &Releases<'_>, want: usize) -> Result<Vec<String>, WorkspaceError> {
+fn compatible(
+    from: &Releases<'_>,
+    want: usize,
+    parts: &[Part],
+) -> Result<Vec<String>, WorkspaceError> {
     let tags = (from.tags)()?;
     let mut ok = Vec::new();
     let mut last = None;
@@ -578,7 +566,8 @@ fn compatible(from: &Releases<'_>, want: usize) -> Result<Vec<String>, Workspace
         if ok.len() == want {
             break;
         }
-        let checked = (from.bundle)(tag).and_then(|b| runs_with(&String::from_utf8_lossy(&b)));
+        let checked =
+            (from.bundle)(tag).and_then(|b| runs_with(&String::from_utf8_lossy(&b), parts));
         match checked {
             Ok(()) => ok.push(tag.clone()),
             Err(e) if e.code == "config.fetch" && ok.is_empty() && last.is_none() => return Err(e),
@@ -606,6 +595,8 @@ pub struct Part {
     pub from: String,
     pub to: PathBuf,
     pub optional: bool,
+    /// The schema the program reads this part's files as: a release must name it for the part.
+    pub schema: String,
 }
 
 /// Unpack `tag`'s archive into a work folder beside `near`, then copy its `products/` folders
@@ -681,10 +672,11 @@ fn stage_parts(
     Ok(())
 }
 
-/// What `sync` would install, against what is installed. Reads, never writes.
-pub fn check_config() -> Result<Value, WorkspaceError> {
+/// What `sync` would install, against what is installed: the newest release whose `parts` this
+/// program reads too. Reads, never writes.
+pub fn check_config(parts: &[Part]) -> Result<Value, WorkspaceError> {
     github_releases(|from| {
-        let latest = compatible(from, 1)?.remove(0);
+        let latest = compatible(from, 1, parts)?.remove(0);
         let manifest = fetch(
             &format!(
                 "https://raw.githubusercontent.com/{BUNDLE_REPO}/{latest}/.claude-plugin/marketplace.json"
@@ -772,7 +764,7 @@ fn install_from(
         }
     }
     let outcome = (|| {
-        let (revision, bundle) = match source {
+        let (revision, _) = match source {
             Some(src) => {
                 progress(SyncStep::Installing);
                 let src = canonical_path(src).map_err(io("config.source"))?;
@@ -788,12 +780,12 @@ fn install_from(
                     stage_parts(products, &staged_parts, &src.display().to_string())?;
                 }
                 let bundle = bundle_manifest(&src)?;
-                validate(&staged, bundle.as_deref())?;
+                validate(&staged, bundle.as_deref(), parts)?;
                 (folder_revision(&src), bundle)
             }
             None => {
                 progress(SyncStep::Finding);
-                let tags = compatible(from, 3)?;
+                let tags = compatible(from, 3, parts)?;
                 let mut tried = None;
                 let mut got = None;
                 for tag in &tags {
@@ -801,16 +793,14 @@ fn install_from(
                     let raw = (from.archive)(tag)?;
                     progress(SyncStep::Installing);
                     let unpacked = unpack(tag, &raw, &home_dir, &staged, &staged_parts)
-                        .and_then(|b| validate(&staged, b.as_deref()).map(|()| b));
+                        .and_then(|b| validate(&staged, b.as_deref(), parts).map(|()| b));
                     match unpacked {
                         Ok(b) => {
                             got = Some((tag.clone(), b));
                             break;
                         }
                         // Refused once read: the next older release may be one this build reads.
-                        Err(e)
-                            if e.code == "config.schema" || e.code == "config.needs_ringframe" =>
-                        {
+                        Err(e) if e.code == "config.schema" => {
                             clear();
                             tried = Some(e);
                         }
@@ -829,23 +819,24 @@ fn install_from(
                 }
             }
         };
-        let requires = bundle.as_deref().map(needs_ringframe).transpose()?.flatten();
         let mut leftovers = Vec::new();
-        let mut put = |staged: &Path, target: &Path| -> Result<(), WorkspaceError> {
-            std::fs::write(staged.join(".revision"), format!("{revision}\n"))
-                .map_err(io("config.source"))?;
-            if let Some(need) = &requires {
-                std::fs::write(staged.join(".requires"), format!("{need}\n"))
+        // Each folder records the release, and a part the schema it was read as.
+        let mut put =
+            |staged: &Path, target: &Path, schema: Option<&str>| -> Result<(), WorkspaceError> {
+                std::fs::write(staged.join(".revision"), format!("{revision}\n"))
                     .map_err(io("config.source"))?;
-            }
-            if let Some(left) = replace(staged, target).map_err(io("config.source"))? {
-                leftovers.push(left.to_string_lossy().to_string());
-            }
-            Ok(())
-        };
-        put(&staged, &config::config_dir())?;
+                if let Some(schema) = schema {
+                    std::fs::write(staged.join(".schema"), format!("{schema}\n"))
+                        .map_err(io("config.source"))?;
+                }
+                if let Some(left) = replace(staged, target).map_err(io("config.source"))? {
+                    leftovers.push(left.to_string_lossy().to_string());
+                }
+                Ok(())
+            };
+        put(&staged, &config::config_dir(), None)?;
         for (s, p) in &staged_parts {
-            put(s, &p.to)?;
+            put(s, &p.to, Some(&p.schema))?;
         }
         Ok((revision, leftovers))
     })();
@@ -946,7 +937,7 @@ mod tests {
             assert!(packed.success());
             let bytes = std::fs::read(&archive).unwrap();
             let tags = || Ok(vec!["v9.0.0".to_string()]);
-            let bundle = |_: &str| Ok(b"schema = \"ringframe.bundle/2\"\n".to_vec());
+            let bundle = |_: &str| Ok(b"schema = \"ringframe.bundle/3\"\n".to_vec());
             let archive = |tag: &str| {
                 assert_eq!(tag, "v9.0.0");
                 Ok(bytes.clone())
@@ -968,6 +959,10 @@ mod tests {
         });
     }
 
+    /// The bundle of a release with a tool's part beside RingFrame's configuration.
+    const TOOL_BUNDLE: &str =
+        "schema = \"ringframe.bundle/3\"\n[parts]\n\"tool/files\" = \"tool.files/1\"\n";
+
     /// A release archive as GitHub serves one, `fab7-<tag>/products/...`, with RingFrame's
     /// configuration and a part beside it.
     fn release_archive(home: &Path, tag: &str) -> Vec<u8> {
@@ -975,6 +970,7 @@ mod tests {
         let products = tree.join(format!("fab7-{tag}/products"));
         copy_tree(&crate::testing::fixture_config(), &products.join(BUNDLE_PRODUCT).join("config"))
             .unwrap();
+        std::fs::write(products.join(BUNDLE_PRODUCT).join("bundle.toml"), TOOL_BUNDLE).unwrap();
         std::fs::create_dir_all(products.join("tool/files")).unwrap();
         std::fs::write(products.join("tool/files/codex.toml"), format!("# {tag}\n")).unwrap();
         let archive = home.join(format!("{tag}.tar.gz"));
@@ -991,35 +987,44 @@ mod tests {
     }
 
     /// The newest release this build runs with, read from each tag's bundle.toml before any
-    /// download: a release needing a newer RingFrame, or one of another era, gives way to an older.
+    /// download: one of another bundle schema, or naming a part of a schema the program does not
+    /// read, gives way to an older.
     #[test]
     fn the_newest_release_this_ringframe_runs_with_is_taken() {
         let tags = || Ok(vec!["v99.0.0".into(), "v9.0.1".into(), "v9.0.0".into()]);
         let bundle = |tag: &str| {
             Ok(match tag {
                 "v99.0.0" => {
-                    b"schema = \"ringframe.bundle/2\"\n[requires]\nringframe = \"99.0.0\"\n"
+                    b"schema = \"ringframe.bundle/3\"\n[parts]\n\"tool/files\" = \"tool.files/2\"\n"
                         .to_vec()
                 }
-                "v9.0.1" => b"schema = \"ringframe.bundle/3\"\n".to_vec(),
-                _ => format!(
-                    "schema = \"ringframe.bundle/2\"\n[requires]\nringframe = \"{THIS_VERSION}\"\n"
-                )
-                .into_bytes(),
+                "v9.0.1" => b"schema = \"ringframe.bundle/2\"\n".to_vec(),
+                _ => {
+                    b"schema = \"ringframe.bundle/3\"\n[parts]\n\"tool/files\" = \"tool.files/1\"\n"
+                        .to_vec()
+                }
             })
         };
+        let parts = [Part {
+            from: "tool/files".into(),
+            to: PathBuf::new(),
+            optional: false,
+            schema: "tool.files/1".into(),
+        }];
         let none = |_: &str| -> Result<Vec<u8>, WorkspaceError> { unreachable!() };
         let releases = Releases { tags: &tags, bundle: &bundle, archive: &none };
-        assert_eq!(compatible(&releases, 3).unwrap(), ["v9.0.0"]);
+        assert_eq!(compatible(&releases, 3, &parts).unwrap(), ["v9.0.0"]);
+        // RingFrame alone takes no part: the newest bundle of its schema.
+        assert_eq!(compatible(&releases, 3, &[]).unwrap(), ["v99.0.0", "v9.0.0"]);
 
         let offline = || Err(WorkspaceError::new("config.fetch", "offline"));
         let releases = Releases { tags: &offline, bundle: &bundle, archive: &none };
-        assert_eq!(compatible(&releases, 3).unwrap_err().code, "config.fetch");
+        assert_eq!(compatible(&releases, 3, &parts).unwrap_err().code, "config.fetch");
         let only_newer = || Ok(vec!["v99.0.0".to_string()]);
         let releases = Releases { tags: &only_newer, bundle: &bundle, archive: &none };
-        let refused = compatible(&releases, 3).unwrap_err();
+        let refused = compatible(&releases, 3, &parts).unwrap_err();
         assert_eq!(refused.code, "config.no_release");
-        assert!(refused.detail.contains("needs RingFrame 99.0.0"), "{}", refused.detail);
+        assert!(refused.detail.contains("tool.files/2"), "{}", refused.detail);
 
         // The newest it runs with is found without reading the older releases.
         let many = || Ok((0..12).rev().map(|i| format!("v9.0.{i}")).collect());
@@ -1029,7 +1034,7 @@ mod tests {
             bundle("v9.0.0")
         };
         let releases = Releases { tags: &many, bundle: &counted, archive: &none };
-        assert_eq!(compatible(&releases, 1).unwrap(), ["v9.0.11"]);
+        assert_eq!(compatible(&releases, 1, &parts).unwrap(), ["v9.0.11"]);
         assert_eq!(read.borrow().len(), 1, "one bundle read: {:?}", read.borrow());
     }
 
@@ -1040,7 +1045,7 @@ mod tests {
         crate::testing::with_config_home(|home| {
             let good = release_archive(home, "v9.0.0");
             let tags = || Ok(vec!["v9.0.1".into(), "v9.0.0".into()]);
-            let bundle = |_: &str| Ok(b"schema = \"ringframe.bundle/2\"\n".to_vec());
+            let bundle = |_: &str| Ok(TOOL_BUNDLE.as_bytes().to_vec());
             // v9.0.1 says it is readable, but its files are of another era once unpacked.
             let bad = {
                 let tree = home.join("bad");
@@ -1051,6 +1056,7 @@ mod tests {
                     std::fs::write(f.path(), text.replace(PROFILE_SCHEMA, "ringframe.profile/9"))
                         .unwrap();
                 }
+                std::fs::write(cfg.parent().unwrap().join("bundle.toml"), TOOL_BUNDLE).unwrap();
                 std::fs::create_dir_all(tree.join("fab7-v9.0.1/products/tool/files")).unwrap();
                 let archive = home.join("bad.tar.gz");
                 assert!(
@@ -1071,15 +1077,26 @@ mod tests {
             let files = home.join("tool-home/files");
             let later = home.join("tool-home/later");
             let parts = [
-                Part { from: "tool/files".into(), to: files.clone(), optional: false },
-                Part { from: "tool/later".into(), to: later.clone(), optional: true },
+                Part {
+                    from: "tool/files".into(),
+                    to: files.clone(),
+                    optional: false,
+                    schema: "tool.files/1".into(),
+                },
+                Part {
+                    from: "tool/later".into(),
+                    to: later.clone(),
+                    optional: true,
+                    schema: "tool.later/1".into(),
+                },
             ];
             let out = install_from(None, &parts, &releases, &|_| {}).unwrap();
             assert_eq!(out["revision"], "v9.0.0");
             let installed: Vec<_> = std::fs::read_dir(&later).unwrap().flatten().collect();
-            assert_eq!(installed.len(), 1, "an optional part it lacks is installed empty");
+            assert_eq!(installed.len(), 2, "an optional part it lacks is installed empty");
             assert_eq!(std::fs::read_to_string(later.join(".revision")).unwrap(), "v9.0.0\n");
             assert_eq!(std::fs::read_to_string(files.join("codex.toml")).unwrap(), "# v9.0.0\n");
+            assert_eq!(std::fs::read_to_string(files.join(".schema")).unwrap(), "tool.files/1\n");
             for dir in [crate::config::config_dir(), files.clone()] {
                 assert_eq!(std::fs::read_to_string(dir.join(".revision")).unwrap(), "v9.0.0\n");
             }

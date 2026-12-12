@@ -1,25 +1,31 @@
 //! fab7's release as one unit: RingFrame's configuration and Weft's harness and tool files,
 //! installed together from one tag, each recording it in `.revision`.
 //!
-//! Weft runs with the newest fab7 release it can read, not the one its archive came with:
-//! a fab7 release names the oldest Weft it needs, and [`NEEDS`] is the oldest fab7 this Weft
-//! runs with. At start, a home this Weft cannot run with takes the newest compatible release
-//! from the network, and only a home with nothing in it falls back to the archive's copy.
+//! Weft runs with the newest fab7 release whose files it reads, by schema, never by version: a
+//! release's `bundle.toml` names each part's schema (`[parts]`), and [`SCHEMAS`] are the ones this
+//! Weft reads. At start, a home this Weft cannot read takes the newest release it reads from the
+//! network, and only a home with nothing in it falls back to the archive's copy.
 
 use std::path::{Path, PathBuf};
 
-/// The oldest fab7 release this Weft runs with: its harness files say what this Weft reads.
-pub const NEEDS: &str = "0.8.2";
+/// Each part of a fab7 release Weft takes, where it goes under `~/.fab7/weft/`, whether a release
+/// may lack it, and the schema this Weft reads its files as.
+pub const SCHEMAS: [(&str, bool, &str); 3] = [
+    ("harnesses", false, "weft.harnesses/1"),
+    ("tools", false, "weft.tools/1"),
+    ("weaves", true, "weft.weaves/1"),
+];
 
 /// Weft's parts of a fab7 release, and where they go under `home`: the weave templates are
 /// optional, so a release without them installs none.
 pub fn parts(home: &Path) -> Vec<ringframe::api::Part> {
-    [("harnesses", false), ("tools", false), ("weaves", true)]
+    SCHEMAS
         .into_iter()
-        .map(|(name, optional)| ringframe::api::Part {
+        .map(|(name, optional, schema)| ringframe::api::Part {
             from: format!("weft/{name}"),
             to: home.join(".fab7/weft").join(name),
             optional,
+            schema: schema.to_string(),
         })
         .collect()
 }
@@ -28,26 +34,15 @@ fn read(dir: &Path, file: &str) -> Option<String> {
     std::fs::read_to_string(dir.join(file)).ok().map(|s| s.trim().to_string())
 }
 
-/// The release a revision names: `v0.8.0`, or `bundled v0.8.0` for the archive's copy.
-fn version_of(revision: &str) -> Option<&str> {
-    revision.strip_prefix("bundled ").unwrap_or(revision).strip_prefix('v')
-}
-
 /// Whether this Weft runs with what `home` holds: RingFrame's configuration and Weft's files
-/// from one release, no older than [`NEEDS`], needing no newer Weft. A configuration installed
-/// from a checkout (`local`, as Weft Local's) is the person's own and is run with.
+/// from one release (or one checkout, `local`), each part of the schema this Weft reads.
 pub fn runs_with(home: &Path) -> bool {
     let config = home.join(".fab7/rf/config");
     let Some(revision) = read(&config, ".revision") else { return false };
-    if revision == "local" {
-        return home.join(".fab7/weft/harnesses").is_dir();
-    }
-    let together =
-        parts(home).iter().all(|p| read(&p.to, ".revision").as_deref() == Some(&revision));
-    let new_enough = version_of(&revision).is_some_and(|v| !weft_core::sync::older(v, NEEDS));
-    let needs_newer = read(&config, ".requires")
-        .is_some_and(|need| weft_core::sync::older(env!("CARGO_PKG_VERSION"), &need));
-    together && new_enough && !needs_newer
+    parts(home).iter().all(|p| {
+        read(&p.to, ".revision").as_deref() == Some(&revision)
+            && read(&p.to, ".schema").as_deref() == Some(&p.schema)
+    })
 }
 
 /// Install the newest fab7 release this Weft runs with, whole.
@@ -102,10 +97,11 @@ pub fn bundled_beside(exe: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    /// A home with the configuration at `config` and each of Weft's parts at `weft`, of `schema`.
     fn home_with(
         config: Option<&str>,
         weft: Option<&str>,
-        requires: Option<&str>,
+        schema: &dyn Fn(&str) -> String,
     ) -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
         let rf = home.path().join(".fab7/rf/config");
@@ -113,41 +109,37 @@ mod tests {
         if let Some(r) = config {
             std::fs::write(rf.join(".revision"), format!("{r}\n")).unwrap();
         }
-        if let Some(need) = requires {
-            std::fs::write(rf.join(".requires"), format!("{need}\n")).unwrap();
-        }
         for p in parts(home.path()) {
             std::fs::create_dir_all(&p.to).unwrap();
             if let Some(r) = weft {
                 std::fs::write(p.to.join(".revision"), format!("{r}\n")).unwrap();
+                std::fs::write(p.to.join(".schema"), format!("{}\n", schema(&p.schema))).unwrap();
             }
         }
         home
     }
 
     #[test]
-    fn this_weft_runs_with_one_release_new_enough_and_needing_no_newer_weft() {
-        let v = format!("v{NEEDS}");
-        assert!(runs_with(home_with(Some(&v), Some(&v), None).path()));
-        assert!(runs_with(
-            home_with(Some(&format!("bundled {v}")), Some(&format!("bundled {v}")), None).path()
-        ));
-        assert!(runs_with(home_with(Some("local"), None, None).path()), "Weft Local's own");
-        assert!(!runs_with(home_with(None, None, None).path()), "nothing installed");
-        assert!(!runs_with(home_with(Some("v0.7.1"), Some("v0.7.1"), None).path()), "too old");
-        assert!(!runs_with(home_with(Some(&v), None, None).path()), "Weft's files from no release");
-        assert!(!runs_with(home_with(Some(&v), Some("v0.7.1"), None).path()), "not together");
-        assert!(
-            !runs_with(home_with(Some(&v), Some(&v), Some("99.0.0")).path()),
-            "needs a newer Weft"
-        );
+    fn this_weft_runs_with_one_release_of_the_schemas_it_reads() {
+        let same = |s: &str| s.to_string();
+        let v = "v0.8.3";
+        assert!(runs_with(home_with(Some(v), Some(v), &same).path()));
+        assert!(runs_with(home_with(Some("v0.0.1"), Some("v0.0.1"), &same).path()), "any version");
+        let bundled = format!("bundled {v}");
+        assert!(runs_with(home_with(Some(&bundled), Some(&bundled), &same).path()));
+        assert!(runs_with(home_with(Some("local"), Some("local"), &same).path()), "a checkout's");
+        assert!(!runs_with(home_with(None, None, &same).path()), "nothing installed");
+        assert!(!runs_with(home_with(Some(v), None, &same).path()), "Weft's files from no release");
+        assert!(!runs_with(home_with(Some(v), Some("v0.8.2"), &same).path()), "not together");
+        let other = |s: &str| s.replace("/1", "/2");
+        assert!(!runs_with(home_with(Some(v), Some(v), &other).path()), "a schema it cannot read");
     }
 
     #[test]
     fn files_apart_from_the_configuration_are_behind() {
-        let v = format!("v{NEEDS}");
-        assert!(!apart(home_with(Some(&v), Some(&v), None).path()));
-        assert!(apart(home_with(Some("v9.9.9"), Some(&v), None).path()));
-        assert!(!apart(home_with(Some("local"), None, None).path()));
+        let same = |s: &str| s.to_string();
+        let v = "v0.8.3";
+        assert!(!apart(home_with(Some(v), Some(v), &same).path()));
+        assert!(apart(home_with(Some("v9.9.9"), Some(v), &same).path()));
     }
 }

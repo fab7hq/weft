@@ -127,13 +127,14 @@ fn first_readable(
 
 fn ask_check() -> Result<serde_json::Value, String> {
     // RingFrame says why, in its own words: the reason is the person's to read.
-    let mut check = ringframe::api::config_check().map_err(|e| match e {
-        ringframe::api::Error::Refused { detail, .. } => detail,
-        other => other.to_string(),
-    })?;
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    let mut check =
+        ringframe::api::config_check(&crate::fab7::parts(&home)).map_err(|e| match e {
+            ringframe::api::Error::Refused { detail, .. } => detail,
+            other => other.to_string(),
+        })?;
     // Weft's files from another release than the configuration are behind too: Update
     // installs the release whole.
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
     if crate::fab7::apart(&home) {
         check["behind"] = serde_json::Value::Bool(true);
     }

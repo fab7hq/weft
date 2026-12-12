@@ -143,9 +143,10 @@ pub fn catalogs(overrides: &Overrides) -> Result<Value, Error> {
               "judges": tasks::judges(deny.as_ref())}))
 }
 
-/// What `sync --check` says: the configuration installed against the latest.
-pub fn config_check() -> Result<Value, Error> {
-    crate::workspace::check_config().map_err(workspace_error)
+/// What `sync --check` says: the configuration installed against the latest release whose
+/// `parts` the caller reads too.
+pub fn config_check(parts: &[Part]) -> Result<Value, Error> {
+    crate::workspace::check_config(parts).map_err(workspace_error)
 }
 
 /// Install the latest configuration, as `sync` does.
