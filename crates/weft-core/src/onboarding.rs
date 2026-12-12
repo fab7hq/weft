@@ -306,34 +306,26 @@ pub fn steps(
         Step::new(&h.program, &words)
     };
     let mut out = Vec::new();
-    match state {
-        Readiness::Missing(gap @ (Gap::Marketplace | Gap::Plugin)) => {
-            if let (Gap::Marketplace, Some(add)) = (gap, &h.add_marketplace) {
-                // A plugin of the same name installed some other way is taken
-                // out before ours goes in, or the harness would run both.
-                if h.install_plugin.is_some() {
-                    out.extend(h.uninstall_plugin.iter().map(|u| at(u).may_fail()));
-                }
-                // A harness that already has the marketplace refuses to add it
-                // again; its install is what says whether it is there.
-                let add = at(add);
-                out.push(if h.install_plugin.is_some() { add.may_fail() } else { add });
-            }
-            out.extend(h.install_plugin.iter().map(|i| at(i)));
+    let missing = matches!(state, Readiness::Missing(Gap::Marketplace | Gap::Plugin));
+    let old = matches!(state, Readiness::Ready) && behind(have, latest);
+    match &h.install_plugin {
+        // The release's plugin goes in from the release's marketplace: ours installed another
+        // way, or a marketplace of the same name from another source, is taken out first, or
+        // the harness would keep it beside the release's or refuse to add it. Nothing there to
+        // take out is no failure, and an add the harness refuses lets its install say.
+        Some(install) if missing || (old && pinned(h)) => {
+            out.extend(h.uninstall_plugin.iter().map(|u| at(u).may_fail()));
+            out.extend(h.remove_marketplace.iter().map(|r| at(r).may_fail()));
+            out.extend(h.add_marketplace.iter().map(|a| at(a).may_fail()));
+            out.push(at(install));
         }
-        Readiness::Ready if behind(have, latest) && pinned(h) => {
-            if let Some(install) = &h.install_plugin {
-                out.extend(h.uninstall_plugin.iter().map(|u| at(u).may_fail()));
-                out.extend(h.remove_marketplace.iter().map(|r| at(r).may_fail()));
-                out.extend(h.add_marketplace.iter().map(|a| at(a)));
-                out.push(at(install));
-            }
+        // A file that adds the marketplace and names no install.
+        None if matches!(state, Readiness::Missing(Gap::Marketplace)) => {
+            out.extend(h.add_marketplace.iter().map(|a| at(a)));
         }
-        Readiness::Ready if behind(have, latest) => {
+        _ if old => {
             if let Some(update) = &h.update_plugin {
-                if let Some(refresh) = &h.update_marketplace {
-                    out.push(at(refresh));
-                }
+                out.extend(h.update_marketplace.iter().map(|r| at(r)));
                 out.push(at(update));
             }
         }
@@ -472,9 +464,8 @@ mod tests {
 
     /// A harness is set up and updated by its own commands, each at the fab7 release Weft runs
     /// with: Claude Code, Codex and Grok through a marketplace pinned to it, Antigravity by
-    /// installing straight from it. A plugin of ours installed without the marketplace is taken
-    /// out first. A plugin behind moves to the release by being taken out and installed again
-    /// there.
+    /// installing straight from it. Setting up or moving to the release takes out what is there
+    /// of ours first, the plugin and the marketplace, then installs the release's.
     #[test]
     fn a_harness_is_set_up_or_updated_by_its_own_commands() {
         let claude = harness("claude-code");
@@ -491,14 +482,15 @@ mod tests {
             )),
             [
                 "claude plugin uninstall rf@fab7",
+                "claude plugin marketplace remove fab7",
                 "claude plugin marketplace add fab7hq/fab7@v0.8.0",
                 "claude plugin install rf@fab7 --scope user"
             ]
         );
         let first = steps(&claude, Readiness::Missing(Gap::Marketplace), None, None, None);
-        assert!(first[0].may_fail, "nothing to take out is no failure");
+        assert!(first[0].may_fail && first[1].may_fail, "nothing to take out is no failure");
         assert_eq!(
-            lines(&first)[1],
+            lines(&first)[2],
             "claude plugin marketplace add fab7hq/fab7@main",
             "no release known: the default branch"
         );
@@ -513,7 +505,7 @@ mod tests {
             ],
             "behind: taken out, then added at the release"
         );
-        assert!(moved[0].may_fail && moved[1].may_fail && !moved[2].may_fail);
+        assert!(moved[..3].iter().all(|s| s.may_fail) && !moved[3].may_fail, "its install says");
         assert_eq!(
             lines(&steps(
                 &harness("codex"),
@@ -553,6 +545,7 @@ mod tests {
                 Some("v0.8.0")
             )),
             [
+                "agy plugin uninstall rf",
                 "agy plugin install https://github.com/fab7hq/fab7/tree/v0.8.0/products/ringframe/plugins/antigravity"
             ],
             "no marketplace to add: the repository, at the plugin's path"
@@ -611,7 +604,7 @@ mod tests {
         let both = steps(&claude, Readiness::Missing(Gap::Marketplace), None, None, None);
         assert_eq!(
             both.iter().map(|s| s.may_fail).collect::<Vec<_>>(),
-            [true, true, false],
+            [true, true, true, false],
             "an add that fails because the marketplace is there does not stop its install"
         );
     }
