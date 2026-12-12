@@ -1178,12 +1178,18 @@ fn with_a_release(home: &Path) {
     let config = home.join(".fab7/rf/config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join(".revision"), "local\n").unwrap();
+    // Each of Weft's parts from the same checkout, of the schema it reads.
+    for part in weftd::fab7::parts(home) {
+        std::fs::create_dir_all(&part.to).unwrap();
+        std::fs::write(part.to.join(".revision"), "local\n").unwrap();
+        std::fs::write(part.to.join(".schema"), format!("{}\n", part.schema)).unwrap();
+    }
     let harnesses = home.join(".fab7/weft/harnesses");
-    std::fs::create_dir_all(&harnesses).unwrap();
     for entry in std::fs::read_dir(fixtures.join("weft-core/tests/fixtures/harnesses")).unwrap() {
         let entry = entry.unwrap();
         std::fs::copy(entry.path(), harnesses.join(entry.file_name())).unwrap();
     }
+    assert!(weftd::fab7::runs_with(home), "a home this Weft runs with, so no download");
 }
 
 fn listed(home: &Path) -> Vec<PathBuf> {
