@@ -199,7 +199,7 @@ fn working(props: &SheetProps, name: &str, title: &str, state: Option<&State>) -
 }
 
 /// A step that failed, under its row: what it printed last, as it printed
-/// it, or why its update failed, until it is run again.
+/// it, or why its update failed, until it is run again or the app is ready.
 fn failed(props: &SheetProps, name: &str, state: Option<&State>) -> Option<Element> {
     let under = |e: Element| {
         div()
@@ -222,6 +222,7 @@ fn failed(props: &SheetProps, name: &str, state: Option<&State>) -> Option<Eleme
                 .style("white-space", "pre")
                 .text(said.clone()),
         )),
+        Some(State::Ready { .. }) => None,
         _ => props.machine_job("update", Some(name)).and_then(super::updates::job_failed),
     }
 }

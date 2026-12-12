@@ -271,6 +271,32 @@ fn setup_row(name: &str, title: &str, state: SetupState) -> SetupRow {
     SetupRow { name: name.into(), title: title.into(), program: name.into(), state, version: None }
 }
 
+/// An agent app's failed update says why under its row while the app is not
+/// ready, and nothing once it reads ready.
+#[test]
+fn a_failed_update_is_said_until_its_app_reads_ready() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    let view = |state| SetupView {
+        rows: vec![setup_row("antigravity", "Antigravity", state)],
+        ..Default::default()
+    };
+    app.clients[0].setup = Some(view(SetupState::NotSetUp));
+    app.active_sheet = Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
+    wire.event(Event::Progress {
+        job: job(json!({"id": "job_a", "kind": "update", "on": {"harness": "antigravity"},
+                        "steps": [], "age_ms": 1, "end": {"ok": false, "why": "directory not empty"}})),
+    });
+    pumped(&mut app, |a| a.clients[0].jobs.len() == 1);
+    let row =
+        |app: &mut WeftDesktopApp| app.render().find_layer("job failed").map(|e| e.all_text());
+    assert!(
+        row(&mut app).is_some_and(|t| t.contains("directory not empty")),
+        "said while not set up"
+    );
+    app.clients[0].setup = Some(view(SetupState::Ready { version: None }));
+    assert_eq!(row(&mut app), None, "ready: nothing failed to say");
+}
+
 /// Updates: RingFrame's steps on one line, Sense's MB counted; Agent apps:
 /// a harness's step of three; a failed update says why until run again.
 #[test]
