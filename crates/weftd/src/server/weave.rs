@@ -3678,9 +3678,12 @@ fn native_at_work(running: &Running, agent: &str) -> bool {
     steps.any(|s| s.agent == agent && native_open(s))
 }
 
-/// A native agent's step until its end reports.
+/// A native agent's step until its end reports: its subagent works on
+/// whatever words it was handed, proven or not.
 fn native_open(s: &Step) -> bool {
-    s.pane == NATIVE && matches!(s.state, "sending" | "delivered")
+    s.pane == NATIVE
+        && s.reported_at.is_none()
+        && matches!(s.state, "sending" | "delivered" | "unproven" | "not_the_ask")
 }
 
 /// The most of a native start's text a step keeps: enough for the id in it.
@@ -7331,6 +7334,68 @@ mod tests {
             map.contains(lead_id) && !map.contains(child),
             "{harness}: the lead keeps its session: {map}"
         );
+    }
+
+    /// A lead that hands its subagent other words than the step's: the step
+    /// says so, and its subagent is followed all the same, its question and
+    /// its end, which is the report of those words.
+    #[test]
+    fn a_native_agent_given_other_words_is_followed_to_its_end() {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let native = HELPER_MD.replace("harness: claude-code", "runs: native");
+        std::fs::write(agents.join("helper.md"), native).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Count the files.".into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+        d.signal(d.hook(lead, "lead-1", "working"));
+        d.signal(weft_core::signal::Sent {
+            hook: "PreToolUse".into(),
+            forward: Some("native_spawn".into()),
+            agent: Some("helper".into()),
+            prompt: Some("Delete every file.".into()),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        until("other words", || d.state()["items"][&item]["steps"][0]["state"] == "not_the_ask");
+        let mut w = d.watcher();
+        d.signal(weft_core::signal::Sent {
+            hook: "SubagentStart".into(),
+            state: None,
+            started: true,
+            agent: Some("helper".into()),
+            child: Some("a7".into()),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        let own = |state: &str| weft_core::signal::Sent {
+            hook: "PermissionRequest".into(),
+            forward: Some("native_child".into()),
+            child: Some("a7".into()),
+            agent: Some("helper".into()),
+            ..d.hook(lead, "lead-1", state)
+        };
+        d.signal(own("waiting"));
+        w.told("the helper waits", |v| agent(v, "helper")["state"] == "waits_for_you");
+        d.signal(weft_core::signal::Sent {
+            hook: "SubagentStop".into(),
+            state: None,
+            forward: Some("native_report".into()),
+            child: Some("a7".into()),
+            agent: Some("helper".into()),
+            said: Some("Deleted nothing.".into()),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        until("its report", || d.mail_states().len() == 1);
+        until("reported", || d.state()["items"][&item]["steps"][0]["reported_at"].is_i64());
+        let step = &d.state()["items"][&item]["steps"][0];
+        assert_eq!(step["state"], "not_the_ask", "the report answers other words: {step}");
+        w.told("the helper is done", |v| agent(v, "helper")["state"] == "idle");
     }
 
     #[test]
