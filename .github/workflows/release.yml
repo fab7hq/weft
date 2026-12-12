@@ -12,6 +12,10 @@ on:
 # `install.sh` downloads what this publishes. Nothing is built on a user's
 # machine, so a platform missing here is a platform nobody can install on.
 #
+# A release is its tag: `git tag -a vX.Y.Z -F <notes>` on a commit whose CI is
+# green, then `git push origin vX.Y.Z`. The tag's message is the release's notes;
+# all three platforms built, it is published as the latest, and the tap follows.
+#
 # What ships is built from the tag itself, with no cache from another run,
 # every action pinned to a commit, and a provenance attestation for each
 # archive (`gh attestation verify <archive> --repo fab7hq/weft`). Only the job
@@ -155,15 +159,33 @@ jobs:
             fab7-*.tar.gz
             install.sh
       # `weft update` and the README run this release's own install.sh, never
-      # main's. The release is made by hand, as a draft with its notes, by
-      # the account that pushed the tag; this only uploads into it, so no
-      # release is ever the workflow's own. Without one it fails.
-      - name: Upload into the release
+      # main's. The notes are the annotated tag's message, written by whoever
+      # tagged; a tag without one is refused, as it says nothing of the release.
+      # Run again on a release that exists, its files are replaced.
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft >/dev/null ||
-              { echo "no release $TAG: make it first with gh release create $TAG --draft"; exit 1; }
-          gh release upload "$TAG" fab7-*.tar.gz fab7-*.tar.gz.sha256 install.sh \
-              --repo "$GITHUB_REPOSITORY" --clobber
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG")
+          [ "$(echo "$ref" | jq -r .object.type)" = tag ] ||
+              { echo "$TAG has no notes: tag it with git tag -a $TAG -F <notes>"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$(echo "$ref" | jq -r .object.sha)" \
+              --jq .message > notes.md
+          files=(fab7-*.tar.gz fab7-*.tar.gz.sha256 install.sh)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+              gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          else
+              gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag \
+                  --title "$TAG" --notes-file notes.md --latest
+          fi
+
+  # A release this workflow publishes starts no other workflow, so the tap is
+  # called from here.
+  tap:
+    needs: publish
+    uses: ./.github/workflows/tap.yml
+    with:
+      tag: ${{ github.event.inputs.tag || github.ref_name }}
+    secrets: inherit
