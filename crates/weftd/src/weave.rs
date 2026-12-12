@@ -22,7 +22,8 @@ const ANSWER_WAIT: Duration = Duration::from_secs(120);
 pub fn run(args: &[String], at: &Where, here: &Path, out: &mut impl Write) -> i32 {
     let answer = parse(args, here).and_then(|verb| {
         let pane = at.pane.as_deref().and_then(|p| p.parse().ok());
-        call(&at.socket, Call::Weave { pane, token: at.token.clone(), verb })
+        let session = shared_session(&at.harnesses);
+        call(&at.socket, Call::Weave { pane, token: at.token.clone(), session, verb })
     });
     let (code, said) = match answer {
         Ok(v) => (0, v),
@@ -41,6 +42,28 @@ const USAGE: &str = "weft ask <agent> [--from SRC] [--after ITEM [--build PLAN]]
 
 /// The words that start a weave's verb, as `weft <verb>`.
 const VERBS: [&str; 6] = ["ask", "unask", "wake", "unwake", "ready", "weave"];
+
+/// The session this verb runs for, by the variable its harness file's
+/// `session_env` names, when it runs under that harness's shared server:
+/// there `$WEFT_PANE` is the pane that started the server, whichever agent
+/// runs it. weftd checks the server for itself.
+fn shared_session(harnesses: &Path) -> Option<String> {
+    let files = std::fs::read_dir(harnesses).ok()?.flatten();
+    files.filter(|f| f.path().extension().is_some_and(|e| e == "toml")).find_map(|f| {
+        let table: toml::Table = std::fs::read_to_string(f.path()).ok()?.parse().ok()?;
+        let var = table.get("session_env")?.as_str()?;
+        let session = std::env::var(var).ok().filter(|s| !s.is_empty())?;
+        let program = table.get("program")?.as_str()?;
+        let server: Vec<String> = table
+            .get("server_args")?
+            .as_array()?
+            .iter()
+            .filter_map(|w| w.as_str().map(String::from))
+            .collect();
+        let held = crate::process::harness(program, &server);
+        (held == crate::process::Holder::Server).then_some(session)
+    })
+}
 
 /// Whether `weft <word>` is one of a weave's verbs.
 pub fn is_verb(word: &str) -> bool {

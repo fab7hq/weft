@@ -156,7 +156,7 @@ pub fn allowed(call: &Call) -> bool {
                 || NOTICE_ACTS.contains(&act.as_str())
         }
         // The person's weave verbs, never as a pane: a lead's are its own.
-        Call::Weave { pane: None, token: None, verb } => persons_verb(verb),
+        Call::Weave { pane: None, token: None, session: None, verb } => persons_verb(verb),
         // A device may send anyway only after weft remote said its agent is
         // not ready (protocol.rs).
         Call::Resolve { .. } => true,
@@ -290,6 +290,7 @@ mod tests {
             Call::Weave {
                 pane: None,
                 token: None,
+                session: None,
                 verb: weft_proto::WeaveVerb::Ask {
                     agent: "a".into(),
                     from: None,
@@ -301,6 +302,7 @@ mod tests {
             Call::Weave {
                 pane: Some(1),
                 token: Some("t".into()),
+                session: None,
                 verb: weft_proto::WeaveVerb::Stop { folder: "/p".into(), name: "w".into() },
             },
             Call::Act {
@@ -320,6 +322,7 @@ mod tests {
             Call::Weave {
                 pane: None,
                 token: None,
+                session: None,
                 verb: weft_proto::WeaveVerb::Save {
                     folder: "/p".into(),
                     name: "w".into(),

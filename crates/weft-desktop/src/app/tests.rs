@@ -141,6 +141,7 @@ fn sample_harnesses() -> Harnesses {
         listen: None,
         resume_joins: false,
         server_args: Vec::new(),
+        session_env: None,
         window_title: None,
         conversation: None,
         eval: None,

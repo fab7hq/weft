@@ -277,8 +277,24 @@ impl Session {
         (client, call_id): (u64, u64),
         pane: Option<u32>,
         token: Option<String>,
+        session: Option<String>,
         verb: WeaveVerb,
     ) -> Answer {
+        // Under a harness's shared server the pane and token are those of
+        // the pane that started it, whichever agent runs the verb: its
+        // session, once the kernel shows the caller is under that server,
+        // says which pane it is.
+        let caller = self.clients.sinks.get(&client).and_then(crate::process::peer);
+        let under = |h: &weft_core::harness::Harness| {
+            caller.is_some_and(|pid| {
+                crate::process::holder_of(pid, &h.program, &h.server_args)
+                    == crate::process::Holder::Server
+            })
+        };
+        let (pane, token) = match session.as_deref().and_then(|s| self.pane_of_session(s, under)) {
+            Some((pane, token)) => (Some(pane), Some(token)),
+            None => (pane, token),
+        };
         let lead = self.lead_of(pane, token.as_deref());
         match (verb, lead) {
             (WeaveVerb::Start { folder, name }, _) => {
@@ -3009,6 +3025,22 @@ impl Session {
         over
     }
 
+    /// The live pane holding `session`, and its token, when its harness
+    /// has a shared server and `under` finds the caller under it.
+    fn pane_of_session(
+        &self,
+        session: &str,
+        under: impl Fn(&weft_core::harness::Harness) -> bool,
+    ) -> Option<(u32, String)> {
+        self.projects.iter().filter(|p| !p.closed).find_map(|p| {
+            let holds =
+                |s: &&super::Slot| s.map.session.as_ref().is_some_and(|b| b.session == session);
+            let s = p.panes.iter().find(holds)?;
+            let h = p.harnesses.find(&s.map.harness).filter(|h| !h.server_args.is_empty())?;
+            under(h).then(|| (s.map.pane, s.token.clone()))
+        })
+    }
+
     /// The project and the weave this pane may run verbs for, with this
     /// pane's token, and whether it is the weave's lead: the agent of a team
     /// of one may run `ready` and `weave`.
@@ -4679,7 +4711,7 @@ mod tests {
         }
 
         fn verb(&mut self, verb: WeaveVerb) -> Result<serde_json::Value, String> {
-            self.call(Call::Weave { pane: None, token: None, verb })
+            self.call(Call::Weave { pane: None, token: None, session: None, verb })
         }
 
         fn folder(&self) -> String {
@@ -4726,7 +4758,7 @@ mod tests {
         /// The lead's verb, from its pane.
         fn lead_verb(&mut self, lead: u32, verb: WeaveVerb) -> Result<serde_json::Value, String> {
             let token = self.token(lead);
-            self.call(Call::Weave { pane: Some(lead), token: Some(token), verb })
+            self.call(Call::Weave { pane: Some(lead), token: Some(token), session: None, verb })
         }
 
         /// Each message's state, as `mail.jsonl` says last.
@@ -5065,7 +5097,8 @@ mod tests {
             text: TEAM_MD.into(),
             base: saved["hash"].as_str().map(str::to_string),
         };
-        let from_a_pane = d.call(Call::Weave { pane: Some(1), token: Some("t".into()), verb });
+        let from_a_pane =
+            d.call(Call::Weave { pane: Some(1), token: Some("t".into()), session: None, verb });
         assert_eq!(from_a_pane, Err("not_a_person".into()));
         assert_eq!(std::fs::read_to_string(&team_md).unwrap(), mine);
     }
@@ -5335,7 +5368,7 @@ mod tests {
             text: "reply OK".into(),
             build: None,
         };
-        Call::Weave { pane, token, verb }
+        Call::Weave { pane, token, session: None, verb }
     }
 
     #[test]
@@ -6059,7 +6092,9 @@ mod tests {
             text: "Reply OK.".into(),
             build: None,
         };
-        let asked = d.call(Call::Weave { pane: Some(lead), token: Some(token), verb }).unwrap();
+        let asked = d
+            .call(Call::Weave { pane: Some(lead), token: Some(token), session: None, verb })
+            .unwrap();
         let step = asked["step"].as_str().unwrap().to_string();
         assert_eq!((&asked["item"], &asked["state"]), (&step.clone().into(), &"sent".into()));
 
@@ -6133,7 +6168,12 @@ mod tests {
                 text: "Reply OK.".into(),
                 build: None,
             };
-            d.call(Call::Weave { pane: Some(lead), token: Some(token.clone()), verb })
+            d.call(Call::Weave {
+                pane: Some(lead),
+                token: Some(token.clone()),
+                session: None,
+                verb,
+            })
         };
         assert_eq!(
             ask(&mut d, "checker", None),
@@ -6316,7 +6356,7 @@ mod tests {
                 build: None,
             };
             let token = Some(token.clone());
-            let asked = d.call(Call::Weave { pane: Some(lead), token, verb });
+            let asked = d.call(Call::Weave { pane: Some(lead), token, session: None, verb });
             assert_eq!(asked, Err("unknown_agent".into()), "{agent}: the lead takes no steps");
         }
     }
@@ -6695,6 +6735,7 @@ mod tests {
             let call = Call::Weave {
                 pane: Some(lead),
                 token: Some(token.clone()),
+                session: None,
                 verb: ask(Some(item.clone())),
             };
             weft_proto::send(&mut d.writer, &Line::Call { id, call }.encode()).unwrap();
@@ -7656,6 +7697,7 @@ mod tests {
         let again = d.call(Call::Weave {
             pane: Some(lead),
             token: Some(d.token(lead)),
+            session: None,
             verb: ask(Some(item.clone()), "Plan more."),
         });
         assert_eq!(again.unwrap()["state"], "sent");
@@ -7830,7 +7872,12 @@ mod tests {
             auto_coach,
         };
         let token = Some(d.token(lead));
-        let from_pane = Call::Weave { pane: Some(lead), token, verb: settings(Some(true), None) };
+        let from_pane = Call::Weave {
+            pane: Some(lead),
+            token,
+            session: None,
+            verb: settings(Some(true), None),
+        };
         assert_eq!(d.call(from_pane), Err("not_a_person".into()));
         let saved = d.verb(settings(Some(true), Some(true))).unwrap();
         assert_eq!(saved["saved"], true, "{saved}");
@@ -8851,7 +8898,12 @@ mod tests {
         );
         let token = d.token(pane);
         let from_pane = |d: &mut Daemon, verb: WeaveVerb| {
-            d.call(Call::Weave { pane: Some(pane), token: Some(token.clone()), verb })
+            d.call(Call::Weave {
+                pane: Some(pane),
+                token: Some(token.clone()),
+                session: None,
+                verb,
+            })
         };
         assert_eq!(
             from_pane(&mut d, WeaveVerb::Making).unwrap(),
@@ -8972,8 +9024,12 @@ mod tests {
         let two_words = HELPER_MD.replace("Answer in one word.", "Answer in two words.");
 
         let pane = make(&mut d, Some("demo"));
-        let call =
-            Call::Weave { pane: Some(pane), token: Some(d.token(pane)), verb: WeaveVerb::Making };
+        let call = Call::Weave {
+            pane: Some(pane),
+            token: Some(d.token(pane)),
+            session: None,
+            verb: WeaveVerb::Making,
+        };
         assert_eq!(d.call(call).unwrap(), serde_json::json!({"kind": "change", "weave": "demo"}));
         // A watcher that reads nothing for long is let go: one for each wait.
         let mut w = d.watcher();

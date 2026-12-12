@@ -82,6 +82,55 @@ pub fn harness(program: &str, server: &[String]) -> Holder {
     walk(std::os::unix::process::parent_id(), program, server, &info)
 }
 
+/// What holds the process `pid` runs for: the caller of a `weft` verb, as
+/// weftd finds it from its socket.
+pub fn holder_of(pid: u32, program: &str, server: &[String]) -> Holder {
+    walk(pid, program, server, &info)
+}
+
+/// The process at the other end of a local socket, as the kernel says: a
+/// caller cannot name another.
+#[cfg(target_os = "macos")]
+pub fn peer(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: `pid` is a `pid_t` of `len` bytes, all the kernel writes.
+    let ok = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&mut pid as *mut libc::pid_t).cast(),
+            &mut len,
+        )
+    };
+    (ok == 0 && pid > 0).then_some(pid as u32)
+}
+
+#[cfg(target_os = "linux")]
+pub fn peer(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` is a zeroed `ucred` of `len` bytes, all the kernel writes.
+    let ok = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    (ok == 0 && cred.pid > 0).then_some(cred.pid as u32)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn peer(_stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+    None
+}
+
 fn base(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -252,6 +301,12 @@ mod tests {
             walk(30, "codex", &[], &under_server),
             Holder::Session(Process { pid: 20, start: "20.1".into() })
         );
+    }
+
+    #[test]
+    fn a_socket_names_the_process_at_its_other_end() {
+        let (a, _b) = std::os::unix::net::UnixStream::pair().expect("a pair");
+        assert_eq!(peer(&a), Some(std::process::id()));
     }
 
     #[test]

@@ -466,7 +466,7 @@ impl Remote {
         if !crate::daemon::persons_verb(&verb) {
             return Err(("not_allowed", format!("{kind} is a lead's verb, never a device's")));
         }
-        let call = Call::Weave { pane: None, token: None, verb };
+        let call = Call::Weave { pane: None, token: None, session: None, verb };
         self.ask(at, call, conn, req, Carries::Weave)
     }
 

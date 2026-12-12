@@ -188,6 +188,23 @@ pub fn stub_harness_proving(dir: &Path, name: &str) -> weft_core::harness::Harne
     read
 }
 
+/// A stub harness as [`stub_harness_proving`], whose program also runs as
+/// its shared server (`sh ... app-server`), which names a command's session
+/// in `$<session_env>`; and its file's text, for `weft`'s own reading.
+pub fn stub_harness_serving(
+    dir: &Path,
+    name: &str,
+    session_env: &str,
+) -> (weft_core::harness::Harnesses, String) {
+    let file = format!("server_args = [\"app-server\"]\nsession_env = \"{session_env}\"\n")
+        + &stub_file(dir, "judge.sh", "Stub")
+        + "[signal]\nsession = \"session_id\"\nworkspace = \"cwd\"\nprompt = [\"said.text\"]\non = []\n";
+    let (read, unread) =
+        weft_core::harness::Harnesses::read(vec![(name.to_string(), file.clone())]);
+    assert!(unread.is_empty(), "the stub harness file reads: {unread:?}");
+    (read, file)
+}
+
 /// Stub harnesses, as [`stub_harness`], each titled with its name and run
 /// from its own script, `<dir>/judge-<name>.sh`.
 pub fn stub_harnesses(dir: &Path, names: &[&str]) -> weft_core::harness::Harnesses {

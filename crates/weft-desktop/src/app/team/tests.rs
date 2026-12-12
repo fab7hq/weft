@@ -102,7 +102,7 @@ fn layers<'a>(el: &'a Element, prefixes: &[&str]) -> Vec<&'a str> {
 fn weave_call(wire: &mut Wire) -> (u64, WeaveVerb) {
     loop {
         let (id, call) = wire.call();
-        if let Call::Weave { pane: None, token: None, verb } = call {
+        if let Call::Weave { pane: None, token: None, session: None, verb } = call {
             return (id, verb);
         }
     }

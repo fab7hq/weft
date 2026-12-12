@@ -1570,7 +1570,7 @@ impl ProjectClient {
             _ => ("other", None),
         };
         let then = Then::Weave { name: name.to_string(), verb: said, pane };
-        self.tell(Call::Weave { pane: None, token: None, verb }, then)
+        self.tell(Call::Weave { pane: None, token: None, session: None, verb }, then)
     }
 
     /// Eval the work `unit` names, read by `start` when the person picked a

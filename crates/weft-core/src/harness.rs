@@ -137,6 +137,11 @@ pub struct Harness {
     /// which holds every session and so is no session's process.
     #[serde(default)]
     pub server_args: Vec<String>,
+    /// The variable its shared server gives a command an agent runs, naming
+    /// that agent's session. The server's own `$WEFT_PANE` is the pane that
+    /// started it, so a `weft` verb run there is told apart by this.
+    #[serde(default)]
+    pub session_env: Option<String>,
     /// How its own transcript reads as a conversation (`[conversation]`).
     /// Without it, its conversation cannot be shown.
     #[serde(default)]
@@ -271,6 +276,7 @@ impl Harness {
             listen: crate::listen::Listen::of(&p["listen"]),
             resume_joins: p["resume_joins"].as_bool().unwrap_or(false),
             server_args: argv(&p["server_args"]).unwrap_or_default(),
+            session_env: text(&p["session_env"]),
             // A table that does not read (no `verified`) defines no harness.
             conversation: match &p["conversation"] {
                 Value::Null => None,

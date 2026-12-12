@@ -107,6 +107,7 @@ mod tests {
             listen: None,
             resume_joins: false,
             server_args: Vec::new(),
+            session_env: None,
             window_title: None,
         }
     }

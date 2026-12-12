@@ -3389,8 +3389,8 @@ impl Session {
             }
             // A client leaving is not the session ending. That is the point.
             // What it is done with is when its connection ends (`left`).
-            Call::Weave { pane, token, verb } => {
-                return Ok(self.weave((client, call_id), pane, token, verb));
+            Call::Weave { pane, token, session, verb } => {
+                return Ok(self.weave((client, call_id), pane, token, session, verb));
             }
             Call::Detach => {}
             Call::Update { version, program } => return Ok(self.update_to(version, program)),

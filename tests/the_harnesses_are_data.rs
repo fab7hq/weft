@@ -212,6 +212,7 @@ fn stream_words() -> Vec<String> {
         out.extend(l["socket"].as_str().map(String::from));
         out.extend(texts(&l["hello"]));
         out.extend(texts(&l["on"]));
+        out.extend(h["session_env"].as_str().map(String::from));
         out.extend(
             h["server_args"]
                 .as_array()

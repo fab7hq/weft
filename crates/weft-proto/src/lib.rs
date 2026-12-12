@@ -223,10 +223,14 @@ pub enum Call {
     Prepare,
     /// A weave's verb. A lead's verb names its pane and that pane's
     /// `$WEFT_PANE_TOKEN`, and needs no `project.open`; `start` and `stop`
-    /// name the folder they were run in.
+    /// name the folder they were run in. Run under a harness's shared
+    /// server, whose `$WEFT_PANE` is the pane that started it, it also names
+    /// the session the server says it runs for: weftd takes the pane holding
+    /// that session, once it finds the caller is under that server.
     Weave {
         pane: Option<u32>,
         token: Option<String>,
+        session: Option<String>,
         verb: WeaveVerb,
     },
     /// Leave, without stopping anything.
@@ -842,10 +846,13 @@ impl Call {
                 ("pending.resolve", p)
             }
             Call::EvalCancel { work } => ("eval.cancel", json!({"work": work})),
-            Call::Weave { pane, token, verb } => {
+            Call::Weave { pane, token, session, verb } => {
                 let mut p = verb.to_json();
                 p["pane"] = json!(pane);
                 p["token"] = json!(token);
+                if let Some(session) = session {
+                    p["session"] = json!(session);
+                }
                 ("weave", p)
             }
             Call::Detach => ("detach", json!({})),
@@ -953,6 +960,7 @@ impl Call {
             "weave" => Call::Weave {
                 pane: n("pane").map(|n| n as u32),
                 token: s("token"),
+                session: s("session"),
                 verb: WeaveVerb::of(p)?,
             },
             "detach" => Call::Detach,
@@ -1529,6 +1537,7 @@ mod tests {
             Call::Weave {
                 pane: Some(2),
                 token: Some("t0k".into()),
+                session: None,
                 verb: WeaveVerb::Ask {
                     agent: "helper".into(),
                     from: Some("board:601".into()),
@@ -1540,6 +1549,7 @@ mod tests {
             Call::Weave {
                 pane: Some(2),
                 token: Some("t0k".into()),
+                session: None,
                 verb: WeaveVerb::Ask {
                     agent: "helper".into(),
                     from: None,
@@ -1551,6 +1561,7 @@ mod tests {
             Call::Weave {
                 pane: Some(2),
                 token: Some("t0k".into()),
+                session: None,
                 verb: WeaveVerb::Ready {
                     item: "ask_1".into(),
                     text: "done".into(),
@@ -1560,11 +1571,13 @@ mod tests {
             Call::Weave {
                 pane: Some(2),
                 token: Some("t0k".into()),
+                session: None,
                 verb: WeaveVerb::Unask { step: "demo/q-1".into() },
             },
             Call::Weave {
                 pane: Some(3),
                 token: None,
+                session: None,
                 verb: WeaveVerb::Wake {
                     item: "ask_1".into(),
                     at: "15:00".into(),
@@ -1574,36 +1587,43 @@ mod tests {
             Call::Weave {
                 pane: Some(2),
                 token: Some("t0k".into()),
+                session: None,
                 verb: WeaveVerb::Learned { text: "pricer cites its source".into(), weft: false },
             },
             Call::Weave {
                 pane: Some(5),
                 token: Some("t0k".into()),
+                session: None,
                 verb: WeaveVerb::Coach { name: "research".into() },
             },
             Call::Weave {
                 pane: Some(2),
                 token: Some("t0k".into()),
+                session: None,
                 verb: WeaveVerb::State { item: None, step: Some("ask_2".into()) },
             },
             Call::Weave {
                 pane: None,
                 token: None,
+                session: None,
                 verb: WeaveVerb::Start { folder: "/home/me/work".into(), name: "delivery".into() },
             },
             Call::Weave {
                 pane: None,
                 token: None,
+                session: None,
                 verb: WeaveVerb::Stop { folder: "/home/me/work".into(), name: "delivery".into() },
             },
             Call::Weave {
                 pane: None,
                 token: None,
+                session: None,
                 verb: WeaveVerb::Check { folder: "/w".into(), name: "delivery".into() },
             },
             Call::Weave {
                 pane: None,
                 token: None,
+                session: None,
                 verb: WeaveVerb::New {
                     folder: "/w".into(),
                     name: "d".into(),
@@ -1615,6 +1635,7 @@ mod tests {
             Call::Weave {
                 pane: None,
                 token: None,
+                session: None,
                 verb: WeaveVerb::Save {
                     folder: "/w".into(),
                     name: "delivery".into(),
@@ -1626,6 +1647,7 @@ mod tests {
             Call::Weave {
                 pane: None,
                 token: None,
+                session: None,
                 verb: WeaveVerb::Save {
                     folder: "/w".into(),
                     name: "delivery".into(),
@@ -1637,26 +1659,41 @@ mod tests {
             Call::Weave {
                 pane: None,
                 token: None,
+                session: None,
                 verb: WeaveVerb::Make {
                     folder: "/w".into(),
                     harness: "codex".into(),
                     name: Some("delivery".into()),
                 },
             },
-            Call::Weave { pane: Some(4), token: Some("t".into()), verb: WeaveVerb::Making },
+            Call::Weave {
+                pane: Some(4),
+                token: Some("t".into()),
+                session: None,
+                verb: WeaveVerb::Making,
+            },
+            Call::Weave {
+                pane: Some(0),
+                token: Some("t".into()),
+                session: Some("th-1".into()),
+                verb: WeaveVerb::State { item: None, step: None },
+            },
             Call::Weave {
                 pane: None,
                 token: None,
+                session: None,
                 verb: WeaveVerb::Status { folder: "/w".into(), name: "delivery".into() },
             },
             Call::Weave {
                 pane: None,
                 token: None,
+                session: None,
                 verb: WeaveVerb::Apply { folder: "/w".into(), pane: 4 },
             },
             Call::Weave {
                 pane: None,
                 token: None,
+                session: None,
                 verb: WeaveVerb::Delete { folder: "/w".into(), name: "delivery".into() },
             },
             Call::RemoteView { view: json!({"state": "off"}) },
