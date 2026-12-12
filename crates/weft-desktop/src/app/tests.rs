@@ -1704,6 +1704,30 @@ fn a_project_connecting_asks_what_is_installed_while_no_link_knows() {
     assert_eq!(asked.count(), 0, "known already: not asked again");
 }
 
+/// An app's plugin is the machine's, whatever projects are open: Set up is
+/// asked once, through the link whose view is shown, never once per project.
+#[test]
+fn set_up_is_asked_of_the_machine_once_however_many_projects_are_open() {
+    let tmp = home_with(WeftState { open_projects: vec![weft()], ..Default::default() });
+    let mut app = WeftDesktopApp::new(tmp.path().to_path_buf(), "studio");
+    let mut wires = Vec::new();
+    for (i, root) in
+        [weft(), PathBuf::from("/tmp/other"), PathBuf::from("/tmp/third")].into_iter().enumerate()
+    {
+        let mut client = ProjectClient::disconnected(root, format!("p{i}"));
+        wires.push(Wire::on(&mut client));
+        app.clients.push(client);
+    }
+    let shown = app.clients.iter_mut().find(|c| c.name == "p1").unwrap();
+    shown.setup = Some(weft_core::onboarding::View::default());
+    app.dispatch(SheetAct::SetupRun("antigravity".into()));
+    let asked: Vec<usize> = wires
+        .iter_mut()
+        .map(|w| w.calls().into_iter().filter(|(_, c)| matches!(c, Call::Setup { .. })).count())
+        .collect();
+    assert_eq!(asked, [0, 1, 0], "once, through the link shown");
+}
+
 /// A new machine, no project open: Settings reads and writes through Weft's
 /// own link. Agent apps lists the machine's harness files, General its
 /// settings, Rules asks RingFrame, and a switch is written.

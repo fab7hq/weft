@@ -474,7 +474,9 @@ enum Wake {
     /// A harness answered what it has installed. Asked off the run loop,
     /// because asking costs a process and panes must not wait on it.
     Readiness {
-        project: usize,
+        /// The project asked for, or every project: what an app has is the
+        /// machine's.
+        project: Option<usize>,
         harness: String,
         state: weft_core::readiness::Readiness,
     },
@@ -654,6 +656,9 @@ pub struct Session {
     /// Handed harnesses through [`Session::serve_with`] are taken as set up
     /// for RingFrame without asking; in a world of its own, a test says so.
     assume_ready: bool,
+    /// What the machine's apps have is changed by one setup at a time:
+    /// another waits, then looks again before it acts.
+    changing: Arc<std::sync::Mutex<()>>,
     /// The panes clients asked to be sent screens of (`pane.attach`).
     attached: Vec<screens::Attachment>,
     /// Keeps `weft remote` running while remote access is on.
@@ -1268,6 +1273,7 @@ impl Session {
             harnesses,
             outside,
             assume_ready,
+            changing: Arc::default(),
             attached: Vec::new(),
             supervisor: Default::default(),
             dismissed: None,
@@ -1409,13 +1415,22 @@ impl Session {
                     // not overwrite them. A world of its own answers for itself.
                     let fixture = self.assume_ready
                         && self.harnesses.as_ref().is_some_and(|h| h.find(&harness).is_some());
-                    if let Some(p) = self.projects.get_mut(project).filter(|_| !fixture) {
-                        p.readiness.insert(harness, state);
+                    let projects = match project {
+                        Some(at) => at..at + 1,
+                        None => 0..self.projects.len(),
+                    };
+                    for at in projects {
+                        if let Some(p) = self.projects.get_mut(at).filter(|_| !fixture) {
+                            p.readiness.insert(harness.clone(), state);
+                        }
+                        self.tell_readiness(at);
                     }
-                    self.tell_readiness(project);
                 }
-                Wake::Setup { to: Viewer::Project(at), view } => {
-                    self.clients.broadcast(at, &Out::Setup { view })
+                // What the machine's apps have is told to every project.
+                Wake::Setup { to: Viewer::Project(_), view } => {
+                    for at in 0..self.projects.len() {
+                        self.clients.broadcast(at, &Out::Setup { view: view.clone() })
+                    }
                 }
                 Wake::Setup { to: Viewer::Client(id), view } => {
                     self.clients.send_to(id, &Line::Event(Out::Setup { view }))
@@ -2332,6 +2347,7 @@ impl Session {
         let out = self.outside.clone();
         let waits = self.update.as_ref().map(|u| u.version.clone());
         let jobs = self.jobs.clone();
+        let changing = Arc::clone(&self.changing);
         if !matches!(act.as_str(), "look" | "locate" | "run" | "all" | "sense") {
             return Answer::No("unknown_act", format!("the RingFrame view has no {act}"));
         }
@@ -2370,6 +2386,9 @@ impl Session {
                     weft.join().unwrap_or_default(),
                 )
             });
+            // An act that changes the machine waits for one already changing it;
+            // what it does is decided from a look taken once it is its turn.
+            let _turn = (act != "look").then(|| changing.lock().unwrap_or_else(|e| e.into_inner()));
             let mut harnesses = harnesses;
             let mut note = None;
             // A step's row shows it running; a failed one stays on its row
@@ -2494,13 +2513,18 @@ impl Session {
                 v.sense_behind = step.is_some();
             }
             v.note = note;
-            if let Some((name, state)) = failed {
+            // A failed step stays on its row until the next look, unless the
+            // app says it is ready now: its answer, not a command's, is the tick.
+            if let Some((name, state)) = failed
+                && !matches!(
+                    v.row(&name).map(|r| &r.state),
+                    Some(weft_core::onboarding::State::Ready { .. })
+                )
+            {
                 v = with(v, &name, state);
             }
-            if let Viewer::Project(at) = to {
-                for (harness, state) in states {
-                    let _ = tx.send(Wake::Readiness { project: at, harness, state });
-                }
+            for (harness, state) in states {
+                let _ = tx.send(Wake::Readiness { project: None, harness, state });
             }
             show(&v);
             if let Some((client, call_id)) = asked {
@@ -2524,7 +2548,7 @@ impl Session {
             let out = out.as_ref();
             let Some(h) = found.as_ref() else {
                 let _ = tx.send(Wake::Readiness {
-                    project: at,
+                    project: Some(at),
                     harness: name,
                     state: Readiness::Unknown,
                 });
@@ -2540,7 +2564,7 @@ impl Session {
                 std::thread::sleep(std::time::Duration::from_secs(2));
                 state = crate::readiness::check(out, h);
             }
-            let _ = tx.send(Wake::Readiness { project: at, harness: name, state });
+            let _ = tx.send(Wake::Readiness { project: Some(at), harness: name, state });
         });
     }
 
@@ -3528,6 +3552,91 @@ mod tests {
         }
         assert!(ran.contains("install NEW"), "the release's install ran: {ran}");
         assert!(!ran.contains("install OLD"), "not the one the project opened with: {ran}");
+        let _ = UnixStream::connect(&sock).map(|mut s| {
+            weft_proto::send(&mut s, &Line::Call { id: 1, call: Call::Shutdown }.encode())
+        });
+    }
+
+    /// An app's plugin is the machine's: two setups of it asked at once run
+    /// its install once, the second finding it in place when its turn comes,
+    /// and what was done is told to every open project, asked or not.
+    #[test]
+    fn two_setups_asked_at_once_install_once_and_every_project_is_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        let weft_dir = tmp.path().join("weft");
+        let (one, two) = (tmp.path().join("one"), tmp.path().join("two"));
+        for dir in [&weft_dir, &one, &two] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let (sock, cfg) = (weft_dir.join("weft.sock"), weft_dir.join("config.toml"));
+        std::fs::write(&cfg, "").unwrap();
+        let files = weft_dir.join("harnesses");
+        std::fs::create_dir_all(&files).unwrap();
+        let agy = include_str!("../../../weft-core/tests/fixtures/harnesses/antigravity.toml");
+        std::fs::write(files.join("antigravity.toml"), agy).unwrap();
+        let installed = r#"[{"name": "rf", "version": "0.8.1", "enabled": true}]"#;
+        let world = crate::outside::Fixed::new()
+            .becomes(
+                "agy",
+                (&["plugin", "install"], std::time::Duration::from_millis(300)),
+                &["plugin", "list"],
+                installed,
+            )
+            .answers("agy", &["plugin", "list"], 0, "[]")
+            .with_release(Err("no release in this world".into()));
+        let calls = world.calls();
+        let (sock_srv, cfg_srv) = (sock.clone(), cfg.clone());
+        std::thread::spawn(move || {
+            let _ = Session::serve_in(&sock_srv, &cfg_srv, None, world.shared());
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !weft_proto::is_live(&sock) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let open = |dir: &Path| {
+            let stream = UnixStream::connect(&sock).unwrap();
+            stream.set_read_timeout(Some(std::time::Duration::from_millis(200))).unwrap();
+            let mut reader = Lines::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            for (id, call) in [
+                (1, Call::Hello { client: "test".into(), protocol: PROTOCOL }),
+                (2, Call::Open { path: dir.display().to_string(), rows: 24, cols: 80, raw: true }),
+            ] {
+                weft_proto::send(&mut writer, &Line::Call { id, call }.encode()).unwrap();
+            }
+            while std::time::Instant::now() < deadline
+                && !matches!(reader.next(), Ok(Some(Line::Result { id: 2, .. })))
+            {}
+            {}
+            (reader, writer)
+        };
+        let (mut asking, mut writer) = open(&one);
+        let (mut other, _kept) = open(&two);
+        for id in [3, 4] {
+            let call = Call::Setup {
+                act: "run".into(),
+                harness: "antigravity".into(),
+                path: String::new(),
+            };
+            weft_proto::send(&mut writer, &Line::Call { id, call }.encode()).unwrap();
+        }
+        let mut answered = 0;
+        while answered < 2 && std::time::Instant::now() < deadline {
+            if let Ok(Some(Line::Result { id: 3 | 4, .. })) = asking.next() {
+                answered += 1
+            }
+        }
+        assert_eq!(answered, 2, "both asked are answered");
+        let installs = |c: &Vec<String>| c.iter().filter(|c| c.contains("plugin install")).count();
+        let made = calls.lock().unwrap().clone();
+        assert_eq!(installs(&made), 1, "{made:?}");
+        let mut told = false;
+        while !told && std::time::Instant::now() < deadline {
+            if let Ok(Some(Line::Event(Out::Setup { view }))) = other.next() {
+                told = view.to_string().contains("antigravity")
+            }
+        }
+        assert!(told, "the project that did not ask is told");
         let _ = UnixStream::connect(&sock).map(|mut s| {
             weft_proto::send(&mut s, &Line::Call { id: 1, call: Call::Shutdown }.encode())
         });

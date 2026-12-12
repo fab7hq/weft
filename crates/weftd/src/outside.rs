@@ -237,6 +237,22 @@ pub struct Fixed {
     service: Option<crate::service::Service>,
     /// What a sync that succeeds installs: each file and its text.
     installs: Vec<(std::path::PathBuf, String)>,
+    /// Calls that change what a program answers after them (`becomes`).
+    changes: Vec<Change>,
+    /// Every call made in this world, as `program word word…`.
+    calls: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+/// Once a call of `program` holding `after` has run, which takes `taking`,
+/// a call holding `asked` answers `stdout`.
+#[derive(Clone)]
+struct Change {
+    program: String,
+    after: Vec<String>,
+    taking: Duration,
+    asked: Vec<String>,
+    stdout: String,
+    done: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for Fixed {
@@ -251,6 +267,8 @@ impl Default for Fixed {
             remote_runs: Arc::default(),
             service: None,
             installs: Vec::new(),
+            changes: Vec::new(),
+            calls: Arc::default(),
         }
     }
 }
@@ -271,6 +289,34 @@ impl Fixed {
             stdout.to_string(),
         ));
         self
+    }
+
+    /// Once a call of `program` holding `after` has run, taking `taking`, one
+    /// holding `asked` answers `stdout` with success: an install, and what the
+    /// program says it has from then on.
+    pub fn becomes(
+        mut self,
+        program: &str,
+        (after, taking): (&[&str], Duration),
+        asked: &[&str],
+        stdout: &str,
+    ) -> Self {
+        let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect();
+        self.programs.entry(program.to_string()).or_default();
+        self.changes.push(Change {
+            program: program.into(),
+            after: words(after),
+            taking,
+            asked: words(asked),
+            stdout: stdout.into(),
+            done: Arc::default(),
+        });
+        self
+    }
+
+    /// Every call made in this world, in order, as `program word word…`.
+    pub fn calls(&self) -> Arc<std::sync::Mutex<Vec<String>>> {
+        Arc::clone(&self.calls)
     }
 
     /// `program` exists and every call to it fails: installed, and nothing more.
@@ -347,6 +393,27 @@ impl Outside for Fixed {
         let Some(answers) = self.programs.get(program) else {
             return Err(std::io::Error::new(std::io::ErrorKind::NotFound, program.to_string()));
         };
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.push(
+                std::iter::once(program).chain(args.iter().copied()).collect::<Vec<_>>().join(" "),
+            );
+        }
+        let ok = |stdout: String| Output {
+            status: ExitStatus::from_raw(0),
+            stdout: stdout.into_bytes(),
+            stderr: Vec::new(),
+        };
+        use std::sync::atomic::Ordering;
+        for c in self.changes.iter().filter(|c| c.program == program) {
+            if holds(args, &c.after) {
+                std::thread::sleep(c.taking);
+                c.done.store(true, Ordering::SeqCst);
+                return Ok(ok(String::new()));
+            }
+            if c.done.load(Ordering::SeqCst) && holds(args, &c.asked) {
+                return Ok(ok(c.stdout.clone()));
+            }
+        }
         let (status, stdout) = answers
             .iter()
             .find(|(words, _, _)| holds(args, words))

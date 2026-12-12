@@ -152,7 +152,7 @@ impl WeftDesktopApp {
             // The window asks the system for the folder, then calls `open_project_path`.
             WindowAct::OpenProject => {}
             WindowAct::OpenUpdates => {
-                for c in self.setup_links() {
+                if let Some(c) = self.setup_link_mut() {
                     let _ = c.setup("look", "", "");
                 }
                 self.active_sheet = Some(ActiveSheet::Updates);
@@ -983,10 +983,10 @@ impl WeftDesktopApp {
                 }
                 self.choice = None;
                 // How each agent app stands, as Updates asks it.
-                if tab == crate::action::SettingsTab::Apps {
-                    for c in self.setup_links() {
-                        let _ = c.setup("look", "", "");
-                    }
+                if tab == crate::action::SettingsTab::Apps
+                    && let Some(c) = self.setup_link_mut()
+                {
+                    let _ = c.setup("look", "", "");
                 }
                 self.want_rules();
             }
@@ -1272,7 +1272,7 @@ impl WeftDesktopApp {
                 // One update at a time: the others rest until it ends.
                 if self.updating().is_none() {
                     self.forget_machine_failed(|j| j.kind != "remote");
-                    self.setup_everywhere("all", "");
+                    self.setup_machine("all", "");
                 }
             }
             SheetAct::SetupRun(target) => {
@@ -1280,7 +1280,7 @@ impl WeftDesktopApp {
                     self.forget_machine_failed(|j| {
                         j.kind != "remote" && j.on.harness.as_deref() == Some(target.as_str())
                     });
-                    self.setup_everywhere("run", &target);
+                    self.setup_machine("run", &target);
                 }
             }
             SheetAct::TryAgain { project, then } => self.try_again(&project, then),
@@ -1414,11 +1414,10 @@ impl WeftDesktopApp {
         }
     }
 
-    /// A setup act, asked of every connected project; said when none is connected.
-    fn setup_everywhere(&mut self, act: &str, harness: &str) {
-        let asked: Vec<_> =
-            self.setup_links().into_iter().map(|c| c.setup(act, harness, "")).collect();
-        if let Some(Err(e)) = asked.into_iter().reduce(|a, b| if a.is_ok() { a } else { b }) {
+    /// A setup act, asked once of the machine; said when it cannot be.
+    fn setup_machine(&mut self, act: &str, harness: &str) {
+        let asked = self.setup_link_mut().map(|c| c.setup(act, harness, ""));
+        if let Some(Err(e)) = asked {
             self.why_not(e.to_string());
         }
     }
@@ -1426,7 +1425,7 @@ impl WeftDesktopApp {
     /// The program the person found for `harness`, told to the daemon.
     pub fn locate(&mut self, harness: &str, path: &Path) {
         let path = path.to_string_lossy();
-        for c in self.setup_links() {
+        if let Some(c) = self.setup_link_mut() {
             let _ = c.setup("locate", harness, &path);
         }
     }

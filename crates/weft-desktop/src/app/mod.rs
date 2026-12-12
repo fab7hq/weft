@@ -914,13 +914,15 @@ impl WeftDesktopApp {
         }
     }
 
-    /// The links a setup act goes through: every project's, or Weft's own
-    /// when no project is connected.
-    pub(crate) fn setup_links(&mut self) -> Vec<&mut ProjectClient> {
-        if self.clients.iter().any(ProjectClient::is_connected) {
-            self.clients.iter_mut().collect()
-        } else {
-            self.own_link.iter_mut().collect()
+    /// The one link a setup act goes through: what an app has is the
+    /// machine's, and the daemon tells every project what it did. The link
+    /// whose view is shown, else the first project connected, else Weft's own.
+    pub(crate) fn setup_link_mut(&mut self) -> Option<&mut ProjectClient> {
+        let shown = self.clients.iter().position(|c| c.is_connected() && c.setup.is_some());
+        let first = self.clients.iter().position(ProjectClient::is_connected);
+        match shown.or(first) {
+            Some(i) => self.clients.get_mut(i),
+            None => self.own_link.as_mut(),
         }
     }
 
