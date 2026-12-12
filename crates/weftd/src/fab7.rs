@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 /// The oldest fab7 release this Weft runs with: its harness files say what this Weft reads.
-pub const NEEDS: &str = "0.8.5";
+pub const NEEDS: &str = "0.8.2";
 
 /// Weft's parts of a fab7 release, and where they go under `home`: the weave templates are
 /// optional, so a release without them installs none.
