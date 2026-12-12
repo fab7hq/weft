@@ -6,7 +6,8 @@
 #   ./bin/reinstall-local                    build and use Weft Local
 #   ./bin/reinstall-local --plugin           and each harness's plugin from fab7
 #   ./bin/reinstall-local --plugin --force   the plugins taken out first
-#   ./bin/reinstall-local --release          use the released Weft again
+#   ./bin/reinstall-local --release          use the released Weft again, Weft
+#                                            Local's plugins taken out
 #
 # Weft Local is its own app, built here into ~/.fab7/weft-local: on macOS
 # "Weft Local.app", com.getfab7.weft.local, linked from Applications beside
@@ -105,7 +106,7 @@ install_files() {
 }
 
 usage() {
-    sed -n '6,9p' "$0" | sed 's/^# *//' >&2
+    sed -n '6,10p' "$0" | sed 's/^# *//' >&2
     exit 2
 }
 mode=local plugin=false force=false
@@ -144,6 +145,29 @@ run() {
     argv=$(field '[plugin]' "$1" "$file")
     # shellcheck disable=SC2046 # an argv, split on purpose
     [ -n "$argv" ] && "$program" $pre $(words "$(from_tree "$argv")") >/dev/null 2>&1
+}
+
+# The marketplace command $1 of harness file $file, naming the checkout's
+# path for the marketplace: a harness that has two of its name takes it so.
+run_at_path() {
+    argv=$(field '[plugin]' "$1" "$file" | sed "s#\"fab7\"]#\"$fab7\"]#")
+    # shellcheck disable=SC2046 # an argv, split on purpose
+    [ -n "$argv" ] && "$program" $pre $(words "$argv") >/dev/null 2>&1
+}
+
+# Each harness's plugin and the marketplace it came from taken out, so the
+# released Weft's Set up installs the release's rather than meeting Weft
+# Local's under the same names.
+plugins_out() {
+    for file in "$fab7/products/weft/harnesses"/*.toml; do
+        id=$(basename "$file" .toml)
+        program=$(field '' program "$file" | tr -d '"')
+        command -v "$program" >/dev/null 2>&1 || continue
+        pre=$(words "$(field '' args "$file")")
+        run uninstall || true
+        run remove_marketplace || run_at_path remove_marketplace || true
+        printf '  plugin  %s taken out: set it up in Weft, Settings > Agent apps\n' "$id"
+    done
 }
 
 # Each harness's plugin from the fab7 checkout, by the harness's own
@@ -218,6 +242,7 @@ release)
     link "$programs/ringframe" "$bin_dir/ringframe"
     printf 'Using the released Weft, %s\n' "$("$bin_dir/weft" --version 2>/dev/null || echo installed)"
     install_files "$bundled" latest
+    [ -d "$fab7/products/weft/harnesses" ] && plugins_out
     ;;
 local)
     [ -n "$fab7" ] && [ -d "$fab7/products" ] || {
