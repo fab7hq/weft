@@ -500,6 +500,9 @@ impl Signal {
             hook: hook.to_string(),
             child: self.child_id(payload, &session),
             session,
+            // A hook of a harness's shared server names no pane: where it ran
+            // is how its project is found.
+            workspace: text_at(payload, &self.workspace).filter(|w| !w.is_empty()),
             state: row.state.clone(),
             forward: Some("native_child".into()),
             outcome: row.outcome.clone(),
@@ -930,7 +933,15 @@ mod tests {
                 },
             ),
         ];
-        for (name, h) in seen {
+        for (name, mut h) in seen {
+            // Each hook says where it ran, as every harness's does: a hook of a
+            // shared server names no pane, and is placed by it.
+            for (_, payload) in [&mut h.start, &mut h.own, &mut h.end] {
+                match name {
+                    "antigravity" => payload["workspacePaths"] = json!(["/w"]),
+                    _ => payload["cwd"] = json!("/w"),
+                }
+            }
             let s = signal(name);
             let start = s.sent(name, h.start.0, &h.start.1).expect(name);
             assert!(start.started, "{name}");
@@ -948,6 +959,9 @@ mod tests {
             assert_eq!(end.forward.as_deref(), Some("native_report"), "{name}");
             assert_eq!(end.child.as_deref(), Some(h.id), "{name}");
             assert_eq!(end.state, None, "{name}: the pane's turn goes on");
+            for sent in [&start, &own, &end] {
+                assert_eq!(sent.workspace.as_deref(), Some("/w"), "{name} {}", sent.hook);
+            }
         }
         // The lead's own hooks are the pane's, Antigravity's naming itself its root.
         let own = json!({"conversationId": lead, "rootConversationId": lead, "terminationReason": "NO_TOOL_CALL"});

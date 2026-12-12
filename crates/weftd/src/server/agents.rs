@@ -892,8 +892,11 @@ impl Session {
         if !is_id(&sent.session) || !is_id(&sent.harness) {
             return;
         }
-        // Its harness's own stream gives this session's turn.
-        if self.streamed.contains(&(sent.harness.clone(), sent.session.clone())) {
+        // Its harness's own stream gives this session's turn; a subagent's
+        // own hook, in the same session, is its own turn's.
+        if sent.child.is_none()
+            && self.streamed.contains(&(sent.harness.clone(), sent.session.clone()))
+        {
             sent.state = None;
         }
         once(&mut self.forwarded, &mut sent);

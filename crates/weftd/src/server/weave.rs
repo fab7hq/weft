@@ -7031,6 +7031,323 @@ mod tests {
         until("reported", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
     }
 
+    /// Codex runs every session in its shared server, so no hook names a
+    /// pane, and a subagent's own hooks carry the lead's session: as Codex
+    /// sends them, its start binds the step, its own hooks move it by where
+    /// they ran, and its end reports it, the lead's pane untouched.
+    #[test]
+    fn a_codex_subagents_hooks_from_its_shared_server_follow_its_step() {
+        let mut d = Daemon::with_codex();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        std::fs::write(agents.join("lead.md"), LEAD_MD.replace("claude-code", "codex")).unwrap();
+        std::fs::write(
+            agents.join("helper.md"),
+            HELPER_MD.replace("harness: claude-code", "runs: native"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(d.root.join(".codex/agents")).unwrap();
+        std::fs::write(d.root.join(".codex/agents/helper.toml"), "name = \"helper\"\n").unwrap();
+        let stream = d.codex_stream();
+        d.says_ready.store(false, std::sync::atomic::Ordering::SeqCst);
+        let lead = d.start_demo();
+        let (lead_id, child) = ("01a26aa8-3a3c-7a90", "01a26aaa-33d1-7262");
+        let cwd = d.root.display().to_string();
+        stream
+            .send(serde_json::json!({"method": "thread/started", "params": {"thread": {
+                "id": lead_id, "cwd": cwd, "ephemeral": false, "threadSource": "user",
+                "status": {"type": "idle"}}}}))
+            .unwrap();
+        d.typed(lead, "then wait for what wakes you.");
+        let map = read_when(&d.root.join(".fab7/weft/panes.json"), |m| m.contains(lead_id));
+        assert!(map.contains(lead_id), "the lead's pane holds its session: {map}");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "List the files.".into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+        // What `weft signal` sends for each hook under the shared server.
+        let table: toml::Table = weft_core::harness::fixture::text("codex").parse().unwrap();
+        let signal = serde_json::to_value(&table["signal"]).unwrap();
+        let signal = weft_core::signal::Signal::of(&signal).unwrap();
+        let base = serde_json::json!({"session_id": lead_id, "turn_id": "t1", "cwd": cwd,
+            "model": "gpt", "permission_mode": "default"});
+        let hook = |name: &str, more: serde_json::Value| {
+            let mut payload = base.clone();
+            payload["hook_event_name"] = name.into();
+            payload.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let mut sent = signal.sent("codex", name, &payload).expect(name);
+            sent.shared = true;
+            sent
+        };
+        let mut w = d.watcher();
+        d.signal(hook("UserPromptSubmit", serde_json::json!({"prompt": "[weave demo] 1 updates"})));
+        // OpenAI's models encrypt the spawn's message: it proves nothing.
+        d.signal(hook(
+            "PreToolUse",
+            serde_json::json!({"tool_name": "collaborationspawn_agent",
+            "tool_input": {"agent_type": "helper", "fork_turns": "none", "message": "gAAAAAB..."}}),
+        ));
+        d.signal(hook(
+            "SubagentStart",
+            serde_json::json!({"agent_id": child, "agent_type": "helper"}),
+        ));
+        let own = |name: &str, more: serde_json::Value| {
+            let mut more = more;
+            more["agent_id"] = child.into();
+            more["agent_type"] = "helper".into();
+            hook(name, more)
+        };
+        let sent = own(
+            "PostToolUse",
+            serde_json::json!({"tool_name": "Bash",
+            "tool_input": {"command": "ls"}, "tool_response": "a\nb"}),
+        );
+        assert_eq!(sent.forward.as_deref(), Some("native_child"));
+        assert_eq!((sent.pane, sent.workspace.as_deref()), (None, Some(cwd.as_str())));
+        d.signal(sent);
+        d.signal(own(
+            "PermissionRequest",
+            serde_json::json!({"tool_name": "Bash",
+            "tool_input": {"command": "rm -rf build"}}),
+        ));
+        let view = w.told("the helper waits", |v| agent(v, "helper")["state"] == "waits_for_you");
+        assert_ne!(agent(&view, "lead")["state"], "waits_for_you", "the lead's turn is its own");
+        d.signal(own(
+            "PostToolUse",
+            serde_json::json!({"tool_name": "Bash",
+            "tool_input": {"command": "rm -rf build"}, "tool_response": ""}),
+        ));
+        w.told("the helper works again", |v| agent(v, "helper")["state"] == "working");
+        let step = &d.state()["items"][&item]["steps"][0];
+        assert_eq!(step["state"], "sending", "nothing proved the hidden prompt: {step}");
+        d.signal(hook(
+            "SubagentStop",
+            serde_json::json!({"agent_id": child, "agent_type": "helper",
+            "agent_transcript_path": "/nowhere.jsonl", "stop_hook_active": false,
+            "last_assistant_message": "README.md"}),
+        ));
+        until("reported", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
+        let map = std::fs::read_to_string(d.root.join(".fab7/weft/panes.json")).unwrap();
+        assert!(
+            map.contains(lead_id) && !map.contains(child),
+            "the lead's pane keeps its session: {map}"
+        );
+    }
+
+    /// A lead whose harness runs its subagents in its own process: their
+    /// hooks carry the pane, as `weft signal` sends them from the payloads
+    /// each harness gives. The start binds the step, the subagent's own
+    /// hooks move it, its end reports it, and the lead's session stays.
+    fn native_hooks_with_the_pane_follow_the_step(harness: &str) {
+        let mut d = Daemon::with_programs(TEAM_MD, &[harness], &[harness]);
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        std::fs::write(agents.join("lead.md"), LEAD_MD.replace("claude-code", harness)).unwrap();
+        std::fs::write(
+            agents.join("helper.md"),
+            HELPER_MD.replace("harness: claude-code", "runs: native"),
+        )
+        .unwrap();
+        let text = weft_core::harness::fixture::text(harness);
+        let table: toml::Table = text.parse().unwrap();
+        let native = &table["native"];
+        let file = format!(
+            "{}/helper.{}",
+            native["dir"].as_str().unwrap(),
+            native["ext"].as_str().unwrap()
+        );
+        std::fs::create_dir_all(d.root.join(&file).parent().unwrap()).unwrap();
+        std::fs::write(d.root.join(&file), "---\nname: helper\n---\n").unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let signal = serde_json::to_value(&table["signal"]).unwrap();
+        let signal = weft_core::signal::Signal::of(&signal).unwrap();
+        let (lead_id, child) = ("01a26aa8-2042-7451", "01a26aaa-2f92-7200");
+        let cwd = d.root.display().to_string();
+        let token = d.token(lead);
+        let hook = |name: &str, payload: serde_json::Value| {
+            let mut sent = signal.sent(harness, name, &payload).expect(name);
+            (sent.pane, sent.token) = (Some(lead), Some(token.clone()));
+            sent
+        };
+        // Each harness's own hooks, in the shape it sends them.
+        let (start, own_working, own_waiting, end) = match harness {
+            "claude-code" => {
+                let p = |more: serde_json::Value| {
+                    let mut p = serde_json::json!({"session_id": lead_id, "cwd": cwd});
+                    p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                    p
+                };
+                let sub = |more: serde_json::Value| {
+                    let mut more = more;
+                    (more["agent_id"], more["agent_type"]) = (child.into(), "helper".into());
+                    p(more)
+                };
+                (
+                    ("SubagentStart", sub(serde_json::json!({}))),
+                    (
+                        "PostToolUse",
+                        sub(
+                            serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
+                        ),
+                    ),
+                    (
+                        "PermissionRequest",
+                        sub(
+                            serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "rm x"}}),
+                        ),
+                    ),
+                    (
+                        "SubagentStop",
+                        sub(
+                            serde_json::json!({"last_assistant_message": "README.md", "stop_hook_active": false}),
+                        ),
+                    ),
+                )
+            }
+            "grok" => {
+                let p = |session: &str, more: serde_json::Value| {
+                    let mut p = serde_json::json!({"session_id": session, "sessionId": session, "cwd": cwd, "workspaceRoot": cwd});
+                    p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                    p
+                };
+                (
+                    (
+                        "SubagentStart",
+                        p(
+                            lead_id,
+                            serde_json::json!({"subagentId": child, "subagentType": "helper"}),
+                        ),
+                    ),
+                    (
+                        "PostToolUse",
+                        p(
+                            child,
+                            serde_json::json!({"subagentType": "helper", "tool_name": "list_dir", "toolName": "list_dir"}),
+                        ),
+                    ),
+                    (
+                        "Notification",
+                        p(
+                            child,
+                            serde_json::json!({"subagentType": "helper", "notificationType": "permission_prompt", "notification_type": "permission_prompt"}),
+                        ),
+                    ),
+                    (
+                        "SubagentStop",
+                        p(
+                            child,
+                            serde_json::json!({"subagentId": child, "subagentType": "helper", "last_assistant_message": "README.md"}),
+                        ),
+                    ),
+                )
+            }
+            _ => {
+                let p = |conversation: &str, more: serde_json::Value| {
+                    let mut p = serde_json::json!({"conversationId": conversation, "rootConversationId": lead_id,
+                        "cwd": cwd, "workspacePaths": [cwd]});
+                    p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                    p
+                };
+                let created = format!(
+                    "Created the following subagent:\n{{\n  \"conversationId\":  \"{child}\"\n}}"
+                );
+                (
+                    (
+                        "PostToolUse",
+                        p(
+                            lead_id,
+                            serde_json::json!({"toolCall": {"name": "invoke_subagent",
+                        "args": {"TypeName": "helper", "Prompt": "List the files."}}, "result": created}),
+                        ),
+                    ),
+                    ("PreInvocation", p(child, serde_json::json!({"invocationNum": 0}))),
+                    (
+                        "PreToolUse",
+                        p(
+                            child,
+                            serde_json::json!({"toolCall": {"name": "run_command", "args": {"CommandLine": "rm x"}}}),
+                        ),
+                    ),
+                    (
+                        "Stop",
+                        p(
+                            child,
+                            serde_json::json!({"terminationReason": "NO_TOOL_CALL", "fullyIdle": true}),
+                        ),
+                    ),
+                )
+            }
+        };
+        let lead_said = match harness {
+            "antigravity" => {
+                serde_json::json!({"conversationId": lead_id, "rootConversationId": lead_id, "cwd": cwd, "workspacePaths": [cwd]})
+            }
+            _ => {
+                serde_json::json!({"session_id": lead_id, "sessionId": lead_id, "cwd": cwd, "prompt": "go"})
+            }
+        };
+        let first = match harness {
+            "antigravity" => "PreInvocation",
+            _ => "UserPromptSubmit",
+        };
+        d.signal(hook(first, lead_said));
+        let map = read_when(&d.root.join(".fab7/weft/panes.json"), |m| m.contains(lead_id));
+        assert!(map.contains(lead_id), "{harness}: the lead's pane holds its session: {map}");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "List the files.".into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+        let mut w = d.watcher();
+        let started = hook(start.0, start.1);
+        assert!(started.started, "{harness}: its start");
+        d.signal(started);
+        let working = hook(own_working.0, own_working.1);
+        assert_eq!(working.forward.as_deref(), Some("native_child"), "{harness}");
+        d.signal(working.clone());
+        let waiting = hook(own_waiting.0, own_waiting.1);
+        assert_eq!(waiting.forward.as_deref(), Some("native_child"), "{harness}");
+        d.signal(waiting);
+        let view = w.told("the helper waits", |v| agent(v, "helper")["state"] == "waits_for_you");
+        assert_ne!(
+            agent(&view, "lead")["state"],
+            "waits_for_you",
+            "{harness}: the lead's turn is its own"
+        );
+        d.signal(working);
+        w.told("the helper works again", |v| agent(v, "helper")["state"] == "working");
+        let ended = hook(end.0, end.1);
+        assert_eq!(ended.forward.as_deref(), Some("native_report"), "{harness}");
+        d.signal(ended);
+        until("reported", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
+        let map = std::fs::read_to_string(d.root.join(".fab7/weft/panes.json")).unwrap();
+        assert!(
+            map.contains(lead_id) && !map.contains(child),
+            "{harness}: the lead keeps its session: {map}"
+        );
+    }
+
+    #[test]
+    fn claude_code_s_subagent_hooks_follow_its_step() {
+        native_hooks_with_the_pane_follow_the_step("claude-code");
+    }
+
+    #[test]
+    fn grok_s_subagent_hooks_follow_its_step() {
+        native_hooks_with_the_pane_follow_the_step("grok");
+    }
+
+    #[test]
+    fn antigravity_s_subagent_hooks_follow_its_step() {
+        native_hooks_with_the_pane_follow_the_step("antigravity");
+    }
+
     /// Each agent starts on the model and effort its file names, through its
     /// harness's launch words: the lead, and an agent a step starts.
     #[test]
