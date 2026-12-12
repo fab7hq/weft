@@ -235,6 +235,8 @@ pub struct Fixed {
     remote_runs: Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
     /// Its service, when it has one: a scratch home's.
     service: Option<crate::service::Service>,
+    /// What a sync that succeeds installs: each file and its text.
+    installs: Vec<(std::path::PathBuf, String)>,
 }
 
 impl Default for Fixed {
@@ -248,6 +250,7 @@ impl Default for Fixed {
             files: Vec::new(),
             remote_runs: Arc::default(),
             service: None,
+            installs: Vec::new(),
         }
     }
 }
@@ -283,6 +286,12 @@ impl Fixed {
 
     pub fn with_sync(mut self, sync: Result<(), String>) -> Self {
         self.sync = sync;
+        self
+    }
+
+    /// A sync that succeeds writes `text` to `path`, as a release installs its files.
+    pub fn sync_installs(mut self, path: &Path, text: &str) -> Self {
+        self.installs.push((path.to_path_buf(), text.to_string()));
         self
     }
 
@@ -368,6 +377,9 @@ impl Outside for Fixed {
         told(SyncStep::Downloading);
         if self.sync.is_ok() {
             told(SyncStep::Installing);
+            for (path, text) in &self.installs {
+                std::fs::write(path, text).map_err(|e| e.to_string())?;
+            }
         }
         self.sync.clone()
     }

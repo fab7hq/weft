@@ -486,6 +486,8 @@ enum Wake {
         to: Viewer,
         view: serde_json::Value,
     },
+    /// A fab7 release was installed: every project reads its harness files again.
+    HarnessFiles,
     /// The person said where a harness's program is: every project runs it
     /// from there from now on.
     Program {
@@ -1418,6 +1420,12 @@ impl Session {
                 Wake::Setup { to: Viewer::Client(id), view } => {
                     self.clients.send_to(id, &Line::Event(Out::Setup { view }))
                 }
+                Wake::HarnessFiles => {
+                    let (harnesses, unread) = self.harness_files_read();
+                    for p in &mut self.projects {
+                        (p.harnesses, p.unread) = (harnesses.clone(), unread.clone());
+                    }
+                }
                 Wake::Program { harness, program } => {
                     for p in &mut self.projects {
                         p.harnesses = std::mem::take(&mut p.harnesses)
@@ -2319,6 +2327,7 @@ impl Session {
             Viewer::Project(at) => self.projects[at].harnesses.clone(),
             Viewer::Client(_) => self.harness_files(),
         };
+        let given = self.harnesses.clone();
         let (act, harness, path) = (act.to_string(), harness.to_string(), path.to_string());
         let out = self.outside.clone();
         let waits = self.update.as_ref().map(|u| u.version.clone());
@@ -2408,8 +2417,13 @@ impl Session {
                                     SyncStep::Installing => 2,
                                 })
                             });
-                            if let Err(said) = &synced {
-                                note = Some(format!("ringframe sync failed: {said}"));
+                            match &synced {
+                                // The release's harness files run from now on.
+                                Ok(()) => {
+                                    harnesses = harness_files_at(&config_path, given.as_ref()).0;
+                                    let _ = tx.send(Wake::HarnessFiles);
+                                }
+                                Err(said) => note = Some(format!("ringframe sync failed: {said}")),
                             }
                             job.end(synced);
                             check = out.release(true);
@@ -2758,12 +2772,7 @@ impl Session {
     /// The harnesses Weft has a file for, each at the program the person
     /// said it is, when not on PATH; and the files that could not be read.
     fn harness_files_read(&self) -> (weft_core::harness::Harnesses, Vec<String>) {
-        let (harnesses, unread) = match &self.harnesses {
-            Some(h) => (h.clone(), Vec::new()),
-            None => crate::harness::installed(&self.config.with_file_name("harnesses")),
-        };
-        let config = crate::routing::read_at(&self.config, &harnesses);
-        (harnesses.with_programs(|n| config.program(n).map(str::to_string)), unread)
+        harness_files_at(&self.config, self.harnesses.as_ref())
     }
 
     fn harness_files(&self) -> weft_core::harness::Harnesses {
@@ -3417,6 +3426,20 @@ fn fetches_sense(config: &Path, own: &Path) -> bool {
     config == own
 }
 
+/// The harnesses Weft has a file for beside `config`, or those a test handed over, each at
+/// the program the person said it is; and the files that could not be read.
+fn harness_files_at(
+    config: &Path,
+    given: Option<&weft_core::harness::Harnesses>,
+) -> (weft_core::harness::Harnesses, Vec<String>) {
+    let (harnesses, unread) = match given {
+        Some(h) => (h.clone(), Vec::new()),
+        None => crate::harness::installed(&config.with_file_name("harnesses")),
+    };
+    let read = crate::routing::read_at(config, &harnesses);
+    (harnesses.with_programs(|n| read.program(n).map(str::to_string)), unread)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3444,6 +3467,70 @@ mod tests {
         assert_eq!(draft.route, "native_direct");
         assert_eq!(draft.sense.map(|s| s.route), Some(None), "Sense picked no route");
         let _ = std::fs::remove_dir_all(repo);
+    }
+
+    /// RingFrame's update installs a fab7 release's harness files: a harness
+    /// set up after it runs the new files' commands, not those the project
+    /// opened with.
+    #[test]
+    fn a_harness_set_up_after_ringframe_s_update_runs_the_release_s_harness_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (weft_dir, proj_dir) = (tmp.path().join("weft"), tmp.path().join("proj"));
+        let files = weft_dir.join("harnesses");
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let (sock, cfg) = (weft_dir.join("weft.sock"), weft_dir.join("config.toml"));
+        std::fs::write(&cfg, "").unwrap();
+        let fixture = include_str!("../../../weft-core/tests/fixtures/harnesses/antigravity.toml");
+        let install = |word: &str| {
+            let line = fixture.lines().find(|l| l.starts_with("install = ")).unwrap();
+            fixture.replace(line, &format!("install = [\"plugin\", \"install\", \"{word}\"]"))
+        };
+        std::fs::write(files.join("antigravity.toml"), install("OLD")).unwrap();
+        let world = crate::outside::Fixed::new()
+            .answers("agy", &["plugin", "list"], 0, "[]")
+            .with_sync(Ok(()))
+            .sync_installs(&files.join("antigravity.toml"), &install("NEW"))
+            .shared();
+        let (sock_srv, cfg_srv) = (sock.clone(), cfg.clone());
+        std::thread::spawn(move || {
+            let _ = Session::serve_in(&sock_srv, &cfg_srv, None, world);
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !weft_proto::is_live(&sock) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let stream = UnixStream::connect(&sock).unwrap();
+        let mut reader = Lines::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        let mut call = |id: u64, call: Call| {
+            weft_proto::send(&mut writer, &Line::Call { id, call }.encode()).unwrap();
+        };
+        call(1, Call::Hello { client: "test".into(), protocol: PROTOCOL });
+        let path = proj_dir.display().to_string();
+        call(2, Call::Open { path, rows: 24, cols: 80, raw: true });
+        while !matches!(reader.next(), Ok(Some(Line::Result { id: 2, .. })) | Ok(None) | Err(_)) {}
+        let run = |harness: &str| Call::Setup {
+            act: "run".into(),
+            harness: harness.into(),
+            path: String::new(),
+        };
+        call(3, run("ringframe"));
+        while !matches!(reader.next(), Ok(Some(Line::Result { id: 3, .. })) | Ok(None) | Err(_)) {}
+        call(4, run("antigravity"));
+        let mut ran = String::new();
+        while std::time::Instant::now() < deadline {
+            match reader.next() {
+                Ok(Some(Line::Event(Out::Setup { view }))) => ran.push_str(&view.to_string()),
+                Ok(Some(Line::Result { id: 4, .. })) | Ok(None) => break,
+                _ => {}
+            }
+        }
+        assert!(ran.contains("install NEW"), "the release's install ran: {ran}");
+        assert!(!ran.contains("install OLD"), "not the one the project opened with: {ran}");
+        let _ = UnixStream::connect(&sock).map(|mut s| {
+            weft_proto::send(&mut s, &Line::Call { id: 1, call: Call::Shutdown }.encode())
+        });
     }
 
     /// Updates' rows send only acts the daemon knows: RingFrame's row syncs
