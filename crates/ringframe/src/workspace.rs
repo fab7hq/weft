@@ -567,13 +567,17 @@ fn github_releases<T>(then: impl FnOnce(&Releases<'_>) -> T) -> T {
 /// How many releases are read before giving up on finding one this build runs with.
 const TRIED: usize = 12;
 
-/// The releases this build runs with, newest first: each tag's `bundle.toml` is read before
-/// anything is downloaded, and one it cannot run with is passed over for the next older.
-fn compatible(from: &Releases<'_>) -> Result<Vec<String>, WorkspaceError> {
+/// The newest `want` releases this build runs with, newest first: each tag's `bundle.toml` is
+/// read before anything is downloaded, one it cannot run with is passed over for the next
+/// older, and none is read once `want` are found.
+fn compatible(from: &Releases<'_>, want: usize) -> Result<Vec<String>, WorkspaceError> {
     let tags = (from.tags)()?;
     let mut ok = Vec::new();
     let mut last = None;
     for tag in tags.iter().take(TRIED) {
+        if ok.len() == want {
+            break;
+        }
         let checked = (from.bundle)(tag).and_then(|b| runs_with(&String::from_utf8_lossy(&b)));
         match checked {
             Ok(()) => ok.push(tag.clone()),
@@ -680,7 +684,7 @@ fn stage_parts(
 /// What `sync` would install, against what is installed. Reads, never writes.
 pub fn check_config() -> Result<Value, WorkspaceError> {
     github_releases(|from| {
-        let latest = compatible(from)?.remove(0);
+        let latest = compatible(from, 1)?.remove(0);
         let manifest = fetch(
             &format!(
                 "https://raw.githubusercontent.com/{BUNDLE_REPO}/{latest}/.claude-plugin/marketplace.json"
@@ -789,10 +793,10 @@ fn install_from(
             }
             None => {
                 progress(SyncStep::Finding);
-                let tags = compatible(from)?;
+                let tags = compatible(from, 3)?;
                 let mut tried = None;
                 let mut got = None;
-                for tag in tags.iter().take(3) {
+                for tag in &tags {
                     progress(SyncStep::Downloading);
                     let raw = (from.archive)(tag)?;
                     progress(SyncStep::Installing);
@@ -1006,16 +1010,27 @@ mod tests {
         };
         let none = |_: &str| -> Result<Vec<u8>, WorkspaceError> { unreachable!() };
         let releases = Releases { tags: &tags, bundle: &bundle, archive: &none };
-        assert_eq!(compatible(&releases).unwrap(), ["v9.0.0"]);
+        assert_eq!(compatible(&releases, 3).unwrap(), ["v9.0.0"]);
 
         let offline = || Err(WorkspaceError::new("config.fetch", "offline"));
         let releases = Releases { tags: &offline, bundle: &bundle, archive: &none };
-        assert_eq!(compatible(&releases).unwrap_err().code, "config.fetch");
+        assert_eq!(compatible(&releases, 3).unwrap_err().code, "config.fetch");
         let only_newer = || Ok(vec!["v99.0.0".to_string()]);
         let releases = Releases { tags: &only_newer, bundle: &bundle, archive: &none };
-        let refused = compatible(&releases).unwrap_err();
+        let refused = compatible(&releases, 3).unwrap_err();
         assert_eq!(refused.code, "config.no_release");
         assert!(refused.detail.contains("needs RingFrame 99.0.0"), "{}", refused.detail);
+
+        // The newest it runs with is found without reading the older releases.
+        let many = || Ok((0..12).rev().map(|i| format!("v9.0.{i}")).collect());
+        let read = std::cell::RefCell::new(Vec::new());
+        let counted = |tag: &str| {
+            read.borrow_mut().push(tag.to_string());
+            bundle("v9.0.0")
+        };
+        let releases = Releases { tags: &many, bundle: &counted, archive: &none };
+        assert_eq!(compatible(&releases, 1).unwrap(), ["v9.0.11"]);
+        assert_eq!(read.borrow().len(), 1, "one bundle read: {:?}", read.borrow());
     }
 
     /// One release is one unit: the configuration and each part beside it are installed from
