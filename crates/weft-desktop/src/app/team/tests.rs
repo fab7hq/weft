@@ -610,7 +610,7 @@ fn a_team_is_one_row_in_the_tree_and_its_panes_are_left_out_of_agents() {
     two["items"]["ask_9"] = json!({"state": "working", "at": 6000,
         "steps": [{"ask": "ask_9", "agent": "builder", "pane": 3, "mark": "working"}]});
     two["agents"][1]["panes"] = json!([2, 3]);
-    let (_tmp, app, _wire) = with_teams(vec![told(two)]);
+    let (_tmp, mut app, _wire) = with_teams(vec![told(two)]);
     let el = app.render();
     let tree = layer(&el, "tree").unwrap();
     let rows: Vec<&str> = every(tree)
@@ -628,6 +628,19 @@ fn a_team_is_one_row_in_the_tree_and_its_panes_are_left_out_of_agents() {
     // The row opens the team's page, where each agent's pane is a click away.
     let open = layer(tree, "row team delivery").unwrap().action.clone().unwrap();
     assert_eq!(open, TeamAct::Show { project: root(), weave: "delivery".into() }.into());
+
+    // While one of its panes is in front, the team's row is the one
+    // highlighted; another agent's pane in front, it is not.
+    let selected = |app: &WeftDesktopApp| {
+        let el = app.render();
+        style(layer(&el, "row team delivery").unwrap(), "background").is_some()
+    };
+    assert!(!selected(&app));
+    app.dispatch(TeamAct::OpenPane { project: root(), pane: 3 });
+    assert_eq!(app.active_tab().map(|t| t.pane), Some(3));
+    assert!(selected(&app));
+    app.dispatch(TeamAct::OpenPane { project: root(), pane: 0 });
+    assert!(!selected(&app));
 }
 
 #[test]

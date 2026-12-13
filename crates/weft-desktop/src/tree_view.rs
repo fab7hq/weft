@@ -73,6 +73,9 @@ pub struct TreeProps<'a> {
     pub done: Option<(PathBuf, Vec<weft_core::done::Done>)>,
     /// The team open, or New team.
     pub team: TeamShown<'a>,
+    /// The tab in front: its project and pane. The team whose pane it is has
+    /// its row highlighted.
+    pub front: Option<(&'a Path, u32)>,
 }
 
 /// What TEAMS shows as open: a team of a project, or New team in it (no
@@ -229,8 +232,10 @@ pub fn render_tree(props: &TreeProps) -> Element {
             .map_or(0, |d| d.as_millis() as i64);
         let teams: Vec<crate::team::Team> =
             views.iter().map(|v| crate::team::Team::of(v, &|_| None, now, zone)).collect();
+        let front = props.front.filter(|(p, _)| *p == root.as_path()).map(|(_, pane)| pane);
         for (view, team) in views.iter().zip(&teams) {
-            let selected = here && props.team.weave == Some(team.name.as_str());
+            let shown = front.is_some_and(|pane| of_team(view, team, pane));
+            let selected = shown || here && props.team.weave == Some(team.name.as_str());
             // The team alone: its lead, agents and coach, and how each
             // stands, are on its page.
             tree_el = tree_el.child(render_team_row(root, view, team, selected));
@@ -789,6 +794,14 @@ fn render_team_row(
                 .color(palette::TEXT),
         )
         .child(div().shrink_0().font_mono().font_size(11).color(said_colour).text(said))
+}
+
+/// Whether `pane` is one of a team's: its lead's, an agent's or its coach's.
+fn of_team(view: &serde_json::Value, team: &crate::team::Team, pane: u32) -> bool {
+    team.rows.lines.iter().any(|l| l.pane == Some(pane))
+        || team.rows.panes.iter().any(|p| p.pane == pane)
+        || team.coach.as_ref().is_some_and(|c| c.pane == Some(pane))
+        || crate::team::pane_of(std::slice::from_ref(view), pane).is_some()
 }
 
 /// An agent in a team's pane: its team's, shown on the team's page, not in
