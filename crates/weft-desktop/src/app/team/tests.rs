@@ -604,13 +604,13 @@ fn a_test_round_shows_live_in_the_panel_its_start_the_leads_decision_and_who_wor
 }
 
 #[test]
-fn a_teams_panes_are_under_its_row_lead_first_and_left_out_of_agents() {
-    // A second copy of builder, at work on another item: a row of its own.
+fn a_team_is_one_row_in_the_tree_and_its_panes_are_left_out_of_agents() {
+    // A second copy of builder, at work on another item: still the team's.
     let mut two = delivery();
     two["items"]["ask_9"] = json!({"state": "working", "at": 6000,
         "steps": [{"ask": "ask_9", "agent": "builder", "pane": 3, "mark": "working"}]});
     two["agents"][1]["panes"] = json!([2, 3]);
-    let (_tmp, mut app, _wire) = with_teams(vec![told(two)]);
+    let (_tmp, app, _wire) = with_teams(vec![told(two)]);
     let el = app.render();
     let tree = layer(&el, "tree").unwrap();
     let rows: Vec<&str> = every(tree)
@@ -618,37 +618,16 @@ fn a_teams_panes_are_under_its_row_lead_first_and_left_out_of_agents() {
         .filter_map(|e| e.layer_name.as_deref())
         .filter(|l| l.starts_with("row team") || l.starts_with("team agent"))
         .collect();
-    assert_eq!(
-        rows,
-        [
-            "row team delivery",
-            "team agent delivery lead",
-            "team agent delivery builder 2",
-            "team agent delivery builder 3"
-        ]
-    );
-    let lead = layer(tree, "team agent delivery lead").unwrap();
-    assert_eq!(texts(lead), ["●", "lead", "deciding"]);
-    let builder = layer(tree, "team agent delivery builder 2").unwrap();
-    assert_eq!(texts(builder), ["■", "builder", "no news for 10 min"], "one line, as 20.7");
-    let copy = layer(tree, "team agent delivery builder 3").unwrap();
-    assert_eq!(texts(copy), ["●", "builder", "working"]);
+    assert_eq!(rows, ["row team delivery"], "its lead, agents and coach are on its page");
 
-    // Panes 1 and 2 are the team's; pane 0's agent stays in AGENTS.
+    // Panes 1, 2 and 3 are the team's; pane 0's agent stays in AGENTS.
     assert!(layer(tree, "row agent antigravity fix login").is_some());
     assert!(layer(tree, "row agent codex").is_none());
     assert!(layer(tree, "row agent claude health endpoint").is_none());
 
-    let open = builder.action.clone().unwrap();
-    assert_eq!(open, TeamAct::OpenPane { project: root(), pane: 2 }.into());
-    app.dispatch(open);
-    assert_eq!(app.active_tab().map(|t| t.pane), Some(2));
-
-    // The row of the pane in front is the one highlighted, and only it.
-    let el = app.render();
-    let selected = |name: &str| style(layer(&el, name).unwrap(), "background").is_some();
-    assert!(selected("team agent delivery builder 2"));
-    assert!(!selected("team agent delivery builder 3") && !selected("team agent delivery lead"));
+    // The row opens the team's page, where each agent's pane is a click away.
+    let open = layer(tree, "row team delivery").unwrap().action.clone().unwrap();
+    assert_eq!(open, TeamAct::Show { project: root(), weave: "delivery".into() }.into());
 }
 
 #[test]
@@ -923,7 +902,7 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
     let coach = layer(&el, "coach").unwrap();
     assert!(layer(coach, "terminal").is_some());
     assert!(texts(coach).contains(&"● proposing".to_string()), "a change waits for Save");
-    assert!(layer(&el, "team agent delivery coach").is_some(), "the coach under its team");
+    assert!(layer(&el, "team agent delivery coach").is_none(), "the coach is on its team's page");
     assert!(texts(coach).contains(&"delivery · Coach".to_string()), "{:?}", texts(coach));
     assert!(layer(coach, "coach back").is_none(), "no link back");
 

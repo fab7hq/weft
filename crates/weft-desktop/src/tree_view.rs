@@ -73,9 +73,6 @@ pub struct TreeProps<'a> {
     pub done: Option<(PathBuf, Vec<weft_core::done::Done>)>,
     /// The team open, or New team.
     pub team: TeamShown<'a>,
-    /// The tab in front: its project and pane. A team's row of that pane is
-    /// the one highlighted.
-    pub front: Option<(&'a Path, u32)>,
 }
 
 /// What TEAMS shows as open: a team of a project, or New team in it (no
@@ -234,9 +231,9 @@ pub fn render_tree(props: &TreeProps) -> Element {
             views.iter().map(|v| crate::team::Team::of(v, &|_| None, now, zone)).collect();
         for (view, team) in views.iter().zip(&teams) {
             let selected = here && props.team.weave == Some(team.name.as_str());
+            // The team alone: its lead, agents and coach, and how each
+            // stands, are on its page.
             tree_el = tree_el.child(render_team_row(root, view, team, selected));
-            let front = props.front.filter(|(p, _)| *p == root.as_path()).map(|(_, pane)| pane);
-            tree_el = tree_el.children(render_team_agent_rows(root, team, front));
         }
         let new_selected = here && props.team.weave.is_none();
         tree_el = tree_el.child(
@@ -794,84 +791,8 @@ fn render_team_row(
         .child(div().shrink_0().font_mono().font_size(11).color(said_colour).text(said))
 }
 
-/// Under a team's row, its lead while its pane runs, each pane its agents
-/// work in, two copies of one agent both, then its coach while its pane runs:
-/// one line each, its mark, its agent and where it stands (card 20.7). A click
-/// puts its pane in front; the row of the pane in front, `front`, is
-/// highlighted.
-fn render_team_agent_rows(
-    project: &Path,
-    team: &crate::team::Team,
-    front: Option<u32>,
-) -> Vec<Element> {
-    use crate::team::{Kind, Tone};
-    let colour = |t: Tone| match t {
-        Tone::Teal => palette::TEAL,
-        Tone::Amber => palette::AMBER,
-        _ => palette::DIM,
-    };
-    // Its mark, and the words after it.
-    let split = |said: &str| -> (String, String) {
-        let mark = said.chars().next().filter(|c| matches!(c, '●' | '○' | '■' | '✓'));
-        let rest = said.trim_start_matches(['●', '○', '■', '✓']).trim_start();
-        (mark.map_or_else(|| "●".to_string(), String::from), rest.to_string())
-    };
-    let one_line =
-        |layer: String, mark: String, tone: Tone, name: String, said: String, pane: u32| {
-            let selected = front == Some(pane);
-            let said_colour = if tone == Tone::Amber { palette::AMBER } else { palette::DIM };
-            row(layer, 30, 52, selected)
-                .style("font-size", "12.5px")
-                .on_click(crate::action::TeamAct::OpenPane { project: project.to_path_buf(), pane })
-                .child(div().shrink_0().font_mono().font_size(10).color(colour(tone)).text(mark))
-                .child(
-                    line(name)
-                        .flex_1()
-                        .font_weight(if selected { 600 } else { 400 })
-                        .color(palette::TEXT),
-                )
-                .child(div().shrink_0().font_mono().font_size(11).color(said_colour).text(said))
-        };
-    let mut rows = Vec::new();
-    let lead = team.rows.lines.iter().find(|l| l.kind == Kind::Lead);
-    if let Some((l, pane)) = lead.and_then(|l| Some((l, l.pane?))) {
-        let (mark, said) = l.state.as_ref().map_or_else(Default::default, |(s, _)| split(s));
-        let tone = l.state.as_ref().map_or(Tone::Teal, |(_, t)| *t);
-        let mark = if mark.is_empty() { "●".into() } else { mark };
-        rows.push(one_line(
-            format!("team agent {} {}", team.name, l.name),
-            mark,
-            tone,
-            l.name.clone(),
-            said,
-            pane,
-        ));
-    }
-    for p in &team.rows.panes {
-        let (mark, said) = split(&p.state.0);
-        let layer = format!("team agent {} {} {}", team.name, p.agent, p.pane);
-        rows.push(one_line(layer, mark, p.state.1, p.agent.clone(), said, p.pane));
-    }
-    let coach = team.coach.as_ref().and_then(|c| Some((c, c.pane?)));
-    if let Some((c, pane)) = coach {
-        let shown = team.rows.lines.iter().find(|l| l.kind == Kind::Coach);
-        let state = shown.and_then(|l| l.state.as_ref());
-        let (mark, said) = state.map_or_else(Default::default, |(s, _)| split(s));
-        let said = c.state.clone().unwrap_or(said);
-        let mark = if mark.is_empty() { "●".to_string() } else { mark };
-        rows.push(one_line(
-            format!("team agent {} {}", team.name, c.name),
-            mark,
-            Tone::Teal,
-            c.name.clone(),
-            said,
-            pane,
-        ));
-    }
-    rows
-}
-
-/// An agent in a team's pane: it is under its team's row, not in AGENTS.
+/// An agent in a team's pane: its team's, shown on the team's page, not in
+/// AGENTS.
 fn in_team(views: &[serde_json::Value], a: &Agent) -> bool {
     a.pane.is_some_and(|p| crate::team::pane_of(views, p).is_some())
 }
