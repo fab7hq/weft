@@ -104,6 +104,8 @@ pub(super) struct Running {
     /// last: a late spawn, start or report of one brings it back. Not kept
     /// on disk.
     pub taken_back: Vec<TakenBack>,
+    /// The native agents the lead spawned in its turn going on.
+    pub spawned: Vec<String>,
     /// A test round runs it (`weft weave test`, the person's Test): one real
     /// round, its lead and agents as in use, no trigger of its own, never in
     /// front of the person.
@@ -251,6 +253,11 @@ pub(super) struct Step {
     pub child: Option<String>,
     /// A native agent's step whose sub-agent waits for the person.
     pub asks: bool,
+    /// A native step the lead knows of: one turn of its has ended since.
+    pub known: bool,
+    /// The lead's turn ends since it knew of this native step with no
+    /// spawn of its agent and no subagent on it.
+    pub missed: u8,
 }
 
 /// The pane of a step from an earlier run: gone, and never one running now.
@@ -909,6 +916,8 @@ impl Session {
             goal,
             child: None,
             asks: false,
+            known: lead_asked,
+            missed: 0,
         };
         let mut step = step;
         let p = &mut self.projects[at];
@@ -1023,7 +1032,7 @@ impl Session {
         running.staged.retain(|s| s.id != id);
         if (queued, staged) == (running.queued.len(), running.staged.len()) {
             // A native step no subagent has started: taken back too.
-            if self.withdraw_native(at, weave, id) {
+            if self.withdraw_native(at, weave, id, not_started) {
                 return Answer::Ok(serde_json::json!({"step": id, "state": "taken_back"}));
             }
             return Answer::No(
@@ -1039,11 +1048,17 @@ impl Session {
     /// item as if never asked, and its item with it when it had no other:
     /// it never ran, so it holds its agent no longer and counts toward no
     /// limit. What waited for that agent goes.
-    fn withdraw_native(&mut self, at: usize, weave: usize, ask: &str) -> bool {
+    fn withdraw_native(
+        &mut self,
+        at: usize,
+        weave: usize,
+        ask: &str,
+        may: fn(&Step) -> bool,
+    ) -> bool {
         let p = &mut self.projects[at];
         let running = &mut p.weaves[weave];
         let found = running.items.iter().enumerate().find_map(|(i, item)| {
-            let s = item.steps.iter().position(|s| s.ask == ask && not_started(s))?;
+            let s = item.steps.iter().position(|s| s.ask == ask && may(s))?;
             Some((i, s))
         });
         let Some((i, s)) = found else { return false };
@@ -1064,7 +1079,8 @@ impl Session {
     fn bring_back(&mut self, at: usize, weave: usize, k: usize) -> Option<(usize, usize)> {
         let p = &mut self.projects[at];
         let running = &mut p.weaves[weave];
-        let TakenBack { item, whole, step } = running.taken_back.remove(k);
+        let TakenBack { item, whole, mut step } = running.taken_back.remove(k);
+        step.missed = 0;
         let (ask, agent) = (step.ask.clone(), step.agent.clone());
         let i = match whole {
             Some(mut whole) => {
@@ -1389,6 +1405,7 @@ impl Session {
             failing: Vec::new(),
             exited: Vec::new(),
             taken_back: Vec::new(),
+            spawned: Vec::new(),
             trial,
             tester: None,
             tested: false,
@@ -1597,6 +1614,9 @@ impl Session {
                 }
                 if sent.forward.as_deref() == Some("native_report") {
                     self.native_reported(at, weave, sent, said);
+                }
+                if sent.state.as_deref() == Some("turn_ended") {
+                    self.lead_turn_ended(at, weave);
                 }
                 if ended {
                     let running = &mut self.projects[at].weaves[weave];
@@ -2615,31 +2635,58 @@ impl Session {
         Answer::nothing()
     }
 
-    /// A native step no subagent started within `limits.silent_after` of
-    /// its ask is taken back, and the lead told: the spawn never came.
-    fn expire_native(&mut self, at: usize) {
-        let now = now_ms();
-        let mut late = Vec::new();
-        for (w, running) in self.projects[at].weaves.iter().enumerate() {
-            let after = running.folder.team.limits.silent_after.as_millis() as i64;
-            for item in &running.items {
-                for s in item.steps.iter().filter(|s| not_started(s)) {
-                    if s.sent_at.is_some_and(|sent| now - sent >= after) {
-                        late.push((w, item.id.clone(), s.ask.clone(), s.agent.clone(), after));
-                    }
+    /// The lead spawned a native agent, whatever words its app shows: its
+    /// unstarted step is not missed in this turn.
+    pub(super) fn spawn_seen(&mut self, at: usize, sent: &weft_core::signal::Sent) {
+        if sent.forward.as_deref() != Some("native_spawn") {
+            return;
+        }
+        let (Some(pane), Some(agent)) = (sent.pane, sent.agent.as_ref()) else { return };
+        let weaves = &mut self.projects[at].weaves;
+        if let Some(running) = weaves.iter_mut().find(|w| w.lead == Some(pane))
+            && !running.spawned.contains(agent)
+        {
+            running.spawned.push(agent.clone());
+        }
+    }
+
+    /// The lead's turn ended. Each native step it knew of, whose agent it
+    /// did not spawn in that turn and no subagent is on, is missed: told to
+    /// it again the first time, taken back the second.
+    fn lead_turn_ended(&mut self, at: usize, weave: usize) {
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        let spawned = std::mem::take(&mut running.spawned);
+        let (mut remind, mut late) = (Vec::new(), Vec::new());
+        for item in &mut running.items {
+            for s in item.steps.iter_mut().filter(|s| unstarted(s)) {
+                if spawned.contains(&s.agent) {
+                    s.missed = 0;
+                } else if !s.known {
+                    s.known = true;
+                } else {
+                    s.missed += 1;
+                    let at = (item.id.clone(), s.ask.clone(), s.agent.clone());
+                    if s.missed == 1 { remind.push(at) } else { late.push(at) }
                 }
             }
         }
-        for (w, item, ask, agent, after) in late {
-            if !self.withdraw_native(at, w, &ask) {
+        for (item, ask, agent) in remind {
+            let line = spawn_line(&ask, &step_file(&p.root, &running.name, &ask));
+            let said = format!(
+                "step {ask} to {agent} was not spawned, or its subagent never started: spawn it \
+                 with: {line} Or take it back: weft unask {ask}"
+            );
+            tell(&p.root, running, serde_json::Value::Null, item, said);
+        }
+        keep(&p.root, running);
+        for (item, ask, agent) in late {
+            if !self.withdraw_native(at, weave, &ask, unstarted) {
                 continue;
             }
             let p = &mut self.projects[at];
-            let running = &mut p.weaves[w];
-            let said = format!(
-                "no subagent started step {ask} of {agent} within {} min: it is taken back",
-                after / 60_000
-            );
+            let running = &mut p.weaves[weave];
+            let said = format!("no subagent started step {ask} of {agent}: it is taken back");
             note(running, "not_started", Some(&item), Some(&agent), &said);
             let card = serde_json::json!({"kind": "not_started", "item": item, "step": ask});
             tell(&p.root, running, card, item, said);
@@ -2650,7 +2697,6 @@ impl Session {
     /// An agent whose step has had no hook for `limits.silent_after` is told
     /// to the lead, or to the person with no lead; nothing is typed into it.
     pub(super) fn find_stalls(&mut self, at: usize) {
-        self.expire_native(at);
         let now = std::time::Instant::now();
         let p = &mut self.projects[at];
         for running in &mut p.weaves {
@@ -3828,6 +3874,14 @@ fn not_started(s: &Step) -> bool {
     s.pane == NATIVE && s.state == "sending" && s.child.is_none() && s.reported_at.is_none()
 }
 
+/// A native step no subagent is on yet, its spawn seen or not.
+fn unstarted(s: &Step) -> bool {
+    s.pane == NATIVE
+        && s.child.is_none()
+        && s.reported_at.is_none()
+        && matches!(s.state, "sending" | "delivered")
+}
+
 /// Whether a step is over: reported, superseded, received as other words,
 /// failed, or its pane gone (it will never report).
 fn ended(s: &Step) -> bool {
@@ -4448,6 +4502,8 @@ fn restored(root: &Path, name: &str) -> Restored {
                     goal: false,
                     child: None,
                     asks: false,
+                    known: true,
+                    missed: 0,
                 })
                 .collect(),
             in_flight: 0,
@@ -7532,10 +7588,51 @@ mod tests {
         assert_eq!(kept, Err("gone".into()), "a started step is not taken back");
     }
 
-    /// A native step no subagent started within `silent_after` is taken
-    /// back on its own, and the lead told: its spawn never came.
+    /// In a team of a pane agent and a native agent, the lead's turns end on
+    /// the pane agent's report too: the native step it never spawned is
+    /// told to it once at one turn's end, and taken back at the next.
     #[test]
-    fn a_native_step_never_started_is_taken_back_after_silent_after() {
+    fn a_native_step_the_lead_never_spawns_is_taken_back_at_its_second_turn_end() {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let scout = HELPER_MD
+            .replace("harness: claude-code", "runs: native")
+            .replace("name: helper", "name: scout");
+        std::fs::write(agents.join("scout.md"), scout).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = |agent: &str, text: &str| WeaveVerb::Ask {
+            agent: agent.into(),
+            from: None,
+            after: None,
+            text: text.into(),
+            build: None,
+        };
+        let pane = d.lead_verb(lead, ask("helper", "Reply OK.")).unwrap();
+        let pane_item = pane["item"].as_str().unwrap().to_string();
+        let spawn = d.lead_verb(lead, ask("scout", "Count the files.")).unwrap();
+        let (item, step) = (spawn["item"].as_str().unwrap(), spawn["step"].as_str().unwrap());
+        let (item, step) = (item.to_string(), step.to_string());
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        let told = d.typed(lead, &format!("step {step} to scout was not spawned"));
+        assert!(told.contains("weft unask"), "{told}");
+        assert!(d.state()["items"].get(&item).is_some(), "told once, kept");
+        d.signal(d.hook(lead, "lead-1", "working"));
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        until("taken back", || d.state()["items"].get(&item).is_none());
+        let state = d.state();
+        let f = state["friction"].as_array().cloned().unwrap_or_default();
+        assert!(f.iter().any(|f| f["kind"] == "not_started" && f["item"] == item.as_str()));
+        assert!(state["items"].get(&pane_item).is_some(), "the pane agent's step goes on");
+        let mail = std::fs::read_to_string(d.root.join(".fab7/weft/weave/demo/mail.jsonl"));
+        let mail = mail.unwrap_or_default();
+        assert!(mail.contains(&format!("no subagent started step {step} of scout")), "{mail}");
+    }
+
+    /// No clock takes a native step back: a lead in one long turn keeps it,
+    /// whatever `silent_after` is.
+    #[test]
+    fn a_native_step_is_kept_while_its_lead_s_turn_goes_on() {
         let team = TEAM_MD
             .replace("starts_work: true\n", "starts_work: true\nlimits:\n  silent_after: 1m\n");
         let mut d = Daemon::with_weave(&team);
@@ -7551,23 +7648,58 @@ mod tests {
             text: "Count the files.".into(),
             build: None,
         };
-        let spawn = d.lead_verb(lead, ask).unwrap();
-        let (item, step) = (spawn["item"].as_str().unwrap(), spawn["step"].as_str().unwrap());
-        let (item, step) = (item.to_string(), step.to_string());
-        let gone = |d: &Daemon| {
-            let state = d.state();
-            let f = state["friction"].as_array().cloned().unwrap_or_default();
-            f.into_iter().any(|f| f["kind"] == "not_started" && f["item"] == item.as_str())
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+        d.signal(d.hook(lead, "lead-1", "working"));
+        // Past `silent_after` and a stall check after it.
+        std::thread::sleep(Duration::from_secs(70));
+        assert_eq!(d.state()["items"][&item]["steps"][0]["state"], "sending", "{}", d.state());
+    }
+
+    /// A spawn of its agent whose words its app hides counts for its turn,
+    /// and the subagent its start names holds the step: no turn's end
+    /// takes it back.
+    #[test]
+    fn a_hidden_spawn_of_its_agent_keeps_a_native_step() {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let native = HELPER_MD.replace("harness: claude-code", "runs: native");
+        std::fs::write(agents.join("helper.md"), native).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Count the files.".into(),
+            build: None,
         };
-        let deadline = Instant::now() + Duration::from_secs(100);
-        while !gone(&d) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(500));
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+        d.signal(weft_core::signal::Sent {
+            hook: "PreToolUse".into(),
+            forward: Some("native_spawn".into()),
+            agent: Some("helper".into()),
+            prompt: None,
+            ..d.hook(lead, "lead-1", "working")
+        });
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        // Its subagent starts, by its agent: the step is its from now on.
+        d.signal(weft_core::signal::Sent {
+            hook: "SubagentStart".into(),
+            state: None,
+            started: true,
+            agent: Some("helper".into()),
+            child: Some("a7".into()),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        for _ in 0..2 {
+            d.signal(d.hook(lead, "lead-1", "turn_ended"));
+            d.signal(d.hook(lead, "lead-1", "working"));
         }
-        assert!(gone(&d), "{}", d.state());
-        assert!(d.state()["items"].get(&item).is_none(), "it never ran");
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(d.state()["items"].get(&item).is_some(), "{}", d.state());
         let mail = std::fs::read_to_string(d.root.join(".fab7/weft/weave/demo/mail.jsonl"));
-        let mail = mail.unwrap_or_default();
-        assert!(mail.contains(&format!("no subagent started step {step} of helper")), "{mail}");
+        assert!(!mail.unwrap_or_default().contains("was not spawned"));
     }
 
     /// A native agent's start binds its sub-agent to the step; the
@@ -8108,6 +8240,8 @@ mod tests {
             goal: false,
             child: None,
             asks: false,
+            known: true,
+            missed: 0,
         };
         let item = super::Item {
             id: "i1".into(),
