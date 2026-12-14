@@ -587,7 +587,16 @@ impl Session {
             _ => None,
         };
         let earlier = match (item, live, &resumed) {
-            (Some(item), None, None) => earlier_reports(&self.projects[at].root, running, item),
+            (Some(item), None, None) => {
+                // A native agent runs where its lead does.
+                let root = &self.projects[at].root;
+                let runs_in = match native {
+                    true => running.folder.lead().map(|l| work_folder(root, l)),
+                    false => Some(work_folder(root, a)),
+                };
+                let at_home = runs_in.is_none_or(|f| same_folder(&f, root));
+                earlier_reports(root, running, item, at_home)
+            }
             _ => String::new(),
         };
         let invoke = self.projects[at]
@@ -2925,7 +2934,9 @@ impl Session {
                 told.push((item.id.clone(), s.ask.clone(), s.agent.clone()));
             }
         }
-        running.taken_back.clear();
+        for gone in running.taken_back.drain(..) {
+            let _ = std::fs::remove_file(step_file(&p.root, &running.name, &gone.step.ask));
+        }
         running.spawned.clear();
         if told.is_empty() {
             return;
@@ -4027,10 +4038,12 @@ fn step_in(running: &Running, pane: u32) -> Option<(usize, usize)> {
     all.filter(|(_, _, p)| *p == pane).map(|(i, s, _)| (i, s)).next_back()
 }
 
-/// What a new pane is told of the item's earlier steps: each report, whole.
-/// Each by its first line and the file it is kept in, whole: a step's words
-/// stay short however many came before it.
-fn earlier_reports(root: &Path, running: &Running, item: &Item) -> String {
+/// What a new agent is told of the item's earlier steps. A report of one
+/// line, as it is. Any other, to an agent at home, by its first line and
+/// the file it is kept whole in, so a step's words stay short however many
+/// came before; to one in another repo, whole, as it can read nothing
+/// outside its repo and Weft writes nothing into it.
+fn earlier_reports(root: &Path, running: &Running, item: &Item, at_home: bool) -> String {
     let reports: Vec<(&Step, &Mail)> = item
         .steps
         .iter()
@@ -4039,23 +4052,35 @@ fn earlier_reports(root: &Path, running: &Running, item: &Item) -> String {
     if reports.is_empty() {
         return String::new();
     }
-    let mut text = String::from("Earlier in this work item, each report whole in its file:\n");
+    let mut text = String::from("Earlier in this work item:\n");
     for (step, m) in reports {
-        let file = report_file(root, &running.name, &step.ask);
-        if !file.exists() {
-            write_whole(&file, format!("{}\n", m.text.trim()));
+        let said = m.text.trim();
+        let (agent, ask) = (&step.agent, &step.ask);
+        if !said.contains('\n') {
+            text.push_str(&format!("- {agent} reported on step {ask}: {said}\n"));
+        } else if at_home {
+            let file = report_file(root, &running.name, ask);
+            if !file.exists() {
+                write_whole(&file, format!("{said}\n"));
+            }
+            let first = said.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+            let first = one_line(first, REPORT_LINE_CHARS);
+            let file = file.display();
+            text.push_str(&format!(
+                "- {agent} reported on step {ask}, whole in its file: {first} ({file})\n"
+            ));
+        } else {
+            text.push_str(&format!("- {agent} reported on step {ask}:\n{said}\n"));
         }
-        let first = m.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
-        text.push_str(&format!(
-            "- {} reported on step {}: {} ({})\n",
-            step.agent,
-            step.ask,
-            one_line(first, REPORT_LINE_CHARS),
-            file.display()
-        ));
     }
     text.push('\n');
     text
+}
+
+/// Whether two paths are one folder, however each is written.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    real(a) == real(b)
 }
 
 /// The most of a report's first line an earlier report is named by.
@@ -7061,11 +7086,10 @@ mod tests {
         let fresh = d.state()["items"][&item]["steps"][2]["pane"].as_u64().unwrap() as u32;
         assert_ne!(fresh, helper);
         let typed = d.typed(fresh, "Third.");
-        // By its first line and its file, where it is kept whole.
+        // A report of one line is itself: no file to read.
         let kept = d.root.join(format!(".fab7/weft/weave/demo/reports/{item}.md"));
-        let named = format!("- helper reported on step {item}: First done. ({})", kept.display());
-        assert!(typed.contains(&named), "{typed}");
-        assert!(std::fs::read_to_string(&kept).unwrap().contains("First done."));
+        assert!(typed.contains(&format!("- helper reported on step {item}: First done.\n")));
+        assert!(!kept.exists(), "{typed}");
         assert_eq!(d.state()["items"][&item]["steps"][2]["ask"], third.as_str());
     }
 
@@ -7725,6 +7749,99 @@ mod tests {
         assert_eq!(d.state()["items"]["ask_1"]["steps"][0]["child"], "a7", "{}", d.state());
     }
 
+    /// A native agent's report of several lines, then a step on its item to
+    /// the pane agent `helper`, in `repos` when given: what that pane is
+    /// typed, and the report's file at home.
+    fn typed_after_a_native_report(repos: Option<&str>) -> (Daemon, String, PathBuf) {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let scout = HELPER_MD
+            .replace("harness: claude-code", "runs: native")
+            .replace("name: helper", "name: scout");
+        std::fs::write(agents.join("scout.md"), scout).unwrap();
+        if let Some(repos) = repos {
+            d.other_repo();
+            let helper = HELPER_MD.replace(
+                "harness: claude-code",
+                &format!("harness: claude-code\n  repos: [{repos}]"),
+            );
+            std::fs::write(agents.join("helper.md"), helper).unwrap();
+        }
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = |agent: &str, after: Option<String>, text: &str| WeaveVerb::Ask {
+            agent: agent.into(),
+            from: None,
+            after,
+            text: text.into(),
+            build: None,
+        };
+        let spawn = d.lead_verb(lead, ask("scout", None, "Count the files.")).unwrap();
+        let (item, step) = (spawn["item"].as_str().unwrap(), spawn["step"].as_str().unwrap());
+        let (item, step) = (item.to_string(), step.to_string());
+        d.signal(weft_core::signal::Sent {
+            hook: "SubagentStop".into(),
+            state: None,
+            forward: Some("native_report".into()),
+            agent: Some("scout".into()),
+            said: Some("12 files.\nEach one listed: a.rs, b.rs.".into()),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        until("reported", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
+        d.lead_verb(lead, ask("helper", Some(item.clone()), "Check it.")).unwrap();
+        until("its pane", || d.state()["items"][&item]["steps"][1]["pane"].is_u64());
+        let pane = d.state()["items"][&item]["steps"][1]["pane"].as_u64().unwrap() as u32;
+        let typed = d.typed(pane, "Check it.");
+        let file = d.root.join(format!(".fab7/weft/weave/demo/reports/{step}.md"));
+        (d, typed, file)
+    }
+
+    /// A pane agent in another repo is typed an earlier report whole: Weft
+    /// writes nothing into that repo, and the agent needs to read nothing
+    /// outside it.
+    #[test]
+    fn a_pane_agent_in_another_repo_is_typed_an_earlier_report_whole() {
+        let (d, typed, file) = typed_after_a_native_report(Some("../other"));
+        assert!(typed.contains("12 files.\nEach one listed: a.rs, b.rs."), "{typed}");
+        assert!(!typed.contains(&file.display().to_string()), "{typed}");
+        assert!(!d.dir.path().join("other/.fab7/weft").exists());
+    }
+
+    /// A pane agent in the home repo reads an earlier report in its file.
+    #[test]
+    fn a_pane_agent_at_home_is_named_an_earlier_report_by_its_file() {
+        let (_d, typed, file) = typed_after_a_native_report(None);
+        assert!(typed.contains(&format!("12 files. ({})", file.display())), "{typed}");
+        assert!(!typed.contains("Each one listed"), "{typed}");
+        assert!(std::fs::read_to_string(&file).unwrap().contains("Each one listed"));
+    }
+
+    /// A taken-back step keeps its file while a spawn may still come; once
+    /// its lead's session ends nothing can, and the file goes.
+    #[test]
+    fn a_taken_back_step_s_file_goes_once_it_can_no_longer_come_back() {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let native = HELPER_MD.replace("harness: claude-code", "runs: native");
+        std::fs::write(agents.join("helper.md"), native).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Count the files.".into(),
+            build: None,
+        };
+        let spawn = d.lead_verb(lead, ask).unwrap();
+        let (step, file) = (spawn["step"].as_str().unwrap(), spawn["file"].as_str().unwrap());
+        let (step, file) = (step.to_string(), PathBuf::from(file));
+        d.lead_verb(lead, WeaveVerb::Unask { step }).unwrap();
+        assert!(file.exists(), "a spawn may still come");
+        kill(&d, lead);
+        until("its file goes", || !file.exists());
+    }
+
     /// A step's earlier reports are named by their first line and kept
     /// whole in a file each: its words stay short however many came before.
     #[test]
@@ -7760,7 +7877,7 @@ mod tests {
         let kept = d.root.join(format!(".fab7/weft/weave/demo/reports/{first}.md"));
         assert!(
             words.contains(&format!(
-                "- helper reported on step {first}: 12 files. ({})",
+                "- helper reported on step {first}, whole in its file: 12 files. ({})",
                 kept.display()
             )),
             "{words}"
