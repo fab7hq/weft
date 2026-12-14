@@ -259,6 +259,10 @@ pub(super) struct Step {
     /// The lead's turn ends since it knew of this native step with no
     /// spawn of its agent and no subagent on it.
     pub missed: u8,
+    /// A native step's subagent last heard from, since it was tied.
+    pub heard_at: Option<std::time::Instant>,
+    /// That subagent was told stalled, until it is heard from again.
+    pub stalled: bool,
 }
 
 /// The pane of a step from an earlier run: gone, and never one running now.
@@ -928,6 +932,8 @@ impl Session {
             asks: false,
             known: lead_asked,
             missed: 0,
+            heard_at: None,
+            stalled: false,
         };
         let mut step = step;
         let p = &mut self.projects[at];
@@ -1777,7 +1783,8 @@ impl Session {
         });
         if let Some((i, s)) = found {
             let p = &mut self.projects[at];
-            p.weaves[w].items[i].steps[s].child = Some(child);
+            let step = &mut p.weaves[w].items[i].steps[s];
+            (step.child, step.heard_at) = (Some(child), Some(std::time::Instant::now()));
             keep(&p.root, &p.weaves[w]);
             self.tell_weaves(at);
         }
@@ -1816,6 +1823,7 @@ impl Session {
                 let p = &mut self.projects[at];
                 let running = &mut p.weaves[weave];
                 let s = &mut running.items[item].steps[step];
+                (s.heard_at, s.stalled) = (Some(std::time::Instant::now()), false);
                 match sent.state.as_deref() {
                     Some("waiting") => s.asks = true,
                     Some("working") => s.asks = false,
@@ -2749,6 +2757,27 @@ impl Session {
         let p = &mut self.projects[at];
         for running in &mut p.weaves {
             let after = running.folder.team.limits.silent_after;
+            // A native agent's subagent, tied to its step, heard as a pane is.
+            let mut quiet = Vec::new();
+            for item in &mut running.items {
+                for s in item.steps.iter_mut().filter(|s| native_open(s) && !s.stalled) {
+                    if s.heard_at.is_some_and(|h| now.duration_since(h) >= after) {
+                        s.stalled = true;
+                        item.stalls += 1;
+                        quiet.push((item.id.clone(), s.ask.clone(), s.agent.clone()));
+                    }
+                }
+            }
+            for (item, step, agent) in quiet {
+                let said = format!(
+                    "the native agent {agent} has said nothing for {} min on step {step}",
+                    after.as_secs() / 60
+                );
+                note(running, "stall", Some(&item), Some(&agent), &said);
+                let card = serde_json::json!({"kind": "stalled", "item": item, "step": step});
+                tell(&p.root, running, card, item, said);
+                keep(&p.root, running);
+            }
             for pane in stalled(&running.heard, &running.stalled, after, now) {
                 running.stalled.push(pane);
                 let Some((item, step)) = step_in(running, pane) else { continue };
@@ -4597,6 +4626,8 @@ fn restored(root: &Path, name: &str) -> Restored {
                     asks: false,
                     known: true,
                     missed: 0,
+                    heard_at: None,
+                    stalled: false,
                 })
                 .collect(),
             in_flight: 0,
@@ -8604,6 +8635,8 @@ mod tests {
             asks: false,
             known: true,
             missed: 0,
+            heard_at: None,
+            stalled: false,
         };
         let item = super::Item {
             id: "i1".into(),
@@ -9460,6 +9493,58 @@ mod tests {
         let state = d.state();
         let f = state["friction"].as_array().cloned().unwrap_or_default();
         assert!(f.iter().all(|f| f["kind"] != "stall"), "{f:?}");
+    }
+
+    /// A native agent's subagent quiet past `silent_after` is a stall, told
+    /// once, as a pane's is; one heard from is not.
+    #[test]
+    fn a_quiet_native_subagent_is_a_stall_once_and_a_heard_one_is_not() {
+        let team = TEAM_MD
+            .replace("starts_work: true\n", "starts_work: true\nlimits:\n  silent_after: 1m\n");
+        let mut d = Daemon::with_weave(&team);
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        for name in ["helper", "scout"] {
+            let native = HELPER_MD
+                .replace("harness: claude-code", "runs: native")
+                .replace("name: helper", &format!("name: {name}"));
+            std::fs::write(agents.join(format!("{name}.md")), native).unwrap();
+        }
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        for (name, id) in [("helper", "a1"), ("scout", "a2")] {
+            let ask = WeaveVerb::Ask {
+                agent: name.into(),
+                from: None,
+                after: None,
+                text: "Count the files.".into(),
+                build: None,
+            };
+            d.lead_verb(lead, ask).unwrap();
+            d.signal(weft_core::signal::Sent {
+                hook: "SubagentStart".into(),
+                state: None,
+                started: true,
+                agent: Some(name.into()),
+                child: Some(id.into()),
+                ..d.hook(lead, "lead-1", "working")
+            });
+        }
+        let deadline = Instant::now() + Duration::from_secs(80);
+        while Instant::now() < deadline {
+            d.signal(weft_core::signal::Sent {
+                hook: "PostToolUse".into(),
+                forward: Some("native_child".into()),
+                agent: Some("scout".into()),
+                child: Some("a2".into()),
+                ..d.hook(lead, "lead-1", "working")
+            });
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        let state = d.state();
+        let f = state["friction"].as_array().cloned().unwrap_or_default();
+        let stalls: Vec<_> = f.iter().filter(|f| f["kind"] == "stall").collect();
+        assert_eq!(stalls.len(), 1, "{f:?}");
+        assert_eq!(stalls[0]["agent"], "helper");
     }
 
     /// A step's agent quiet past `silent_after` is a stall the coach reads,
