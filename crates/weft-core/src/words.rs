@@ -1181,6 +1181,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.stopped_twice", "Stopped twice"),
     ("team.stopped_twice_state", "stopped twice"),
     ("team.silent", "No news for {n} min"),
+    ("team.not_started", "Never started: taken back"),
     ("team.no_news", "no news for {n} min"),
     ("team.unproven", "A step may not have reached it"),
     ("team.may_not_have", "may not have it"),

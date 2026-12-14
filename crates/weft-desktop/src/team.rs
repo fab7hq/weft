@@ -467,6 +467,7 @@ impl Team {
                 ),
                 "exited" => (word("team.stopped_twice").to_string(), on_item(), String::new()),
                 "stalled" => (fill("team.silent", &[("n", &silent)]), on_item(), String::new()),
+                "not_started" => (word("team.not_started").to_string(), on_item(), String::new()),
                 "watch_failed" => (
                     fill("team.watch_failed", &[("watch", &s(&c["watch"]))]),
                     s(&c["why"]),

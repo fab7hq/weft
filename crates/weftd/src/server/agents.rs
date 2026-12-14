@@ -1050,6 +1050,13 @@ impl Session {
         if let (Some(at), Some(pane)) = (at, sent.pane) {
             self.weave_heard(at, pane, &sent, said.as_deref());
         }
+        // A native spawn that names its step proves it; its line is no
+        // prompt for RingFrame.
+        if let Some(at) = at
+            && self.native_named(at, &sent)
+        {
+            (sent.forward, sent.prompt) = (None, None);
+        }
         let answered = at.and_then(|at| {
             self.native_spawned(at, &sent).or_else(|| self.answers_a_send(at, &sent))
         });

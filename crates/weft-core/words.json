@@ -715,6 +715,7 @@
   "team.no_news": "no news for {n} min",
   "team.not_asked": "not asked yet",
   "team.not_in_test": "not in a test round",
+  "team.not_started": "Never started: taken back",
   "team.nothing_wrong": "Nothing went wrong",
   "team.on_item": "On {title}",
   "team.on_its_own": "runs on its own",
