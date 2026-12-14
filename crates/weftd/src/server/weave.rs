@@ -1767,7 +1767,10 @@ impl Session {
             self.bring_back(at, w, k)
         });
         if let Some((i, s)) = found {
-            self.projects[at].weaves[w].items[i].steps[s].child = Some(child);
+            let p = &mut self.projects[at];
+            p.weaves[w].items[i].steps[s].child = Some(child);
+            keep(&p.root, &p.weaves[w]);
+            self.tell_weaves(at);
         }
     }
 
@@ -1785,13 +1788,16 @@ impl Session {
             if failed {
                 self.fail_step(at, weave, (item, step), None);
             } else {
-                let running = &mut self.projects[at].weaves[weave];
+                let p = &mut self.projects[at];
+                let running = &mut p.weaves[weave];
                 let s = &mut running.items[item].steps[step];
                 match sent.state.as_deref() {
                     Some("waiting") => s.asks = true,
                     Some("working") => s.asks = false,
                     _ => {}
                 }
+                // The tie its hook may have made is kept.
+                keep(&p.root, running);
             }
             self.tell_weaves(at);
             return;
@@ -4546,7 +4552,7 @@ fn restored(root: &Path, name: &str) -> Restored {
                         .filter_map(&text)
                         .collect(),
                     goal: false,
-                    child: None,
+                    child: text(&st["child"]),
                     asks: false,
                     known: true,
                     missed: 0,
@@ -4662,7 +4668,7 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
                                        "state": s.state,
                                        "reply": reply, "cause": s.cause,
                                        "sent_at": s.sent_at, "reported_at": s.reported_at,
-                                       "answers": s.answers})
+                                       "answers": s.answers, "child": s.child})
                 })
                 .collect();
             let item = serde_json::json!({"from": i.from, "state": i.state, "steps": steps,
@@ -7661,6 +7667,62 @@ mod tests {
         d.typed(new, "You were restarted");
         d.signal(d.hook(new, "lead-2", "turn_ended"));
         d.typed(new, &format!("step {step} to scout is stopped"));
+    }
+
+    /// Which subagent works on a native step is kept with the step, and
+    /// `weft weave` shows it.
+    #[test]
+    fn a_native_step_s_subagent_is_kept_and_shown() {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let native = HELPER_MD.replace("harness: claude-code", "runs: native");
+        std::fs::write(agents.join("helper.md"), native).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Count the files.".into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+        d.signal(weft_core::signal::Sent {
+            hook: "SubagentStart".into(),
+            state: None,
+            started: true,
+            agent: Some("helper".into()),
+            child: Some("a7".into()),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        until("kept", || d.state()["items"][&item]["steps"][0]["child"] == "a7");
+        let shown = d.lead_verb(lead, WeaveVerb::State { item: None, step: None }).unwrap();
+        assert_eq!(shown["weave"]["items"][&item]["steps"][0]["child"], "a7", "{shown}");
+    }
+
+    /// A step's subagent, as `state.json` kept it, is read back when the
+    /// team runs again.
+    #[test]
+    fn a_native_step_s_subagent_is_read_back_when_the_team_runs_again() {
+        let state = serde_json::json!({"weave": "demo", "running": true, "trial": false,
+            "lead": {"pane": 0, "since": 1, "received": true}, "queued": [], "triggers": [],
+            "cards": [], "unread": [], "staged": [],
+            "items": {"ask_1": {"from": null, "state": "working", "at": 1,
+                "steps": [{"ask": "ask_1", "agent": "helper", "pane": null, "state": "reported",
+                           "reply": "12 files.", "child": "a7", "sent_at": 1, "reported_at": 2,
+                           "answers": []}]}}});
+        let mut d = Daemon::start();
+        let native = HELPER_MD.replace("harness: claude-code", "runs: native");
+        std::fs::write(d.root.join(".fab7/weaves/demo/agents/helper.md"), native).unwrap();
+        let kept = d.root.join(".fab7/weft/weave/demo/state.json");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(&kept, state.to_string()).unwrap();
+        let ran = serde_json::json!([[d.root.display().to_string(), "demo"]]);
+        std::fs::write(d.dir.path().join("weft/teams.json"), ran.to_string()).unwrap();
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        until("it runs again", || d.state()["lead"]["since"] != 1);
+        assert_eq!(d.state()["items"]["ask_1"]["steps"][0]["child"], "a7", "{}", d.state());
     }
 
     /// A step's earlier reports are named by their first line and kept
