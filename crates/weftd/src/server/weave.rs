@@ -273,6 +273,9 @@ pub(super) struct Stepped {
     pub compiled: Result<String, String>,
     /// It is a `/goal`: it reports once the goal is over.
     pub goal: bool,
+    /// Its answer goes back to the lead's own call: a native step's spawn
+    /// line needs no mail.
+    pub lead_asked: bool,
 }
 
 impl Session {
@@ -661,6 +664,7 @@ impl Session {
         let (model, weft_dir) = (std::sync::Arc::clone(&self.sense), self.weft_dir());
         let agent = agent.to_string();
         let said = matches!(by, By::Lead | By::Person(_) | By::Trial).then(|| said_of(&text));
+        let lead_asked = matches!(by, By::Lead | By::Trial) && client != NOBODY.0;
         let by_person = match by {
             By::Person(changed) => changed,
             _ => None,
@@ -710,6 +714,7 @@ impl Session {
                 said,
                 compiled,
                 goal,
+                lead_asked,
             };
             let _ = tx.send(Wake::Stepped(Box::new(stepped)));
         });
@@ -834,6 +839,7 @@ impl Session {
             said,
             compiled,
             goal,
+            lead_asked,
             ..
         } = stepped;
         let pane = send.pane;
@@ -931,6 +937,16 @@ impl Session {
             }
         };
         keep(&p.root, running);
+        // A native step sent on another's call (the person's Send, a queued
+        // step starting) is still the lead's to spawn: it is told the line.
+        if let Some((agent, line, _)) = spawn.as_ref().filter(|_| !lead_asked) {
+            let said = format!("step {ask} to {agent} is sent: spawn it with: {line}");
+            tell(&p.root, running, serde_json::Value::Null, id.clone(), said);
+            keep(&p.root, running);
+            if let Some(w) = p.weaves.iter().position(|w| w.name == weave) {
+                self.deliver(at, w);
+            }
+        }
         match spawn {
             Some((agent, prompt, file)) => Answer::Ok(serde_json::json!({"item": id, "step": ask,
                 "state": "spawn", "agent": agent, "prompt": prompt, "file": file})),
@@ -4040,7 +4056,9 @@ fn lead_prompt(folder: &Folder, harnesses: &weft_core::harness::Harnesses) -> St
              one answers spawn with a prompt, one line that names the step and the file its \
              words are in: spawn the agent with that line, whole and unchanged, as your app's \
              tool says:\n{spawns}Its reply comes back to you from your app, not in your mail. \
-             Weft holds a second step to it until the first ended.\n\n"
+             Weft holds a second step to it until the first ended. A step that starts on \
+             another's call, the person's Send or a held step, comes in your mail with the line \
+             to spawn it with.\n\n"
         ),
     };
     let minutes = |d: &std::time::Duration| d.as_secs() / 60;
@@ -7106,6 +7124,79 @@ mod tests {
         );
         until("the next step goes", || d.state()["items"].as_object().unwrap().len() == 2);
         assert_eq!(d.state()["queued"], serde_json::json!([]));
+    }
+
+    /// A native step the person sends is the lead's to spawn: the Send's
+    /// answer goes to the person, so the lead is told its line in its mail.
+    #[test]
+    fn a_native_step_the_person_sends_reaches_the_lead_with_its_spawn_line() {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let native = HELPER_MD.replace("harness: claude-code", "runs: native\n  needs_me: true");
+        std::fs::write(agents.join("helper.md"), native).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Count the files.".into(),
+            build: None,
+        };
+        let staged = d.lead_verb(lead, ask).unwrap()["staged"].clone();
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        let sent = d.call(act("weave.send", &staged, None)).unwrap();
+        assert_eq!((&sent["state"], &sent["agent"]), (&"spawn".into(), &"helper".into()));
+        let line = sent["prompt"].as_str().unwrap();
+        let typed = d.typed(lead, line);
+        assert!(typed.contains("spawn it with"), "{typed}");
+    }
+
+    /// A native step queued behind its agent's open one starts once that one
+    /// reports, on no one's call: the lead is told its line in its mail.
+    #[test]
+    fn a_queued_native_step_reaches_the_lead_with_its_spawn_line_when_it_starts() {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let native = HELPER_MD.replace("harness: claude-code", "runs: native");
+        std::fs::write(agents.join("helper.md"), native).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = |text: &str| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: text.into(),
+            build: None,
+        };
+        let first = d.lead_verb(lead, ask("Count the files.")).unwrap();
+        let first = first["item"].as_str().unwrap().to_string();
+        let queued = d.lead_verb(lead, ask("Count them again.")).unwrap();
+        assert_eq!(queued["state"], "queued");
+        d.signal(weft_core::signal::Sent {
+            hook: "SubagentStop".into(),
+            state: None,
+            forward: Some("native_report".into()),
+            agent: Some("helper".into()),
+            said: Some("12 files.".into()),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        until("the queued step starts", || {
+            d.state()["items"].as_object().is_some_and(|items| items.len() == 2)
+        });
+        let state = d.state();
+        let items = state["items"].as_object().unwrap();
+        let (_, second) = items.iter().find(|(id, _)| **id != first).unwrap();
+        let step = second["steps"][0]["ask"].as_str().unwrap();
+        let file = d.root.join(format!(".fab7/weft/weave/demo/steps/{step}.md"));
+        assert!(std::fs::read_to_string(&file).unwrap().contains("Count them again."));
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        let typed = d.typed(lead, &super::spawn_line(step, &file));
+        assert!(typed.contains("spawn it with"), "{typed}");
+        // The first came back to the lead's own weft ask: it is not mailed.
+        assert!(!typed.contains(&format!("step {first} to")), "{typed}");
     }
 
     /// A step's earlier reports are named by their first line and kept
