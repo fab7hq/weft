@@ -88,11 +88,13 @@ command = "tool_input.command"
 child = "agent_id"
 # A native agent's spawn, in the lead's hooks; its start (SubagentStart, after
 # the spawn's PostToolUse), its own hooks and its end, by its `agent_id`.
-native = { agent = "tool_input.subagent_type", prompt = "tool_input.prompt", ended = "agent_type", said = "last_assistant_message", id = "agent_id", start = { hook = "SubagentStart", agent = "agent_type", child = "agent_id" } }
+native = { agent = "tool_input.subagent_type", prompt = "tool_input.prompt", ended = "agent_type", said = "last_assistant_message", id = "agent_id", start = { hook = "SubagentStart", agent = "agent_type", child = "agent_id" }, follow = { target = "tool_input.to", prompt = "tool_input.message" }, stop = { target = "tool_input.task_id" }, reads = ["tool_input.file_path", "tool_input.command"] }
 on = [
   { hook = "PreToolUse",  tool = "Agent",              state = "working", forward = "native_spawn" },
   { hook = "SubagentStart", parent = true },
   { hook = "SubagentStop", parent = true,              forward = "native_report" },
+  { hook = "PreToolUse",  tool = "SendMessage",        forward = "native_follow" },
+  { hook = "PostToolUse", tool = "TaskStop",           forward = "native_stop" },
   { hook = "SessionStart",                             state = "ready" },
   { hook = "UserPromptSubmit",                         state = "working", forward = "prompt" },
   { hook = "PreToolUse",  tool = "AskUserQuestion",    state = "waiting" },

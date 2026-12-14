@@ -1053,6 +1053,12 @@ impl Session {
         if let Some(at) = at {
             self.spawn_seen(at, &sent);
         }
+        // The lead's follow-up to, or stop of, a subagent it started.
+        if let Some(at) = at
+            && self.native_aimed(at, &sent)
+        {
+            (sent.forward, sent.prompt) = (None, None);
+        }
         // A native spawn that names its step proves it; its line is no
         // prompt for RingFrame.
         if let Some(at) = at

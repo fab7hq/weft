@@ -73,7 +73,7 @@ command = "tool_input.command"
 # A native agent: the lead spawns it with spawn_subagent; SubagentStart, in the
 # lead's session, names its session as `subagentId`; its own hooks and its end
 # (SubagentStop) are in that session, naming it as `subagentType` (grok 1.0.106).
-native = { agent = "tool_input.subagent_type", prompt = "tool_input.prompt", ended = "subagentType", said = "last_assistant_message", start = { hook = "SubagentStart", agent = "subagentType", child = "subagentId" } }
+native = { agent = "tool_input.subagent_type", prompt = "tool_input.prompt", ended = "subagentType", said = "last_assistant_message", start = { hook = "SubagentStart", agent = "subagentType", child = "subagentId" }, stop = { target = "tool_input.task_id" }, reads = ["tool_input.target_file", "tool_input.command"] }
 on = [
   { hook = "SessionStart",                             state = "ready" },
   { hook = "UserPromptSubmit",                         state = "working",    forward = "prompt" },
@@ -88,6 +88,7 @@ on = [
   { hook = "SessionEnd",                               state = "ended" },
   { hook = "SubagentStart", parent = true,             forward = "prompt" },
   { hook = "SubagentStop",  parent = true,             forward = "native_report" },
+  { hook = "PostToolUse", tool = "kill_command_or_subagent", forward = "native_stop" },
 ]
 
 # Its own transcript, `updates.jsonl` in the session's folder: ACP session

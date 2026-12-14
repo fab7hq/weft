@@ -88,6 +88,27 @@ pub struct NativePaths {
     /// The hook that says a sub-agent started, and of which agent.
     #[serde(default)]
     pub start: Option<NativeStart>,
+    /// The parent handing a sub-agent it started another prompt
+    /// (`forward = "native_follow"`), and stopping one
+    /// (`forward = "native_stop"`): where each names the sub-agent.
+    #[serde(default)]
+    pub follow: Option<NativeAim>,
+    #[serde(default)]
+    pub stop: Option<NativeAim>,
+    /// Where a sub-agent's own tool hook names what it reads or runs: the
+    /// first that has a text is its `command`.
+    #[serde(default)]
+    pub reads: Vec<String>,
+}
+
+/// Where the parent's hook names a sub-agent it started: its id, or a path
+/// whose last part is its agent; and the prompt it hands it, if any.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeAim {
+    pub target: String,
+    #[serde(default)]
+    pub prompt: String,
 }
 
 /// The hook that says a native agent started: the agent, and where its id
@@ -298,7 +319,9 @@ pub struct Row {
     #[serde(default)]
     pub state: Option<String>,
     /// `prompt` or `tool`: weftd may pass it to RingFrame; `native_spawn`
-    /// or `native_report`: a native agent's spawn or end.
+    /// or `native_report`: a native agent's spawn or end; `native_follow`
+    /// or `native_stop`: the parent handing a sub-agent it started another
+    /// prompt, or stopping it.
     #[serde(default)]
     pub forward: Option<String>,
     /// `succeeded` or `failed`, for a row that forwards a tool; `failed`
@@ -466,6 +489,18 @@ impl Signal {
                 sent.said = text_at(payload, &native.said);
                 sent.child = self.child_id(payload, &sent.session);
             }
+            Some(aim @ ("native_follow" | "native_stop")) => {
+                let native = self.native.as_ref()?;
+                let aim = if aim == "native_follow" { &native.follow } else { &native.stop };
+                let aim = aim.as_ref()?;
+                sent.child = text_at(payload, &aim.target).filter(|t| !t.is_empty());
+                sent.prompt = Some(aim.prompt.as_str())
+                    .filter(|p| !p.is_empty())
+                    .and_then(|p| text_at(payload, p))
+                    .filter(|p| native.hidden.is_empty() || !p.starts_with(&native.hidden));
+                // Its target is the sub-agent it names, never this hook's own.
+                return Some(sent);
+            }
             _ => {}
         }
         if let Some(start) = self.native.as_ref().and_then(|n| n.start.as_ref())
@@ -507,6 +542,7 @@ impl Signal {
             forward: Some("native_child".into()),
             outcome: row.outcome.clone(),
             agent: text_at(payload, &native.ended).filter(|a| !a.is_empty()),
+            command: native.reads.iter().find_map(|p| text_at(payload, p)),
             ..Sent::default()
         })
     }
@@ -1686,6 +1722,95 @@ mod tests {
     /// A subagent that spawns its own, with the words its step file holds,
     /// is no lead: its spawn is its own hook, never a spawn that proves or
     /// ties a team's step.
+    /// The lead's follow-up to a subagent it started, and its stop of one,
+    /// as each harness's hooks carried them in HostLab (claude-code 2.1.346,
+    /// codex 0.177.3, grok 1.0.106): the subagent each names, and the prompt
+    /// a follow-up hands it. A subagent's tool hook says what it read.
+    #[test]
+    fn a_lead_s_follow_up_and_stop_name_their_subagent() {
+        let lead = "s1";
+        let line =
+            "Weft step ask_2: read /w/.fab7/weft/weave/t/steps/ask_2.md and do what it says.";
+        let tool = |name: &str, input: Value| json!({"session_id": lead, "cwd": "/w", "tool_name": name, "tool_input": input});
+        let cases = [
+            (
+                "claude-code",
+                Some((
+                    "PreToolUse",
+                    tool("SendMessage", json!({"to": "a687f3", "message": line, "summary": "s"})),
+                    "a687f3",
+                )),
+                ("PostToolUse", tool("TaskStop", json!({"task_id": "a49f5a"})), "a49f5a"),
+                (
+                    "PostToolUse",
+                    json!({"session_id": lead, "cwd": "/w", "agent_id": "a687f3", "agent_type": "finder",
+                                   "tool_name": "Read", "tool_input": {"file_path": "/w/.fab7/weft/weave/t/steps/ask_2.md"}}),
+                ),
+            ),
+            (
+                "codex",
+                Some((
+                    "PreToolUse",
+                    tool(
+                        "collaborationfollowup_task",
+                        json!({"target": "/root/finder", "message": line}),
+                    ),
+                    "/root/finder",
+                )),
+                (
+                    "PostToolUse",
+                    tool("collaborationinterrupt_agent", json!({"target": "/root/sleeper"})),
+                    "/root/sleeper",
+                ),
+                (
+                    "PostToolUse",
+                    json!({"session_id": lead, "cwd": "/w", "agent_id": "01a276", "agent_type": "finder",
+                                   "tool_name": "Bash", "tool_input": {"command": "cat .fab7/weft/weave/t/steps/ask_2.md"}}),
+                ),
+            ),
+            // Grok resumes a subagent with a spawn (`resume_from`): its line proves it as any spawn's.
+            (
+                "grok",
+                None,
+                (
+                    "PostToolUse",
+                    tool("kill_command_or_subagent", json!({"task_id": "01a276-4147"})),
+                    "01a276-4147",
+                ),
+                (
+                    "PostToolUse",
+                    json!({"session_id": "g2", "cwd": "/w", "subagentType": "finder", "tool_name": "read_file",
+                                   "tool_input": {"target_file": "/w/.fab7/weft/weave/t/steps/ask_2.md"}}),
+                ),
+            ),
+        ];
+        for (name, follow, stop, read) in cases {
+            let s = signal(name);
+            if let Some((hook, payload, target)) = follow {
+                let sent = s.sent(name, hook, &payload).expect(name);
+                assert_eq!(sent.forward.as_deref(), Some("native_follow"), "{name}");
+                assert_eq!(
+                    (sent.child.as_deref(), sent.prompt.as_deref()),
+                    (Some(target), Some(line)),
+                    "{name}"
+                );
+                assert_eq!(forward(&sent, &Value::Null), None, "{name}: no prompt for RingFrame");
+            }
+            let (hook, payload, target) = stop;
+            let sent = s.sent(name, hook, &payload).expect(name);
+            assert_eq!(sent.forward.as_deref(), Some("native_stop"), "{name}");
+            assert_eq!(sent.child.as_deref(), Some(target), "{name}");
+            assert_eq!(forward(&sent, &Value::Null), None, "{name}");
+            let (hook, payload) = read;
+            let sent = s.sent(name, hook, &payload).expect(name);
+            assert_eq!(sent.forward.as_deref(), Some("native_child"), "{name}");
+            assert!(
+                sent.command.as_deref().is_some_and(|c| c.contains("steps/ask_2.md")),
+                "{name}: {sent:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_subagent_s_own_spawn_is_never_the_lead_s() {
         let line = "Weft step ask_01ABC: read /w/.fab7/weft/weave/t/steps/ask_01ABC.md and do it.";

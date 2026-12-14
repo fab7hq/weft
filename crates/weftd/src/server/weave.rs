@@ -1810,6 +1810,7 @@ impl Session {
         if let Some(pane) = sent.pane {
             self.pane_child_heard(at, pane);
         }
+        self.step_file_read(at, sent);
         let ended = matches!(sent.state.as_deref(), Some("turn_ended" | "ended"));
         let failed = ended && sent.outcome.as_deref() == Some("failed");
         for weave in 0..self.projects[at].weaves.len() {
@@ -1832,6 +1833,33 @@ impl Session {
                 // The tie its hook may have made is kept.
                 keep(&p.root, running);
             }
+            self.tell_weaves(at);
+            return;
+        }
+    }
+
+    /// A subagent of the lead's that reads a step's file took that step: it
+    /// is delivered, and tied to that subagent if nothing holds it yet.
+    fn step_file_read(&mut self, at: usize, sent: &weft_core::signal::Sent) {
+        let (Some(read), Some(child)) = (sent.command.as_deref(), sent.child.as_ref()) else {
+            return;
+        };
+        for w in 0..self.projects[at].weaves.len() {
+            let running = &mut self.projects[at].weaves[w];
+            if sent.pane.is_some() && running.lead != sent.pane {
+                continue;
+            }
+            let mut steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
+            let named = |s: &Step| read.contains(&format!("steps/{}.md", s.ask));
+            let Some(step) = steps.find(|s| native_open(s) && named(s)) else { continue };
+            if step.child.is_none() {
+                let child: String = child.chars().take(CHILD_CHARS).collect();
+                (step.child, step.heard_at) = (Some(child), Some(std::time::Instant::now()));
+            }
+            let ask = step.ask.clone();
+            self.weave_step_received(at, &ask, Ok(true));
+            let p = &mut self.projects[at];
+            keep(&p.root, &p.weaves[w]);
             self.tell_weaves(at);
             return;
         }
@@ -2704,6 +2732,102 @@ impl Session {
                 keep(&p.root, running);
             }
         }
+    }
+
+    /// The lead handing a subagent it started another prompt, or stopping
+    /// it, as its harness's `native.follow` and `native.stop` say. From any
+    /// other pane it is that agent's own subagent, and moves no team step.
+    /// Either is never a prompt for RingFrame.
+    pub(super) fn native_aimed(&mut self, at: usize, sent: &weft_core::signal::Sent) -> bool {
+        let follow = match sent.forward.as_deref() {
+            Some("native_follow") => true,
+            Some("native_stop") => false,
+            _ => return false,
+        };
+        let (Some(pane), Some(target)) = (sent.pane, sent.child.as_deref()) else { return true };
+        let Some(w) = self.projects[at].weaves.iter().position(|w| w.lead == Some(pane)) else {
+            return true;
+        };
+        match follow {
+            true => self.native_followed(at, w, target, sent.prompt.as_deref()),
+            false => self.native_stopped(at, w, target),
+        }
+        true
+    }
+
+    /// A follow-up naming a step delivers it, tied to the subagent it went
+    /// to; a hidden one ties that subagent to its agent's waiting step,
+    /// unproven. Either is a spawn of its agent in the lead's turn.
+    fn native_followed(&mut self, at: usize, w: usize, target: &str, prompt: Option<&str>) {
+        let (child, agent) = aimed(&self.projects[at].weaves[w], target);
+        let named = prompt.and_then(|p| {
+            let running = &self.projects[at].weaves[w];
+            let sending = |s: &&Step| s.pane == NATIVE && s.state == "sending";
+            let mut steps = running.items.iter().flat_map(|i| &i.steps);
+            spawn_names(p)
+                .or_else(|| steps.find(|s| sending(s) && p.contains(&s.ask)).map(|s| s.ask.clone()))
+        });
+        if let Some(ask) = named.as_deref() {
+            let running = &self.projects[at].weaves[w];
+            if let Some(k) = running.taken_back.iter().position(|t| t.step.ask == ask) {
+                self.bring_back(at, w, k);
+            }
+            self.weave_step_received(at, ask, Ok(true));
+        }
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[w];
+        let agent = agent.or_else(|| {
+            let steps = running.items.iter().flat_map(|i| &i.steps);
+            steps.into_iter().find(|s| Some(&s.ask) == named.as_ref()).map(|s| s.agent.clone())
+        });
+        if let Some(a) = agent.as_ref().filter(|a| !running.spawned.contains(a)) {
+            running.spawned.push(a.clone());
+        }
+        let mut steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
+        let step = match named.as_ref() {
+            Some(ask) => steps.find(|s| &s.ask == ask && native_open(s)),
+            None if prompt.is_none() => steps
+                .find(|s| native_open(s) && s.child.is_none() && Some(&s.agent) == agent.as_ref()),
+            None => None,
+        };
+        if let (Some(step), Some(child)) = (step, child) {
+            (step.child, step.heard_at, step.stalled) =
+                (Some(child), Some(std::time::Instant::now()), false);
+        }
+        keep(&p.root, running);
+        self.tell_weaves(at);
+    }
+
+    /// The lead stopped a subagent: the open step it was on is stopped, its
+    /// agent free, the step waiting for it starts, and the lead is told.
+    fn native_stopped(&mut self, at: usize, w: usize, target: &str) {
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[w];
+        let (child, agent) = aimed(running, target);
+        let on = |s: &Step| {
+            native_open(s)
+                && match &child {
+                    Some(c) => s.child.as_ref() == Some(c),
+                    None => Some(&s.agent) == agent.as_ref(),
+                }
+        };
+        let Some((i, k)) = running
+            .items
+            .iter()
+            .enumerate()
+            .find_map(|(i, item)| item.steps.iter().position(&on).map(|k| (i, k)))
+        else {
+            return;
+        };
+        let why = "its lead stopped its subagent";
+        let step = &mut running.items[i].steps[k];
+        (step.state, step.cause, step.asks) = ("stopped", Some(why.to_string()), false);
+        let said = format!("step {} to {} is stopped: {why}", step.ask, step.agent);
+        let item = running.items[i].id.clone();
+        tell(&p.root, running, serde_json::Value::Null, item, said);
+        keep(&p.root, running);
+        self.start_queued(at, w);
+        self.tell_weaves(at);
     }
 
     /// The lead's turn ended. Each native step it knew of, whose agent it
@@ -4052,6 +4176,24 @@ fn native_open(s: &Step) -> bool {
 
 /// The most of a native start's text a step keeps: enough for the id in it.
 const CHILD_CHARS: usize = 4096;
+
+/// The subagent a lead's follow-up or stop names, and its agent: the one a
+/// step is tied to whose id holds the target, else the agent of the team the
+/// target's last path part names, with the subagent tied to its newest step.
+fn aimed(running: &Running, target: &str) -> (Option<String>, Option<String>) {
+    let steps = || running.items.iter().flat_map(|i| &i.steps).filter(|s| s.pane == NATIVE);
+    let tied = steps().rfind(|s| s.child.as_deref().is_some_and(|c| c.contains(target)));
+    if let Some(s) = tied {
+        return (s.child.clone(), Some(s.agent.clone()));
+    }
+    let name = target.trim_end_matches('/').rsplit('/').next().unwrap_or(target);
+    let ours = running.folder.agents.iter().any(|a| a.name == name && a.execution.native);
+    if !ours {
+        return (None, None);
+    }
+    let child = steps().filter(|s| s.agent == name).rev().find_map(|s| s.child.clone());
+    (child, Some(name.to_string()))
+}
 
 /// The open step of the native agent a sub-agent's hook is about: the one
 /// its start bound to it, else, when the hook names its agent, that agent's
@@ -7540,6 +7682,234 @@ mod tests {
         let mail = std::fs::read_to_string(d.root.join(".fab7/weft/weave/demo/mail.jsonl"));
         let mail = mail.unwrap_or_default();
         assert!(mail.contains(&format!("step {first} to helper was taken back")), "{mail}");
+    }
+
+    /// A team with the native helper, its lead, and helper's first step
+    /// spawned, started as subagent `a7` and reported: the lead's pane, and
+    /// the line of a second step to helper.
+    fn a_native_helper_reported_once() -> (Daemon, u32, String, String) {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let native = HELPER_MD.replace("harness: claude-code", "runs: native");
+        std::fs::write(agents.join("helper.md"), native).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = |text: &str| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: text.into(),
+            build: None,
+        };
+        let spawn = d.lead_verb(lead, ask("List the files.")).unwrap();
+        let line = spawn["prompt"].as_str().unwrap().to_string();
+        let item = spawn["item"].as_str().unwrap().to_string();
+        d.signal(weft_core::signal::Sent {
+            hook: "PreToolUse".into(),
+            forward: Some("native_spawn".into()),
+            agent: Some("helper".into()),
+            prompt: Some(line),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        d.signal(weft_core::signal::Sent {
+            hook: "SubagentStart".into(),
+            state: None,
+            started: true,
+            agent: Some("helper".into()),
+            child: Some("a7".into()),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        d.signal(weft_core::signal::Sent {
+            hook: "SubagentStop".into(),
+            state: None,
+            forward: Some("native_report".into()),
+            agent: Some("helper".into()),
+            child: Some("a7".into()),
+            said: Some("a.rs".into()),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        until("reported", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
+        let second = d.lead_verb(lead, ask("Count them.")).unwrap();
+        let line = second["prompt"].as_str().unwrap().to_string();
+        (d, lead, second["step"].as_str().unwrap().to_string(), line)
+    }
+
+    /// The step a test's second ask made, by its id.
+    fn step_of(d: &Daemon, ask: &str) -> serde_json::Value {
+        let state = d.state();
+        let items = state["items"].as_object().cloned().unwrap_or_default();
+        let steps = items.values().flat_map(|i| i["steps"].as_array().cloned().unwrap_or_default());
+        steps.into_iter().find(|s| s["ask"] == ask).unwrap_or_default()
+    }
+
+    /// A follow-up the lead hands the subagent it spawned before, naming a
+    /// step, delivers that step and ties it to the subagent it names, by its
+    /// id (Claude Code's SendMessage) or by a path ending in its agent
+    /// (Codex's followup_task): its next end is that step's report.
+    #[test]
+    fn a_follow_up_naming_a_step_delivers_and_ties_it() {
+        for target in ["a7", "/root/helper"] {
+            let (mut d, lead, step, line) = a_native_helper_reported_once();
+            d.signal(weft_core::signal::Sent {
+                hook: "PreToolUse".into(),
+                forward: Some("native_follow".into()),
+                child: Some(target.into()),
+                prompt: Some(line),
+                ..d.hook(lead, "lead-1", "working")
+            });
+            until("delivered", || step_of(&d, &step)["state"] == "delivered");
+            assert_eq!(step_of(&d, &step)["child"], "a7", "{target}");
+            d.signal(weft_core::signal::Sent {
+                hook: "SubagentStop".into(),
+                state: None,
+                forward: Some("native_report".into()),
+                agent: Some("helper".into()),
+                child: Some("a7".into()),
+                said: Some("1 file.".into()),
+                ..d.hook(lead, "lead-1", "working")
+            });
+            until("its report", || step_of(&d, &step)["state"] == "reported");
+            assert_eq!(step_of(&d, &step)["reply"], "1 file.", "{target}");
+        }
+    }
+
+    /// A subagent stopped by its lead, by its id (Claude Code's TaskStop,
+    /// Grok's kill) or a path ending in its agent (Codex's interrupt_agent),
+    /// ends its step stopped: its agent is free, the step waiting for it
+    /// starts, and the lead is told.
+    #[test]
+    fn a_subagent_its_lead_stops_ends_its_step_stopped() {
+        for target in ["a9", "/root/helper"] {
+            let (mut d, lead, step, line) = a_native_helper_reported_once();
+            d.signal(weft_core::signal::Sent {
+                hook: "PreToolUse".into(),
+                forward: Some("native_spawn".into()),
+                agent: Some("helper".into()),
+                prompt: Some(line),
+                ..d.hook(lead, "lead-1", "working")
+            });
+            d.signal(weft_core::signal::Sent {
+                hook: "SubagentStart".into(),
+                state: None,
+                started: true,
+                agent: Some("helper".into()),
+                child: Some("a9".into()),
+                ..d.hook(lead, "lead-1", "working")
+            });
+            until("tied", || step_of(&d, &step)["child"] == "a9");
+            let held = WeaveVerb::Ask {
+                agent: "helper".into(),
+                from: None,
+                after: None,
+                text: "Then sort them.".into(),
+                build: None,
+            };
+            let third = d.lead_verb(lead, held).unwrap();
+            assert_eq!(third["state"], "queued", "held while helper works: {target}");
+            d.signal(weft_core::signal::Sent {
+                hook: "PostToolUse".into(),
+                state: None,
+                forward: Some("native_stop".into()),
+                child: Some(target.into()),
+                ..d.hook(lead, "lead-1", "working")
+            });
+            until("stopped", || step_of(&d, &step)["state"] == "stopped");
+            until("the held step starts", || d.state()["queued"].as_array().unwrap().is_empty());
+            let mail = std::fs::read_to_string(d.root.join(".fab7/weft/weave/demo/mail.jsonl"));
+            let mail = mail.unwrap_or_default();
+            assert!(mail.contains(&format!("step {step} to helper is stopped")), "{mail}");
+        }
+    }
+
+    /// A subagent that reads a step's file took that step, whatever its
+    /// spawn said: the step is delivered and tied to it.
+    #[test]
+    fn a_subagent_reading_its_step_file_delivers_and_ties_it() {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let native = HELPER_MD.replace("harness: claude-code", "runs: native");
+        std::fs::write(agents.join("helper.md"), native).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "List the files.".into(),
+            build: None,
+        };
+        let spawn = d.lead_verb(lead, ask).unwrap();
+        let (step, file) = (spawn["step"].as_str().unwrap(), spawn["file"].as_str().unwrap());
+        let (step, file) = (step.to_string(), file.to_string());
+        // A hidden spawn: it proves nothing.
+        d.signal(weft_core::signal::Sent {
+            hook: "PreToolUse".into(),
+            forward: Some("native_spawn".into()),
+            agent: Some("helper".into()),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        d.signal(weft_core::signal::Sent {
+            hook: "PreToolUse".into(),
+            state: Some("working".into()),
+            forward: Some("native_child".into()),
+            child: Some("c9".into()),
+            command: Some(format!("cat {file}")),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        until("delivered", || step_of(&d, &step)["state"] == "delivered");
+        assert_eq!(step_of(&d, &step)["child"], "c9");
+    }
+
+    /// In a pane agent's own pane, a follow-up or a stop of its own subagent
+    /// is that agent's business: no team step moves, even one they name.
+    #[test]
+    fn a_pane_agent_s_follow_up_and_stop_move_no_team_step() {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let scout = HELPER_MD
+            .replace("harness: claude-code", "runs: native")
+            .replace("name: helper", "name: scout");
+        std::fs::write(agents.join("scout.md"), scout).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = |agent: &str| WeaveVerb::Ask {
+            agent: agent.into(),
+            from: None,
+            after: None,
+            text: "Look.".into(),
+            build: None,
+        };
+        let native = d.lead_verb(lead, ask("scout")).unwrap();
+        let (step, line) = (native["step"].as_str().unwrap(), native["prompt"].as_str().unwrap());
+        let (step, line) = (step.to_string(), line.to_string());
+        d.signal(weft_core::signal::Sent {
+            hook: "SubagentStart".into(),
+            state: None,
+            started: true,
+            agent: Some("scout".into()),
+            child: Some("a7".into()),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        until("tied", || step_of(&d, &step)["child"] == "a7");
+        let item = d.lead_verb(lead, ask("helper")).unwrap()["item"].as_str().unwrap().to_string();
+        until("its pane", || d.state()["items"][&item]["steps"][0]["pane"].is_u64());
+        let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(pane, "Look.");
+        let before = step_of(&d, &step);
+        for (forward, target) in
+            [("native_follow", "a7"), ("native_stop", "a7"), ("native_stop", "/root/scout")]
+        {
+            d.signal(weft_core::signal::Sent {
+                hook: "PostToolUse".into(),
+                state: None,
+                forward: Some(forward.into()),
+                child: Some(target.into()),
+                prompt: Some(line.clone()),
+                ..d.hook(pane, "helper-0", "working")
+            });
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(step_of(&d, &step), before);
     }
 
     /// A late report of a step taken back, with nothing open for its agent,
