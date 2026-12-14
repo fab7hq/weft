@@ -1682,4 +1682,44 @@ mod tests {
         assert_eq!(s.sent("claude-code", "TurnComplete", &json!({"session_id": ""})), None);
         assert_eq!(s.sent("claude-code", "TurnComplete", &json!("not an object")), None);
     }
+
+    /// A subagent that spawns its own, with the words its step file holds,
+    /// is no lead: its spawn is its own hook, never a spawn that proves or
+    /// ties a team's step.
+    #[test]
+    fn a_subagent_s_own_spawn_is_never_the_lead_s() {
+        let line = "Weft step ask_01ABC: read /w/.fab7/weft/weave/t/steps/ask_01ABC.md and do it.";
+        let nested = [
+            (
+                "claude-code",
+                json!({"session_id": "lead", "cwd": "/w", "agent_id": "a7", "agent_type": "finder",
+                       "tool_name": "Agent",
+                       "tool_input": {"subagent_type": "finder", "prompt": line}}),
+            ),
+            (
+                "codex",
+                json!({"session_id": "lead", "cwd": "/w", "agent_id": "a7", "agent_type": "finder",
+                       "tool_name": "spawn_agent",
+                       "tool_input": {"agent_type": "finder", "message": line}}),
+            ),
+            (
+                "grok",
+                json!({"session_id": "sub", "cwd": "/w", "subagentType": "finder",
+                       "tool_name": "spawn_subagent",
+                       "tool_input": {"subagent_type": "finder", "prompt": line}}),
+            ),
+            (
+                "antigravity",
+                json!({"conversationId": "c2", "rootConversationId": "lead",
+                       "workspacePaths": ["/w"],
+                       "toolCall": {"name": "invoke_subagent",
+                                    "args": {"TypeName": "finder", "Prompt": line}}}),
+            ),
+        ];
+        for (name, payload) in nested {
+            let sent = signal(name).sent(name, "PreToolUse", &payload).expect(name);
+            assert_eq!(sent.forward.as_deref(), Some("native_child"), "{name}");
+            assert_eq!(sent.prompt, None, "{name}: no words that could prove a step");
+        }
+    }
 }

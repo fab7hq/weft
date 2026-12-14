@@ -2635,18 +2635,31 @@ impl Session {
         Answer::nothing()
     }
 
-    /// The lead spawned a native agent, whatever words its app shows: its
-    /// unstarted step is not missed in this turn.
+    /// The lead spawned a subagent, whatever words its app shows. One of
+    /// its native agents: that agent's unstarted step is not missed in this
+    /// turn. Any other: the lead did work no agent of the team was asked,
+    /// friction for the coach. A pane agent's own subagents are its own.
     pub(super) fn spawn_seen(&mut self, at: usize, sent: &weft_core::signal::Sent) {
         if sent.forward.as_deref() != Some("native_spawn") {
             return;
         }
-        let (Some(pane), Some(agent)) = (sent.pane, sent.agent.as_ref()) else { return };
-        let weaves = &mut self.projects[at].weaves;
-        if let Some(running) = weaves.iter_mut().find(|w| w.lead == Some(pane))
-            && !running.spawned.contains(agent)
-        {
-            running.spawned.push(agent.clone());
+        let Some(pane) = sent.pane else { return };
+        let p = &mut self.projects[at];
+        let Some(running) = p.weaves.iter_mut().find(|w| w.lead == Some(pane)) else { return };
+        let agent = sent.agent.as_deref().filter(|a| !a.is_empty());
+        let ours = |a: &str| running.folder.agents.iter().any(|x| x.name == a && x.execution.native);
+        match agent {
+            Some(a) if ours(a) => {
+                if !running.spawned.iter().any(|s| s == a) {
+                    running.spawned.push(a.to_string());
+                }
+            }
+            _ => {
+                let what = agent.unwrap_or("of no type");
+                let said = format!("the lead started a subagent {what}, no agent of the team");
+                note(running, "outside_subagent", None, agent, &said);
+                keep(&p.root, running);
+            }
         }
     }
 
@@ -7494,6 +7507,77 @@ mod tests {
             .as_u64()
             .unwrap() as u32;
         d.typed(pane, "Reply OK.");
+    }
+
+    /// In a team of panes, the lead that spawns a subagent of its own app
+    /// does work no agent of the team was asked: friction for the coach. A
+    /// pane agent's own subagents are its way of working, never friction.
+    #[test]
+    fn only_the_lead_s_spawn_outside_the_team_is_friction() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Reply OK.".into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+        until("its pane", || d.state()["items"][&item]["steps"][0]["pane"].is_u64());
+        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(helper, "Reply OK.");
+        let spawn = |d: &Daemon, pane: u32, session: &str, agent: &str| weft_core::signal::Sent {
+            hook: "PreToolUse".into(),
+            forward: Some("native_spawn".into()),
+            agent: Some(agent.into()),
+            prompt: Some("Look around.".into()),
+            ..d.hook(pane, session, "working")
+        };
+        let own = spawn(&d, helper, "helper-0", "Explore");
+        d.signal(own);
+        let outside = spawn(&d, lead, "lead-1", "general-purpose");
+        d.signal(outside);
+        until("friction", || {
+            let f = d.state()["friction"].as_array().cloned().unwrap_or_default();
+            f.iter().any(|f| f["kind"] == "outside_subagent")
+        });
+        let f = d.state()["friction"].as_array().cloned().unwrap_or_default();
+        let outside: Vec<_> = f.iter().filter(|f| f["kind"] == "outside_subagent").collect();
+        assert_eq!(outside.len(), 1, "the pane agent's own is none: {f:?}");
+        assert_eq!(outside[0]["agent"], "general-purpose");
+    }
+
+    /// The lead spawning its team's native agent is no friction.
+    #[test]
+    fn the_lead_s_spawn_of_its_native_agent_is_no_friction() {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let native = HELPER_MD.replace("harness: claude-code", "runs: native");
+        std::fs::write(agents.join("helper.md"), native).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Count the files.".into(),
+            build: None,
+        };
+        let spawn = d.lead_verb(lead, ask).unwrap();
+        let (item, line) = (spawn["item"].as_str().unwrap(), spawn["prompt"].as_str().unwrap());
+        let item = item.to_string();
+        d.signal(weft_core::signal::Sent {
+            hook: "PreToolUse".into(),
+            forward: Some("native_spawn".into()),
+            agent: Some("helper".into()),
+            prompt: Some(line.into()),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        until("delivered", || d.state()["items"][&item]["steps"][0]["state"] == "delivered");
+        let f = d.state()["friction"].as_array().cloned().unwrap_or_default();
+        assert!(f.iter().all(|f| f["kind"] != "outside_subagent"), "{f:?}");
     }
 
     /// A step's earlier reports are named by their first line and kept
