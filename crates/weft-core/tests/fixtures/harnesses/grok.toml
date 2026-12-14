@@ -73,6 +73,11 @@ command = "tool_input.command"
 # A native agent: the lead spawns it with spawn_subagent; SubagentStart, in the
 # lead's session, names its session as `subagentId`; its own hooks and its end
 # (SubagentStop) are in that session, naming it as `subagentType` (grok 1.0.106).
+# The lead resumes a subagent with spawn_subagent `resume_from`: a new
+# subagent, its own session, and a spawn as any other, its line proving its
+# step. It stops one with kill_command_or_subagent (`task_id` its session),
+# which fires no SubagentStop, only that session's SessionEnd. The person's
+# Esc fires no hook (grok 1.0.106, HostLab 2026-12-16).
 native = { agent = "tool_input.subagent_type", prompt = "tool_input.prompt", ended = "subagentType", said = "last_assistant_message", start = { hook = "SubagentStart", agent = "subagentType", child = "subagentId" }, stop = { target = "tool_input.task_id" }, reads = ["tool_input.target_file", "tool_input.command"] }
 on = [
   { hook = "SessionStart",                             state = "ready" },

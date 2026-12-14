@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// Each part of a fab7 release Weft takes, where it goes under `~/.fab7/weft/`, whether a release
 /// may lack it, and the schema this Weft reads its files as.
 pub const SCHEMAS: [(&str, bool, &str); 3] = [
-    ("harnesses", false, "weft.harnesses/1"),
+    ("harnesses", false, "weft.harnesses/2"),
     ("tools", false, "weft.tools/1"),
     ("weaves", true, "weft.weaves/1"),
 ];

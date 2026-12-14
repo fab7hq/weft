@@ -102,6 +102,14 @@ child = "agent_id"
 # multi-agent tools, the ones OpenAI's models get. There OpenAI's models
 # encrypt the spawn's `message` (`gAAAAA…`): that spawn proves nothing, the
 # harness's limit, and its step is followed from its start on.
+# The lead hands a subagent another prompt with followup_task or send_message
+# (`target` the path `/root/<agent>`; no SubagentStart, its own hooks and a
+# SubagentStop by the same `agent_id`), and stops one with interrupt_agent or
+# close_agent, which fire no SubagentStop. The person's Esc interrupts the
+# lead's turn alone (`Interrupt`); its subagents go on (codex 0.177.3, HostLab
+# 2026-12-16). A subagent's model calls (PreModelRequest, PostModelRequest)
+# are not registered: such a hook runs in every Codex session, the person's
+# own too. A subagent whose model call fails is its limit: no hook says it.
 native = { agent = "tool_input.agent_type", prompt = "tool_input.message", hidden = "gAAAAA", ended = "agent_type", said = "last_assistant_message", id = "agent_id", start = { hook = "SubagentStart", agent = "agent_type", child = "agent_id" }, follow = { target = "tool_input.target", prompt = "tool_input.message" }, stop = { target = "tool_input.target" }, reads = ["tool_input.command"] }
 on = [
   { hook = "PreToolUse",  tool = "spawn_agent",        state = "working", forward = "native_spawn" },

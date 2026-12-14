@@ -88,6 +88,11 @@ command = "tool_input.command"
 child = "agent_id"
 # A native agent's spawn, in the lead's hooks; its start (SubagentStart, after
 # the spawn's PostToolUse), its own hooks and its end, by its `agent_id`.
+# The lead hands a subagent another prompt with SendMessage (`to` its id: it
+# starts again, SubagentStart and SubagentStop as for a spawn), and stops one
+# with TaskStop (`task_id` its id), which fires no SubagentStop. A subagent
+# runs beside its lead's turn: the person's Esc in the lead's pane reaches
+# none, and no hook says it (claude-code 2.1.346, HostLab 2026-12-16).
 native = { agent = "tool_input.subagent_type", prompt = "tool_input.prompt", ended = "agent_type", said = "last_assistant_message", id = "agent_id", start = { hook = "SubagentStart", agent = "agent_type", child = "agent_id" }, follow = { target = "tool_input.to", prompt = "tool_input.message" }, stop = { target = "tool_input.task_id" }, reads = ["tool_input.file_path", "tool_input.command"] }
 on = [
   { hook = "PreToolUse",  tool = "Agent",              state = "working", forward = "native_spawn" },

@@ -1784,6 +1784,13 @@ mod tests {
                 ),
             ),
         ];
+        // Antigravity's subagent reads its step (agy, HostLab 2026-12-16).
+        let agy = json!({"conversationId": "c2", "rootConversationId": lead, "workspacePaths": ["/w"],
+                         "toolCall": {"name": "read_file", "args": {"Path": "/w/.fab7/weft/weave/t/steps/ask_2.md"}}});
+        let sent =
+            signal("antigravity").sent("antigravity", "PostToolUse", &agy).expect("antigravity");
+        assert_eq!(sent.forward.as_deref(), Some("native_child"));
+        assert!(sent.command.as_deref().is_some_and(|c| c.ends_with("steps/ask_2.md")), "{sent:?}");
         for (name, follow, stop, read) in cases {
             let s = signal(name);
             if let Some((hook, payload, target)) = follow {
