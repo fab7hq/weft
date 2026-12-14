@@ -231,7 +231,8 @@ pub(super) struct Step {
     /// this Ask, `not_the_ask` when it received something else, or
     /// `unproven` when RingFrame could not say; `reported` at its turn's end
     /// once delivered; `failed` when its harness ended the turn on an error;
-    /// `stopped` when the team stopped before it reported.
+    /// `stopped` when the team stopped before it reported, or, for a native
+    /// step, when its lead's session ended.
     pub state: &'static str,
     /// The first line of its report, as kept for a run from before this one
     /// began: that report's mail is not read again.
@@ -1615,8 +1616,10 @@ impl Session {
                 if sent.forward.as_deref() == Some("native_report") {
                     self.native_reported(at, weave, sent, said);
                 }
-                if sent.state.as_deref() == Some("turn_ended") {
-                    self.lead_turn_ended(at, weave);
+                match sent.state.as_deref() {
+                    Some("turn_ended") => self.lead_turn_ended(at, weave),
+                    Some("ended") => self.end_native(at, weave, "its lead's session ended"),
+                    _ => {}
                 }
                 if ended {
                     let running = &mut self.projects[at].weaves[weave];
@@ -2647,7 +2650,8 @@ impl Session {
         let p = &mut self.projects[at];
         let Some(running) = p.weaves.iter_mut().find(|w| w.lead == Some(pane)) else { return };
         let agent = sent.agent.as_deref().filter(|a| !a.is_empty());
-        let ours = |a: &str| running.folder.agents.iter().any(|x| x.name == a && x.execution.native);
+        let ours =
+            |a: &str| running.folder.agents.iter().any(|x| x.name == a && x.execution.native);
         match agent {
             Some(a) if ours(a) => {
                 if !running.spawned.iter().any(|s| s == a) {
@@ -2878,6 +2882,7 @@ impl Session {
     }
 
     fn heal_lead(&mut self, at: usize, weave: usize) {
+        self.end_native(at, weave, "its lead's session ended");
         let running = &self.projects[at].weaves[weave];
         let Some(harness) = running.folder.lead().map(|l| l.execution.harness.clone()) else {
             return;
@@ -2899,6 +2904,33 @@ impl Session {
         };
         running.lead_heals += 1;
         self.type_new_lead(at, weave, pane, "You were restarted.");
+    }
+
+    /// The lead's session ended, and its subagents with it: each native
+    /// step still open is stopped, its agent free, and the lead told. What
+    /// was taken back can no longer come late.
+    fn end_native(&mut self, at: usize, weave: usize, why: &str) {
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        let mut told = Vec::new();
+        for item in &mut running.items {
+            for s in item.steps.iter_mut().filter(|s| native_open(s)) {
+                (s.state, s.cause, s.asks) = ("stopped", Some(why.to_string()), false);
+                told.push((item.id.clone(), s.ask.clone(), s.agent.clone()));
+            }
+        }
+        running.taken_back.clear();
+        running.spawned.clear();
+        if told.is_empty() {
+            return;
+        }
+        for (item, ask, agent) in told {
+            let said = format!("step {ask} to {agent} is stopped: {why}");
+            tell(&p.root, running, serde_json::Value::Null, item, said);
+        }
+        keep(&p.root, running);
+        self.start_queued(at, weave);
+        self.tell_weaves(at);
     }
 
     /// A new lead's pane, typed its playbook and the weave's state.
@@ -3896,9 +3928,10 @@ fn unstarted(s: &Step) -> bool {
 }
 
 /// Whether a step is over: reported, superseded, received as other words,
-/// failed, or its pane gone (it will never report).
+/// failed, stopped, or its pane gone (it will never report).
 fn ended(s: &Step) -> bool {
-    matches!(s.state, "reported" | "superseded" | "not_the_ask" | "failed") || s.pane == GONE
+    matches!(s.state, "reported" | "superseded" | "not_the_ask" | "failed" | "stopped")
+        || s.pane == GONE
 }
 
 /// Whether the item's newest step of `agent` is still open: its pane works
@@ -7578,6 +7611,56 @@ mod tests {
         until("delivered", || d.state()["items"][&item]["steps"][0]["state"] == "delivered");
         let f = d.state()["friction"].as_array().cloned().unwrap_or_default();
         assert!(f.iter().all(|f| f["kind"] != "outside_subagent"), "{f:?}");
+    }
+
+    /// A lead's native agents run in its session: when that ends, their
+    /// steps are stopped, their agents free, and the new lead is told. A
+    /// pane agent's step goes on.
+    #[test]
+    fn a_lead_s_exit_stops_its_native_steps_and_leaves_pane_steps() {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let scout = HELPER_MD
+            .replace("harness: claude-code", "runs: native")
+            .replace("name: helper", "name: scout");
+        std::fs::write(agents.join("scout.md"), scout).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = |agent: &str, text: &str| WeaveVerb::Ask {
+            agent: agent.into(),
+            from: None,
+            after: None,
+            text: text.into(),
+            build: None,
+        };
+        let pane = d.lead_verb(lead, ask("helper", "Reply OK.")).unwrap();
+        let pane_item = pane["item"].as_str().unwrap().to_string();
+        until("its pane", || d.state()["items"][&pane_item]["steps"][0]["pane"].is_u64());
+        let spawn = d.lead_verb(lead, ask("scout", "Count the files.")).unwrap();
+        let (item, step) = (spawn["item"].as_str().unwrap(), spawn["step"].as_str().unwrap());
+        let (item, step) = (item.to_string(), step.to_string());
+        d.signal(weft_core::signal::Sent {
+            hook: "SubagentStart".into(),
+            state: None,
+            started: true,
+            agent: Some("scout".into()),
+            child: Some("a7".into()),
+            ..d.hook(lead, "lead-1", "working")
+        });
+        let queued = d.lead_verb(lead, ask("scout", "Count them again.")).unwrap();
+        assert_eq!(queued["state"], "queued");
+        kill(&d, lead);
+        until("restarted", || d.state()["lead"]["pane"] != lead);
+        until("stopped", || d.state()["items"][&item]["steps"][0]["state"] == "stopped");
+        until("the queued step starts", || {
+            d.state()["items"].as_object().is_some_and(|i| i.len() == 3)
+        });
+        let state = d.state();
+        assert_ne!(state["items"][&pane_item]["steps"][0]["state"], "stopped", "{state}");
+        let new = state["lead"]["pane"].as_u64().unwrap() as u32;
+        d.typed(new, "You were restarted");
+        d.signal(d.hook(new, "lead-2", "turn_ended"));
+        d.typed(new, &format!("step {step} to scout is stopped"));
     }
 
     /// A step's earlier reports are named by their first line and kept
