@@ -1783,10 +1783,26 @@ impl Session {
         }
     }
 
+    /// A subagent's hook in an agent's pane, not its lead's: that agent is
+    /// at work through it, so its pane is heard. Nothing of the pane moves.
+    fn pane_child_heard(&mut self, at: usize, pane: u32) {
+        for running in &mut self.projects[at].weaves {
+            if running.lead == Some(pane) || step_in(running, pane).is_none() {
+                continue;
+            }
+            running.stalled.retain(|p| *p != pane);
+            running.heard.retain(|(p, _)| *p != pane);
+            running.heard.push((pane, std::time::Instant::now()));
+        }
+    }
+
     /// A native agent's own hook: how its step stands. It waits for the
     /// person, works again, or its turn failed; nothing of the lead's pane
-    /// moves.
+    /// moves. In an agent's own pane, it is that agent heard.
     pub(super) fn native_heard(&mut self, at: usize, sent: &weft_core::signal::Sent) {
+        if let Some(pane) = sent.pane {
+            self.pane_child_heard(at, pane);
+        }
         let ended = matches!(sent.state.as_deref(), Some("turn_ended" | "ended"));
         let failed = ended && sent.outcome.as_deref() == Some("failed");
         for weave in 0..self.projects[at].weaves.len() {
@@ -9408,6 +9424,42 @@ mod tests {
         std::fs::write(&file, kept.to_string()).unwrap();
         again.start_demo();
         assert_eq!(again.state()["friction"], kept["friction"], "kept across a restart");
+    }
+
+    /// A pane agent working through its own subagent says nothing in its
+    /// own hooks; its subagent's hooks are it at work: no stall.
+    #[test]
+    fn a_pane_agent_heard_only_through_its_subagent_is_no_stall() {
+        let team = TEAM_MD
+            .replace("starts_work: true\n", "starts_work: true\nlimits:\n  silent_after: 1m\n");
+        let mut d = Daemon::with_weave(&team);
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Count.".into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+        until("its pane", || d.state()["items"][&item]["steps"][0]["pane"].is_u64());
+        let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(pane, "Count.");
+        let deadline = Instant::now() + Duration::from_secs(80);
+        while Instant::now() < deadline {
+            d.signal(weft_core::signal::Sent {
+                hook: "PreToolUse".into(),
+                forward: Some("native_child".into()),
+                agent: Some("Explore".into()),
+                child: Some("a1".into()),
+                ..d.hook(pane, "helper-0", "working")
+            });
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        let state = d.state();
+        let f = state["friction"].as_array().cloned().unwrap_or_default();
+        assert!(f.iter().all(|f| f["kind"] != "stall"), "{f:?}");
     }
 
     /// A step's agent quiet past `silent_after` is a stall the coach reads,
