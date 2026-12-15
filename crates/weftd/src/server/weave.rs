@@ -4401,6 +4401,12 @@ fn new_pane_words(
 const DECIDE: &str =
     "Decide by yourself and never ask: say in your report what you decided and why.";
 
+/// What every step tells its agent of its report: Weft keeps the last message
+/// alone. An agent that sent its answer another way first (a message to its
+/// lead, an earlier turn) else ends on "Done.", and that is what is kept.
+const REPORT: &str = "Only your last message is read as your report: put the whole report in it, \
+                      even what you already sent another way.";
+
 /// What a step to this agent says, its first line the step's title: in a new
 /// pane, [`new_pane_words`]; in its own pane the words alone. Then a line each for its other repos (so RingFrame
 /// records each one's commit with the step), its skills in its harness's
@@ -4431,6 +4437,7 @@ fn step_words(
         lines.push(format!("MCP servers: {}", a.input.mcp.join(", ")));
     }
     lines.push(DECIDE.into());
+    lines.push(REPORT.into());
     lines.push(format!("Hand back: {}", a.output.expect.trim()));
     format!("{words}\n\n{}", lines.join("\n"))
 }
@@ -7863,12 +7870,14 @@ mod tests {
     }
 
     /// A subagent stopped by its lead, by its id (Claude Code's TaskStop,
-    /// Grok's kill) or a path ending in its agent (Codex's interrupt_agent),
-    /// ends its step stopped: its agent is free, the step waiting for it
+    /// Grok's kill; Antigravity's, where the start's whole answer holds it)
+    /// or a path ending in its agent (Codex's interrupt_agent), ends its
+    /// step stopped: its agent is free, the step waiting for it
     /// starts, and the lead is told.
     #[test]
     fn a_subagent_its_lead_stops_ends_its_step_stopped() {
-        for target in ["a9", "/root/helper"] {
+        let answer = "Created the following subagent:\n{\n  \"conversationId\":  \"a9\"\n}";
+        for (started, target) in [("a9", "a9"), ("a9", "/root/helper"), (answer, "a9")] {
             let (mut d, lead, step, line) = a_native_helper_reported_once();
             d.signal(weft_core::signal::Sent {
                 hook: "PreToolUse".into(),
@@ -7882,10 +7891,10 @@ mod tests {
                 state: None,
                 started: true,
                 agent: Some("helper".into()),
-                child: Some("a9".into()),
+                child: Some(started.into()),
                 ..d.hook(lead, "lead-1", "working")
             });
-            until("tied", || step_of(&d, &step)["child"] == "a9");
+            until("tied", || step_of(&d, &step)["child"] == started);
             let held = WeaveVerb::Ask {
                 agent: "helper".into(),
                 from: None,
@@ -9748,7 +9757,8 @@ mod tests {
         let invoke = Some("${name}".to_string());
         let lines = "Repos: . ../other\nUse the skill $deploy.\nUse the skill $test.\nTools: gh, jq\n\
                      MCP servers: linear\nDecide by yourself and never ask: say in your report what you \
-                     decided and why.\nHand back: A merged branch";
+                     decided and why.\nOnly your last message is read as your report: put the whole report \
+                     in it, even what you already sent another way.\nHand back: A merged branch";
         let earlier = "Earlier in this work item:\n- b reported: done\n\n";
         let earlier_told = earlier.trim();
         assert_eq!(

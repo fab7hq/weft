@@ -1805,6 +1805,18 @@ mod tests {
         let sent = agy.sent("antigravity", "PostToolUse", &message("c2", lead)).unwrap();
         assert_eq!(sent.forward.as_deref(), Some("native_child"));
         assert_eq!(sent.child.as_deref(), Some("c2"));
+        // Its lead kills one by its conversation; listing them stops none
+        // (agy 1.5.30, HostLab 2026-12-15).
+        let manage = |args: Value| {
+            json!({"conversationId": lead, "rootConversationId": lead, "workspacePaths": ["/w"],
+            "toolCall": {"name": "manage_subagents", "args": args}})
+        };
+        let kill = manage(json!({"Action": "kill", "ConversationIds": ["c2"]}));
+        let sent = agy.sent("antigravity", "PostToolUse", &kill).unwrap();
+        assert_eq!(sent.forward.as_deref(), Some("native_stop"));
+        assert_eq!(sent.child.as_deref(), Some("c2"));
+        let list = agy.sent("antigravity", "PostToolUse", &manage(json!({"Action": "list"})));
+        assert_eq!(list.unwrap().forward, None);
         for (name, follow, stop, read) in cases {
             let s = signal(name);
             if let Some((hook, payload, target)) = follow {
