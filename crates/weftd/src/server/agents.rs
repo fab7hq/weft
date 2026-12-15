@@ -973,6 +973,9 @@ impl Session {
                 (at, root)
             }
         };
+        if let Some(at) = at {
+            self.own_subagent(at, &sent);
+        }
         // A sub-agent's own hook: how its native agent's step stands, and
         // nothing of the pane's.
         if sent.forward.as_deref() == Some("native_child") {

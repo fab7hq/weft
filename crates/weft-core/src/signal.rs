@@ -1791,6 +1791,20 @@ mod tests {
             signal("antigravity").sent("antigravity", "PostToolUse", &agy).expect("antigravity");
         assert_eq!(sent.forward.as_deref(), Some("native_child"));
         assert!(sent.command.as_deref().is_some_and(|c| c.ends_with("steps/ask_2.md")), "{sent:?}");
+        // Its lead hands it another prompt; it answers its lead by the same
+        // tool, which is its own hook (agy, HostLab 2026-12-15).
+        let message = |from: &str, to: &str| {
+            json!({"conversationId": from, "rootConversationId": lead,
+            "workspacePaths": ["/w"], "result": format!("Message sent to \"{to}\"."),
+            "toolCall": {"name": "send_message", "args": {"Message": line, "Recipient": to}}})
+        };
+        let agy = signal("antigravity");
+        let sent = agy.sent("antigravity", "PostToolUse", &message(lead, "c2")).unwrap();
+        assert_eq!(sent.forward.as_deref(), Some("native_follow"));
+        assert_eq!((sent.child.as_deref(), sent.prompt.as_deref()), (Some("c2"), Some(line)));
+        let sent = agy.sent("antigravity", "PostToolUse", &message("c2", lead)).unwrap();
+        assert_eq!(sent.forward.as_deref(), Some("native_child"));
+        assert_eq!(sent.child.as_deref(), Some("c2"));
         for (name, follow, stop, read) in cases {
             let s = signal(name);
             if let Some((hook, payload, target)) = follow {

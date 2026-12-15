@@ -86,6 +86,8 @@ pub(super) struct Running {
     /// the panes already told stalled.
     pub heard: Vec<(u32, std::time::Instant)>,
     pub stalled: Vec<u32>,
+    /// The agent panes that started subagents of their own.
+    pub own: Vec<Own>,
     /// The coach: its pane, whether a round runs in it, and the round that
     /// waits for the lead's idle.
     pub coach: Coach,
@@ -118,6 +120,15 @@ pub(super) struct Running {
     /// A turn ended on an error: nothing is typed into its panes until a
     /// turn ends well or the person resumes it.
     pub held: bool,
+}
+
+/// A pane agent's own subagents: those still going, each by its id or a text
+/// that holds it, and whether the agent's turn ended while some were. Its
+/// report is then what it says once they are done.
+pub(super) struct Own {
+    pub pane: u32,
+    pub going: Vec<String>,
+    pub over: bool,
 }
 
 /// The team's coach, as it stands.
@@ -912,6 +923,9 @@ impl Session {
             if let Some(running) = self.projects[at].weaves.iter_mut().find(|w| w.name == weave) {
                 running.heard.retain(|(p, _)| *p != pane);
                 running.heard.push((pane, std::time::Instant::now()));
+                for own in running.own.iter_mut().filter(|o| o.pane == pane) {
+                    own.over = false;
+                }
             }
         }
         let step = Step {
@@ -1407,6 +1421,7 @@ impl Session {
             lead_heals: 0,
             heard: Vec::new(),
             stalled: Vec::new(),
+            own: Vec::new(),
             coach: kept_coach(&self.projects[at].root, name),
             friction: kept_state(&self.projects[at].root, name)["friction"]
                 .as_array()
@@ -1650,7 +1665,14 @@ impl Session {
                 running.heard.retain(|(p, _)| *p != pane);
                 running.stalled.retain(|p| *p != pane);
                 let goes_on = running.items[item].steps[step].goal && sent.goal_going == Some(true);
-                if ended && !goes_on {
+                let state = sent.state.as_deref();
+                let mut waits = false;
+                if let Some(own) = running.own.iter_mut().find(|o| o.pane == pane) {
+                    waits = state == Some("turn_ended") && !own.going.is_empty();
+                    own.over = waits || (own.over && state != Some("working"));
+                }
+                if ended && !goes_on && !waits {
+                    running.own.retain(|o| o.pane != pane);
                     self.report(at, weave, item, step, said);
                 } else {
                     running.heard.push((pane, std::time::Instant::now()));
@@ -1787,6 +1809,44 @@ impl Session {
             (step.child, step.heard_at) = (Some(child), Some(std::time::Instant::now()));
             keep(&p.root, &p.weaves[w]);
             self.tell_weaves(at);
+        }
+    }
+
+    /// An agent's own subagent, in its pane, starts, works or ends: while
+    /// one goes on, the agent's turn's end is no report.
+    pub(super) fn own_subagent(&mut self, at: usize, sent: &weft_core::signal::Sent) {
+        let (Some(pane), Some(child)) = (sent.pane, sent.child.as_deref()) else { return };
+        let ended = matches!(sent.state.as_deref(), Some("turn_ended" | "ended"));
+        let goes = match sent.forward.as_deref() {
+            Some("native_report" | "native_stop") => false,
+            Some("native_child") => !ended,
+            _ if sent.started => true,
+            _ => return,
+        };
+        for running in &mut self.projects[at].weaves {
+            if running.lead == Some(pane) || step_in(running, pane).is_none() {
+                continue;
+            }
+            let known = running.own.iter().position(|o| o.pane == pane);
+            let own = match known {
+                Some(k) => &mut running.own[k],
+                None => {
+                    running.own.push(Own { pane, going: Vec::new(), over: false });
+                    running.own.last_mut().unwrap()
+                }
+            };
+            let of = |c: &String| c.contains(child) || child.contains(c.as_str());
+            if goes && !own.going.iter().any(of) {
+                own.going.push(child.chars().take(CHILD_CHARS).collect());
+            } else if !goes && own.going.iter().any(of) {
+                own.going.retain(|c| !of(c));
+            } else if !goes
+                && own.going.len() == 1
+                && sent.forward.as_deref() == Some("native_stop")
+            {
+                // A stop may name it by another name than its id.
+                own.going.clear();
+            }
         }
     }
 
@@ -2876,8 +2936,30 @@ impl Session {
 
     /// An agent whose step has had no hook for `limits.silent_after` is told
     /// to the lead, or to the person with no lead; nothing is typed into it.
+    /// One whose turn ended, and whose own subagents did after it, was woken
+    /// by none of them: what it said last is its report.
     pub(super) fn find_stalls(&mut self, at: usize) {
         let now = std::time::Instant::now();
+        let mut reported = false;
+        for weave in 0..self.projects[at].weaves.len() {
+            let running = &mut self.projects[at].weaves[weave];
+            let after = running.folder.team.limits.silent_after;
+            let quiet = stalled(&running.heard, &running.stalled, after, now);
+            let said = |o: &Own| o.over && o.going.is_empty() && quiet.contains(&o.pane);
+            let done: Vec<u32> = running.own.iter().filter(|o| said(o)).map(|o| o.pane).collect();
+            running.own.retain(|o| !done.contains(&o.pane));
+            running.heard.retain(|(p, _)| !done.contains(p));
+            for pane in done {
+                if let Some((item, step)) = step_in(&self.projects[at].weaves[weave], pane) {
+                    self.report(at, weave, item, step, None);
+                    reported = true;
+                }
+            }
+        }
+        if reported {
+            self.end_stopped(at);
+            self.tell_weaves(at);
+        }
         let p = &mut self.projects[at];
         for running in &mut p.weaves {
             let after = running.folder.team.limits.silent_after;
@@ -2909,10 +2991,17 @@ impl Session {
                 let agent = running.items[item].steps[step].agent.clone();
                 let (item, step) =
                     (running.items[item].id.clone(), running.items[item].steps[step].ask.clone());
-                let said = format!(
+                let mut said = format!(
                     "the agent in pane {pane} has said nothing for {} min on step {step}",
                     after.as_secs() / 60
                 );
+                // Its subagent may have ended unseen: it holds no later turn.
+                let mut own = running.own.iter_mut().filter(|o| o.pane == pane);
+                if let Some(own) = own.find(|o| o.over) {
+                    own.going.clear();
+                    own.over = false;
+                    said += "; its turn ended while a subagent of its own was still running";
+                }
                 note(running, "stall", Some(&item), Some(&agent), &said);
                 let card = serde_json::json!({"kind": "stalled", "item": item, "step": step, "pane": pane});
                 tell(&p.root, running, card, item, said);
@@ -8631,6 +8720,139 @@ mod tests {
         );
     }
 
+    /// A subagent's own hooks in the shape each harness sends them: its
+    /// start, it at work, it asking the person, and its end.
+    fn subagent_payloads(
+        harness: &str,
+        lead_id: &str,
+        child: &str,
+        agent: &str,
+        cwd: &str,
+    ) -> [(&'static str, serde_json::Value); 4] {
+        match harness {
+            "claude-code" => {
+                let p = |more: serde_json::Value| {
+                    let mut p = serde_json::json!({"session_id": lead_id, "cwd": cwd});
+                    p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                    p
+                };
+                let sub = |more: serde_json::Value| {
+                    let mut more = more;
+                    (more["agent_id"], more["agent_type"]) = (child.into(), agent.into());
+                    p(more)
+                };
+                [
+                    ("SubagentStart", sub(serde_json::json!({}))),
+                    (
+                        "PostToolUse",
+                        sub(
+                            serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
+                        ),
+                    ),
+                    (
+                        "PermissionRequest",
+                        sub(
+                            serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "rm x"}}),
+                        ),
+                    ),
+                    (
+                        "SubagentStop",
+                        sub(
+                            serde_json::json!({"last_assistant_message": "README.md", "stop_hook_active": false}),
+                        ),
+                    ),
+                ]
+            }
+            "codex" => {
+                let p = |name: &str, more: serde_json::Value| {
+                    let mut p = serde_json::json!({"session_id": lead_id, "turn_id": "t1", "cwd": cwd,
+                        "hook_event_name": name, "agent_id": child, "agent_type": agent});
+                    p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                    p
+                };
+                let tool =
+                    serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+                let last = serde_json::json!({"last_assistant_message": "README.md", "stop_hook_active": false});
+                [
+                    ("SubagentStart", p("SubagentStart", serde_json::json!({}))),
+                    ("PostToolUse", p("PostToolUse", tool.clone())),
+                    ("PermissionRequest", p("PermissionRequest", tool)),
+                    ("SubagentStop", p("SubagentStop", last)),
+                ]
+            }
+            "grok" => {
+                let p = |session: &str, more: serde_json::Value| {
+                    let mut p = serde_json::json!({"session_id": session, "sessionId": session, "cwd": cwd, "workspaceRoot": cwd});
+                    p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                    p
+                };
+                [
+                    (
+                        "SubagentStart",
+                        p(lead_id, serde_json::json!({"subagentId": child, "subagentType": agent})),
+                    ),
+                    (
+                        "PostToolUse",
+                        p(
+                            child,
+                            serde_json::json!({"subagentType": agent, "tool_name": "list_dir", "toolName": "list_dir"}),
+                        ),
+                    ),
+                    (
+                        "Notification",
+                        p(
+                            child,
+                            serde_json::json!({"subagentType": agent, "notificationType": "permission_prompt", "notification_type": "permission_prompt"}),
+                        ),
+                    ),
+                    (
+                        "SubagentStop",
+                        p(
+                            child,
+                            serde_json::json!({"subagentId": child, "subagentType": agent, "last_assistant_message": "README.md"}),
+                        ),
+                    ),
+                ]
+            }
+            _ => {
+                let p = |conversation: &str, more: serde_json::Value| {
+                    let mut p = serde_json::json!({"conversationId": conversation, "rootConversationId": lead_id,
+                        "cwd": cwd, "workspacePaths": [cwd]});
+                    p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                    p
+                };
+                let created = format!(
+                    "Created the following subagent:\n{{\n  \"conversationId\":  \"{child}\"\n}}"
+                );
+                [
+                    (
+                        "PostToolUse",
+                        p(
+                            lead_id,
+                            serde_json::json!({"toolCall": {"name": "invoke_subagent",
+                        "args": {"TypeName": agent, "Prompt": "List the files."}}, "result": created}),
+                        ),
+                    ),
+                    ("PreInvocation", p(child, serde_json::json!({"invocationNum": 0}))),
+                    (
+                        "PreToolUse",
+                        p(
+                            child,
+                            serde_json::json!({"toolCall": {"name": "run_command", "args": {"CommandLine": "rm x"}}}),
+                        ),
+                    ),
+                    (
+                        "Stop",
+                        p(
+                            child,
+                            serde_json::json!({"terminationReason": "NO_TOOL_CALL", "fullyIdle": true}),
+                        ),
+                    ),
+                ]
+            }
+        }
+    }
+
     /// A lead whose harness runs its subagents in its own process: their
     /// hooks carry the pane, as `weft signal` sends them from the payloads
     /// each harness gives. The start binds the step, the subagent's own
@@ -8666,115 +8888,8 @@ mod tests {
             (sent.pane, sent.token) = (Some(lead), Some(token.clone()));
             sent
         };
-        // Each harness's own hooks, in the shape it sends them.
-        let (start, own_working, own_waiting, end) = match harness {
-            "claude-code" => {
-                let p = |more: serde_json::Value| {
-                    let mut p = serde_json::json!({"session_id": lead_id, "cwd": cwd});
-                    p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-                    p
-                };
-                let sub = |more: serde_json::Value| {
-                    let mut more = more;
-                    (more["agent_id"], more["agent_type"]) = (child.into(), "helper".into());
-                    p(more)
-                };
-                (
-                    ("SubagentStart", sub(serde_json::json!({}))),
-                    (
-                        "PostToolUse",
-                        sub(
-                            serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
-                        ),
-                    ),
-                    (
-                        "PermissionRequest",
-                        sub(
-                            serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "rm x"}}),
-                        ),
-                    ),
-                    (
-                        "SubagentStop",
-                        sub(
-                            serde_json::json!({"last_assistant_message": "README.md", "stop_hook_active": false}),
-                        ),
-                    ),
-                )
-            }
-            "grok" => {
-                let p = |session: &str, more: serde_json::Value| {
-                    let mut p = serde_json::json!({"session_id": session, "sessionId": session, "cwd": cwd, "workspaceRoot": cwd});
-                    p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-                    p
-                };
-                (
-                    (
-                        "SubagentStart",
-                        p(
-                            lead_id,
-                            serde_json::json!({"subagentId": child, "subagentType": "helper"}),
-                        ),
-                    ),
-                    (
-                        "PostToolUse",
-                        p(
-                            child,
-                            serde_json::json!({"subagentType": "helper", "tool_name": "list_dir", "toolName": "list_dir"}),
-                        ),
-                    ),
-                    (
-                        "Notification",
-                        p(
-                            child,
-                            serde_json::json!({"subagentType": "helper", "notificationType": "permission_prompt", "notification_type": "permission_prompt"}),
-                        ),
-                    ),
-                    (
-                        "SubagentStop",
-                        p(
-                            child,
-                            serde_json::json!({"subagentId": child, "subagentType": "helper", "last_assistant_message": "README.md"}),
-                        ),
-                    ),
-                )
-            }
-            _ => {
-                let p = |conversation: &str, more: serde_json::Value| {
-                    let mut p = serde_json::json!({"conversationId": conversation, "rootConversationId": lead_id,
-                        "cwd": cwd, "workspacePaths": [cwd]});
-                    p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-                    p
-                };
-                let created = format!(
-                    "Created the following subagent:\n{{\n  \"conversationId\":  \"{child}\"\n}}"
-                );
-                (
-                    (
-                        "PostToolUse",
-                        p(
-                            lead_id,
-                            serde_json::json!({"toolCall": {"name": "invoke_subagent",
-                        "args": {"TypeName": "helper", "Prompt": "List the files."}}, "result": created}),
-                        ),
-                    ),
-                    ("PreInvocation", p(child, serde_json::json!({"invocationNum": 0}))),
-                    (
-                        "PreToolUse",
-                        p(
-                            child,
-                            serde_json::json!({"toolCall": {"name": "run_command", "args": {"CommandLine": "rm x"}}}),
-                        ),
-                    ),
-                    (
-                        "Stop",
-                        p(
-                            child,
-                            serde_json::json!({"terminationReason": "NO_TOOL_CALL", "fullyIdle": true}),
-                        ),
-                    ),
-                )
-            }
-        };
+        let [start, own_working, own_waiting, end] =
+            subagent_payloads(harness, lead_id, child, "helper", &cwd);
         let lead_said = match harness {
             "antigravity" => {
                 serde_json::json!({"conversationId": lead_id, "rootConversationId": lead_id, "cwd": cwd, "workspacePaths": [cwd]})
@@ -9827,6 +9942,224 @@ mod tests {
         std::fs::write(&file, kept.to_string()).unwrap();
         again.start_demo();
         assert_eq!(again.state()["friction"], kept["friction"], "kept across a restart");
+    }
+
+    /// A pane agent whose turn ends while a subagent of its own still runs
+    /// has not answered: its report is what it says once that one is done.
+    /// Each harness's hooks, as it sends them.
+    fn a_report_waits_for_the_pane_agents_own_subagent(harness: &str) {
+        let mut both = vec!["claude-code", harness];
+        both.dedup();
+        let mut d = Daemon::with_programs(TEAM_MD, &both, &both);
+        let helper = HELPER_MD.replace("harness: claude-code", &format!("harness: {harness}"));
+        std::fs::write(d.root.join(".fab7/weaves/demo/agents/helper.md"), helper).unwrap();
+        let shared = harness == "codex";
+        let stream = shared.then(|| d.codex_stream());
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        d.says_ready.store(!shared, std::sync::atomic::Ordering::SeqCst);
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Count the files.".into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+        until("its pane", || d.state()["items"][&item]["steps"][0]["pane"].is_u64());
+        let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let (id, child) = ("01a26aa8-2042-7451", "01a26aaa-2f92-7200");
+        let cwd = d.root.display().to_string();
+        if let Some(stream) = &stream {
+            let thread = serde_json::json!({"id": id, "cwd": cwd, "ephemeral": false,
+                "threadSource": "user", "status": {"type": "idle"}});
+            let started =
+                serde_json::json!({"method": "thread/started", "params": {"thread": thread}});
+            stream.send(started).unwrap();
+        }
+        d.typed(pane, "Count the files.");
+        if shared {
+            let map = read_when(&d.root.join(".fab7/weft/panes.json"), |m| m.contains(id));
+            assert!(map.contains(id), "the agent's pane holds its session: {map}");
+        }
+        let table: toml::Table = weft_core::harness::fixture::text(harness).parse().unwrap();
+        let signal = serde_json::to_value(&table["signal"]).unwrap();
+        let signal = weft_core::signal::Signal::of(&signal).unwrap();
+        let token = (!shared).then(|| d.token(pane));
+        let hook = |(name, payload): (&str, serde_json::Value)| {
+            let mut sent = signal.sent(harness, name, &payload).expect(name);
+            sent.said = sent.said.or_else(|| signal.said(name, &payload, &|_| None));
+            match shared {
+                true => sent.shared = true,
+                false => (sent.pane, sent.token) = (Some(pane), token.clone()),
+            }
+            sent
+        };
+        // The agent's own turn: its start by a prompt, and its end.
+        let turn = |said: &str| {
+            let p = match harness {
+                "antigravity" => serde_json::json!({"conversationId": id, "rootConversationId": id,
+                    "cwd": cwd, "workspacePaths": [cwd], "terminationReason": "NO_TOOL_CALL",
+                    "fullyIdle": false}),
+                _ => serde_json::json!({"session_id": id, "sessionId": id, "cwd": cwd,
+                    "reason": if harness == "grok" { "end_turn" } else { "answer" },
+                    "answer": said, "last_assistant_message": said}),
+            };
+            let (begins, ends) = match harness {
+                "antigravity" => ("PreInvocation", "Stop"),
+                "claude-code" => ("UserPromptSubmit", "TurnComplete"),
+                _ => ("UserPromptSubmit", "Stop"),
+            };
+            [(begins, p.clone()), (ends, p)]
+        };
+        // Codex's server says each turn in its stream, after the hook.
+        let turns = |status: &str| {
+            if let Some(stream) = &stream {
+                let params = serde_json::json!({"threadId": id, "status": {"type": status}});
+                let said = serde_json::json!({"method": "thread/status/changed", "params": params});
+                stream.send(said).unwrap();
+            }
+        };
+        let [start, working, _, end] = subagent_payloads(harness, id, child, "Explore", &cwd);
+        let [begins, ends] = turn("Waiting for it to finish before answering.");
+        d.signal(hook(begins));
+        turns("active");
+        d.signal(hook(start));
+        d.signal(hook(working));
+        std::thread::sleep(Duration::from_millis(300));
+        d.signal(hook(ends));
+        turns("idle");
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(d.mail_states().is_empty(), "{harness}: no report while its subagent runs");
+        d.signal(hook(end));
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(d.mail_states().is_empty(), "{harness}: its subagent's end is not its report");
+        // Its subagent's end wakes it: what it says now is its report.
+        let [begins, ends] = turn("There are 2 files.");
+        d.signal(hook(begins));
+        turns("active");
+        d.signal(hook(ends));
+        turns("idle");
+        until("its report", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
+        let mail = d.root.join(".fab7/weft/weave/demo/mail.jsonl");
+        let mail = std::fs::read_to_string(mail).unwrap();
+        assert!(!mail.contains("Waiting for it"), "{harness}: {mail}");
+        // Where its turn's end carries no final text, its transcript has it.
+        let carries = matches!(harness, "claude-code" | "grok");
+        assert!(!carries || mail.contains("There are 2 files."), "{harness}: {mail}");
+    }
+
+    #[test]
+    fn a_claude_code_agents_report_waits_for_its_own_subagent() {
+        a_report_waits_for_the_pane_agents_own_subagent("claude-code");
+    }
+
+    #[test]
+    fn a_codex_agents_report_waits_for_its_own_subagent() {
+        a_report_waits_for_the_pane_agents_own_subagent("codex");
+    }
+
+    #[test]
+    fn a_grok_agents_report_waits_for_its_own_subagent() {
+        a_report_waits_for_the_pane_agents_own_subagent("grok");
+    }
+
+    #[test]
+    fn an_antigravity_agents_report_waits_for_its_own_subagent() {
+        a_report_waits_for_the_pane_agents_own_subagent("antigravity");
+    }
+
+    /// An agent that stopped its own subagent waits for nothing: its turn's
+    /// end is its report. So is its session's end, whatever still ran.
+    #[test]
+    fn a_stopped_subagent_or_an_ended_session_holds_no_report() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        for last in ["turn_ended", "ended"] {
+            let ask = WeaveVerb::Ask {
+                agent: "helper".into(),
+                from: None,
+                after: None,
+                text: "Count.".into(),
+                build: None,
+            };
+            let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+            until("its pane", || d.state()["items"][&item]["steps"][0]["pane"].is_u64());
+            let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+            d.typed(pane, "Count.");
+            let base = d.hook(pane, "helper-0", "working");
+            let own = |hook: &str, forward: Option<&str>| weft_core::signal::Sent {
+                hook: hook.into(),
+                state: None,
+                started: forward.is_none(),
+                forward: forward.map(str::to_string),
+                child: Some("a1".into()),
+                ..base.clone()
+            };
+            d.signal(own("SubagentStart", None));
+            if last == "turn_ended" {
+                d.signal(own("PostToolUse", Some("native_stop")));
+            }
+            d.signal(d.hook(pane, "helper-0", last));
+            until("reported", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
+        }
+    }
+
+    /// Past `silent_after`, a held report never waits unseen. An agent whose
+    /// subagent never said it ended is told stalled, once; one whose
+    /// subagent ended, and whose app never woke it, has said its last, and
+    /// that is its report.
+    #[test]
+    fn a_held_report_is_told_or_sent_past_silent_after() {
+        let team = TEAM_MD
+            .replace("starts_work: true\n", "starts_work: true\nlimits:\n  silent_after: 1m\n");
+        let mut d = Daemon::with_weave(&team);
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        std::fs::write(agents.join("scout.md"), HELPER_MD.replace("name: helper", "name: scout"))
+            .unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let mut items = Vec::new();
+        for (name, ends) in [("helper", false), ("scout", true)] {
+            let ask = WeaveVerb::Ask {
+                agent: name.into(),
+                from: None,
+                after: None,
+                text: "Count.".into(),
+                build: None,
+            };
+            let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+            until("its pane", || d.state()["items"][&item]["steps"][0]["pane"].is_u64());
+            let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+            d.typed(pane, "Count.");
+            let base = d.hook(pane, name, "working");
+            let own = |hook: &str, forward: Option<&str>| weft_core::signal::Sent {
+                hook: hook.into(),
+                state: None,
+                started: forward.is_none(),
+                forward: forward.map(str::to_string),
+                child: Some(format!("{name}-a1")),
+                ..base.clone()
+            };
+            d.signal(own("SubagentStart", None));
+            d.signal(d.hook(pane, name, "turn_ended"));
+            if ends {
+                d.signal(own("SubagentStop", Some("native_report")));
+            }
+            items.push(item);
+        }
+        std::thread::sleep(Duration::from_secs(5));
+        let step = |i: usize| d.state()["items"][&items[i]]["steps"][0]["state"].clone();
+        assert!(step(0) != "reported" && step(1) != "reported", "{}", d.state());
+        std::thread::sleep(Duration::from_secs(65));
+        let state = d.state();
+        assert_ne!(step(0), "reported", "its subagent may still run: {state}");
+        assert_eq!(step(1), "reported", "{state}");
+        let f = state["friction"].as_array().cloned().unwrap_or_default();
+        let stalls: Vec<_> = f.iter().filter(|f| f["kind"] == "stall").collect();
+        assert_eq!(stalls.len(), 1, "{f:?}");
+        assert_eq!(stalls[0]["agent"], "helper");
     }
 
     /// A pane agent working through its own subagent says nothing in its
