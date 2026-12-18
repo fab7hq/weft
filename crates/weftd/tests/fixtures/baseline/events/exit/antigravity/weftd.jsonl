@@ -1,0 +1,4 @@
+{"data": {"pane": 0}, "event": "agent.close", "t_ms": 53973}
+{"data": {"panes": []}, "event": "panes", "t_ms": 54252}
+{"data": {"changed": [{"asked": false, "harness": "antigravity", "id": "1fc2133d-0df7-42b3-8c46-14baa4303db2", "pane": null, "state": "ended", "turn": "working"}], "gone": [], "panes": []}, "event": "agents", "t_ms": 54253}
+{"data": {"pane": 0}, "event": "pane.exited", "t_ms": 54254}

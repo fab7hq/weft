@@ -1,0 +1,1424 @@
+{
+ "units": {
+  "units": [
+   {
+    "ask_id": "ask_01MA4MQF0DFMNFBRDRJS3Y60VH",
+    "title": "Add notes.txt with one line.",
+    "harness": "claude-code",
+    "session_ref": null,
+    "delivery": {
+     "mode": null,
+     "kind": null,
+     "active": null,
+     "prefix_bytes": 0
+    },
+    "route": "native_direct",
+    "asked_at": "2026-12-18T13:16:11.667Z",
+    "delivery_mode": "native_dispatch",
+    "cancelled": false,
+    "confirmed": true,
+    "sent": {
+     "Arrived": {
+      "exact": true
+     }
+    },
+    "arrived": {
+     "host": "claude-code",
+     "session": "339b18ca-4d7c-4abf-8b1e-95578626e587"
+    },
+    "arrived_at": "2026-12-18T13:16:12.181Z",
+    "check": {
+     "eval_id": "evl_01MA4MQG59VJCC1P2EPCB1QA5T",
+     "report": {
+      "faults": 1,
+      "cannot_settle": 0,
+      "declared": 0,
+      "against_decisions": 0
+     },
+     "judged_by": null
+    },
+    "gathered": null,
+    "sealed": "deferred",
+    "seal_id": "sel_01MA4MR1KAD26VY86BKRNF9K8H",
+    "sealed_at": "2026-12-18T13:16:30.706Z",
+    "requested_only": false,
+    "follows": null,
+    "base_commit": "8dcfb0f0e1a4de1fe486274e75cbb04e1262012a",
+    "tasks": [
+     "implement"
+    ]
+   },
+   {
+    "ask_id": "ask_01MA4MR1MKCZXFF964G94M3PEK",
+    "title": "Also add more.txt.",
+    "harness": "claude-code",
+    "session_ref": null,
+    "delivery": {
+     "mode": null,
+     "kind": null,
+     "active": null,
+     "prefix_bytes": 0
+    },
+    "route": "native_direct",
+    "asked_at": "2026-12-18T13:16:30.746Z",
+    "delivery_mode": "native_dispatch",
+    "cancelled": false,
+    "confirmed": true,
+    "sent": {
+     "Arrived": {
+      "exact": true
+     }
+    },
+    "arrived": {
+     "host": "claude-code",
+     "session": "339b18ca-4d7c-4abf-8b1e-95578626e587"
+    },
+    "arrived_at": "2026-12-18T13:16:31.257Z",
+    "check": {
+     "eval_id": "evl_01MA4MR5E7CXGKRWM3TQ685A7P",
+     "report": {
+      "faults": 1,
+      "cannot_settle": 0,
+      "declared": 0,
+      "against_decisions": 0
+     },
+     "judged_by": null
+    },
+    "gathered": null,
+    "sealed": null,
+    "seal_id": null,
+    "sealed_at": null,
+    "requested_only": false,
+    "follows": "evl_01MA4MQG59VJCC1P2EPCB1QA5T",
+    "base_commit": "a5e99315233a469a430956268114722b422b79db",
+    "tasks": [
+     "implement"
+    ]
+   },
+   {
+    "ask_id": "ask_01MA4MRPXJ90166NVNHCKTJTAX",
+    "title": "Say which files the project has.",
+    "harness": "claude-code",
+    "session_ref": null,
+    "delivery": {
+     "mode": null,
+     "kind": null,
+     "active": null,
+     "prefix_bytes": 0
+    },
+    "route": "native_direct",
+    "asked_at": "2026-12-18T13:16:52.540Z",
+    "delivery_mode": "native_dispatch",
+    "cancelled": false,
+    "confirmed": true,
+    "sent": {
+     "Arrived": {
+      "exact": true
+     }
+    },
+    "arrived": {
+     "host": "claude-code",
+     "session": "339b18ca-4d7c-4abf-8b1e-95578626e587"
+    },
+    "arrived_at": "2026-12-18T13:16:53.045Z",
+    "check": null,
+    "gathered": null,
+    "sealed": null,
+    "seal_id": null,
+    "sealed_at": null,
+    "requested_only": false,
+    "follows": null,
+    "base_commit": "4c55e927f7dcf864d201456ff9f241e62a809e5f",
+    "tasks": [
+     "implement"
+    ]
+   },
+   {
+    "ask_id": "ask_01MA4MS8B1HVD9X6PV51Q1RMT6",
+    "title": "REPLY: Wrote h.txt.",
+    "harness": "claude-code",
+    "session_ref": null,
+    "delivery": {
+     "mode": null,
+     "kind": null,
+     "active": null,
+     "prefix_bytes": 0
+    },
+    "route": "native_direct",
+    "asked_at": "2026-12-18T13:17:10.378Z",
+    "delivery_mode": "native_dispatch",
+    "cancelled": false,
+    "confirmed": true,
+    "sent": {
+     "Arrived": {
+      "exact": true
+     }
+    },
+    "arrived": {
+     "host": "claude-code",
+     "session": "4a48110d-e905-48f3-ba74-51041ef57b42"
+    },
+    "arrived_at": "2026-12-18T13:17:14.886Z",
+    "check": null,
+    "gathered": null,
+    "sealed": null,
+    "seal_id": null,
+    "sealed_at": null,
+    "requested_only": false,
+    "follows": null,
+    "base_commit": "4c55e927f7dcf864d201456ff9f241e62a809e5f",
+    "tasks": [
+     "document"
+    ]
+   },
+   {
+    "ask_id": "ask_01MA4MT26H57QW71166VKQNDCN",
+    "title": "List the files.",
+    "harness": "claude-code",
+    "session_ref": null,
+    "delivery": {
+     "mode": null,
+     "kind": null,
+     "active": null,
+     "prefix_bytes": 0
+    },
+    "route": "native_direct",
+    "asked_at": "2026-12-18T13:17:36.853Z",
+    "delivery_mode": "native_dispatch",
+    "cancelled": false,
+    "confirmed": true,
+    "sent": {
+     "Arrived": {
+      "exact": true
+     }
+    },
+    "arrived": {
+     "host": "claude-code",
+     "session": "5f6d1238-7f63-4e5c-8c35-7617bc411e3f"
+    },
+    "arrived_at": "2026-12-18T13:17:36.874Z",
+    "check": null,
+    "gathered": null,
+    "sealed": null,
+    "seal_id": null,
+    "sealed_at": null,
+    "requested_only": false,
+    "follows": null,
+    "base_commit": "4c55e927f7dcf864d201456ff9f241e62a809e5f",
+    "tasks": [
+     "research"
+    ]
+   },
+   {
+    "ask_id": "ask_01MA4MTK8448YB6G390R9KR366",
+    "title": "REPLY: An early report.",
+    "harness": "claude-code",
+    "session_ref": null,
+    "delivery": {
+     "mode": null,
+     "kind": null,
+     "active": null,
+     "prefix_bytes": 0
+    },
+    "route": "native_direct",
+    "asked_at": "2026-12-18T13:17:54.313Z",
+    "delivery_mode": "native_dispatch",
+    "cancelled": false,
+    "confirmed": true,
+    "sent": {
+     "Arrived": {
+      "exact": true
+     }
+    },
+    "arrived": {
+     "host": "claude-code",
+     "session": "7a39aadc-8075-4acd-8e02-c82e2d928039"
+    },
+    "arrived_at": "2026-12-18T13:17:55.870Z",
+    "check": null,
+    "gathered": null,
+    "sealed": null,
+    "seal_id": null,
+    "sealed_at": null,
+    "requested_only": false,
+    "follows": null,
+    "base_commit": "4c55e927f7dcf864d201456ff9f241e62a809e5f",
+    "tasks": [
+     "document"
+    ]
+   }
+  ],
+  "records": {
+   "evl_01MA4MQG59VJCC1P2EPCB1QA5T": {
+    "eval_id": "evl_01MA4MQG59VJCC1P2EPCB1QA5T",
+    "judges": [
+     {
+      "angle": "read",
+      "host": "hostlab-judge",
+      "model": ""
+     },
+     {
+      "angle": "question",
+      "host": "hostlab-judge",
+      "model": ""
+     }
+    ],
+    "checks": [],
+    "view": {
+     "eval_id": "evl_01MA4MQG59VJCC1P2EPCB1QA5T",
+     "title": "",
+     "closed": true,
+     "items": [
+      {
+       "key": "r|ask_01MA4MQF0DFMNFBRDRJS3Y60VH/fd7e36a63e969",
+       "kind": "look",
+       "text": "Behaviour 1 changed.",
+       "count": 1,
+       "dots": [
+        true
+       ],
+       "again": false,
+       "head": "To look at",
+       "big": "Behaviour 1 changed.",
+       "why": [
+        "Asked about behaviour 1.",
+        "What is missing: a change doing ask_01MA4MQF0DFMNFBRDRJS3Y60VH/fd7e36a63e969"
+       ],
+       "sure": "read once",
+       "said": null,
+       "check": null,
+       "windows": [],
+       "reads": [
+        {
+         "who": "First read",
+         "said": "ask_01MA4MQF0DFMNFBRDRJS3Y60VH/fd7e36a63e969 has no change"
+        }
+       ],
+       "rule": null
+      },
+      {
+       "key": "settled|explained",
+       "kind": "settled",
+       "text": "1 other change your Ask explains",
+       "count": 1,
+       "dots": [],
+       "again": false,
+       "head": "Settled",
+       "big": "1 other change your Ask explains",
+       "why": [
+        "Each was read as something your Ask asks for, or as following from it."
+       ],
+       "sure": "",
+       "said": null,
+       "check": null,
+       "windows": [],
+       "reads": [],
+       "rule": null
+      }
+     ],
+     "windows": [],
+     "faults": [
+      {
+       "requirement": true,
+       "what": "Add notes.txt with one line.\nREPLY: Added notes.txt.",
+       "why": "ask_01MA4MQF0DFMNFBRDRJS3Y60VH/fd7e36a63e969 has no change"
+      }
+     ],
+     "questions": 1,
+     "readers": [
+      "hostlab-judge"
+     ],
+     "progress": null,
+     "waiting": false,
+     "checks": [],
+     "checks_running": [],
+     "checks_passed": true,
+     "limitations": [
+      "the brief describes the ledger and the Git delta only; RingFrame runs none of the project's commands",
+      "prompts typed outside the unit's sessions are counted, never read; changes no Ask explains may follow one of them",
+      "no tool facts were recorded; the result of a command cannot be judged",
+      "submission observed by weft",
+      "the report is what the reader the person picked observed; how sure it is is how many of its readings agree, and nothing here is certain"
+     ]
+    }
+   },
+   "evl_01MA4MR5E7CXGKRWM3TQ685A7P": {
+    "eval_id": "evl_01MA4MR5E7CXGKRWM3TQ685A7P",
+    "judges": [
+     {
+      "angle": "read",
+      "host": "hostlab-judge",
+      "model": ""
+     },
+     {
+      "angle": "question",
+      "host": "hostlab-judge",
+      "model": ""
+     }
+    ],
+    "checks": [],
+    "view": {
+     "eval_id": "evl_01MA4MR5E7CXGKRWM3TQ685A7P",
+     "title": "",
+     "closed": true,
+     "items": [
+      {
+       "key": "c|sel_01MA4MR1KAD26VY86BKRNF9K8H/d1",
+       "kind": "before",
+       "text": "Asked before · Behaviour 2 changed.",
+       "count": 1,
+       "dots": [],
+       "again": false,
+       "head": "Asked before · not sure at your Seal of 18 Dec",
+       "big": "Behaviour 2 changed.",
+       "why": [
+        "When you sealed this work on 18 Dec you weren’t sure you wanted this, so it comes back to you. Your Seal asks about it again."
+       ],
+       "sure": "",
+       "said": null,
+       "check": null,
+       "windows": [],
+       "reads": [],
+       "rule": null
+      },
+      {
+       "key": "w|w_5e1ef1c70b12",
+       "kind": "look",
+       "text": "Behaviour 1 changed.",
+       "count": 1,
+       "dots": [
+        true,
+        true
+       ],
+       "again": false,
+       "head": "To look at",
+       "big": "Behaviour 1 changed.",
+       "why": [
+        "Asked about behaviour 1."
+       ],
+       "sure": "read twice, both agree",
+       "said": null,
+       "check": null,
+       "windows": [
+        "w_5e1ef1c70b12"
+       ],
+       "reads": [
+        {
+         "who": "First read",
+         "said": "It adds something no request asks for (change 1)."
+        },
+        {
+         "who": "Second read",
+         "said": "It adds something no request asks for (change 1)."
+        }
+       ],
+       "rule": null
+      }
+     ],
+     "windows": [
+      {
+       "id": "w_5e1ef1c70b12",
+       "path": "more.txt",
+       "quotes": [
+        "more.txt"
+       ]
+      }
+     ],
+     "faults": [
+      {
+       "requirement": false,
+       "what": "more.txt",
+       "why": "It adds something no request asks for (change 1)."
+      }
+     ],
+     "questions": 2,
+     "readers": [
+      "hostlab-judge"
+     ],
+     "progress": null,
+     "waiting": false,
+     "checks": [],
+     "checks_running": [],
+     "checks_passed": true,
+     "limitations": [
+      "the brief describes the ledger and the Git delta only; RingFrame runs none of the project's commands",
+      "prompts typed outside the unit's sessions are counted, never read; changes no Ask explains may follow one of them",
+      "no tool facts were recorded; the result of a command cannot be judged",
+      "submission observed by weft",
+      "the report is what the reader the person picked observed; how sure it is is how many of its readings agree, and nothing here is certain"
+     ]
+    },
+    "notice": "needs_you"
+   }
+  },
+  "work": {
+   "units": [
+    {
+     "root": "ask_01MA4MTK8448YB6G390R9KR366",
+     "asks": [
+      "ask_01MA4MTK8448YB6G390R9KR366"
+     ],
+     "open": [
+      "ask_01MA4MTK8448YB6G390R9KR366"
+     ],
+     "evals": [],
+     "seals": [],
+     "status": {
+      "state": "asked"
+     },
+     "at": "2026-12-18T13:17:54.313Z",
+     "route": "ask_01MA4MTK8448YB6G390R9KR366",
+     "follows": "ask_01MA4MTK8448YB6G390R9KR366"
+    },
+    {
+     "root": "ask_01MA4MT26H57QW71166VKQNDCN",
+     "asks": [
+      "ask_01MA4MT26H57QW71166VKQNDCN"
+     ],
+     "open": [
+      "ask_01MA4MT26H57QW71166VKQNDCN"
+     ],
+     "evals": [],
+     "seals": [],
+     "status": {
+      "state": "asked"
+     },
+     "at": "2026-12-18T13:17:36.853Z",
+     "route": "ask_01MA4MT26H57QW71166VKQNDCN",
+     "follows": "ask_01MA4MT26H57QW71166VKQNDCN"
+    },
+    {
+     "root": "ask_01MA4MS8B1HVD9X6PV51Q1RMT6",
+     "asks": [
+      "ask_01MA4MS8B1HVD9X6PV51Q1RMT6"
+     ],
+     "open": [
+      "ask_01MA4MS8B1HVD9X6PV51Q1RMT6"
+     ],
+     "evals": [],
+     "seals": [],
+     "status": {
+      "state": "asked"
+     },
+     "at": "2026-12-18T13:17:10.378Z",
+     "route": "ask_01MA4MS8B1HVD9X6PV51Q1RMT6",
+     "follows": "ask_01MA4MS8B1HVD9X6PV51Q1RMT6"
+    },
+    {
+     "root": "ask_01MA4MRPXJ90166NVNHCKTJTAX",
+     "asks": [
+      "ask_01MA4MRPXJ90166NVNHCKTJTAX"
+     ],
+     "open": [
+      "ask_01MA4MRPXJ90166NVNHCKTJTAX"
+     ],
+     "evals": [],
+     "seals": [],
+     "status": {
+      "state": "asked"
+     },
+     "at": "2026-12-18T13:16:52.540Z",
+     "route": "ask_01MA4MRPXJ90166NVNHCKTJTAX",
+     "follows": "ask_01MA4MRPXJ90166NVNHCKTJTAX"
+    },
+    {
+     "root": "ask_01MA4MQF0DFMNFBRDRJS3Y60VH",
+     "asks": [
+      "ask_01MA4MQF0DFMNFBRDRJS3Y60VH",
+      "ask_01MA4MR1MKCZXFF964G94M3PEK"
+     ],
+     "open": [
+      "ask_01MA4MR1MKCZXFF964G94M3PEK"
+     ],
+     "evals": [
+      "evl_01MA4MQG59VJCC1P2EPCB1QA5T",
+      "evl_01MA4MR5E7CXGKRWM3TQ685A7P"
+     ],
+     "seals": [
+      "sel_01MA4MR1KAD26VY86BKRNF9K8H"
+     ],
+     "status": {
+      "state": "evaluated",
+      "report": {
+       "faults": 1,
+       "cannot_settle": 0,
+       "declared": 0,
+       "against_decisions": 0
+      }
+     },
+     "at": "2026-12-18T13:16:52.074Z",
+     "route": "ask_01MA4MR1MKCZXFF964G94M3PEK",
+     "follows": "evl_01MA4MR5E7CXGKRWM3TQ685A7P"
+    }
+   ],
+   "record": {
+    "evals": [
+     {
+      "id": "evl_01MA4MQG59VJCC1P2EPCB1QA5T",
+      "n": 1,
+      "opened_at": "2026-12-18T13:16:12.902Z",
+      "asks": [
+       "ask_01MA4MQF0DFMNFBRDRJS3Y60VH"
+      ],
+      "report": {
+       "faults": 1,
+       "cannot_settle": 0,
+       "declared": 0,
+       "against_decisions": 0
+      },
+      "judged_by": null,
+      "completed_at": "2026-12-18T13:16:30.264Z",
+      "voided": false,
+      "superseded": false,
+      "not_read": []
+     },
+     {
+      "id": "evl_01MA4MR5E7CXGKRWM3TQ685A7P",
+      "n": 2,
+      "opened_at": "2026-12-18T13:16:34.735Z",
+      "asks": [
+       "ask_01MA4MR1MKCZXFF964G94M3PEK"
+      ],
+      "report": {
+       "faults": 1,
+       "cannot_settle": 0,
+       "declared": 0,
+       "against_decisions": 0
+      },
+      "judged_by": null,
+      "completed_at": "2026-12-18T13:16:52.074Z",
+      "voided": false,
+      "superseded": false,
+      "not_read": []
+     }
+    ],
+    "seals": [
+     {
+      "id": "sel_01MA4MR1KAD26VY86BKRNF9K8H",
+      "n": 1,
+      "at": "2026-12-18T13:16:30.706Z",
+      "disposition": "deferred",
+      "by": "you",
+      "eval": "evl_01MA4MQG59VJCC1P2EPCB1QA5T",
+      "reason": "finish_later"
+     }
+    ]
+   }
+  }
+ },
+ "agents": {
+  "panes": [
+   "turn_ended"
+  ],
+  "read": [
+   false
+  ],
+  "changed": [
+   {
+    "id": "7a39aadc-8075-4acd-8e02-c82e2d928039",
+    "harness": "claude-code",
+    "state": "quiet",
+    "turn": "turn_ended",
+    "started": 1797599861697,
+    "last": 1797599879684,
+    "title": "REPLY: An early report.",
+    "asks": 0,
+    "pane": null,
+    "resumable": true,
+    "asked": false
+   },
+   {
+    "id": "ab8ace30-46d5-4501-9f06-36738745dbfc",
+    "harness": "claude-code",
+    "state": "quiet",
+    "turn": "working",
+    "started": 1797599860088,
+    "last": 1797599861612,
+    "title": "[weave active] You lead this weave. You never do the work yourself: you…",
+    "asks": 0,
+    "pane": null,
+    "resumable": true,
+    "asked": false
+   }
+  ],
+  "gone": [],
+  "earlier": 0,
+  "zone": 0
+ },
+ "weaves": {
+  "panes": {
+   "weave": "panes",
+   "lead": null,
+   "items": {
+    "ask_01MA4MS8B1HVD9X6PV51Q1RMT6": {
+     "from": null,
+     "state": "stopped",
+     "steps": [
+      {
+       "ask": "ask_01MA4MS8B1HVD9X6PV51Q1RMT6",
+       "agent": "helper",
+       "pane": null,
+       "state": "reported",
+       "reply": "Wrote h.txt.",
+       "cause": null,
+       "sent_at": 1797599830402,
+       "reported_at": 1797599839321,
+       "answers": [],
+       "session": {
+        "harness": "claude-code",
+        "session": "4a48110d-e905-48f3-ba74-51041ef57b42"
+       }
+      }
+     ],
+     "said": "REPLY: Wrote h.txt.",
+     "at": 1797599830402,
+     "ready_at": null,
+     "learned": null,
+     "by_person": [],
+     "trial": false
+    }
+   },
+   "staged": [],
+   "queued": [],
+   "triggers": [],
+   "cards": [],
+   "trial": false,
+   "running": false,
+   "held": false,
+   "stopping": false,
+   "wakes": [],
+   "friction": [],
+   "coach": {
+    "pane": null,
+    "round": false,
+    "due": null,
+    "at": 0,
+    "reads_from": 0,
+    "changes": [],
+    "issues": []
+   },
+   "folder": ".fab7/weaves/panes",
+   "files": [
+    {
+     "file": "team.md",
+     "hash": "9e133dac1d66886db9de46c4c67181061c7afd6a66b8bb8a4e33a107fb636fba",
+     "text": "---\nname: panes\ndoes: A team of the baseline\nyou_decide: within_limits\nstarts_work: true\n---\n\nKeep every turn short.\n"
+    },
+    {
+     "file": "agents/helper.md",
+     "hash": "fde3d6eb5019f4544d9941a5b19d9f832ffa78a7ba2e416f0ced70c6e0812c70",
+     "text": "---\nname: helper\ndoes: Does what it is asked\nexecution:\n  harness: claude-code\n  route: direct\noutput:\n  expect: One line\n---\n\nDo what you are asked.\n"
+    },
+    {
+     "file": "agents/lead.md",
+     "hash": "2cef0594092d88f620d64e39edd627692f032e3a74df9b27ab7387205e831e55",
+     "text": "---\nname: lead\nrole: lead\ndoes: Hands out the steps\nexecution:\n  harness: claude-code\noutput:\n  expect: Each report\n---\n\nRUN: weft ask helper \"REPLY: Wrote h.txt.\"\nREPLY: Asked the helper.\n"
+    }
+   ],
+   "problems": [],
+   "team": {
+    "name": "panes",
+    "does": "A team of the baseline",
+    "you_decide": "within_limits",
+    "starts_work": true,
+    "on": [],
+    "defaults": {
+     "harness": null,
+     "model": null,
+     "effort": null,
+     "skills": null
+    },
+    "limits": {
+     "agents_at_once": 2,
+     "steps_per_item": 4,
+     "silent_after": "10m"
+    },
+    "steps": [],
+    "auto_eval": false,
+    "auto_coach": false,
+    "body": "\nKeep every turn short.\n"
+   },
+   "agents": [
+    {
+     "name": "helper",
+     "role": null,
+     "does": "Does what it is asked",
+     "file": "agents/helper.md",
+     "input": {
+      "skills": [],
+      "tools": [],
+      "mcp": []
+     },
+     "execution": {
+      "harness": "claude-code",
+      "title": "Claude Code",
+      "model": null,
+      "effort": null,
+      "route": "direct",
+      "repos": [
+       "."
+      ],
+      "needs_me": false,
+      "changes": null
+     },
+     "output": {
+      "expect": "One line"
+     },
+     "body": "\nDo what you are asked.\n",
+     "state": "stopped",
+     "panes": []
+    },
+    {
+     "name": "lead",
+     "role": "lead",
+     "does": "Hands out the steps",
+     "file": "agents/lead.md",
+     "input": {
+      "skills": [],
+      "tools": [],
+      "mcp": []
+     },
+     "execution": {
+      "harness": "claude-code",
+      "title": "Claude Code",
+      "model": null,
+      "effort": null,
+      "route": null,
+      "repos": [
+       "."
+      ],
+      "needs_me": false,
+      "changes": null
+     },
+     "output": {
+      "expect": "Each report"
+     },
+     "body": "\nRUN: weft ask helper \"REPLY: Wrote h.txt.\"\nREPLY: Asked the helper.\n",
+     "state": "stopped",
+     "panes": []
+    }
+   ],
+   "draft": false,
+   "making": null,
+   "rows": {
+    "rows": [
+     {
+      "at_work": 0,
+      "items": [],
+      "queued": [],
+      "kind": "lead",
+      "agent": "lead",
+      "app": "Claude Code",
+      "mark": null,
+      "pane": null,
+      "lane": null,
+      "for_each": null,
+      "back": null,
+      "after": [],
+      "changed": false,
+      "missing": false,
+      "auto": false
+     },
+     {
+      "at_work": 0,
+      "items": [],
+      "queued": [],
+      "kind": "step",
+      "agent": "helper",
+      "app": "Claude Code",
+      "mark": null,
+      "pane": null,
+      "lane": 0,
+      "for_each": null,
+      "back": null,
+      "after": [],
+      "changed": false,
+      "missing": false,
+      "auto": false
+     },
+     {
+      "kind": "eval",
+      "agent": null,
+      "app": null,
+      "mark": null,
+      "pane": null,
+      "lane": 0,
+      "for_each": null,
+      "back": null,
+      "after": [],
+      "changed": false,
+      "missing": false,
+      "auto": false,
+      "at_work": 0,
+      "items": [],
+      "queued": [],
+      "waiting": 0
+     },
+     {
+      "kind": "seal",
+      "agent": null,
+      "app": null,
+      "mark": null,
+      "pane": null,
+      "lane": 0,
+      "for_each": null,
+      "back": null,
+      "after": [],
+      "changed": false,
+      "missing": false,
+      "auto": false,
+      "at_work": 0,
+      "items": [],
+      "queued": []
+     }
+    ],
+    "edges": [
+     {
+      "from": 2,
+      "to": 3,
+      "back": false
+     }
+    ],
+    "lanes": 1,
+    "panes": []
+   },
+   "work": [
+    {
+     "item": "ask_01MA4MS8B1HVD9X6PV51Q1RMT6",
+     "state": "stopped",
+     "at_work": 0,
+     "needs": 0,
+     "stage": [
+      [
+       {
+        "agent": "helper",
+        "mark": "done",
+        "copies": 1
+       }
+      ]
+     ],
+     "next": null,
+     "wake": null
+    }
+   ],
+   "went_wrong": []
+  },
+  "native": {
+   "weave": "native",
+   "lead": null,
+   "items": {
+    "ask_01MA4MT26H57QW71166VKQNDCN": {
+     "from": null,
+     "state": "stopped",
+     "steps": [
+      {
+       "ask": "ask_01MA4MT26H57QW71166VKQNDCN",
+       "agent": "finder",
+       "pane": null,
+       "state": "reported",
+       "reply": "finder found two files:",
+       "cause": null,
+       "sent_at": 1797599856862,
+       "reported_at": 1797599856878,
+       "answers": []
+      }
+     ],
+     "said": "List the files.",
+     "at": 1797599856862,
+     "ready_at": null,
+     "learned": null,
+     "by_person": [],
+     "trial": false
+    }
+   },
+   "staged": [],
+   "queued": [],
+   "triggers": [],
+   "cards": [],
+   "trial": false,
+   "running": false,
+   "held": false,
+   "stopping": false,
+   "wakes": [],
+   "friction": [],
+   "coach": {
+    "pane": null,
+    "round": false,
+    "due": null,
+    "at": 0,
+    "reads_from": 0,
+    "changes": [],
+    "issues": []
+   },
+   "folder": ".fab7/weaves/native",
+   "files": [
+    {
+     "file": "team.md",
+     "hash": "e16067007e75bc23109e84cc38d609c42d719be28655b91ba62676e1151f5bde",
+     "text": "---\nname: native\ndoes: A team of the baseline\nyou_decide: within_limits\nstarts_work: true\n---\n\nKeep every turn short.\n"
+    },
+    {
+     "file": "agents/finder.md",
+     "hash": "0f16acffbc9c4493476656b555a3018cd0182c4020b596bdb35e5cb59d8954f8",
+     "text": "---\nname: finder\ndoes: Lists files\nexecution:\n  runs: native\n  changes: nothing\noutput:\n  expect: The files\n---\n\nList what you are asked.\n"
+    },
+    {
+     "file": "agents/lead.md",
+     "hash": "7ef5858dce82c7e9a9f2201d711f676454bbbff1b811d5d211db71bf065d07da",
+     "text": "---\nname: lead\nrole: lead\ndoes: Hands out the steps\nexecution:\n  harness: claude-code\noutput:\n  expect: Each report\n---\n\nRUN: weft ask finder \"List the files.\"\nSPAWN: finder\nREPLY: The finder reported.\n"
+    }
+   ],
+   "problems": [],
+   "team": {
+    "name": "native",
+    "does": "A team of the baseline",
+    "you_decide": "within_limits",
+    "starts_work": true,
+    "on": [],
+    "defaults": {
+     "harness": null,
+     "model": null,
+     "effort": null,
+     "skills": null
+    },
+    "limits": {
+     "agents_at_once": 2,
+     "steps_per_item": 4,
+     "silent_after": "10m"
+    },
+    "steps": [],
+    "auto_eval": false,
+    "auto_coach": false,
+    "body": "\nKeep every turn short.\n"
+   },
+   "agents": [
+    {
+     "name": "finder",
+     "role": null,
+     "does": "Lists files",
+     "file": "agents/finder.md",
+     "input": {
+      "skills": [],
+      "tools": [],
+      "mcp": []
+     },
+     "execution": {
+      "harness": "claude-code",
+      "title": "Claude Code",
+      "model": null,
+      "effort": null,
+      "route": null,
+      "repos": [
+       "."
+      ],
+      "needs_me": false,
+      "changes": "nothing"
+     },
+     "output": {
+      "expect": "The files"
+     },
+     "body": "\nList what you are asked.\n",
+     "state": "stopped",
+     "panes": []
+    },
+    {
+     "name": "lead",
+     "role": "lead",
+     "does": "Hands out the steps",
+     "file": "agents/lead.md",
+     "input": {
+      "skills": [],
+      "tools": [],
+      "mcp": []
+     },
+     "execution": {
+      "harness": "claude-code",
+      "title": "Claude Code",
+      "model": null,
+      "effort": null,
+      "route": null,
+      "repos": [
+       "."
+      ],
+      "needs_me": false,
+      "changes": null
+     },
+     "output": {
+      "expect": "Each report"
+     },
+     "body": "\nRUN: weft ask finder \"List the files.\"\nSPAWN: finder\nREPLY: The finder reported.\n",
+     "state": "stopped",
+     "panes": []
+    }
+   ],
+   "draft": false,
+   "making": null,
+   "rows": {
+    "rows": [
+     {
+      "at_work": 0,
+      "items": [],
+      "queued": [],
+      "kind": "lead",
+      "agent": "lead",
+      "app": "Claude Code",
+      "mark": null,
+      "pane": null,
+      "lane": null,
+      "for_each": null,
+      "back": null,
+      "after": [],
+      "changed": false,
+      "missing": false,
+      "auto": false
+     },
+     {
+      "at_work": 0,
+      "items": [],
+      "queued": [],
+      "kind": "step",
+      "agent": "finder",
+      "app": "Claude Code",
+      "mark": null,
+      "pane": null,
+      "lane": 0,
+      "for_each": null,
+      "back": null,
+      "after": [],
+      "changed": false,
+      "missing": false,
+      "auto": false
+     },
+     {
+      "kind": "eval",
+      "agent": null,
+      "app": null,
+      "mark": null,
+      "pane": null,
+      "lane": 0,
+      "for_each": null,
+      "back": null,
+      "after": [],
+      "changed": false,
+      "missing": false,
+      "auto": false,
+      "at_work": 0,
+      "items": [],
+      "queued": [],
+      "waiting": 0
+     },
+     {
+      "kind": "seal",
+      "agent": null,
+      "app": null,
+      "mark": null,
+      "pane": null,
+      "lane": 0,
+      "for_each": null,
+      "back": null,
+      "after": [],
+      "changed": false,
+      "missing": false,
+      "auto": false,
+      "at_work": 0,
+      "items": [],
+      "queued": []
+     }
+    ],
+    "edges": [
+     {
+      "from": 2,
+      "to": 3,
+      "back": false
+     }
+    ],
+    "lanes": 1,
+    "panes": []
+   },
+   "work": [
+    {
+     "item": "ask_01MA4MT26H57QW71166VKQNDCN",
+     "state": "stopped",
+     "at_work": 0,
+     "needs": 0,
+     "stage": [
+      [
+       {
+        "agent": "finder",
+        "mark": "done",
+        "copies": 1
+       }
+      ]
+     ],
+     "next": null,
+     "wake": null
+    }
+   ],
+   "went_wrong": []
+  },
+  "active": {
+   "weave": "active",
+   "lead": null,
+   "items": {
+    "ask_01MA4MTK8448YB6G390R9KR366": {
+     "from": null,
+     "state": "stopped",
+     "steps": [
+      {
+       "ask": "ask_01MA4MTK8448YB6G390R9KR366",
+       "agent": "helper",
+       "pane": null,
+       "state": "reported",
+       "reply": "An early report.",
+       "cause": null,
+       "sent_at": 1797599874323,
+       "reported_at": 1797599879684,
+       "answers": [],
+       "session": {
+        "harness": "claude-code",
+        "session": "7a39aadc-8075-4acd-8e02-c82e2d928039"
+       }
+      }
+     ],
+     "said": "REPLY: An early report.",
+     "at": 1797599874323,
+     "ready_at": null,
+     "learned": null,
+     "by_person": [],
+     "trial": false
+    }
+   },
+   "staged": [],
+   "queued": [],
+   "triggers": [],
+   "cards": [],
+   "trial": false,
+   "running": false,
+   "held": false,
+   "stopping": false,
+   "wakes": [],
+   "friction": [],
+   "coach": {
+    "pane": null,
+    "round": false,
+    "due": null,
+    "at": 0,
+    "reads_from": 0,
+    "changes": [],
+    "issues": []
+   },
+   "folder": ".fab7/weaves/active",
+   "files": [
+    {
+     "file": "team.md",
+     "hash": "e07f3f9ca13f17429a3c6575599d436522c5c51f9773c03e5e539117652fed5f",
+     "text": "---\nname: active\ndoes: A team of the baseline\nyou_decide: within_limits\nstarts_work: true\n---\n\nKeep every turn short.\n"
+    },
+    {
+     "file": "agents/helper.md",
+     "hash": "fde3d6eb5019f4544d9941a5b19d9f832ffa78a7ba2e416f0ced70c6e0812c70",
+     "text": "---\nname: helper\ndoes: Does what it is asked\nexecution:\n  harness: claude-code\n  route: direct\noutput:\n  expect: One line\n---\n\nDo what you are asked.\n"
+    },
+    {
+     "file": "agents/lead.md",
+     "hash": "f91959d303d5d7b1ca2a961ac06b3ec0ed7df3a1d12e3a64fdadf0804c79c7ac",
+     "text": "---\nname: lead\nrole: lead\ndoes: Hands out the steps\nexecution:\n  harness: claude-code\noutput:\n  expect: Each report\n---\n\nRUN: weft ask helper \"REPLY: An early report.\"\nWAIT: 900\nREPLY: Never.\n"
+    }
+   ],
+   "problems": [],
+   "team": {
+    "name": "active",
+    "does": "A team of the baseline",
+    "you_decide": "within_limits",
+    "starts_work": true,
+    "on": [],
+    "defaults": {
+     "harness": null,
+     "model": null,
+     "effort": null,
+     "skills": null
+    },
+    "limits": {
+     "agents_at_once": 2,
+     "steps_per_item": 4,
+     "silent_after": "10m"
+    },
+    "steps": [],
+    "auto_eval": false,
+    "auto_coach": false,
+    "body": "\nKeep every turn short.\n"
+   },
+   "agents": [
+    {
+     "name": "helper",
+     "role": null,
+     "does": "Does what it is asked",
+     "file": "agents/helper.md",
+     "input": {
+      "skills": [],
+      "tools": [],
+      "mcp": []
+     },
+     "execution": {
+      "harness": "claude-code",
+      "title": "Claude Code",
+      "model": null,
+      "effort": null,
+      "route": "direct",
+      "repos": [
+       "."
+      ],
+      "needs_me": false,
+      "changes": null
+     },
+     "output": {
+      "expect": "One line"
+     },
+     "body": "\nDo what you are asked.\n",
+     "state": "stopped",
+     "panes": []
+    },
+    {
+     "name": "lead",
+     "role": "lead",
+     "does": "Hands out the steps",
+     "file": "agents/lead.md",
+     "input": {
+      "skills": [],
+      "tools": [],
+      "mcp": []
+     },
+     "execution": {
+      "harness": "claude-code",
+      "title": "Claude Code",
+      "model": null,
+      "effort": null,
+      "route": null,
+      "repos": [
+       "."
+      ],
+      "needs_me": false,
+      "changes": null
+     },
+     "output": {
+      "expect": "Each report"
+     },
+     "body": "\nRUN: weft ask helper \"REPLY: An early report.\"\nWAIT: 900\nREPLY: Never.\n",
+     "state": "stopped",
+     "panes": []
+    }
+   ],
+   "draft": false,
+   "making": null,
+   "rows": {
+    "rows": [
+     {
+      "at_work": 0,
+      "items": [],
+      "queued": [],
+      "kind": "lead",
+      "agent": "lead",
+      "app": "Claude Code",
+      "mark": null,
+      "pane": null,
+      "lane": null,
+      "for_each": null,
+      "back": null,
+      "after": [],
+      "changed": false,
+      "missing": false,
+      "auto": false
+     },
+     {
+      "at_work": 0,
+      "items": [],
+      "queued": [],
+      "kind": "step",
+      "agent": "helper",
+      "app": "Claude Code",
+      "mark": null,
+      "pane": null,
+      "lane": 0,
+      "for_each": null,
+      "back": null,
+      "after": [],
+      "changed": false,
+      "missing": false,
+      "auto": false
+     },
+     {
+      "kind": "eval",
+      "agent": null,
+      "app": null,
+      "mark": null,
+      "pane": null,
+      "lane": 0,
+      "for_each": null,
+      "back": null,
+      "after": [],
+      "changed": false,
+      "missing": false,
+      "auto": false,
+      "at_work": 0,
+      "items": [],
+      "queued": [],
+      "waiting": 0
+     },
+     {
+      "kind": "seal",
+      "agent": null,
+      "app": null,
+      "mark": null,
+      "pane": null,
+      "lane": 0,
+      "for_each": null,
+      "back": null,
+      "after": [],
+      "changed": false,
+      "missing": false,
+      "auto": false,
+      "at_work": 0,
+      "items": [],
+      "queued": []
+     }
+    ],
+    "edges": [
+     {
+      "from": 2,
+      "to": 3,
+      "back": false
+     }
+    ],
+    "lanes": 1,
+    "panes": []
+   },
+   "work": [
+    {
+     "item": "ask_01MA4MTK8448YB6G390R9KR366",
+     "state": "stopped",
+     "at_work": 0,
+     "needs": 0,
+     "stage": [
+      [
+       {
+        "agent": "helper",
+        "mark": "done",
+        "copies": 1
+       }
+      ]
+     ],
+     "next": null,
+     "wake": null
+    }
+   ],
+   "went_wrong": []
+  }
+ },
+ "ids": {
+  "ask1": "ask_01MA4MQF0DFMNFBRDRJS3Y60VH",
+  "eval1": "evl_01MA4MQG59VJCC1P2EPCB1QA5T",
+  "ask2": "ask_01MA4MR1MKCZXFF964G94M3PEK",
+  "eval2": "evl_01MA4MR5E7CXGKRWM3TQ685A7P",
+  "ask3": "ask_01MA4MRPXJ90166NVNHCKTJTAX"
+ }
+}

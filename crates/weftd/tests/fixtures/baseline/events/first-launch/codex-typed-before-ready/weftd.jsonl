@@ -1,0 +1,13 @@
+{"data": {"folder": "/runs/native-life/codex/sample-1/workspace", "name": "native", "pane": null, "token": null, "verb": "start"}, "event": "weave", "t_ms": 353}
+{"data": {"harness": "codex", "pane": 0, "spec": "codex", "turbo": false}, "event": "pane.added", "t_ms": 402}
+{"data": {"lead": 0, "weave": "native"}, "event": "ans:weave", "t_ms": 452}
+{"data": {"cards": [], "items": {}, "lead": {"pane": 0, "received": false}, "queued": [], "weave": "native"}, "event": "weave.state", "t_ms": 522}
+{"data": {"panes": [{"pane": 0, "steps": [["step.starting", "done"], ["step.waiting_ready", "now"], ["step.typing_prompt", "next"], ["step.waiting_received", "next"]]}]}, "event": "panes.opening", "t_ms": 525}
+{"data": {"changed": [{"asked": false, "harness": "codex", "id": "", "pane": 0, "state": "running", "turn": null}], "gone": [], "panes": [null]}, "event": "agents", "t_ms": 527}
+{"data": {"panes": [{"pane": 0, "steps": [["step.starting", "done"], ["step.waiting_ready", "done"], ["step.typing_prompt", "now"], ["step.waiting_received", "next"]]}]}, "event": "panes.opening", "t_ms": 20646}
+{"data": {"pane": 0, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 21450}
+{"data": {"panes": [{"pane": 0, "steps": [["step.starting", "done"], ["step.waiting_ready", "done"], ["step.typing_prompt", "done"], ["step.waiting_received", "now"]]}]}, "event": "panes.opening", "t_ms": 21458}
+{"data": {"changed": [{"asked": false, "harness": "codex", "id": "01a28864-8889-75b0-bcc5-b0427caadbc0", "pane": 0, "state": "running", "turn": "ready"}], "gone": ["codex/pane 0"], "panes": ["ready"]}, "event": "agents", "t_ms": 24159}
+{"data": {"panes": []}, "event": "panes.opening", "t_ms": 25783}
+{"data": {"changed": [{"asked": false, "harness": "codex", "id": "01a28864-8889-75b0-bcc5-b0427caadbc0", "pane": 0, "state": "running", "turn": "working"}], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 25792}
+{"data": {"cards": [], "items": {}, "lead": {"pane": 0, "received": true}, "queued": [], "weave": "native"}, "event": "weave.state", "t_ms": 26396}

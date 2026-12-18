@@ -1,0 +1,361 @@
+{
+ "schema": "weft.baseline.events/1",
+ "sequence": "error",
+ "what": "A team agent's turn fails at its model provider (a missing model).",
+ "contract_rows": ["Turn ends or the reply contains a question", "Interrupt, missing event, timeout or conflicting signals"],
+ "harnesses": {
+  "claude-code": {"status": "captured", "why": "TurnComplete reason error."},
+  "codex": {"status": "captured", "why": "Its server's thread/status/changed systemError; no Stop hook."},
+  "grok": {"status": "captured", "why": "StopFailure."},
+  "antigravity": {"status": "captured", "why": "Stop with terminationReason ERROR."}
+ },
+ "cases": [
+  {
+   "id": "error/claude-code",
+   "harness": "claude-code",
+   "folder": "claude-code",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/failed-turn/claude/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [17.0, 31.8],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 17068, "src": "weftd", "name": "weave.state", "line": 0},
+    {"t_ms": 18559, "src": "weftd", "name": "injected", "line": 1},
+    {"t_ms": 18910, "src": "weftd", "name": "agents", "line": 2},
+    {"t_ms": 19357, "src": "weftd", "name": "weave.state", "line": 3},
+    {"t_ms": 31161, "src": "weftd", "name": "agents", "line": 4},
+    {"t_ms": 31222, "src": "weftd", "name": "weave.state", "line": 5},
+    {"t_ms": 31457, "src": "weftd", "name": "weave", "line": 6},
+    {"t_ms": 31621, "src": "weftd", "name": "agents", "line": 7},
+    {"t_ms": 31684, "src": "weftd", "name": "ans:weave", "line": 8},
+    {"t_ms": 31686, "src": "weftd", "name": "weave", "line": 9},
+    {"t_ms": 31695, "src": "weftd", "name": "weave.state", "line": 10}
+   ],
+   "observed": {
+    "pane": 1,
+    "turn_shown": [
+     [18910, "working"],
+     [31161, "turn_ended"]
+    ],
+    "session_turn": [
+     [18910, "working"],
+     [31161, "turn_ended"]
+    ],
+    "delivery": {
+     "typed": 1,
+     "typed_at": [18559],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": [
+      [31222, "failed", 1, null]
+     ]
+    },
+    "steps": [
+     [
+      17068,
+      ["sending"]
+     ],
+     [
+      19357,
+      ["delivered"]
+     ],
+     [
+      31222,
+      ["failed"]
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Helper step typed at 18.56 s, working; turn_ended at 31.16 s; the step failed and a failed card at 31.22 s; the next step queued as held."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "none",
+    "state": "turn ended, failed",
+    "explicit_event": "TurnComplete reason error",
+    "confirm_by": null,
+    "rows": ["Turn ends or the reply contains a question", "Interrupt, missing event, timeout or conflicting signals"],
+    "why": "An explicit failure: show it on the step; the team's next send holds; no automatic retry; no Needs You."
+   }
+  },
+  {
+   "id": "error/codex",
+   "harness": "codex",
+   "folder": "codex",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/failed-turn/codex/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [29.1, 39.7],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 29163, "src": "weftd", "name": "ans:weave", "line": 0},
+    {"t_ms": 29201, "src": "weftd", "name": "weave.state", "line": 1},
+    {"t_ms": 30705, "src": "weftd", "name": "injected", "line": 2},
+    {"t_ms": 31095, "src": "weftd", "name": "agents", "line": 3},
+    {"t_ms": 31729, "src": "weftd", "name": "weave.state", "line": 4},
+    {"t_ms": 36227, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 39451, "src": "weftd", "name": "agents", "line": 6},
+    {"t_ms": 39532, "src": "weftd", "name": "weave.state", "line": 7},
+    {"t_ms": 39617, "src": "weftd", "name": "weave", "line": 8},
+    {"t_ms": 39661, "src": "weftd", "name": "ans:weave", "line": 9},
+    {"t_ms": 39668, "src": "weftd", "name": "weave", "line": 10}
+   ],
+   "observed": {
+    "pane": 1,
+    "turn_shown": [
+     [31095, "working"],
+     [39451, "turn_ended"]
+    ],
+    "session_turn": [
+     [31095, "working"],
+     [39451, "turn_ended"]
+    ],
+    "delivery": {
+     "typed": 1,
+     "typed_at": [30705],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": [
+      [39532, "failed", 1, null]
+     ]
+    },
+    "steps": [
+     [
+      29201,
+      ["sending"]
+     ],
+     [
+      31729,
+      ["delivered"]
+     ],
+     [
+      39532,
+      ["failed"]
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Helper step typed at 30.70 s, working; turn_ended at 39.45 s; failed card at 39.53 s; next step held."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "none",
+    "state": "turn ended, failed",
+    "explicit_event": "listen thread/status/changed systemError",
+    "confirm_by": null,
+    "rows": ["Turn ends or the reply contains a question", "Interrupt, missing event, timeout or conflicting signals"],
+    "why": "An explicit failure from its server; no Stop hook runs."
+   }
+  },
+  {
+   "id": "error/grok",
+   "harness": "grok",
+   "folder": "grok",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/failed-turn/grok/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [21.0, 52.1],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 21028, "src": "weftd", "name": "ans:weave", "line": 0},
+    {"t_ms": 21138, "src": "weftd", "name": "weave.state", "line": 1},
+    {"t_ms": 22652, "src": "weftd", "name": "injected", "line": 2},
+    {"t_ms": 23057, "src": "weftd", "name": "agents", "line": 3},
+    {"t_ms": 23239, "src": "weftd", "name": "weave.state", "line": 4},
+    {"t_ms": 51608, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 51626, "src": "weftd", "name": "weave.state", "line": 6},
+    {"t_ms": 51691, "src": "weftd", "name": "weave", "line": 7},
+    {"t_ms": 51980, "src": "weftd", "name": "agents", "line": 8},
+    {"t_ms": 51996, "src": "weftd", "name": "ans:weave", "line": 9},
+    {"t_ms": 51997, "src": "weftd", "name": "weave", "line": 10},
+    {"t_ms": 52005, "src": "weftd", "name": "weave.state", "line": 11}
+   ],
+   "observed": {
+    "pane": 1,
+    "turn_shown": [
+     [23057, "working"],
+     [51608, "turn_ended"]
+    ],
+    "session_turn": [
+     [23057, "working"],
+     [51608, "turn_ended"]
+    ],
+    "delivery": {
+     "typed": 1,
+     "typed_at": [22652],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": [
+      [51626, "failed", 1, null]
+     ]
+    },
+    "steps": [
+     [
+      21138,
+      ["sending"]
+     ],
+     [
+      23239,
+      ["delivered"]
+     ],
+     [
+      51626,
+      ["failed"]
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Helper step typed at 22.65 s, working; turn_ended at 51.61 s; failed card (the API error's text) at 51.63 s; next step held."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "none",
+    "state": "turn ended, failed",
+    "explicit_event": "StopFailure",
+    "confirm_by": null,
+    "rows": ["Turn ends or the reply contains a question", "Interrupt, missing event, timeout or conflicting signals"],
+    "why": "An explicit failure: show it on the step; hold the next send."
+   }
+  },
+  {
+   "id": "error/antigravity",
+   "harness": "antigravity",
+   "folder": "antigravity",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/failed-turn/agy/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [19.0, 25.0],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 19075, "src": "weftd", "name": "agents", "line": 0},
+    {"t_ms": 19076, "src": "weftd", "name": "weave.state", "line": 1},
+    {"t_ms": 19078, "src": "weftd", "name": "ans:weave", "line": 2},
+    {"t_ms": 19080, "src": "weftd", "name": "weave.state", "line": 3},
+    {"t_ms": 24159, "src": "weftd", "name": "agents", "line": 4},
+    {"t_ms": 24603, "src": "weftd", "name": "injected", "line": 5},
+    {"t_ms": 24700, "src": "weftd", "name": "agents", "line": 6},
+    {"t_ms": 24724, "src": "weftd", "name": "agents", "line": 7},
+    {"t_ms": 24795, "src": "weftd", "name": "agents", "line": 8},
+    {"t_ms": 24862, "src": "weftd", "name": "weave.state", "line": 9},
+    {"t_ms": 24920, "src": "weftd", "name": "weave", "line": 10},
+    {"t_ms": 24921, "src": "weftd", "name": "ans:weave", "line": 11},
+    {"t_ms": 24921, "src": "weftd", "name": "weave", "line": 12}
+   ],
+   "observed": {
+    "pane": 1,
+    "turn_shown": [
+     [19075, "ready"],
+     [24159, null],
+     [24700, "ready"],
+     [24724, "working"],
+     [24795, "turn_ended"]
+    ],
+    "session_turn": [
+     [24700, "ready"],
+     [24724, "working"],
+     [24795, "turn_ended"]
+    ],
+    "delivery": {
+     "typed": 1,
+     "typed_at": [24603],
+     "typed_before_session_signal": 1,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": [
+      [24862, "failed", 1, null]
+     ]
+    },
+    "steps": [
+     [
+      19076,
+      []
+     ],
+     [
+      19080,
+      ["sending"]
+     ],
+     [
+      24862,
+      ["failed"]
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Helper pane read ready from its screen; step typed at 24.60 s; SessionStart, PreInvocation and the ERROR Stop within 0.2 s; failed card at 24.86 s; next step held."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "none",
+    "state": "turn ended, failed",
+    "explicit_event": "Stop terminationReason ERROR",
+    "confirm_by": null,
+    "rows": ["Turn ends or the reply contains a question", "Interrupt, missing event, timeout or conflicting signals"],
+    "why": "An explicit failure: show it on the step; hold the next send."
+   }
+  }
+ ]
+}

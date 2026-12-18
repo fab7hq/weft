@@ -1,0 +1,14 @@
+{"data": {"folder": "/runs/native-life/agy/sample-2/workspace", "name": "native", "pane": null, "token": null, "verb": "start"}, "event": "weave", "t_ms": 23}
+{"data": {"harness": "antigravity", "pane": 0, "spec": "agy", "turbo": false}, "event": "pane.added", "t_ms": 28}
+{"data": {"lead": 0, "weave": "native"}, "event": "ans:weave", "t_ms": 32}
+{"data": {"cards": [], "items": {}, "lead": {"pane": 0, "received": false}, "queued": [], "weave": "native"}, "event": "weave.state", "t_ms": 154}
+{"data": {"panes": [{"pane": 0, "steps": [["step.starting", "done"], ["step.waiting_ready", "now"], ["step.typing_prompt", "next"], ["step.waiting_received", "next"]]}]}, "event": "panes.opening", "t_ms": 155}
+{"data": {"changed": [{"asked": false, "harness": "antigravity", "id": "", "pane": 0, "state": "running", "turn": null}], "gone": [], "panes": [null]}, "event": "agents", "t_ms": 155}
+{"data": {"changed": [], "gone": [], "panes": ["ready"]}, "event": "agents", "t_ms": 5325}
+{"data": {"panes": [{"pane": 0, "steps": [["step.starting", "done"], ["step.waiting_ready", "done"], ["step.typing_prompt", "now"], ["step.waiting_received", "next"]]}]}, "event": "panes.opening", "t_ms": 5406}
+{"data": {"changed": [], "gone": [], "panes": [null]}, "event": "agents", "t_ms": 5625}
+{"data": {"pane": 0, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 5904}
+{"data": {"panes": [{"pane": 0, "steps": [["step.starting", "done"], ["step.waiting_ready", "done"], ["step.typing_prompt", "done"], ["step.waiting_received", "now"]]}]}, "event": "panes.opening", "t_ms": 5908}
+{"data": {"changed": [{"asked": false, "harness": "antigravity", "id": "76ab4dd1-a9b4-4478-9003-ff4bcd5fade1", "pane": 0, "state": "running", "turn": "ready"}], "gone": ["antigravity/pane 0"], "panes": ["ready"]}, "event": "agents", "t_ms": 6325}
+{"data": {"panes": []}, "event": "panes.opening", "t_ms": 6351}
+{"data": {"changed": [{"asked": false, "harness": "antigravity", "id": "76ab4dd1-a9b4-4478-9003-ff4bcd5fade1", "pane": 0, "state": "running", "turn": "working"}], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 6352}

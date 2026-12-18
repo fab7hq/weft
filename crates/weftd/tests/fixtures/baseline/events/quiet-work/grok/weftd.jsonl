@@ -1,0 +1,14 @@
+{"data": {"bytes": "<104 b64>", "how": {"kind": "whole"}, "pane": 0, "what": "hostlab", "why": "hostlab"}, "event": "stage", "t_ms": 20109}
+{"data": {"go": null, "id": "pnd_2", "pane": 0, "payload_text": "Write the numbers from one to fifty in words, one per line, and nothing else.", "sends": null, "what": "hostlab", "why": "hostlab"}, "event": "pending.added", "t_ms": 20112}
+{"data": {"force": true, "pending": "pnd_2", "yes": true}, "event": "pending.resolve", "t_ms": 20115}
+{"data": {"id": "pnd_2", "yes": true}, "event": "pending.resolved", "t_ms": 20129}
+{"data": {"pane": 0, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 20618}
+{"data": {"changed": [{"asked": false, "harness": "grok", "id": "01a279b0-e7b2-7493-bd53-68e4032f8cb3", "pane": 0, "state": "running", "turn": "working"}], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 20693}
+{"data": {"bytes": "<40 b64>", "how": {"kind": "whole"}, "pane": 0, "what": "hostlab", "why": "hostlab"}, "event": "stage", "t_ms": 20906}
+{"data": {"go": null, "id": "pnd_3", "pane": 0, "payload_text": "Reply with the single word ok.", "sends": null, "what": "hostlab", "why": "hostlab"}, "event": "pending.added", "t_ms": 20909}
+{"data": {"pending": "pnd_3", "yes": true}, "event": "pending.resolve", "t_ms": 20917}
+{"data": {"id": "pnd_3", "yes": true}, "event": "pending.resolved", "t_ms": 20923}
+{"data": {"pane": 0, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 23504}
+{"data": {"changed": [{"asked": false, "harness": "grok", "id": "01a279b0-e7b2-7493-bd53-68e4032f8cb3", "pane": 0, "state": "running", "turn": "turn_ended"}], "gone": [], "panes": ["turn_ended"]}, "event": "agents", "t_ms": 68686}
+{"data": {"changed": [{"asked": false, "harness": "grok", "id": "01a279b0-e7b2-7493-bd53-68e4032f8cb3", "pane": 0, "state": "running", "turn": "working"}], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 68688}
+{"data": {"changed": [{"asked": false, "harness": "grok", "id": "01a279b0-e7b2-7493-bd53-68e4032f8cb3", "pane": 0, "state": "running", "turn": "turn_ended"}], "gone": [], "panes": ["turn_ended"]}, "event": "agents", "t_ms": 130254}

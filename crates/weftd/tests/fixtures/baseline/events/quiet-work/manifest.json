@@ -1,0 +1,314 @@
+{
+ "schema": "weft.baseline.events/1",
+ "sequence": "quiet-work",
+ "what": "A long turn with no hook between its start and its end; a second send the person confirmed while it works.",
+ "contract_rows": ["Start, activity or pending delivery", "Interrupt, missing event, timeout or conflicting signals"],
+ "harnesses": {
+  "claude-code": {"status": "captured", "why": "session/claude: start and end receipts only. Its queued prompts fire UserPromptSubmit when typed, not when they start."},
+  "codex": {"status": "captured", "why": "session/codex: start and end from its server."},
+  "grok": {"status": "captured", "why": "session/grok: start and end receipts only."},
+  "antigravity": {"status": "captured", "why": "session/agy: start and end receipts only (the turn was short)."}
+ },
+ "cases": [
+  {
+   "id": "quiet-work/claude-code",
+   "harness": "claude-code",
+   "folder": "claude-code",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/session/claude/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T120422Z",
+     "weft": "e93f95d0d701d4c939629a429006483a28074eb3",
+     "fab7": "16fb1602c0dc9cd634b08725958d1686986f77da",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": false
+    },
+    "window_s": [91.9, 162.6],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl", "receipt": "receipts.jsonl"},
+   "events": [
+    {"t_ms": 91958, "src": "weftd", "name": "stage", "line": 0},
+    {"t_ms": 91959, "src": "weftd", "name": "pending.added", "line": 1},
+    {"t_ms": 91959, "src": "weftd", "name": "pending.resolve", "line": 2},
+    {"t_ms": 91960, "src": "weftd", "name": "pending.resolved", "line": 3},
+    {"t_ms": 92457, "src": "weftd", "name": "injected", "line": 4},
+    {"t_ms": 92482, "src": "receipt", "name": "working", "line": 0},
+    {"t_ms": 92483, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 92715, "src": "weftd", "name": "stage", "line": 6},
+    {"t_ms": 92721, "src": "weftd", "name": "pending.added", "line": 7},
+    {"t_ms": 92723, "src": "weftd", "name": "pending.resolve", "line": 8},
+    {"t_ms": 92726, "src": "weftd", "name": "pending.resolved", "line": 9},
+    {"t_ms": 93480, "src": "weftd", "name": "injected", "line": 10},
+    {"t_ms": 162481, "src": "receipt", "name": "turn_ended", "line": 1},
+    {"t_ms": 162481, "src": "weftd", "name": "agents", "line": 11}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [92483, "working"],
+     [162481, "turn_ended"]
+    ],
+    "session_turn": [
+     [92483, "working"],
+     [162481, "turn_ended"]
+    ],
+    "delivery": {
+     "typed": 2,
+     "typed_at": [92457, 93480],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Long prompt typed at 92.46 s, the person's second send typed at 93.48 s while working (Claude Code queues it; its UserPromptSubmit fires then); one turn_ended at 162.48 s. The transcript shows the queued prompt started at once after that end, with no hook."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "none",
+    "state": "working (last confirmed) through the silence",
+    "explicit_event": "UserPromptSubmit, TurnComplete",
+    "confirm_by": null,
+    "rows": ["Start, activity or pending delivery", "Interrupt, missing event, timeout or conflicting signals"],
+    "why": "Weft's own queue holds while the turn works. The person's own send stays theirs (the harness queues it). Silence changes nothing: no readiness and no Needs You from it."
+   }
+  },
+  {
+   "id": "quiet-work/codex",
+   "harness": "codex",
+   "folder": "codex",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/session/codex/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T120422Z",
+     "weft": "e93f95d0d701d4c939629a429006483a28074eb3",
+     "fab7": "16fb1602c0dc9cd634b08725958d1686986f77da",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": false
+    },
+    "window_s": [80.3, 217.2],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl", "receipt": "receipts.jsonl"},
+   "events": [
+    {"t_ms": 80341, "src": "weftd", "name": "stage", "line": 0},
+    {"t_ms": 80345, "src": "weftd", "name": "pending.added", "line": 1},
+    {"t_ms": 80347, "src": "weftd", "name": "pending.resolve", "line": 2},
+    {"t_ms": 80363, "src": "weftd", "name": "pending.resolved", "line": 3},
+    {"t_ms": 80857, "src": "weftd", "name": "injected", "line": 4},
+    {"t_ms": 80928, "src": "receipt", "name": "working", "line": 0},
+    {"t_ms": 80928, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 81140, "src": "weftd", "name": "stage", "line": 6},
+    {"t_ms": 81141, "src": "weftd", "name": "pending.added", "line": 7},
+    {"t_ms": 81142, "src": "weftd", "name": "pending.resolve", "line": 8},
+    {"t_ms": 81144, "src": "weftd", "name": "pending.resolved", "line": 9},
+    {"t_ms": 82541, "src": "weftd", "name": "injected", "line": 10},
+    {"t_ms": 217161, "src": "receipt", "name": "turn_ended", "line": 1},
+    {"t_ms": 217162, "src": "weftd", "name": "agents", "line": 11}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [80928, "working"],
+     [217162, "turn_ended"]
+    ],
+    "session_turn": [
+     [80928, "working"],
+     [217162, "turn_ended"]
+    ],
+    "delivery": {
+     "typed": 2,
+     "typed_at": [80857, 82541],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Long prompt typed at 80.86 s, second send typed at 82.54 s while working; one turn_ended at 217.16 s for both."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "none",
+    "state": "working (last confirmed) through the silence",
+    "explicit_event": "listen thread/status/changed",
+    "confirm_by": null,
+    "rows": ["Start, activity or pending delivery", "Interrupt, missing event, timeout or conflicting signals"],
+    "why": "As for every harness: hold Weft's queue while working; infer nothing from silence."
+   }
+  },
+  {
+   "id": "quiet-work/grok",
+   "harness": "grok",
+   "folder": "grok",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/session/grok/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T120422Z",
+     "weft": "e93f95d0d701d4c939629a429006483a28074eb3",
+     "fab7": "16fb1602c0dc9cd634b08725958d1686986f77da",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": false
+    },
+    "window_s": [20.0, 130.3],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl", "receipt": "receipts.jsonl"},
+   "events": [
+    {"t_ms": 20109, "src": "weftd", "name": "stage", "line": 0},
+    {"t_ms": 20112, "src": "weftd", "name": "pending.added", "line": 1},
+    {"t_ms": 20115, "src": "weftd", "name": "pending.resolve", "line": 2},
+    {"t_ms": 20129, "src": "weftd", "name": "pending.resolved", "line": 3},
+    {"t_ms": 20618, "src": "weftd", "name": "injected", "line": 4},
+    {"t_ms": 20692, "src": "receipt", "name": "working", "line": 0},
+    {"t_ms": 20693, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 20906, "src": "weftd", "name": "stage", "line": 6},
+    {"t_ms": 20909, "src": "weftd", "name": "pending.added", "line": 7},
+    {"t_ms": 20917, "src": "weftd", "name": "pending.resolve", "line": 8},
+    {"t_ms": 20923, "src": "weftd", "name": "pending.resolved", "line": 9},
+    {"t_ms": 23504, "src": "weftd", "name": "injected", "line": 10},
+    {"t_ms": 68685, "src": "receipt", "name": "turn_ended", "line": 1},
+    {"t_ms": 68686, "src": "weftd", "name": "agents", "line": 11},
+    {"t_ms": 68687, "src": "receipt", "name": "working", "line": 2},
+    {"t_ms": 68688, "src": "weftd", "name": "agents", "line": 12},
+    {"t_ms": 130253, "src": "receipt", "name": "turn_ended", "line": 3},
+    {"t_ms": 130254, "src": "weftd", "name": "agents", "line": 13}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [20693, "working"],
+     [68686, "turn_ended"],
+     [68688, "working"],
+     [130254, "turn_ended"]
+    ],
+    "session_turn": [
+     [20693, "working"],
+     [68686, "turn_ended"],
+     [68688, "working"],
+     [130254, "turn_ended"]
+    ],
+    "delivery": {
+     "typed": 2,
+     "typed_at": [20618, 23504],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 2,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Long prompt typed at 20.62 s, second send typed at 23.50 s while working; turn_ended and working at 68.69 s (the queued prompt's own start), turn_ended at 130.25 s."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "none",
+    "state": "working (last confirmed) through the silence",
+    "explicit_event": "UserPromptSubmit, Stop",
+    "confirm_by": null,
+    "rows": ["Start, activity or pending delivery", "Interrupt, missing event, timeout or conflicting signals"],
+    "why": "As for every harness: hold Weft's queue while working; infer nothing from silence."
+   }
+  },
+  {
+   "id": "quiet-work/antigravity",
+   "harness": "antigravity",
+   "folder": "antigravity",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/session/agy/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [22.8, 29.8],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl", "receipt": "receipts.jsonl"},
+   "events": [
+    {"t_ms": 22893, "src": "weftd", "name": "stage", "line": 0},
+    {"t_ms": 22896, "src": "weftd", "name": "pending.added", "line": 1},
+    {"t_ms": 22899, "src": "weftd", "name": "pending.resolve", "line": 2},
+    {"t_ms": 22900, "src": "weftd", "name": "pending.resolved", "line": 3},
+    {"t_ms": 23390, "src": "weftd", "name": "injected", "line": 4},
+    {"t_ms": 23469, "src": "receipt", "name": "working", "line": 0},
+    {"t_ms": 23470, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 23658, "src": "weftd", "name": "stage", "line": 6},
+    {"t_ms": 23659, "src": "weftd", "name": "pending.added", "line": 7},
+    {"t_ms": 23660, "src": "weftd", "name": "pending.resolve", "line": 8},
+    {"t_ms": 23661, "src": "weftd", "name": "pending.resolved", "line": 9},
+    {"t_ms": 26246, "src": "weftd", "name": "injected", "line": 10},
+    {"t_ms": 29748, "src": "receipt", "name": "turn_ended", "line": 1},
+    {"t_ms": 29749, "src": "weftd", "name": "agents", "line": 11}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [23470, "working"],
+     [29749, "turn_ended"]
+    ],
+    "session_turn": [
+     [23470, "working"],
+     [29749, "turn_ended"]
+    ],
+    "delivery": {
+     "typed": 2,
+     "typed_at": [23390, 26246],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Long prompt typed at 23.39 s, second send typed at 26.25 s while working; one turn_ended at 29.75 s."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "none",
+    "state": "working (last confirmed) through the silence",
+    "explicit_event": "PreInvocation, Stop",
+    "confirm_by": null,
+    "rows": ["Start, activity or pending delivery", "Interrupt, missing event, timeout or conflicting signals"],
+    "why": "As for every harness: hold Weft's queue while working; infer nothing from silence."
+   }
+  }
+ ]
+}

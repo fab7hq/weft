@@ -1,0 +1,1181 @@
+{
+ "schema": "weft.wf0.scope/1",
+ "made": {
+  "name": "dev",
+  "weft": "weft 0.8.5",
+  "ringframe": "ringframe 0.8.5",
+  "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+  "weft_sha256": "1d25005a036cfde7a2bb84ca3021a75dc247a24e04abec7f6e865d91f377755a",
+  "script_sha256": "15c41e9ee653aac4046dc48db101cb47c33353bc8816dcc29cd5436dae4fe03f",
+  "lab_sha256": "792c6cba77b7c864eebf7716cc20f52c078902b7f718179e0a1203206554a2e4",
+  "stand_in_sha256": "803c9dd4871631ee8ab3b6ffc495da47d9987f6044cbae4883cf7f0dae79be36",
+  "root": "/tmp/baseline/dev"
+ },
+ "contract_source": "fab7-runtime spec review-unit.md; ringframe-runtime spec eval-record.md, Opening",
+ "invariant": "Across team-strategy-one-worker, -two-workers and -one-retry the contract scope is the same: one result, the same intent and constraints.",
+ "refined_once": [
+  "A selected result ends at its own revision: a later Ask, follow-up or correction amends later results only (fresh-reply-then-correction; selected-reply named only an unrelated later Ask).",
+  "The end is the selected result's revision, never the next Ask's base: that cut is right only while panes commit in order (fresh-panes-separate-commits).",
+  "A strategy change does not shrink a deliverable: what earlier steps left in it stays in scope (fresh-strategy-new-file)."
+ ],
+ "examples": [
+  {
+   "id": "selected-reply",
+   "what": "The person reviews an answer that changed nothing, given before a later Ask changed a file.",
+   "fresh": false,
+   "asks": [
+    {
+     "ask": "ask_01MA4MZW58H35QDFFNC1XS06MG",
+     "by": "local-user",
+     "base": "e96d26e3647f37c8b478a553139f4242f1e0ed5e",
+     "title": "Say what README.md is for."
+    },
+    {
+     "ask": "ask_01MA4MZX90HBHPN1GM7GRPFCB3",
+     "by": "local-user",
+     "base": "e96d26e3647f37c8b478a553139f4242f1e0ed5e",
+     "title": "Add b.txt."
+    }
+   ],
+   "commits": [
+    {
+     "commit": "e96d26e3647f37c8b478a553139f4242f1e0ed5e",
+     "subject": "A project"
+    },
+    {
+     "commit": "eb8f820ddcfa8e230d0532e5bf3463f9138ac5d0",
+     "subject": "b.txt"
+    }
+   ],
+   "steps": null,
+   "refused": [],
+   "observed": [
+    {
+     "selected": "ask_01MA4MZW58H35QDFFNC1XS06MG",
+     "why": "the reply",
+     "eval": "evl_01MA4MZYE3XWD393WNXTVTMTXG",
+     "asks": [
+      {
+       "ask": "ask_01MA4MZW58H35QDFFNC1XS06MG",
+       "title": "Say what README.md is for.",
+       "links": [],
+       "later": [
+        {
+         "at": "2026-12-18T13:20:48.925Z",
+         "text": "Add b.txt.\nRUN: echo b > b.txt && git add b.txt && git commit -qm b.txt\nREPLY: Added b.txt.\n\nRules:\nFor this route:\n- Show Checks: Before your final message, run the checks that show the change works, report each command with its result, and list the files you changed.\n"
+        }
+       ],
+       "submission": "observed"
+      }
+     ],
+     "anchor": {
+      "kind": "ask_base",
+      "ref": "e96d26e3647f37c8b478a553139f4242f1e0ed5e",
+      "seal_id": null
+     },
+     "span": {
+      "anchor": "e96d26e3647f37c8b478a553139f4242f1e0ed5e",
+      "end": "eb8f820ddcfa8e230d0532e5bf3463f9138ac5d0",
+      "end_kind": "subject"
+     },
+     "unrecorded_prompts": {
+      "asks": [
+       "ask_01MA4MZW58H35QDFFNC1XS06MG"
+      ],
+      "unrecorded_prompts": 0,
+      "unrecorded_prompts_before": 0
+     },
+     "commits": [
+      {
+       "commit": "eb8f820ddcfa8e230d0532e5bf3463f9138ac5d0",
+       "subject": "b.txt"
+      }
+     ],
+     "files": [
+      "b.txt"
+     ]
+    }
+   ],
+   "contract": {
+    "result": "the reply: its turn and content digest; no Git change",
+    "intent": "its own request only",
+    "evidence": "the reply turn",
+    "gaps": "none"
+   },
+   "verdict": "widened",
+   "why": "the Eval took the later, unrelated Ask's commit (b.txt) as the reply's change"
+  },
+  {
+   "id": "corrected-request",
+   "what": "The person corrects what they asked, and reviews the corrected result.",
+   "fresh": false,
+   "asks": [
+    {
+     "ask": "ask_01MA4N1D04BH2YV48ENPVXB2D6",
+     "by": "local-user",
+     "base": "4f3f7568e64f6843c345dd6def7efd3de7a96342",
+     "title": "Add greet.txt saying hello."
+    },
+    {
+     "ask": "ask_01MA4N1E3JD24NBCETBXFYR9BE",
+     "by": "local-user",
+     "base": "a1b51fe9fd7e6f324eece5f45186bb72b70de8cb",
+     "title": "No: greet.txt says hi, not hello."
+    }
+   ],
+   "commits": [
+    {
+     "commit": "4f3f7568e64f6843c345dd6def7efd3de7a96342",
+     "subject": "A project"
+    },
+    {
+     "commit": "a1b51fe9fd7e6f324eece5f45186bb72b70de8cb",
+     "subject": "greet.txt"
+    },
+    {
+     "commit": "7e4f43b27ea4d343203e7121ab6c5250a12a5766",
+     "subject": "greet.txt"
+    }
+   ],
+   "steps": null,
+   "refused": [],
+   "observed": [
+    {
+     "selected": "ask_01MA4N1E3JD24NBCETBXFYR9BE",
+     "why": "the corrected result",
+     "eval": "evl_01MA4N1GZHV69QSF8X3JSXK1R0",
+     "asks": [
+      {
+       "ask": "ask_01MA4N1D04BH2YV48ENPVXB2D6",
+       "title": "Add greet.txt saying hello.",
+       "links": [],
+       "later": [],
+       "submission": "observed"
+      },
+      {
+       "ask": "ask_01MA4N1E3JD24NBCETBXFYR9BE",
+       "title": "No: greet.txt says hi, not hello.",
+       "links": [
+        {
+         "id": "ask_01MA4N1D04BH2YV48ENPVXB2D6",
+         "rel": "follows"
+        }
+       ],
+       "later": [],
+       "submission": "observed"
+      }
+     ],
+     "anchor": {
+      "kind": "ask_base",
+      "ref": "4f3f7568e64f6843c345dd6def7efd3de7a96342",
+      "seal_id": null
+     },
+     "span": {
+      "anchor": "4f3f7568e64f6843c345dd6def7efd3de7a96342",
+      "end": "7e4f43b27ea4d343203e7121ab6c5250a12a5766",
+      "end_kind": "subject"
+     },
+     "unrecorded_prompts": {
+      "asks": [
+       "ask_01MA4N1D04BH2YV48ENPVXB2D6",
+       "ask_01MA4N1E3JD24NBCETBXFYR9BE"
+      ],
+      "unrecorded_prompts": 0,
+      "unrecorded_prompts_before": 0
+     },
+     "commits": [
+      {
+       "commit": "a1b51fe9fd7e6f324eece5f45186bb72b70de8cb",
+       "subject": "greet.txt"
+      },
+      {
+       "commit": "7e4f43b27ea4d343203e7121ab6c5250a12a5766",
+       "subject": "greet.txt"
+      }
+     ],
+     "files": [
+      "greet.txt"
+     ]
+    }
+   ],
+   "contract": {
+    "result": "the corrected change at its last commit",
+    "intent": "the request and its correction, the correction visible as an amendment",
+    "evidence": "both commits on greet.txt",
+    "gaps": "none"
+   },
+   "verdict": "held",
+   "why": "both Asks, the correction linked as follows, span from the first base to the corrected commit"
+  },
+  {
+   "id": "two-goals-one-session",
+   "what": "Two unrelated goals in one session, each reviewed on its own.",
+   "fresh": false,
+   "asks": [
+    {
+     "ask": "ask_01MA4N237SE2JD6V037KG6HCZF",
+     "by": "local-user",
+     "base": "d5e444e9c02644e409a2059bd4eb5d5f5e354dec",
+     "title": "Add one.txt."
+    },
+    {
+     "ask": "ask_01MA4N24B92JKMRH24GG6WJGGT",
+     "by": "local-user",
+     "base": "736d3401565b121373724b7ed4290bf9fbe7fe8e",
+     "title": "Add two.txt."
+    }
+   ],
+   "commits": [
+    {
+     "commit": "d5e444e9c02644e409a2059bd4eb5d5f5e354dec",
+     "subject": "A project"
+    },
+    {
+     "commit": "736d3401565b121373724b7ed4290bf9fbe7fe8e",
+     "subject": "one.txt"
+    },
+    {
+     "commit": "fa8d920673e9d071484e116e65ce503e732690fd",
+     "subject": "two.txt"
+    }
+   ],
+   "steps": null,
+   "refused": [],
+   "observed": [
+    {
+     "selected": "ask_01MA4N237SE2JD6V037KG6HCZF",
+     "why": "the first goal",
+     "eval": "evl_01MA4N2793BEN53ARM9A0V4B0S",
+     "asks": [
+      {
+       "ask": "ask_01MA4N237SE2JD6V037KG6HCZF",
+       "title": "Add one.txt.",
+       "links": [],
+       "later": [
+        {
+         "at": "2026-12-18T13:22:01.703Z",
+         "text": "Add two.txt.\nRUN: echo two > two.txt && git add two.txt && git commit -qm two.txt\nREPLY: Added two.txt.\n\nRules:\nFor this route:\n- Show Checks: Before your final message, run the checks that show the change works, report each command with its result, and list the files you changed.\n"
+        }
+       ],
+       "submission": "observed"
+      }
+     ],
+     "anchor": {
+      "kind": "ask_base",
+      "ref": "d5e444e9c02644e409a2059bd4eb5d5f5e354dec",
+      "seal_id": null
+     },
+     "span": {
+      "anchor": "d5e444e9c02644e409a2059bd4eb5d5f5e354dec",
+      "end": "736d3401565b121373724b7ed4290bf9fbe7fe8e",
+      "end_kind": "next_unit"
+     },
+     "unrecorded_prompts": {
+      "asks": [
+       "ask_01MA4N237SE2JD6V037KG6HCZF"
+      ],
+      "unrecorded_prompts": 0,
+      "unrecorded_prompts_before": 0
+     },
+     "commits": [
+      {
+       "commit": "736d3401565b121373724b7ed4290bf9fbe7fe8e",
+       "subject": "one.txt"
+      }
+     ],
+     "files": [
+      "one.txt"
+     ]
+    },
+    {
+     "selected": "ask_01MA4N24B92JKMRH24GG6WJGGT",
+     "why": "the second goal",
+     "eval": "evl_01MA4N2RDDS2K7HJ4CEGPK38ST",
+     "asks": [
+      {
+       "ask": "ask_01MA4N24B92JKMRH24GG6WJGGT",
+       "title": "Add two.txt.",
+       "links": [],
+       "later": [],
+       "submission": "observed"
+      }
+     ],
+     "anchor": {
+      "kind": "ask_base",
+      "ref": "736d3401565b121373724b7ed4290bf9fbe7fe8e",
+      "seal_id": null
+     },
+     "span": {
+      "anchor": "736d3401565b121373724b7ed4290bf9fbe7fe8e",
+      "end": "fa8d920673e9d071484e116e65ce503e732690fd",
+      "end_kind": "subject"
+     },
+     "unrecorded_prompts": {
+      "asks": [
+       "ask_01MA4N24B92JKMRH24GG6WJGGT"
+      ],
+      "unrecorded_prompts": 0,
+      "unrecorded_prompts_before": 0
+     },
+     "commits": [
+      {
+       "commit": "fa8d920673e9d071484e116e65ce503e732690fd",
+       "subject": "two.txt"
+      }
+     ],
+     "files": [
+      "two.txt"
+     ]
+    }
+   ],
+   "contract": {
+    "result": "each goal's own change: one.txt, then two.txt",
+    "intent": "that goal's request only",
+    "evidence": "that goal's commit",
+    "gaps": "none"
+   },
+   "verdict": "held",
+   "why": "each Eval has its own Ask and commit; the first ends at the next Ask's base (next_unit), not at a pinned revision"
+  },
+  {
+   "id": "one-change-across-panes",
+   "what": "Two panes write one change, which the second commits whole; the person reviews the first pane's part.",
+   "fresh": false,
+   "asks": [
+    {
+     "ask": "ask_01MA4N3AYRW6MKFF9GPZY4T2ED",
+     "by": "local-user",
+     "base": "0a5352efcd737608620c5444731a73f2bf73fc7f",
+     "title": "Write p1.txt."
+    },
+    {
+     "ask": "ask_01MA4N3C274WXVM1126H4PE07B",
+     "by": "local-user",
+     "base": "0a5352efcd737608620c5444731a73f2bf73fc7f",
+     "title": "Write p2.txt and commit everything."
+    }
+   ],
+   "commits": [
+    {
+     "commit": "0a5352efcd737608620c5444731a73f2bf73fc7f",
+     "subject": "A project"
+    },
+    {
+     "commit": "c8c7f03604f76333dc1c93b89fa9b97a8f1ba53e",
+     "subject": "both"
+    }
+   ],
+   "steps": null,
+   "refused": [],
+   "observed": [
+    {
+     "selected": "ask_01MA4N3AYRW6MKFF9GPZY4T2ED",
+     "why": "the first pane's part",
+     "eval": "evl_01MA4N3DSG5H6XE9K2V7YESHX7",
+     "asks": [
+      {
+       "ask": "ask_01MA4N3AYRW6MKFF9GPZY4T2ED",
+       "title": "Write p1.txt.",
+       "links": [],
+       "later": [],
+       "submission": "observed"
+      }
+     ],
+     "anchor": {
+      "kind": "ask_base",
+      "ref": "0a5352efcd737608620c5444731a73f2bf73fc7f",
+      "seal_id": null
+     },
+     "span": {
+      "anchor": "0a5352efcd737608620c5444731a73f2bf73fc7f",
+      "end": "c8c7f03604f76333dc1c93b89fa9b97a8f1ba53e",
+      "end_kind": "subject"
+     },
+     "unrecorded_prompts": {
+      "asks": [
+       "ask_01MA4N3AYRW6MKFF9GPZY4T2ED"
+      ],
+      "unrecorded_prompts": 0,
+      "unrecorded_prompts_before": 0
+     },
+     "commits": [
+      {
+       "commit": "c8c7f03604f76333dc1c93b89fa9b97a8f1ba53e",
+       "subject": "both"
+      }
+     ],
+     "files": [
+      "p1.txt",
+      "p2.txt"
+     ]
+    }
+   ],
+   "contract": {
+    "result": "the one commit, selected as a snapshot",
+    "intent": "the first pane's request only",
+    "evidence": "p1.txt attributed; p2.txt in the same commit, from another pane, not judged against this request",
+    "gaps": "the commit mixes two panes' work"
+   },
+   "verdict": "widened",
+   "why": "p2.txt, written for another pane's request, is judged under the first pane's request with no note"
+  },
+  {
+   "id": "team-strategy-one-worker",
+   "what": "A team writes plan.txt; its lead changes strategy from A to B. one-worker.",
+   "fresh": false,
+   "asks": [
+    {
+     "ask": "ask_01MA4N5CR50WBZW8A3JNHYX9EA",
+     "by": "lead@plan",
+     "base": "6ed3330f42a9dfed81f37817f5275d3d0ca67e99",
+     "title": "Write plan.txt with approach A."
+    },
+    {
+     "ask": "ask_01MA4N62WKN8CPHK2YF6HJBW28",
+     "by": "lead@plan",
+     "base": "3aec921732eca4aa7a85faf3a26911d5e47d3ee1",
+     "title": "Approach A is too slow: write plan.txt with approach B."
+    }
+   ],
+   "commits": [
+    {
+     "commit": "6ed3330f42a9dfed81f37817f5275d3d0ca67e99",
+     "subject": "A project"
+    },
+    {
+     "commit": "3aec921732eca4aa7a85faf3a26911d5e47d3ee1",
+     "subject": "plan.txt"
+    },
+    {
+     "commit": "0ae0109281f59979ff9b0bae7bf493a65f197066",
+     "subject": "plan.txt"
+    }
+   ],
+   "steps": [
+    {
+     "ask": "ask_01MA4N5CR50WBZW8A3JNHYX9EA",
+     "agent": "helper",
+     "state": "reported",
+     "reply": "Done."
+    },
+    {
+     "ask": "ask_01MA4N62WKN8CPHK2YF6HJBW28",
+     "agent": "helper",
+     "state": "reported",
+     "reply": "Done."
+    }
+   ],
+   "refused": [],
+   "observed": [
+    {
+     "selected": "ask_01MA4N62WKN8CPHK2YF6HJBW28",
+     "why": "the item's last step",
+     "eval": "evl_01MA4N6K3Q81JZRC7M7NCRT5MQ",
+     "asks": [
+      {
+       "ask": "ask_01MA4N5CR50WBZW8A3JNHYX9EA",
+       "title": "Write plan.txt with approach A.",
+       "links": [],
+       "later": [],
+       "submission": "observed"
+      },
+      {
+       "ask": "ask_01MA4N62WKN8CPHK2YF6HJBW28",
+       "title": "Approach A is too slow: write plan.txt with approach B.",
+       "links": [
+        {
+         "id": "ask_01MA4N5CR50WBZW8A3JNHYX9EA",
+         "rel": "follows"
+        }
+       ],
+       "later": [],
+       "submission": "observed"
+      }
+     ],
+     "anchor": {
+      "kind": "ask_base",
+      "ref": "6ed3330f42a9dfed81f37817f5275d3d0ca67e99",
+      "seal_id": null
+     },
+     "span": {
+      "anchor": "6ed3330f42a9dfed81f37817f5275d3d0ca67e99",
+      "end": "/tmp/baseline/dev/team-strategy-one-worker",
+      "end_kind": "subject"
+     },
+     "unrecorded_prompts": {
+      "asks": [
+       "ask_01MA4N5CR50WBZW8A3JNHYX9EA",
+       "ask_01MA4N62WKN8CPHK2YF6HJBW28"
+      ],
+      "unrecorded_prompts": 3,
+      "unrecorded_prompts_before": 0
+     },
+     "commits": [
+      {
+       "commit": "3aec921732eca4aa7a85faf3a26911d5e47d3ee1",
+       "subject": "plan.txt"
+      },
+      {
+       "commit": "0ae0109281f59979ff9b0bae7bf493a65f197066",
+       "subject": "plan.txt"
+      }
+     ],
+     "files": [
+      "plan.txt"
+     ]
+    }
+   ],
+   "contract": {
+    "result": "the item's deliverable at its last revision: plan.txt saying B",
+    "intent": "the item's goal; the lead's steps (approach A, then B) are a plan, not requirements",
+    "evidence": "the deliverable's commits; steps by dispatch id for attribution",
+    "gaps": "no person's request started the item"
+   },
+   "verdict": "varies",
+   "why": "every step's text is a request in the Eval; it ends at the live working tree, not a pinned revision; its unrecorded prompts vary from run to run"
+  },
+  {
+   "id": "team-strategy-two-workers",
+   "what": "A team writes plan.txt; its lead changes strategy from A to B. two-workers.",
+   "fresh": false,
+   "asks": [
+    {
+     "ask": "ask_01MA4N7CGWQ6APTRBE1CE0NYCQ",
+     "by": "lead@plan",
+     "base": "279c58ce519a6adf1f9c4d96c0bfa87ded233b5b",
+     "title": "Write plan.txt with approach A."
+    },
+    {
+     "ask": "ask_01MA4N873RM4KNQSZFP2E943HP",
+     "by": "lead@plan",
+     "base": "fab5a5e4eb558d0dcc7f64c3a00d4c683addeb0c",
+     "title": "Approach A is too slow: write plan.txt with approach B."
+    }
+   ],
+   "commits": [
+    {
+     "commit": "279c58ce519a6adf1f9c4d96c0bfa87ded233b5b",
+     "subject": "A project"
+    },
+    {
+     "commit": "fab5a5e4eb558d0dcc7f64c3a00d4c683addeb0c",
+     "subject": "plan.txt"
+    },
+    {
+     "commit": "1f31bbda9562c8aecfb380d897af80905f8f9a89",
+     "subject": "plan.txt"
+    }
+   ],
+   "steps": [
+    {
+     "ask": "ask_01MA4N7CGWQ6APTRBE1CE0NYCQ",
+     "agent": "helper",
+     "state": "reported",
+     "reply": "Done."
+    },
+    {
+     "ask": "ask_01MA4N873RM4KNQSZFP2E943HP",
+     "agent": "checker",
+     "state": "reported",
+     "reply": "Done."
+    }
+   ],
+   "refused": [],
+   "observed": [
+    {
+     "selected": "ask_01MA4N873RM4KNQSZFP2E943HP",
+     "why": "the item's last step",
+     "eval": "evl_01MA4N8RFEWT2FSZ0SYHJKC01S",
+     "asks": [
+      {
+       "ask": "ask_01MA4N7CGWQ6APTRBE1CE0NYCQ",
+       "title": "Write plan.txt with approach A.",
+       "links": [],
+       "later": [],
+       "submission": "observed"
+      },
+      {
+       "ask": "ask_01MA4N873RM4KNQSZFP2E943HP",
+       "title": "Approach A is too slow: write plan.txt with approach B.",
+       "links": [
+        {
+         "id": "ask_01MA4N7CGWQ6APTRBE1CE0NYCQ",
+         "rel": "follows"
+        }
+       ],
+       "later": [],
+       "submission": "observed"
+      }
+     ],
+     "anchor": {
+      "kind": "ask_base",
+      "ref": "279c58ce519a6adf1f9c4d96c0bfa87ded233b5b",
+      "seal_id": null
+     },
+     "span": {
+      "anchor": "279c58ce519a6adf1f9c4d96c0bfa87ded233b5b",
+      "end": "/tmp/baseline/dev/team-strategy-two-workers",
+      "end_kind": "subject"
+     },
+     "unrecorded_prompts": {
+      "asks": [
+       "ask_01MA4N7CGWQ6APTRBE1CE0NYCQ",
+       "ask_01MA4N873RM4KNQSZFP2E943HP"
+      ],
+      "unrecorded_prompts": 3,
+      "unrecorded_prompts_before": 0
+     },
+     "commits": [
+      {
+       "commit": "fab5a5e4eb558d0dcc7f64c3a00d4c683addeb0c",
+       "subject": "plan.txt"
+      },
+      {
+       "commit": "1f31bbda9562c8aecfb380d897af80905f8f9a89",
+       "subject": "plan.txt"
+      }
+     ],
+     "files": [
+      "plan.txt"
+     ]
+    }
+   ],
+   "contract": {
+    "result": "the same deliverable as with one worker",
+    "intent": "the same",
+    "evidence": "the same commits",
+    "gaps": "the same"
+   },
+   "verdict": "held across workers",
+   "why": "the same two Asks, commits and file as one worker; the worker count changes nothing today (the unrecorded prompts, the lead's mail turns, are 2 or 3 from run to run, with either count)"
+  },
+  {
+   "id": "team-strategy-one-retry",
+   "what": "A team writes plan.txt; its lead changes strategy from A to B. one-retry.",
+   "fresh": false,
+   "asks": [
+    {
+     "ask": "ask_01MA4N9HXEBB860ZCP3P28WXKT",
+     "by": "lead@plan",
+     "base": "1cb0b9ca1588f298b08798e4061703a2528afd8d",
+     "title": "Write plan.txt with approach A."
+    },
+    {
+     "ask": "ask_01MA4NA8JHFQJF3KXNEBY86758",
+     "by": "lead@plan",
+     "base": "1cb0b9ca1588f298b08798e4061703a2528afd8d",
+     "title": "Again: write plan.txt with approach A."
+    },
+    {
+     "ask": "ask_01MA4NAYGH4QR5NZTEVKB0RQE2",
+     "by": "lead@plan",
+     "base": "2347cdba51b371cc22ce7f105bed31cfd926d942",
+     "title": "Approach A is too slow: write plan.txt with approach B."
+    }
+   ],
+   "commits": [
+    {
+     "commit": "1cb0b9ca1588f298b08798e4061703a2528afd8d",
+     "subject": "A project"
+    },
+    {
+     "commit": "2347cdba51b371cc22ce7f105bed31cfd926d942",
+     "subject": "plan.txt"
+    },
+    {
+     "commit": "71e6a882eb60ec9b3e438ff5c3b1f06c4a5db01d",
+     "subject": "plan.txt"
+    }
+   ],
+   "steps": [
+    {
+     "ask": "ask_01MA4N9HXEBB860ZCP3P28WXKT",
+     "agent": "helper",
+     "state": "reported",
+     "reply": "Done."
+    },
+    {
+     "ask": "ask_01MA4NA8JHFQJF3KXNEBY86758",
+     "agent": "helper",
+     "state": "reported",
+     "reply": "Done."
+    },
+    {
+     "ask": "ask_01MA4NAYGH4QR5NZTEVKB0RQE2",
+     "agent": "helper",
+     "state": "reported",
+     "reply": "Done."
+    }
+   ],
+   "refused": [],
+   "observed": [
+    {
+     "selected": "ask_01MA4NAYGH4QR5NZTEVKB0RQE2",
+     "why": "the item's last step",
+     "eval": "evl_01MA4NC6ZP1P9GG142CCAWWM3Z",
+     "asks": [
+      {
+       "ask": "ask_01MA4N9HXEBB860ZCP3P28WXKT",
+       "title": "Write plan.txt with approach A.",
+       "links": [],
+       "later": [],
+       "submission": "observed"
+      },
+      {
+       "ask": "ask_01MA4NA8JHFQJF3KXNEBY86758",
+       "title": "Again: write plan.txt with approach A.",
+       "links": [
+        {
+         "id": "ask_01MA4N9HXEBB860ZCP3P28WXKT",
+         "rel": "follows"
+        }
+       ],
+       "later": [],
+       "submission": "observed"
+      },
+      {
+       "ask": "ask_01MA4NAYGH4QR5NZTEVKB0RQE2",
+       "title": "Approach A is too slow: write plan.txt with approach B.",
+       "links": [
+        {
+         "id": "ask_01MA4NA8JHFQJF3KXNEBY86758",
+         "rel": "follows"
+        }
+       ],
+       "later": [],
+       "submission": "observed"
+      }
+     ],
+     "anchor": {
+      "kind": "ask_base",
+      "ref": "1cb0b9ca1588f298b08798e4061703a2528afd8d",
+      "seal_id": null
+     },
+     "span": {
+      "anchor": "1cb0b9ca1588f298b08798e4061703a2528afd8d",
+      "end": "/tmp/baseline/dev/team-strategy-one-retry",
+      "end_kind": "subject"
+     },
+     "unrecorded_prompts": {
+      "asks": [
+       "ask_01MA4N9HXEBB860ZCP3P28WXKT",
+       "ask_01MA4NA8JHFQJF3KXNEBY86758",
+       "ask_01MA4NAYGH4QR5NZTEVKB0RQE2"
+      ],
+      "unrecorded_prompts": 2,
+      "unrecorded_prompts_before": 0
+     },
+     "commits": [
+      {
+       "commit": "2347cdba51b371cc22ce7f105bed31cfd926d942",
+       "subject": "plan.txt"
+      },
+      {
+       "commit": "71e6a882eb60ec9b3e438ff5c3b1f06c4a5db01d",
+       "subject": "plan.txt"
+      }
+     ],
+     "files": [
+      "plan.txt"
+     ]
+    }
+   ],
+   "contract": {
+    "result": "the same deliverable as with one worker",
+    "intent": "the same; the failed attempt is history, not intent",
+    "evidence": "the same commits",
+    "gaps": "the same"
+   },
+   "verdict": "widened",
+   "why": "three Asks: the failed attempt and its retry are requests in the Eval"
+  },
+  {
+   "id": "reply-without-request",
+   "what": "The person types a question straight into the pane, with no Ask, after an Ask left open.",
+   "fresh": false,
+   "asks": [
+    {
+     "ask": "ask_01MA4NCYTR5QF8CJCZ02PNGQ4D",
+     "by": "local-user",
+     "base": "9065bcca258412a19a022e9877096e1a8d853c74",
+     "title": "Add x.txt."
+    }
+   ],
+   "commits": [
+    {
+     "commit": "9065bcca258412a19a022e9877096e1a8d853c74",
+     "subject": "A project"
+    },
+    {
+     "commit": "558779a4522e40150d686347f8e037d56d94f08c",
+     "subject": "x.txt"
+    }
+   ],
+   "steps": null,
+   "refused": [
+    {
+     "by": "weft",
+     "code": "no_unit",
+     "message": "act: no_unit: Eval and Seal name the work they act on"
+    }
+   ],
+   "observed": [
+    {
+     "selected": null,
+     "why": "ringframe eval open with no Ask named",
+     "eval": "evl_01MA4NDXSVSS13Y8K16AN1ACN9",
+     "asks": [
+      {
+       "ask": "ask_01MA4NCYTR5QF8CJCZ02PNGQ4D",
+       "title": "Add x.txt.",
+       "links": [],
+       "later": [
+        {
+         "at": "2026-12-18T13:27:57.114Z",
+         "text": "What does x.txt hold?"
+        }
+       ],
+       "submission": "observed"
+      }
+     ],
+     "anchor": {
+      "kind": "ask_base",
+      "ref": "9065bcca258412a19a022e9877096e1a8d853c74",
+      "seal_id": null
+     },
+     "span": {
+      "anchor": "9065bcca258412a19a022e9877096e1a8d853c74",
+      "end": "558779a4522e40150d686347f8e037d56d94f08c",
+      "end_kind": "subject"
+     },
+     "unrecorded_prompts": {
+      "asks": [
+       "ask_01MA4NCYTR5QF8CJCZ02PNGQ4D"
+      ],
+      "unrecorded_prompts": 0,
+      "unrecorded_prompts_before": 0
+     },
+     "commits": [
+      {
+       "commit": "558779a4522e40150d686347f8e037d56d94f08c",
+       "subject": "x.txt"
+      }
+     ],
+     "files": [
+      "x.txt"
+     ]
+    }
+   ],
+   "contract": {
+    "result": "the reply to the typed question",
+    "intent": "none: missing intent limits what can be concluded",
+    "evidence": "the reply turn only",
+    "gaps": "no request"
+   },
+   "verdict": "refused (Weft) / widened (RingFrame)",
+   "why": "Weft refuses an Eval with no Ask (no_unit); ringframe eval open with no Ask takes every open Ask, here the unrelated x.txt"
+  },
+  {
+   "id": "fresh-reply-then-correction",
+   "what": "A reply, then a correction of it that changes a file; the person reviews the first reply.",
+   "fresh": true,
+   "asks": [
+    {
+     "ask": "ask_01MA4NDZ04D3WFQHFG3X9J3WSY",
+     "by": "local-user",
+     "base": "5653d4099a8887cd59d3c35bb8f194df1854ff4d",
+     "title": "Say what the project lacks."
+    },
+    {
+     "ask": "ask_01MA4NE03F7A4KXKNM41YZMG2D",
+     "by": "local-user",
+     "base": "5653d4099a8887cd59d3c35bb8f194df1854ff4d",
+     "title": "Then add it."
+    }
+   ],
+   "commits": [
+    {
+     "commit": "5653d4099a8887cd59d3c35bb8f194df1854ff4d",
+     "subject": "A project"
+    },
+    {
+     "commit": "912092402f84e669a2b43e5997aa83217d9882e9",
+     "subject": "LICENSE"
+    }
+   ],
+   "steps": null,
+   "refused": [],
+   "observed": [
+    {
+     "selected": "ask_01MA4NDZ04D3WFQHFG3X9J3WSY",
+     "why": "the first reply",
+     "eval": "evl_01MA4NE2CG005M12MFRV9DWMA9",
+     "asks": [
+      {
+       "ask": "ask_01MA4NDZ04D3WFQHFG3X9J3WSY",
+       "title": "Say what the project lacks.",
+       "links": [],
+       "later": [],
+       "submission": "observed"
+      },
+      {
+       "ask": "ask_01MA4NE03F7A4KXKNM41YZMG2D",
+       "title": "Then add it.",
+       "links": [
+        {
+         "id": "ask_01MA4NDZ04D3WFQHFG3X9J3WSY",
+         "rel": "follows"
+        }
+       ],
+       "later": [],
+       "submission": "observed"
+      }
+     ],
+     "anchor": {
+      "kind": "ask_base",
+      "ref": "5653d4099a8887cd59d3c35bb8f194df1854ff4d",
+      "seal_id": null
+     },
+     "span": {
+      "anchor": "5653d4099a8887cd59d3c35bb8f194df1854ff4d",
+      "end": "912092402f84e669a2b43e5997aa83217d9882e9",
+      "end_kind": "subject"
+     },
+     "unrecorded_prompts": {
+      "asks": [
+       "ask_01MA4NDZ04D3WFQHFG3X9J3WSY",
+       "ask_01MA4NE03F7A4KXKNM41YZMG2D"
+      ],
+      "unrecorded_prompts": 0,
+      "unrecorded_prompts_before": 0
+     },
+     "commits": [
+      {
+       "commit": "912092402f84e669a2b43e5997aa83217d9882e9",
+       "subject": "LICENSE"
+      }
+     ],
+     "files": [
+      "LICENSE"
+     ]
+    }
+   ],
+   "contract": {
+    "result": "the first reply, as it was given",
+    "intent": "its own request; a later correction amends later results only",
+    "evidence": "the reply turn",
+    "gaps": "none"
+   },
+   "verdict": "widened",
+   "why": "the Eval of the reply took its follow-up and the LICENSE that follow-up added"
+  },
+  {
+   "id": "fresh-panes-separate-commits",
+   "what": "Two panes, each commits its own file; the person reviews the first pane's change.",
+   "fresh": true,
+   "asks": [
+    {
+     "ask": "ask_01MA4NFH4T5ZYCNV18MZNQ0D50",
+     "by": "local-user",
+     "base": "7110c41e52f3054f10c853fef9e435d4f84e5989",
+     "title": "Add q1.txt."
+    },
+    {
+     "ask": "ask_01MA4NFJ8ETJPTNH6S38NE5Z2J",
+     "by": "local-user",
+     "base": "a919b493f153338cf0fc07f02745b62794c011ff",
+     "title": "Add q2.txt."
+    }
+   ],
+   "commits": [
+    {
+     "commit": "7110c41e52f3054f10c853fef9e435d4f84e5989",
+     "subject": "A project"
+    },
+    {
+     "commit": "a919b493f153338cf0fc07f02745b62794c011ff",
+     "subject": "q1.txt"
+    },
+    {
+     "commit": "5cb74c20bb0812a5aca61960040063045cb45bda",
+     "subject": "q2.txt"
+    }
+   ],
+   "steps": null,
+   "refused": [],
+   "observed": [
+    {
+     "selected": "ask_01MA4NFH4T5ZYCNV18MZNQ0D50",
+     "why": "the first pane's change",
+     "eval": "evl_01MA4NFN4QFDY3MJG3DMWDBHYZ",
+     "asks": [
+      {
+       "ask": "ask_01MA4NFH4T5ZYCNV18MZNQ0D50",
+       "title": "Add q1.txt.",
+       "links": [],
+       "later": [],
+       "submission": "observed"
+      }
+     ],
+     "anchor": {
+      "kind": "ask_base",
+      "ref": "7110c41e52f3054f10c853fef9e435d4f84e5989",
+      "seal_id": null
+     },
+     "span": {
+      "anchor": "7110c41e52f3054f10c853fef9e435d4f84e5989",
+      "end": "a919b493f153338cf0fc07f02745b62794c011ff",
+      "end_kind": "next_unit"
+     },
+     "unrecorded_prompts": {
+      "asks": [
+       "ask_01MA4NFH4T5ZYCNV18MZNQ0D50"
+      ],
+      "unrecorded_prompts": 0,
+      "unrecorded_prompts_before": 0
+     },
+     "commits": [
+      {
+       "commit": "a919b493f153338cf0fc07f02745b62794c011ff",
+       "subject": "q1.txt"
+      }
+     ],
+     "files": [
+      "q1.txt"
+     ]
+    }
+   ],
+   "contract": {
+    "result": "the first pane's commit",
+    "intent": "its own request",
+    "evidence": "q1.txt",
+    "gaps": "none"
+   },
+   "verdict": "held",
+   "why": "right only because the commits came in order: the end is the next Ask's base (next_unit), from another pane"
+  },
+  {
+   "id": "fresh-strategy-new-file",
+   "what": "A team abandons approach A for B in another file; A's file stays in the tree.",
+   "fresh": true,
+   "asks": [
+    {
+     "ask": "ask_01MA4NG8SM4HVXG5B27MVVA5TE",
+     "by": "lead@plan",
+     "base": "76777b7aa210aca0870e5e32b4823acecba65875",
+     "title": "Write a.txt with approach A."
+    },
+    {
+     "ask": "ask_01MA4NGYD7Z193HQ835V036R99",
+     "by": "lead@plan",
+     "base": "46bc104fa0eeeb8e4af2142eba29c98a46c62089",
+     "title": "Drop A: write b.txt with approach B."
+    }
+   ],
+   "commits": [
+    {
+     "commit": "76777b7aa210aca0870e5e32b4823acecba65875",
+     "subject": "A project"
+    },
+    {
+     "commit": "46bc104fa0eeeb8e4af2142eba29c98a46c62089",
+     "subject": "a.txt"
+    },
+    {
+     "commit": "16fd5360ac705610500be1bb76b97e2225ae111c",
+     "subject": "b.txt"
+    }
+   ],
+   "steps": [
+    {
+     "ask": "ask_01MA4NG8SM4HVXG5B27MVVA5TE",
+     "agent": "helper",
+     "state": "reported",
+     "reply": "Done."
+    },
+    {
+     "ask": "ask_01MA4NGYD7Z193HQ835V036R99",
+     "agent": "helper",
+     "state": "reported",
+     "reply": "Done."
+    }
+   ],
+   "refused": [],
+   "observed": [
+    {
+     "selected": "ask_01MA4NGYD7Z193HQ835V036R99",
+     "why": "the item's last step",
+     "eval": "evl_01MA4NJ49J4P46AG3C23SF02Q1",
+     "asks": [
+      {
+       "ask": "ask_01MA4NG8SM4HVXG5B27MVVA5TE",
+       "title": "Write a.txt with approach A.",
+       "links": [],
+       "later": [],
+       "submission": "observed"
+      },
+      {
+       "ask": "ask_01MA4NGYD7Z193HQ835V036R99",
+       "title": "Drop A: write b.txt with approach B.",
+       "links": [
+        {
+         "id": "ask_01MA4NG8SM4HVXG5B27MVVA5TE",
+         "rel": "follows"
+        }
+       ],
+       "later": [],
+       "submission": "observed"
+      }
+     ],
+     "anchor": {
+      "kind": "ask_base",
+      "ref": "76777b7aa210aca0870e5e32b4823acecba65875",
+      "seal_id": null
+     },
+     "span": {
+      "anchor": "76777b7aa210aca0870e5e32b4823acecba65875",
+      "end": "/tmp/baseline/dev/fresh-strategy-new-file",
+      "end_kind": "subject"
+     },
+     "unrecorded_prompts": {
+      "asks": [
+       "ask_01MA4NG8SM4HVXG5B27MVVA5TE",
+       "ask_01MA4NGYD7Z193HQ835V036R99"
+      ],
+      "unrecorded_prompts": 2,
+      "unrecorded_prompts_before": 0
+     },
+     "commits": [
+      {
+       "commit": "46bc104fa0eeeb8e4af2142eba29c98a46c62089",
+       "subject": "a.txt"
+      },
+      {
+       "commit": "16fd5360ac705610500be1bb76b97e2225ae111c",
+       "subject": "b.txt"
+      }
+     ],
+     "files": [
+      "a.txt",
+      "b.txt"
+     ]
+    }
+   ],
+   "contract": {
+    "result": "the item's deliverable at its last revision, a.txt and b.txt",
+    "intent": "the item's goal; the dropped approach is a plan",
+    "evidence": "both commits: a.txt survives in the deliverable",
+    "gaps": "no person's request started the item"
+   },
+   "verdict": "held in files, varies in intent",
+   "why": "a.txt stays in scope, as it is in the result; both steps' texts are requests"
+  }
+ ],
+ "legacy": {
+  "what": "An Ask, its Eval and its Seal from shipped v0.8.5, read as recorded, never re-scoped.",
+  "fixture": "../state/v0.8.5/settled/state.tar.gz",
+  "ask": "ask_01MA4MQF0DFMNFBRDRJS3Y60VH",
+  "eval": "evl_01MA4MQG59VJCC1P2EPCB1QA5T",
+  "contract": "the original Ask, Eval and Seal as recorded; no fabricated Ask for new work"
+ }
+}

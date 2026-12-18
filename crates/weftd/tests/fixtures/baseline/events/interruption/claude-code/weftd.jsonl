@@ -1,0 +1,15 @@
+{"data": {"changed": [{"asked": false, "harness": "claude-code", "id": "fba3a04b-489b-4ef7-bdae-800f9bedfea9", "pane": 0, "state": "running", "turn": "turn_ended"}], "gone": [], "panes": ["turn_ended"]}, "event": "agents", "t_ms": 162481}
+{"data": {"bytes": "<104 b64>", "how": {"kind": "whole"}, "pane": 0, "what": "hostlab", "why": "hostlab"}, "event": "stage", "t_ms": 172582}
+{"data": {"go": null, "id": "pnd_4", "pane": 0, "payload_text": "Write the numbers from one to fifty in words, one per line, and nothing else.", "sends": null, "what": "hostlab", "why": "hostlab"}, "event": "pending.added", "t_ms": 172583}
+{"data": {"force": true, "pending": "pnd_4", "yes": true}, "event": "pending.resolve", "t_ms": 172583}
+{"data": {"id": "pnd_4", "yes": true}, "event": "pending.resolved", "t_ms": 172583}
+{"data": {"pane": 0, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 173439}
+{"data": {"changed": [{"asked": false, "harness": "claude-code", "id": "fba3a04b-489b-4ef7-bdae-800f9bedfea9", "pane": 0, "state": "running", "turn": "working"}], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 173483}
+{"data": {"bytes": "Gw==", "bytes_text": "'\\x1b'", "pane": 0}, "event": "pane.input", "t_ms": 175592}
+{"data": {"changed": [{"asked": false, "harness": "claude-code", "id": "fba3a04b-489b-4ef7-bdae-800f9bedfea9", "pane": 0, "state": "running", "turn": "turn_ended"}], "gone": [], "panes": ["turn_ended"]}, "event": "agents", "t_ms": 177746}
+{"data": {"bytes": "<168 b64>", "how": {"kind": "whole"}, "pane": 0, "what": "hostlab", "why": "hostlab"}, "event": "stage", "t_ms": 180871}
+{"data": {"go": null, "id": "pnd_5", "pane": 0, "payload_text": "Call the AskUserQuestion tool now with one question, \"Red or blue?\", and the options Red and Blue. Then reply with the answer.", "sends": null, "what": "hostlab", "why": "hostlab"}, "event": "pending.added", "t_ms": 180872}
+{"data": {"force": true, "pending": "pnd_5", "yes": true}, "event": "pending.resolve", "t_ms": 180873}
+{"data": {"id": "pnd_5", "yes": true}, "event": "pending.resolved", "t_ms": 180873}
+{"data": {"pane": 0, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 183459}
+{"data": {"changed": [{"asked": false, "harness": "claude-code", "id": "fba3a04b-489b-4ef7-bdae-800f9bedfea9", "pane": 0, "state": "running", "turn": "working"}], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 183497}

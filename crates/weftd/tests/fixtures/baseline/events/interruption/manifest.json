@@ -1,0 +1,299 @@
+{
+ "schema": "weft.baseline.events/1",
+ "sequence": "interruption",
+ "what": "The person interrupts a working turn (Esc; Ctrl+C on Grok).",
+ "contract_rows": ["Turn ends or the reply contains a question", "Interrupt, missing event, timeout or conflicting signals"],
+ "harnesses": {
+  "claude-code": {"status": "captured", "why": "TurnComplete reason aborted (the plugin's hooks module); no classic hook."},
+  "codex": {"status": "captured", "why": "Its server's thread/status/changed idle; no hook."},
+  "grok": {"status": "unavailable", "why": "Ctrl+C sent no StopCancelled here; the pane read turn ended from its screen 5 s later, its session stayed working.", "missing": "StopCancelled on Ctrl+C"},
+  "antigravity": {"status": "unavailable", "why": "Esc sends no Stop; the pane read turn ended from its screen, its session stayed working.", "missing": "an interrupt event"}
+ },
+ "cases": [
+  {
+   "id": "interruption/claude-code",
+   "harness": "claude-code",
+   "folder": "claude-code",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/session/claude/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T120422Z",
+     "weft": "e93f95d0d701d4c939629a429006483a28074eb3",
+     "fab7": "16fb1602c0dc9cd634b08725958d1686986f77da",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": false
+    },
+    "window_s": [162.0, 183.6],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl", "receipt": "receipts.jsonl"},
+   "events": [
+    {"t_ms": 162481, "src": "receipt", "name": "turn_ended", "line": 0},
+    {"t_ms": 162481, "src": "weftd", "name": "agents", "line": 0},
+    {"t_ms": 172582, "src": "weftd", "name": "stage", "line": 1},
+    {"t_ms": 172583, "src": "weftd", "name": "pending.added", "line": 2},
+    {"t_ms": 172583, "src": "weftd", "name": "pending.resolve", "line": 3},
+    {"t_ms": 172583, "src": "weftd", "name": "pending.resolved", "line": 4},
+    {"t_ms": 173439, "src": "weftd", "name": "injected", "line": 5},
+    {"t_ms": 173476, "src": "receipt", "name": "working", "line": 1},
+    {"t_ms": 173483, "src": "weftd", "name": "agents", "line": 6},
+    {"t_ms": 175592, "src": "weftd", "name": "pane.input", "line": 7},
+    {"t_ms": 177745, "src": "receipt", "name": "turn_ended", "line": 2},
+    {"t_ms": 177746, "src": "weftd", "name": "agents", "line": 8},
+    {"t_ms": 180871, "src": "weftd", "name": "stage", "line": 9},
+    {"t_ms": 180872, "src": "weftd", "name": "pending.added", "line": 10},
+    {"t_ms": 180873, "src": "weftd", "name": "pending.resolve", "line": 11},
+    {"t_ms": 180873, "src": "weftd", "name": "pending.resolved", "line": 12},
+    {"t_ms": 183459, "src": "weftd", "name": "injected", "line": 13},
+    {"t_ms": 183497, "src": "receipt", "name": "working", "line": 3},
+    {"t_ms": 183497, "src": "weftd", "name": "agents", "line": 14}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [162481, "turn_ended"],
+     [173483, "working"],
+     [177746, "turn_ended"],
+     [183497, "working"]
+    ],
+    "session_turn": [
+     [162481, "turn_ended"],
+     [173483, "working"],
+     [177746, "turn_ended"],
+     [183497, "working"]
+    ],
+    "delivery": {
+     "typed": 2,
+     "typed_at": [173439, 183459],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 2,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Shown turn_ended from 162.48 s while Claude Code ran the queued 'ok' prompt (no hook for its start). Long prompt typed at 173.44 s (queued; working at 173.48 s). Esc at 175.59 s; turn_ended at 177.75 s, yet the transcript shows the queued long prompt starting at once with no hook. Next prompt typed at 183.46 s."
+   },
+   "contract": {
+    "delivery": "allow_once_if_verified",
+    "attention": "none",
+    "state": "turn ended (aborted), uncertain while a queued prompt may start unseen",
+    "explicit_event": "TurnComplete reason aborted",
+    "confirm_by": null,
+    "rows": ["Turn ends or the reply contains a question", "Interrupt, missing event, timeout or conflicting signals"],
+    "why": "The aborted end is explicit. A turn end counts as ready only under a verified harness contract: here a queued prompt started without a hook, so the end did not mean idle."
+   }
+  },
+  {
+   "id": "interruption/codex",
+   "harness": "codex",
+   "folder": "codex",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/session/codex/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T120422Z",
+     "weft": "e93f95d0d701d4c939629a429006483a28074eb3",
+     "fab7": "16fb1602c0dc9cd634b08725958d1686986f77da",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": false
+    },
+    "window_s": [227.3, 230.3],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl", "receipt": "receipts.jsonl"},
+   "events": [
+    {"t_ms": 227416, "src": "weftd", "name": "stage", "line": 0},
+    {"t_ms": 227417, "src": "weftd", "name": "pending.added", "line": 1},
+    {"t_ms": 227419, "src": "weftd", "name": "pending.resolve", "line": 2},
+    {"t_ms": 227421, "src": "weftd", "name": "pending.resolved", "line": 3},
+    {"t_ms": 227922, "src": "weftd", "name": "injected", "line": 4},
+    {"t_ms": 227975, "src": "receipt", "name": "working", "line": 0},
+    {"t_ms": 227976, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 230178, "src": "weftd", "name": "pane.input", "line": 6},
+    {"t_ms": 230216, "src": "receipt", "name": "turn_ended", "line": 1},
+    {"t_ms": 230216, "src": "weftd", "name": "agents", "line": 7}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [227976, "working"],
+     [230216, "turn_ended"]
+    ],
+    "session_turn": [
+     [227976, "working"],
+     [230216, "turn_ended"]
+    ],
+    "delivery": {
+     "typed": 1,
+     "typed_at": [227922],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Typed at 227.92 s, working at 227.98 s; Esc at 230.18 s; turn_ended at 230.22 s from its server."
+   },
+   "contract": {
+    "delivery": "allow_once_if_verified",
+    "attention": "none",
+    "state": "turn ended",
+    "explicit_event": "listen thread/status/changed idle",
+    "confirm_by": null,
+    "rows": ["Turn ends or the reply contains a question", "Interrupt, missing event, timeout or conflicting signals"],
+    "why": "The server reports the interrupted turn's end; no hook does."
+   }
+  },
+  {
+   "id": "interruption/grok",
+   "harness": "grok",
+   "folder": "grok",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/session/grok/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T120422Z",
+     "weft": "e93f95d0d701d4c939629a429006483a28074eb3",
+     "fab7": "16fb1602c0dc9cd634b08725958d1686986f77da",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": false
+    },
+    "window_s": [140.4, 148.4],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl", "receipt": "receipts.jsonl"},
+   "events": [
+    {"t_ms": 140460, "src": "weftd", "name": "stage", "line": 0},
+    {"t_ms": 140461, "src": "weftd", "name": "pending.added", "line": 1},
+    {"t_ms": 140461, "src": "weftd", "name": "pending.resolve", "line": 2},
+    {"t_ms": 140462, "src": "weftd", "name": "pending.resolved", "line": 3},
+    {"t_ms": 140967, "src": "weftd", "name": "injected", "line": 4},
+    {"t_ms": 141136, "src": "receipt", "name": "working", "line": 0},
+    {"t_ms": 141136, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 143234, "src": "weftd", "name": "pane.input", "line": 6},
+    {"t_ms": 148274, "src": "weftd", "name": "agents", "line": 7}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [141136, "working"],
+     [148274, "turn_ended"]
+    ],
+    "session_turn": [
+     [141136, "working"]
+    ],
+    "delivery": {
+     "typed": 1,
+     "typed_at": [140967],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Typed at 140.97 s, working at 141.14 s; Ctrl+C at 143.23 s; no receipt; the pane read turn_ended from its screen at 148.27 s while its session stayed working."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "uncertain",
+    "state": "working (last confirmed), interrupt unconfirmed",
+    "explicit_event": null,
+    "confirm_by": null,
+    "rows": ["Interrupt, missing event, timeout or conflicting signals"],
+    "why": "No event: show the last confirmed state with uncertainty; never infer readiness from the screen or silence."
+   }
+  },
+  {
+   "id": "interruption/antigravity",
+   "harness": "antigravity",
+   "folder": "antigravity",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/session/agy/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [43.0, 51.0],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl", "receipt": "receipts.jsonl"},
+   "events": [
+    {"t_ms": 43120, "src": "weftd", "name": "stage", "line": 0},
+    {"t_ms": 43121, "src": "weftd", "name": "pending.added", "line": 1},
+    {"t_ms": 43121, "src": "weftd", "name": "pending.resolve", "line": 2},
+    {"t_ms": 43128, "src": "weftd", "name": "pending.resolved", "line": 3},
+    {"t_ms": 43619, "src": "weftd", "name": "injected", "line": 4},
+    {"t_ms": 43747, "src": "receipt", "name": "working", "line": 0},
+    {"t_ms": 43747, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 45891, "src": "weftd", "name": "pane.input", "line": 6},
+    {"t_ms": 50959, "src": "weftd", "name": "agents", "line": 7}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [43747, "working"],
+     [50959, "turn_ended"]
+    ],
+    "session_turn": [
+     [43747, "working"]
+    ],
+    "delivery": {
+     "typed": 1,
+     "typed_at": [43619],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Typed at 43.62 s, working at 43.75 s; Esc at 45.89 s; no receipt; the pane read turn_ended from its screen at 50.96 s while its session stayed working."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "uncertain",
+    "state": "working (last confirmed), interrupt unconfirmed",
+    "explicit_event": null,
+    "confirm_by": null,
+    "rows": ["Interrupt, missing event, timeout or conflicting signals"],
+    "why": "No event: show the last confirmed state with uncertainty; never infer readiness from the screen or silence."
+   }
+  }
+ ]
+}

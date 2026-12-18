@@ -1,0 +1,13 @@
+{"data": {"changed": [{"asked": true, "harness": "antigravity", "id": "fa124dde-cd1c-42f9-a58c-9426c0e73e10", "pane": 0, "state": "running", "turn": "turn_ended"}], "gone": [], "panes": ["turn_ended", "ready"]}, "event": "agents", "t_ms": 19075}
+{"data": {"cards": [], "items": {}, "lead": {"pane": 0, "received": true}, "queued": [], "weave": "life"}, "event": "weave.state", "t_ms": 19076}
+{"data": {"item": "ask_01M9X8QJ6TF6YS9FSHH97EMT6C", "state": "sent", "step": "ask_01M9X8QJ6TF6YS9FSHH97EMT6C"}, "event": "ans:weave", "t_ms": 19078}
+{"data": {"cards": [], "items": {"ask_01M9X8QJ6TF6YS9FSHH97EMT6C": [{"agent": "helper", "pane": 1, "state": "sending"}]}, "lead": {"pane": 0, "received": true}, "queued": [], "weave": "life"}, "event": "weave.state", "t_ms": 19080}
+{"data": {"changed": [], "gone": [], "panes": ["turn_ended", null]}, "event": "agents", "t_ms": 24159}
+{"data": {"pane": 1, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 24603}
+{"data": {"changed": [{"asked": false, "harness": "antigravity", "id": "1a9fc038-2218-4e4d-8f3b-ead53369cad0", "pane": 1, "state": "running", "turn": "ready"}], "gone": ["antigravity/pane 1"], "panes": ["turn_ended", "ready"]}, "event": "agents", "t_ms": 24700}
+{"data": {"changed": [{"asked": false, "harness": "antigravity", "id": "1a9fc038-2218-4e4d-8f3b-ead53369cad0", "pane": 1, "state": "running", "turn": "working"}], "gone": [], "panes": ["turn_ended", "working"]}, "event": "agents", "t_ms": 24724}
+{"data": {"changed": [{"asked": false, "harness": "antigravity", "id": "1a9fc038-2218-4e4d-8f3b-ead53369cad0", "pane": 1, "state": "running", "turn": "turn_ended"}], "gone": [], "panes": ["turn_ended", "turn_ended"]}, "event": "agents", "t_ms": 24795}
+{"data": {"cards": [{"item": "ask_01M9X8QJ6TF6YS9FSHH97EMT6C", "kind": "failed", "pane": 1, "step": "ask_01M9X8QJ6TF6YS9FSHH97EMT6C", "why": "helper's step failed: its app ended the turn on an error"}], "items": {"ask_01M9X8QJ6TF6YS9FSHH97EMT6C": [{"agent": "helper", "cause": "its app ended the turn on an error", "pane": 1, "state": "failed"}]}, "lead": {"pane": 0, "received": true}, "queued": [], "weave": "life"}, "event": "weave.state", "t_ms": 24862}
+{"data": {"after": "ask_01M9X8QJ6TF6YS9FSHH97EMT6C", "agent": "helper", "build": null, "from": null, "pane": 0, "text": "Reply in one short line.", "token": "<redacted>", "verb": "ask"}, "event": "weave", "t_ms": 24920}
+{"data": {"id": "life/q-1", "item": "ask_01M9X8QJ6TF6YS9FSHH97EMT6C", "state": "queued", "step": null, "waits_for": null, "why": "held"}, "event": "ans:weave", "t_ms": 24921}
+{"data": {"folder": "/runs/failed-turn/agy/sample-1/workspace", "name": "life", "pane": null, "token": null, "verb": "stop"}, "event": "weave", "t_ms": 24921}

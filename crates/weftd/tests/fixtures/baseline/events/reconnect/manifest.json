@@ -1,0 +1,13 @@
+{
+ "schema": "weft.baseline.events/1",
+ "sequence": "reconnect",
+ "what": "A client reconnects or weftd restarts while panes run, and the pane's state must be re-established.",
+ "contract_rows": ["Pane started, reattached, source disconnected or only stale evidence exists", "Interrupt, missing event, timeout or conflicting signals"],
+ "harnesses": {
+  "claude-code": {"status": "not_captured", "why": "No HostLab lane restarts weftd or reconnects a client with a harness running."},
+  "codex": {"status": "not_captured", "why": "No HostLab lane restarts weftd or reconnects a client with a harness running."},
+  "grok": {"status": "not_captured", "why": "No HostLab lane restarts weftd or reconnects a client with a harness running."},
+  "antigravity": {"status": "not_captured", "why": "No HostLab lane restarts weftd or reconnects a client with a harness running."}
+ },
+ "cases": []
+}

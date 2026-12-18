@@ -1,0 +1,18 @@
+{
+ "name": "dev",
+ "weft": "weft 0.8.5",
+ "ringframe": "ringframe 0.8.5",
+ "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+ "weft_sha256": "1d25005a036cfde7a2bb84ca3021a75dc247a24e04abec7f6e865d91f377755a",
+ "script_sha256": "69f0e14002ed755cd2130368e9e756d46dce6979db5b8dd4756c937e5eca50fb",
+ "lab_sha256": "792c6cba77b7c864eebf7716cc20f52c078902b7f718179e0a1203206554a2e4",
+ "stand_in_sha256": "803c9dd4871631ee8ab3b6ffc495da47d9987f6044cbae4883cf7f0dae79be36",
+ "root": "/tmp/baseline/dev",
+ "ids": {
+  "ask1": "ask_01MA4MVGTMKVPAJX06G9Z1R7HT",
+  "eval1": "evl_01MA4MVHYG37001ZP6SJ7SGTPT",
+  "ask2": "ask_01MA4MW343H4CDQCQYN22SX4AN",
+  "eval2": "evl_01MA4MW7680944P0T4M27JM64P",
+  "ask3": "ask_01MA4MWR9DC5J6FSPJ63253SNB"
+ }
+}

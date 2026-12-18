@@ -1,0 +1,5 @@
+{"data": {"pane": 0}, "event": "agent.close", "t_ms": 399342}
+{"data": {"panes": []}, "event": "panes", "t_ms": 399450}
+{"data": {"changed": [{"asked": false, "harness": "claude-code", "id": "fba3a04b-489b-4ef7-bdae-800f9bedfea9", "pane": null, "state": "ended", "turn": "turn_ended"}], "gone": [], "panes": []}, "event": "agents", "t_ms": 399452}
+{"data": {"pane": 0}, "event": "pane.exited", "t_ms": 399452}
+{"data": {}, "event": "shutdown", "t_ms": 401458}

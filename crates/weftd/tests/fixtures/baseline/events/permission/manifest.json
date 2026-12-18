@@ -1,0 +1,244 @@
+{
+ "schema": "weft.baseline.events/1",
+ "sequence": "permission",
+ "what": "A permission prompt waits for the person. HostLab's person grants everything, so the only captures are native subagents' prompts on an earlier candidate.",
+ "contract_rows": ["Explicit permission, question, sign-in request or team action awaiting a person", "Start, activity or pending delivery"],
+ "harnesses": {
+  "claude-code": {"status": "captured", "why": "PermissionRequest from a subagent (agent_id set), weft 0d0fce8a."},
+  "codex": {"status": "captured", "why": "PermissionRequest from a subagent (agent_id set), weft 0d0fce8a."},
+  "grok": {"status": "captured", "why": "Notification permission_prompt raised for a subagent's tool, but it names the lead's session and no subagentType, weft 0d0fce8a.", "missing": "the subagent's identity on the prompt"},
+  "antigravity": {"status": "unavailable", "why": "Declared gap `permission`: no hook for its permission prompt.", "missing": "a permission event"}
+ },
+ "cases": [
+  {
+   "id": "permission/claude-code",
+   "harness": "claude-code",
+   "folder": "claude-code",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/weft-native-own-q12/claude/sample-1",
+    "status": "VALID",
+    "tier": "e2e",
+    "revision": {
+     "candidate": "20261212T185422Z",
+     "weft": "0d0fce8a3f00e0f7962a1726e302c56300caab76",
+     "fab7": "86b4e73cbb67d043f42370353c4426f0a14185e9",
+     "hosts": {"claude": "2.1.346 (Claude Code)", "codex": "codex-cli 0.177.3", "grok": "grok 1.0.106 (f5c6f2a85b5a)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": false
+    },
+    "window_s": [139.0, 142.0],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"hook": "hooks.jsonl", "weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 139308, "src": "hook", "name": "PreToolUse", "line": 0},
+    {"t_ms": 139401, "src": "weftd", "name": "weave.state", "line": 0},
+    {"t_ms": 139416, "src": "hook", "name": "PostToolUse", "line": 1},
+    {"t_ms": 139421, "src": "hook", "name": "SubagentStart", "line": 2},
+    {"t_ms": 141119, "src": "hook", "name": "PermissionRequest", "line": 3},
+    {"t_ms": 141764, "src": "weftd", "name": "weave", "line": 1},
+    {"t_ms": 141778, "src": "weftd", "name": "ans:weave", "line": 2},
+    {"t_ms": 141778, "src": "weftd", "name": "shutdown", "line": 3},
+    {"t_ms": 141890, "src": "hook", "name": "SessionEnd", "line": 4}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [],
+    "session_turn": [],
+    "delivery": {
+     "typed": 0,
+     "typed_at": [],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 0,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [
+     [
+      139401,
+      ["delivered"]
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "A subagent's PermissionRequest (agent_id set) at 141.12 s; no state change or card before the team stopped at 141.76 s."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "needs_you",
+    "state": "needs you for the subagent's permission; the lead's own turn unchanged",
+    "explicit_event": "PermissionRequest",
+    "confirm_by": null,
+    "rows": ["Explicit permission, question, sign-in request or team action awaiting a person", "Start, activity or pending delivery"],
+    "why": "Explicit permission: Needs You naming the subagent as its source. A child event cannot change the lead's readiness; the pane holds Weft's typing while the prompt is open."
+   },
+   "revision_note": "Candidate 20261212T185422Z (weft 0d0fce8a), before the baseline. Since then weft-core signal.rs and weftd agents.rs changed for native-agent bookkeeping; turns.rs, readiness.rs and typing.rs did not."
+  },
+  {
+   "id": "permission/codex",
+   "harness": "codex",
+   "folder": "codex",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/weft-native-own-q12/codex/sample-1",
+    "status": "VALID",
+    "tier": "e2e",
+    "revision": {
+     "candidate": "20261212T185422Z",
+     "weft": "0d0fce8a3f00e0f7962a1726e302c56300caab76",
+     "fab7": "86b4e73cbb67d043f42370353c4426f0a14185e9",
+     "hosts": {"claude": "2.1.346 (Claude Code)", "codex": "codex-cli 0.177.3", "grok": "grok 1.0.106 (f5c6f2a85b5a)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": false
+    },
+    "window_s": [186.0, 204.0],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"hook": "hooks.jsonl", "weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 187462, "src": "hook", "name": "PermissionRequest", "line": 0},
+    {"t_ms": 188207, "src": "hook", "name": "PostToolUse", "line": 1},
+    {"t_ms": 194009, "src": "hook", "name": "PostToolUse", "line": 2},
+    {"t_ms": 197037, "src": "hook", "name": "PostToolUse", "line": 3},
+    {"t_ms": 203589, "src": "weftd", "name": "weave", "line": 0},
+    {"t_ms": 203597, "src": "weftd", "name": "weave.state", "line": 1},
+    {"t_ms": 203597, "src": "weftd", "name": "ans:weave", "line": 2},
+    {"t_ms": 203598, "src": "weftd", "name": "shutdown", "line": 3}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [],
+    "session_turn": [],
+    "delivery": {
+     "typed": 0,
+     "typed_at": [],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 0,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [
+     [
+      203597,
+      ["not_the_ask"]
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "A subagent's PermissionRequest (agent_id set) at 187.46 s; no agents event or card followed."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "needs_you",
+    "state": "needs you for the subagent's permission; the lead's own turn unchanged",
+    "explicit_event": "PermissionRequest",
+    "confirm_by": null,
+    "rows": ["Explicit permission, question, sign-in request or team action awaiting a person", "Start, activity or pending delivery"],
+    "why": "Explicit permission: Needs You naming the subagent as its source, cleared on its resolution."
+   },
+   "revision_note": "Candidate 20261212T185422Z (weft 0d0fce8a), before the baseline. Since then weft-core signal.rs and weftd agents.rs changed for native-agent bookkeeping; turns.rs, readiness.rs and typing.rs did not."
+  },
+  {
+   "id": "permission/grok",
+   "harness": "grok",
+   "folder": "grok",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/weft-native-own-q12/grok/sample-1",
+    "status": "INCONCLUSIVE",
+    "tier": "e2e",
+    "revision": {
+     "candidate": "20261212T185422Z",
+     "weft": "0d0fce8a3f00e0f7962a1726e302c56300caab76",
+     "fab7": "86b4e73cbb67d043f42370353c4426f0a14185e9",
+     "hosts": {"claude": "2.1.346 (Claude Code)", "codex": "codex-cli 0.177.3", "grok": "grok 1.0.106 (f5c6f2a85b5a)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": false
+    },
+    "window_s": [138.0, 147.1],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"hook": "hooks.jsonl", "weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 138425, "src": "hook", "name": "PreToolUse", "line": 0},
+    {"t_ms": 138524, "src": "hook", "name": "SubagentStart", "line": 1},
+    {"t_ms": 138588, "src": "hook", "name": "PostToolUse", "line": 2},
+    {"t_ms": 138695, "src": "weftd", "name": "weave.state", "line": 0},
+    {"t_ms": 138947, "src": "hook", "name": "UserPromptSubmit", "line": 3},
+    {"t_ms": 140298, "src": "hook", "name": "Stop", "line": 4},
+    {"t_ms": 141597, "src": "hook", "name": "Notification", "line": 5},
+    {"t_ms": 141698, "src": "hook", "name": "PostToolUse", "line": 6},
+    {"t_ms": 142174, "src": "weftd", "name": "agents", "line": 1},
+    {"t_ms": 142180, "src": "weftd", "name": "agents", "line": 2},
+    {"t_ms": 142206, "src": "weftd", "name": "weave.state", "line": 3},
+    {"t_ms": 143345, "src": "hook", "name": "PostToolUse", "line": 7},
+    {"t_ms": 144745, "src": "hook", "name": "SubagentStop", "line": 8},
+    {"t_ms": 144896, "src": "hook", "name": "SessionEnd", "line": 9},
+    {"t_ms": 144973, "src": "weftd", "name": "weave.state", "line": 4},
+    {"t_ms": 145137, "src": "hook", "name": "UserPromptSubmit", "line": 10},
+    {"t_ms": 145159, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 145235, "src": "weftd", "name": "weave.state", "line": 6},
+    {"t_ms": 146935, "src": "hook", "name": "Stop", "line": 11},
+    {"t_ms": 147030, "src": "weftd", "name": "agents", "line": 7}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [142174, "turn_ended"],
+     [142180, "waiting"],
+     [145159, "working"],
+     [147030, "turn_ended"]
+    ],
+    "session_turn": [
+     [142174, "turn_ended"],
+     [142180, "waiting"],
+     [145159, "working"],
+     [147030, "turn_ended"]
+    ],
+    "delivery": {
+     "typed": 0,
+     "typed_at": [],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 0,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": true,
+     "first_at": 142180,
+     "asks_you_cards": [
+      [142206, "asks_you", 0, "lead"]
+     ],
+     "failed_cards": []
+    },
+    "steps": [
+     [
+      138695,
+      ["delivered"]
+     ],
+     [
+      144973,
+      ["reported"]
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Lead Stop at 140.30 s; Notification permission_prompt at 141.60 s naming the lead's session (the subagent ran the tool at 141.70 s); lead shown waiting at 142.18 s and an asks_you card on the lead; cleared when the lead worked again at 145.16 s."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "needs_you",
+    "state": "needs you; source cannot be told apart from the lead",
+    "explicit_event": "Notification permission_prompt",
+    "confirm_by": null,
+    "rows": ["Explicit permission, question, sign-in request or team action awaiting a person", "Start, activity or pending delivery"],
+    "why": "Explicit permission: Needs You once. The payload names no subagent, so the source shown is the pane, not the child."
+   },
+   "revision_note": "Candidate 20261212T185422Z (weft 0d0fce8a), before the baseline. Since then weft-core signal.rs and weftd agents.rs changed for native-agent bookkeeping; turns.rs, readiness.rs and typing.rs did not."
+  }
+ ]
+}

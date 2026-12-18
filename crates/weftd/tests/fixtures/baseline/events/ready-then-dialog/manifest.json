@@ -1,0 +1,191 @@
+{
+ "schema": "weft.baseline.events/1",
+ "sequence": "ready-then-dialog",
+ "what": "The harness says it is ready, then shows a dialog of its own (hooks review, folder trust, server approval) that takes the typed prompt.",
+ "contract_rows": ["Harness reports ready for the current session", "Start, activity or pending delivery", "Interrupt, missing event, timeout or conflicting signals"],
+ "harnesses": {
+  "claude-code": {"status": "unavailable", "why": "The dialog after SessionStart sends no hook; captured in mixed-team/claude/sample-1.", "missing": "a dialog event"},
+  "codex": {"status": "unavailable", "why": "Declared gap `dialog`; no sample holds one.", "missing": "a dialog event"},
+  "grok": {"status": "unavailable", "why": "Declared gap `dialog`; no sample holds one.", "missing": "a dialog event"},
+  "antigravity": {"status": "unavailable", "why": "No hook at all before the first prompt, and none for what took the warm-up; captured in ask-and-judge/agy/sample-1.", "missing": "a ready event and a dialog event"}
+ },
+ "cases": [
+  {
+   "id": "ready-then-dialog/claude-code",
+   "harness": "claude-code",
+   "folder": "claude-code",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/mixed-team/claude/sample-1",
+    "status": "INCONCLUSIVE",
+    "tier": "e2e",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [0, 902],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"hook": "hooks.jsonl", "weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 753, "src": "weftd", "name": "weave", "line": 0},
+    {"t_ms": 837, "src": "weftd", "name": "pane.added", "line": 1},
+    {"t_ms": 2645, "src": "weftd", "name": "ans:weave", "line": 2},
+    {"t_ms": 3052, "src": "weftd", "name": "weave.state", "line": 3},
+    {"t_ms": 3070, "src": "weftd", "name": "panes.opening", "line": 4},
+    {"t_ms": 3079, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 5158, "src": "hook", "name": "SessionStart", "line": 0},
+    {"t_ms": 5612, "src": "weftd", "name": "agents", "line": 6},
+    {"t_ms": 5708, "src": "weftd", "name": "panes.opening", "line": 7},
+    {"t_ms": 7091, "src": "weftd", "name": "injected", "line": 8},
+    {"t_ms": 7216, "src": "weftd", "name": "panes.opening", "line": 9},
+    {"t_ms": 17313, "src": "weftd", "name": "panes.opening", "line": 10},
+    {"t_ms": 17327, "src": "weftd", "name": "agents", "line": 11},
+    {"t_ms": 17525, "src": "weftd", "name": "weave.state", "line": 12},
+    {"t_ms": 900782, "src": "weftd", "name": "weave", "line": 13},
+    {"t_ms": 900794, "src": "weftd", "name": "ans:weave", "line": 14},
+    {"t_ms": 900794, "src": "weftd", "name": "shutdown", "line": 15},
+    {"t_ms": 901372, "src": "hook", "name": "SessionEnd", "line": 1}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [3079, null],
+     [5612, "ready"],
+     [17327, "waiting"]
+    ],
+    "session_turn": [
+     [5612, "ready"]
+    ],
+    "delivery": {
+     "typed": 1,
+     "typed_at": [7091],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 0,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": true,
+     "first_at": 17327,
+     "asks_you_cards": [
+      [17525, "asks_you", 0, "lead"]
+     ],
+     "failed_cards": []
+    },
+    "steps": [
+     [
+      3052,
+      []
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "SessionStart at 5.16 s; typed at 7.09 s; no UserPromptSubmit ever; shown `waiting` at 17.33 s (10 s after typing, nothing taken) and an asks_you card on the lead from 17.52 s until the stop at 900.78 s; SessionEnd at 901.37 s."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "uncertain",
+    "state": "ready, then unconfirmed delivery",
+    "explicit_event": "SessionStart",
+    "confirm_by": "UserPromptSubmit",
+    "rows": ["Harness reports ready for the current session", "Start, activity or pending delivery", "Interrupt, missing event, timeout or conflicting signals"],
+    "why": "No receipt: the send is unconfirmed, left to the person, never resent. No explicit pending action, so no Needs You from silence: show the unconfirmed send or a stall warning."
+   }
+  },
+  {
+   "id": "ready-then-dialog/antigravity",
+   "harness": "antigravity",
+   "folder": "antigravity",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/ask-and-judge/agy/sample-1",
+    "status": "INCONCLUSIVE",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [0, 35.5],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 130, "src": "weftd", "name": "agent.start", "line": 0},
+    {"t_ms": 144, "src": "weftd", "name": "pane.added", "line": 1},
+    {"t_ms": 157, "src": "weftd", "name": "panes.opening", "line": 2},
+    {"t_ms": 159, "src": "weftd", "name": "agents", "line": 3},
+    {"t_ms": 5164, "src": "weftd", "name": "panes.opening", "line": 4},
+    {"t_ms": 5165, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 12152, "src": "weftd", "name": "stage", "line": 6},
+    {"t_ms": 12154, "src": "weftd", "name": "pending.added", "line": 7},
+    {"t_ms": 12155, "src": "weftd", "name": "pending.resolve", "line": 8},
+    {"t_ms": 12156, "src": "weftd", "name": "pending.resolved", "line": 9},
+    {"t_ms": 12180, "src": "weftd", "name": "agents", "line": 10},
+    {"t_ms": 12655, "src": "weftd", "name": "injected", "line": 11},
+    {"t_ms": 14747, "src": "weftd", "name": "agents", "line": 12},
+    {"t_ms": 16219, "src": "weftd", "name": "agents", "line": 13},
+    {"t_ms": 21381, "src": "weftd", "name": "agents", "line": 14},
+    {"t_ms": 31133, "src": "weftd", "name": "act", "line": 15},
+    {"t_ms": 31276, "src": "weftd", "name": "pending.added", "line": 16},
+    {"t_ms": 31283, "src": "weftd", "name": "pending.resolve", "line": 17},
+    {"t_ms": 31288, "src": "weftd", "name": "pending.resolved", "line": 18},
+    {"t_ms": 31864, "src": "weftd", "name": "agents", "line": 19},
+    {"t_ms": 32232, "src": "weftd", "name": "injected", "line": 20},
+    {"t_ms": 33155, "src": "weftd", "name": "agents", "line": 21},
+    {"t_ms": 33242, "src": "weftd", "name": "agents", "line": 22},
+    {"t_ms": 33390, "src": "weftd", "name": "injected", "line": 23},
+    {"t_ms": 35381, "src": "weftd", "name": "agents", "line": 24}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [159, null],
+     [5165, "ready"],
+     [12180, null],
+     [14747, "working"],
+     [16219, null],
+     [21381, "ready"],
+     [31864, null],
+     [33155, "ready"],
+     [33242, "working"]
+    ],
+    "session_turn": [
+     [33155, "ready"],
+     [33242, "working"]
+    ],
+    "delivery": {
+     "typed": 2,
+     "typed_at": [12655, 32232],
+     "typed_before_session_signal": 2,
+     "followed_by_working": 1,
+     "verdicts": [
+      [33390, "NotTheAsk"]
+     ]
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Ready read from its screen at 5.17 s, no hook; warm-up typed at 12.65 s and never received; the Ask typed at 32.23 s; SessionStart at 33.16 s; the Ask refused NotTheAsk at 33.39 s (the lost warm-up's tail came first)."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "uncertain",
+    "state": "unknown: no event before input",
+    "explicit_event": null,
+    "confirm_by": "PreInvocation",
+    "rows": ["Pane started, reattached, source disconnected or only stale evidence exists", "Harness reports ready for the current session", "Interrupt, missing event, timeout or conflicting signals"],
+    "why": "Nothing establishes readiness; both sends should have stayed visible and unsent. An unconfirmed send is never followed by another automatically."
+   }
+  }
+ ]
+}

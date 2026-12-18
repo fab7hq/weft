@@ -1,0 +1,12 @@
+{"data": {"bytes": "<104 b64>", "how": {"kind": "whole"}, "pane": 0, "what": "hostlab", "why": "hostlab"}, "event": "stage", "t_ms": 22893}
+{"data": {"go": null, "id": "pnd_2", "pane": 0, "payload_text": "Write the numbers from one to fifty in words, one per line, and nothing else.", "sends": null, "what": "hostlab", "why": "hostlab"}, "event": "pending.added", "t_ms": 22896}
+{"data": {"force": true, "pending": "pnd_2", "yes": true}, "event": "pending.resolve", "t_ms": 22899}
+{"data": {"id": "pnd_2", "yes": true}, "event": "pending.resolved", "t_ms": 22900}
+{"data": {"pane": 0, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 23390}
+{"data": {"changed": [{"asked": false, "harness": "antigravity", "id": "1fc2133d-0df7-42b3-8c46-14baa4303db2", "pane": 0, "state": "running", "turn": "working"}], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 23470}
+{"data": {"bytes": "<40 b64>", "how": {"kind": "whole"}, "pane": 0, "what": "hostlab", "why": "hostlab"}, "event": "stage", "t_ms": 23658}
+{"data": {"go": null, "id": "pnd_3", "pane": 0, "payload_text": "Reply with the single word ok.", "sends": null, "what": "hostlab", "why": "hostlab"}, "event": "pending.added", "t_ms": 23659}
+{"data": {"pending": "pnd_3", "yes": true}, "event": "pending.resolve", "t_ms": 23660}
+{"data": {"id": "pnd_3", "yes": true}, "event": "pending.resolved", "t_ms": 23661}
+{"data": {"pane": 0, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 26246}
+{"data": {"changed": [{"asked": false, "harness": "antigravity", "id": "1fc2133d-0df7-42b3-8c46-14baa4303db2", "pane": 0, "state": "running", "turn": "turn_ended"}], "gone": [], "panes": ["turn_ended"]}, "event": "agents", "t_ms": 29749}

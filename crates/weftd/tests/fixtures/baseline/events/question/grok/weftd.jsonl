@@ -1,0 +1,10 @@
+{"data": {"bytes": "<172 b64>", "how": {"kind": "whole"}, "pane": 0, "what": "hostlab", "why": "hostlab"}, "event": "stage", "t_ms": 26313}
+{"data": {"go": null, "id": "pnd_2", "pane": 0, "payload_text": "Call the tool ask_user_question now with one question, \"Red or blue?\", and the options Red and Blue. Then reply with the answer.", "sends": null, "what": "hostlab", "why": "hostlab"}, "event": "pending.added", "t_ms": 26317}
+{"data": {"force": true, "pending": "pnd_2", "yes": true}, "event": "pending.resolve", "t_ms": 26317}
+{"data": {"id": "pnd_2", "yes": true}, "event": "pending.resolved", "t_ms": 26319}
+{"data": {"pane": 0, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 26820}
+{"data": {"changed": [{"asked": false, "harness": "grok", "id": "01a279aa-6554-7022-8b54-df7cfd41720e", "pane": 0, "state": "running", "turn": "working"}], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 26939}
+{"data": {"changed": [{"asked": false, "harness": "grok", "id": "01a279aa-6554-7022-8b54-df7cfd41720e", "pane": 0, "state": "running", "turn": "waiting"}], "gone": [], "panes": ["waiting"]}, "event": "agents", "t_ms": 54892}
+{"data": {"bytes": "DQ==", "bytes_text": "'\\r'", "pane": 0}, "event": "pane.input", "t_ms": 57123}
+{"data": {"changed": [{"asked": false, "harness": "grok", "id": "01a279aa-6554-7022-8b54-df7cfd41720e", "pane": 0, "state": "running", "turn": "working"}], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 57207}
+{"data": {"changed": [{"asked": false, "harness": "grok", "id": "01a279aa-6554-7022-8b54-df7cfd41720e", "pane": 0, "state": "running", "turn": "turn_ended"}], "gone": [], "panes": ["turn_ended"]}, "event": "agents", "t_ms": 124412}

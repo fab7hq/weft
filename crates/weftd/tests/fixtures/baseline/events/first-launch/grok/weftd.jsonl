@@ -1,0 +1,12 @@
+{"data": {"folder": "/runs/native-life/grok/sample-1/workspace", "name": "native", "pane": null, "token": null, "verb": "start"}, "event": "weave", "t_ms": 346}
+{"data": {"harness": "grok", "pane": 0, "spec": "grok", "turbo": false}, "event": "pane.added", "t_ms": 415}
+{"data": {"lead": 0, "weave": "native"}, "event": "ans:weave", "t_ms": 455}
+{"data": {"cards": [], "items": {}, "lead": {"pane": 0, "received": false}, "queued": [], "weave": "native"}, "event": "weave.state", "t_ms": 510}
+{"data": {"panes": [{"pane": 0, "steps": [["step.starting", "done"], ["step.waiting_ready", "now"], ["step.typing_prompt", "next"], ["step.waiting_received", "next"]]}]}, "event": "panes.opening", "t_ms": 513}
+{"data": {"changed": [{"asked": false, "harness": "grok", "id": "", "pane": 0, "state": "running", "turn": null}], "gone": [], "panes": [null]}, "event": "agents", "t_ms": 514}
+{"data": {"changed": [{"asked": false, "harness": "grok", "id": "01a28864-3b8e-7e10-880e-eae728eeaa86", "pane": 0, "state": "running", "turn": "ready"}], "gone": ["grok/pane 0"], "panes": ["ready"]}, "event": "agents", "t_ms": 11979}
+{"data": {"panes": [{"pane": 0, "steps": [["step.starting", "done"], ["step.waiting_ready", "done"], ["step.typing_prompt", "now"], ["step.waiting_received", "next"]]}]}, "event": "panes.opening", "t_ms": 12169}
+{"data": {"pane": 0, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 12709}
+{"data": {"panes": [{"pane": 0, "steps": [["step.starting", "done"], ["step.waiting_ready", "done"], ["step.typing_prompt", "done"], ["step.waiting_received", "now"]]}]}, "event": "panes.opening", "t_ms": 12966}
+{"data": {"panes": []}, "event": "panes.opening", "t_ms": 13464}
+{"data": {"changed": [{"asked": false, "harness": "grok", "id": "01a28864-3b8e-7e10-880e-eae728eeaa86", "pane": 0, "state": "running", "turn": "working"}], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 13492}

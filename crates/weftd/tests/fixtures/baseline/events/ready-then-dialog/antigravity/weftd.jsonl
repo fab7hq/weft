@@ -1,0 +1,25 @@
+{"data": {"harness": "antigravity", "session": null, "spec": "agy --model hostlab-lfm3:1.7b"}, "event": "agent.start", "t_ms": 130}
+{"data": {"harness": "antigravity", "pane": 0, "spec": "agy --model hostlab-lfm3:1.7b", "turbo": false}, "event": "pane.added", "t_ms": 144}
+{"data": {"panes": [{"pane": 0, "steps": [["step.starting", "done"], ["step.waiting_ready", "now"]]}]}, "event": "panes.opening", "t_ms": 157}
+{"data": {"changed": [{"asked": false, "harness": "antigravity", "id": "", "pane": 0, "state": "running", "turn": null}], "gone": [], "panes": [null]}, "event": "agents", "t_ms": 159}
+{"data": {"panes": []}, "event": "panes.opening", "t_ms": 5164}
+{"data": {"changed": [], "gone": [], "panes": ["ready"]}, "event": "agents", "t_ms": 5165}
+{"data": {"bytes": "<64 b64>", "how": {"kind": "whole"}, "pane": 0, "what": "hostlab", "why": "hostlab"}, "event": "stage", "t_ms": 12152}
+{"data": {"go": null, "id": "pnd_1", "pane": 0, "payload_text": "Reply with the single word ok and nothing else.", "sends": null, "what": "hostlab", "why": "hostlab"}, "event": "pending.added", "t_ms": 12154}
+{"data": {"force": true, "pending": "pnd_1", "yes": true}, "event": "pending.resolve", "t_ms": 12155}
+{"data": {"id": "pnd_1", "yes": true}, "event": "pending.resolved", "t_ms": 12156}
+{"data": {"changed": [], "gone": [], "panes": [null]}, "event": "agents", "t_ms": 12180}
+{"data": {"pane": 0, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 12655}
+{"data": {"changed": [], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 14747}
+{"data": {"changed": [], "gone": [], "panes": [null]}, "event": "agents", "t_ms": 16219}
+{"data": {"changed": [], "gone": [], "panes": ["ready"]}, "event": "agents", "t_ms": 21381}
+{"data": {"act": "ask", "draft": {"route": "native_direct", "rules": ["practice.kiss"], "task": "implement"}, "eval": null, "pane": 0, "start": null, "text": "Add src/greet.js exporting greet(name), which returns \"Hello, \" followed by the name.\n", "unit": null}, "event": "act", "t_ms": 31133}
+{"data": {"go": null, "id": "pnd_2", "pane": 0, "payload_text": "Add src/greet.js exporting greet(name), which returns \"Hello, \" followed by the name.\n\nRules:\n- KISS: Write readable code: choose clear names and short functions so anyone can understand the logic quickly. Avoid over-engineering: do not add design patterns or layers of abstraction until they are act…[trimmed 350 chars]", "sends": null, "what": "Ask Antigravity?", "why": "This is exactly what Antigravity will receive."}, "event": "pending.added", "t_ms": 31276}
+{"data": {"force": false, "pending": "pnd_2", "yes": true}, "event": "pending.resolve", "t_ms": 31283}
+{"data": {"id": "pnd_2", "yes": true}, "event": "pending.resolved", "t_ms": 31288}
+{"data": {"changed": [], "gone": [], "panes": [null]}, "event": "agents", "t_ms": 31864}
+{"data": {"pane": 0, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 32232}
+{"data": {"changed": [{"asked": false, "harness": "antigravity", "id": "e116e0c0-93b1-4773-aeea-a693b6f71b91", "pane": 0, "state": "running", "turn": "ready"}], "gone": ["antigravity/pane 0"], "panes": ["ready"]}, "event": "agents", "t_ms": 33155}
+{"data": {"changed": [{"asked": false, "harness": "antigravity", "id": "e116e0c0-93b1-4773-aeea-a693b6f71b91", "pane": 0, "state": "running", "turn": "working"}], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 33242}
+{"data": {"pane": 0, "refusal": "NotTheAsk", "unrecorded": null}, "event": "injected", "t_ms": 33390}
+{"data": {"changed": [{"asked": false, "harness": "antigravity", "id": "e116e0c0-93b1-4773-aeea-a693b6f71b91", "pane": 0, "state": "running", "turn": "working"}], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 35381}

@@ -1,0 +1,386 @@
+{
+ "schema": "weft.baseline.events/1",
+ "sequence": "exit",
+ "what": "The agent's process ends: Weft closes its pane, or the team stops and weftd shuts down.",
+ "contract_rows": ["Process exits or pane is replaced"],
+ "harnesses": {
+  "claude-code": {"status": "captured", "why": "SessionEnd, and Weft's own pane.exited."},
+  "codex": {"status": "captured", "why": "Weft's own pane.exited only: no SessionEnd row.", "missing": "a session-end hook"},
+  "grok": {"status": "captured", "why": "SessionEnd (then a Stop reason shutdown), and Weft's own pane.exited."},
+  "antigravity": {"status": "captured", "why": "Weft's own pane.exited only: no SessionEnd hook.", "missing": "a session-end hook"}
+ },
+ "cases": [
+  {
+   "id": "exit/claude-code",
+   "harness": "claude-code",
+   "folder": "claude-code",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/session/claude/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T120422Z",
+     "weft": "e93f95d0d701d4c939629a429006483a28074eb3",
+     "fab7": "16fb1602c0dc9cd634b08725958d1686986f77da",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": false
+    },
+    "window_s": [399.3, 401.5],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 399342, "src": "weftd", "name": "agent.close", "line": 0},
+    {"t_ms": 399450, "src": "weftd", "name": "panes", "line": 1},
+    {"t_ms": 399452, "src": "weftd", "name": "agents", "line": 2},
+    {"t_ms": 399452, "src": "weftd", "name": "pane.exited", "line": 3},
+    {"t_ms": 401458, "src": "weftd", "name": "shutdown", "line": 4}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [],
+    "session_turn": [],
+    "delivery": {
+     "typed": 0,
+     "typed_at": [],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 0,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [],
+    "exited_at": [399452],
+    "session_after_pane": [
+     [399452, "ended", "turn_ended"]
+    ],
+    "note": "agent.close at 399.34 s; the pane list empties; session ended with turn_ended; pane.exited."
+   },
+   "contract": {
+    "delivery": "invalidate",
+    "attention": "clear",
+    "state": "ended",
+    "explicit_event": "SessionEnd; pane.exited",
+    "confirm_by": null,
+    "rows": ["Process exits or pane is replaced"],
+    "why": "Invalidate the session and any pending send authority; never retry an unconfirmed delivery; clear its pending actions."
+   }
+  },
+  {
+   "id": "exit/codex",
+   "harness": "codex",
+   "folder": "codex",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/session/codex/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T120422Z",
+     "weft": "e93f95d0d701d4c939629a429006483a28074eb3",
+     "fab7": "16fb1602c0dc9cd634b08725958d1686986f77da",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": false
+    },
+    "window_s": [233.4, 233.8],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 233455, "src": "weftd", "name": "agent.close", "line": 0},
+    {"t_ms": 233558, "src": "weftd", "name": "panes", "line": 1},
+    {"t_ms": 233573, "src": "weftd", "name": "pane.exited", "line": 2},
+    {"t_ms": 233672, "src": "weftd", "name": "agents", "line": 3}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [],
+    "session_turn": [],
+    "delivery": {
+     "typed": 0,
+     "typed_at": [],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 0,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [],
+    "exited_at": [233573],
+    "session_after_pane": [
+     [233672, "quiet", "turn_ended"]
+    ],
+    "note": "agent.close at 233.46 s; pane.exited at 233.57 s; its session shown quiet with turn_ended (no hook says it ended)."
+   },
+   "contract": {
+    "delivery": "invalidate",
+    "attention": "clear",
+    "state": "ended",
+    "explicit_event": "pane.exited",
+    "confirm_by": null,
+    "rows": ["Process exits or pane is replaced"],
+    "why": "Weft's own process exit is the event; Codex has no session-end hook."
+   }
+  },
+  {
+   "id": "exit/grok",
+   "harness": "grok",
+   "folder": "grok",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/session/grok/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T120422Z",
+     "weft": "e93f95d0d701d4c939629a429006483a28074eb3",
+     "fab7": "16fb1602c0dc9cd634b08725958d1686986f77da",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": false
+    },
+    "window_s": [151.2, 151.5],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 151279, "src": "weftd", "name": "agent.close", "line": 0},
+    {"t_ms": 151384, "src": "weftd", "name": "panes", "line": 1},
+    {"t_ms": 151386, "src": "weftd", "name": "pane.exited", "line": 2},
+    {"t_ms": 151448, "src": "weftd", "name": "agents", "line": 3}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [],
+    "session_turn": [],
+    "delivery": {
+     "typed": 0,
+     "typed_at": [],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 0,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [],
+    "exited_at": [151386],
+    "session_after_pane": [
+     [151448, "ended", "working"]
+    ],
+    "note": "agent.close at 151.28 s; pane.exited; its session shown ended but its turn still working (the interrupt never reached it)."
+   },
+   "contract": {
+    "delivery": "invalidate",
+    "attention": "clear",
+    "state": "ended",
+    "explicit_event": "SessionEnd; pane.exited",
+    "confirm_by": null,
+    "rows": ["Process exits or pane is replaced"],
+    "why": "Invalidate the session; a stale working turn on an ended session is not shown as working."
+   }
+  },
+  {
+   "id": "exit/antigravity",
+   "harness": "antigravity",
+   "folder": "antigravity",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/session/agy/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [53.9, 54.3],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 53973, "src": "weftd", "name": "agent.close", "line": 0},
+    {"t_ms": 54252, "src": "weftd", "name": "panes", "line": 1},
+    {"t_ms": 54253, "src": "weftd", "name": "agents", "line": 2},
+    {"t_ms": 54254, "src": "weftd", "name": "pane.exited", "line": 3}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [],
+    "session_turn": [],
+    "delivery": {
+     "typed": 0,
+     "typed_at": [],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 0,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [],
+    "exited_at": [54254],
+    "session_after_pane": [
+     [54253, "ended", "working"]
+    ],
+    "note": "agent.close at 53.97 s; its session shown ended with turn still working; pane.exited."
+   },
+   "contract": {
+    "delivery": "invalidate",
+    "attention": "clear",
+    "state": "ended",
+    "explicit_event": "pane.exited",
+    "confirm_by": null,
+    "rows": ["Process exits or pane is replaced"],
+    "why": "Weft's own process exit is the event; Antigravity sends no session-end hook."
+   }
+  },
+  {
+   "id": "exit/claude-code-after-stop",
+   "harness": "claude-code",
+   "folder": "claude-code-after-stop",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/native-life/claude/sample-2",
+    "status": "VALID",
+    "tier": "e2e",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [186.4, 187.0],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"hook": "hooks.jsonl", "weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 186420, "src": "weftd", "name": "injected", "line": 0},
+    {"t_ms": 186481, "src": "hook", "name": "UserPromptSubmit", "line": 0},
+    {"t_ms": 186530, "src": "weftd", "name": "agents", "line": 1},
+    {"t_ms": 186700, "src": "weftd", "name": "weave.state", "line": 2},
+    {"t_ms": 186830, "src": "weftd", "name": "weave", "line": 3},
+    {"t_ms": 186858, "src": "weftd", "name": "ans:weave", "line": 4},
+    {"t_ms": 186859, "src": "weftd", "name": "shutdown", "line": 5},
+    {"t_ms": 186916, "src": "hook", "name": "SessionEnd", "line": 1}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [186530, "working"]
+    ],
+    "session_turn": [
+     [186530, "working"]
+    ],
+    "delivery": {
+     "typed": 1,
+     "typed_at": [186420],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [
+     [
+      186700,
+      ["reported", "reported", "stopped", "sending"]
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "A prompt typed at 186.42 s, UserPromptSubmit at 186.48 s; the team stops and weftd shuts down at 186.86 s; SessionEnd (reason other) at 186.92 s, after weftd left."
+   },
+   "contract": {
+    "delivery": "invalidate",
+    "attention": "clear",
+    "state": "ended",
+    "explicit_event": "SessionEnd",
+    "confirm_by": null,
+    "rows": ["Process exits or pane is replaced"],
+    "why": "The send in flight at the stop is never retried; a hook after the stop changes nothing."
+   }
+  },
+  {
+   "id": "exit/grok-after-stop",
+   "harness": "grok",
+   "folder": "grok-after-stop",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/native-life/grok/sample-1",
+    "status": "VALID",
+    "tier": "e2e",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [188.9, 189.3],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"hook": "hooks.jsonl", "weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 188945, "src": "weftd", "name": "weave", "line": 0},
+    {"t_ms": 188953, "src": "weftd", "name": "weave.state", "line": 1},
+    {"t_ms": 188953, "src": "weftd", "name": "ans:weave", "line": 2},
+    {"t_ms": 188953, "src": "weftd", "name": "shutdown", "line": 3},
+    {"t_ms": 189087, "src": "hook", "name": "UserPromptSubmit", "line": 0},
+    {"t_ms": 189198, "src": "hook", "name": "Stop", "line": 1},
+    {"t_ms": 189206, "src": "hook", "name": "SessionEnd", "line": 2}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [],
+    "session_turn": [],
+    "delivery": {
+     "typed": 0,
+     "typed_at": [],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 0,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [
+     [
+      188953,
+      ["reported", "reported", "stopped", "sending"]
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "weftd shuts down at 188.95 s; then a lead UserPromptSubmit at 189.09 s, Stop reason shutdown at 189.20 s and SessionEnd at 189.21 s."
+   },
+   "contract": {
+    "delivery": "invalidate",
+    "attention": "clear",
+    "state": "ended",
+    "explicit_event": "SessionEnd",
+    "confirm_by": null,
+    "rows": ["Process exits or pane is replaced"],
+    "why": "Late hooks from a pane being replaced are stale: they neither restart work nor authorize a send."
+   }
+  }
+ ]
+}

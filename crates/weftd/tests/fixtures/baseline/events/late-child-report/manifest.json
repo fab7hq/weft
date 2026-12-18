@@ -1,0 +1,357 @@
+{
+ "schema": "weft.baseline.events/1",
+ "sequence": "late-child-report",
+ "what": "A native subagent reports after its lead's turn ended.",
+ "contract_rows": ["Start, activity or pending delivery", "Turn ends or the reply contains a question"],
+ "harnesses": {
+  "claude-code": {"status": "captured", "why": "SubagentStop (agent_id) after the lead's TurnComplete; Claude Code then starts a lead turn of its own."},
+  "codex": {"status": "captured", "why": "SubagentStop (agent_id) after the lead's Stop; no lead turn follows."},
+  "grok": {"status": "captured", "why": "SubagentStop in the subagent's own session after the lead's Stop; Grok then starts a lead turn of its own."},
+  "antigravity": {"status": "captured", "why": "The subagent's Stop (its own conversationId) after the lead's Stop; its send_message wakes the lead first."}
+ },
+ "cases": [
+  {
+   "id": "late-child-report/claude-code",
+   "harness": "claude-code",
+   "folder": "claude-code",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/native-life/claude/sample-2",
+    "status": "VALID",
+    "tier": "e2e",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [133.5, 141.7],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"hook": "hooks.jsonl", "weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 133548, "src": "hook", "name": "PostToolUse", "line": 0},
+    {"t_ms": 133614, "src": "weftd", "name": "weave.state", "line": 0},
+    {"t_ms": 135010, "src": "hook", "name": "PreToolUse", "line": 1},
+    {"t_ms": 135047, "src": "hook", "name": "SubagentStart", "line": 2},
+    {"t_ms": 135049, "src": "hook", "name": "PostToolUse", "line": 3},
+    {"t_ms": 135063, "src": "weftd", "name": "weave.state", "line": 1},
+    {"t_ms": 136782, "src": "hook", "name": "TurnComplete", "line": 4},
+    {"t_ms": 136882, "src": "weftd", "name": "agents", "line": 2},
+    {"t_ms": 136935, "src": "hook", "name": "PostToolUse", "line": 5},
+    {"t_ms": 139514, "src": "hook", "name": "PostToolUse", "line": 6},
+    {"t_ms": 141436, "src": "hook", "name": "SubagentStop", "line": 7},
+    {"t_ms": 141498, "src": "hook", "name": "UserPromptSubmit", "line": 8},
+    {"t_ms": 141510, "src": "weftd", "name": "agents", "line": 3},
+    {"t_ms": 141622, "src": "weftd", "name": "weave.state", "line": 4}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [136882, "turn_ended"],
+     [141510, "working"]
+    ],
+    "session_turn": [
+     [136882, "turn_ended"],
+     [141510, "working"]
+    ],
+    "delivery": {
+     "typed": 0,
+     "typed_at": [],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 0,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [
+     [
+      133614,
+      ["sending"]
+     ],
+     [
+      135063,
+      ["delivered"]
+     ],
+     [
+      141622,
+      ["reported"]
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Spawn at 135.01 s; lead TurnComplete at 136.78 s, turn_ended; the subagent's own hooks keep the lead turn_ended; SubagentStop at 141.44 s, step reported; Claude Code's own UserPromptSubmit at 141.50 s turns the lead working."
+   },
+   "contract": {
+    "delivery": "none",
+    "attention": "none",
+    "state": "lead turn ended; the child's report attributed to its step once",
+    "explicit_event": "SubagentStop (agent_id)",
+    "confirm_by": null,
+    "rows": ["Start, activity or pending delivery", "Turn ends or the reply contains a question"],
+    "why": "A child event cannot change the lead's readiness. The lead's own later prompt is its own event."
+   }
+  },
+  {
+   "id": "late-child-report/codex",
+   "harness": "codex",
+   "folder": "codex",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/native-life/codex/rounds/2026-12-18T090310874Z/sample-1",
+    "status": "INCONCLUSIVE",
+    "tier": "e2e",
+    "revision": {
+     "candidate": "20261215T120422Z",
+     "weft": "e93f95d0d701d4c939629a429006483a28074eb3",
+     "fab7": "16fb1602c0dc9cd634b08725958d1686986f77da",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": false
+    },
+    "window_s": [138.0, 156.5],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"hook": "hooks.jsonl", "weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 138191, "src": "hook", "name": "PreToolUse", "line": 0},
+    {"t_ms": 138360, "src": "hook", "name": "PostToolUse", "line": 1},
+    {"t_ms": 138371, "src": "weftd", "name": "weave.state", "line": 0},
+    {"t_ms": 138812, "src": "hook", "name": "SubagentStart", "line": 2},
+    {"t_ms": 138851, "src": "weftd", "name": "weave.state", "line": 1},
+    {"t_ms": 141353, "src": "hook", "name": "PostToolUse", "line": 3},
+    {"t_ms": 146265, "src": "hook", "name": "PostToolUse", "line": 4},
+    {"t_ms": 149877, "src": "hook", "name": "PostToolUse", "line": 5},
+    {"t_ms": 152879, "src": "hook", "name": "Stop", "line": 6},
+    {"t_ms": 152959, "src": "weftd", "name": "agents", "line": 2},
+    {"t_ms": 153612, "src": "hook", "name": "PostToolUse", "line": 7},
+    {"t_ms": 156190, "src": "hook", "name": "SubagentStop", "line": 8},
+    {"t_ms": 156432, "src": "weftd", "name": "weave.state", "line": 3}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [152959, "turn_ended"]
+    ],
+    "session_turn": [
+     [152959, "turn_ended"]
+    ],
+    "delivery": {
+     "typed": 0,
+     "typed_at": [],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 0,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [
+     [
+      138371,
+      ["delivered"]
+     ],
+     [
+      156432,
+      ["reported"]
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Spawn at 138.19 s; lead Stop at 152.88 s, turn_ended; a subagent PostToolUse at 153.61 s changes nothing; SubagentStop at 156.19 s, step reported; the lead stays turn_ended."
+   },
+   "contract": {
+    "delivery": "none",
+    "attention": "none",
+    "state": "lead turn ended; the child's report attributed to its step once",
+    "explicit_event": "SubagentStop (agent_id)",
+    "confirm_by": null,
+    "rows": ["Start, activity or pending delivery", "Turn ends or the reply contains a question"],
+    "why": "A child event cannot change the lead's readiness."
+   },
+   "revision_note": "Candidate 20261215T120422Z (weft e93f95d0), a lane held for the baseline: 8602bc0 differs from it only by one test in weft-core signal.rs."
+  },
+  {
+   "id": "late-child-report/grok",
+   "harness": "grok",
+   "folder": "grok",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/native-life/grok/sample-1",
+    "status": "VALID",
+    "tier": "e2e",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [130.9, 141.5],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"hook": "hooks.jsonl", "weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 130992, "src": "hook", "name": "PostToolUse", "line": 0},
+    {"t_ms": 131002, "src": "weftd", "name": "weave.state", "line": 0},
+    {"t_ms": 132718, "src": "hook", "name": "PreToolUse", "line": 1},
+    {"t_ms": 132754, "src": "weftd", "name": "weave.state", "line": 1},
+    {"t_ms": 132760, "src": "hook", "name": "SubagentStart", "line": 2},
+    {"t_ms": 132778, "src": "weftd", "name": "weave.state", "line": 2},
+    {"t_ms": 132790, "src": "hook", "name": "PostToolUse", "line": 3},
+    {"t_ms": 132945, "src": "hook", "name": "UserPromptSubmit", "line": 4},
+    {"t_ms": 134574, "src": "hook", "name": "PostToolUse", "line": 5},
+    {"t_ms": 135926, "src": "hook", "name": "Stop", "line": 6},
+    {"t_ms": 136081, "src": "weftd", "name": "agents", "line": 3},
+    {"t_ms": 137373, "src": "hook", "name": "PostToolUse", "line": 7},
+    {"t_ms": 141066, "src": "hook", "name": "SubagentStop", "line": 8},
+    {"t_ms": 141270, "src": "weftd", "name": "weave.state", "line": 4},
+    {"t_ms": 141302, "src": "hook", "name": "SessionEnd", "line": 9},
+    {"t_ms": 141428, "src": "hook", "name": "UserPromptSubmit", "line": 10},
+    {"t_ms": 141448, "src": "weftd", "name": "agents", "line": 5}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [136081, "turn_ended"],
+     [141448, "working"]
+    ],
+    "session_turn": [
+     [136081, "turn_ended"],
+     [141448, "working"]
+    ],
+    "delivery": {
+     "typed": 0,
+     "typed_at": [],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 0,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [
+     [
+      131002,
+      ["sending"]
+     ],
+     [
+      132754,
+      ["delivered"]
+     ],
+     [
+      141270,
+      ["reported"]
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Spawn at 132.72 s; lead Stop at 135.93 s, turn_ended; the subagent's hooks in its own session; SubagentStop at 141.07 s and its SessionEnd; Grok's own UserPromptSubmit for the lead at 141.43 s turns it working."
+   },
+   "contract": {
+    "delivery": "none",
+    "attention": "none",
+    "state": "lead turn ended; the child's report attributed to its step once",
+    "explicit_event": "SubagentStop (subagentType)",
+    "confirm_by": null,
+    "rows": ["Start, activity or pending delivery", "Turn ends or the reply contains a question"],
+    "why": "A child event cannot change the lead's readiness; the child's SessionEnd ends the child, not the pane."
+   }
+  },
+  {
+   "id": "late-child-report/antigravity",
+   "harness": "antigravity",
+   "folder": "antigravity",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/native-life/agy/sample-2",
+    "status": "VALID",
+    "tier": "e2e",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [132.4, 144.0],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"hook": "hooks.jsonl", "weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 132483, "src": "hook", "name": "PreToolUse", "line": 0},
+    {"t_ms": 132546, "src": "hook", "name": "PostToolUse", "line": 1},
+    {"t_ms": 132560, "src": "weftd", "name": "weave.state", "line": 0},
+    {"t_ms": 132581, "src": "hook", "name": "SessionStart", "line": 2},
+    {"t_ms": 132594, "src": "hook", "name": "PreInvocation", "line": 3},
+    {"t_ms": 132618, "src": "hook", "name": "PreInvocation", "line": 4},
+    {"t_ms": 133893, "src": "hook", "name": "PreInvocation", "line": 5},
+    {"t_ms": 135012, "src": "hook", "name": "Stop", "line": 6},
+    {"t_ms": 135138, "src": "weftd", "name": "agents", "line": 1},
+    {"t_ms": 135263, "src": "hook", "name": "PreInvocation", "line": 7},
+    {"t_ms": 137531, "src": "hook", "name": "PreInvocation", "line": 8},
+    {"t_ms": 140683, "src": "hook", "name": "PostToolUse", "line": 9},
+    {"t_ms": 140740, "src": "hook", "name": "PreInvocation", "line": 10},
+    {"t_ms": 140743, "src": "hook", "name": "PreInvocation", "line": 11},
+    {"t_ms": 140753, "src": "weftd", "name": "agents", "line": 2},
+    {"t_ms": 142018, "src": "hook", "name": "PreInvocation", "line": 12},
+    {"t_ms": 142148, "src": "weftd", "name": "weave.state", "line": 3},
+    {"t_ms": 142523, "src": "hook", "name": "Stop", "line": 13},
+    {"t_ms": 142648, "src": "weftd", "name": "weave.state", "line": 4},
+    {"t_ms": 143943, "src": "hook", "name": "Stop", "line": 14}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [135138, "turn_ended"],
+     [140753, "working"]
+    ],
+    "session_turn": [
+     [135138, "turn_ended"],
+     [140753, "working"]
+    ],
+    "delivery": {
+     "typed": 0,
+     "typed_at": [],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 0,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [
+     [
+      132560,
+      ["delivered"]
+     ],
+     [
+      142648,
+      ["reported"]
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Spawn at 132.48 s and the child's SessionStart at 132.58 s (no change to the lead); lead Stop at 135.01 s, turn_ended; the child's send_message at 140.68 s; the lead's PreInvocation at 140.74 s, working; the child's Stop at 142.52 s; the lead's Stop at 143.94 s."
+   },
+   "contract": {
+    "delivery": "none",
+    "attention": "none",
+    "state": "lead turn ended, then its own turn; the child's report from send_message",
+    "explicit_event": "PostToolUse send_message, the child's Stop",
+    "confirm_by": null,
+    "rows": ["Start, activity or pending delivery", "Turn ends or the reply contains a question"],
+    "why": "A child's SessionStart or Stop cannot change the lead's readiness; its report is the send_message it declared."
+   }
+  }
+ ]
+}

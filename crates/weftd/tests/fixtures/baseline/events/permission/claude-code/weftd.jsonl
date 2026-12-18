@@ -1,0 +1,4 @@
+{"data": {"cards": [], "items": {"ask_01M9NT93ZNQ9S35S008BCWHXD0": [{"agent": "finder", "state": "delivered"}]}, "lead": {"pane": 0, "received": true}, "queued": [], "weave": "native"}, "event": "weave.state", "t_ms": 139401}
+{"data": {"folder": "/runs/weft-native-own-q12/claude/sample-1/workspace", "name": "native", "pane": null, "token": null, "verb": "stop"}, "event": "weave", "t_ms": 141764}
+{"data": {"stopped": false, "stopping": true, "weave": "native"}, "event": "ans:weave", "t_ms": 141778}
+{"data": {}, "event": "shutdown", "t_ms": 141778}

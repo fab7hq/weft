@@ -1,0 +1,16 @@
+{"data": {"folder": "/runs/mixed-team/claude/sample-1/workspace", "name": "mixed", "pane": null, "token": null, "verb": "start"}, "event": "weave", "t_ms": 753}
+{"data": {"harness": "claude-code", "pane": 0, "spec": "claude", "turbo": false}, "event": "pane.added", "t_ms": 837}
+{"data": {"lead": 0, "weave": "mixed"}, "event": "ans:weave", "t_ms": 2645}
+{"data": {"cards": [], "items": {}, "lead": {"pane": 0, "received": false}, "queued": [], "weave": "mixed"}, "event": "weave.state", "t_ms": 3052}
+{"data": {"panes": [{"pane": 0, "steps": [["step.starting", "done"], ["step.waiting_ready", "now"], ["step.typing_prompt", "next"], ["step.waiting_received", "next"]]}]}, "event": "panes.opening", "t_ms": 3070}
+{"data": {"changed": [{"asked": false, "harness": "claude-code", "id": "", "pane": 0, "state": "running", "turn": null}], "gone": [], "panes": [null]}, "event": "agents", "t_ms": 3079}
+{"data": {"changed": [{"asked": false, "harness": "claude-code", "id": "8dc0ea56-4335-4d08-8828-47342f3e58e8", "pane": 0, "state": "running", "turn": "ready"}], "gone": ["claude-code/pane 0"], "panes": ["ready"]}, "event": "agents", "t_ms": 5612}
+{"data": {"panes": [{"pane": 0, "steps": [["step.starting", "done"], ["step.waiting_ready", "done"], ["step.typing_prompt", "now"], ["step.waiting_received", "next"]]}]}, "event": "panes.opening", "t_ms": 5708}
+{"data": {"pane": 0, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 7091}
+{"data": {"panes": [{"pane": 0, "steps": [["step.starting", "done"], ["step.waiting_ready", "done"], ["step.typing_prompt", "done"], ["step.waiting_received", "now"]]}]}, "event": "panes.opening", "t_ms": 7216}
+{"data": {"panes": [{"pane": 0, "steps": [["step.starting", "done"], ["step.waiting_ready", "done"], ["step.typing_prompt", "done"], ["step.waiting_received", "now"]]}]}, "event": "panes.opening", "t_ms": 17313}
+{"data": {"changed": [], "gone": [], "panes": ["waiting"]}, "event": "agents", "t_ms": 17327}
+{"data": {"cards": [{"agent": "lead", "kind": "asks_you", "pane": 0}], "items": {}, "lead": {"pane": 0, "received": false}, "queued": [], "weave": "mixed"}, "event": "weave.state", "t_ms": 17525}
+{"data": {"folder": "/runs/mixed-team/claude/sample-1/workspace", "name": "mixed", "pane": null, "token": null, "verb": "stop"}, "event": "weave", "t_ms": 900782}
+{"data": {"stopped": false, "stopping": true, "weave": "mixed"}, "event": "ans:weave", "t_ms": 900794}
+{"data": {}, "event": "shutdown", "t_ms": 900794}

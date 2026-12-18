@@ -1,0 +1,20 @@
+{
+ "units_same": true,
+ "weaves_same": {
+  "panes": true,
+  "native": true,
+  "active": true
+ },
+ "changed": {
+  "ws": [
+   {
+    "file": ".fab7/weft/panes.json",
+    "was": "there",
+    "now": "there",
+    "before": "{\n  \"panes\": [\n    {\n      \"pane\": 0,\n      \"harness\": \"claude-code\",\n      \"spec\": \"claude\",\n      \"at\": 1797599771318,\n      \"session\": {\n        \"session\": \"339b18ca-4d7c-4abf-8b1e-95578626e587\",\n        \"how\": \"signalled\"\n      }\n    }\n  ]\n}\n",
+    "after": "{\n  \"panes\": []\n}\n"
+   }
+  ],
+  "home": []
+ }
+}

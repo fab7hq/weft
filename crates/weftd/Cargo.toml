@@ -25,3 +25,4 @@ weft-term = { path = "../weft-term" }
 [dev-dependencies]
 weft-core = { path = "../weft-core", features = ["fixtures"] }
 tempfile = "3"
+sha2 = "0.11.0"

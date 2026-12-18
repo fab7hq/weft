@@ -1,0 +1,168 @@
+{
+ "schema": "weft.baseline.events/1",
+ "sequence": "question",
+ "what": "The agent asks its person through the harness's own question tool, and the person answers in the pane.",
+ "contract_rows": ["Explicit permission, question, sign-in request or team action awaiting a person", "Turn ends or the reply contains a question"],
+ "harnesses": {
+  "claude-code": {"status": "captured", "why": "PreToolUse AskUserQuestion."},
+  "codex": {"status": "not_captured", "why": "Rows exist (PreToolUse request_user_input, server waitingOnUserInput, async questions in the transcript); no baseline sample asks one."},
+  "grok": {"status": "captured", "why": "PreToolUse ask_user_question (question-and-plan, whose plan approval never came: a local-model limit)."},
+  "antigravity": {"status": "not_captured", "why": "Row exists (PreToolUse, registered for ask_question); ask-and-judge/agy/sample-3 shows one unattributed `waiting` with no payload kept."}
+ },
+ "cases": [
+  {
+   "id": "question/claude-code",
+   "harness": "claude-code",
+   "folder": "claude-code",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/session/claude/sample-1",
+    "status": "VALID",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T120422Z",
+     "weft": "e93f95d0d701d4c939629a429006483a28074eb3",
+     "fab7": "16fb1602c0dc9cd634b08725958d1686986f77da",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": false
+    },
+    "window_s": [183.3, 396.4],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl", "receipt": "receipts.jsonl"},
+   "events": [
+    {"t_ms": 183459, "src": "weftd", "name": "injected", "line": 0},
+    {"t_ms": 183497, "src": "receipt", "name": "working", "line": 0},
+    {"t_ms": 183497, "src": "weftd", "name": "agents", "line": 1},
+    {"t_ms": 243852, "src": "receipt", "name": "turn_ended", "line": 1},
+    {"t_ms": 243853, "src": "weftd", "name": "agents", "line": 2},
+    {"t_ms": 294295, "src": "receipt", "name": "waiting", "line": 2},
+    {"t_ms": 294305, "src": "weftd", "name": "agents", "line": 3},
+    {"t_ms": 369384, "src": "weftd", "name": "pane.input", "line": 4},
+    {"t_ms": 369438, "src": "receipt", "name": "working", "line": 3},
+    {"t_ms": 369439, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 396309, "src": "receipt", "name": "turn_ended", "line": 4},
+    {"t_ms": 396310, "src": "weftd", "name": "agents", "line": 6}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [183497, "working"],
+     [243853, "turn_ended"],
+     [294305, "waiting"],
+     [369439, "working"],
+     [396310, "turn_ended"]
+    ],
+    "session_turn": [
+     [183497, "working"],
+     [243853, "turn_ended"],
+     [294305, "waiting"],
+     [369439, "working"],
+     [396310, "turn_ended"]
+    ],
+    "delivery": {
+     "typed": 1,
+     "typed_at": [183459],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": true,
+     "first_at": 294305,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Question prompt typed at 183.46 s (queued behind the long prompt; working). turn_ended at 243.85 s, then the queued question started with no hook; waiting at 294.31 s (AskUserQuestion); Enter at 369.38 s; working at 369.44 s; turn_ended at 396.31 s."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "needs_you",
+    "state": "needs you from the question until its answer",
+    "explicit_event": "PreToolUse AskUserQuestion",
+    "confirm_by": null,
+    "rows": ["Explicit permission, question, sign-in request or team action awaiting a person", "Turn ends or the reply contains a question"],
+    "why": "Explicit question: Needs You with its reason and source, once; cleared by the matching resolution (the next working event). Nothing typed while it asks."
+   }
+  },
+  {
+   "id": "question/grok",
+   "harness": "grok",
+   "folder": "grok",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/question-and-plan/grok/sample-1",
+    "status": "INCONCLUSIVE",
+    "tier": "local",
+    "revision": {
+     "candidate": "20261215T120422Z",
+     "weft": "e93f95d0d701d4c939629a429006483a28074eb3",
+     "fab7": "16fb1602c0dc9cd634b08725958d1686986f77da",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": false
+    },
+    "window_s": [26.2, 124.5],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"weftd": "weftd.jsonl", "receipt": "receipts.jsonl"},
+   "events": [
+    {"t_ms": 26313, "src": "weftd", "name": "stage", "line": 0},
+    {"t_ms": 26317, "src": "weftd", "name": "pending.added", "line": 1},
+    {"t_ms": 26317, "src": "weftd", "name": "pending.resolve", "line": 2},
+    {"t_ms": 26319, "src": "weftd", "name": "pending.resolved", "line": 3},
+    {"t_ms": 26820, "src": "weftd", "name": "injected", "line": 4},
+    {"t_ms": 26939, "src": "receipt", "name": "working", "line": 0},
+    {"t_ms": 26939, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 54881, "src": "receipt", "name": "waiting", "line": 1},
+    {"t_ms": 54892, "src": "weftd", "name": "agents", "line": 6},
+    {"t_ms": 57123, "src": "weftd", "name": "pane.input", "line": 7},
+    {"t_ms": 57206, "src": "receipt", "name": "working", "line": 2},
+    {"t_ms": 57207, "src": "weftd", "name": "agents", "line": 8},
+    {"t_ms": 124412, "src": "receipt", "name": "turn_ended", "line": 3},
+    {"t_ms": 124412, "src": "weftd", "name": "agents", "line": 9}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [26939, "working"],
+     [54892, "waiting"],
+     [57207, "working"],
+     [124412, "turn_ended"]
+    ],
+    "session_turn": [
+     [26939, "working"],
+     [54892, "waiting"],
+     [57207, "working"],
+     [124412, "turn_ended"]
+    ],
+    "delivery": {
+     "typed": 1,
+     "typed_at": [26820],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": true,
+     "first_at": 54892,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Question prompt typed at 26.82 s; working; waiting at 54.89 s; Enter at 57.12 s; working at 57.21 s; turn_ended at 124.41 s."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "needs_you",
+    "state": "needs you from the question until its answer",
+    "explicit_event": "PreToolUse ask_user_question",
+    "confirm_by": null,
+    "rows": ["Explicit permission, question, sign-in request or team action awaiting a person", "Turn ends or the reply contains a question"],
+    "why": "Explicit question: Needs You once, cleared by the matching resolution."
+   }
+  }
+ ]
+}

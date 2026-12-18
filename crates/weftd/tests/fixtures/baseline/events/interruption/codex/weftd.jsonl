@@ -1,0 +1,8 @@
+{"data": {"bytes": "<104 b64>", "how": {"kind": "whole"}, "pane": 0, "what": "hostlab", "why": "hostlab"}, "event": "stage", "t_ms": 227416}
+{"data": {"go": null, "id": "pnd_4", "pane": 0, "payload_text": "Write the numbers from one to fifty in words, one per line, and nothing else.", "sends": null, "what": "hostlab", "why": "hostlab"}, "event": "pending.added", "t_ms": 227417}
+{"data": {"force": true, "pending": "pnd_4", "yes": true}, "event": "pending.resolve", "t_ms": 227419}
+{"data": {"id": "pnd_4", "yes": true}, "event": "pending.resolved", "t_ms": 227421}
+{"data": {"pane": 0, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 227922}
+{"data": {"changed": [{"asked": false, "harness": "codex", "id": "01a279ab-0b2f-7492-854d-56bf6e717b14", "pane": 0, "state": "running", "turn": "working"}], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 227976}
+{"data": {"bytes": "Gw==", "bytes_text": "'\\x1b'", "pane": 0}, "event": "pane.input", "t_ms": 230178}
+{"data": {"changed": [{"asked": false, "harness": "codex", "id": "01a279ab-0b2f-7492-854d-56bf6e717b14", "pane": 0, "state": "running", "turn": "turn_ended"}], "gone": [], "panes": ["turn_ended"]}, "event": "agents", "t_ms": 230216}

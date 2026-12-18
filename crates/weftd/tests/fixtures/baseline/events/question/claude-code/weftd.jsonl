@@ -1,0 +1,7 @@
+{"data": {"pane": 0, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 183459}
+{"data": {"changed": [{"asked": false, "harness": "claude-code", "id": "fba3a04b-489b-4ef7-bdae-800f9bedfea9", "pane": 0, "state": "running", "turn": "working"}], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 183497}
+{"data": {"changed": [{"asked": false, "harness": "claude-code", "id": "fba3a04b-489b-4ef7-bdae-800f9bedfea9", "pane": 0, "state": "running", "turn": "turn_ended"}], "gone": [], "panes": ["turn_ended"]}, "event": "agents", "t_ms": 243853}
+{"data": {"changed": [{"asked": false, "harness": "claude-code", "id": "fba3a04b-489b-4ef7-bdae-800f9bedfea9", "pane": 0, "state": "running", "turn": "waiting"}], "gone": [], "panes": ["waiting"]}, "event": "agents", "t_ms": 294305}
+{"data": {"bytes": "DQ==", "bytes_text": "'\\r'", "pane": 0}, "event": "pane.input", "t_ms": 369384}
+{"data": {"changed": [{"asked": false, "harness": "claude-code", "id": "fba3a04b-489b-4ef7-bdae-800f9bedfea9", "pane": 0, "state": "running", "turn": "working"}], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 369439}
+{"data": {"changed": [{"asked": false, "harness": "claude-code", "id": "fba3a04b-489b-4ef7-bdae-800f9bedfea9", "pane": 0, "state": "running", "turn": "turn_ended"}], "gone": [], "panes": ["turn_ended"]}, "event": "agents", "t_ms": 396310}

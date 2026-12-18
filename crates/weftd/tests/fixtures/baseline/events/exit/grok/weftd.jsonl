@@ -1,0 +1,4 @@
+{"data": {"pane": 0}, "event": "agent.close", "t_ms": 151279}
+{"data": {"panes": []}, "event": "panes", "t_ms": 151384}
+{"data": {"pane": 0}, "event": "pane.exited", "t_ms": 151386}
+{"data": {"changed": [{"asked": false, "harness": "grok", "id": "01a279b0-e7b2-7493-bd53-68e4032f8cb3", "pane": null, "state": "ended", "turn": "working"}], "gone": [], "panes": []}, "event": "agents", "t_ms": 151448}

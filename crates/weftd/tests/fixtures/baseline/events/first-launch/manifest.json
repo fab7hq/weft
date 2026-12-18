@@ -1,0 +1,414 @@
+{
+ "schema": "weft.baseline.events/1",
+ "sequence": "first-launch",
+ "what": "Weft starts an agent and types its first prompt once the agent may take it.",
+ "contract_rows": ["Pane started, reattached, source disconnected or only stale evidence exists", "Harness reports ready for the current session", "Start, activity or pending delivery"],
+ "harnesses": {
+  "claude-code": {"status": "captured", "why": "SessionStart (source startup) before the prompt; UserPromptSubmit is the receipt."},
+  "codex": {"status": "captured", "why": "No SessionStart row: ready comes from its server (listen thread/started). In native-life/codex/sample-1 it came 2.7 s after Weft typed."},
+  "grok": {"status": "captured", "why": "SessionStart (source new) before the prompt; UserPromptSubmit is the receipt."},
+  "antigravity": {"status": "unavailable", "why": "No hook before the first prompt: SessionStart fires once a session is up, after the first prompt is typed. The pane read ready from its screen alone.", "missing": "a ready event before input"}
+ },
+ "cases": [
+  {
+   "id": "first-launch/claude-code",
+   "harness": "claude-code",
+   "folder": "claude-code",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/native-life/claude/sample-2",
+    "status": "VALID",
+    "tier": "e2e",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [0, 2.7],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"hook": "hooks.jsonl", "weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 25, "src": "weftd", "name": "weave", "line": 0},
+    {"t_ms": 32, "src": "weftd", "name": "pane.added", "line": 1},
+    {"t_ms": 36, "src": "weftd", "name": "ans:weave", "line": 2},
+    {"t_ms": 157, "src": "weftd", "name": "weave.state", "line": 3},
+    {"t_ms": 158, "src": "weftd", "name": "panes.opening", "line": 4},
+    {"t_ms": 158, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 244, "src": "hook", "name": "SessionStart", "line": 0},
+    {"t_ms": 253, "src": "weftd", "name": "agents", "line": 6},
+    {"t_ms": 1909, "src": "weftd", "name": "panes.opening", "line": 7},
+    {"t_ms": 2407, "src": "weftd", "name": "injected", "line": 8},
+    {"t_ms": 2409, "src": "weftd", "name": "panes.opening", "line": 9},
+    {"t_ms": 2427, "src": "hook", "name": "UserPromptSubmit", "line": 1},
+    {"t_ms": 2433, "src": "weftd", "name": "panes.opening", "line": 10},
+    {"t_ms": 2433, "src": "weftd", "name": "agents", "line": 11},
+    {"t_ms": 2659, "src": "weftd", "name": "weave.state", "line": 12}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [158, null],
+     [253, "ready"],
+     [2433, "working"]
+    ],
+    "session_turn": [
+     [253, "ready"],
+     [2433, "working"]
+    ],
+    "delivery": {
+     "typed": 1,
+     "typed_at": [2407],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [
+     [
+      157,
+      []
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "SessionStart at 0.24 s; ready shown; typed at 2.41 s; UserPromptSubmit at 2.43 s; working."
+   },
+   "contract": {
+    "delivery": "allow_once_if_verified",
+    "attention": "none",
+    "state": "unknown until SessionStart, then ready",
+    "explicit_event": "SessionStart",
+    "confirm_by": "UserPromptSubmit",
+    "rows": ["Pane started, reattached, source disconnected or only stale evidence exists", "Harness reports ready for the current session", "Start, activity or pending delivery"],
+    "why": "SessionStart is current and attributable, but Claude Code can still show a dialog after it (see ready-then-dialog): deliver once only where the profile verifies it as input readiness, else hold."
+   }
+  },
+  {
+   "id": "first-launch/codex",
+   "harness": "codex",
+   "folder": "codex",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/mixed-team/codex/sample-1",
+    "status": "VALID",
+    "tier": "e2e",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [0, 6.0],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"hook": "hooks.jsonl", "weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 49, "src": "weftd", "name": "weave", "line": 0},
+    {"t_ms": 60, "src": "weftd", "name": "pane.added", "line": 1},
+    {"t_ms": 74, "src": "weftd", "name": "ans:weave", "line": 2},
+    {"t_ms": 155, "src": "weftd", "name": "weave.state", "line": 3},
+    {"t_ms": 157, "src": "weftd", "name": "panes.opening", "line": 4},
+    {"t_ms": 160, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 3943, "src": "weftd", "name": "agents", "line": 6},
+    {"t_ms": 5158, "src": "weftd", "name": "panes.opening", "line": 7},
+    {"t_ms": 5643, "src": "weftd", "name": "injected", "line": 8},
+    {"t_ms": 5657, "src": "weftd", "name": "panes.opening", "line": 9},
+    {"t_ms": 5754, "src": "weftd", "name": "panes.opening", "line": 10},
+    {"t_ms": 5757, "src": "weftd", "name": "agents", "line": 11},
+    {"t_ms": 5791, "src": "hook", "name": "UserPromptSubmit", "line": 0},
+    {"t_ms": 5918, "src": "weftd", "name": "weave.state", "line": 12}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [160, null],
+     [3943, "ready"],
+     [5757, "working"]
+    ],
+    "session_turn": [
+     [3943, "ready"],
+     [5757, "working"]
+    ],
+    "delivery": {
+     "typed": 1,
+     "typed_at": [5643],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [
+     [
+      155,
+      []
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Ready from its server at 3.94 s; typed at 5.64 s; UserPromptSubmit at 5.79 s."
+   },
+   "contract": {
+    "delivery": "allow_once_if_verified",
+    "attention": "none",
+    "state": "unknown until thread/started, then ready",
+    "explicit_event": "listen thread/started",
+    "confirm_by": "UserPromptSubmit",
+    "rows": ["Pane started, reattached, source disconnected or only stale evidence exists", "Harness reports ready for the current session", "Start, activity or pending delivery"],
+    "why": "Codex has no SessionStart row; its server's thread/started is the ready signal."
+   }
+  },
+  {
+   "id": "first-launch/codex-typed-before-ready",
+   "harness": "codex",
+   "folder": "codex-typed-before-ready",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/native-life/codex/sample-1",
+    "status": "VALID",
+    "tier": "e2e",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [0, 26.5],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"hook": "hooks.jsonl", "weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 353, "src": "weftd", "name": "weave", "line": 0},
+    {"t_ms": 402, "src": "weftd", "name": "pane.added", "line": 1},
+    {"t_ms": 452, "src": "weftd", "name": "ans:weave", "line": 2},
+    {"t_ms": 522, "src": "weftd", "name": "weave.state", "line": 3},
+    {"t_ms": 525, "src": "weftd", "name": "panes.opening", "line": 4},
+    {"t_ms": 527, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 20646, "src": "weftd", "name": "panes.opening", "line": 6},
+    {"t_ms": 21450, "src": "weftd", "name": "injected", "line": 7},
+    {"t_ms": 21458, "src": "weftd", "name": "panes.opening", "line": 8},
+    {"t_ms": 24159, "src": "weftd", "name": "agents", "line": 9},
+    {"t_ms": 25783, "src": "weftd", "name": "panes.opening", "line": 10},
+    {"t_ms": 25792, "src": "weftd", "name": "agents", "line": 11},
+    {"t_ms": 25956, "src": "hook", "name": "UserPromptSubmit", "line": 0},
+    {"t_ms": 26396, "src": "weftd", "name": "weave.state", "line": 12}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [527, null],
+     [24159, "ready"],
+     [25792, "working"]
+    ],
+    "session_turn": [
+     [24159, "ready"],
+     [25792, "working"]
+    ],
+    "delivery": {
+     "typed": 1,
+     "typed_at": [21450],
+     "typed_before_session_signal": 1,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [
+     [
+      522,
+      []
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "No ready signal for 20 s; Weft typed at 21.45 s on its still-screen rule; ready from its server at 24.16 s; UserPromptSubmit at 25.96 s, so this time it arrived."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "none",
+    "state": "unknown until thread/started",
+    "explicit_event": "listen thread/started",
+    "confirm_by": "UserPromptSubmit",
+    "rows": ["Pane started, reattached, source disconnected or only stale evidence exists", "Harness reports ready for the current session", "Interrupt, missing event, timeout or conflicting signals"],
+    "why": "No current signal at 21.45 s: a quiet timer cannot fill a missing signal. Hold the prompt, visible and unsent, until thread/started."
+   }
+  },
+  {
+   "id": "first-launch/grok",
+   "harness": "grok",
+   "folder": "grok",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/native-life/grok/sample-1",
+    "status": "VALID",
+    "tier": "e2e",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [0, 13.6],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"hook": "hooks.jsonl", "weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 346, "src": "weftd", "name": "weave", "line": 0},
+    {"t_ms": 415, "src": "weftd", "name": "pane.added", "line": 1},
+    {"t_ms": 455, "src": "weftd", "name": "ans:weave", "line": 2},
+    {"t_ms": 510, "src": "weftd", "name": "weave.state", "line": 3},
+    {"t_ms": 513, "src": "weftd", "name": "panes.opening", "line": 4},
+    {"t_ms": 514, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 11842, "src": "hook", "name": "SessionStart", "line": 0},
+    {"t_ms": 11979, "src": "weftd", "name": "agents", "line": 6},
+    {"t_ms": 12169, "src": "weftd", "name": "panes.opening", "line": 7},
+    {"t_ms": 12709, "src": "weftd", "name": "injected", "line": 8},
+    {"t_ms": 12966, "src": "weftd", "name": "panes.opening", "line": 9},
+    {"t_ms": 13296, "src": "hook", "name": "UserPromptSubmit", "line": 1},
+    {"t_ms": 13464, "src": "weftd", "name": "panes.opening", "line": 10},
+    {"t_ms": 13492, "src": "weftd", "name": "agents", "line": 11}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [514, null],
+     [11979, "ready"],
+     [13492, "working"]
+    ],
+    "session_turn": [
+     [11979, "ready"],
+     [13492, "working"]
+    ],
+    "delivery": {
+     "typed": 1,
+     "typed_at": [12709],
+     "typed_before_session_signal": 0,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [
+     [
+      510,
+      []
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "SessionStart at 11.84 s; typed at 12.71 s; UserPromptSubmit at 13.30 s."
+   },
+   "contract": {
+    "delivery": "allow_once_if_verified",
+    "attention": "none",
+    "state": "unknown until SessionStart, then ready",
+    "explicit_event": "SessionStart",
+    "confirm_by": "UserPromptSubmit",
+    "rows": ["Pane started, reattached, source disconnected or only stale evidence exists", "Harness reports ready for the current session", "Start, activity or pending delivery"],
+    "why": "SessionStart is current and attributable; Grok declares the same dialog gap."
+   }
+  },
+  {
+   "id": "first-launch/antigravity",
+   "harness": "antigravity",
+   "folder": "antigravity",
+   "source": {
+    "sample": "hostlab/sandbox/runs/weft/native-life/agy/sample-2",
+    "status": "VALID",
+    "tier": "e2e",
+    "revision": {
+     "candidate": "20261215T151957Z",
+     "weft": "8602bc065c6e4fbdeaf0f4e68e7c3723159e03f6",
+     "fab7": "68f110ebf92b2da06c9c09103388653e580c8c13",
+     "hosts": {"claude": "2.1.347 (Claude Code)", "codex": "codex-cli 0.177.4", "grok": "grok 1.0.112 (87734434fd21)", "antigravity": "1.5.30", "node": "v22.24.0", "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"},
+     "baseline": true
+    },
+    "window_s": [0, 6.4],
+    "t0": "the sample's first weftd event (the lab client's hello)"
+   },
+   "files": {"hook": "hooks.jsonl", "weftd": "weftd.jsonl"},
+   "events": [
+    {"t_ms": 23, "src": "weftd", "name": "weave", "line": 0},
+    {"t_ms": 28, "src": "weftd", "name": "pane.added", "line": 1},
+    {"t_ms": 32, "src": "weftd", "name": "ans:weave", "line": 2},
+    {"t_ms": 154, "src": "weftd", "name": "weave.state", "line": 3},
+    {"t_ms": 155, "src": "weftd", "name": "panes.opening", "line": 4},
+    {"t_ms": 155, "src": "weftd", "name": "agents", "line": 5},
+    {"t_ms": 5325, "src": "weftd", "name": "agents", "line": 6},
+    {"t_ms": 5406, "src": "weftd", "name": "panes.opening", "line": 7},
+    {"t_ms": 5625, "src": "weftd", "name": "agents", "line": 8},
+    {"t_ms": 5904, "src": "weftd", "name": "injected", "line": 9},
+    {"t_ms": 5908, "src": "weftd", "name": "panes.opening", "line": 10},
+    {"t_ms": 6259, "src": "hook", "name": "SessionStart", "line": 0},
+    {"t_ms": 6325, "src": "weftd", "name": "agents", "line": 11},
+    {"t_ms": 6344, "src": "hook", "name": "PreInvocation", "line": 1},
+    {"t_ms": 6351, "src": "weftd", "name": "panes.opening", "line": 12},
+    {"t_ms": 6352, "src": "weftd", "name": "agents", "line": 13}
+   ],
+   "observed": {
+    "pane": 0,
+    "turn_shown": [
+     [155, null],
+     [5325, "ready"],
+     [5625, null],
+     [6325, "ready"],
+     [6352, "working"]
+    ],
+    "session_turn": [
+     [6325, "ready"],
+     [6352, "working"]
+    ],
+    "delivery": {
+     "typed": 1,
+     "typed_at": [5904],
+     "typed_before_session_signal": 1,
+     "followed_by_working": 1,
+     "verdicts": []
+    },
+    "attention": {
+     "needs_you": false,
+     "first_at": null,
+     "asks_you_cards": [],
+     "failed_cards": []
+    },
+    "steps": [
+     [
+      154,
+      []
+     ]
+    ],
+    "exited_at": [],
+    "session_after_pane": [],
+    "note": "Ready read from its screen at 5.33 s with no hook; typed at 5.90 s; SessionStart at 6.26 s and PreInvocation at 6.34 s, both after the typing."
+   },
+   "contract": {
+    "delivery": "hold",
+    "attention": "none",
+    "state": "unknown: no event before input",
+    "explicit_event": null,
+    "confirm_by": "PreInvocation",
+    "rows": ["Pane started, reattached, source disconnected or only stale evidence exists", "Harness reports ready for the current session"],
+    "why": "No signal establishes input readiness before the first prompt. Leave the message visible and unsent, explain the missing signal, let the person send in the native pane."
+   }
+  }
+ ]
+}

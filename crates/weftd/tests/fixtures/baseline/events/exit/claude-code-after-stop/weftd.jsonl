@@ -1,0 +1,6 @@
+{"data": {"pane": 0, "refusal": null, "unrecorded": null}, "event": "injected", "t_ms": 186420}
+{"data": {"changed": [{"asked": false, "harness": "claude-code", "id": "a02405e7-436a-4cb0-a68d-ee29805aff7a", "pane": 0, "state": "running", "turn": "working"}], "gone": [], "panes": ["working"]}, "event": "agents", "t_ms": 186530}
+{"data": {"cards": [], "items": {"ask_01MA479T35RWT2NMRYS6H5ZX5V": [{"agent": "finder", "child": "adcdc46e441938b0b", "state": "reported"}], "ask_01MA47ACQS3AT4GQ21FC1Q8R9T": [{"agent": "finder", "child": "adcdc46e441938b0b", "state": "reported"}], "ask_01MA47AYX9E95PKD4E0XJVCK53": [{"agent": "sleeper", "cause": "its lead stopped its subagent", "child": "a8291e53c6be2323d", "state": "stopped"}], "ask_01MA47BB47CKR675V7AH7RB2H0": [{"agent": "sleeper", "state": "sending"}]}, "lead": {"pane": 0, "received": true}, "queued": [], "weave": "native"}, "event": "weave.state", "t_ms": 186700}
+{"data": {"folder": "/runs/native-life/claude/sample-2/workspace", "name": "native", "pane": null, "token": null, "verb": "stop"}, "event": "weave", "t_ms": 186830}
+{"data": {"stopped": false, "stopping": true, "weave": "native"}, "event": "ans:weave", "t_ms": 186858}
+{"data": {}, "event": "shutdown", "t_ms": 186859}

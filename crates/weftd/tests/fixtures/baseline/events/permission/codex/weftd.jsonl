@@ -1,0 +1,4 @@
+{"data": {"folder": "/runs/weft-native-own-q12/codex/sample-1/workspace", "name": "native", "pane": null, "token": null, "verb": "stop"}, "event": "weave", "t_ms": 203589}
+{"data": {"cards": [], "items": {"ask_01M9NT9CHZQD1D4FFE1B9EJ6MF": [{"agent": "finder", "state": "not_the_ask"}]}, "lead": {"pane": 0, "received": true}, "queued": [], "weave": "native"}, "event": "weave.state", "t_ms": 203597}
+{"data": {"stopped": false, "stopping": true, "weave": "native"}, "event": "ans:weave", "t_ms": 203597}
+{"data": {}, "event": "shutdown", "t_ms": 203598}
