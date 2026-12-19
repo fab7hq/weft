@@ -443,3 +443,40 @@ pub fn message(text: &str) -> Said {
 pub fn reply(text: &str) -> Said {
     Said { at: "2026-12-20T09:30:00.000Z".into(), by: "claude-code".into(), text: text.into() }
 }
+
+/// A unit's own file, no other session's.
+pub fn own(path: &str) -> crate::unit::OwnFile {
+    crate::unit::OwnFile { path: path.into(), shared: false }
+}
+
+/// Open an Eval of the unit as the person, or the code it is refused with.
+pub fn try_review(ws: &Workspace, unit: &Unit, request: &str) -> Result<String, String> {
+    let req = crate::api::ReviewOpen {
+        unit,
+        request: crate::api::Request::Person(request),
+        agents: None,
+        overrides: &crate::config::Overrides::default(),
+        actor_detail: Vec::new(),
+    };
+    crate::api::review_open(ws, req, &|_| {}).map(|r| r.eval_id).map_err(|e| e.code().to_string())
+}
+
+/// Open an Eval of the unit, as a request of its own.
+pub fn review(ws: &Workspace, unit: &Unit) -> String {
+    try_review(ws, unit, &crate::ids::new_id("req")).unwrap()
+}
+
+/// What an Eval reads as changed: each file, with its diff.
+pub fn change_of(ws: &Workspace, eval_id: &str) -> std::collections::BTreeMap<String, String> {
+    let read = |name: &str| -> Value {
+        let path = ws.rf_dir().join(format!("evals/{eval_id}/{name}.json"));
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    };
+    let (evidence, windows) = (read("evidence"), read("windows"));
+    let mut out = std::collections::BTreeMap::<String, String>::new();
+    for w in evidence["windows"].as_array().unwrap() {
+        let text = windows["windows"][w["id"].as_str().unwrap()].as_str().unwrap();
+        out.entry(w["path"].as_str().unwrap().into()).or_default().push_str(text);
+    }
+    out
+}

@@ -30,6 +30,8 @@ use crate::{sessions, store};
 
 pub const TASK_SCHEMA: &str = "ringframe.eval-task/1";
 pub const RECORD2_SCHEMA: &str = "ringframe.eval/2";
+/// The record of an Eval of a unit of work.
+pub const UNIT_RECORD_SCHEMA: &str = "ringframe.eval/3";
 /// Submissions a task gets: the first and two corrections.
 const ATTEMPTS: usize = 3;
 /// A task handed out and not submitted in this long is handed out once more.
@@ -77,9 +79,44 @@ struct Ctx {
     /// The Asks whose own sentences RingFrame sorted into requirements: the
     /// requirements task lists theirs from the person's words.
     sentence_asks: Vec<String>,
-    /// What the person typed after each Ask, in its session, in order: read
-    /// with the Ask as one thread.
-    later: BTreeMap<String, Vec<String>>,
+    threads: Vec<Thread>,
+}
+
+/// What was asked, in order, read as one: an Ask's words and what the person
+/// typed after it in its session, or the messages of a unit of work.
+struct Thread {
+    id: String,
+    said: Vec<Message>,
+}
+
+struct Message {
+    text: String,
+    /// The unit's last completed Eval read it too.
+    before: bool,
+}
+
+fn threads_of(ws: &Workspace, brief: &Value) -> Vec<Thread> {
+    let unit = &brief["unit"];
+    if unit.is_object() {
+        let said: Vec<Message> = array_of(unit, "messages")
+            .iter()
+            .map(|m| Message { text: str_of(m, "text"), before: m["before"] == true })
+            .collect();
+        return if said.is_empty() {
+            Vec::new()
+        } else {
+            vec![Thread { id: str_of(unit, "key"), said }]
+        };
+    }
+    let new = |text: String| Message { text, before: false };
+    array_of(brief, "asks")
+        .iter()
+        .map(|a| {
+            let id = str_of(a, "ask_id");
+            let later = array_of(a, "later").iter().map(|p| new(str_of(p, "text")));
+            Thread { said: std::iter::once(new(ask_words(ws, &id))).chain(later).collect(), id }
+        })
+        .collect()
 }
 
 fn tmp(ws: &Workspace, eval_id: &str) -> PathBuf {
@@ -95,6 +132,7 @@ impl Ctx {
         let dir = ws.rf_dir().join(format!("evals/{eval_id}"));
         let brief = read_json(&dir.join("brief.json"))
             .ok_or_else(|| ledger("eval.missing", format!("{eval_id} is not an Eval here")))?;
+        crate::evaluate::known_version(&brief)?;
         let evidence = read_json(&dir.join("evidence.json")).ok_or_else(|| {
             ledger(
                 "eval.no_evidence",
@@ -116,14 +154,7 @@ impl Ctx {
                 ),
             )
         })?;
-        let later: BTreeMap<String, Vec<String>> = array_of(&brief, "asks")
-            .iter()
-            .map(|a| {
-                let said = array_of(a, "later").iter().map(|p| str_of(p, "text")).collect();
-                (str_of(a, "ask_id"), said)
-            })
-            .filter(|(_, said): &(String, Vec<String>)| !said.is_empty())
-            .collect();
+        let threads = threads_of(ws, &brief);
         let mut sentence_asks: Vec<String> = Vec::new();
         let sentences = array_of(&changes, "requirements")
             .iter()
@@ -131,16 +162,16 @@ impl Ctx {
             .map(|r| str_of(r, "ask"));
         // An Ask followed by the person's own prompts is listed too: they may
         // ask for more than its words hold.
-        let followed = array_of(&brief, "asks")
+        // A unit's messages always are.
+        let followed = threads
             .iter()
-            .map(|a| str_of(a, "ask_id"))
-            .filter(|a| later.contains_key(a));
+            .filter(|t| brief["unit"].is_object() || t.said.len() > 1)
+            .map(|t| t.id.clone());
         // The person's standing decisions are their words too: with any,
         // every Ask's requirements are listed again with them.
         let decided =
             array_of(&brief, "decisions").iter().any(|d| crate::decisions::words(d).is_some());
-        let every =
-            array_of(&brief, "asks").iter().map(|a| str_of(a, "ask_id")).filter(|_| decided);
+        let every = threads.iter().map(|t| t.id.clone()).filter(|_| decided);
         for ask in sentences.chain(followed).chain(every) {
             if !sentence_asks.contains(&ask) {
                 sentence_asks.push(ask);
@@ -176,8 +207,13 @@ impl Ctx {
             windows,
             changes,
             sentence_asks,
-            later,
+            threads,
         })
+    }
+
+    /// What was said in one thread, in order.
+    fn said(&self, thread: &str) -> &[Message] {
+        self.threads.iter().find(|t| t.id == thread).map_or(&[], |t| &t.said)
     }
 
     /// What a reader may cite as a fact: the commands the working agent
@@ -262,11 +298,11 @@ impl Ctx {
     }
 }
 
-/// An Ask's own sentence as RingFrame sorted it into a requirement:
-/// `<ask>/s<n>`.
+/// A sentence of an Ask or of a unit's messages as RingFrame sorted it into a
+/// requirement: `<ask>/s<n>`.
 fn is_sentence(id: &str) -> bool {
     id.rsplit_once('/').is_some_and(|(ask, n)| {
-        ask.starts_with("ask_")
+        ["ask_", "session:", "item:"].iter().any(|kind| ask.starts_with(kind))
             && n.strip_prefix('s')
                 .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
     })
@@ -838,12 +874,13 @@ fn brief(
     let asks: Vec<String> = if t.kind == "requirements" {
         ctx.sentence_asks.clone()
     } else {
-        array_of(&ctx.brief, "asks").iter().map(|a| str_of(a, "ask_id")).collect()
+        ctx.threads.iter().map(|t| t.id.clone()).collect()
     };
     for a in &asks {
-        let _ = writeln!(b, "=== {a}\n{}\n", ask_words(&ctx.ws, a).trim_end());
-        for said in ctx.later.get(a).into_iter().flatten() {
-            let _ = writeln!(b, "--- later\n{}\n", said.trim_end());
+        for (n, m) in ctx.said(a).iter().enumerate() {
+            let head = if n == 0 { format!("=== {a}") } else { "--- later".to_string() };
+            let before = if m.before { " (read by an earlier Eval)" } else { "" };
+            let _ = writeln!(b, "{head}{before}\n{}\n", m.text.trim_end());
         }
     }
     let words = ctx.decision_words();
@@ -1180,15 +1217,8 @@ fn task_items(ctx: &Ctx, t: &Task) -> Vec<Value> {
 /// What the person said, every word of it: each Ask and the prompts typed
 /// after it.
 fn persons_words(ctx: &Ctx) -> Vec<String> {
-    array_of(&ctx.brief, "asks")
-        .iter()
-        .map(|a| str_of(a, "ask_id"))
-        .flat_map(|a| {
-            std::iter::once(ask_words(&ctx.ws, &a))
-                .chain(ctx.later.get(&a).cloned().unwrap_or_default())
-        })
-        .chain(ctx.decision_words())
-        .collect()
+    let said = ctx.threads.iter().flat_map(|t| t.said.iter().map(|m| m.text.clone()));
+    said.chain(ctx.decision_words()).collect()
 }
 
 /// The brief's rules, or the default for an Eval opened before it had any.
@@ -1235,8 +1265,9 @@ fn task_file(ctx: &Ctx, t: &Task) -> Value {
             .sentence_asks
             .iter()
             .map(|a| {
-                let later = ctx.later.get(a).cloned().unwrap_or_default();
-                json!({"id": a, "text": ask_words(&ctx.ws, a), "later": later})
+                let said: Vec<&str> = ctx.said(a).iter().map(|m| m.text.as_str()).collect();
+                let (first, later) = said.split_first().map_or(("", &[][..]), |(f, l)| (*f, l));
+                json!({"id": a, "text": first, "later": later})
             })
             .collect();
         v["asks"] = json!(asks);
@@ -1446,6 +1477,10 @@ pub fn commits(ws: &Workspace, eval_id: &str) -> Result<BTreeMap<String, String>
         .ok_or_else(|| ledger("eval.no_evidence", format!("{eval_id} has no evidence")))?;
     let mut out = BTreeMap::new();
     for r in array_of(&evidence, "repos") {
+        // Which commits are a unit's own, Git cannot say.
+        if r["subject"]["kind"] == crate::evidence::KEPT {
+            continue;
+        }
         let root = PathBuf::from(str_of(r, "root"));
         let anchor = str_of(&r["anchor"], "ref");
         let to = if r["subject"]["kind"] == "git_commit" {
@@ -1712,10 +1747,12 @@ fn check_requirements(ch: &mut Checker, out: &Value) {
         let quote = str_of(r, "quote");
         let n = quote.trim().chars().count();
         let quote = squash(&quote);
-        let later = ch.ctx.later.get(&ask).into_iter().flatten();
         let found = (QUOTE_MIN..=QUOTE_MAX).contains(&n)
-            && std::iter::once(ask_words(&ch.ctx.ws, &ask))
-                .chain(later.cloned())
+            && ch
+                .ctx
+                .said(&ask)
+                .iter()
+                .map(|m| m.text.clone())
                 .chain(ch.ctx.decision_words())
                 .any(|said| squash(&said).contains(&quote));
         if listed && !found {
@@ -2500,21 +2537,23 @@ fn close(ctx: &Ctx, st: &Status, tasks: &[Task]) -> Result<Value, EvalError> {
             readers.push(reader);
         }
     }
-    let asks: Vec<Value> =
-        array_of(&ctx.brief, "asks").iter().map(|a| a["ask_id"].clone()).collect();
+    let unit = &ctx.brief["unit"];
     let subject = ctx.brief["subject"].clone();
-    let now_digest = crate::evaluate::subject_digest(
-        &ctx.ws,
-        &str_of(&subject, "kind"),
-        &str_of(&subject, "ref"),
-    )?;
-    if now_digest != str_of(&subject, "sha256") {
+    let changed = if unit.is_object() {
+        !crate::unit::changed_since(&ctx.ws, unit).is_empty()
+    } else {
+        let (kind, reference) = (str_of(&subject, "kind"), str_of(&subject, "ref"));
+        crate::evaluate::subject_digest(&ctx.ws, &kind, &reference)? != str_of(&subject, "sha256")
+    };
+    if changed {
         limitations.push("subject.changed: the subject changed between open and close".into());
     }
-    let record = json!({
-        "schema": RECORD2_SCHEMA, "eval_id": eval_id, "time": sessions::now(),
-        "basis": {"asks": asks, "anchor": ctx.brief["anchor"]},
-        "subject": subject, "span": ctx.brief["span"],
+    let mut basis = crate::evaluate::basis_of(&ctx.brief);
+    basis["anchor"] = ctx.brief["anchor"].clone();
+    let mut record = json!({
+        "schema": if unit.is_object() { UNIT_RECORD_SCHEMA } else { RECORD2_SCHEMA },
+        "eval_id": eval_id, "time": sessions::now(),
+        "basis": basis, "subject": subject, "span": ctx.brief["span"],
         "brief": {"path": format!("evals/{eval_id}/brief.json")},
         "requirements": requirements, "units": units, "report": report,
         "questions_status": if questions.is_empty() { "none" } else { "asked" },
@@ -2528,6 +2567,9 @@ fn close(ctx: &Ctx, st: &Status, tasks: &[Task]) -> Result<Value, EvalError> {
             .map(|d| json!({"id": d["id"], "path": d["path"], "sha256": d["sha256"]})).collect::<Vec<_>>(),
         "limitations": limitations,
     });
+    if unit.is_object() {
+        record["unit"] = crate::unit::scope(unit);
+    }
     let mut bytes = store::canonical(&record);
     bytes.push(b'\n');
     let reference =
@@ -2543,7 +2585,10 @@ fn close(ctx: &Ctx, st: &Status, tasks: &[Task]) -> Result<Value, EvalError> {
         "report": report_counts(&record), "artifact": reference, "eval_md": eval_md,
         "fabrications": fabrications.len(), "limitations": record["limitations"],
     });
-    let links: Vec<Value> = asks.iter().map(|a| json!({"rel": "evaluates", "id": a})).collect();
+    let links: Vec<Value> = array_of(&record["basis"], "asks")
+        .iter()
+        .map(|a| json!({"rel": "evaluates", "id": a}))
+        .collect();
     let actor = json!({"kind": "policy", "id": "ringframe"});
     store::append(
         &ctx.ws,
@@ -2558,17 +2603,19 @@ fn close(ctx: &Ctx, st: &Status, tasks: &[Task]) -> Result<Value, EvalError> {
 /// acts on.
 fn rule_changed(ctx: &Ctx) -> Vec<Value> {
     let ws = &ctx.ws;
-    let Some(first) = array_of(&ctx.brief, "asks").first().map(|a| str_of(a, "ask_id")) else {
-        return Vec::new();
+    let basis = crate::evaluate::basis_ids(&crate::evaluate::basis_of(&ctx.brief));
+    let Some(first) = basis.into_iter().next() else { return Vec::new() };
+    let chain = match ctx.brief["unit"].is_object() {
+        true => vec![first],
+        false => crate::ask::unit_of(ws, &first).unwrap_or_default(),
     };
-    let chain = crate::ask::unit_of(ws, &first).unwrap_or_default();
     let Ok(anchor) = crate::evaluate::commit_of(&ws.root, &str_of(&ctx.brief["anchor"], "ref"))
     else {
         return Vec::new();
     };
     let mut out: Vec<Value> = Vec::new();
     for r in crate::evaluate::list_records(ws).unwrap_or_default() {
-        let shares = array_of(&r["basis"], "asks").iter().any(|a| chain.contains(&str_of_value(a)));
+        let shares = crate::evaluate::basis_ids(&r["basis"]).iter().any(|id| chain.contains(id));
         if r["state"] != "completed" || !shares || r["eval_id"] == json!(ctx.eval_id) {
             continue;
         }

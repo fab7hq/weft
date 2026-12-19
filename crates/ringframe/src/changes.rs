@@ -248,6 +248,11 @@ pub fn history(
     let mut out = History::default();
     let mut blame_of: BTreeMap<String, BTreeMap<u32, String>> = BTreeMap::new();
     for (i, r) in ev.repos.iter().enumerate() {
+        // Which of a unit's commits made its change, Git cannot say: one may
+        // hold another session's work too.
+        if r.subject_kind == crate::evidence::KEPT {
+            continue;
+        }
         let dir = r.root_for_diff(i == workspace_repo);
         let head = if r.subject_kind == "git_commit" { r.subject_ref.as_str() } else { "HEAD" };
         let range = format!("{}..{}", r.anchor, head);
@@ -1324,11 +1329,8 @@ fn previous_view(ws: &Workspace, asks: &BTreeSet<String>) -> Option<(String, Val
         if e["type"] != "eval.opened" {
             return None;
         }
-        let basis: BTreeSet<String> = e["data"]["basis"]["asks"]
-            .as_array()?
-            .iter()
-            .filter_map(|a| a.as_str().map(str::to_string))
-            .collect();
+        let basis: BTreeSet<String> =
+            crate::evaluate::basis_ids(&e["data"]["basis"]).into_iter().collect();
         let path = e["data"]["changes"]["path"].as_str()?;
         if basis.is_disjoint(asks) {
             return None;

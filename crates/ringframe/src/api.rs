@@ -776,6 +776,55 @@ pub fn eval_record(ws: &Workspace, eval_id: &str) -> Result<Option<Value>, Error
 
 pub use crate::unit::{Kind, OwnFile, RanCheck, Said, Start, StartFile, Unit, tree};
 
+pub use crate::review::Request;
+
+pub struct ReviewOpen<'a> {
+    pub unit: &'a Unit,
+    pub request: Request<'a>,
+    /// As [`EvalOpen`]'s.
+    pub agents: Option<Value>,
+    pub overrides: &'a Overrides,
+    pub actor_detail: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    pub eval_id: String,
+    /// The unit's revision it reads, whatever changes after.
+    pub revision: String,
+    pub brief_path: PathBuf,
+}
+
+/// Open an Eval of one unit of work, from the cutoff of its last completed
+/// Eval. Its tasks are then taken and answered as any Eval's are. A request
+/// sent again returns the Eval it opened; a second Eval of a unit that has
+/// one open is refused. `progress` is told as by `eval_open_with`.
+pub fn review_open(
+    ws: &Workspace,
+    req: ReviewOpen<'_>,
+    progress: &dyn Fn(OpenProgress),
+) -> Result<Review, Error> {
+    let opened = review::open(
+        ws,
+        &review::Open {
+            unit: req.unit,
+            request: req.request,
+            agents: req.agents,
+            deny: req.overrides.eval_deny().map(|(from, rules)| (from, rules.to_vec())),
+            actor: match req.request {
+                Request::Person(_) => person(&req.actor_detail),
+                Request::Automatic => json!({"kind": "policy", "id": "team"}),
+            },
+        },
+        progress,
+    )?;
+    Ok(Review {
+        eval_id: str_of(&opened, "id"),
+        revision: str_of(&opened["data"]["basis"], "revision"),
+        brief_path: ws.rf_dir().join(str_of(&opened["data"]["brief"], "path")),
+    })
+}
+
 /// What an Eval of the unit opened now would read, recording nothing: its
 /// revision, where it starts, its files, and what is not known.
 pub fn review_status(ws: &Workspace, unit: &Unit) -> Result<Value, Error> {

@@ -49,6 +49,14 @@ pub(crate) fn array_of<'a>(v: &'a Value, key: &str) -> &'a [Value] {
     v.get(key).and_then(Value::as_array).map_or(&[], Vec::as_slice)
 }
 
+/// What a record is about: the Asks it covers, or its one unit of work.
+pub(crate) fn basis_ids(basis: &Value) -> Vec<String> {
+    match basis["unit"].as_str() {
+        Some(unit) => vec![unit.to_string()],
+        None => array_of(basis, "asks").iter().map(str_of_value).collect(),
+    }
+}
+
 /// The commit a ref names, as its full id. A ref that is not a commit here,
 /// or that Git would read as an option, is refused.
 pub(crate) fn commit_of(root: &Path, reference: &str) -> Result<String, EvalError> {
@@ -426,7 +434,7 @@ fn patch(
 }
 
 /// What the caller asked each role to run on: its shape, never a catalogue.
-fn validate_agents(agents: &Value) -> Result<(), EvalError> {
+pub(crate) fn validate_agents(agents: &Value) -> Result<(), EvalError> {
     let code = "eval.agents";
     let roles = crate::tasks::ROLES;
     let map = agents.as_object().ok_or_else(|| ledger(code, "agents must be an object"))?;
@@ -967,20 +975,9 @@ pub(crate) fn open_eval(ws: &Workspace, args: Open<'_>) -> Result<Value, EvalErr
     };
     // The checks the Asks and their plan steps state, which RingFrame runs
     // once: found here, started once the Eval is on record.
-    let checks = {
-        let changes: Value =
-            std::fs::read(ws.rf_dir().join(format!("evals/{eval_id}/changes.json")))
-                .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok())
-                .unwrap_or(Value::Null);
-        let prompts: Vec<String> =
-            asks.iter().map(|a| crate::evidence::asked(ws, a).words).collect();
-        let steps = array_of(&changes, "requirements")
-            .iter()
-            .flat_map(|r| [str_of(r, "text"), str_of(r, "done_when")])
-            .collect::<Vec<_>>();
-        crate::checks::find(prompts.iter().chain(steps.iter()).map(String::as_str))
-    };
+    let view = change_view(ws, &eval_id);
+    let prompts: Vec<String> = asks.iter().map(|a| crate::evidence::asked(ws, a).words).collect();
+    let checks = stated_checks(&view, &prompts);
     // What the readers count and do not read, by kind and folder, so an
     // ignore or a mark that hides real work can be seen. An Eval opens
     // without it.
@@ -998,12 +995,7 @@ pub(crate) fn open_eval(ws: &Workspace, args: Open<'_>) -> Result<Value, EvalErr
     // The product the work lands in: read-only copies before and after it and
     // the rules in force; and the person's decisions, those whose files have
     // changed set apart.
-    let (product, decisions, stale_again, stale_left) = {
-        let changes: Value =
-            std::fs::read(ws.rf_dir().join(format!("evals/{eval_id}/changes.json")))
-                .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok())
-                .unwrap_or(Value::Null);
+    let known = {
         let ids: BTreeSet<String> = asks.iter().map(|a| str_of(a, "ask_id")).collect();
         let plans: Vec<String> = store::events(ws)
             .unwrap_or_default()
@@ -1011,26 +1003,19 @@ pub(crate) fn open_eval(ws: &Workspace, args: Open<'_>) -> Result<Value, EvalErr
             .filter(|e| e["type"] == "ask.compiled" && ids.contains(&str_of(e, "id")))
             .filter_map(|e| e["data"]["compiler"]["plan"].as_str().map(str::to_string))
             .collect();
-        let product = crate::knowledge::product_for(ws, &eval_id, &changes, &plans);
-        for p in array_of(&product, "problems") {
-            limitations
-                .push(format!("a copy of the product could not be made: {}", str_of_value(p)));
-        }
-        let (fresh, again, left) =
-            crate::knowledge::split_decisions(ws, crate::decisions::standing(ws), &changes);
         // The Asks judged here and those they follow, revise or remediate:
         // the person's decisions on that line of work stand for this change.
-        let mut line = ids.clone();
+        let mut line = ids;
         for a in &asks {
             for l in array_of(a, "links") {
                 line.insert(str_of(l, "id"));
             }
         }
-        (product, crate::knowledge::on_the_change(fresh, &changes, &line), again, left)
+        known(ws, &eval_id, &view, &plans, &line, &mut limitations)
     };
     let span = json!({"anchor": anchor_ref, "end": subject["ref"], "end_kind": end_kind});
     let mut carried = crate::decisions::carried(ws, &unit_asks);
-    carried.extend(stale_again);
+    carried.extend(known.ask_again);
     let brief = json!({
         "schema": BRIEF_SCHEMA, "eval_id": eval_id, "time": sessions::now(),
         "checks": checks,
@@ -1055,11 +1040,11 @@ pub(crate) fn open_eval(ws: &Workspace, args: Open<'_>) -> Result<Value, EvalErr
         "judges": crate::tasks::judges(args.deny.as_ref()),
         // The person's decisions as they stand now, and the questions they
         // left not sure about in this unit: read by every task of this Eval.
-        "decisions": decisions,
+        "decisions": known.decisions,
         "carried": carried,
         // Decisions whose files changed outside this work: not shown, not asked.
-        "stale_decisions": stale_left.iter().map(|d| d["id"].clone()).collect::<Vec<_>>(),
-        "product": product,
+        "stale_decisions": known.stale,
+        "product": known.product,
         "statements": args.statements.iter().map(|s| json!({
             "session": s["session"], "text": s["text"],
         })).collect::<Vec<_>>(),
@@ -1113,6 +1098,59 @@ pub(crate) fn open_eval(ws: &Workspace, args: Open<'_>) -> Result<Value, EvalErr
     out["changes_patch"] =
         json!(ws.rf_dir().join(str_of(&changes_patch, "path")).to_string_lossy());
     Ok(out)
+}
+
+/// The Eval's published view of its change; null when it has none.
+pub(crate) fn change_view(ws: &Workspace, eval_id: &str) -> Value {
+    std::fs::read(ws.rf_dir().join(format!("evals/{eval_id}/changes.json")))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// The checks the person's words and the plan steps they name state.
+pub(crate) fn stated_checks(view: &Value, words: &[String]) -> Vec<String> {
+    let steps: Vec<String> = array_of(view, "requirements")
+        .iter()
+        .flat_map(|r| [str_of(r, "text"), str_of(r, "done_when")])
+        .collect();
+    crate::checks::find(words.iter().chain(steps.iter()).map(String::as_str))
+}
+
+/// What RingFrame knows that bears on a change.
+pub(crate) struct Known {
+    /// Read-only copies of the product before and after it, and its rules.
+    pub product: Value,
+    /// The person's decisions that stand.
+    pub decisions: Vec<Value>,
+    /// Those on a file it changed since, to be asked again.
+    pub ask_again: Vec<Value>,
+    /// The ids of those whose files changed outside it: not shown, not asked.
+    pub stale: Vec<Value>,
+}
+
+/// `plans` are the plan documents named; `line` the ids of the work whose
+/// decisions stand for this change whatever files they are about.
+pub(crate) fn known(
+    ws: &Workspace,
+    eval_id: &str,
+    view: &Value,
+    plans: &[String],
+    line: &BTreeSet<String>,
+    limitations: &mut Vec<String>,
+) -> Known {
+    let product = crate::knowledge::product_for(ws, eval_id, view, plans);
+    for p in array_of(&product, "problems") {
+        limitations.push(format!("a copy of the product could not be made: {}", str_of_value(p)));
+    }
+    let (fresh, ask_again, left) =
+        crate::knowledge::split_decisions(ws, crate::decisions::standing(ws), view);
+    Known {
+        product,
+        decisions: crate::knowledge::on_the_change(fresh, view, line),
+        ask_again,
+        stale: left.iter().map(|d| d["id"].clone()).collect(),
+    }
 }
 
 fn str_of_value(v: &Value) -> String {
@@ -1173,6 +1211,19 @@ pub fn load_record(ws: &Workspace, eval_id: &str) -> Result<Option<Value>, EvalE
     }
 }
 
+/// The brief of an Eval of a unit of work.
+pub const UNIT_BRIEF_SCHEMA: &str = "ringframe.eval-brief/2";
+
+/// Refuses to write to an Eval a later RingFrame opened.
+pub(crate) fn known_version(brief: &Value) -> Result<(), EvalError> {
+    let schema = str_of(brief, "schema");
+    need(
+        [BRIEF_SCHEMA, UNIT_BRIEF_SCHEMA].contains(&schema.as_str()),
+        "eval.unknown_version",
+        format!("{} is {schema}, which this RingFrame does not know", str_of(brief, "eval_id")),
+    )
+}
+
 /// What an Eval was opened on.
 pub(crate) fn load_brief(ws: &Workspace, eval_id: &str) -> Result<Value, EvalError> {
     let missing = || ledger("eval.missing", format!("{eval_id} is not an Eval in this workspace"));
@@ -1210,8 +1261,7 @@ pub fn list_records(ws: &Workspace) -> Result<Vec<Value>, EvalError> {
             "eval_id": eval_id, "state": state,
             "voided": voided.get(&eval_id).cloned().unwrap_or(Value::Null),
             "opened_at": brief["time"],
-            "basis": {"asks": array_of(&brief, "asks").iter()
-                .map(|a| a["ask_id"].clone()).collect::<Vec<_>>()},
+            "basis": basis_of(&brief),
             "anchor": brief["anchor"], "subject": brief["subject"],
             "report": rec.as_ref().map_or(Value::Null, crate::tasks::report_counts),
             "completed_at": field("time"),
@@ -1225,6 +1275,17 @@ pub fn list_records(ws: &Workspace) -> Result<Vec<Value>, EvalError> {
         }));
     }
     Ok(out)
+}
+
+/// What an Eval is about, from its brief: its unit at one revision, or the
+/// Asks it covers.
+pub(crate) fn basis_of(brief: &Value) -> Value {
+    let unit = &brief["unit"];
+    if unit.is_object() {
+        return json!({"unit": unit["key"], "revision": unit["revision"]});
+    }
+    let asks = array_of(brief, "asks").iter().map(|a| a["ask_id"].clone());
+    json!({"asks": asks.collect::<Vec<_>>()})
 }
 
 /// Every voided Eval, by id: its reason and when.

@@ -138,6 +138,9 @@ fn parse(patch: &str, repo: &str) -> Vec<FileDiff> {
         }
         let Some(f) = cur.as_mut() else { continue };
         if !in_hunk || line.starts_with("@@ ") {
+            // Git ends a path that holds a space with a tab.
+            let line =
+                if line.starts_with(['+', '-']) { line.trim_end_matches('\t') } else { line };
             if line.starts_with("new file mode") {
                 f.status = "added";
             } else if line.starts_with("deleted file mode") {
@@ -638,6 +641,10 @@ fn integrity(windows: &[Window]) -> Vec<Value> {
 
 // ---- repositories -----------------------------------------------------------
 
+/// The subject of a repository read from the content a unit's Eval keeps, not
+/// with Git: its reference is the folder that holds `a`, the start, and `b`.
+pub(crate) const KEPT: &str = "files";
+
 /// One repository the Eval reads: the workspace's own, or one the work touched.
 #[derive(Clone, Debug)]
 pub struct Repo {
@@ -1001,6 +1008,13 @@ fn repo_patch_with(
 ) -> Result<(String, usize), EvalError> {
     let attrs = format!("core.attributesFile={}", function_names_file().display());
     let config = ["-c", attrs.as_str(), "-c", DRIVERS[0], "-c", DRIVERS[1]];
+    if r.subject_kind == KEPT {
+        let mut args = config.to_vec();
+        args.extend(["-c", "core.quotePath=false", "diff", context, "--no-color", "--no-ext-diff"]);
+        args.extend(["--no-renames", "--no-index", "--no-prefix", "a", "b"]);
+        let out = git_bytes(Path::new(&r.subject_ref), &args, &[0, 1])?;
+        return Ok((String::from_utf8_lossy(&out).to_string(), 0));
+    }
     let mut args = config.to_vec();
     // Readers read text: a binary file is named as changed, not encoded.
     args.extend(["diff", context, "--no-color", "--no-ext-diff"]);
@@ -1121,21 +1135,9 @@ pub fn gather_with(
                 !f.binary && !f.hunks.is_empty() && !matches!(f.status, "added" | "deleted")
             })
             .collect();
-        let mut wanted: Vec<String> =
-            read.iter().map(|&i| format!("{}:./{}", repo.anchor, rel_of(&files[i]))).collect();
-        if repo.subject_kind == "git_commit" {
-            wanted.extend(
-                read.iter().map(|&i| format!("{}:./{}", repo.subject_ref, rel_of(&files[i]))),
-            );
-        }
-        let texts = blobs(&dir, &wanted);
-        for (k, &i) in read.iter().enumerate() {
-            let new = if repo.subject_kind == "git_commit" {
-                texts[read.len() + k].clone()
-            } else {
-                std::fs::read_to_string(dir.join(rel_of(&files[i]))).ok()
-            };
-            files[i].test_from = (test_start(texts[k].as_deref()), test_start(new.as_deref()));
+        let rels: Vec<String> = read.iter().map(|&i| rel_of(&files[i])).collect();
+        for (&i, (old, new)) in read.iter().zip(both_sides(repo, &dir, &rels)) {
+            files[i].test_from = (test_start(old.as_deref()), test_start(new.as_deref()));
         }
         for _ in &ours {
             done += 1;
@@ -1166,6 +1168,23 @@ pub fn gather_with(
     }
     let integrity = integrity(&windows);
     Ok(Evidence { windows, repos: repos.to_vec(), integrity, moves: moves.len(), untracked, files })
+}
+
+/// Each file's text before the change and after it.
+fn both_sides(repo: &Repo, dir: &Path, rels: &[String]) -> Vec<(Option<String>, Option<String>)> {
+    let on_disk = |dir: &Path| -> Vec<Option<String>> {
+        rels.iter().map(|rel| std::fs::read_to_string(dir.join(rel)).ok()).collect()
+    };
+    let at = |commit: &str| {
+        blobs(dir, &rels.iter().map(|rel| format!("{commit}:./{rel}")).collect::<Vec<_>>())
+    };
+    let kept = Path::new(&repo.subject_ref);
+    let (old, new) = match repo.subject_kind.as_str() {
+        KEPT => (on_disk(&kept.join("a")), on_disk(&kept.join("b"))),
+        "git_commit" => (at(&repo.anchor), at(&repo.subject_ref)),
+        _ => (at(&repo.anchor), on_disk(dir)),
+    };
+    old.into_iter().zip(new).collect()
 }
 
 /// Each `<rev>:<path>`'s text, as [`blob_bytes`] reads it.
@@ -1246,21 +1265,42 @@ pub fn prepare(
         );
     }
     repos.extend(other_repos(ws, asks, named, first_time.as_deref(), limitations)?);
-    let ev = gather_with(&repos, 0, progress)?;
+    // The plans and documents an Ask names are read from its prompt, the
+    // rules left out; its requirements, from what the person asked.
+    let read = |pick: fn(Asked) -> String| -> Vec<(String, String)> {
+        asks.iter().map(|a| (str_of(a, "ask_id"), pick(asked(ws, a)))).collect()
+    };
+    let said = Words { asks, prompts: read(|a| a.prompt), words: read(|a| a.words) };
+    publish_change(ws, eval_id, &repos, &said, limitations, progress)
+}
+
+/// What the change is judged against, each list by the Ask's or the unit's id.
+pub(crate) struct Words<'a> {
+    pub asks: &'a [Value],
+    /// Where the plans and documents they name are read from.
+    pub prompts: Vec<(String, String)>,
+    /// What the person asked, word for word.
+    pub words: Vec<(String, String)>,
+}
+
+/// Read the change in `repos`, the workspace's own first, and publish it as
+/// [`prepare`] says.
+pub(crate) fn publish_change(
+    ws: &Workspace,
+    eval_id: &str,
+    repos: &[Repo],
+    said: &Words,
+    limitations: &mut Vec<String>,
+    progress: &dyn Fn(OpenProgress),
+) -> Result<(Value, Value), EvalError> {
+    let ev = gather_with(repos, 0, progress)?;
     progress(OpenProgress {
         step: OpenStep::Brief,
         done: ev.files.len(),
         total: ev.files.len(),
         untracked: ev.untracked,
     });
-    // The plans and documents an Ask names are read from its prompt, the
-    // rules left out; its requirements, from what the person asked.
-    let read = |pick: fn(Asked) -> String| -> Vec<(String, String)> {
-        asks.iter().map(|a| (str_of(a, "ask_id"), pick(asked(ws, a)))).collect()
-    };
-    let prompts = read(|a| a.prompt);
-    let words = read(|a| a.words);
-    let (docs, obligations) = crate::documents::read(ws, &prompts, limitations);
+    let (docs, obligations) = crate::documents::read(ws, &said.prompts, limitations);
     let pairs: Vec<(String, BTreeSet<String>)> = obligations
         .iter()
         .map(|o| (o.id.clone(), keys(&[&o.text, &o.done_when, &o.as_built])))
@@ -1307,7 +1347,7 @@ pub fn prepare(
     let windows_ref = publish("windows.json", &windows_doc, "eval_windows")?;
     let evidence_ref = publish("evidence.json", &evidence_doc, "eval_evidence")?;
     let (changes, changes_ref) =
-        crate::changes::view(ws, eval_id, &ev, asks, &words, &obligations)?;
+        crate::changes::view(ws, eval_id, &ev, said.asks, &said.words, &obligations)?;
     let summary = json!({
         "repos": ev.repos.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
         "windows": ev.windows.len(),

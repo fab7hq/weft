@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use crate::evaluate::{array_of, str_of};
+use crate::evaluate::{array_of, basis_ids, str_of};
 use crate::workspace::Workspace;
 use crate::{store, tasks};
 
@@ -71,7 +71,7 @@ fn str_of_value(v: &Value) -> String {
 }
 
 /// Every decision in the workspace, oldest first, each with the Seal that
-/// recorded it, its date, and the Asks that Seal sealed.
+/// recorded it, its date, and the Asks or the unit of work that Seal sealed.
 pub fn all(ws: &Workspace) -> Vec<Value> {
     let events = store::events(ws).unwrap_or_default();
     let mut out = Vec::new();
@@ -80,7 +80,7 @@ pub fn all(ws: &Workspace) -> Vec<Value> {
             let mut d = d.clone();
             d["seal"] = e["id"].clone();
             d["date"] = json!(str_of(e, "time").chars().take(10).collect::<String>());
-            d["asks"] = e["data"]["basis"]["asks"].clone();
+            d["asks"] = json!(basis_ids(&e["data"]["basis"]));
             out.push(d);
         }
     }

@@ -121,10 +121,9 @@ pub fn publish(
         std::fs::create_dir_all(parent)?;
     }
     let tmp = ws.rf_dir().join("tmp").join(format!(
-        "{}.{}.{}",
-        rel_path.replace('/', "."),
+        "publish.{}.{}",
         std::process::id(),
-        crate::ids::random_hex(4)
+        crate::ids::random_hex(8)
     ));
     {
         let mut f = std::fs::File::create(&tmp)?;

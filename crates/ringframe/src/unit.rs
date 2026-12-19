@@ -212,6 +212,31 @@ pub(crate) fn read(ws: &Workspace, unit: &Unit, last: Option<&Last>) -> Result<R
     Ok(Read { unit: record, repos: files.repos, contents: files.contents })
 }
 
+/// What an Eval's record keeps of its unit: what it covered, without the
+/// words, which its brief holds.
+pub(crate) fn scope(unit: &Value) -> Value {
+    let mut scope = unit.clone();
+    if let Some(all) = scope.as_object_mut() {
+        for words in ["messages", "replies", "checks"] {
+            all.remove(words);
+        }
+    }
+    scope["tree"] = json!({"commit": unit["tree"]["commit"], "sha256": unit["tree"]["sha256"]});
+    scope
+}
+
+/// The unit's own files that no longer hold what an Eval read.
+pub(crate) fn changed_since(ws: &Workspace, unit: &Value) -> Vec<String> {
+    array_of(unit, "files")
+        .iter()
+        .filter(|f| {
+            let now = read_now(&ws.root.join(str_of(f, "path"))).ok().flatten();
+            f["sha256"] != json!(now.as_deref().map(digest::sha256_bytes))
+        })
+        .map(|f| str_of(f, "path"))
+        .collect()
+}
+
 fn said(all: &[Said]) -> Vec<Value> {
     all.iter().map(Said::to_json).collect()
 }
