@@ -81,7 +81,10 @@ fn two_reviews_of_one_file_cannot_close_one_another() {
         std::fs::write(ws.root.join("log.txt"), "rewritten\n").unwrap();
         let cancel = |eval: &str, at: &str| crate::api::review_cancel(ws, eval, at, "not now");
         assert_eq!(code(cancel(&b, &at_a)), "eval.other_revision");
+        let late = str_of(&tasks::take(ws, &b, None).unwrap()["task"], "task_id");
         cancel(&b, &at_b).unwrap();
+        let late = crate::api::review_submit(ws, &b, &at_b, &late, Path::new(&answer));
+        assert_eq!(code(late), "eval.voided", "an answer after the cancellation");
         let recorded = ledger_of(ws);
         cancel(&b, &at_b).unwrap();
         assert_eq!(ledger_of(ws), recorded, "cancelled again, it changes nothing");

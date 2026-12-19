@@ -985,7 +985,6 @@ pub fn last_plan(ws: &Workspace, host: &str) -> Result<Option<String>, Error> {
     Ok(ask::last_plan(ws, host)?)
 }
 
-/// Every Eval, as `eval list` lists them.
 /// Write the product's knowledge again from the ledger and the repositories.
 pub fn knowledge_rebuild(ws: &Workspace) -> Result<Value, Error> {
     crate::knowledge::rebuild(ws).map_err(|l| Error::Refused { code: l.code, detail: l.detail })
@@ -996,8 +995,15 @@ pub fn knowledge_view(ws: &Workspace, at: Option<&str>) -> Result<Value, Error> 
     crate::knowledge::show(ws, at).map_err(|l| Error::Refused { code: l.code, detail: l.detail })
 }
 
+/// Every Eval, as `eval list` lists them.
 pub fn evals(ws: &Workspace) -> Result<Vec<Value>, Error> {
     Ok(evaluate::list_records(ws)?)
+}
+
+/// Every Ask, Eval and Seal on record, of Asks and of units of work, under
+/// the ids and links each was recorded with (`ringframe.history/1`).
+pub fn history(ws: &Workspace) -> Result<Value, Error> {
+    Ok(crate::history::read(ws)?)
 }
 
 /// The ledger's events, in order.

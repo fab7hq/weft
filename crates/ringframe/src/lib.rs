@@ -15,6 +15,7 @@ pub mod digest;
 pub mod documents;
 pub mod evaluate;
 pub mod evidence;
+pub mod history;
 pub mod ids;
 pub mod knowledge;
 pub mod observe;
