@@ -255,6 +255,13 @@ fn prepare(
         all.map(|m| str_of(m, "text")).collect::<Vec<_>>().join("\n\n")
     };
     let words = vec![(key.clone(), said(false))];
+    // The plan steps only earlier messages named: the last Eval judged them.
+    let steps = |text: String| -> BTreeSet<String> {
+        let named = [(key.clone(), text)];
+        crate::documents::read(ws, &named, &mut Vec::new()).1.into_iter().map(|o| o.id).collect()
+    };
+    let asked_before: Vec<String> =
+        steps(said(false)).difference(&steps(said(true))).cloned().collect();
     let thread = [json!({"ask_id": key})];
     let asked = Words {
         asks: if words[0].1.is_empty() { &[] } else { &thread },
@@ -276,7 +283,7 @@ fn prepare(
         "schema": UNIT_BRIEF_SCHEMA, "eval_id": eval_id, "time": sessions::now(),
         "workspace": ws.describe(), "unit": unit, "anchor": start, "subject": subject,
         "checks": evaluate::stated_checks(&view, &[said(false)]),
-        "facts": unit["checks"], "limitations": limitations,
+        "asked_before": asked_before, "facts": unit["checks"], "limitations": limitations,
         "agents": args.agents.clone().unwrap_or_else(|| json!({})), "evidence": evidence,
         "judges": tasks::judges(args.deny.as_ref()), "decisions": known.decisions,
         "carried": carried, "stale_decisions": known.stale, "product": known.product,
@@ -355,6 +362,8 @@ fn limits(unit: &Value) -> Vec<String> {
     out
 }
 
+#[cfg(test)]
+mod judging;
 #[cfg(test)]
 mod scope;
 #[cfg(test)]

@@ -80,6 +80,9 @@ struct Ctx {
     /// requirements task lists theirs from the person's words.
     sentence_asks: Vec<String>,
     threads: Vec<Thread>,
+    /// The requirements only messages the unit's last Eval read ask for: this
+    /// one judges whether the change breaks them.
+    asked_before: BTreeSet<String>,
 }
 
 /// What was asked, in order, read as one: an Ask's words and what the person
@@ -177,9 +180,21 @@ impl Ctx {
                 sentence_asks.push(ask);
             }
         }
+        let mut asked_before: BTreeSet<String> =
+            array_of(&brief, "asked_before").iter().map(str_of_value).collect();
+        let only_before = |words: &str| {
+            let words = squash(words);
+            let holds = |before: bool| {
+                let mut all = threads.iter().flat_map(|t| &t.said).filter(|m| m.before == before);
+                all.any(|m| squash(&m.text).contains(&words))
+            };
+            holds(true) && !holds(false)
+        };
         // The requirements task's list in place of the sentences, linked to
         // the change and checked as they were.
         if let Some(listed) = listed_requirements(ws, eval_id)? {
+            asked_before
+                .extend(listed.iter().filter(|l| only_before(&l.quote)).map(|l| l.id.clone()));
             if let Some(list) = changes["requirements"].as_array_mut() {
                 list.retain(|r| !is_sentence(&str_of(r, "id")));
             }
@@ -194,6 +209,12 @@ impl Ctx {
                 list.extend(found);
             }
         }
+        asked_before.extend(
+            array_of(&changes, "requirements")
+                .iter()
+                .filter(|r| is_sentence(&str_of(r, "id")) && only_before(&str_of(r, "text")))
+                .map(|r| str_of(r, "id")),
+        );
         if let (Some(c), Some(list)) =
             (crate::checks::results(ws, eval_id), changes["findings"].as_array_mut())
         {
@@ -208,7 +229,13 @@ impl Ctx {
             changes,
             sentence_asks,
             threads,
+            asked_before,
         })
+    }
+
+    /// Whether this is an Eval of a session or an item, not of Asks.
+    fn is_unit(&self) -> bool {
+        self.brief["unit"].is_object()
     }
 
     /// What was said in one thread, in order.
@@ -723,6 +750,32 @@ Write your answer as one JSON object:
 ```
 ";
 
+/// What a reading of a session's or an item's work adds.
+const UNIT_READ_MD: &str = "
+This Eval is of one session's or one team item's work, not of everything in the \
+project. The copies of the product hold other sessions' work too: do not judge it.
+- A request marked as read by an earlier Eval still holds. Judge a requirement \
+marked \"asked before\" only on whether this change breaks it: `not_met`, citing \
+the lines that break it, else `met`, which then needs no citation.
+- A reply, or a file as it is, can meet a requirement too. Besides a unit, cite \
+`{\"reply\": \"<reply id>\", \"quote\": \"<exact text>\"}` or `{\"file\": \"<path>\", \
+\"lines\": [<first>, <last>], \"quote\": \"<exact text>\"}`, for a reply or a file \
+this file lists.
+- A reply shows what was said, never that it is so. That a check passed is shown \
+by `{\"fact\": \"<id>\"}`, from \"What ran\". A check whose result is unknown shows \
+nothing, and one that ran on other files shows only what held there.
+- What an agent or a team's lead proposed is not a request.
+- Where \"What is not known\" leaves a requirement undecided, vote `unknown`.
+";
+
+/// What listing the requirements of a session or an item adds.
+const UNIT_REQUIREMENTS_MD: &str = "
+Below is one thread, named in place of an Ask: all the person asked in one \
+session, or a team item's goal, corrections and constraints. List what still \
+holds, also from messages read by an earlier Eval. A question asked, or a report, \
+is a requirement that it is answered: `local`.
+";
+
 const REQUIREMENTS_MD: &str = "\
 # RingFrame Eval task: requirements
 
@@ -803,7 +856,7 @@ Write your answer as one JSON object:
 ```
 ";
 
-fn instructions(kind: &str, deny: &[String]) -> String {
+fn instructions(kind: &str, deny: &[String], of_unit: bool) -> String {
     let rules = if deny.is_empty() {
         String::new()
     } else {
@@ -815,7 +868,12 @@ fn instructions(kind: &str, deny: &[String]) -> String {
         "question" => QUESTION_MD,
         _ => READ_MD,
     };
-    format!("{what}\n{SUBMIT}{rules}")
+    let more = match kind {
+        "requirements" if of_unit => UNIT_REQUIREMENTS_MD,
+        "read" | "reread" if of_unit => UNIT_READ_MD,
+        _ => "",
+    };
+    format!("{what}{more}\n{SUBMIT}{rules}")
 }
 
 /// The brief a reader reads, in one file and in reading order: the task, what
@@ -850,7 +908,7 @@ fn brief(
         t.id,
         str_of(file, "output")
     );
-    let rules = instructions(t.kind, deny);
+    let rules = instructions(t.kind, deny, ctx.is_unit());
     let rules = rules.split_once('\n').map_or(rules.as_str(), |(_, rest)| rest);
     b.push_str("## What to do\n");
     b.push_str(rules);
@@ -927,21 +985,23 @@ fn brief(
     }
     b.push_str("## The requirements\n\n");
     for r in ctx.judged_requirements() {
-        let _ =
-            writeln!(b, "- `{}` ({}): {}", str_of(r, "id"), str_of(r, "kind"), str_of(r, "text"));
+        let id = str_of(r, "id");
+        let before = if ctx.asked_before.contains(&id) { ", asked before" } else { "" };
+        let _ = writeln!(b, "- `{id}` ({}{before}): {}", str_of(r, "kind"), str_of(r, "text"));
         if let Some(d) = r["done_when"].as_str().filter(|d| !d.is_empty()) {
             let _ = writeln!(b, "  Done when: {d}");
         }
     }
+    if ctx.is_unit() {
+        unit_block(ctx, &mut b);
+    }
     b.push_str("\n## What the agent said\n\n");
-    let said = array_of(&ctx.brief, "statements");
-    for s in said {
-        let _ = writeln!(
-            b,
-            "=== last message, session {}\n{}\n",
-            str_of(s, "session"),
-            str_of(s, "text").trim_end()
-        );
+    for s in array_of(&ctx.brief, "statements") {
+        let head = match s["id"].as_str() {
+            Some(id) => format!("`{id}`, {}, {}", str_of(s, "session"), str_of(s, "at")),
+            None => format!("last message, session {}", str_of(s, "session")),
+        };
+        let _ = writeln!(b, "=== {head}\n{}\n", str_of(s, "text").trim_end());
     }
     for (repo, log) in commits(&ctx.ws, &ctx.eval_id).unwrap_or_default() {
         let _ = writeln!(b, "=== commits, {repo}\n{}\n", log.trim_end());
@@ -962,6 +1022,52 @@ fn brief(
     }
     b.push_str("=== end of brief ===\n");
     b
+}
+
+/// The unit's own files as they were read, what ran, and what is not known.
+fn unit_block(ctx: &Ctx, b: &mut String) {
+    use std::fmt::Write as _;
+    let unit = &ctx.brief["unit"];
+    b.push_str("\n## The work's own files\n\n");
+    let kept = ctx.ws.rf_dir().join(format!("evals/{}", ctx.eval_id));
+    for f in array_of(unit, "files") {
+        let status = match str_of(f, "status").as_str() {
+            "start_unknown" => "what it held before is not known".to_string(),
+            other => other.to_string(),
+        };
+        let shared = if f["shared"] == true { "; another session changed it too" } else { "" };
+        let _ = write!(b, "- `{}`: {status}{shared}", str_of(f, "path"));
+        // Its diff holds what changed; a file with none is read here.
+        match f["kept"].as_str() {
+            Some(path) if matches!(f["status"].as_str(), Some("start_unknown" | "unchanged")) => {
+                let _ = writeln!(b, "; as it is: {}", kept.join(path).display());
+            }
+            _ => b.push('\n'),
+        }
+    }
+    let facts = ctx.facts();
+    b.push_str(if facts.is_empty() {
+        "\n## What ran\n\nNothing was seen to run.\n"
+    } else {
+        "\n## What ran\n\n"
+    });
+    for f in facts {
+        let result = match f["outcome"].as_str() {
+            Some("unknown") | None => ", result unknown".to_string(),
+            Some(outcome) => format!(" {}", outcome.replace('_', " ")),
+        };
+        let on = match (f["by"].as_str(), f["same_tree"].as_bool()) {
+            (Some("ringframe"), _) => ", run by RingFrame when this Eval opened",
+            (_, Some(true)) => ", on the files read here",
+            (_, Some(false)) => ", on other files than those read here",
+            (_, None) => "",
+        };
+        let _ = writeln!(b, "- `{}`: `{}`{result}{on}", str_of(&f, "id"), str_of(&f, "command"));
+    }
+    b.push_str("\n## What is not known\n\n");
+    for l in array_of(&ctx.brief, "limitations") {
+        let _ = writeln!(b, "- {}", str_of_value(l));
+    }
 }
 
 /// What each earlier accepted reading answered of the items a re-read asks,
@@ -1034,6 +1140,8 @@ fn answer_words(a: &Value) -> String {
             }
         } else if let Some(f) = c["fact"].as_str() {
             format!("fact {f}")
+        } else if let Some(r) = c["reply"].as_str() {
+            format!("reply {r}")
         } else {
             format!("commits {}", str_of(c, "commits"))
         };
@@ -1580,6 +1688,12 @@ impl Checker<'_> {
     }
 
     fn file_text(&self, path: &str) -> Option<String> {
+        if self.ctx.is_unit() {
+            let files = array_of(&self.ctx.brief["unit"], "files");
+            let kept = files.iter().find(|f| f["path"] == path)?["kept"].as_str()?;
+            let dir = self.ctx.ws.rf_dir().join(format!("evals/{}", self.ctx.eval_id));
+            return std::fs::read_to_string(dir.join(kept)).ok();
+        }
         // RingFrame's own folder, where readers write, is never the work.
         if path.split('/').any(|part| part == ".fab7") {
             return None;
@@ -1658,10 +1772,24 @@ impl Checker<'_> {
             return false;
         }
         if let Some(f) = c.get("fact").and_then(Value::as_str) {
-            if self.facts.contains_key(f) {
+            match self.facts.get(f).map(|fact| str_of(fact, "outcome")) {
+                Some(outcome) if outcome != "unknown" => return true,
+                Some(_) => self.error(at, format!("the result of {f} is not known")),
+                None => self.error(at, format!("{f} is not a fact of this Eval")),
+            }
+            return false;
+        }
+        if let Some(id) = c.get("reply").and_then(Value::as_str) {
+            let replies = array_of(&self.ctx.brief, "statements");
+            let Some(reply) = replies.iter().find(|r| r["id"] == id) else {
+                self.error(at, format!("{id} is not a reply this Eval lists"));
+                return false;
+            };
+            let text = str_of(reply, "text");
+            if squash(&text).contains(&q) {
                 return true;
             }
-            self.error(at, format!("{f} is not a fact of this Eval"));
+            self.fabricated(at, claim, c, text);
             return false;
         }
         if let Some(repo) = c.get("commits").and_then(Value::as_str) {
@@ -1792,7 +1920,8 @@ fn check_read(ch: &mut Checker, out: &Value) {
                 if reason.trim().is_empty() {
                     ch.error(&at, "a vote gives its reason");
                 }
-                if ch.citations(&at, v) == 0 && !ch.has_error_at(&at) {
+                let cited = ch.citations(&at, v) > 0 || ch.ctx.asked_before.contains(&id);
+                if !cited && !ch.has_error_at(&at) {
                     ch.error(&at, "met needs at least one citation that checks");
                 }
             }
