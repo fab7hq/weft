@@ -55,13 +55,18 @@ pub fn for_seal(record: &Value, answers: &Value, seal_id: &str) -> Result<Vec<Va
                 .map(|d| str_of(d, "decision"))
         });
         let answer = a["answer"].as_str().unwrap_or("not_sure");
-        out.push(json!({
+        let mut decision = json!({
             "id": format!("{seal_id}/d{}", n + 1), "question": q["id"], "ask": q["ask"],
             "behaviour": q["behaviour"], "windows": windows, "requirements": of("r|"),
             "answer": answer,
             "words": if answer == "words" { a["words"].clone() } else { Value::Null },
             "ms": a["ms"].as_u64(), "supersedes": supersedes,
-        }));
+        });
+        let findings = of("e|");
+        if !findings.is_empty() {
+            decision["findings"] = json!(findings);
+        }
+        out.push(decision);
     }
     Ok(out)
 }
@@ -82,6 +87,23 @@ pub fn all(ws: &Workspace) -> Vec<Value> {
             d["date"] = json!(str_of(e, "time").chars().take(10).collect::<String>());
             d["asks"] = json!(basis_ids(&e["data"]["basis"]));
             out.push(d);
+        }
+    }
+    out
+}
+
+/// What the person answered in a Seal, `not_sure` aside, each as a finding is
+/// named: `<eval>/<item>`.
+pub(crate) fn answered_items(ws: &Workspace) -> BTreeSet<String> {
+    let events = store::events(ws).unwrap_or_default();
+    let mut out = BTreeSet::new();
+    for e in events.iter().filter(|e| e["type"] == "seal.created") {
+        let eval_id = str_of(&e["data"]["eval"], "eval_id");
+        for d in array_of(&e["data"], "decisions").iter().filter(|d| d["answer"] != "not_sure") {
+            let of = |list: &str| array_of(d, list).iter().map(str_of_value).collect::<Vec<_>>();
+            out.extend(of("windows").iter().map(|w| format!("{eval_id}/w|{w}")));
+            out.extend(of("requirements").iter().map(|r| format!("{eval_id}/r|{r}")));
+            out.extend(of("findings"));
         }
     }
     out

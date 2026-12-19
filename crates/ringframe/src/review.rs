@@ -273,7 +273,12 @@ fn prepare(
     let view = evaluate::change_view(ws, eval_id);
     let known =
         evaluate::known(ws, eval_id, &view, &[], &BTreeSet::from([key.clone()]), &mut limitations);
-    let mut carried = decisions::carried(ws, &[key.clone()]);
+    // One left not sure about a finding comes back as that finding.
+    let of_a_finding = |d: &Value| {
+        ["windows", "requirements", "findings"].iter().any(|items| !array_of(d, items).is_empty())
+    };
+    let mut carried = decisions::carried(ws, std::slice::from_ref(&key));
+    carried.retain(|d| !of_a_finding(d));
     carried.extend(known.ask_again);
 
     let revision = unit["revision"].clone();
@@ -286,7 +291,7 @@ fn prepare(
         "asked_before": asked_before, "facts": unit["checks"], "limitations": limitations,
         "agents": args.agents.clone().unwrap_or_else(|| json!({})), "evidence": evidence,
         "judges": tasks::judges(args.deny.as_ref()), "decisions": known.decisions,
-        "carried": carried, "stale_decisions": known.stale, "product": known.product,
+        "earlier": earlier(ws, last)?, "carried": carried, "stale_decisions": known.stale, "product": known.product,
         // What the last Eval read of them it has answered for.
         "statements": array_of(&unit, "replies").iter().filter(|r| r["before"] != true)
             .map(|r| json!({"id": r["id"], "session": r["by"], "at": r["at"], "text": r["text"]}))
@@ -304,6 +309,62 @@ fn prepare(
         data[name] = reference.clone();
     }
     Ok(Prepared { eval_id: eval_id.to_string(), brief, data })
+}
+
+/// What the unit's last Eval left open: its own findings, what it could not
+/// check, and what was open before it, each by the Eval that found it. One the
+/// person answered in a Seal is a decision and is left out.
+fn earlier(ws: &Workspace, last: Option<&Last>) -> Result<Vec<Value>, EvalError> {
+    let Some(last) = last else { return Ok(Vec::new()) };
+    let eval_id = &last.eval_id;
+    let record = evaluate::load_record(ws, eval_id)?.unwrap_or_default();
+    let report = &record["report"];
+    let mut open: Vec<Value> = Vec::new();
+    let mut add = |item: String, kind: &str, why: &Value| {
+        let id = format!("{eval_id}/{item}");
+        if open.iter().any(|f| f["id"] == id.as_str()) {
+            return;
+        }
+        let ask = match (item.starts_with("w|"), kind) {
+            (true, "fault") => json!("did_you_want"),
+            (true, _) => Value::Null,
+            (false, "fault") => json!("still_want"),
+            (false, _) => json!("what_did_you_mean"),
+        };
+        open.push(json!({
+            "id": id, "eval_id": eval_id, "item": item, "kind": kind, "ask": ask,
+            "text": tasks::item_words(&record, &item), "reason": why,
+        }));
+    };
+    for f in array_of(report, "faults") {
+        let why = if f["reason"].is_null() { &f["missing"] } else { &f["reason"] };
+        add(str_of(f, "item"), "fault", why);
+    }
+    for a in array_of(report, "against_decisions") {
+        for w in array_of(a, "windows").iter().filter_map(Value::as_str) {
+            add(format!("w|{w}"), "fault", &a["reason"]);
+        }
+    }
+    for c in array_of(report, "cannot_settle") {
+        add(str_of(c, "item"), "not_checked", &c["check"]);
+    }
+    for f in array_of(report, "earlier").iter().filter(|f| f["now"] != "settled") {
+        let mut f = f.clone();
+        for of_that_eval in ["now", "why", "citations"] {
+            f.as_object_mut().expect("a finding").remove(of_that_eval);
+        }
+        open.push(f);
+    }
+    let answered = decisions::answered_items(ws);
+    open.retain(|f| !answered.contains(&str_of(f, "id")));
+    // The change it is about, as it was read then.
+    for f in &mut open {
+        if let Some(window) = str_of(f, "item").strip_prefix("w|") {
+            let text = evidence::window_text(ws, &str_of(f, "eval_id"), window);
+            f["change"] = json!(text.ok());
+        }
+    }
+    Ok(open)
 }
 
 /// Each repository of the unit, read from what the Eval keeps of it.
@@ -362,6 +423,8 @@ fn limits(unit: &Value) -> Vec<String> {
     out
 }
 
+#[cfg(test)]
+mod carried;
 #[cfg(test)]
 mod judging;
 #[cfg(test)]

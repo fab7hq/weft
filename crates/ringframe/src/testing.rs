@@ -250,7 +250,7 @@ pub fn settled(ws: &Workspace, eval_id: &str, fine: bool) -> Value {
 }
 
 /// The task file and brief RingFrame wrote for a task.
-fn task_parts(ws: &Workspace, task_id: &str) -> (Value, String) {
+pub fn task_parts(ws: &Workspace, task_id: &str) -> (Value, String) {
     let eval_id = task_id.split_once('~').expect("a task id").0;
     let dir = ws.rf_dir().join("tmp").join(format!("eval-{eval_id}"));
     let read = |p: &Path| std::fs::read_to_string(p).unwrap();
@@ -308,6 +308,16 @@ pub fn questions_for(brief: &str) -> Value {
     json!({"questions": questions})
 }
 
+/// What a reader says of each earlier finding a brief lists.
+fn earlier_answers(brief: &str, now: &str, citations: &Value) -> Vec<Value> {
+    let ids = brief.lines().filter_map(|l| Some(l.strip_prefix("- `F")?.split_once('`')?.0));
+    ids.map(|n| {
+        json!({"id": format!("F{n}"), "now": now, "reason": format!("F{n} is {now}"),
+               "citations": citations})
+    })
+    .collect()
+}
+
 /// A reader that finds nothing done: every unit unexplained, quoting its
 /// first added line, and every requirement not met.
 pub fn answer_task_wrong(ws: &Workspace, task_id: &str) {
@@ -330,6 +340,7 @@ pub fn answer_task_wrong(ws: &Workspace, task_id: &str) {
             "requirements": reqs.iter().map(|r| json!({
                 "id": r, "vote": "not_met", "reason": format!("{r} is not done"),
                 "missing": "a change that does it"})).collect::<Vec<_>>(),
+            "findings": earlier_answers(&brief, "still_open", &json!([])),
         })
     };
     std::fs::write(file["output"].as_str().unwrap(), doc.to_string()).unwrap();
@@ -357,7 +368,14 @@ pub fn answer_task(ws: &Workspace, task_id: &str) {
             (true, None) => json!({"id": w, "answer": "follows_from",
                                    "source": cited.as_ref().map_or(w.clone(), |c| c.0.clone())}),
         };
+        let findings = match &cited {
+            Some((w, quote)) => {
+                earlier_answers(&brief, "settled", &json!([{"window": w, "quote": quote}]))
+            }
+            None => earlier_answers(&brief, "cant_tell", &json!([])),
+        };
         json!({
+            "findings": findings,
             "windows": units.iter().map(unit).collect::<Vec<_>>(),
             "requirements": reqs.iter().map(|r| match &cited {
                 Some((w, quote)) => json!({"id": r, "vote": "met",

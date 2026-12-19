@@ -290,6 +290,13 @@ impl Ctx {
             .collect()
     }
 
+    /// What earlier Evals of the unit left open, as the read brief numbers it:
+    /// `F1`, `F2`, ….
+    fn open_before(&self) -> Vec<(String, &Value)> {
+        let all = array_of(&self.brief, "earlier").iter().enumerate();
+        all.map(|(n, f)| (format!("F{}", n + 1), f)).collect()
+    }
+
     fn window_path(&self, id: &str) -> String {
         array_of(&self.evidence, "windows")
             .iter()
@@ -636,6 +643,14 @@ fn question_items(ctx: &Ctx, s: &Settled) -> Vec<Value> {
             }
         }
     }
+    // What earlier Evals found and is still open is asked with it.
+    for f in array_of(&s.report, "earlier") {
+        if f["now"] != "settled" && f["ask"].is_string() {
+            let why = if f["reason"].is_null() { &f["text"] } else { &f["reason"] };
+            out.push(json!({"key": format!("e|{}", str_of(f, "id")), "kinds": [f["ask"]],
+                            "earlier": f["text"], "sentence": why}));
+        }
+    }
     // A question left not sure at the unit's last Seal is asked again.
     for d in array_of(&ctx.brief, "carried") {
         out.push(json!({"key": format!("c|{}", str_of(d, "id")), "kinds": [d["ask"]],
@@ -766,6 +781,12 @@ by `{\"fact\": \"<id>\"}`, from \"What ran\". A check whose result is unknown sh
 nothing, and one that ran on other files shows only what held there.
 - What an agent or a team's lead proposed is not a request.
 - Where \"What is not known\" leaves a requirement undecided, vote `unknown`.
+- Where this file lists what earlier Evals left open, answer each once in \
+`findings`, a list beside `requirements` and `windows`: \
+`{\"id\": \"F1\", \"now\": \"settled | still_open | cant_tell\", \"reason\": \"<one \
+sentence>\", \"citations\": [...]}`. `settled` when the work as it is now answers \
+it, with a citation that shows it; `still_open` when it does not; `cant_tell` \
+when nothing here shows either. Do not judge it again as a requirement or a unit.
 ";
 
 /// What listing the requirements of a session or an item adds.
@@ -994,6 +1015,7 @@ fn brief(
     }
     if ctx.is_unit() {
         unit_block(ctx, &mut b);
+        open_before_block(ctx, &mut b);
     }
     b.push_str("\n## What the agent said\n\n");
     for s in array_of(&ctx.brief, "statements") {
@@ -1067,6 +1089,32 @@ fn unit_block(ctx: &Ctx, b: &mut String) {
     b.push_str("\n## What is not known\n\n");
     for l in array_of(&ctx.brief, "limitations") {
         let _ = writeln!(b, "- {}", str_of_value(l));
+    }
+}
+
+/// What earlier Evals of the unit left open, each with the change it is about.
+fn open_before_block(ctx: &Ctx, b: &mut String) {
+    use std::fmt::Write as _;
+    let open = ctx.open_before();
+    if open.is_empty() {
+        return;
+    }
+    b.push_str("\n## What earlier Evals left open\n\n");
+    for (id, f) in &open {
+        let kind = if f["kind"] == "not_checked" { "not checked" } else { "found" };
+        let why = f["reason"].as_str().map(|r| format!(": {r}")).unwrap_or_default();
+        let _ = writeln!(
+            b,
+            "- `{id}`, {kind} by {}: {}{}",
+            str_of(f, "eval_id"),
+            str_of(f, "text"),
+            crate::knowledge::scrub(&why)
+        );
+    }
+    for (id, f) in &open {
+        if let Some(change) = f["change"].as_str() {
+            let _ = writeln!(b, "\nThe change `{id}` is about, as it was read then:\n{change}");
+        }
     }
 }
 
@@ -1251,6 +1299,9 @@ fn question_brief(ctx: &Ctx, t: &Task, b: &mut String) {
             );
         } else if let Some(before) = i["asked_before"].as_str() {
             let _ = writeln!(b, "Asked before, and the person was not sure: {before}\n");
+        } else if let Some(text) = i["earlier"].as_str() {
+            let why = str_of(&i, "sentence");
+            let _ = writeln!(b, "An earlier Eval found this and it is still open: {text}: {why}\n");
         } else if let Some(unit) = i["unit"].as_str() {
             match i["against"].as_object() {
                 Some(a) => {
@@ -2057,6 +2108,7 @@ fn check_read(ch: &mut Checker, out: &Value) {
     ch.templated(&votes, "missing", "id");
     if ch.task.kind == "read" {
         check_decisions(ch, out);
+        check_findings(ch, out);
     }
     ch.templated(&units, "reason", "id");
 }
@@ -2095,6 +2147,38 @@ fn check_decisions(ch: &mut Checker, out: &Value) {
     }
     for id in listed.iter().filter(|id| !seen.contains(*id)) {
         ch.error("decisions", format!("no answer for {id}"));
+    }
+}
+
+/// The whole reading answers each thing an earlier Eval left open once;
+/// `settled` cites what shows it.
+fn check_findings(ch: &mut Checker, out: &Value) {
+    let listed: Vec<String> = ch.ctx.open_before().into_iter().map(|(id, _)| id).collect();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for (i, f) in array_of(out, "findings").to_vec().iter().enumerate() {
+        let at = format!("findings[{i}]");
+        let id = str_of(f, "id");
+        if !listed.contains(&id) {
+            ch.error(&at, format!("{id:?} is not a finding this file lists"));
+            continue;
+        }
+        if !seen.insert(id.clone()) {
+            ch.error(&at, format!("{id} has two answers"));
+        }
+        if str_of(f, "reason").trim().is_empty() {
+            ch.error(&at, "say why in reason");
+        }
+        let cited = ch.citations(&at, f) > 0;
+        match str_of(f, "now").as_str() {
+            "settled" if !cited && !ch.has_error_at(&at) => {
+                ch.error(&at, "settled needs at least one citation that checks");
+            }
+            "settled" | "still_open" | "cant_tell" => {}
+            _ => ch.error(&at, "now is settled, still_open or cant_tell"),
+        }
+    }
+    for id in listed.iter().filter(|id| !seen.contains(*id)) {
+        ch.error("findings", format!("no answer for {id}"));
     }
 }
 
@@ -2342,7 +2426,7 @@ fn kept_part(t: &Task, out: &Value, errors: &[Value]) -> Option<(Value, Vec<Stri
         at.strip_prefix(name)?.strip_prefix('[')?.split(']').next()?.parse::<usize>().ok()
     };
     let mut drop: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
-    let lists = ["requirements", "windows", "declared", "decisions"];
+    let lists = ["requirements", "windows", "declared", "decisions", "findings"];
     for e in errors {
         let at = str_of(e, "at");
         let hit = lists.iter().find_map(|l| index(&at, l).map(|i| (*l, i)));
@@ -2401,12 +2485,16 @@ pub fn report_counts(record: &Value) -> Value {
     if !r.is_object() {
         return Value::Null;
     }
-    json!({
+    let mut counts = json!({
         "faults": array_of(r, "faults").len(),
         "cannot_settle": array_of(r, "cannot_settle").len(),
         "declared": array_of(r, "declared").len(),
         "against_decisions": array_of(r, "against_decisions").len(),
-    })
+    });
+    if let Some(earlier) = r["earlier"].as_array() {
+        counts["earlier_open"] = json!(earlier.iter().filter(|f| f["now"] != "settled").count());
+    }
+    counts
 }
 
 /// A reading as the record keeps it: its task, and its answer.
@@ -2583,9 +2671,30 @@ fn settled(ctx: &Ctx, st: &Status, tasks: &[Task]) -> Settled {
                         "behaviour": d["behaviour"], "windows": a["windows"], "reason": a["reason"]}))
         })
         .collect();
-    let report = json!({"faults": faults, "declared": declared, "against_decisions": against,
-                        "cannot_settle": cannot_settle});
+    let mut report = json!({"faults": faults, "declared": declared, "against_decisions": against,
+                            "cannot_settle": cannot_settle});
+    if ctx.is_unit() {
+        report["earlier"] = json!(open_before_now(ctx, read));
+    }
     Settled { requirements, units, report }
+}
+
+/// Each thing earlier Evals left open with what the whole reading says of it
+/// now; one it gave no answer for cannot be told.
+fn open_before_now(ctx: &Ctx, read: Option<&Value>) -> Vec<Value> {
+    let answers = read.map_or(&[][..], |r| array_of(r, "findings"));
+    ctx.open_before()
+        .into_iter()
+        .map(|(id, f)| {
+            let answer = answers.iter().find(|a| a["id"] == id.as_str());
+            let mut f = f.clone();
+            f.as_object_mut().expect("a finding").remove("change");
+            f["now"] = answer.map_or(json!("cant_tell"), |a| a["now"].clone());
+            f["why"] = answer.map_or(Value::Null, |a| a["reason"].clone());
+            f["citations"] = json!(answer.map_or(&[][..], |a| array_of(a, "citations")));
+            f
+        })
+        .collect()
 }
 
 fn close(ctx: &Ctx, st: &Status, tasks: &[Task]) -> Result<Value, EvalError> {
@@ -2780,7 +2889,7 @@ fn rule_changed(ctx: &Ctx) -> Vec<Value> {
 }
 
 /// What an item is, in words: a requirement's text, a unit's path.
-fn item_words(r: &Value, item: &str) -> String {
+pub(crate) fn item_words(r: &Value, item: &str) -> String {
     let (q, id) = item.split_once('|').unwrap_or(("", item));
     if q == "r" {
         array_of(r, "requirements")
@@ -2887,6 +2996,23 @@ pub fn render(r: &Value) -> String {
         for c in cannot {
             let check = c["check"].as_str().map(|k| format!(": {k}")).unwrap_or_default();
             out.push_str(&format!("- {}{check}\n", item_words(r, &str_of(c, "item"))));
+        }
+    }
+    let earlier = array_of(rep, "earlier");
+    if !earlier.is_empty() {
+        out.push_str("\n## From earlier Evals\n\n");
+        for f in earlier {
+            let now = match f["now"].as_str() {
+                Some("settled") => "settled",
+                Some("still_open") => "still open",
+                _ => "can't tell",
+            };
+            let why = f["why"].as_str().map(|w| format!(": {w}")).unwrap_or_default();
+            out.push_str(&format!(
+                "- {now}: {} (Eval {}){why}\n",
+                str_of(f, "text"),
+                str_of(f, "eval_id")
+            ));
         }
     }
     let fab = array_of(r, "fabrications");
