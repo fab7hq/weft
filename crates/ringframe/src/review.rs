@@ -342,7 +342,8 @@ fn prepare(
         "asked_before": asked_before, "facts": unit["checks"], "limitations": limitations,
         "agents": args.agents.clone().unwrap_or_else(|| json!({})), "evidence": evidence,
         "judges": tasks::judges(args.deny.as_ref()), "decisions": known.decisions,
-        "earlier": earlier(ws, last)?, "carried": carried, "stale_decisions": known.stale, "product": known.product,
+        "earlier": earlier(ws, last)?, "carried": carried,
+        "stale_decisions": known.stale, "product": known.product,
         // What the last Eval read of them it has answered for.
         "statements": array_of(&unit, "replies").iter().filter(|r| r["before"] != true)
             .map(|r| json!({"id": r["id"], "session": r["by"], "at": r["at"], "text": r["text"]}))

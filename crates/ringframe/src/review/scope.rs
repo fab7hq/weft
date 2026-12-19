@@ -1,7 +1,6 @@
-//! The frozen scope examples (`weftd/tests/fixtures/baseline/scope`), made
-//! again as units of work, with what each Eval takes in now: the whole
-//! session, or the item. Two more are added: a pull between two turns, and
-//! one file changed by two sessions.
+//! The baseline's frozen scope examples, made again as units of work, with
+//! what each Eval takes in now: the whole session, or the item. Two more are
+//! added: a pull between two turns, and one file changed by two sessions.
 
 use super::*;
 use crate::testing::{

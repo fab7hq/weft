@@ -23,7 +23,7 @@ pub(crate) const NO_UNIT: (&str, &str) =
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// One Weft session.
+    /// One session.
     Session,
     /// One item of a team, across its steps, retries and members.
     Item,
