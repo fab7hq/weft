@@ -157,9 +157,7 @@ fn purpose(cmd: &str, sub: Option<&str>) -> &'static str {
              --check only says whether a newer release is out"
         }
         ("ask", Some("list")) => "every compiled Ask, oldest first",
-        ("eval", Some("open")) => {
-            "write the facts-only brief over every open Ask, or --ask one's unit of work"
-        }
+        ("eval", Some("open")) => "write the facts-only brief over the unit of work --ask is in",
         ("eval", Some("list")) => "every Eval, opened, completed or voided",
         ("eval", Some("show")) => {
             "the report of a completed Eval, eval.md, verbatim; --summary: its head, what each \
@@ -662,6 +660,10 @@ fn dispatch(
                 Ok(v) => v,
                 Err(e) => return (ws, Outcome::UsageDetail(e)),
             };
+            let Some(ask) = ns.one("--ask") else {
+                let (code, why) = crate::unit::NO_UNIT;
+                return (ws, Outcome::Error(code.into(), why.into()));
+            };
             let out = evaluate::open_eval(
                 &ws,
                 evaluate::Open {
@@ -672,7 +674,7 @@ fn dispatch(
                     agents,
                     repos: ns.all("--repo"),
                     host: ns.one("--host"),
-                    ask: ns.one("--ask"),
+                    ask: Some(ask),
                     deny: ns.overrides.eval_deny().map(|(from, rules)| (from, rules.to_vec())),
                     statements: Vec::new(),
                     progress: None,
@@ -1117,8 +1119,8 @@ mod tests {
     fn a_judge_takes_one_task_and_submits_its_answer_file_over_the_cli() {
         eval_bench(|ws| {
             let c = Cli { root: ws.root.clone() };
-            two_asks_and_work(ws);
-            let (_, opened, _) = c.go(&["eval", "open"]);
+            let (ask, ..) = two_asks_and_work(ws);
+            let (_, opened, _) = c.go(&["eval", "open", "--ask", &ask]);
             let eval_id = opened["eval_id"].as_str().unwrap().to_string();
             let (code, got, _) = c.go(&["eval", "task", "--eval", &eval_id, "--role", "read"]);
             assert_eq!((code, got["state"].clone()), (0, json!("running")), "{got}");
@@ -1140,11 +1142,23 @@ mod tests {
     }
 
     #[test]
-    fn an_eval_runs_by_tasks_over_the_cli() {
+    fn an_eval_with_no_unit_named_is_refused_and_records_nothing() {
         eval_bench(|ws| {
             let c = Cli { root: ws.root.clone() };
             two_asks_and_work(ws);
-            let (code, opened, _) = c.go(&["eval", "open"]);
+            let before = crate::store::events(ws).unwrap();
+            let (code, out, _) = c.go(&["eval", "open"]);
+            assert_eq!((code, out["error"].clone()), (2, json!("eval.no_unit")), "{out}");
+            assert_eq!(crate::store::events(ws).unwrap(), before);
+        });
+    }
+
+    #[test]
+    fn an_eval_runs_by_tasks_over_the_cli() {
+        eval_bench(|ws| {
+            let c = Cli { root: ws.root.clone() };
+            let (ask, ..) = two_asks_and_work(ws);
+            let (code, opened, _) = c.go(&["eval", "open", "--ask", &ask]);
             assert_eq!(code, 0, "{opened}");
             let eval_id = opened["eval_id"].as_str().unwrap().to_string();
             let (code, next, _) = c.go(&["eval", "task", "--eval", &eval_id]);
@@ -1188,7 +1202,7 @@ mod tests {
             let c = Cli { root: ws.root.clone() };
             let (a, b, sha) = two_asks_and_work(ws);
             let (code, out, _) =
-                c.go(&["eval", "open", "--agents", r#"{"read":{"effort":"high"}}"#]);
+                c.go(&["eval", "open", "--ask", &a, "--agents", r#"{"read":{"effort":"high"}}"#]);
             assert_eq!(code, 0);
             assert_eq!(out["subject"], "git_commit");
             assert!(out["brief_path"].as_str().unwrap().ends_with("brief.json"));
@@ -1274,7 +1288,7 @@ mod tests {
             assert_eq!(code, 2);
             assert_eq!(out["error"], "seal.refused");
             assert_eq!(out["refusal_codes"], json!(["seal.no_open_ask"]));
-            let (code, out, _) = c.go(&["eval", "open"]);
+            let (code, out, _) = c.go(&["eval", "open", "--ask", &a]);
             assert_eq!(code, 2);
             assert_eq!(out["error"], "eval.no_open_ask");
 

@@ -653,7 +653,7 @@ pub struct Repo {
 }
 
 /// `to` relative to `from`, both absolute: `../fab7`.
-fn relative(from: &Path, to: &Path) -> String {
+pub(crate) fn relative(from: &Path, to: &Path) -> String {
     let a: Vec<_> = from.components().collect();
     let b: Vec<_> = to.components().collect();
     let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
@@ -1168,9 +1168,15 @@ pub fn gather_with(
     Ok(Evidence { windows, repos: repos.to_vec(), integrity, moves: moves.len(), untracked, files })
 }
 
-/// Each `<rev>:<path>`'s text, read by one `git cat-file --batch`. A path
-/// missing at its revision is None, as is every one when git cannot run.
+/// Each `<rev>:<path>`'s text, as [`blob_bytes`] reads it.
 fn blobs(dir: &Path, wanted: &[String]) -> Vec<Option<String>> {
+    let text = |b: Vec<u8>| String::from_utf8_lossy(&b).to_string();
+    blob_bytes(dir, wanted).into_iter().map(|b| b.map(text)).collect()
+}
+
+/// Each `<rev>:<path>`'s content, read by one `git cat-file --batch`. A path
+/// missing at its revision is None, as is every one when git cannot run.
+pub(crate) fn blob_bytes(dir: &Path, wanted: &[String]) -> Vec<Option<Vec<u8>>> {
     let mut texts = vec![None; wanted.len()];
     // One name per line: a path with a newline in it is not asked.
     let asked: Vec<usize> = (0..wanted.len()).filter(|&i| !wanted[i].contains('\n')).collect();
@@ -1192,7 +1198,7 @@ fn blobs(dir: &Path, wanted: &[String]) -> Vec<Option<String>> {
         let Some(size) = size else { continue };
         let Some(body) = out.get(at..at + size) else { break };
         if parts[1] == "blob" {
-            texts[i] = Some(String::from_utf8_lossy(body).to_string());
+            texts[i] = Some(body.to_vec());
         }
         at += size + 1;
     }

@@ -13,7 +13,7 @@ use crate::ask::AskError;
 use crate::config::Overrides;
 use crate::seal::SealError;
 pub use crate::workspace::Workspace;
-use crate::{ask, checks, evaluate, seal, store, tasks};
+use crate::{ask, checks, evaluate, review, seal, store, tasks};
 
 /// Why a call wrote nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -502,9 +502,11 @@ fn compiled_host(ws: &Workspace, ask_id: &str) -> Result<String, Error> {
 
 // ---- Eval -------------------------------------------------------------------------
 
+/// Opening an Eval by an Ask, as it was before a unit of work was a session or
+/// a team's item.
 pub struct EvalOpen<'a> {
-    /// An Ask of the unit of work to judge; None judges every open Ask.
-    pub ask: Option<&'a str>,
+    /// An Ask of the unit of work to judge.
+    pub ask: &'a str,
     /// Who opens it. RingFrame gathers the change as it opens.
     pub host: &'a str,
     /// The reader per role (`read`, `question`): harness, model and effort,
@@ -545,7 +547,7 @@ pub fn eval_open_with(
             actor: Some(person(&req.actor_detail)),
             agents: req.agents,
             host: Some(req.host),
-            ask: req.ask,
+            ask: Some(req.ask),
             deny: req.overrides.eval_deny().map(|(from, rules)| (from, rules.to_vec())),
             statements: req.statements,
             progress: Some(progress),
@@ -770,6 +772,16 @@ pub fn eval_record(ws: &Workspace, eval_id: &str) -> Result<Option<Value>, Error
     Ok(evaluate::load_record(ws, eval_id)?)
 }
 
+// ---- Reviews of a session or a team's item ------------------------------------------
+
+pub use crate::unit::{Kind, OwnFile, RanCheck, Said, Start, StartFile, Unit, tree};
+
+/// What an Eval of the unit opened now would read, recording nothing: its
+/// revision, where it starts, its files, and what is not known.
+pub fn review_status(ws: &Workspace, unit: &Unit) -> Result<Value, Error> {
+    Ok(review::status(ws, unit)?)
+}
+
 // ---- Seal -------------------------------------------------------------------------
 
 pub struct SealCreate<'a> {
@@ -900,13 +912,13 @@ mod tests {
     #[test]
     fn an_eval_opened_with_actor_detail_hands_out_tasks_with_their_folder() {
         eval_bench(|ws| {
-            crate::testing::two_asks_and_work(ws);
+            let (ask, ..) = crate::testing::two_asks_and_work(ws);
             let detail = vec![
                 ("branch".to_string(), "feature".to_string()),
                 ("colour".to_string(), "blue".to_string()),
             ];
             let req = EvalOpen {
-                ask: None,
+                ask: &ask,
                 host: "weft",
                 agents: None,
                 overrides: &Overrides::default(),
@@ -929,7 +941,7 @@ mod tests {
     #[test]
     fn opening_an_eval_tells_each_step_in_order() {
         eval_bench(|ws| {
-            crate::testing::two_asks_and_work(ws);
+            let (ask, ..) = crate::testing::two_asks_and_work(ws);
             std::fs::write(ws.root.join("src/uptime.js"), "export const uptime = () => 2;\n")
                 .unwrap();
             for i in 0..3 {
@@ -937,7 +949,7 @@ mod tests {
             }
             let seen = std::cell::RefCell::new(Vec::new());
             let req = EvalOpen {
-                ask: None,
+                ask: &ask,
                 host: "weft",
                 agents: None,
                 overrides: &Overrides::default(),
@@ -1085,7 +1097,7 @@ mod tests {
             }
             Via::Api => {
                 let req = EvalOpen {
-                    ask: Some(ask_id),
+                    ask: ask_id,
                     host: "weft",
                     agents: None,
                     overrides: &Overrides::default(),

@@ -667,7 +667,7 @@ pub struct Open<'a> {
     pub host: Option<&'a str>,
     /// An Ask of the unit of work to judge: only that unit's open Asks are
     /// judged, and the other open Asks are named as work it does not judge.
-    /// None judges every open Ask.
+    /// None, in tests alone, judges every open Ask.
     pub ask: Option<&'a str>,
     /// What the judges must not do, and where that came from: an override
     /// layer's name, or `default`. Recorded once, so every task of this Eval,
@@ -765,8 +765,9 @@ pub(crate) fn commit_time(root: &Path, reference: &str) -> Option<i64> {
     out.trim().parse::<i64>().ok().map(|s| s * 1000)
 }
 
-/// Write the facts-only brief over every open Ask and append `eval.opened`.
-pub fn open_eval(ws: &Workspace, args: Open<'_>) -> Result<Value, EvalError> {
+/// Write the facts-only brief over the open Asks of a unit and append
+/// `eval.opened`.
+pub(crate) fn open_eval(ws: &Workspace, args: Open<'_>) -> Result<Value, EvalError> {
     let progress = args.progress.unwrap_or(&|_| {});
     let agents = args.agents.clone().unwrap_or_else(|| json!({}));
     validate_agents(&agents)?;
@@ -1170,6 +1171,13 @@ pub fn load_record(ws: &Workspace, eval_id: &str) -> Result<Option<Value>, EvalE
         )),
         Err(_) => Ok(None),
     }
+}
+
+/// What an Eval was opened on.
+pub(crate) fn load_brief(ws: &Workspace, eval_id: &str) -> Result<Value, EvalError> {
+    let missing = || ledger("eval.missing", format!("{eval_id} is not an Eval in this workspace"));
+    let path = ws.rf_dir().join(format!("evals/{eval_id}/brief.json"));
+    serde_json::from_slice(&std::fs::read(path).map_err(|_| missing())?).map_err(|_| missing())
 }
 
 /// Every Eval in this workspace, opened or completed, oldest first.
@@ -1831,7 +1839,10 @@ mod tests {
     fn an_eval_on_one_unit_covers_its_asks_and_names_the_others() {
         eval_bench(|ws| {
             let base = head(&ws.root);
-            let (a, b, sha) = two_asks_and_work(ws);
+            let ask = |words: &[u8]| str_of(&crate::testing::confirm_ask(ws, words), "ask_id");
+            let (a, b) = (ask(b"Fix the login bug.\n"), ask(b"Skip the cache.\n"));
+            let sha =
+                commit(&ws.root, &[("src/uptime.js", Some("export const up = 1;\n"))], "work");
             let follow = |id: &str| vec![json!({"rel": "follows", "id": id})];
             let c = str_of(&crate::testing::confirm_ask_linked(ws, follow(&a)), "ask_id");
             // Another unit's Seal is not where this unit's change starts.

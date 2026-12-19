@@ -667,7 +667,7 @@ pub fn eval_open(
     let ws = workspace(project)?;
     let overrides = overrides(over)?;
     let open = api::EvalOpen {
-        ask: Some(ask),
+        ask,
         host: "weft",
         agents: agents.cloned(),
         overrides: &overrides,

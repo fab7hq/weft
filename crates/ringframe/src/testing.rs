@@ -166,11 +166,12 @@ fn confirm_ask_with(ws: &Workspace, words: &[u8], capability: &str, links: Vec<V
     .unwrap()
 }
 
-/// Base commit → Ask A confirmed → Ask B confirmed → work commit touching
-/// `src/`, `tests/` and `docs/`.
+/// Base commit → Ask A confirmed → Ask B following it → work commit touching
+/// `src/`, `tests/` and `docs/`: one unit of work.
 pub fn two_asks_and_work(ws: &Workspace) -> (String, String, String) {
     let a = confirm_ask(ws, b"Fix the login bug.\n");
-    let b = confirm_ask(ws, b"Skip the cache.\n");
+    let follows = vec![json!({"rel": "follows", "id": a["ask_id"]})];
+    let b = confirm_ask_with(ws, b"Skip the cache.\n", "native_plan", follows);
     let sha = commit(
         &ws.root,
         &[
@@ -410,4 +411,35 @@ fn quote_in(windows: &str, w: &str) -> Option<String> {
         .take_while(|l| !l.starts_with("=== "))
         .find(|l| l.starts_with('+') && l.len() > 8)
         .map(|l| l[1..].chars().take(24).collect())
+}
+
+// ---- units of work -----------------------------------------------------------
+
+use crate::unit::{Kind, Said, Start, Unit};
+
+/// A session with nothing in it yet.
+pub fn session(id: &str) -> Unit {
+    Unit {
+        kind: Kind::Session,
+        id: id.into(),
+        harness_sessions: Vec::new(),
+        start: Start::default(),
+        cutoff: "2026-12-20T10:00:00.000Z".into(),
+        messages: Vec::new(),
+        replies: Vec::new(),
+        files: Vec::new(),
+        unattributed: Vec::new(),
+        checks: Vec::new(),
+        gaps: Vec::new(),
+    }
+}
+
+/// The person's message.
+pub fn message(text: &str) -> Said {
+    Said { at: "2026-12-20T09:00:00.000Z".into(), by: "person".into(), text: text.into() }
+}
+
+/// An agent's reply.
+pub fn reply(text: &str) -> Said {
+    Said { at: "2026-12-20T09:30:00.000Z".into(), by: "claude-code".into(), text: text.into() }
 }

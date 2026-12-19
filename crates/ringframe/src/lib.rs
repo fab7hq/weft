@@ -22,6 +22,7 @@ pub mod output;
 pub mod profiles;
 pub mod read_check;
 pub mod reads;
+pub mod review;
 pub mod rules;
 pub mod schema;
 pub mod seal;
@@ -29,6 +30,7 @@ pub mod sessions;
 pub mod snapshots;
 pub mod store;
 pub mod tasks;
+pub mod unit;
 mod untracked;
 pub mod workspace;
 
