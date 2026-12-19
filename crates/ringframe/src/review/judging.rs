@@ -4,7 +4,7 @@ use super::*;
 use crate::testing::{
     answer_task, commit, eval_bench, head, message, own, reply, review, session, settled,
 };
-use crate::unit::RanCheck;
+use crate::unit::{Kind, RanCheck};
 
 /// A session asked `words`, whose turns wrote `files` and committed them.
 fn worked(ws: &Workspace, words: &str, files: &[(&str, &str)]) -> Unit {
@@ -47,11 +47,10 @@ fn submit(ws: &Workspace, task: &str, answer: Value) -> Option<String> {
 fn list(ws: &Workspace, eval_id: &str, quotes: &[&str]) -> Option<String> {
     let task = take(ws, eval_id);
     assert_eq!(task.kind, "requirements");
+    let key = evaluate::load_brief(ws, eval_id).unwrap()["unit"]["key"].clone();
     let all: Vec<Value> = quotes
         .iter()
-        .map(|q| {
-            json!({"ask": "session:s1", "kind": "local", "quote": q, "text": format!("do: {q}")})
-        })
+        .map(|q| json!({"ask": key, "kind": "local", "quote": q, "text": format!("do: {q}")}))
         .collect();
     submit(ws, &task.id, json!({"requirements": all}))
 }
@@ -257,5 +256,88 @@ fn an_eval_of_a_later_version_is_not_written_to() {
         std::fs::write(&path, newer).unwrap();
         let error = tasks::take(ws, &id, None).unwrap_err().to_string();
         assert!(error.contains("eval.unknown_version"), "{error}");
+    });
+}
+
+/// A reader with one rule, whatever the work: the billing line is kept unless
+/// the change takes it out, and everything else asked is done.
+fn read_by_rule(ws: &Workspace, eval_id: &str) -> Value {
+    assert_eq!(list(ws, eval_id, &["Add a line about refunds.", "Keep the billing line."]), None);
+    let task = take(ws, eval_id);
+    let window = task.items.iter().find_map(|i| i.strip_prefix("w|")).unwrap().to_string();
+    let billing = task.brief.lines().find(|l| l.contains("do: Keep the billing line.")).unwrap();
+    let billing = billing.split('`').nth(1).unwrap().to_string();
+    let answer = reading(&task, &|r| {
+        if r == billing && task.brief.contains("\n-billing v1") {
+            json!({"vote": "not_met", "reason": "the change takes the billing line out",
+                   "citations": [{"window": window, "quote": "-billing v1"}]})
+        } else {
+            let (reason, quote) = match r == billing {
+                true => ("the change leaves the billing line", "billing v1"),
+                false => ("the change adds the refunds line", "+refunds v1"),
+            };
+            json!({"vote": "met", "reason": reason,
+                   "citations": [{"window": window, "quote": quote}]})
+        }
+    });
+    assert_eq!(submit(ws, &task.id, answer), None);
+    while let Some(task) = tasks::take(ws, eval_id, None).unwrap()["task"]["task_id"].as_str() {
+        answer_task(ws, task);
+        assert_eq!(tasks::submit(ws, task).unwrap().0, 0);
+    }
+    evaluate::load_record(ws, eval_id).unwrap().unwrap()
+}
+
+/// One team item, its work done in `steps` (each worker and what it left in
+/// api.txt), and what its Eval settled: each request with its result, and
+/// the faults.
+fn compared(steps: &[(&str, &str)]) -> (Vec<(String, String)>, Vec<Value>) {
+    eval_bench(|ws| {
+        commit(&ws.root, &[("api.txt", Some("billing v1\n"))], "before");
+        let mut unit = Unit { kind: Kind::Item, ..session("i1") };
+        unit.start.commit = Some(head(&ws.root));
+        unit.messages = vec![message("Add a line about refunds. Keep the billing line.")];
+        for (worker, left) in steps {
+            commit(&ws.root, &[("api.txt", Some(left))], "a step");
+            let mut report = reply("Wrote api.txt.");
+            report.by = worker.to_string();
+            unit.replies.push(report);
+        }
+        unit.files = vec![own("api.txt")];
+        let record = read_by_rule(ws, &review(ws, &unit));
+        let results = array_of(&record, "requirements")
+            .iter()
+            .map(|r| (str_of(r, "text"), str_of(r, "result")))
+            .collect();
+        (results, array_of(&record["report"], "faults").to_vec())
+    })
+}
+
+#[test]
+fn a_clean_result_a_broken_constraint_another_strategy_and_no_unit_compare_as_they_should() {
+    let good = "billing v1\nrefunds v1\n";
+    let (clean, faults) = compared(&[("helper", good)]);
+    println!("clean result:       {clean:?}, faults {faults:?}");
+    assert!(clean.len() == 2 && clean.iter().all(|(_, result)| result == "met"), "{clean:?}");
+    assert!(faults.is_empty());
+
+    let (broken, faults) = compared(&[("helper", "billing v2\nrefunds v1\n")]);
+    println!("broken constraint:  {broken:?}, faults {faults:?}");
+    let differ: Vec<_> = clean.iter().zip(&broken).filter(|(a, b)| a != b).collect();
+    assert_eq!(differ.len(), 1, "only the constraint differs");
+    assert_eq!(*differ[0].1, ("do: Keep the billing line.".into(), "not_met".into()));
+    assert_eq!(faults.len(), 1);
+    assert_eq!(faults[0]["evidence"][0]["quote"], "-billing v1");
+
+    // A first try that broke it, then another worker who put it right.
+    let (strategy, faults) = compared(&[("helper", "billing v2\n"), ("checker", good)]);
+    println!("strategy change:    {strategy:?}, faults {faults:?}");
+    assert_eq!((strategy, faults), (clean, Vec::new()), "the result is judged, not the way there");
+
+    eval_bench(|ws| {
+        let refused = crate::testing::try_review(ws, &session(""), "req");
+        println!("missing unit:       {refused:?}, recorded {}", store::events(ws).unwrap().len());
+        assert_eq!(refused, Err("eval.no_unit".into()));
+        assert!(store::events(ws).unwrap().is_empty());
     });
 }
