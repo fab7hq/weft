@@ -1478,6 +1478,9 @@ fn hand_out(
         format!("{eval_id} was voided"),
     )?;
     let ctx = Ctx::load(ws, eval_id)?;
+    if ctx.is_unit() {
+        crate::review::evidence_unchanged(ws, eval_id)?;
+    }
     let state_file = state_path(ws, eval_id);
     let mut st = status(&ctx)?;
     let mut state = read_json(&state_file).unwrap_or_else(|| json!({"handed": {}}));
@@ -2317,21 +2320,49 @@ fn check_and_record(
         format!("{eval_id} was voided"),
     )?;
     let ctx = Ctx::load(ws, eval_id)?;
+    if ctx.is_unit() {
+        crate::review::evidence_unchanged(ws, eval_id)?;
+    }
     let st = status(&ctx)?;
     let Some(t) = plan(&ctx, &st).into_iter().find(|t| t.id == task) else {
         return Err(ledger("eval.task_unknown", format!("{task} is not a task of {eval_id} now")));
     };
-    if st.done(task) {
+    if st.done(task) && !ctx.is_unit() {
         return Err(ledger("eval.task_done", format!("{task} is already in")));
     }
     let path = match file {
         Some(f) => f.to_path_buf(),
         None => tmp(ws, eval_id).join("out").join(format!("{task}.json")),
     };
-    let bytes = std::fs::read(&path).map_err(|_| {
+    let mut bytes = std::fs::read(&path).map_err(|_| {
         ledger("eval.no_output", format!("write your answer to {} first", path.display()))
     })?;
-    let attempt = st.attempts.get(task).copied().unwrap_or(0) + 1;
+    // What RingFrame knows of the task it fills in itself: a reader's word for
+    // its own task, host or model is not a fact.
+    let given = serde_json::from_slice::<Value>(&bytes).map(|mut out| {
+        if out.is_object() {
+            out["schema"] = json!(TASK_SCHEMA);
+            out["task_id"] = json!(task);
+            out["kind"] = json!(t.kind);
+            out["reader"] = json!({"role": t.role});
+        }
+        out
+    });
+    let so_far = st.attempts.get(task).copied().unwrap_or(0);
+    if st.done(task) {
+        // The same answer sent again is told what it was told.
+        need(
+            given.as_ref().ok() == st.accepted.get(task),
+            "eval.task_done",
+            format!("{task} is already in"),
+        )?;
+        return Ok((
+            0,
+            json!({"task_id": task, "state": "accepted", "attempt": so_far,
+                             "errors": [], "left": ATTEMPTS - so_far.min(ATTEMPTS)}),
+        ));
+    }
+    let attempt = so_far + 1;
     let mut ch = Checker {
         ctx: &ctx,
         task: &t,
@@ -2340,18 +2371,10 @@ fn check_and_record(
         errors: Vec::new(),
         fabrications: Vec::new(),
     };
-    // What RingFrame knows of the task it fills in itself: a reader's word for
-    // its own task, host or model is not a fact.
-    let mut bytes = bytes;
     let mut parsed = None;
-    match serde_json::from_slice::<Value>(&bytes) {
+    match given {
         Err(e) => ch.error("output", format!("not JSON: {e}")),
-        Ok(Value::Object(mut out)) => {
-            out.insert("schema".into(), json!(TASK_SCHEMA));
-            out.insert("task_id".into(), json!(task));
-            out.insert("kind".into(), json!(t.kind));
-            out.insert("reader".into(), json!({"role": t.role}));
-            let out = Value::Object(out);
+        Ok(out) if out.is_object() => {
             match t.kind {
                 "requirements" => check_requirements(&mut ch, &out),
                 "question" => check_question(&mut ch, &out),

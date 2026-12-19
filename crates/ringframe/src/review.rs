@@ -12,9 +12,12 @@ use crate::evaluate::{
     EvalError, OpenProgress, OpenStep, UNIT_BRIEF_SCHEMA, array_of, event, ledger, need, str_of,
 };
 use crate::evidence::{KEPT, Repo, Words};
+use crate::seal::{self as seals, SealError};
 use crate::unit::{self, Last, Unit};
 use crate::workspace::Workspace;
-use crate::{decisions, evaluate, evidence, ids, sessions, store, tasks};
+use crate::{
+    decisions, digest, evaluate, evidence, ids, knowledge, schema, sessions, store, tasks,
+};
 
 /// Who asked for an Eval, so asking twice opens one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +52,7 @@ impl Open<'_> {
     /// The digest of all this request gave.
     fn sha256(&self) -> String {
         let given = json!({"unit": self.unit.given_sha256(), "agents": self.agents});
-        crate::digest::sha256_bytes(&store::canonical(&given))
+        digest::sha256_bytes(&store::canonical(&given))
     }
 }
 
@@ -69,8 +72,37 @@ impl Ledger {
         Ok(Ledger(events))
     }
 
+    fn of(&self, kind: &str, eval_id: &str) -> Option<&Value> {
+        self.0.iter().find(|e| e["type"] == kind && e["id"] == eval_id)
+    }
+
     fn has(&self, kind: &str, eval_id: &str) -> bool {
-        self.0.iter().any(|e| e["type"] == kind && e["id"] == eval_id)
+        self.of(kind, eval_id).is_some()
+    }
+
+    fn opened_as(&self, eval_id: &str) -> Option<&Value> {
+        self.opened().find(|e| e["id"] == eval_id)
+    }
+
+    /// The `eval.opened` of this review of a unit, at this revision.
+    fn at(&self, eval_id: &str, revision: &str) -> Result<&Value, EvalError> {
+        let opened = self.opened_as(eval_id).ok_or_else(|| {
+            ledger("eval.missing", format!("{eval_id} is not an Eval of a unit of work here"))
+        })?;
+        need(
+            opened["data"]["basis"]["revision"] == revision,
+            "eval.other_revision",
+            format!("{eval_id} read another revision of its unit"),
+        )?;
+        Ok(opened)
+    }
+
+    fn seal_on(&self, eval_id: &str) -> Option<&Value> {
+        self.0.iter().find(|e| {
+            e["type"] == "seal.created"
+                && e["data"]["basis"]["unit"].is_string()
+                && e["data"]["eval"]["eval_id"] == eval_id
+        })
     }
 
     /// The Evals opened on units, oldest first.
@@ -132,12 +164,31 @@ fn last_of(ws: &Workspace, eval_id: Option<String>) -> Result<Option<Last>, Eval
     eval_id.map(read).transpose()
 }
 
-/// The unit as an Eval opened now would read it. Nothing is written.
+/// The unit as an Eval opened now would read it, the Eval open on it, and
+/// its last completed one with the Seal on it: `current` while the unit is
+/// still what that Eval read. Nothing is written.
 pub(crate) fn status(ws: &Workspace, unit: &Unit) -> Result<Value, EvalError> {
     unit.named()?;
-    let last = last_of(ws, Ledger::read(ws)?.last_completed(&unit.key()))?;
+    let so_far = Ledger::read(ws)?;
+    let last = last_of(ws, so_far.last_completed(&unit.key()))?;
     let read = unit::read(ws, unit, last.as_ref())?.unit;
+    let open = so_far
+        .open_on(&unit.key())
+        .and_then(|id| so_far.opened_as(&id))
+        .map(|e| json!({"eval_id": e["id"], "revision": e["data"]["basis"]["revision"]}));
+    let completed = last.map(|last| {
+        let of = |kind: &str| so_far.of(kind, &last.eval_id).map(|e| e["data"]["report"].clone());
+        let seal = so_far.seal_on(&last.eval_id).map(|e| {
+            json!({"seal_id": e["id"], "disposition": e["data"]["disposition"], "at": e["time"]})
+        });
+        json!({
+            "eval_id": last.eval_id, "revision": last.unit["revision"],
+            "current": last.unit["revision"] == read["revision"],
+            "report": of("eval.completed"), "seal": seal,
+        })
+    });
     Ok(json!({
+        "open": open, "completed": completed,
         "unit": read["key"], "revision": read["revision"], "start": read["start"],
         "cutoff": read["cutoff"], "files": read["files"], "unattributed": read["unattributed"],
         "gaps": read["gaps"],
@@ -423,8 +474,178 @@ fn limits(unit: &Value) -> Vec<String> {
     out
 }
 
+// ---- end ----------------------------------------------------------------------
+
+/// Refuses to go on with an Eval whose frozen evidence is no longer what its
+/// `eval.opened` recorded.
+pub(crate) fn evidence_unchanged(ws: &Workspace, eval_id: &str) -> Result<(), EvalError> {
+    let events = Ledger::read(ws)?;
+    let Some(opened) = events.opened_as(eval_id) else { return Ok(()) };
+    let data = &opened["data"];
+    let refs = data.as_object().into_iter().flatten().map(|(_, v)| v).chain(array_of(data, "kept"));
+    for r in refs.filter(|r| r["path"].is_string() && r["sha256"].is_string()) {
+        let now = digest::sha256_file(&ws.rf_dir().join(str_of(r, "path"))).ok();
+        need(
+            now.as_deref() == r["sha256"].as_str(),
+            "eval.evidence_changed",
+            format!("{} is not what {eval_id} was opened on; open another", str_of(r, "path")),
+        )?;
+    }
+    Ok(())
+}
+
+/// Check a reader's answer to a task of this review, and record it.
+pub(crate) fn submit(
+    ws: &Workspace,
+    eval_id: &str,
+    revision: &str,
+    task: &str,
+    answer: &Path,
+) -> Result<(i32, Value), EvalError> {
+    Ledger::read(ws)?.at(eval_id, revision)?;
+    need(
+        task.split_once('~').is_some_and(|(of, _)| of == eval_id),
+        "eval.task_unknown",
+        format!("{task} is not a task of {eval_id}"),
+    )?;
+    tasks::submit_from(ws, task, answer)
+}
+
+/// Stop an open review. Cancelled again, it stays as it was.
+pub(crate) fn cancel(
+    ws: &Workspace,
+    eval_id: &str,
+    revision: &str,
+    reason: &str,
+    actor: &Value,
+) -> Result<(), EvalError> {
+    store::locked(ws, || {
+        let so_far = Ledger::read(ws)?;
+        so_far.at(eval_id, revision)?;
+        evaluate::known_version(&evaluate::load_brief(ws, eval_id)?)?;
+        need(
+            !so_far.has("eval.completed", eval_id),
+            "eval.completed",
+            format!("{eval_id} has completed"),
+        )?;
+        if !so_far.has("eval.voided", eval_id) {
+            evaluate::void_eval(ws, eval_id, reason, Some(actor))?;
+        }
+        Ok(())
+    })
+}
+
+/// The person's decision on a completed review.
+pub(crate) struct Choice<'a> {
+    pub eval_id: &'a str,
+    pub revision: &'a str,
+    pub disposition: &'a str,
+    pub reason: Option<&'a str>,
+    pub note: Option<&'a str>,
+    /// As [`seals::create_with`]'s.
+    pub answers: Option<Value>,
+    pub actor: Value,
+}
+
+impl Choice<'_> {
+    fn sha256(&self) -> String {
+        let choice = json!({"disposition": self.disposition, "reason": self.reason,
+                            "note": self.note, "answers": self.answers});
+        digest::sha256_bytes(&store::canonical(&choice))
+    }
+}
+
+/// Seal the unit's last completed Eval, at the revision it read. The same
+/// choice sent again returns its receipt; another is refused, since a new
+/// decision takes a new Eval.
+pub(crate) fn seal(ws: &Workspace, choice: &Choice) -> Result<Value, SealError> {
+    seals::check_choice(choice.disposition, choice.reason)?;
+    need(seals::is_the_person(&choice.actor), "seal.not_a_person", "only a person seals")?;
+    store::locked(ws, || seal_locked(ws, choice))
+}
+
+fn seal_locked(ws: &Workspace, choice: &Choice) -> Result<Value, SealError> {
+    let eval_id = choice.eval_id;
+    let so_far = Ledger::read(ws)?;
+    let opened = so_far.at(eval_id, choice.revision)?;
+    if let Some(sealed) = so_far.seal_on(eval_id) {
+        need(
+            sealed["data"]["choice_sha256"] == choice.sha256(),
+            "seal.already_sealed",
+            format!("{} sealed {eval_id}; a new decision takes a new Eval", str_of(sealed, "id")),
+        )?;
+        let path = ws.rf_dir().join(str_of(&sealed["data"]["artifact"], "path"));
+        return serde_json::from_slice(&std::fs::read(path)?)
+            .map_err(|e| seals::ledger("seal.receipt_missing", e.to_string()));
+    }
+    need(
+        so_far.has("eval.completed", eval_id) && !so_far.has("eval.voided", eval_id),
+        "seal.eval_not_completed",
+        format!("{eval_id} has not completed"),
+    )?;
+    let basis = &opened["data"]["basis"];
+    need(
+        so_far.last_completed(&str_of(basis, "unit")).as_deref() == Some(eval_id),
+        "seal.eval_not_latest",
+        format!("{eval_id} is not the last completed Eval of {}", str_of(basis, "unit")),
+    )?;
+    let brief = evaluate::load_brief(ws, eval_id)?;
+    evaluate::known_version(&brief)?;
+    let record = evaluate::load_record(ws, eval_id)?
+        .ok_or_else(|| ledger("seal.eval_missing", format!("{eval_id} has no record")))?;
+
+    let seal_id = ids::new_id("sel");
+    let answers = choice.answers.clone().unwrap_or_default();
+    let decided = decisions::for_seal(&record, &answers, &seal_id)
+        .map_err(|e| seals::ledger("seal.answers", e))?;
+    let changed = unit::changed_since(ws, &brief["unit"]);
+    let mut limitations = seals::limitations();
+    if !changed.is_empty() {
+        limitations
+            .push(format!("changed after the Eval, so not what is sealed: {}", changed.join(", ")));
+    }
+    let read = if changed.is_empty() { json!(choice.revision) } else { Value::Null };
+    let mut authority = choice.actor.clone();
+    authority["authority"] = json!("interactive");
+    let mut data = json!({
+        "basis": basis, "eval": seals::eval_fact(ws, Some(&record), &read),
+        "subject": record["subject"], "disposition": choice.disposition, "authority": authority,
+        "decisions": seals::pinned(ws, Some(&record), decided),
+    });
+    for (key, value) in [("reason", choice.reason), ("note", choice.note)] {
+        if let Some(value) = value.filter(|v| !v.is_empty()) {
+            data[key] = json!(value);
+        }
+    }
+    let time = sessions::now();
+    let mut receipt = data.clone();
+    receipt["schema"] = json!(seals::UNIT_SEAL_SCHEMA);
+    receipt["seal_id"] = json!(seal_id);
+    receipt["limitations"] = json!(limitations);
+    receipt["time"] = json!(time);
+    let mut bytes = store::canonical(&receipt);
+    bytes.push(b'\n');
+    data["artifact"] =
+        store::publish(ws, &format!("seals/{seal_id}.json"), &bytes, "seal_receipt")?;
+    data["choice_sha256"] = json!(choice.sha256());
+    let sealed = json!({
+        "schema": store::SCHEMA, "event_id": ids::new_id("evt"), "type": "seal.created",
+        "time": time, "id": seal_id, "actor": choice.actor,
+        "links": [{"rel": "seals", "id": eval_id}], "data": data,
+    });
+    schema::validate_event(&sealed)?;
+    store::append(ws, &sealed)?;
+    // The knowledge view is rebuilt when it is next read if this fails.
+    if let Err(e) = knowledge::refresh(ws) {
+        eprintln!("ringframe: the knowledge view was not refreshed: {e}");
+    }
+    Ok(receipt)
+}
+
 #[cfg(test)]
 mod carried;
+#[cfg(test)]
+mod ending;
 #[cfg(test)]
 mod judging;
 #[cfg(test)]

@@ -424,6 +424,14 @@ pub fn pins_for(ws: &Workspace, changes: &Value, windows: &[String]) -> Vec<Valu
         .filter_map(|(repo, path)| {
             let root = repo_root(ws, &repo);
             let subject = repos.get(&repo).map(|r| &r["subject"]);
+            if let Some(s) = subject.filter(|s| s["kind"] == crate::evidence::KEPT) {
+                let kept = Path::new(s["ref"].as_str()?).join("b").join(&path);
+                let sha256 = digest::sha256_bytes(&std::fs::read(kept).ok()?);
+                let commit = commit_of(&root, "HEAD")?;
+                return Some(
+                    json!({"repo": repo, "path": path, "commit": commit, "sha256": sha256}),
+                );
+            }
             let commit = match subject {
                 Some(s) if s["kind"] == "git_commit" => {
                     s["ref"].as_str().and_then(|r| commit_of(&root, r))

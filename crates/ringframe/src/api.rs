@@ -729,7 +729,10 @@ pub fn eval_return_out(ws: &Workspace, eval_id: &str) -> Result<Vec<String>, Err
 
 /// Check the answer a judge wrote, and record it.
 pub fn eval_submit(ws: &Workspace, task_id: &str, answer: &Path) -> Result<Submitted, Error> {
-    let (code, out) = tasks::submit_from(ws, task_id, answer)?;
+    Ok(submitted(tasks::submit_from(ws, task_id, answer)?))
+}
+
+fn submitted((code, out): (i32, Value)) -> Submitted {
     let outcome = match code {
         0 => Outcome::Accepted,
         2 => Outcome::Refused,
@@ -745,14 +748,14 @@ pub fn eval_submit(ws: &Workspace, task_id: &str, answer: &Path) -> Result<Submi
             .collect()
     };
     let count = |key: &str| out[key].as_u64().unwrap_or(0) as usize;
-    Ok(Submitted {
+    Submitted {
         task_id: str_of(&out, "task_id"),
         outcome,
         attempt: count("attempt"),
         left: count("left"),
         errors: out["errors"].as_array().cloned().unwrap_or_default(),
         unjudged: strings("unjudged"),
-    })
+    }
 }
 
 /// Only a person voids an Eval, and says why.
@@ -823,6 +826,59 @@ pub fn review_open(
         revision: str_of(&opened["data"]["basis"], "revision"),
         brief_path: ws.rf_dir().join(str_of(&opened["data"]["brief"], "path")),
     })
+}
+
+/// Check the answer a judge wrote to a task of this review, at the revision it
+/// reads, and record it. The same answer sent again is told what it was told.
+pub fn review_submit(
+    ws: &Workspace,
+    eval_id: &str,
+    revision: &str,
+    task_id: &str,
+    answer: &Path,
+) -> Result<Submitted, Error> {
+    Ok(submitted(review::submit(ws, eval_id, revision, task_id, answer)?))
+}
+
+/// Stop a review that is open. It moves no start, and cancelled again it
+/// stays as it was; a completed one is refused.
+pub fn review_cancel(
+    ws: &Workspace,
+    eval_id: &str,
+    revision: &str,
+    reason: &str,
+) -> Result<(), Error> {
+    Ok(review::cancel(ws, eval_id, revision, reason, &person(&[]))?)
+}
+
+pub struct ReviewSeal<'a> {
+    /// The unit's last completed Eval, and the revision it read.
+    pub eval_id: &'a str,
+    pub revision: &'a str,
+    /// As [`SealCreate`]'s.
+    pub disposition: &'a str,
+    pub reason: Option<&'a str>,
+    pub note: Option<&'a str>,
+    pub answers: Option<Value>,
+    pub actor_detail: Vec<(String, String)>,
+}
+
+/// Seal a review: the person's decision on that revision, and on no work
+/// after it. The same choice sent again returns its receipt.
+pub fn review_seal(ws: &Workspace, req: ReviewSeal<'_>) -> Result<Sealed, Error> {
+    let receipt = review::seal(
+        ws,
+        &review::Choice {
+            eval_id: req.eval_id,
+            revision: req.revision,
+            disposition: req.disposition,
+            reason: req.reason,
+            note: req.note,
+            answers: req.answers,
+            actor: person(&req.actor_detail),
+        },
+    )?;
+    Ok(Sealed { seal_id: str_of(&receipt, "seal_id"), receipt })
 }
 
 /// What an Eval of the unit opened now would read, recording nothing: its

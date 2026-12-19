@@ -11,6 +11,9 @@ use crate::{ask, digest, evaluate, ids, schema, sessions, store};
 
 pub const DISPOSITIONS: [&str; 4] = ["accepted", "rejected", "deferred", "abandoned"];
 
+/// The receipt of a Seal on an Eval of a unit of work.
+pub(crate) const UNIT_SEAL_SCHEMA: &str = "ringframe.seal/2";
+
 /// Why a change was not accepted, from a fixed list per disposition, so a
 /// rejection for the workflow reads apart from one for the work.
 pub fn reasons(disposition: &str) -> &'static [&'static str] {
@@ -22,7 +25,32 @@ pub fn reasons(disposition: &str) -> &'static [&'static str] {
     }
 }
 
-fn limitations() -> Vec<String> {
+/// Refuses a disposition, or a reason for it, that is not one of the fixed ones.
+pub(crate) fn check_choice(disposition: &str, reason: Option<&str>) -> Result<(), SealError> {
+    if !DISPOSITIONS.contains(&disposition) {
+        return Err(ledger(
+            "seal.disposition",
+            format!(
+                "'{disposition}' not in ({})",
+                DISPOSITIONS.iter().map(|d| format!("'{d}'")).collect::<Vec<_>>().join(", ")
+            ),
+        ));
+    }
+    if let Some(reason) = reason.filter(|r| !reasons(disposition).contains(r)) {
+        let known = reasons(disposition);
+        return Err(ledger(
+            "seal.reason",
+            if known.is_empty() {
+                format!("'{reason}': {disposition} takes no reason")
+            } else {
+                format!("'{reason}' is not a reason to be {disposition}: {}", known.join(", "))
+            },
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn limitations() -> Vec<String> {
     vec![
         "a Seal is a decision record; it does not merge, publish, deploy, or certify correctness"
             .to_string(),
@@ -68,7 +96,7 @@ impl<T: Into<ask::AskError>> From<T> for SealError {
     }
 }
 
-fn ledger(code: &str, detail: impl Into<String>) -> SealError {
+pub(crate) fn ledger(code: &str, detail: impl Into<String>) -> SealError {
     SealError::Other(ask::AskError::Ledger(LedgerError::new_public(code, detail)))
 }
 
@@ -87,12 +115,12 @@ fn strings(v: &Value, key: &str) -> Vec<String> {
 }
 
 /// Only the person seals, by being there: no agent, policy or grant does.
-fn is_the_person(actor: &Value) -> bool {
+pub(crate) fn is_the_person(actor: &Value) -> bool {
     let authority = str_of(actor, "authority");
     str_of(actor, "kind") == "human" && (authority.is_empty() || authority == "interactive")
 }
 
-fn eval_fact(ws: &Workspace, record: Option<&Value>, subject_sha: &Value) -> Value {
+pub(crate) fn eval_fact(ws: &Workspace, record: Option<&Value>, subject_sha: &Value) -> Value {
     let Some(record) = record else { return Value::Null };
     let eval_id = str_of(record, "eval_id");
     let path = ws.rf_dir().join(format!("evals/{eval_id}/record.json"));
@@ -163,26 +191,7 @@ pub fn create_told(
     progress: &dyn Fn(SealProgress),
 ) -> Result<Value, SealError> {
     progress(SealProgress { step: SealStep::Checking, done: 0, total: 0 });
-    if !DISPOSITIONS.contains(&disposition) {
-        return Err(ledger(
-            "seal.disposition",
-            format!(
-                "'{disposition}' not in ({})",
-                DISPOSITIONS.iter().map(|d| format!("'{d}'")).collect::<Vec<_>>().join(", ")
-            ),
-        ));
-    }
-    if let Some(reason) = reason.filter(|r| !reasons(disposition).contains(r)) {
-        let known = reasons(disposition);
-        return Err(ledger(
-            "seal.reason",
-            if known.is_empty() {
-                format!("'{reason}': {disposition} takes no reason")
-            } else {
-                format!("'{reason}' is not a reason to be {disposition}: {}", known.join(", "))
-            },
-        ));
-    }
+    check_choice(disposition, reason)?;
     let actor = actor.cloned().unwrap_or_else(
         || json!({"kind": "human", "id": "local-user", "authority": "interactive"}),
     );
@@ -339,7 +348,7 @@ fn strings_of(list: &Value, key: &str) -> Vec<String> {
 /// Each decision with `pins`: the files of its windows as the Eval's change
 /// had them. A decision about requirements alone has none. With no Eval, or
 /// its change view gone, nothing is pinned.
-fn pinned(ws: &Workspace, record: Option<&Value>, decisions: Vec<Value>) -> Vec<Value> {
+pub(crate) fn pinned(ws: &Workspace, record: Option<&Value>, decisions: Vec<Value>) -> Vec<Value> {
     let changes = record.and_then(|r| {
         let id = r["eval_id"].as_str()?;
         let bytes = std::fs::read(ws.rf_dir().join(format!("evals/{id}/changes.json"))).ok()?;
@@ -417,7 +426,12 @@ pub fn check_told(
         }
     }
     let subject = receipt["subject"].clone();
-    let now_digest = if subject["kind"].is_null() {
+    let now_digest = if receipt["basis"]["unit"].is_string() {
+        // The work is still what was sealed while the unit's own files are.
+        let brief = evaluate::load_brief(ws, &str_of(&fact, "eval_id"))?;
+        let same = crate::unit::changed_since(ws, &brief["unit"]).is_empty();
+        same.then(|| str_of(&subject, "sha256"))
+    } else if subject["kind"].is_null() {
         None
     } else {
         let files = |done, total| progress(SealProgress { step: SealStep::Files, done, total });
