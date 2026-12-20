@@ -15,6 +15,20 @@ pub enum Shortcut {
     /// The clipboard into the agent in front.
     Paste,
     Settings,
+    /// The Eval button of the agent in front.
+    Eval,
+    /// The next thing that waits for the person.
+    NextWaiting,
+    /// The terminal of the agent in front, opened or closed.
+    Terminal,
+}
+
+impl Shortcut {
+    /// Whether it works while the person types in a field, which copies and
+    /// pastes on its own.
+    pub fn in_fields(self) -> bool {
+        !matches!(self, Self::Copy | Self::Paste)
+    }
 }
 
 /// Each shortcut, as `modifiers-key` in the text key table's order: the
@@ -26,6 +40,9 @@ pub const SHORTCUTS: &[(Shortcut, &str, &str)] = &[
     (Shortcut::Copy, "cmd-c", "ctrl-shift-c"),
     (Shortcut::Paste, "cmd-v", "ctrl-shift-v"),
     (Shortcut::Settings, "cmd-,", "ctrl-shift-,"),
+    (Shortcut::Eval, "cmd-e", "ctrl-shift-e"),
+    (Shortcut::NextWaiting, "cmd-j", "ctrl-shift-j"),
+    (Shortcut::Terminal, "ctrl-`", "ctrl-`"),
 ];
 
 fn chord_of(
@@ -80,6 +97,9 @@ mod tests {
             ("cmd-c", Shortcut::Copy),
             ("cmd-v", Shortcut::Paste),
             ("cmd-,", Shortcut::Settings),
+            ("cmd-e", Shortcut::Eval),
+            ("cmd-j", Shortcut::NextWaiting),
+            ("ctrl-`", Shortcut::Terminal),
         ] {
             assert_eq!(shortcut(System::Mac, chord), Some(s), "{chord}");
         }
@@ -90,6 +110,9 @@ mod tests {
             ("ctrl-shift-c", Shortcut::Copy),
             ("ctrl-shift-v", Shortcut::Paste),
             ("ctrl-shift-,", Shortcut::Settings),
+            ("ctrl-shift-e", Shortcut::Eval),
+            ("ctrl-shift-j", Shortcut::NextWaiting),
+            ("ctrl-`", Shortcut::Terminal),
         ] {
             assert_eq!(shortcut(System::Linux, chord), Some(s), "{chord}");
         }
@@ -104,6 +127,7 @@ mod tests {
     fn hints_read_as_each_system_writes_them() {
         assert_eq!(hint(System::Mac, Shortcut::OpenProject), "⌘O");
         assert_eq!(hint(System::Mac, Shortcut::Quit), "⌘Q");
+        assert_eq!(hint(System::Mac, Shortcut::Terminal), "⌃`");
         assert_eq!(hint(System::Linux, Shortcut::OpenProject), "Ctrl+Shift+O");
         assert_eq!(hint(System::Linux, Shortcut::Quit), "Ctrl+Shift+Q");
     }
@@ -111,9 +135,7 @@ mod tests {
     #[test]
     fn no_shortcut_takes_a_text_fields_key() {
         for system in [System::Mac, System::Linux] {
-            for (s, ..) in
-                SHORTCUTS.iter().filter(|s| !matches!(s.0, Shortcut::Copy | Shortcut::Paste))
-            {
+            for (s, ..) in SHORTCUTS.iter().filter(|s| s.0.in_fields()) {
                 let chord = chord_of(system, SHORTCUTS.iter().find(|x| x.0 == *s).unwrap());
                 assert_eq!(weft_core::text_keys::edit(system, chord), None, "{system:?} {chord}");
             }

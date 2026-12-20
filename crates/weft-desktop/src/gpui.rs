@@ -64,6 +64,8 @@ pub struct Element {
     pub drop: Option<crate::panes_view::DropTarget>,
     /// Shows that a tab dragged over it would drop here.
     pub drop_glow: bool,
+    /// The button the keyboard is on.
+    pub marked: bool,
     /// Rich text: how each range of `text` is styled.
     pub runs: Vec<(std::ops::Range<usize>, Run)>,
     pub children: Vec<Element>,
@@ -107,6 +109,7 @@ pub fn div() -> Element {
         drag: None,
         drop: None,
         drop_glow: false,
+        marked: false,
         runs: Vec::new(),
         children: Vec::new(),
     }

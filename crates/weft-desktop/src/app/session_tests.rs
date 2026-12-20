@@ -26,7 +26,7 @@ fn at_rest() -> Value {
            "unit": "session:s7", "eval": {"is": "nothing"}})
 }
 
-fn with(changes: Value) -> Value {
+pub(super) fn with(changes: Value) -> Value {
     let mut state = at_rest();
     for (k, v) in changes.as_object().unwrap() {
         state[k] = v.clone();
@@ -35,7 +35,7 @@ fn with(changes: Value) -> Value {
 }
 
 /// The sample app with that agent in front.
-fn talking(state: Value) -> (tempfile::TempDir, WeftDesktopApp, Wire) {
+pub(super) fn talking(state: Value) -> (tempfile::TempDir, WeftDesktopApp, Wire) {
     let (tmp, mut app, mut wire) = wired_app();
     wire.event(Event::Session { state });
     pumped(&mut app, |a| a.clients[0].agent(7).is_some());
@@ -45,18 +45,18 @@ fn talking(state: Value) -> (tempfile::TempDir, WeftDesktopApp, Wire) {
     (tmp, app, wire)
 }
 
-fn told(app: &mut WeftDesktopApp, wire: &mut Wire, state: Value) {
+pub(super) fn told(app: &mut WeftDesktopApp, wire: &mut Wire, state: Value) {
     let now: weft_core::session::Session = serde_json::from_value(state.clone()).unwrap();
     wire.event(Event::Session { state });
     pumped(app, |a| a.clients[0].agent(7) == Some(&now));
 }
 
-fn does(app: &mut WeftDesktopApp, act: SessionAct) {
+pub(super) fn does(app: &mut WeftDesktopApp, act: SessionAct) {
     app.dispatch(PaneAct::Session { project: weft(), pane: 7, act });
 }
 
 /// What the window asked of the session, reads left out.
-fn asked(wire: &mut Wire) -> Vec<SessionVerb> {
+pub(super) fn asked(wire: &mut Wire) -> Vec<SessionVerb> {
     let calls = wire.calls().into_iter();
     calls
         .filter_map(|(_, c)| match c {
@@ -396,7 +396,7 @@ fn while_the_machine_is_not_heard_from_the_draft_stays_and_nothing_goes() {
 }
 
 /// What an Eval of this session would read, as weftd answers it.
-fn review() -> Value {
+pub(super) fn review() -> Value {
     json!({"unit": "session:s7", "agent": "claude", "works": false, "review": {
         "open": null, "completed": null, "unit": "session:s7", "revision": "r1",
         "start": {"from": "unit", "eval_id": null, "at": "2026-10-08T09:00:00Z"},
@@ -411,7 +411,7 @@ fn eval_calls(wire: &mut Wire) -> Vec<Call> {
 }
 
 /// Eval pressed on the line, and its read answered with `read`.
-fn eval_asked(app: &mut WeftDesktopApp, wire: &mut Wire, read: Result<Value, &str>) {
+pub(super) fn eval_asked(app: &mut WeftDesktopApp, wire: &mut Wire, read: Result<Value, &str>) {
     does(app, SessionAct::Eval);
     let (id, _) = super::waiting_tests::call_of(
         wire,
@@ -500,7 +500,7 @@ fn an_eval_that_cannot_be_read_or_has_nothing_to_read_does_not_start() {
 }
 
 /// The page of evl_3, an Eval of this session, its Seal as given.
-fn eval_page(sealed: Option<&str>) -> (tempfile::TempDir, WeftDesktopApp, Wire) {
+pub(super) fn eval_page(sealed: Option<&str>) -> (tempfile::TempDir, WeftDesktopApp, Wire) {
     let found = json!({"is": "found", "eval": "evl_3", "found": "5 to look at"});
     let (tmp, mut app, mut wire) = talking(with(json!({"eval": found})));
     let record = &mut app.clients[0].work.record;

@@ -4,6 +4,7 @@
 
 mod acts;
 mod eval;
+mod keyboard;
 mod notices;
 #[cfg(test)]
 pub(crate) mod seal_tests;
@@ -17,6 +18,8 @@ pub(crate) mod tests;
 mod files_tests;
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod keyboard_tests;
 #[cfg(test)]
 #[path = "progress/tests.rs"]
 mod progress_tests;
@@ -305,6 +308,11 @@ pub struct WeftDesktopApp {
     pub seal_words: TextField,
     /// Where the keyboard goes.
     pub focus: Focus,
+    /// The button the keyboard is on, under `Focus::Button`, by what it does.
+    marked: Option<crate::action::Action>,
+    /// What each dialog or menu that is open was opened from, and where the
+    /// keyboard was.
+    openers: Vec<(u8, Option<crate::action::Action>)>,
     pub active_sheet: Option<ActiveSheet>,
     pub bottom_bar: BottomBarState,
     pub quit_requested: bool,
@@ -388,6 +396,8 @@ impl WeftDesktopApp {
             foot_menu: None,
             file_pick: FilePick::default(),
             focus: Focus::Terminal,
+            marked: None,
+            openers: Vec::new(),
             active_sheet: None,
             bottom_bar: BottomBarState::None,
             quit_requested: false,
@@ -1659,6 +1669,14 @@ impl WeftDesktopApp {
 
     /// Render the complete `weft-desktop` GPUI element tree.
     pub fn render(&self) -> Element {
+        let mut window = self.drawn();
+        if let Some(act) = self.marked.as_ref().filter(|_| self.focus == Focus::Button) {
+            keyboard::mark(&mut window, act);
+        }
+        window
+    }
+
+    fn drawn(&self) -> Element {
         let projects = self.tree_projects();
         let harnesses = self.harnesses();
         let notices = self.notices_of(&projects);

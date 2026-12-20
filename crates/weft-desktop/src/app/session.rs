@@ -74,6 +74,8 @@ impl WeftDesktopApp {
         let resting = match self.focus {
             Focus::Request(part) => self.request_field(part).is_none(),
             Focus::Terminal | Focus::Message => self.front_agent().is_some(),
+            // The button it was on is gone.
+            Focus::Button => !self.button_shows(),
             _ => false,
         };
         if resting {

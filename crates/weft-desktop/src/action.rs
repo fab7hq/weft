@@ -31,6 +31,8 @@ pub enum Focus {
     SealWords,
     /// A team's staged step, its words being changed.
     TeamRow,
+    /// A button or a row, which the window knows by what it does.
+    Button,
 }
 
 /// The top bar, `☰` and the window itself.

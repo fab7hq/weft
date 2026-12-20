@@ -50,6 +50,7 @@ impl WeftDesktopApp {
         // The tree follows the agent in front, unless the tree itself was clicked.
         let front = self.front();
         let tree = matches!(action, Action::Tree(_));
+        let keyboard = self.keyboard();
         match action {
             Action::Window(a) => self.window_act(a),
             Action::Tree(a) => self.tree_act(a),
@@ -66,6 +67,7 @@ impl WeftDesktopApp {
         if !tree && self.front() != front {
             self.select_front();
         }
+        self.keyboard_follows(keyboard);
         self.settle();
     }
 

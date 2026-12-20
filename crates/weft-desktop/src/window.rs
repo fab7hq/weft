@@ -10,13 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ::gpui::{
-    Animation, AnimationExt, AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, Div,
-    ElementId, EntityInputHandler, FocusHandle, Focusable, FollowMode, FontWeight, IntoElement,
-    KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, PathPromptOptions, Pixels, Point, Render, Rgba, ScrollHandle,
-    ScrollWheelEvent, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
-    SystemNotification, UTF16Selection, WeakEntity, Window, WindowBounds as GpuiWindowBounds,
-    WindowId, WindowOptions, div as gpui_div, point, prelude::*, px, relative, rgba, size,
+    Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, ClipboardItem, Context,
+    CursorStyle, Div, ElementId, EntityInputHandler, FocusHandle, Focusable, FollowMode,
+    FontWeight, IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions, Pixels, Point, Render, Rgba,
+    Role, ScrollHandle, ScrollWheelEvent, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, SystemNotification, UTF16Selection, WeakEntity, Window,
+    WindowBounds as GpuiWindowBounds, WindowId, WindowOptions, div as gpui_div, point, prelude::*,
+    px, relative, rgba, size,
 };
 use anyhow::Result;
 use weft_core::state::WindowBounds;
@@ -42,7 +43,7 @@ fn field(app: &mut WeftDesktopApp, which: Focus) -> Option<&mut TextField> {
         Focus::Setting => app.setting_field_mut(),
         Focus::SealWords => app.seal_words_mut(),
         Focus::TeamRow => Some(&mut app.team.row),
-        Focus::Terminal => None,
+        Focus::Terminal | Focus::Button => None,
     }
 }
 
@@ -754,25 +755,26 @@ impl GpuiDesktopView {
         #[cfg(target_os = "macos")]
         if !self.viewers.borrow().is_empty() && crate::viewer::page_has_keys(window) {
             cx.stop_propagation();
-            if !matches!(
-                shortcut,
-                Some(
-                    Shortcut::Quit
-                        | Shortcut::OpenProject
-                        | Shortcut::ToggleList
-                        | Shortcut::Settings
-                )
-            ) {
+            if !shortcut.is_some_and(Shortcut::in_fields) {
                 return;
             }
         }
 
-        // Escape closes the bell's Notifications and a tab's menu, whatever has the keyboard.
-        if chord(ks) == "escape"
-            && self.shared.lock().is_ok_and(|g| g.app.notices_open || g.app.tab_menu.is_some())
-        {
+        // Tab, the arrows, Enter and Escape work the buttons and lists that
+        // show, unless an input method composes or the file list takes them.
+        let pressed = self.shared.lock().ok().and_then(|g| g.app.pressed(&chord(ks)));
+        if let Some(act) = pressed {
             cx.stop_propagation();
-            return self.dispatch_action(WindowAct::ClosePopovers.into(), window, cx);
+            return self.dispatch_action(act, window, cx);
+        }
+        let worked = self.shared.lock().is_ok_and(|mut g| {
+            let composing = focused(&mut g.app).is_some_and(|f| f.marked.is_some());
+            !composing && g.app.file_matches().is_none() && g.app.key(&chord(ks))
+        });
+        if worked {
+            cx.stop_propagation();
+            cx.notify();
+            return;
         }
 
         // A text field takes its keys from the table; a character goes on to
@@ -786,15 +788,7 @@ impl GpuiDesktopView {
             if self.field_key(event, cx) {
                 cx.stop_propagation();
             }
-            if !matches!(
-                shortcut,
-                Some(
-                    Shortcut::Quit
-                        | Shortcut::OpenProject
-                        | Shortcut::ToggleList
-                        | Shortcut::Settings
-                )
-            ) {
+            if !shortcut.is_some_and(Shortcut::in_fields) {
                 return;
             }
         }
@@ -804,6 +798,14 @@ impl GpuiDesktopView {
             Some(Shortcut::OpenProject) => Action::from(WindowAct::OpenProject),
             Some(Shortcut::ToggleList) => Action::from(WindowAct::ToggleSidebar),
             Some(Shortcut::Settings) => Action::from(WindowAct::OpenSettings),
+            Some(s @ (Shortcut::Eval | Shortcut::NextWaiting | Shortcut::Terminal)) => {
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.app.shortcut(s);
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             Some(Shortcut::Copy) => {
                 let text = self.shared.lock().ok().and_then(|mut guard| {
                     guard.app.active_pane_view_mut().and_then(|p| p.selection_text())
@@ -1417,8 +1419,21 @@ impl GpuiDesktopView {
             }));
         }
 
+        // The button the keyboard is on: a ring around it, its place as it was.
+        if el.marked {
+            let blue = parse_color(palette::BLUE_BORDER).into();
+            let ring = BoxShadow::new(px(0.), px(0.), blue).spread_radius(px(2.)).inset();
+            d = d.shadow(vec![ring]);
+        }
+
         // Stateful elements: scrollable containers, clickable actions, dragged tabs
-        if scroll_x || scroll_y || el.action.is_some() || el.menu.is_some() || el.drag.is_some() {
+        if scroll_x
+            || scroll_y
+            || el.action.is_some()
+            || el.menu.is_some()
+            || el.drag.is_some()
+            || el.aria_label.is_some()
+        {
             // A scroll with an id keeps its place under that id, not its
             // place on screen: one pane shows many agents in turn.
             let id_str = match (&el.layer_name, el.id.as_ref().filter(|_| scroll_x || scroll_y)) {
@@ -1440,11 +1455,20 @@ impl GpuiDesktopView {
             if let Some(tab) = el.drag.clone() {
                 stateful = stateful.on_drag(tab, |tab, _, _, cx| cx.new(|_| DragChip(tab.clone())));
             }
+            // A sign's name, for a screen reader and under the pointer.
+            if let Some(name) = el.aria_label.clone() {
+                let said = SharedString::from(name);
+                stateful = stateful.role(Role::Button).aria_label(said.clone());
+                stateful = stateful.tooltip(move |_, cx| cx.new(|_| SignName(said.clone())).into());
+            }
             if let Some(action) = el.action.clone() {
                 stateful = stateful.cursor_pointer().hover(|s| s.opacity(0.88)).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
+                        if let Ok(mut guard) = this.shared.lock() {
+                            guard.app.clicked();
+                        }
                         this.dispatch_action(action.clone(), window, cx);
                     }),
                 );
@@ -1755,6 +1779,24 @@ fn filling(el: &Element) -> Element {
 
 /// A dragged tab, under the pointer: its status and name.
 struct DragChip(TabDrag);
+
+/// What a sign is called, under the pointer.
+struct SignName(SharedString);
+
+impl Render for SignName {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        gpui_div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(4.0))
+            .bg(parse_color(palette::SURFACE))
+            .border_1()
+            .border_color(parse_color(palette::LINE))
+            .text_color(parse_color(palette::TEXT))
+            .text_size(px(12.0))
+            .child(self.0.clone())
+    }
+}
 
 impl Render for DragChip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
