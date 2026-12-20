@@ -42,6 +42,15 @@ pub fn profile(project: Option<&Path>, host: &str) -> Result<Value, Error> {
     .map_err(refused)
 }
 
+/// What `host` shows once the command of its route `capability` has entered
+/// its mode; none where the command enters none.
+pub fn mode_shown(host: &str, capability: &str) -> Option<String> {
+    let profile = api::host_profile(host).ok()?;
+    let route = profile["capabilities"].as_array()?.iter().find(|c| c["id"] == capability)?;
+    let enters = route["prompt_prefix_kind"] == "mode";
+    route["prompt_prefix_active"].as_str().filter(|_| enters).map(str::to_string)
+}
+
 /// The Rules block an Ask on `host`'s route `capability` for a task of `task`
 /// would carry, through these layers: `{"text", "kept"}`, the practices it
 /// offers.
@@ -497,6 +506,15 @@ pub(crate) mod tests {
         let config =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../ringframe/tests/fixtures/config");
         ringframe::workspace::install_config(Some(&config)).unwrap();
+    }
+
+    #[test]
+    fn a_mode_is_named_only_where_the_profile_says_the_command_enters_one() {
+        fixture_home();
+        assert_eq!(mode_shown("codex", "native_plan").as_deref(), Some("Plan mode"));
+        assert_eq!(mode_shown("codex", "native_goal"), None);
+        assert_eq!(mode_shown("claude-code", "native_plan"), None);
+        assert_eq!(mode_shown("nobody", "native_plan"), None);
     }
 
     #[test]

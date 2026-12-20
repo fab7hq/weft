@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use weft_core::inject::Handoff;
 use weft_core::turns::Turn;
 use weft_core::weave::{Folder, Route, Trigger};
 use weft_proto::WeaveVerb;
@@ -454,6 +455,11 @@ impl Session {
             let why = format!("no agent {agent} in weave {}: {}", running.name, names.join(", "));
             return Answer::No("unknown_agent", why);
         };
+        // The agent app would run it: how a step runs is its agent's file's to say.
+        if let Some(command) = weft_core::inject::leading_command(text.as_bytes()) {
+            let why = format!("a step says what to do: it cannot open with a command, {command}");
+            return Answer::No("opens_with_command", why);
+        }
         let item = match &after {
             Some(id) => match running.items.iter().find(|i| i.id == *id) {
                 Some(item) => Some(item),
@@ -622,7 +628,9 @@ impl Session {
             Some(plan) => format!("{words}\nPlan: {plan}"),
             None => words,
         };
-        let words = sent_as(route, words);
+        let shows =
+            |capability: &str| crate::ringframe::mode_shown(&a.execution.harness, capability);
+        let (words, how) = sent_as(route, words, shows);
         let (Some(id), Some(item)) = (new_id(), after.clone().or_else(new_id)) else {
             return Answer::No("not_started", "the system gave no randomness for an id".into());
         };
@@ -654,7 +662,7 @@ impl Session {
         });
         let mut send = typed_into(pane, &name, &words);
         (send.id, send.what) = (id.clone(), format!("weave {name}: {agent}"));
-        (send.how, send.sends) = (weft_core::inject::Handoff::of(&words), Some(id.clone()));
+        (send.how, send.sends) = (how, Some(id.clone()));
         let said = matches!(by, By::Lead | By::Person(_) | By::Trial).then(|| said_of(&text));
         let lead_asked = matches!(by, By::Lead | By::Trial) && client != NOBODY.0;
         let by_person = match by {
@@ -4524,13 +4532,27 @@ fn step_words(
     format!("{words}\n\n{}", lines.join("\n"))
 }
 
-/// A step's words with the command its agent app takes a plan or a goal by.
-fn sent_as(route: Route, words: String) -> String {
-    match route {
-        Route::Goal => format!("/goal {words}"),
-        Route::Plan => format!("/plan {words}"),
-        Route::Direct => words,
-    }
+/// A step's words with the command its agent app takes a plan or a goal by,
+/// and how they are typed in a pane. Only that command is typed as one: what
+/// the words themselves open with is text. `shows` is what the app shows once
+/// it is in the mode the command enters, when it enters one.
+fn sent_as(
+    route: Route,
+    words: String,
+    shows: impl FnOnce(&str) -> Option<String>,
+) -> (String, Handoff) {
+    let (command, capability) = match route {
+        Route::Goal => ("/goal", "native_goal"),
+        Route::Plan => ("/plan", "native_plan"),
+        Route::Direct => return (words, Handoff::Whole),
+    };
+    let (at, command) = (command.len() + 1, command.to_string());
+    let words = format!("{command} {words}");
+    let how = match shows(capability) {
+        Some(active) => Handoff::EnterMode { command, at, active },
+        None => Handoff::TypeCommand { command, at },
+    };
+    (words, how)
 }
 
 fn not_a_lead() -> Answer {
@@ -4683,7 +4705,7 @@ pub(super) fn typed_into(pane: u32, name: &str, prompt: &str) -> Waiting {
         what: format!("weave {name}: the lead's playbook"),
         why: String::new(),
         payload: prompt.as_bytes().to_vec(),
-        how: weft_core::inject::Handoff::Whole,
+        how: Handoff::Whole,
         sends: None,
         eval: None,
         stop: None,
@@ -5262,6 +5284,21 @@ pub(super) fn keep(root: &Path, running: &Running) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_command_of_a_steps_route_is_typed_and_a_mode_is_confirmed() {
+        use super::{Handoff, Route, sent_as};
+        let shown = |_: &str| Some("Plan mode".to_string());
+        let (words, how) = sent_as(Route::Direct, "/clear it".into(), shown);
+        assert_eq!((words.as_str(), how), ("/clear it", Handoff::Whole));
+        let (words, how) = sent_as(Route::Plan, "the fix".into(), shown);
+        let active = "Plan mode".into();
+        assert_eq!(how, Handoff::EnterMode { command: "/plan".into(), at: 6, active });
+        assert_eq!(how.body(words.as_bytes()), b"the fix");
+        let (words, how) = sent_as(Route::Goal, "the fix".into(), |_| None);
+        assert_eq!(how, Handoff::TypeCommand { command: "/goal".into(), at: 6 });
+        assert_eq!(how.body(words.as_bytes()), b"the fix");
+    }
+
     #[test]
     fn a_report_closes_its_step_even_one_weft_could_not_prove() {
         for open in ["sending", "delivered", "unproven"] {
@@ -9929,6 +9966,10 @@ mod tests {
         };
         let unknown = d.lead_verb(lead, build(Some(item.clone()), "plans/other/plan.md"));
         assert_eq!(unknown, Err("unknown_plan".into()));
+        for command in ["/clear", "  /goal Do it all."] {
+            let commands = d.lead_verb(lead, ask(Some(item.clone()), command));
+            assert_eq!(commands, Err("opens_with_command".into()), "{command}");
+        }
         let no_item = d.lead_verb(lead, build(None, "plans/fix-601/plan.md"));
         assert_eq!(no_item, Err("build_needs_item".into()));
         let built = d.lead_verb(lead, build(Some(item.clone()), "plans/fix-601/plan.md")).unwrap();
