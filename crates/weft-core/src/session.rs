@@ -63,6 +63,12 @@ pub enum What {
         input: Value,
         /// The command it would run, when it would run one.
         command: Option<String>,
+        /// Where it would run it, when not in the session's folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+        /// What else a yes to the command allows.
+        #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+        also: serde_json::Map<String, Value>,
         /// The same may be allowed until this session ends.
         for_session: bool,
     },

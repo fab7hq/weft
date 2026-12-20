@@ -197,6 +197,23 @@ fn words_in_place_of_a_yes_deny_and_go_to_the_agent() {
 }
 
 #[test]
+fn a_yes_to_a_command_shows_all_that_it_allows() {
+    let ask = json!([{"id": 4, "child": null, "tool": "command", "input": {}, "command": "ls",
+                      "folder": "/etc", "also": {"additionalPermissions": {"network": true}},
+                      "for_session": true}]);
+    let (_tmp, app, _wire) = talking(with(json!({"turn": true, "asks": ask})));
+    let shown = text(&app.render(), "request");
+    for said in [
+        "claude asks to run this in /etc",
+        r#"additionalPermissions: {"network":true}"#,
+        "Allow all of this once",
+        "Allow all of this for this session",
+    ] {
+        assert!(shown.contains(said), "{said}: {shown}");
+    }
+}
+
+#[test]
 fn a_request_put_away_still_waits_and_is_back_with_its_agent() {
     let ask = json!([{"id": 4, "child": null, "tool": "Bash", "input": {},
                       "command": "rm it", "for_session": true}]);

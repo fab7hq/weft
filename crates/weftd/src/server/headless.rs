@@ -334,8 +334,12 @@ impl Agent {
             What::Permission { tool, input } => {
                 let command = self.how.request.command(input).map(str::to_string);
                 let for_session = command.is_some();
+                let request = &self.how.request;
+                let of = command.as_ref();
+                let folder = of.and_then(|_| request.elsewhere(input, &self.folder));
+                let also = of.map(|_| request.also(input)).unwrap_or_default();
                 let (tool, input) = (tool.clone(), input.clone());
-                session::What::Permission { tool, input, command, for_session }
+                session::What::Permission { tool, input, command, folder, also, for_session }
             }
             What::Questions(questions) => session::What::Questions { questions: questions.clone() },
         };
@@ -1475,6 +1479,7 @@ echo "headless ends" >> log
         b.until("headless", Some(false));
         // More than was allowed is asked, and a session begun anew allows nothing.
         let wider = asks(&mut b, "ask wider").unwrap();
+        assert_eq!((&first["also"], &wider["also"]), (&Value::Null, &json!({"cwd": "/"})));
         answer(&mut b, &wider, (false, true));
         assert!(asks(&mut b, "ask wider").is_some(), "a no is never kept as a yes");
         b.start(None);

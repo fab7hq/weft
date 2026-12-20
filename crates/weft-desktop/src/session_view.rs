@@ -600,9 +600,15 @@ pub fn render_request(
             (title, vec![line(say("request.in_terminal", h))])
         }
         Need::Ask(_) => match &ask?.what {
-            What::Permission { command: Some(command), .. } => {
-                let title = fill("request.run", &[("harness", h), ("project", name)]);
-                (title, vec![code(command)])
+            What::Permission { command: Some(command), folder, also, .. } => {
+                let at = folder.as_deref().unwrap_or(name);
+                let title = fill("request.run", &[("harness", h), ("project", at)]);
+                let mut body = vec![code(command)];
+                if !also.is_empty() {
+                    let also = input_said(&serde_json::Value::Object(also.clone()));
+                    body.push(code(&also).layer("request also"));
+                }
+                (title, body)
             }
             What::Permission { tool, input, .. } => {
                 let with = [("harness", h.as_str()), ("tool", tool), ("project", name)];

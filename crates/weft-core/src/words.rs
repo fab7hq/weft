@@ -470,6 +470,8 @@ pub const WORDS: &[(&str, &str)] = &[
     ("request.once", "Allow {command} once"),
     ("request.session", "Allow {command} for this session"),
     ("request.once_tool", "Allow it once"),
+    ("request.once_all", "Allow all of this once"),
+    ("request.session_all", "Allow all of this for this session"),
     ("request.deny", "Deny"),
     ("request.instead", "Or tell {harness} what to do instead"),
     ("request.own", "Or write your own answer"),

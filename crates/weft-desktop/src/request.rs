@@ -41,13 +41,16 @@ pub struct Choose {
 
 pub fn chooses(ask: &Ask, harness: &str) -> Vec<Choose> {
     match &ask.what {
-        What::Permission { command, for_session, .. } => {
-            let mut options = match command {
-                Some(c) => vec![fill("request.once", &[("command", c)])],
-                None => vec![word("request.once_tool").to_string()],
+        What::Permission { command, folder, also, for_session, .. } => {
+            let more = folder.is_some() || !also.is_empty();
+            let say = |key: &str| match command {
+                Some(_) if more => word(&format!("{key}_all")).to_string(),
+                Some(c) => fill(key, &[("command", c)]),
+                None => word("request.once_tool").to_string(),
             };
-            if let Some(c) = command.as_ref().filter(|_| *for_session) {
-                options.push(fill("request.session", &[("command", c)]));
+            let mut options = vec![say("request.once")];
+            if command.is_some() && *for_session {
+                options.push(say("request.session"));
             }
             options.push(word("request.deny").to_string());
             let options = options.into_iter().map(|o| (o, String::new())).collect();

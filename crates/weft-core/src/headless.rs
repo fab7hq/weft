@@ -57,6 +57,9 @@ pub struct Request {
     /// What is only said of it, and may be said otherwise each time.
     #[serde(default)]
     pub about: Vec<String>,
+    /// The folder it would run in.
+    #[serde(default)]
+    pub folder: Option<String>,
 }
 
 impl Request {
@@ -72,6 +75,21 @@ impl Request {
             fields.retain(|key, _| !self.about.contains(key));
         }
         input
+    }
+
+    /// The folder a command would run in, when it is not `folder`.
+    pub fn elsewhere(&self, input: &Value, folder: &std::path::Path) -> Option<String> {
+        let at = input.get(self.folder.as_ref()?)?;
+        let at = at.as_str().map_or_else(|| at.to_string(), str::to_string);
+        (std::path::Path::new(&at) != folder).then_some(at)
+    }
+
+    /// What a yes to this input allows besides its command and its folder.
+    pub fn also(&self, input: &Value) -> serde_json::Map<String, Value> {
+        let Value::Object(mut fields) = self.allows(input) else { return Default::default() };
+        let said = [&self.command, &self.folder];
+        fields.retain(|key, _| !said.iter().any(|s| s.as_ref() == Some(key)));
+        fields
     }
 }
 
@@ -127,6 +145,25 @@ impl Headless {
 mod tests {
     use super::*;
     use crate::harness::fixture::file;
+    use serde_json::json;
+
+    #[test]
+    fn a_request_says_where_it_runs_and_all_else_it_allows() {
+        let codex = Headless::of(&file("codex")["headless"]).unwrap().request;
+        let asks = |cwd: &str, more: Value| {
+            let mut input = json!({"command": "ls", "cwd": cwd, "reason": "harmless", "kind": "command",
+                "commandActions": [], "availableDecisions": ["accept"]});
+            input.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            input
+        };
+        let here = std::path::Path::new("/w");
+        let plain = asks("/w", json!({}));
+        assert_eq!((codex.elsewhere(&plain, here), codex.also(&plain).len()), (None, 0));
+        let wider = asks("/etc", json!({"additionalPermissions": {"network": true}}));
+        assert_eq!(codex.elsewhere(&wider, here).as_deref(), Some("/etc"));
+        let also = json!({"additionalPermissions": {"network": true}});
+        assert_eq!(Value::Object(codex.also(&wider)), also);
+    }
 
     #[test]
     fn a_session_goes_on_by_its_id_and_by_nothing_else() {
