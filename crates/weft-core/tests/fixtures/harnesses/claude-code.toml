@@ -32,6 +32,7 @@ speaks = "stream-json"
 command = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages", "--forward-subagent-text", "--permission-prompt-tool", "stdio"]
 resume = ["--resume"]
 question = "AskUserQuestion"
+request = { command = "command", about = ["description"] }   # in a request, the command it asks for, and what is only said of it
 plan_mode = "plan"   # it takes no typed /plan here
 plan_ready = "ExitPlanMode"   # its request for this one is the person's yes to a plan
 

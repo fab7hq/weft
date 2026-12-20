@@ -17,6 +17,9 @@ pub struct Report {
     pub cannot_settle: usize,
     pub declared: usize,
     pub against_decisions: usize,
+    /// What earlier Evals of its unit found, open still.
+    #[serde(default)]
+    pub earlier_open: usize,
 }
 
 impl Report {
@@ -30,6 +33,7 @@ impl Report {
             cannot_settle: n("cannot_settle"),
             declared: n("declared"),
             against_decisions: n("against_decisions"),
+            earlier_open: n("earlier_open"),
         })
     }
 
@@ -37,8 +41,9 @@ impl Report {
     pub fn plain(&self) -> String {
         use crate::words::fill;
         let mut parts = Vec::new();
-        if self.faults > 0 {
-            parts.push(fill("report.found", &[("n", &self.faults.to_string())]));
+        let found = self.faults + self.earlier_open;
+        if found > 0 {
+            parts.push(fill("report.found", &[("n", &found.to_string())]));
         }
         if self.cannot_settle > 0 {
             parts.push(fill("report.not_settled", &[("n", &self.cannot_settle.to_string())]));
@@ -747,7 +752,13 @@ mod tests {
         assert_eq!(units[0].status(), "1 found");
         let none = Report::default();
         assert_eq!(none.plain(), "nothing found", "never done, met or aligned");
-        let all = Report { faults: 2, cannot_settle: 1, declared: 1, against_decisions: 1 };
+        let all = Report {
+            faults: 2,
+            cannot_settle: 1,
+            declared: 1,
+            against_decisions: 1,
+            earlier_open: 0,
+        };
         assert_eq!(all.plain(), "2 found · 1 not settled · 1 against your decisions");
         assert_eq!(
             Report::of(&json!({"verdict": "aligned"})),

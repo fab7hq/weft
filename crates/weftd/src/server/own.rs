@@ -190,7 +190,16 @@ impl Session {
             self.own.watch.tell(move |units| {
                 units.turn_ended(&unit, session.unwrap_or_default(), gone, now);
             });
+            self.count_for_eval(at, pane);
         }
+    }
+
+    /// The unit of the session here, once it has done something.
+    pub(super) fn unit_here(&self, at: usize, pane: u32) -> Option<String> {
+        let who = self.who(at, pane)?;
+        let known = who.session.and_then(|s| self.own.sessions.get(&(who.harness, s)));
+        let here = || self.own.at.get(&(at, pane)).map(|w| &w.session);
+        known.or_else(here).filter(|unit| !unit.is_empty()).cloned()
     }
 
     /// The unit that what runs here is for: a subagent may go on after the
@@ -245,6 +254,10 @@ impl Session {
             Event::ToolEnded { id, .. } => {
                 let id = call(pane, id);
                 self.own.watch.tell(move |units| units.call_ended(&id, now));
+                // A subagent's, after the turn it was started in.
+                if self.own.at.get(&(at, pane)).is_some_and(|w| w.turn.is_none()) {
+                    self.count_for_eval(at, pane);
+                }
             }
             Event::Asks(_) => self.own.watch.tell(move |units| units.asks(&turn)),
             _ => {}
@@ -308,9 +321,8 @@ impl Session {
         pane: Option<u32>,
         unit: &str,
     ) -> Answer {
-        let here = pane.and_then(|pane| self.own.at.get(&(at, pane)));
         let named = unit.split_once(':').map(|(_, id)| id.to_string());
-        let Some(id) = named.or_else(|| here.map(|h| h.session.clone())) else {
+        let Some(id) = named.or_else(|| self.unit_here(at, pane?)) else {
             return Answer::Ok(json!({"unit": null, "works": false, "review": null}));
         };
         let works = self.own.runs(&id);

@@ -26,6 +26,7 @@ use crate::turns::Turn;
 mod agents;
 mod config;
 mod eval;
+mod eval_line;
 mod headless;
 mod jobs;
 mod judges;
@@ -459,6 +460,15 @@ enum Wake {
         pane: u32,
         run: u64,
         did: headless::Did,
+    },
+    /// How many files a session has for an Eval to read, as its `count`th
+    /// count found, and whether a subagent of it still works.
+    ToRead {
+        project: usize,
+        pane: u32,
+        count: u64,
+        works: bool,
+        files: Option<usize>,
     },
     /// Time to look at the ledgers again.
     Tick,
@@ -1177,6 +1187,11 @@ impl Session {
                 Wake::Agent { project, pane, run, did } => {
                     self.agent_did(project, pane, run, did);
                 }
+                Wake::ToRead { project, pane, count, works, files } => {
+                    if !self.projects[project].closed {
+                        self.counted_for_eval((project, pane, count), works, files);
+                    }
+                }
                 Wake::Tick => {
                     self.follow_the_record();
                     self.trusted_now();
@@ -1775,6 +1790,7 @@ impl Session {
                 let board = self.board_of(at);
                 self.clients.broadcast(at, &board);
             }
+            self.eval_lines_follow(at);
             self.archive_when_due(at);
             self.tell_agents(at);
             self.read_first_prompts(at);

@@ -37,6 +37,12 @@ pub struct Eval {
     /// and whose request opened it; none for an Eval of Asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub of: Option<Of>,
+    /// How many files of its unit it reads.
+    #[serde(default)]
+    pub files: usize,
+    /// When it was withdrawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voided_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -132,6 +138,8 @@ pub fn record(events: &[Value]) -> Record {
                     .and_then(|n| serde_json::from_value(n.clone()).ok())
                     .unwrap_or_default(),
                 of: Of::read(data),
+                files: data["files"].as_u64().unwrap_or(0) as usize,
+                voided_at: None,
                 id,
             }),
             "eval.completed" => {
@@ -149,6 +157,8 @@ pub fn record(events: &[Value]) -> Record {
                         superseded: false,
                         not_read: Vec::new(),
                         of: Of::read(data),
+                        files: 0,
+                        voided_at: None,
                     });
                 }
                 let Some(v) = out.evals.iter_mut().find(|v| v.id == id) else { continue };
@@ -165,7 +175,7 @@ pub fn record(events: &[Value]) -> Record {
             }
             "eval.voided" => {
                 if let Some(v) = out.evals.iter_mut().find(|v| v.id == id) {
-                    v.voided = true;
+                    (v.voided, v.voided_at) = (true, Some(text(e, "time")));
                 }
             }
             "seal.created" => {

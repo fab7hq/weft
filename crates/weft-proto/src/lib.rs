@@ -270,11 +270,13 @@ pub enum SessionVerb {
         id: String,
         act: String,
     },
-    /// Answer the request `ask`: allow it or not, or for each of its
-    /// questions the options picked.
+    /// Answer the request `ask`: allow it or not, once or where it offers it
+    /// for this session, or for each of its questions the options picked or
+    /// the person's own words.
     Answer {
         ask: u64,
         allow: bool,
+        for_session: bool,
         picked: Vec<Vec<String>>,
     },
     /// End the turn that runs.
@@ -302,8 +304,9 @@ impl SessionVerb {
     fn json(&self) -> Value {
         match self {
             SessionVerb::Prompt { text } => json!({"verb": "prompt", "text": text}),
-            SessionVerb::Answer { ask, allow, picked } => {
-                json!({"verb": "answer", "ask": ask, "allow": allow, "picked": picked})
+            SessionVerb::Answer { ask, allow, for_session, picked } => {
+                json!({"verb": "answer", "ask": ask, "allow": allow, "for_session": for_session,
+                       "picked": picked})
             }
             SessionVerb::Inbox { id, act } => json!({"verb": "inbox", "id": id, "act": act}),
             SessionVerb::Cancel => json!({"verb": "cancel"}),
@@ -327,6 +330,7 @@ impl SessionVerb {
             "answer" => SessionVerb::Answer {
                 ask: n("ask")?,
                 allow: p.get("allow")?.as_bool()?,
+                for_session: p.get("for_session").and_then(Value::as_bool).unwrap_or(false),
                 picked: serde_json::from_value(p.get("picked")?.clone()).ok()?,
             },
             "inbox" => SessionVerb::Inbox { id: s("id")?, act: s("act")? },
@@ -1575,6 +1579,7 @@ mod tests {
                 verb: SessionVerb::Answer {
                     ask: 2,
                     allow: true,
+                    for_session: true,
                     picked: vec![vec!["Red".into()], Vec::new()],
                 },
             },

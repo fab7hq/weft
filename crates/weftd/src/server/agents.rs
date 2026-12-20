@@ -287,7 +287,7 @@ impl Session {
             judged: p.judged.len(),
             ledger: p.ledger.moves(),
             firsts: p.first_prompts.moves,
-            panes: p.panes.iter().map(|s| (s.map.clone(), s.judge.is_some())).collect(),
+            panes: p.held().collect(),
         };
         let now = from(p);
         if !p.index.stale && p.index.built.as_ref() == Some(&now) {
@@ -325,8 +325,7 @@ impl Session {
                 weft_core::sessions::Heard { streamed: streamed.contains(&key), ..h }
             })
             .collect();
-        let agents: Vec<_> =
-            p.panes.iter().filter(|s| s.judge.is_none()).map(|s| s.map.clone()).collect();
+        let agents: Vec<_> = p.held().filter(|(_, judge)| !judge).map(|(map, _)| map).collect();
         let gone = &p.gone;
         let alive =
             |proc: &weft_core::sessions::Process| !gone.contains(&(proc.pid, proc.start.clone()));

@@ -6,9 +6,11 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use weft_core::headless::Headless;
 use weft_core::queue::{Kept, Message, Queue, State};
+use weft_core::session;
 use weft_core::signal::Sent;
-use weft_core::turns::Turn;
+use weft_core::turns::{Started, Turn};
 use weft_proto::SessionVerb;
 
 use super::agents::new_token;
@@ -22,6 +24,8 @@ pub(super) struct Agent {
     pub pane: u32,
     harness: String,
     folder: PathBuf,
+    /// When it was started here.
+    since: i64,
     /// `$WEFT_PANE_TOKEN`: a hook naming this agent counts only with it.
     token: String,
     runs: Runs,
@@ -51,15 +55,22 @@ pub(super) struct Agent {
     /// It was started with Weft saying yes to what it asks to do, as the
     /// person set it: for as long as that is still set.
     turbo: bool,
-    /// The tool that asks for the person's yes to a plan, never Weft's.
-    plan_ready: Option<String>,
+    /// How its harness runs a session with no terminal.
+    how: Headless,
+    /// What the person allowed until this session ends: each request, with
+    /// all that a yes to it allows.
+    allowed: Vec<(String, Value)>,
+    /// The person said no and the turn that ends with it has not ended: what
+    /// is sent now would be lost.
+    refusing: bool,
     /// What it said last, and whether what it says next goes on from it.
     said: String,
     goes_on: bool,
     /// What its harness's hook last said of its goal.
     goal_going: Option<bool>,
     /// The Eval it reads, for a session Weft started to read one.
-    judge: Option<String>,
+    pub judge: Option<String>,
+    pub eval_line: super::eval_line::EvalLineOf,
 }
 
 /// Who works where a team sees it: in a terminal, or with none.
@@ -73,6 +84,13 @@ impl Project {
     /// Whether this harness runs a session with no terminal.
     pub(super) fn headless(&self, harness: &str) -> bool {
         self.harnesses.find(harness).is_some_and(|h| h.headless.is_some())
+    }
+
+    /// What holds a session here, in a pane or with no terminal, and whether
+    /// it reads an Eval.
+    pub(super) fn held(&self) -> impl Iterator<Item = (Started, bool)> {
+        let panes = self.panes.iter().map(|s| (s.map.clone(), s.judge.is_some()));
+        panes.chain(self.agents.iter().map(|a| (a.listed(), a.judge.is_some())))
     }
 
     pub(super) fn seat(&self, pane: u32) -> Option<Seat> {
@@ -141,15 +159,17 @@ pub(super) enum Did {
 impl Agent {
     fn new(
         pane: u32,
-        harness: &str,
+        harness: &Harness,
         folder: PathBuf,
         session: Option<String>,
         inboxes: &Path,
     ) -> Option<Self> {
+        let how = harness.headless.clone()?;
         Some(Agent {
             pane,
-            harness: harness.into(),
+            harness: harness.name.clone(),
             folder,
+            since: now_millis(),
             token: new_token()?,
             runs: Runs::Ended,
             run: 0,
@@ -168,11 +188,14 @@ impl Agent {
             signs_at_once: false,
             picks: Vec::new(),
             turbo: false,
-            plan_ready: None,
+            how,
+            allowed: Vec::new(),
+            refusing: false,
             said: String::new(),
             goes_on: false,
             goal_going: None,
             judge: None,
+            eval_line: Default::default(),
         })
     }
 
@@ -223,6 +246,15 @@ impl Agent {
         }
     }
 
+    /// It as the session index lists it.
+    fn listed(&self) -> Started {
+        let session = self.session.clone().filter(|_| self.begun);
+        Started {
+            running: self.here(),
+            ..Started::new(self.pane, &self.harness, "", self.since, session)
+        }
+    }
+
     /// Its harness, its session's id and where it works.
     pub(super) fn who(&self) -> (String, Option<String>, PathBuf) {
         (self.harness.clone(), self.session.clone(), self.folder.clone())
@@ -252,38 +284,75 @@ impl Agent {
         if self.session.as_deref() != Some(session) {
             self.session = Some(session.into());
             self.begun = false;
+            self.allowed.clear();
         }
     }
 
     /// What clients are shown of it.
-    pub(super) fn state(&self) -> Value {
+    pub(super) fn state(&self) -> session::Session {
         let runs = match &self.runs {
-            Runs::Untrusted => "untrusted",
-            Runs::Headless { ready: true, .. } => "headless",
-            Runs::Headless { ready: false, .. } | Runs::Handing(Next::Headless) => "starting",
-            Runs::Terminal { .. } => "terminal",
-            Runs::Handing(Next::Terminal(_)) => "opening",
-            Runs::Handing(Next::Nothing | Next::Closed) | Runs::Ended => "ended",
+            Runs::Untrusted => session::Runs::Untrusted,
+            Runs::Headless { ready: true, .. } => session::Runs::Headless,
+            Runs::Headless { ready: false, .. } | Runs::Handing(Next::Headless) => {
+                session::Runs::Starting
+            }
+            Runs::Terminal { .. } => session::Runs::Terminal,
+            Runs::Handing(Next::Terminal(_)) => session::Runs::Opening,
+            Runs::Handing(Next::Nothing | Next::Closed) | Runs::Ended => session::Runs::Ended,
         };
-        json!({
-            "pane": self.pane,
-            "harness": self.harness,
-            "folder": self.folder,
-            "session": self.session,
-            "runs": runs,
-            "turn": self.turn,
-            "asks": self.asks.iter().map(|(id, ask)| asked(*id, ask)).collect::<Vec<_>>(),
-            "model": self.models.model,
-            "models": named(&self.models.models),
-            "effort": self.models.effort,
-            "efforts": named(&self.models.efforts),
-            "signed_out": self.signed_out,
-            "hooks_to_review": self.hooks,
-            "error": self.error,
-            "judge": self.judge,
-            "sending": self.queue.0.iter().filter(|m| !m.in_inbox()).collect::<Vec<_>>(),
-            "inbox": self.queue.0.iter().filter(|m| m.in_inbox()).collect::<Vec<_>>(),
-        })
+        let (inbox, sending) = self.queue.0.iter().cloned().partition(|m| m.in_inbox());
+        session::Session {
+            pane: self.pane,
+            harness: self.harness.clone(),
+            folder: self.folder.clone(),
+            session: self.session.clone(),
+            runs,
+            turn: self.turn,
+            asks: self.asks.iter().map(|(id, ask)| self.asked(*id, ask)).collect(),
+            model: self.models.model.clone(),
+            models: self.models.models.clone(),
+            effort: self.models.effort.clone(),
+            efforts: self.models.efforts.clone(),
+            signed_out: self.signed_out,
+            hooks_to_review: self.hooks,
+            error: self.error.clone(),
+            judge: self.judge.clone(),
+            unit: self.eval_line.unit.as_ref().map(|id| format!("session:{id}")),
+            eval: self.eval_line.shown(self.turn == Some(true)),
+            sending,
+            inbox,
+        }
+    }
+
+    /// A request, as clients are shown it.
+    fn asked(&self, id: u64, ask: &Ask) -> session::Ask {
+        let what = match &ask.what {
+            What::Permission { tool, input } => {
+                let command = self.how.request.command(input).map(str::to_string);
+                let for_session = command.is_some();
+                let (tool, input) = (tool.clone(), input.clone());
+                session::What::Permission { tool, input, command, for_session }
+            }
+            What::Questions(questions) => session::What::Questions { questions: questions.clone() },
+        };
+        session::Ask { id, child: ask.child.clone(), what }
+    }
+
+    /// What stands for a request when it comes again, for one that would run
+    /// a command.
+    fn same(&self, what: &What) -> Option<(String, Value)> {
+        let What::Permission { tool, input } = what else { return None };
+        self.how.request.command(input)?;
+        Some((tool.clone(), self.how.request.allows(input)))
+    }
+
+    /// Whether Weft answers yes for the person: to the same as they allowed
+    /// for this session, and in turbo to all but a plan of its own.
+    fn allows(&self, what: &What, turbo: bool) -> bool {
+        let What::Permission { tool, .. } = what else { return false };
+        let plan = self.how.plan_ready.as_ref() == Some(tool);
+        let before = self.same(what).is_some_and(|same| self.allowed.contains(&same));
+        before || (self.turbo && turbo && !plan)
     }
 
     /// What its session said, and what of that streams to clients as it came.
@@ -305,6 +374,7 @@ impl Agent {
             }
             Event::Ended(how) => {
                 self.turn = Some(false);
+                self.refusing = false;
                 self.asks.clear();
                 // One that names each as it takes it may still do so.
                 if !self.signs_at_once {
@@ -392,24 +462,6 @@ impl Agent {
     }
 }
 
-fn named(all: &[agent::Named]) -> Vec<Value> {
-    all.iter().map(|n| json!({"id": n.id, "name": n.name})).collect()
-}
-
-fn asked(id: u64, ask: &Ask) -> Value {
-    match &ask.what {
-        What::Permission { tool, input } => {
-            json!({"id": id, "child": ask.child, "tool": tool, "input": input})
-        }
-        What::Questions(questions) => {
-            let one =
-                |q: &agent::Question| json!({"text": q.text, "options": q.options, "many": q.many});
-            let questions: Vec<Value> = questions.iter().map(one).collect();
-            json!({"id": id, "child": ask.child, "questions": questions})
-        }
-    }
-}
-
 fn no(code: &'static str, why: &str) -> Answer {
     Answer::No(code, why.into())
 }
@@ -440,9 +492,9 @@ impl Session {
         for file in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
             let text = std::fs::read_to_string(&file).unwrap_or_default();
             let Ok(mut kept) = serde_json::from_str::<Kept>(&text) else { continue };
-            if kept.project != project.root || project.harnesses.find(&kept.harness).is_none() {
-                continue;
-            }
+            let here =
+                project.harnesses.find(&kept.harness).filter(|_| kept.project == project.root);
+            let Some(harness) = here else { continue };
             // A team's next lead is told its mail again: only steps wait here.
             kept.messages.0.retain(|m| !m.team || steps.contains(&m.id));
             if kept.messages.0.is_empty() {
@@ -450,13 +502,15 @@ impl Session {
                 continue;
             }
             let pane = project.next_pane;
-            let agent = Agent::new(pane, &kept.harness, kept.folder, kept.session, &dir);
+            let agent = Agent::new(pane, harness, kept.folder, kept.session, &dir);
             let Some(mut agent) = agent else { continue };
             (agent.queue, agent.kept) = (kept.messages, file);
             agent.stops_taking();
             project.next_pane += 1;
             project.agents.push(agent);
         }
+        let panes: Vec<u32> = self.projects[at].agents.iter().map(|a| a.pane).collect();
+        panes.into_iter().for_each(|pane| self.count_for_eval(at, pane));
     }
 
     /// Keep an agent's messages as they stand, and say how it stands.
@@ -475,6 +529,7 @@ impl Session {
         let root = self.projects[at].root.clone();
         while let Some(a) = self.agent(at, pane)
             && let Runs::Headless { ready: true, .. } = a.runs
+            && !a.refusing
             && let Some(m) = a.queue.next(now_millis())
         {
             // A command alone may leave nothing in the session.
@@ -518,10 +573,12 @@ impl Session {
         self.projects.get_mut(at)?.agents.iter_mut().find(|a| a.pane == pane)
     }
 
-    fn tell_agent(&mut self, at: usize, pane: u32) {
-        if let Some(state) = self.agent(at, pane).map(|a| a.state()) {
+    pub(super) fn tell_agent(&mut self, at: usize, pane: u32) {
+        if let Some(state) = self.agent(at, pane).map(|a| json!(a.state())) {
             self.clients.broadcast(at, &Out::Session { state });
         }
+        // The list moves only with what it is made from.
+        self.tell_agents(at);
     }
 
     /// Start an agent on a new session or a recorded one. One Weft already
@@ -571,9 +628,10 @@ impl Session {
     ) -> Result<u32, Answer> {
         let inboxes = Self::inboxes(&self.config);
         let project = &mut self.projects[at];
-        if !project.headless(harness) {
+        let Some(h) = project.harnesses.find(harness).filter(|h| h.headless.is_some()) else {
             return Err(Answer::No("no_headless", format!("{harness} runs no session by itself")));
-        }
+        };
+        let h = h.clone();
         if let Some(id) = &session {
             if !weft_core::sessions::is_id(id) {
                 return Err(no("no_session", "that is no session's id"));
@@ -595,7 +653,7 @@ impl Session {
             let why = format!("there is no folder {}", folder.display());
             return Err(Answer::No("no_folder", why));
         }
-        let agent = Agent::new(project.next_pane, harness, folder.into(), session, &inboxes);
+        let agent = Agent::new(project.next_pane, &h, folder.into(), session, &inboxes);
         let Some(mut agent) = agent else {
             return Err(no("not_started", "the system gave no randomness for the agent's token"));
         };
@@ -603,6 +661,7 @@ impl Session {
         let pane = agent.pane;
         project.next_pane += 1;
         project.agents.push(agent);
+        self.count_for_eval(at, pane);
         self.acted_in(at);
         self.go(at, pane);
         Ok(pane)
@@ -642,7 +701,6 @@ impl Session {
         let Some(a) = self.agent(at, pane) else { return };
         a.run += 1;
         (a.turn, a.turbo) = (Some(false), turbo);
-        a.plan_ready = h.headless.as_ref().and_then(|how| how.plan_ready.clone());
         a.hooks = 0;
         a.runs = if !a.works && crate::trust::asks(&h, &a.folder) {
             Runs::Untrusted
@@ -746,8 +804,10 @@ impl Session {
             return self.tell_agent(at, pane);
         }
         self.projects[at].agents.retain(|a| a.pane != pane);
-        let state = json!({"pane": pane, "runs": "closed"});
+        let closed = session::Session { pane, runs: session::Runs::Closed, ..Default::default() };
+        let state = json!(closed);
         self.clients.broadcast(at, &Out::Session { state });
+        self.tell_agents(at);
     }
 
     fn open_terminal(&mut self, at: usize, pane: u32, size: (u16, u16)) {
@@ -792,10 +852,8 @@ impl Session {
             Did::Said(event) => {
                 let (before, queue) = (a.state(), a.queue.clone());
                 let ready = *event == Event::Ready;
-                if let Event::Asks(ask @ Ask { what: What::Permission { tool, .. }, .. }) = &*event
-                    && a.turbo
-                    && turbo
-                    && a.plan_ready.as_ref() != Some(tool)
+                if let Event::Asks(ask) = &*event
+                    && a.allows(&ask.what, turbo)
                     && let Runs::Headless { process, .. } = &a.runs
                 {
                     process.answer(ask, &agent::Answer::Allow);
@@ -824,7 +882,8 @@ impl Session {
                 } else if changed {
                     self.tell_agent(at, pane);
                 }
-                if ready {
+                // What came while a no ended the turn goes now.
+                if ready || ended {
                     self.hand_messages(at, pane);
                 }
                 if judge {
@@ -979,7 +1038,7 @@ impl Session {
                 return self.prompt(at, pane, text, false);
             }
             SessionVerb::Inbox { id, act } => return self.in_inbox(at, pane, &id, &act),
-            SessionVerb::Answer { ask, allow, picked } => {
+            SessionVerb::Answer { ask, allow, for_session, picked } => {
                 let Runs::Headless { process, .. } = &a.runs else { return no_process() };
                 let Some(found) = a.asks.iter().position(|(id, _)| *id == ask) else {
                     return no("no_ask", "that request is answered already");
@@ -991,7 +1050,11 @@ impl Session {
                     _ => agent::Answer::Deny,
                 };
                 process.answer(ask, &answer);
-                a.asks.remove(found);
+                a.refusing = answer == agent::Answer::Deny && a.how.no_ends_turn;
+                let (_, ask) = a.asks.remove(found);
+                if allow && for_session {
+                    a.allowed.extend(a.same(&ask.what));
+                }
                 self.own_answered(at, pane);
                 self.tell_agent(at, pane);
             }
@@ -1147,9 +1210,9 @@ while read -r line; do
     *'Eval task'*) task=$(echo "$line" | sed 's/.*Eval task \([^:]*\):.*/\1/')
       while [ ! -e "done-$task" ]; do sleep 0.05; done
       echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
-    *ask*) echo "$id" > prompt
-      echo '{"id":"q1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"title":"rm","rawInput":{"command":"rm it"}},"options":[{"optionId":"y","kind":"allow_once"},{"optionId":"n","kind":"reject_once"}]}}' ;;
-    *'"q1"'*) echo "answered $line" >> log; echo "{\"id\":$(cat prompt),\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+    *ask*) echo "$id" > prompt; more=; case "$line" in *wider*) more=',"cwd":"/"' ;; *slowly*) touch slowly ;; esac
+      echo '{"id":"q1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"title":"rm","rawInput":{"command":"rm it","description":"step '$id'"'$more'}},"options":[{"optionId":"y","kind":"allow_once"},{"optionId":"n","kind":"reject_once"}]}}' ;;
+    *'"q1"'*) echo "answered $line" >> log; [ -e slowly ] && { sleep 0.5; echo refused >> log; }; echo "{\"id\":$(cat prompt),\"result\":{\"stopReason\":\"end_turn\"}}" ;;
     *stay*) ;;
     *edit*) echo "$id" > prompt
       echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"run","rawInput":{"command":"edit"}}}}'
@@ -1272,8 +1335,7 @@ echo "headless ends" >> log
             (self.daemon, self.writer) = serve(self.dir.path(), self.h.clone());
             self.lines = Lines::new(self.writer.try_clone().unwrap());
             self.call(Call::Hello { client: "weft-desktop".into(), protocol: PROTOCOL }).unwrap();
-            let path = self.root.display().to_string();
-            let opened = self.call(Call::Open { path, rows: 24, cols: 80, raw: true }).unwrap();
+            let opened = self.open();
             (self, opened["sessions"][0].clone())
         }
 
@@ -1371,8 +1433,8 @@ echo "headless ends" >> log
             b.next();
         }
         let ask = b.state["asks"][0]["id"].as_u64().unwrap();
-        assert_eq!(b.state["asks"][0]["input"], json!({"command": "rm it"}));
-        let yes = SessionVerb::Answer { ask, allow: true, picked: Vec::new() };
+        assert_eq!(b.state["asks"][0]["command"], json!("rm it"));
+        let yes = SessionVerb::Answer { ask, allow: true, for_session: false, picked: Vec::new() };
         b.verb(yes.clone()).unwrap();
         b.until("headless", Some(false));
         assert_eq!(b.state["asks"], json!([]));
@@ -1381,7 +1443,91 @@ echo "headless ends" >> log
         assert!(answered.contains("\"y\""), "{answered}");
     }
 
+    #[test]
+    fn what_is_allowed_for_the_session_is_asked_once_in_it() {
+        let mut b = Bench::new(true);
+        b.start(None);
+        b.until("headless", Some(false));
+        let asks = |b: &mut Bench, text: &str| -> Option<Value> {
+            b.say(text);
+            b.until("headless", Some(true));
+            while b.state["asks"] == json!([]) && b.state["turn"] == json!(true) {
+                b.next();
+            }
+            b.state["asks"].get(0).cloned()
+        };
+        let answer = |b: &mut Bench, ask: &Value, (allow, for_session): (bool, bool)| {
+            let (ask, picked) = (ask["id"].as_u64().unwrap(), Vec::new());
+            b.verb(SessionVerb::Answer { ask, allow, for_session, picked }).unwrap();
+            b.until("headless", Some(false));
+        };
+        let first = asks(&mut b, "ask one").unwrap();
+        assert_eq!((&first["command"], &first["for_session"]), (&json!("rm it"), &json!(true)));
+        answer(&mut b, &first, (true, false));
+        let second = asks(&mut b, "ask two").expect("a yes to one is for that one");
+        answer(&mut b, &second, (true, true));
+        assert_eq!(asks(&mut b, "ask three"), None, "said otherwise, and the same command");
+        b.until("headless", Some(false));
+        // More than was allowed is asked, and a session begun anew allows nothing.
+        let wider = asks(&mut b, "ask wider").unwrap();
+        answer(&mut b, &wider, (false, true));
+        assert!(asks(&mut b, "ask wider").is_some(), "a no is never kept as a yes");
+        b.start(None);
+        b.call(Call::Session { pane: 1, verb: SessionVerb::Prompt { text: "ask one".into() } })
+            .unwrap();
+        while b.readers.get(&1).is_none_or(|s| s["asks"] == json!([])) {
+            b.next();
+        }
+    }
+
+    #[test]
+    fn a_message_said_as_a_no_ends_the_turn_goes_after_it() {
+        let mut b = Bench::new(true);
+        b.start(None);
+        b.until("headless", Some(false));
+        b.say("ask slowly");
+        while b.state["asks"] == json!([]) {
+            b.next();
+        }
+        let ask = b.state["asks"][0]["id"].as_u64().unwrap();
+        let no = SessionVerb::Answer { ask, allow: false, for_session: false, picked: vec![] };
+        b.verb(no).unwrap();
+        b.say("hello instead");
+        let of = |b: &Bench, word: &str| b.said.iter().position(|s| s.to_string().contains(word));
+        while of(&b, "hello instead").is_none() {
+            assert_eq!(b.state["inbox"], json!([]), "it waits, and is not the person's again");
+            b.next();
+        }
+        assert!(b.log().contains(&"refused".to_string()), "the turn was over first");
+        while of(&b, "\"hi\"").is_none() {
+            b.next();
+        }
+    }
+
+    #[test]
+    fn the_list_has_each_agent_in_its_pane_while_it_runs() {
+        let mut b = Bench::new(true);
+        let pane = b.start(None);
+        let row = |b: &mut Bench| b.open()["agents"]["sessions"][0].clone();
+        assert_eq!((&row(&mut b)["pane"], &row(&mut b)["id"]), (&json!(pane), &json!("")));
+        b.until("headless", Some(false));
+        b.say("hello");
+        b.until("headless", Some(true));
+        b.until("headless", Some(false));
+        let listed = row(&mut b);
+        assert_eq!((&listed["id"], &listed["state"]), (&json!("s1"), &json!("running")));
+        b.verb(SessionVerb::End).unwrap();
+        b.until("ended", Some(false));
+        let listed = row(&mut b);
+        assert_eq!((&listed["pane"], &listed["state"]), (&Value::Null, &json!("ended")));
+    }
+
     impl Bench {
+        fn open(&mut self) -> Value {
+            let path = self.root.display().to_string();
+            self.call(Call::Open { path, rows: 24, cols: 80, raw: true }).unwrap()
+        }
+
         fn git(&self) {
             let git = |args: &[&str]| {
                 let who = ["-c", "user.name=p", "-c", "user.email=p@x"];
@@ -1399,6 +1545,14 @@ echo "headless ends" >> log
             self.say("edit");
             self.until("headless", Some(true));
             self.until("headless", Some(false));
+        }
+
+        /// Its Eval line, once it is as `is` says.
+        fn line(&mut self, is: impl Fn(&Value) -> bool) -> Value {
+            while !is(&self.state["eval"]) {
+                self.next();
+            }
+            self.state["eval"].clone()
         }
 
         fn review(&mut self) -> Value {
@@ -1460,21 +1614,27 @@ echo "headless ends" >> log
         b.edit();
         let unit = format!("session:{}", b.review()["unit"].as_str().unwrap());
         assert_eq!(b.eval("session:other", "q1"), Err("no_unit".into()));
+        assert_eq!(b.line(|l| l["is"] == "check"), json!({"is": "check", "files": 1}));
+        assert_eq!(b.state["unit"], json!(unit));
 
         let eval = b.eval(&unit, "q1").unwrap();
         assert_eq!(b.eval(&unit, "q1").unwrap(), eval, "the same request opens one");
         assert_eq!(b.on_eval("seal", &eval), Err("refused".into()), "not completed yet");
+        assert_eq!(b.line(|l| l["is"] == "reading")["eval"], json!(eval));
         let read = b.readers_answer();
         assert_eq!(read["review"]["completed"]["eval_id"], json!(eval));
         assert_eq!(read["review"]["completed"]["current"], json!(true));
         assert!(b.readers.values().all(|r| r["judge"] == json!(eval) || r["runs"] == "closed"));
         assert_eq!(b.state["judge"], Value::Null, "the session is the person's");
+        assert_eq!(b.line(|l| l["is"] == "found")["eval"], json!(eval));
 
         b.on_eval("seal", &eval).unwrap();
         let sealed = b.review();
         assert_eq!(sealed["review"]["completed"]["seal"]["disposition"], json!("accepted"));
 
         b.edit();
+        let more = b.line(|l| l["is"] == "more");
+        assert_eq!(more, json!({"is": "more", "eval": eval, "files": 1}));
         let again = b.eval(&unit, "q2").unwrap();
         assert_ne!(again, eval);
         assert_eq!(b.review()["review"]["open"]["eval_id"], json!(again));
@@ -1487,6 +1647,7 @@ echo "headless ends" >> log
         assert_eq!(stopped["review"]["open"], Value::Null);
         assert_eq!(stopped["review"]["completed"]["eval_id"], json!(eval), "it moved no start");
         assert_eq!(b.on_eval("stop", &again), Err("not_running".into()));
+        assert_eq!(b.line(|l| l["is"] == "stopped")["files"], json!(1));
     }
 
     #[test]

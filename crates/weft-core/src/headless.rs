@@ -21,6 +21,13 @@ pub struct Headless {
     /// request beside the protocol's.
     #[serde(default)]
     pub question: Option<String>,
+    /// What a request for permission holds, by the keys of its input.
+    #[serde(default)]
+    pub request: Request,
+    /// A no to a request ends its turn, and a prompt that reaches it before
+    /// that end is lost.
+    #[serde(default)]
+    pub no_ends_turn: bool,
     /// Where a request names the subagent's session it comes from, when that
     /// is not where the protocol says: a JSON pointer into its parameters.
     #[serde(default)]
@@ -40,6 +47,32 @@ pub struct Headless {
     /// plan: a decision of theirs, whatever they allow without asking.
     #[serde(default)]
     pub plan_ready: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    /// The command it would run, when it would run one.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// What is only said of it, and may be said otherwise each time.
+    #[serde(default)]
+    pub about: Vec<String>,
+}
+
+impl Request {
+    /// The command that this input asks to run.
+    pub fn command<'a>(&self, input: &'a Value) -> Option<&'a str> {
+        input.get(self.command.as_ref()?)?.as_str()
+    }
+
+    /// What a yes to this input allows: all of it but what is said of it.
+    pub fn allows(&self, input: &Value) -> Value {
+        let mut input = input.clone();
+        if let Some(fields) = input.as_object_mut() {
+            fields.retain(|key, _| !self.about.contains(key));
+        }
+        input
+    }
 }
 
 /// A setting in a file of the harness's configuration folder.

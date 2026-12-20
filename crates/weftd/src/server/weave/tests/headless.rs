@@ -350,7 +350,7 @@ fn an_agent_that_asks_is_on_its_team_until_the_person_answers() {
     d.asked("XASK");
     d.wait_for("it asks", |d| d.cards("asks_you").len() == 1);
     let pane = d.step()["pane"].as_u64().unwrap();
-    let yes = SessionVerb::Answer { ask: 1, allow: true, picked: Vec::new() };
+    let yes = SessionVerb::Answer { ask: 1, allow: true, for_session: false, picked: Vec::new() };
     d.session(pane, yes).unwrap();
     assert_eq!(d.step_is("reported")["reply"], "allowed");
     d.wait_for("it asks no more", |d| d.cards("asks_you").is_empty());

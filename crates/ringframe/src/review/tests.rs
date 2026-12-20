@@ -236,3 +236,33 @@ fn opening_twice_at_once_opens_one() {
         assert_eq!(std::fs::read_dir(ws.rf_dir().join("evals")).unwrap().count(), 1);
     });
 }
+
+#[test]
+fn what_a_unit_gives_an_eval_to_read_is_counted_before_it_opens() {
+    eval_bench(|ws| {
+        commit(&ws.root, &[(".gitattributes", Some("gen/* linguist-generated\n"))], "marks");
+        let mut unit = session_here(ws, "s1", "Write one.txt.");
+        unit.messages.push(message("And two.txt."));
+        for path in ["one.txt", "two.txt", "gen/out.txt", "Cargo.lock"] {
+            write(ws, path, "text\n");
+            unit.files.push(own(path));
+        }
+        std::fs::write(ws.root.join("a.bin"), [0, 1]).unwrap();
+        // It was never there, and is not now.
+        unit.files.extend([own("a.bin"), own("never.txt")]);
+        let now = |unit: &Unit| super::status(ws, unit).unwrap();
+        let first = now(&unit);
+        assert_eq!(first["to_read"], json!({"files": 2, "not_read": 3}));
+        assert_eq!((&first["messages"], &first["decisions"]), (&json!(2), &json!(0)));
+
+        let eval = review(ws, &unit);
+        let opened = store::events(ws).unwrap().into_iter().find(|e| e["id"] == eval.as_str());
+        assert_eq!(opened.unwrap()["data"]["files"], 2);
+        settled(ws, &eval, true);
+        let after = now(&unit);
+        assert_eq!(after["to_read"], json!({"files": 0, "not_read": 0}));
+        assert_eq!(after["messages"], 2, "it stands against all that was asked");
+        write(ws, "two.txt", "other text\n");
+        assert_eq!(now(&unit)["to_read"], json!({"files": 1, "not_read": 0}));
+    });
+}

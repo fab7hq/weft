@@ -44,6 +44,7 @@ default = ".codex"
 [headless]   # how it runs a session with no terminal, and what it speaks there
 speaks = "app-server"
 command = ["app-server"]
+request = { command = "command", about = ["reason"] }   # in a request, the command it asks for, and what is only said of it
 terminal = ["--no-daemon"]   # its own terminal, without that server: one writer per session
 
 [trust]   # where it records the folders the person trusts, and what one yes covers

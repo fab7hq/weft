@@ -10,10 +10,13 @@ use super::*;
 
 const FOUR: [&str; 4] = ["claude-code", "codex", "grok", "antigravity"];
 
+fn speaking_of(harness: &str) -> Headless {
+    Headless::of(&weft_core::harness::fixture::file(harness)["headless"]).expect("its [headless]")
+}
+
 /// The harness's protocol, as its own harness file declares it.
 fn speaking(harness: &str, folder: PathBuf) -> Box<dyn Protocol> {
-    let how = &weft_core::harness::fixture::file(harness)["headless"];
-    let how = Headless::of(how).expect("its [headless]");
+    let how = speaking_of(harness);
     let own_model = how.own_model.as_ref().map(|_| "Two (High)".into());
     protocol(&how, Start { folder, resume: None, env: Vec::new() }, own_model)
 }
@@ -108,7 +111,10 @@ fn told(events: &[Event]) -> Vec<String> {
             Event::ToolEnded { ok, child, .. } => format!("{}ran {ok}", by(child)),
             Event::Asks(a) => match &a.what {
                 What::Permission { .. } => format!("{}asks", by(&a.child)),
-                What::Questions(q) => format!("asks {}: {}", q[0].text, q[0].options.join("/")),
+                What::Questions(q) => format!("asks {}: {}", q[0].text, {
+                    let labels: Vec<&str> = q[0].options.iter().map(|o| o.label.as_str()).collect();
+                    labels.join("/")
+                }),
             },
             Event::Ended(how) => format!("ended {how:?}"),
             Event::Refused(why) => format!("refused {why}"),
@@ -189,6 +195,55 @@ fn a_question_comes_with_its_options_and_the_one_picked_goes_back() {
         let told = told(&play(harness, "question", op_answers("question")));
         let asked = "asks Which colour should the page use?: Teal/Amber";
         assert_eq!(count(&told, asked), 1, "{harness}: {told:#?}");
+    }
+}
+
+/// The harness's first request of a recording, heard by its adapter.
+fn first_request(harness: &str, op: &str) -> (Box<dyn Protocol>, Ask) {
+    let mut p = speaking(harness, "/w".into());
+    for line in recording(harness, op).iter().filter(|l| l["way"] == "in") {
+        for event in p.hear(&line["v"]).events {
+            if let Event::Asks(ask) = event {
+                return (p, ask);
+            }
+        }
+    }
+    panic!("{harness} asks nothing in {op}");
+}
+
+#[test]
+fn the_persons_own_words_answer_a_question_where_each_harness_reads_them() {
+    let own = Answer::Picked(vec![vec!["Plum".into()]]);
+    let read = |harness: &str| {
+        let (mut p, ask) = first_request(harness, "question");
+        p.answer(&ask, &own)
+    };
+    let asked = "Which colour should the page use?";
+    let claude = &read("claude-code")["response"]["response"]["updatedInput"]["answers"];
+    assert_eq!(claude[asked], "Plum");
+    let codex = read("codex");
+    let codex = codex["result"]["answers"].as_object().unwrap();
+    assert_eq!(codex.values().next().unwrap()["answers"], json!(["Plum"]));
+    assert_eq!(read("grok")["result"]["answers"][asked], json!(["Plum"]));
+    // Its form has a field beside each question for them.
+    assert_eq!(read("antigravity")["result"]["content"], json!({"q1_other": "Plum"}));
+}
+
+/// Each harness's file says where a request holds its command, and that what
+/// is only said of it is no part of what a yes allows.
+#[test]
+fn a_requests_command_is_what_a_yes_allows() {
+    for harness in FOUR {
+        let request = speaking_of(harness).request;
+        let What::Permission { input, .. } = first_request(harness, "permission").1.what else {
+            panic!("{harness}");
+        };
+        let command = request.command(&input).unwrap_or_else(|| panic!("{harness}: {input}"));
+        assert!(command.contains("/etc/hostname"), "{harness}: {command}");
+        let allows = request.allows(&input).to_string();
+        assert!(allows.contains("/etc/hostname"), "{harness}: {allows}");
+        assert!(!allows.contains("Run the step"), "{harness}: {allows}");
+        assert!(!allows.contains("The step writes"), "{harness}: {allows}");
     }
 }
 

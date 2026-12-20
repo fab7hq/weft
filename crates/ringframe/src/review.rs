@@ -171,7 +171,7 @@ pub(crate) fn status(ws: &Workspace, unit: &Unit) -> Result<Value, EvalError> {
     unit.named()?;
     let so_far = Ledger::read(ws)?;
     let last = last_of(ws, so_far.last_completed(&unit.key()))?;
-    let read = unit::read(ws, unit, last.as_ref())?.unit;
+    let unit::Read { unit: read, repos, .. } = unit::read(ws, unit, last.as_ref())?;
     let open = so_far
         .open_on(&unit.key())
         .and_then(|id| so_far.opened_as(&id))
@@ -191,8 +191,27 @@ pub(crate) fn status(ws: &Workspace, unit: &Unit) -> Result<Value, EvalError> {
         "open": open, "completed": completed,
         "unit": read["key"], "revision": read["revision"], "start": read["start"],
         "cutoff": read["cutoff"], "files": read["files"], "unattributed": read["unattributed"],
-        "gaps": read["gaps"],
+        "gaps": read["gaps"], "to_read": to_read(&read, &repos)?,
+        "messages": array_of(&read, "messages").len(),
+        "decisions": decisions::standing(ws).len(),
     }))
+}
+
+/// How many of a unit's files changed and are read, and how many more
+/// changed and are not: lock files, generated and vendored ones, binaries.
+fn to_read(unit: &Value, repos: &[(String, std::path::PathBuf)]) -> Result<Value, EvalError> {
+    let (mut files, mut not_read) = (0, 0);
+    for (name, root) in repos {
+        let its = array_of(unit, "files").iter().filter(|f| f["repo"] == name.as_str());
+        let path = |f: &Value| {
+            let shown = str_of(f, "path");
+            shown.strip_prefix(&format!("{name}/")).map_or(shown.clone(), str::to_string)
+        };
+        let paths: Vec<String> = its.filter(|f| f["status"] != "unchanged").map(path).collect();
+        let skipped = crate::reads::skipped(root, &paths)?;
+        (files, not_read) = (files + paths.len() - skipped, not_read + skipped);
+    }
+    Ok(json!({"files": files, "not_read": not_read}))
 }
 
 // ---- open ---------------------------------------------------------------------
@@ -298,6 +317,7 @@ fn prepare(
         kept.push(store::publish(ws, &format!("evals/{eval_id}/{path}"), bytes, "unit_file")?);
     }
     let anchor = &unit["start"]["commit"];
+    let unit_repos = repos.clone();
     let repos = kept_repos(ws, eval_id, anchor, repos)?;
     let mut limitations = limits(&unit);
 
@@ -332,6 +352,7 @@ fn prepare(
     carried.retain(|d| !of_a_finding(d));
     carried.extend(known.ask_again);
 
+    let files = to_read(&unit, &unit_repos)?["files"].clone();
     let revision = unit["revision"].clone();
     let start = json!({"kind": unit["start"]["from"], "ref": anchor, "seal_id": null});
     let subject = json!({"kind": unit["kind"], "ref": unit["id"], "sha256": revision});
@@ -351,6 +372,7 @@ fn prepare(
     });
     let mut data = json!({
         "anchor": start, "subject": subject, "kept": kept,
+        "files": files,
         "basis": {"unit": key, "revision": revision},
         "request": {
             "ref": args.request.reference(), "sha256": args.sha256(),

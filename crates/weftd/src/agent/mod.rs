@@ -16,6 +16,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use weft_core::headless::{Headless, Speaks};
+pub use weft_core::session::{Choice, Named, Question};
 
 pub use left::end_all;
 pub use session::Session;
@@ -87,12 +88,6 @@ pub struct Models {
     pub efforts: Vec<Named>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Named {
-    pub id: String,
-    pub name: String,
-}
-
 /// A change to what the session runs on, by the harness's id.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pick {
@@ -125,21 +120,14 @@ pub enum What {
     Questions(Vec<Question>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Question {
-    pub text: String,
-    pub options: Vec<String>,
-    /// More than one option may be picked.
-    pub many: bool,
-}
-
 /// The person's answer to an [`Ask`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
     /// Allow this one request.
     Allow,
     Deny,
-    /// For each question, the labels of the options picked.
+    /// For each question, the labels of the options picked, or the person's
+    /// own words.
     Picked(Vec<Vec<String>>),
 }
 
@@ -220,7 +208,8 @@ fn text(v: &Value) -> String {
 
 /// The questions in the form most harnesses ask them.
 fn questions(v: &Value) -> Vec<Question> {
-    let options = |q: &Value| list(&q["options"]).iter().map(|o| text(&o["label"])).collect();
+    let choice = |o: &Value| Choice { label: text(&o["label"]), about: text(&o["description"]) };
+    let options = |q: &Value| list(&q["options"]).iter().map(choice).collect();
     list(v)
         .iter()
         .map(|q| Question {

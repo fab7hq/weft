@@ -274,6 +274,16 @@ fn why_not_read<'a>(
         .collect())
 }
 
+/// How many of these files an Eval counts and does not read, as they are now.
+pub(crate) fn skipped(root: &Path, paths: &[String]) -> Result<usize, EvalError> {
+    let binary = |p: &&String| {
+        let path = root.join(p);
+        path.is_file() && !evaluate::untracked_is_text(&path)
+    };
+    let binary = paths.iter().filter(binary).cloned().collect();
+    Ok(why_not_read(root, paths, &binary)?.len())
+}
+
 /// What the change from `anchor` to `commit`, or to the worktree with the
 /// untracked files made since `began`, holds that an Eval counts and does
 /// not read, by kind and folder: each kind's largest first.

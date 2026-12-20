@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use weft_core::headless::Headless;
 
 use super::{
-    Answer, Ask, End, Event, Heard, Models, Pick, Protocol, Question, Start, What, client,
+    Answer, Ask, Choice, End, Event, Heard, Models, Pick, Protocol, Question, Start, What, client,
     command_done, list, named, not_shown, picked, questions, text, to_plan,
 };
 
@@ -265,14 +265,17 @@ fn options(field: &Value) -> &[Value] {
 fn form(field: &Value) -> Question {
     Question {
         text: text(&field["title"]),
-        options: options(field).iter().map(|o| text(&o["title"])).collect(),
+        options: options(field)
+            .iter()
+            .map(|o| Choice { label: text(&o["title"]), about: text(&o["description"]) })
+            .collect(),
         many: field["type"] == "array",
     }
 }
 
 /// What a form's field is answered with: the values of the options picked.
-fn chosen(field: &Value, labels: &[String]) -> Value {
-    let picked = options(field).iter().filter(|o| labels.iter().any(|l| o["title"] == *l));
+fn chosen(field: &Value, labels: &[&String]) -> Value {
+    let picked = options(field).iter().filter(|o| labels.iter().any(|l| o["title"] == **l));
     let mut values = picked.map(|o| o["const"].clone());
     if field["type"] == "array" { values.collect() } else { values.next().unwrap_or_default() }
 }
@@ -352,11 +355,19 @@ impl Protocol for Acp {
                 None => json!({"outcome": "cancelled"}),
             },
             What::Questions(_) if raw.get("requestedSchema").is_some() => {
-                let content: Map<String, Value> = fields(raw)
-                    .iter()
-                    .zip(picked(answer))
-                    .map(|((name, field), labels)| ((*name).clone(), chosen(field, labels)))
-                    .collect();
+                let mut content = Map::new();
+                for ((name, field), labels) in fields(raw).iter().zip(picked(answer)) {
+                    let named = |l: &&String| options(field).iter().any(|o| o["title"] == ***l);
+                    let (of_its, own): (Vec<&String>, Vec<&String>) =
+                        labels.iter().partition(named);
+                    if !of_its.is_empty() {
+                        content.insert((*name).clone(), chosen(field, &of_its));
+                    }
+                    // The form's own field for the person's words.
+                    if let Some(own) = own.first() {
+                        content.insert(format!("{name}_other"), json!(own));
+                    }
+                }
                 json!({"action": "accept", "content": content})
             }
             What::Questions(asked) => {

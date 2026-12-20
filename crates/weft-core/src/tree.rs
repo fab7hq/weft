@@ -488,6 +488,8 @@ mod tests {
             superseded: false,
             of: None,
             not_read: Vec::new(),
+            files: 0,
+            voided_at: None,
         }
     }
 
@@ -760,7 +762,7 @@ mod tests {
         assert_eq!(
             v["work"]["units"][1],
             serde_json::json!({"unit": "ask_3", "title": "health endpoint", "harness": "codex",
-                "status": {"state": "evaluated", "report": {"faults": 1, "cannot_settle": 0, "declared": 0, "against_decisions": 0}},
+                "status": {"state": "evaluated", "report": {"faults": 1, "cannot_settle": 0, "declared": 0, "against_decisions": 0, "earlier_open": 0}},
                 "asks": 1, "open": 1, "eval": {"key": "why.cannot_ask", "harness": "codex"},
                 "seal": {"key": "why.cannot_ask", "harness": "codex"}})
         );

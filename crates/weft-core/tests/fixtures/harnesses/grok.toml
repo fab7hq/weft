@@ -20,6 +20,8 @@ default = ".grok"
 speaks = "acp"
 command = ["agent", "stdio"]
 question = "_x.ai/ask_user_question"
+request = { command = "command", about = ["description"] }   # in a request, the command it asks for, and what is only said of it
+no_ends_turn = true   # and drops a prompt that comes just then
 plan_mode = "plan"   # a typed /plan reaches its model as words here
 child = "/toolCall/_meta/x.ai~1requestingSessionId"
 queue = { method = "_x.ai/queue/changed", waiting = "entries", running = "runningText" }
