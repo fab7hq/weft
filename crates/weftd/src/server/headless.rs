@@ -1668,25 +1668,23 @@ echo "headless ends" >> log
 
         /// Answer each task its readers are given, as they would, until the
         /// Eval has completed.
+        /// Its readers answer, until its Eval line says what it found. The line
+        /// is waited on, not the review: that is read off the run loop, so an
+        /// older answer may come after the last thing heard.
         fn readers_answer(&mut self) -> Value {
             use super::super::judges::tests::answer_prompt;
             let mut heard = 0;
-            loop {
-                let said =
-                    self.said.get(heard).and_then(|s| s["prompt"].as_str()).map(String::from);
-                if heard == self.said.len() {
+            while self.state["eval"]["is"] != "found" {
+                let Some(said) = self.said.get(heard) else {
                     self.next();
-                    let review = self.review();
-                    if review["review"]["completed"].is_object() {
-                        return review;
-                    }
                     continue;
-                }
+                };
                 heard += 1;
-                let asked = said.as_deref().and_then(|s| answer_prompt(&self.root, s));
+                let asked = said["prompt"].as_str().and_then(|s| answer_prompt(&self.root, s));
                 let Some(id) = asked else { continue };
                 std::fs::write(self.dir.path().join(format!("done-{id}")), "").unwrap();
             }
+            self.review()
         }
     }
 

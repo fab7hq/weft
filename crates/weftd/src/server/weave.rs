@@ -6249,7 +6249,7 @@ mod tests {
         let next = d.lead_verb(new, ask("Second.")).unwrap()["step"].as_str().unwrap().to_string();
         let second = item_in(&d.state(), &next)["steps"][0]["pane"].as_u64().unwrap() as u32;
         assert_ne!(second, helper);
-        assert!(d.typed(second, "Second.").contains("Answer in one short word."));
+        assert!(d.typed(second, "Answer in one short word.").contains("Second."));
         let args = std::fs::read_to_string(d.dir.path().join(format!("args-{second}")));
         let args = args.unwrap_or_default();
         assert!(!args.contains("--resume"), "a new pane, not the old session: {args}");
