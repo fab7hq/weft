@@ -6,6 +6,7 @@
 //! [`weft_core`]; nothing is decided twice.
 
 pub mod acts;
+pub mod agent;
 pub mod conversation;
 pub mod export;
 pub mod fab7;

@@ -27,6 +27,11 @@ unset_env = [
 env = "CLAUDE_CONFIG_DIR"
 default = ".claude"
 
+[headless]   # how it runs a session with no terminal, and what it speaks there
+speaks = "stream-json"
+command = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages", "--forward-subagent-text", "--permission-prompt-tool", "stdio"]
+resume = ["--resume"]
+
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = ".claude.json"
 default_file = "../.claude.json"

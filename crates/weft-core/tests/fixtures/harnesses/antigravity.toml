@@ -15,6 +15,10 @@ turbo = ["--dangerously-skip-permissions"]
 [config]   # no variable moves it (none documented); where it keeps its configuration
 default = ".gemini/antigravity-cli"
 
+[headless]   # how it runs a session with no terminal, and what it speaks there
+speaks = "acp"
+command = ["acp"]
+
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = "settings.json"
 folders = "trustedWorkspaces"

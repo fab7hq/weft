@@ -16,6 +16,10 @@ turbo = ["--always-approve"]
 env = "GROK_HOME"
 default = ".grok"
 
+[headless]   # how it runs a session with no terminal, and what it speaks there
+speaks = "acp"
+command = ["agent", "stdio"]
+
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = "trusted_folders.toml"
 folders = "folders"

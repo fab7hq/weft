@@ -157,6 +157,9 @@ pub struct Harness {
     /// Where it records the folders its person trusts (`[trust]`).
     #[serde(default)]
     pub trust: Option<crate::trust::Trust>,
+    /// How it runs a session with no terminal (`[headless]`).
+    #[serde(default)]
+    pub headless: Option<crate::headless::Headless>,
 }
 
 /// What an Eval judge in a harness takes, for Settings to offer.
@@ -289,6 +292,7 @@ impl Harness {
             eval: serde_json::from_value(p["eval"].clone()).ok(),
             window_title: crate::window_title::WindowTitle::of(&p["window_title"]),
             trust: crate::trust::Trust::of(&p["trust"]),
+            headless: crate::headless::Headless::of(&p["headless"]),
         })
     }
 

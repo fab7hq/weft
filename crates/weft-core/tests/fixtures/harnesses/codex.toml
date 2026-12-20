@@ -41,6 +41,10 @@ default = ["activity", "project"]
 env = "CODEX_HOME"
 default = ".codex"
 
+[headless]   # how it runs a session with no terminal, and what it speaks there
+speaks = "app-server"
+command = ["app-server"]
+
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = "config.toml"
 folders = "projects"

@@ -21,6 +21,7 @@ pub mod eval_view;
 pub mod export;
 pub mod files;
 pub mod harness;
+pub mod headless;
 pub mod inject;
 pub mod ledger;
 pub mod listen;

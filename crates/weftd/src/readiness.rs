@@ -110,6 +110,7 @@ mod tests {
             session_env: None,
             window_title: None,
             trust: None,
+            headless: None,
         }
     }
 
