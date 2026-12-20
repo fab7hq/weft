@@ -999,7 +999,8 @@ fn render_conversation_viewport(props: &PanesProps, g_idx: usize, tab: &SavedPan
     // An agent with no terminal asks in its conversation, not in a line of it.
     let needs_you =
         agent.is_none() && info.as_ref().is_some_and(|i| turns::needs_you(i.turn, i.asked));
-    let zone = props.clients.iter().find(|c| c.root == tab.project).map_or(0, |c| c.zone);
+    let client = props.clients.iter().find(|c| c.root == tab.project);
+    let zone = client.map_or(0, |c| c.zone);
 
     let has_items = props.conversations.contains_key(&(tab.project.clone(), tab.pane));
     let supports_conversation = has_items
@@ -1026,11 +1027,8 @@ fn render_conversation_viewport(props: &PanesProps, g_idx: usize, tab: &SavedPan
         );
     } else if let Some(items) = props.conversations.get(&(tab.project.clone(), tab.pane)) {
         // The page before, while it is read or when it could not be.
-        if let Some(el) =
-            reading(props, &tab.project, crate::daemon::Then::Older { pane: tab.pane })
-        {
-            chat_col.push(el);
-        }
+        let older = crate::daemon::Then::Older { pane: tab.pane };
+        chat_col.extend(client.and_then(|c| reading(c, older)));
         chat_col.extend(conversation_blocks(
             items,
             &harness,
@@ -1060,7 +1058,7 @@ fn render_conversation_viewport(props: &PanesProps, g_idx: usize, tab: &SavedPan
     // Nothing read yet: lines that breathe while it comes, or why it could not be.
     if supports_conversation && !has_items {
         let then = crate::daemon::Then::Conversation { pane: tab.pane };
-        chat_col.extend(reading(props, &tab.project, then));
+        chat_col.extend(client.and_then(|c| reading(c, then)));
     }
 
     if needs_you {
@@ -1077,7 +1075,36 @@ fn render_conversation_viewport(props: &PanesProps, g_idx: usize, tab: &SavedPan
         );
     }
 
-    let id = conversation_id(&tab.project, tab.pane);
+    scrolls(&tab.project, tab.pane, chat_col)
+}
+
+/// What was said in a session no pane holds, read as `pane`.
+pub fn past_talk(
+    client: &ProjectClient,
+    pane: u32,
+    items: Option<&Vec<Item>>,
+    harness: &str,
+    files: &crate::files::Files,
+    unfolded_steps: &HashSet<(PathBuf, u32, usize)>,
+) -> Element {
+    use crate::daemon::Then;
+    let root = client.root.as_path();
+    let blocks = match items {
+        None => reading(client, Then::Conversation { pane }).into_iter().collect(),
+        Some(items) => {
+            let at = (false, client.zone);
+            let said = (root, pane);
+            let blocks =
+                conversation_blocks(items, harness, said, files, unfolded_steps, at, Vec::new());
+            reading(client, Then::Older { pane }).into_iter().chain(blocks).collect()
+        }
+    };
+    scrolls(root, pane, blocks)
+}
+
+/// A conversation's blocks in a column that scrolls, with the way to its end.
+fn scrolls(project: &std::path::Path, pane: u32, blocks: Vec<Element>) -> Element {
+    let id = conversation_id(project, pane);
     let scroll = div()
         .layer("pane conversation")
         .id(id.clone())
@@ -1091,8 +1118,8 @@ fn render_conversation_viewport(props: &PanesProps, g_idx: usize, tab: &SavedPan
         .style("min-height", "0")
         .style("overflow-y", "auto")
         .style("overflow-x", "hidden")
-        .at_top(PaneAct::Older { project: tab.project.clone(), pane: tab.pane })
-        .children(chat_col.into_iter().map(|block| block.style("max-width", "740px")));
+        .at_top(PaneAct::Older { project: project.to_path_buf(), pane })
+        .children(blocks.into_iter().map(|block| block.style("max-width", "740px")));
     div()
         .layer("pane conversation box")
         .self_stretch()
@@ -1101,21 +1128,16 @@ fn render_conversation_viewport(props: &PanesProps, g_idx: usize, tab: &SavedPan
         .style("min-height", "0")
         .style("position", "relative")
         .child(scroll)
-        .child(to_end(&tab.project, tab.pane).ends("pane conversation", &id))
+        .child(to_end(project, pane).ends("pane conversation", &id))
 }
 
 /// A conversation's read while it comes, or why it could not be read.
-fn reading(
-    props: &PanesProps,
-    project: &std::path::Path,
-    then: crate::daemon::Then,
-) -> Option<Element> {
-    let c = props.clients.iter().find(|c| c.root == project)?;
+fn reading(c: &ProjectClient, then: crate::daemon::Then) -> Option<Element> {
     if c.owes(&then) {
         return Some(crate::waiting::loading(&[520, 640, 380]).style("width", "100%"));
     }
     let why = c.refused.get(&then)?;
-    let again = crate::action::SheetAct::TryAgain { project: project.to_path_buf(), then };
+    let again = crate::action::SheetAct::TryAgain { project: c.root.clone(), then };
     Some(crate::waiting::failed(crate::waiting::could_not_read(why), Some(again.into())))
 }
 

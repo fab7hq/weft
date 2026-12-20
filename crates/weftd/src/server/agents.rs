@@ -1362,48 +1362,72 @@ impl Session {
     pub(super) fn conversation(
         &mut self,
         at: usize,
-        pane: Option<u32>,
+        pane: u32,
         before: Option<String>,
         after: Option<String>,
+    ) -> Answer {
+        let Some(slot) = self.projects[at].panes.iter().find(|s| s.map.pane == pane) else {
+            return Answer::No("no_pane", "there is no such pane here".into());
+        };
+        let session = slot.map.session.as_ref().map(|b| b.session.clone());
+        let (harness, transcript) = (slot.map.harness.clone(), slot.transcript.clone());
+        let of = (harness.as_str(), session.as_deref(), transcript.as_deref());
+        // The files its items point at, found on the disk now: a device may
+        // read only these.
+        let mut files = slot.files.clone();
+        let read = self.conversation_of(at, of, (before, after), &mut files);
+        if let Some(slot) = self.projects[at].slot(pane) {
+            slot.files = files;
+        }
+        read
+    }
+
+    /// The same of a session no pane holds, by its row's key.
+    pub(super) fn session_conversation(
+        &mut self,
+        at: usize,
+        key: &str,
+        before: Option<String>,
+        after: Option<String>,
+    ) -> Answer {
+        let row = self.projects[at].index.rows.iter().find(|r| r.key() == key && !r.id.is_empty());
+        let Some((harness, id)) = row.map(|r| (r.harness.clone(), r.id.clone())) else {
+            return Answer::No("no_session", "there is no such session here".into());
+        };
+        let of = (harness.as_str(), Some(id.as_str()), None);
+        self.conversation_of(at, of, (before, after), &mut Default::default())
+    }
+
+    fn conversation_of(
+        &self,
+        at: usize,
+        (harness, session, transcript): (&str, Option<&str>, Option<&Path>),
+        (before, after): (Option<String>, Option<String>),
+        files: &mut std::collections::HashSet<PathBuf>,
     ) -> Answer {
         use crate::conversation as c;
         use crate::harness::OnThisMachine;
         use weft_core::conversation::Cursor;
-        let p = &self.projects[at];
-        let Some(slot) = pane.and_then(|n| p.panes.iter().find(|s| s.map.pane == n)) else {
-            return Answer::No("no_pane", "there is no such pane here".into());
-        };
         let cursor = |t: Option<String>| t.map(|t| Cursor::of(&t).ok_or(())).transpose();
         let (Ok(before), Ok(after)) = (cursor(before), cursor(after)) else {
             return Answer::No("bad_request", "that cursor is not one weftd gave".into());
         };
-        let Some(h) = p.harnesses.find(&slot.map.harness) else {
+        let p = &self.projects[at];
+        let h = p.harnesses.find(harness);
+        let Some((h, mapping)) = h.and_then(|h| Some((h, h.conversation.as_ref()?))) else {
             return Answer::Ok(c::Answer::Unreadable.json());
         };
-        let Some(mapping) = h.conversation.as_ref() else {
-            return Answer::Ok(c::Answer::Unreadable.json());
-        };
-        let session = slot.map.session.as_ref().map(|b| b.session.as_str());
-        let path =
-            session.and_then(|s| c::file(mapping, &h.config_home(), s, slot.transcript.as_deref()));
+        let path = session.and_then(|s| c::file(mapping, &h.config_home(), s, transcript));
         let sense_guard = self.sense.read().ok();
         let sense = sense_guard.as_ref().and_then(|g| g.as_ref());
         let mut read = match after {
-            Some(after) => {
-                c::after_with_sense(mapping, &slot.map.harness, path.as_deref(), after, sense)
-            }
-            None => c::page_with_sense(mapping, &slot.map.harness, path.as_deref(), before, sense),
+            Some(after) => c::after_with_sense(mapping, harness, path.as_deref(), after, sense),
+            None => c::page_with_sense(mapping, harness, path.as_deref(), before, sense),
         };
-        drop(sense_guard);
-        // The files its items point at, found on the disk now: a device may
-        // read only these.
         if let c::Answer::Page { items, .. } | c::Answer::Grown { items, .. } = &mut read {
-            let (root, home) = (p.root.clone(), std::env::var_os("HOME").map(PathBuf::from));
-            let base = crate::files::Base { root: &root, home: home.as_deref() };
-            let pane = slot.map.pane;
-            if let Some(slot) = self.projects[at].panes.iter_mut().find(|s| s.map.pane == pane) {
-                crate::files::refs(items, &base, &mut slot.files);
-            }
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let base = crate::files::Base { root: &p.root, home: home.as_deref() };
+            crate::files::refs(items, &base, files);
         }
         Answer::Ok(read.json())
     }

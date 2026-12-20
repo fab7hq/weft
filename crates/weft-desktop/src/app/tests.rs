@@ -382,12 +382,11 @@ fn renders_header_and_collapsible_tree() {
         "row weft",
         "section AGENTS",
         "row agent antigravity fix login",
-        "row earlier sessions",
-        "section WORK",
-        "row unit fix login",
-        "row unit telemetry",
-        "row unit health endpoint",
-        "row unit build number",
+        "row agent claude readme fix",
+        "section TEAMS",
+        "row new team",
+        "section HISTORY",
+        "row history",
     ] {
         assert!(tree.find_layer(layer).is_some(), "{layer}");
     }
@@ -395,9 +394,9 @@ fn renders_header_and_collapsible_tree() {
     app.search.set_text("login");
     let searched = app.render();
     let stree = searched.find_layer("tree").unwrap();
-    assert!(stree.all_text().contains("2 match"));
-    assert!(stree.find_layer("row unit fix login").is_some());
-    assert!(stree.find_layer("row unit telemetry").is_none());
+    assert!(stree.all_text().contains("1 match"));
+    assert!(stree.find_layer("row agent antigravity fix login").is_some());
+    assert!(stree.find_layer("row agent codex").is_none());
     app.dispatch(TreeAct::ClearSearch);
     assert!(app.search.text().is_empty());
 
@@ -632,19 +631,11 @@ fn four_panes_each_tell_the_daemon_their_own_size_once() {
 #[test]
 fn work_from_before_opens_as_its_workflow_and_offers_nothing() {
     let (_tmp, mut app, _wire) = wired_app();
-    let tree = app.render().find_layer("tree").unwrap().all_text();
-    for said in ["asked", "asking", "evaluated", "1 Ask since your last Seal", "sealed · accepted"]
-    {
-        assert!(tree.contains(said), "{said} in {tree}");
-    }
-    assert!(!tree.contains("Open") && !tree.contains("Eval 2"), "no rounds: {tree}");
-
     app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_3".into() });
     let dom = app.render();
     let sheet = dom.find_layer("sheet Unit").expect("the unit's Details");
     let text = sheet.all_text();
-    for said in ["health endpoint", "1 Ask · codex · since", "WORKFLOW", "EVAL 2", "not sealed yet"]
-    {
+    for said in ["health endpoint", "1 Ask · codex · ", "WORKFLOW", "EVAL 2", "not sealed yet"] {
         assert!(text.contains(said), "{said} in {text}");
     }
     assert!(sheet.find_layer("step 3").is_some(), "Ask, Eval, not sealed");
@@ -716,7 +707,6 @@ fn accepted_work_offers_nothing() {
     for gone in ["btn Follow up", "btn Eval", "btn Seal"] {
         assert!(sheet.find_layer(gone).is_none(), "no {gone} on accepted work");
     }
-    assert!(sheet.find_layer("btn Close").is_some());
 }
 
 /// Undo is one dialog: it reads the commits from where the work started up
@@ -796,33 +786,6 @@ fn a_projects_git_note_is_turned_on_in_one_dialog() {
     assert_eq!(calls, [("project".to_string(), key, None)], "off asks nothing");
 }
 
-/// "n sealed earlier ›" turns the sidebar into Done: every sealed unit, the
-/// search narrowing it by its words, a row opening its unit on the right, and
-/// ‹ going back to the tree.
-#[test]
-fn sealed_work_is_found_in_done_in_the_sidebar() {
-    let (_tmp, mut app) = sample_app(false);
-    app.dispatch(TreeAct::OpenDone(weft()));
-    let side = |app: &mut WeftDesktopApp| {
-        app.render().find_layer("sidebar Done").map(|l| l.all_text()).unwrap_or_default()
-    };
-    let shown = side(&mut app);
-    for said in ["‹ weft", "Done", "SEALED", "build number", "accepted · nothing found"] {
-        assert!(shown.contains(said), "{said} in {shown}");
-    }
-    assert!(!shown.contains("health endpoint"), "open work is not done: {shown}");
-    app.search.set_text("rejected");
-    assert!(!side(&mut app).contains("build number"), "narrowed by its decision");
-    app.search.set_text("accepted");
-    assert!(side(&mut app).contains("build number"), "found by its decision");
-    app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_4".into() });
-    assert!(matches!(&app.active_sheet, Some(ActiveSheet::Unit { unit, .. }) if unit == "ask_4"));
-    assert!(side(&mut app).contains("build number"), "Done stays in the sidebar");
-    app.dispatch(TreeAct::LeaveDone);
-    assert!(app.render().find_layer("sidebar Done").is_none(), "back to the tree");
-    assert!(app.search.text().is_empty());
-}
-
 /// A step row opens its stage, and the stage leads back to its unit; so
 /// does the Eval view opened from it.
 #[test]
@@ -891,19 +854,6 @@ fn what_is_kept_for_a_gone_agent_or_a_closed_project_goes() {
     assert_eq!(app.messages.keys().cloned().collect::<Vec<_>>(), kept);
     app.close_project(&weft());
     assert!(app.conversations.is_empty() && app.messages.is_empty());
-}
-
-/// Resume is in a session's Details only: an ended row selected opens them,
-/// Resume their act, and the row carries none.
-#[test]
-fn resume_is_in_a_sessions_details_not_on_its_row() {
-    let (_tmp, mut app) = sample_app(false);
-    app.dispatch(TreeAct::SelectAgent { project: weft(), session: "s4".into(), pane: None });
-    let dom = app.render();
-    let row = dom.find_layer("row agent claude readme fix").expect("the ended row");
-    assert!(!row.all_text().contains(words::word("act.resume")), "{}", row.all_text());
-    let sheet = dom.find_layer("sheet SessionDetail").expect("its Details");
-    assert!(sheet.find_layer("btn Resume").is_some());
 }
 
 #[test]
@@ -1387,7 +1337,6 @@ fn every_sheet_closes_with_the_same_button() {
     for a in [
         Action::from(TreeAct::SelectAsk { project: weft(), unit: "ask_1".into() }),
         TreeAct::SelectSeal { project: weft(), seal: "sel_4".into() }.into(),
-        TreeAct::SelectAgent { project: weft(), session: "s4".into(), pane: None }.into(),
         WindowAct::OpenUpdates.into(),
         WindowAct::OpenRemote.into(),
     ] {
@@ -1424,7 +1373,6 @@ fn the_agent_rows_are_the_name_then_harness_state_and_time() {
     assert!(tree.find_layer("row agent codex").unwrap().all_text().contains('⚡'));
     assert!(!tree.find_layer("row agent claude readme fix").unwrap().all_text().contains('⚡'));
     assert_eq!(tree.find_layer("section AGENTS").unwrap().all_text(), "AGENTS");
-    assert_eq!(tree.find_layer("section WORK").unwrap().all_text(), "WORK");
 }
 
 fn tab_panes(app: &WeftDesktopApp) -> Vec<u32> {
@@ -1629,7 +1577,6 @@ fn screens(app: &mut WeftDesktopApp) -> Vec<Element> {
         TreeAct::SelectEval { project: weft(), eval: "evl_3".into() }.into(),
         SheetAct::EvalView { project: weft(), eval: "evl_3".into() }.into(),
         TreeAct::SelectSeal { project: weft(), seal: "sel_4".into() }.into(),
-        TreeAct::SelectAgent { project: weft(), session: "s4".into(), pane: None }.into(),
         WindowAct::OpenUpdates.into(),
         WindowAct::OpenRemote.into(),
         SheetAct::Close.into(),
@@ -1900,152 +1847,8 @@ fn the_tree_follows_what_moved_and_counts_the_earlier_sessions() {
     assert_eq!(ids, ["s2", "s1", "s3", "s-new"], "s4 went; s1 moved in place");
     let (id, call) = wire.call();
     assert!(matches!(&call, Call::Read { what, after: None, q: None, .. } if what == "sessions"));
-    wire.answer(id, earlier_page(1_204, 0, ""));
+    wire.answer(id, super::history_tests::earlier_page(1_204, 0, ""));
     pumped(&mut app, |a| a.clients[0].earlier_rows.rows.len() == 50);
-    let dom = app.render();
-    let earlier = dom.find_layer("row earlier sessions").expect("counted");
-    assert!(earlier.all_text().contains("1,204"), "{}", earlier.all_text());
-}
-
-/// `total` earlier sessions `old-<n>`, newest first, as the daemon answers
-/// a page of them from row `from`; a search's finds are named for it.
-fn earlier_page(total: usize, from: usize, q: &str) -> Value {
-    let end = (from + 50).min(total);
-    let rows: Vec<Row> = (from..end)
-        .map(|i| {
-            let mut r = Row::of("codex", &format!("old-{i}"), State::Ended, None, 1_000 - i as i64);
-            r.title = Some(format!("{q} {i}").trim().to_string());
-            r
-        })
-        .collect();
-    let next = (end < total).then(|| format!("codex/old-{}", end - 1));
-    json!({"rows": rows, "total": total, "next": next})
-}
-
-/// Opened, the earlier sessions list 50, newest first, then "Show 50 more"
-/// with how many of all are shown; each page appends, the last says how
-/// many are left, and once all are shown there is no such row.
-#[test]
-fn earlier_sessions_open_a_page_at_a_time() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let root = app.clients[0].root.clone();
-    wire.event(Event::Agents {
-        read: Vec::new(),
-        panes: vec![Some(Turn::Working)],
-        changed: vec![],
-        gone: vec![],
-        earlier: 120,
-        zone: 0,
-    });
-    pumped(&mut app, |a| a.clients[0].earlier == 120);
-    let (id, _) = wire.call();
-    wire.answer(id, earlier_page(120, 0, ""));
-    pumped(&mut app, |a| a.clients[0].earlier_rows.rows.len() == 50);
-    let tree = |app: &WeftDesktopApp| app.render().find_layer("tree").unwrap().clone();
-    let folded = tree(&app);
-    assert!(folded.find_layer("row agent codex 0").is_none(), "folded: none listed");
-    assert!(folded.all_text().contains("120 earlier sessions ›"), "{}", folded.all_text());
-
-    app.dispatch(TreeAct::OpenEarlier(root.clone()));
-    let opened = tree(&app);
-    let head = opened.find_layer("row earlier sessions").unwrap().all_text();
-    assert_eq!(head, "▾ Earlier sessions 120");
-    let more = opened.find_layer("row earlier more").expect("more to show");
-    assert_eq!(more.all_text(), "Show 50 more 50 of 120");
-    assert!(opened.find_layer("row agent codex 49").is_some(), "the 50th listed");
-    assert!(opened.find_layer("row agent codex 50").is_none(), "not the 51st");
-    // An earlier one selected opens its Details, as a carried one's do.
-    app.dispatch(TreeAct::SelectAgent {
-        project: root.clone(),
-        session: "old-3".into(),
-        pane: None,
-    });
-    let sheet = app.render().find_layer("sheet SessionDetail").expect("its Details").clone();
-    assert!(
-        !sheet.all_text().contains(words::word("desktop.session.gone")),
-        "{}",
-        sheet.all_text()
-    );
-
-    app.dispatch(TreeAct::MoreEarlier(root.clone()));
-    let (id, call) = wire.call();
-    assert!(
-        matches!(&call, Call::Read { after: Some(a), q: None, .. } if a == "codex/old-49"),
-        "{call:?}"
-    );
-    wire.answer(id, earlier_page(120, 50, ""));
-    pumped(&mut app, |a| a.clients[0].earlier_rows.rows.len() == 100);
-    let more = tree(&app).find_layer("row earlier more").unwrap().all_text();
-    assert_eq!(more, "Show 20 more 100 of 120", "fewer than a page are left");
-
-    app.dispatch(TreeAct::MoreEarlier(root.clone()));
-    let (id, _) = wire.call();
-    wire.answer(id, earlier_page(120, 100, ""));
-    pumped(&mut app, |a| a.clients[0].earlier_rows.rows.len() == 120);
-    let all = tree(&app);
-    assert!(all.find_layer("row earlier more").is_none(), "all shown");
-    assert!(all.find_layer("row agent codex 119").is_some());
-
-    // Closed and opened again, it lists one page.
-    app.dispatch(TreeAct::OpenEarlier(root.clone()));
-    app.dispatch(TreeAct::OpenEarlier(root));
-    let again = tree(&app);
-    assert_eq!(again.find_layer("row earlier more").unwrap().all_text(), "Show 50 more 50 of 120");
-}
-
-/// The search reaches every earlier session through the daemon, not only
-/// the rows read: what it finds is listed and counted.
-#[test]
-fn a_search_finds_earlier_sessions_through_the_daemon() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    wire.event(Event::Agents {
-        read: Vec::new(),
-        panes: vec![Some(Turn::Working)],
-        changed: vec![],
-        gone: vec![],
-        earlier: 1_204,
-        zone: 0,
-    });
-    pumped(&mut app, |a| a.clients[0].earlier == 1_204);
-    let (id, _) = wire.call();
-    wire.answer(id, earlier_page(1_204, 0, ""));
-    pumped(&mut app, |a| a.clients[0].earlier_rows.rows.len() == 50);
-
-    app.search.set_text("pane resize");
-    app.pump();
-    let (id, call) = wire.call();
-    assert!(
-        matches!(&call, Call::Read { what, after: None, q: Some(q), .. }
-            if what == "sessions" && q == "pane resize"),
-        "{call:?}"
-    );
-    app.pump();
-    assert!(wire.calls().is_empty(), "asked once for the same words");
-    wire.answer(id, earlier_page(70, 0, "pane resize"));
-    pumped(&mut app, |a| a.clients[0].earlier_found.as_ref().is_some_and(|f| f.rows.len() == 50));
-    let tree = app.render().find_layer("tree").unwrap().clone();
-    assert!(tree.all_text().contains("70 match"), "{}", tree.all_text());
-    assert!(tree.find_layer("row agent codex pane resize 0").is_some());
-    assert_eq!(tree.find_layer("row earlier more").unwrap().all_text(), "Show 20 more 50 of 70");
-    app.dispatch(TreeAct::MoreEarlier(app.clients[0].root.clone()));
-    let (_, call) = wire.call();
-    assert!(
-        matches!(&call, Call::Read { after: Some(a), q: Some(q), .. }
-            if a == "codex/old-49" && q == "pane resize"),
-        "{call:?}"
-    );
-
-    // Other words: a new search, and the answer to the old one is let go.
-    app.search.set_text("eval");
-    app.pump();
-    let (id, _) = wire.call();
-    wire.answer(id, earlier_page(0, 0, "eval"));
-    pumped(&mut app, |a| {
-        a.clients[0].earlier_found.as_ref().is_some_and(|f| f.q == "eval" && !f.asking())
-    });
-    app.search.set_text("");
-    app.pump();
-    assert!(app.clients[0].earlier_found.is_none(), "no search, nothing found");
 }
 
 #[test]
@@ -2741,19 +2544,6 @@ fn two_waiting(app: &mut WeftDesktopApp, wire: &mut Wire) -> (u32, u32) {
     });
     pumped(app, |a| a.clients[0].sessions.len() == 2);
     (a, b)
-}
-
-#[test]
-fn the_square_on_a_waiting_agent_says_plainly_why() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    two_waiting(&mut app, &mut wire);
-    app.dispatch(TreeAct::WhyWaiting { project: weft(), session: "s-a".into() });
-    let why = |key: &str, harness: &str| Some(words::fill(key, &[("harness", harness)]));
-    assert_eq!(app.failed, why("desktop.why.asking", "claude"));
-    app.dispatch(TreeAct::WhyWaiting { project: weft(), session: "s-b".into() });
-    assert_eq!(app.failed, why("desktop.why.looks_asking", "codex"));
-    let rows = app.render();
-    assert!(rows.find_layer("why waiting s-b").is_some(), "its ■ says why");
 }
 
 /// The next act call the desktop makes, skipping any other.

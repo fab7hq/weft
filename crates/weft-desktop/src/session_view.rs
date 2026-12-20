@@ -118,7 +118,7 @@ fn column(child: Element) -> Element {
 pub fn render_foot(f: Foot) -> Option<Element> {
     let s = f.session;
     Some(match s.runs {
-        Runs::Ended | Runs::Closed => resume(&f),
+        Runs::Ended | Runs::Closed => resume_foot(f.does(SessionAct::Resume)),
         Runs::Opening | Runs::Terminal => terminal(&f),
         // Its app asks before anything else can be said to it.
         Runs::Untrusted => return None,
@@ -143,7 +143,7 @@ pub fn render_foot(f: Foot) -> Option<Element> {
 }
 
 /// A session that does not run: Resume, and nothing else.
-fn resume(f: &Foot) -> Element {
+pub fn resume_foot(does: impl Into<crate::action::Action>) -> Element {
     div()
         .layer("resume foot")
         .self_stretch()
@@ -154,15 +154,9 @@ fn resume(f: &Foot) -> Element {
         .bg(palette::SURFACE_ALT)
         .border_top(palette::LINE)
         .child(
-            button(
-                "btn Resume",
-                word("session.resume"),
-                f.does(SessionAct::Resume),
-                Tone::Primary,
-                Size::Sheet,
-            )
-            .style("min-width", "140px")
-            .style("text-align", "center"),
+            button("btn Resume", word("session.resume"), does, Tone::Primary, Size::Sheet)
+                .style("min-width", "140px")
+                .style("text-align", "center"),
         )
 }
 

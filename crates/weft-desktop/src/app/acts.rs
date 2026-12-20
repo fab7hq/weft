@@ -193,19 +193,6 @@ impl WeftDesktopApp {
             TreeAct::CloseProject(p) => {
                 self.bottom_bar = BottomBarState::CloseProjectConfirm { project: p }
             }
-            TreeAct::WhyWaiting { project, session } => {
-                let row =
-                    self.client(&project).and_then(|c| c.sessions.iter().find(|r| r.id == session));
-                if let Some(r) = row {
-                    // The hook's own word, or only what Weft read from its screen.
-                    let key = if weft_core::turns::is_asking(r.turn) {
-                        "desktop.why.asking"
-                    } else {
-                        "desktop.why.looks_asking"
-                    };
-                    self.fail(words::fill(key, &[("harness", &r.harness)]));
-                }
-            }
             TreeAct::ToggleProjectMenu(p) => {
                 self.project_menu =
                     if self.project_menu.as_ref() == Some(&p) { None } else { Some(p) };
@@ -254,17 +241,6 @@ impl WeftDesktopApp {
                 });
                 self.focus_or_open_agent_session(&project, &session, pane);
             }
-            TreeAct::OpenEarlier(p) => {
-                if self.unfolded_earlier.remove(&p) {
-                    // Opened again, it lists one page.
-                    if let Some(c) = self.client_mut(&p) {
-                        c.earlier_rows.fold();
-                    }
-                } else {
-                    self.unfolded_earlier.insert(p.clone());
-                }
-                self.selection = Some(TreeSelection::EarlierSessions { project: p });
-            }
             TreeAct::MoreEarlier(p) => {
                 let found = !self.search.text().trim().is_empty();
                 if let Some(c) = self.client_mut(&p) {
@@ -278,8 +254,6 @@ impl WeftDesktopApp {
                 }
             }
             TreeAct::SelectWork { project, unit } => {
-                self.selection =
-                    Some(TreeSelection::Work { project: project.clone(), unit: unit.clone() });
                 self.sheet_back.clear();
                 // Opened from a team's page, its Close goes back to it.
                 if let Some(shown @ ActiveSheet::Team { .. }) = self.active_sheet.take() {
@@ -293,27 +267,31 @@ impl WeftDesktopApp {
                     let _ = c.read("source", &unit, None, Then::Source { unit: unit.clone() });
                     let _ = c.read("wording", &unit, None, Then::Wording { unit: unit.clone() });
                 }
-                self.select_work_of(&project, |w| w.of_ask(&unit));
                 self.open_from_sheet(ActiveSheet::WorkDetail { project, unit });
             }
             TreeAct::SelectEval { project, eval } => {
                 self.show_eval(project, eval, Vec::new());
             }
-            TreeAct::OpenDone(p) => {
+            TreeAct::History(p) => {
                 self.search.set_text("");
-                self.selection = Some(TreeSelection::SealedEarlier { project: p.clone() });
-                self.done_of = Some(p);
+                self.history_of = Some(p);
+                self.read_past();
             }
-            TreeAct::LeaveDone => {
+            TreeAct::LeaveHistory => {
                 self.search.set_text("");
-                self.done_of = None;
+                let Some(root) = self.history_of.take() else { return };
+                // What it opened beside itself closes with it.
+                if self.active_sheet.as_ref().is_some_and(|s| crate::history::opens(s, &root)) {
+                    self.active_sheet = None;
+                    self.sheet_back.clear();
+                }
+                self.focus = self.rest();
             }
             TreeAct::SelectSeal { project, seal } => {
                 // Whether its receipt still holds is RingFrame's to check, each time it is opened.
                 if let Some(c) = self.client_mut(&project) {
                     let _ = c.read("seal", &seal, None, Then::Seal { seal: seal.clone() });
                 }
-                self.select_work_of(&project, |w| w.units.iter().find(|u| u.seals.contains(&seal)));
                 self.open_from_sheet(ActiveSheet::SealDetail { project, seal });
             }
             TreeAct::ClearSearch => {
@@ -361,18 +339,6 @@ impl WeftDesktopApp {
             _ => None,
         };
         named.unwrap_or_else(|| words::word("web.detail.title").to_string())
-    }
-
-    /// Select the unit of work `find` names in this project, when there is one.
-    fn select_work_of(
-        &mut self,
-        project: &Path,
-        find: impl Fn(&weft_core::work::Work) -> Option<&weft_core::work::UnitOfWork>,
-    ) {
-        let unit = self.client(project).and_then(|c| find(&c.work)).map(|u| u.root.clone());
-        if let Some(unit) = unit {
-            self.selection = Some(TreeSelection::Work { project: project.to_path_buf(), unit });
-        }
     }
 
     /// A Seal's question is shown: its time counts from now, and one that
@@ -816,6 +782,7 @@ impl WeftDesktopApp {
             SheetAct::Resume { project, harness, session } => {
                 if self.start_agent_in_project(&project, &harness, Some(&session)) {
                     self.active_sheet = None;
+                    self.history_of = None;
                 }
             }
             SheetAct::SetupAll => {
@@ -932,6 +899,7 @@ impl WeftDesktopApp {
             Then::Wording { unit } => ("wording", unit.clone()),
             Then::Judges { eval } => ("judges", eval.clone()),
             Then::EvalView { eval } => ("eval", eval.clone()),
+            Then::Past => ("past", String::new()),
             Then::Window { eval, window } => ("window", format!("{eval}/{window}")),
             // What Settings asks is asked again as it is shown.
             Then::Rules => {
@@ -1195,51 +1163,38 @@ impl WeftDesktopApp {
         }
     }
 
+    /// An agent in front, with its request shown again; one that has ended,
+    /// as it was, to be read and resumed.
     fn focus_or_open_agent_session(&mut self, project: &Path, session: &str, pane: Option<u32>) {
-        let default_view = self.state.settings.default_view;
-        // An agent with no session yet is known by its pane.
-        if let (true, Some(pane)) = (session.is_empty(), pane) {
-            self.active_sheet = None;
-            self.ensure_tab_in_active_pane(SavedPaneTab {
-                project: project.to_path_buf(),
-                pane,
-                view: default_view,
-            });
-            let _ = self.save_state();
-            return;
-        }
-        let Some(row) = self.client(project).and_then(|c| c.session(session)) else {
-            return;
+        let client = self.client(project);
+        // An agent with no session yet is known by its pane, and one that
+        // ended here by the session its pane held.
+        let held = client.and_then(|c| {
+            let of = |p: &&crate::daemon::PaneView| {
+                let s = p.session.as_ref();
+                s.is_some_and(|s| s.session.as_deref() == Some(session))
+            };
+            c.panes.iter().find(of).map(|p| p.id)
+        });
+        let row = client.and_then(|c| c.session(session));
+        let runs = row.filter(|r| r.state == weft_core::sessions::State::Running);
+        let pane = match session {
+            "" => pane,
+            _ => held.or_else(|| runs.and_then(|r| r.pane)),
         };
-        match (row.state, row.pane) {
-            (weft_core::sessions::State::Running, Some(pane)) => {
-                self.active_sheet = None;
-                let shown = self.state.panes.groups.iter().enumerate().find_map(|(g, group)| {
-                    group
-                        .tabs
-                        .iter()
-                        .position(|t| t.project == project && t.pane == pane)
-                        .map(|t| (g, t))
-                });
-                match shown {
-                    Some((g, t)) => {
-                        self.state.panes.groups[g].active_tab = t;
-                        self.state.panes.focused_group = g;
-                    }
-                    None => self.ensure_tab_in_active_pane(SavedPaneTab {
-                        project: project.to_path_buf(),
-                        pane,
-                        view: PaneViewMode::Terminal,
-                    }),
-                }
-                let _ = self.save_state();
-            }
-            _ => {
-                self.active_sheet = Some(ActiveSheet::SessionDetail {
-                    project: project.to_path_buf(),
-                    session: session.to_string(),
-                });
-            }
+        let key = row.map(|r| r.key());
+        if let Some(pane) = pane {
+            self.active_sheet = None;
+            self.show_request(project, pane);
+            self.bring_to_front(project.to_path_buf(), pane);
+            self.settle();
+        } else if let Some(key) = key {
+            self.read_past_talk(project, key);
+            self.sheet_back.clear();
+            self.active_sheet = Some(ActiveSheet::SessionDetail {
+                project: project.to_path_buf(),
+                session: session.to_string(),
+            });
         }
     }
 }

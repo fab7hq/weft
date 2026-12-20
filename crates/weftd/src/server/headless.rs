@@ -1599,6 +1599,12 @@ echo "headless ends" >> log
             Ok(opened["eval"].as_str().unwrap().into())
         }
 
+        fn read(&mut self, what: &str, unit: &str) -> Result<Value, String> {
+            let (what, unit) = (what.into(), unit.into());
+            let (pane, lines, before, after, q) = (None, None, None, None, None);
+            self.call(Call::Read { what, unit, pane, lines, before, after, q })
+        }
+
         fn on_eval(&mut self, act: &str, eval: &str) -> Result<Value, String> {
             self.on_eval_with(act, eval, None)
         }
@@ -1689,11 +1695,7 @@ echo "headless ends" >> log
         let unit = b.asked_and_made();
         let eval = b.eval(&unit, "q1").unwrap();
         b.readers_answer();
-        let commits = |b: &mut Bench| {
-            let (what, unit) = ("commits".into(), eval.clone());
-            let (pane, lines, before, after, q) = (None, None, None, None, None);
-            b.call(Call::Read { what, unit, pane, lines, before, after, q })
-        };
+        let commits = |b: &mut Bench| b.read("commits", &eval);
         assert_eq!(commits(&mut b), Err("not_offered".into()), "nothing is decided yet");
         assert_eq!(b.on_eval("undo", &eval), Err("not_offered".into()));
         b.on_eval_with("seal", &eval, Some("rejected")).unwrap();
@@ -1707,6 +1709,34 @@ echo "headless ends" >> log
         while !b.said.iter().any(|s| s["prompt"].as_str().is_some_and(|p| p.contains(&asked))) {
             b.next();
         }
+    }
+
+    #[test]
+    fn history_lists_each_eval_with_its_decision_and_reads_a_session_no_pane_holds() {
+        crate::ringframe::tests::fixture_home();
+        let mut b = Bench::new(true);
+        b.git();
+        let unit = b.asked_and_made();
+        let eval = b.eval(&unit, "q1").unwrap();
+        assert_eq!(b.read("past", "").unwrap()["reviewed"], json!([]), "it reads still");
+        b.readers_answer();
+        let listed = b.read("past", "").unwrap()["reviewed"].clone();
+        let row = &listed[0];
+        assert_eq!((&row["id"], &row["by"]), (&json!(eval), &json!("app")), "{listed}");
+        assert_eq!(row["decided"], json!("no decision"));
+        b.on_eval_with("seal", &eval, Some("rejected")).unwrap();
+        assert_eq!(b.read("past", "").unwrap()["reviewed"][0]["decided"], json!("rejected"));
+
+        // Its agent ended: the app's own file is read.
+        b.verb(SessionVerb::End).unwrap();
+        b.until("ended", Some(false));
+        let read = b.read("conversation", "app/s1").unwrap();
+        assert_eq!(
+            read["conversation"]["items"][0]["text"],
+            json!("Add made.txt, please."),
+            "{read}"
+        );
+        assert_eq!(b.read("conversation", "app/other"), Err("no_session".into()));
     }
 
     #[test]

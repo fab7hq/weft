@@ -190,7 +190,7 @@ pub fn allowed(call: &Call) -> bool {
                     | "preview"
                     | "profile"
                     | "ask"
-                    | "remedy"
+                    | "past"
                     | "commits"
                     | "questions"
                     | "changes"
@@ -398,8 +398,8 @@ mod tests {
                 draft: None,
             },
             Call::Read {
-                what: "remedy".into(),
-                unit: "ask_1".into(),
+                what: "past".into(),
+                unit: String::new(),
                 pane: None,
                 lines: None,
                 before: None,

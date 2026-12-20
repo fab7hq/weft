@@ -355,7 +355,7 @@ pub fn unit_detail(
     record: &Rounds,
     judges: &dyn Fn(&str) -> Option<crate::record::Record>,
     why: (Option<Why>, Option<Why>),
-    zone: i64,
+    (now, zone): (i64, i64),
 ) -> UnitDetail {
     use crate::words::{fill, word};
     let clock = |t: &str| at(t).map(|t| stamp(t, zone)[11..].to_string()).unwrap_or_default();
@@ -425,11 +425,14 @@ pub fn unit_detail(
     } else {
         fill("unit.asks", &[("n", &n.to_string())])
     };
-    let since = root.map(|r| clock(&r.asked_at)).unwrap_or_default();
+    let since = root
+        .and_then(|r| at(&r.asked_at))
+        .map(|at| crate::sessions::day(at, now, zone))
+        .unwrap_or_default();
     UnitDetail {
         unit: u.root.clone(),
         title: root.map(|r| r.title.clone()).unwrap_or_default(),
-        aside: fill("unit.aside", &[("asks", &asks), ("harness", &harness), ("time", &since)]),
+        aside: fill("unit.aside", &[("asks", &asks), ("harness", &harness), ("day", &since)]),
         harness,
         status: u.status.clone(),
         steps,
@@ -864,10 +867,11 @@ mod tests {
             })
         };
         let health = work.of_ask("ask_h").unwrap();
-        let d = unit_detail(health, &units, &work.record, &judges, (None, None), 0);
+        let now = crate::turns::millis(&units[0].asked_at).unwrap();
+        let d = unit_detail(health, &units, &work.record, &judges, (None, None), (now, 0));
         assert_eq!(
             (d.title.as_str(), d.aside.as_str()),
-            ("health endpoint", "2 Asks · claude · since 11:05")
+            ("health endpoint", "2 Asks · claude · Today · recorded before 0.9, read only")
         );
         assert_eq!(
             d.steps,
@@ -895,8 +899,8 @@ mod tests {
         );
         assert_eq!(d.follows, "evl_3");
         let readme = work.of_ask("ask_r").unwrap();
-        let d = unit_detail(readme, &units, &work.record, &|_| None, (None, None), 0);
-        assert_eq!(d.aside, "1 Ask · claude · since 11:01");
+        let d = unit_detail(readme, &units, &work.record, &|_| None, (None, None), (0, 0));
+        assert_eq!(d.aside, "1 Ask · claude · Today · recorded before 0.9, read only");
         assert_eq!(
             d.steps.last(),
             Some(&Step::Seal {

@@ -134,28 +134,6 @@ fn a_seal_lists_its_steps_with_their_times_and_its_count() {
     let now = bar.find_layer("step now").unwrap().all_text();
     assert!(now.contains("8,412 of 15,902 files"), "{now}");
     assert!(bar.find_layer("step next").unwrap().all_text().contains("Writing your decision"));
-    let row = app.render().find_layer("row unit health endpoint").unwrap().all_text();
-    assert!(row.contains(words::word("wait.row_sealing")), "{row}");
-}
-
-/// A job on a work, from anywhere, says so on the work's row until it ends.
-#[test]
-fn a_jobs_work_says_so_on_its_row() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let sealing = |end: Option<serde_json::Value>| {
-        job(json!({"id": "job_5", "kind": "seal", "on": {"work": "ask_3"},
-                   "steps": [step("step.checking_work", "now")], "age_ms": 600, "end": end}))
-    };
-    wire.event(Event::Progress { job: sealing(None) });
-    pumped(&mut app, |a| !a.clients[0].jobs.is_empty());
-    let row = app.render().find_layer("row unit health endpoint").unwrap().all_text();
-    assert!(row.contains(words::word("wait.row_sealing")), "{row}");
-    let other = app.render().find_layer("row unit fix login").unwrap().all_text();
-    assert!(!other.contains(words::word("wait.row_sealing")), "{other}");
-    wire.event(Event::Progress { job: sealing(Some(json!({"ok": true}))) });
-    pumped(&mut app, |a| a.clients[0].jobs.is_empty());
-    let row = app.render().find_layer("row unit health endpoint").unwrap().all_text();
-    assert!(!row.contains(words::word("wait.row_sealing")), "{row}");
 }
 
 /// An open that failed, begun elsewhere, says why in amber until the

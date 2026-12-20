@@ -1410,14 +1410,8 @@ impl Session {
             // prompt is not composed yet, it is all there is to show.
             // `unit` is an Eval sealed as rejected: the commits Undo offers.
             "commits" => self.commits(at, unit),
-            // Done: every sealed unit, parked first, in the words a person reads.
-            "done" => {
-                let (units, record) =
-                    (self.projects[at].ledger.units(), self.projects[at].ledger.record());
-                let work = weft_core::work::work(&units, &record);
-                let rows = weft_core::done::done(&work, &units);
-                Answer::Ok(serde_json::json!({ "done": rows }))
-            }
+            // What History lists beside the sessions.
+            "past" => self.past(at),
             "source" => {
                 let safe =
                     !unit.is_empty() && unit.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
@@ -2434,7 +2428,10 @@ impl Session {
                     });
                 }
                 if what == "conversation" {
-                    return Ok(self.conversation(at, pane, before, after));
+                    return Ok(match pane {
+                        Some(pane) => self.conversation(at, pane, before, after),
+                        None => self.session_conversation(at, &unit, before, after),
+                    });
                 }
                 if what == "review" {
                     return Ok(self.reviewed((client, call_id), at, pane, &unit));

@@ -1,5 +1,5 @@
-//! A unit of work's Details: its workflow in order, each step opening its
-//! own Details, and the unit's acts.
+//! Work recorded before 0.9, read only: its workflow in order, each step
+//! opening its own Details.
 
 use std::path::Path;
 
@@ -10,50 +10,28 @@ use super::SheetProps;
 use crate::action::{SheetAct, TreeAct};
 use crate::gpui::{Element, div, palette};
 use crate::tree_view::status_colour;
-use crate::ui::{
-    close_button, note, row_list, section_label, sheet, sheet_body, sheet_foot, sheet_head,
-};
+use crate::ui::{note, page_head, row_list, section_label, sheet, sheet_body, sheet_head};
 
 pub(super) fn render(props: &SheetProps, project: &Path, unit: &str) -> Element {
     let client = props.client(project);
-    let row = props.listed(project).and_then(|l| l.work_row(unit));
     let detail = client.and_then(|c| {
         let u = c.work.of_ask(unit)?;
         let judges =
             |e: &str| c.records.get(e).and_then(|v| serde_json::from_value(v.clone()).ok());
-        let why = row.map_or((None, None), |r| (r.eval.clone(), r.seal.clone()));
-        Some(weft_core::offers::unit_detail(u, &c.units, &c.work.record, &judges, why, c.zone))
+        let now = crate::tree_view::now_millis();
+        let (units, record) = (&c.units, &c.work.record);
+        Some(weft_core::offers::unit_detail(u, units, record, &judges, (None, None), (now, c.zone)))
     });
     let Some(d) = detail else {
         return sheet(
             "sheet Unit",
             sheet_head(unit, None),
             sheet_body().child(note(word("desktop.work.gone"), palette::MUTED)),
-            sheet_foot(Vec::new(), vec![close_button()]),
+            div(),
         );
     };
-    let colour = status_colour(&d.status);
-    let head = div()
-        .self_stretch()
-        .flex_col()
-        .gap(4)
-        .style("padding", "16px 20px 12px 20px")
-        .border_bottom(palette::LINE)
-        .child(
-            div()
-                .flex_row()
-                .gap(10)
-                .items_baseline()
-                .child(div().flex_1().font_weight(600).font_size(18).text(d.title.clone()))
-                .child(
-                    div()
-                        .font_mono()
-                        .font_size(12)
-                        .color(colour)
-                        .text(weft_core::tree::status_word(&d.status)),
-                ),
-        )
-        .child(div().font_size(12).color(palette::MUTED).text(d.aside.clone()));
+    let stands = weft_core::tree::status_word(&d.status);
+    let head = page_head(d.title.clone(), (stands, status_colour(&d.status)), d.aside.clone());
 
     let at = project.to_path_buf();
     let mut n = 0;
@@ -157,7 +135,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, unit: &str) -> Element 
         .child(section_label(word("unit.workflow")))
         .child(row_list(steps));
 
-    sheet("sheet Unit", head, body, sheet_foot(Vec::new(), vec![close_button()]))
+    sheet("sheet Unit", head, body, div())
 }
 
 fn chevron() -> Element {

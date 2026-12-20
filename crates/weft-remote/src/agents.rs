@@ -537,7 +537,7 @@ impl Project {
     }
 
     /// A unit of work's Details: its workflow and its acts.
-    pub fn work(&self, id: &str) -> Result<Value, Refusal> {
+    pub fn work(&self, id: &str, now: i64) -> Result<Value, Refusal> {
         let u = self.work.of_ask(id).ok_or(("no_unit", format!("{id} is not on the board")))?;
         let judges =
             |e: &str| self.records.get(e).and_then(|v| serde_json::from_value(v.clone()).ok());
@@ -547,7 +547,7 @@ impl Project {
             &self.work.record,
             &judges,
             (self.eval_why(u), self.unit_seal_why(u)),
-            self.zone,
+            (now, self.zone),
         );
         Ok(serde_json::to_value(d).unwrap_or_default())
     }
@@ -750,19 +750,6 @@ impl Project {
             start: None,
             draft: None,
         })
-    }
-
-    /// Done: every sealed unit, parked first, narrowed by `q`, a page at a
-    /// time.
-    pub fn done(&self, q: Option<&str>, after: Option<&str>) -> Value {
-        let found: Vec<Value> = weft_core::done::done(&self.work, &self.units)
-            .iter()
-            .filter(|d| q.is_none_or(|q| weft_core::done::matches(d, q)))
-            .map(|d| serde_json::to_value(d).unwrap_or_default())
-            .collect();
-        let total = found.len();
-        let (rows, next) = page(&found, after, |r| r["unit"].as_str().unwrap_or_default());
-        json!({"total": total, "rows": rows, "next": next})
     }
 
     /// The sealed units WORK folds, a page at a time, newest first.
@@ -1181,7 +1168,7 @@ mod tests {
             (g["title"].clone(), g["status"].clone()),
             (
                 json!("fix login"),
-                json!({"state": "evaluated", "report": {"faults": 0, "cannot_settle": 0, "declared": 0, "against_decisions": 0}})
+                json!({"state": "evaluated", "report": {"faults": 0, "cannot_settle": 0, "declared": 0, "against_decisions": 0, "earlier_open": 0}})
             )
         );
         assert!(p.heard(&Event::Exited { pane: 4 }));
@@ -1317,24 +1304,6 @@ mod tests {
             assert!(act(&p, json!({"act": gone, "unit": "ask_1"})).is_err(), "no {gone}");
         }
         assert!(act(&p, json!({"act": "undo", "unit": "ask_9"})).is_err(), "no such work");
-
-        let found = |q: &str| -> Vec<String> {
-            p.done(Some(q), None)["rows"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|d| {
-                    format!(
-                        "{} · {}",
-                        d["title"].as_str().unwrap(),
-                        d["reason"].as_str().unwrap_or("")
-                    )
-                })
-                .collect()
-        };
-        assert_eq!(found("broke"), ["fix login · broke something"]);
-        assert!(found("accepted").is_empty());
-        assert_eq!(p.done(None, None)["total"], 1);
     }
 
     /// `opened`, with Eval 1 judged over ask_1, and ask_2 a work of its own.
@@ -1555,7 +1524,7 @@ mod tests {
         let d = p.detail(&u, Some("Refresh it"), Some("Refresh the token"));
         assert_eq!(
             d["crumb"]["eval"],
-            json!({"eval": "evl_1", "n": 1, "report": {"faults": 0, "cannot_settle": 0, "declared": 0, "against_decisions": 0}})
+            json!({"eval": "evl_1", "n": 1, "report": {"faults": 0, "cannot_settle": 0, "declared": 0, "against_decisions": 0, "earlier_open": 0}})
         );
         assert_eq!(d["ask"]["lines"][0], "You asked:");
         assert_eq!(d["session"]["agent"], agent_id(&p.key, 4));
@@ -1597,13 +1566,13 @@ mod tests {
     #[test]
     fn a_units_details_are_its_workflow() {
         let p = judged();
-        let d = p.work("ask_1").unwrap();
+        let d = p.work("ask_1", 0).unwrap();
         assert_eq!(d["title"], "fix login");
         let steps: Vec<&str> =
             d["steps"].as_array().unwrap().iter().map(|s| s["step"].as_str().unwrap()).collect();
         assert_eq!(steps, ["ask", "eval", "not_sealed"]);
         assert_eq!((d["eval"].clone(), d["seal"].clone()), (Value::Null, Value::Null));
-        assert_eq!(p.work("ask_9").unwrap_err().0, "no_unit");
+        assert_eq!(p.work("ask_9", 0).unwrap_err().0, "no_unit");
     }
 
     /// T11.3, T11.5: an Eval once, a session with its Asks.

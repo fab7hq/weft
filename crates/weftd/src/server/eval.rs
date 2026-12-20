@@ -209,6 +209,21 @@ impl Session {
         (self.unit_title(at, unit), self.own.harness_of(id).unwrap_or_default())
     }
 
+    /// Every Eval with what was decided on it, and the work from before.
+    pub(super) fn past(&mut self, at: usize) -> Answer {
+        self.projects[at].ledger.refresh();
+        let (units, record) = (self.projects[at].ledger.units(), self.projects[at].ledger.record());
+        let work = weft_core::work::work(&units, &record);
+        let named = |unit: &str| {
+            let (title, harness) = self.unit_named(at, unit);
+            let id = unit.split_once(':').map_or(unit, |(_, id)| id);
+            let team = self.projects[at].weaves.iter().find(|w| w.items.iter().any(|i| i.id == id));
+            (title, team.map_or(harness, |w| w.name.replace('-', " ")))
+        };
+        let past = weft_core::past::past(&work, &units, &named);
+        Answer::Ok(serde_json::to_value(past).unwrap_or_default())
+    }
+
     /// The person said Stop: the Eval is cancelled, off the run loop, and
     /// then its readers close.
     pub(super) fn stop_eval(

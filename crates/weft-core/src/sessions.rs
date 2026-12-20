@@ -384,25 +384,25 @@ pub fn when(at: i64, now: i64, offset: i64) -> String {
 /// `Yesterday 18:40`, or its date, `Nov 12 08:15`, with the year when it is
 /// not this one, `Dec 30 2025 08:15`.
 pub fn day_time(at: i64, now: i64, offset: i64) -> String {
-    let local = at + offset;
-    let time = clock(local);
+    format!("{} {}", day(at, now, offset), clock(at + offset))
+}
+
+/// The day of a time: `Today`, `Yesterday`, `Nov 12`, `Dec 30 2025`.
+pub fn day(at: i64, now: i64, offset: i64) -> String {
+    const MONTHS: [&str; 12] =
+        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     match Group::of(at, now, offset) {
-        Group::Today => crate::words::fill("time.today", &[("time", &time)]),
-        Group::Yesterday => crate::words::fill("time.yesterday", &[("time", &time)]),
-        Group::Week | Group::Earlier => {
-            const MONTHS: [&str; 12] = [
-                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-            ];
-            let date = crate::turns::stamp(local);
-            let (year, month, day) = (&date[..4], &date[5..7], &date[8..10]);
-            let month = MONTHS[month.parse::<usize>().unwrap_or(1).clamp(1, 12) - 1];
-            let day = day.trim_start_matches('0');
-            if year == &crate::turns::stamp(now + offset)[..4] {
-                format!("{month} {day} {time}")
-            } else {
-                format!("{month} {day} {year} {time}")
-            }
-        }
+        Group::Today => return crate::words::word("time.day_today").into(),
+        Group::Yesterday => return crate::words::word("time.day_yesterday").into(),
+        Group::Week | Group::Earlier => {}
+    }
+    let date = crate::turns::stamp(at + offset);
+    let (year, month, day) = (&date[..4], &date[5..7], &date[8..10]);
+    let month = MONTHS[month.parse::<usize>().unwrap_or(1).clamp(1, 12) - 1];
+    let day = day.trim_start_matches('0');
+    match year == &crate::turns::stamp(now + offset)[..4] {
+        true => format!("{month} {day}"),
+        false => format!("{month} {day} {year}"),
     }
 }
 

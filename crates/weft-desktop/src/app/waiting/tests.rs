@@ -54,8 +54,7 @@ pub(super) fn fails_until_acted(app: &mut WeftDesktopApp, said: &str) {
     assert!(app.failed.is_none(), "the person acted");
 }
 
-/// Seal: "Sealing…" with the work and the decision, and its row says so,
-/// until the answer comes; a refusal stays.
+/// Seal: "Sealing…" with the work and the decision, until the answer comes; a refusal stays.
 #[test]
 fn a_seal_says_it_is_sealing_until_answered() {
     let (_tmp, mut app, mut wire) = wired_app();
@@ -70,8 +69,6 @@ fn a_seal_says_it_is_sealing_until_answered() {
     let bar = working_bar(&app).expect("the bar works");
     assert!(bar.contains(words::word("wait.sealing")), "{bar}");
     assert!(bar.contains("health endpoint · accepted"), "{bar}");
-    let row = app.render().find_layer("row unit health endpoint").unwrap().all_text();
-    assert!(row.contains(words::word("wait.row_sealing")), "{row}");
     wire.refuse(id, "RingFrame would not seal it.");
     fails_until_acted(&mut app, "RingFrame would not seal it.");
 }
@@ -322,38 +319,6 @@ fn a_conversation_breathes_while_read_and_says_why_it_failed() {
     pumped(&mut app, |a| !a.clients[0].refused.is_empty());
     let shown = app.render().find_layer("pane conversation").unwrap().clone();
     assert!(shown.find_layer("failed").unwrap().all_text().contains("older page gone"));
-}
-
-/// Searching earlier sessions says it searches, never "nothing matches",
-/// until the daemon answers; a failed read says why with Try again.
-#[test]
-fn a_search_says_it_searches_until_answered() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    app.search.set_text("zebra");
-    app.pump();
-    let (id, _) =
-        call_of(&mut wire, |c| matches!(c, Call::Read { what, .. } if what == "sessions"));
-    let tree = app.render().find_layer("tree").unwrap().clone();
-    assert!(tree.find_layer("search searching").is_some());
-    assert!(tree.find_layer("search empty").is_none(), "not nothing yet");
-    wire.answer(id, json!({"rows": [], "total": 0, "next": null}));
-    pumped(&mut app, |a| a.clients[0].earlier_found.as_ref().is_some_and(|f| !f.asking()));
-    let tree = app.render().find_layer("tree").unwrap().clone();
-    assert!(tree.find_layer("search empty").is_some());
-
-    // Every earlier session's first page, refused: why, and Try again.
-    app.search.set_text("");
-    app.dispatch(TreeAct::OpenEarlier(weft()));
-    app.clients[0].earlier_rows = Default::default();
-    app.clients[0].earlier_rows.total = 14;
-    app.clients[0].more_earlier(false);
-    let _ = app.clients[0].earlier_rows.restart();
-    app.clients[0].earlier_again(false);
-    app.clients[0].earlier_rows.failed = Some("the index is busy".into());
-    let tree = app.render().find_layer("tree").unwrap().clone();
-    let failed = tree.find_layer("failed").expect("why").all_text();
-    assert!(failed.contains("the index is busy"), "{failed}");
-    assert!(tree.find_action(&TreeAct::EarlierAgain(weft()).into()).is_some());
 }
 
 /// Updates: "checking…" while the release is asked, never "could not

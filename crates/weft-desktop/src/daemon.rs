@@ -303,6 +303,8 @@ pub enum Then {
     Wording {
         unit: String,
     },
+    /// The Evals with what was decided on them, and the work from before 0.9.
+    Past,
     /// Nothing but a refusal, which the person is shown.
     Refusal,
     /// A message for the agent in this pane: refused, its words go back to
@@ -380,6 +382,7 @@ impl Then {
                     | Then::Source { .. }
                     | Then::Wording { .. }
                     | Then::Files
+                    | Then::Past
             )
     }
 }
@@ -420,14 +423,6 @@ impl Doing {
             Doing::Sending => Some("send"),
             Doing::Undoing => Some("undo"),
             Doing::Preparing | Doing::Stopping | Doing::Saving => None,
-        }
-    }
-
-    /// What its work's row says while it works, when its row says so.
-    pub fn row(self) -> Option<&'static str> {
-        match self {
-            Doing::Sealing => Some(weft_core::words::word("wait.row_sealing")),
-            _ => None,
         }
     }
 }
@@ -1264,19 +1259,6 @@ impl ProjectClient {
         self.jobs.iter().any(crate::waiting::Progress::running)
     }
 
-    /// What the work `root`'s row says while something is done to it, here or
-    /// from anywhere.
-    pub fn row_doing(&self, root: &str) -> Option<&'static str> {
-        let sealing = |j: &weft_proto::Job| j.kind == "seal" && j.on.work.as_deref() == Some(root);
-        if self.job(sealing).is_some() {
-            return Doing::Sealing.row();
-        }
-        self.owed.values().find_map(|(t, _)| match t {
-            Then::Working(w) if w.work.as_deref() == Some(root) => w.doing.row(),
-            _ => None,
-        })
-    }
-
     /// Take every line the daemon sent since: events change this project, a
     /// read is kept in [`ProjectClient::read`], and every other answer is
     /// handed back with what it was for. What changed, the panes whose
@@ -1669,11 +1651,13 @@ impl ProjectClient {
         self.tell(call, then).map(|_| ())
     }
 
-    /// Read a pane's conversation: its newest page, the page before
-    /// `before`, or what was added after `after`; once, until answered.
+    /// Read a pane's conversation, or a `session`'s that no pane holds: its
+    /// newest page, the page before `before`, or what was added after
+    /// `after`; once, until answered.
     pub fn conversation(
         &mut self,
         pane: u32,
+        session: Option<String>,
         before: Option<String>,
         after: Option<String>,
     ) -> Result<()> {
@@ -1684,8 +1668,8 @@ impl ProjectClient {
         }
         let call = Call::Read {
             what: "conversation".to_string(),
-            unit: String::new(),
-            pane: Some(pane),
+            pane: session.is_none().then_some(pane),
+            unit: session.unwrap_or_default(),
             lines: None,
             before,
             after,
@@ -1886,7 +1870,6 @@ mod tests {
         c.take(Line::Event(Event::Progress { job: job("job_2", "seal", "ask_3", 500) }));
         assert_eq!(c.jobs.len(), 2);
         assert_eq!(c.jobs[0].since, first, "the same job keeps its time");
-        assert_eq!(c.row_doing("ask_3"), Some(weft_core::words::word("wait.row_sealing")));
         // Ended well: it goes.
         let mut done = job("job_1", "eval_open", "ask_1", 20_000);
         done.end = Some(weft_proto::JobEnd { ok: true, why: None });

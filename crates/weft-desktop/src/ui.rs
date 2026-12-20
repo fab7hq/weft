@@ -110,6 +110,23 @@ pub fn sheet_head(title: impl Into<String>, aside: Option<(String, &str)>) -> El
     head
 }
 
+/// A page's head on two lines: its title with how it stands on the right,
+/// then what it is of.
+pub fn page_head(title: impl Into<String>, stands: (String, &str), of: String) -> Element {
+    let (said, colour) = stands;
+    let title = div().flex_1().font_weight(600).font_size(18).text(title);
+    let said = div().shrink_0().font_mono().font_size(12).color(colour).text(said);
+    div()
+        .self_stretch()
+        .shrink_0()
+        .flex_col()
+        .gap(4)
+        .style("padding", "16px 20px 12px 20px")
+        .border_bottom(palette::LINE)
+        .child(div().self_stretch().flex_row().gap(10).items_baseline().child(title).child(said))
+        .child(div().font_size(12).color(palette::MUTED).text(of))
+}
+
 /// A sheet's body: a column that scrolls.
 pub fn sheet_body() -> Element {
     div()

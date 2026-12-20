@@ -12,6 +12,7 @@ pub mod files;
 pub mod fonts;
 pub mod gpui;
 pub mod header;
+pub mod history;
 pub mod icons;
 pub mod instance;
 pub mod keys;

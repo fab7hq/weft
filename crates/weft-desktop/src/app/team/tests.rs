@@ -132,7 +132,7 @@ fn make(app: &mut WeftDesktopApp, wire: &mut Wire, harness: &str) -> u32 {
 }
 
 #[test]
-fn teams_are_listed_above_agents_and_what_they_need_is_counted_in_the_header() {
+fn teams_are_listed_under_agents_and_what_they_need_is_counted_in_the_header() {
     let (_tmp, app, _wire) = with_teams(vec![delivery(), research()]);
     let el = app.render();
     let tree = layer(&el, "tree").unwrap_or(&el);
@@ -144,12 +144,12 @@ fn teams_are_listed_above_agents_and_what_they_need_is_counted_in_the_header() {
     assert_eq!(
         order,
         [
+            "section AGENTS",
             "section TEAMS",
             "row team delivery",
             "row team research",
             "row new team",
-            "section AGENTS",
-            "section WORK"
+            "section HISTORY"
         ]
     );
     let delivery = texts(layer(&el, "row team delivery").unwrap());
@@ -302,19 +302,6 @@ fn each_row_answers_through_the_daemon_with_one_confirmation() {
     app.dispatch(TeamAct::Row { act: RowAct::Open, id: "delivery/c-2".into() });
     assert_eq!(app.active_sheet, None);
     assert_eq!(app.active_tab().map(|t| t.pane), Some(2));
-}
-
-#[test]
-fn a_teams_work_in_the_tree_leads_with_how_it_stands_and_names_its_team() {
-    let (_tmp, app, _wire) = with_teams(vec![delivery()]);
-    let el = app.render();
-    let row = layer(&el, "row unit fix login").unwrap();
-    let shown = texts(row);
-    assert_eq!(shown[..3], ["■", "fix login", "· delivery"], "it needs you: no news from builder");
-    assert!(
-        !shown.iter().any(|t| t == "asked" || t == "asking"),
-        "its time, not a status: {shown:?}"
-    );
 }
 
 #[test]

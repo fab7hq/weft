@@ -730,17 +730,16 @@ impl Remote {
         // what this process holds: no read reaches weftd for a page. A Seal's
         // facts come at once; whether its receipt holds is its own read.
         let local = match what {
-            Some("eval" | "work" | "session" | "seal" | "sealed" | "done") => {
+            Some("eval" | "work" | "session" | "seal" | "sealed") => {
                 let at = self.project_named(m)?;
                 let agents = &self.projects[at].as_ref().expect("an open project").agents;
                 let id = |k: &str| m[k].as_str().ok_or(("bad_request", format!("no {k}")));
                 Some(match what {
                     Some("eval") => json!({"eval": agents.eval(id("eval")?)?}),
-                    Some("work") => json!({"work": agents.work(id("unit")?)?}),
+                    Some("work") => json!({"work": agents.work(id("unit")?, now_millis())?}),
                     Some("session") => json!({"session": agents.session(id("session")?)?}),
                     Some("seal") => json!({"seal": agents.seal(id("seal")?, None, after)?}),
-                    Some("sealed") => json!({"sealed": agents.sealed(after)}),
-                    _ => json!({"done": agents.done(m["q"].as_str(), after)}),
+                    _ => json!({"sealed": agents.sealed(after)}),
                 })
             }
             _ => None,
@@ -782,12 +781,15 @@ impl Remote {
                 };
                 return self.ask(at, call, conn, req, Carries::Receipt(id.into()));
             }
-            // For rejected work: a follow-up's words, from what its Eval
-            // found, or the commits Undo offers; for a Seal, the questions its
-            // Eval left (`unit` the Eval).
-            Some(what @ ("remedy" | "commits" | "questions")) => {
+            // The commits Undo offers for rejected work, or the questions an
+            // Eval left for its Seal (`unit` the Eval); or what History lists
+            // beside the sessions, which names none.
+            Some(what @ ("commits" | "questions" | "past")) => {
                 let at = self.project_named(m)?;
-                let id = m["unit"].as_str().ok_or(("bad_request", "no unit".to_string()))?;
+                let id = match what {
+                    "past" => "",
+                    _ => m["unit"].as_str().ok_or(("bad_request", "no unit".to_string()))?,
+                };
                 let call = Call::Read {
                     what: what.into(),
                     unit: id.into(),
@@ -808,7 +810,7 @@ impl Remote {
                 return Err((
                     "not_allowed",
                     "a device reads history, detail, work, eval, seal, receipt, session, sealed, \
-                     sessions, done, remedy, commits, questions or eval_view"
+                     sessions, past, commits, questions or eval_view"
                         .into(),
                 ));
             }

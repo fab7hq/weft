@@ -75,13 +75,17 @@ impl Eval {
         self.report.is_some()
     }
 
+    /// How many things it has to look at, and how many it could not check.
+    pub fn counts(&self) -> Option<(usize, usize)> {
+        let r = self.report?;
+        let counted = (r.faults + r.against_decisions + r.earlier_open, r.cannot_settle);
+        Some(self.listed.unwrap_or(counted))
+    }
+
     /// What it found, in words, once completed: `5 to look at, 1 not checked`.
     /// As its page lists it, else as its report counts it.
     pub fn found(&self) -> Option<String> {
-        let r = self.report?;
-        let (look, unchecked) = self
-            .listed
-            .unwrap_or((r.faults + r.against_decisions + r.earlier_open, r.cannot_settle));
+        let (look, unchecked) = self.counts()?;
         let say = |key: &str, n: usize| {
             (n > 0).then(|| crate::words::fill(key, &[("n", &n.to_string())]))
         };

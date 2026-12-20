@@ -86,11 +86,6 @@ pub enum TreeAct {
     SelectProject(PathBuf),
     ToggleProject(PathBuf),
     CloseProject(PathBuf),
-    /// The ■ on a waiting agent's row: why it waits.
-    WhyWaiting {
-        project: PathBuf,
-        session: String,
-    },
     TogglePlus(PathBuf),
     /// A project row's ⋯: its settings, and closing it.
     ToggleProjectMenu(PathBuf),
@@ -105,14 +100,12 @@ pub enum TreeAct {
         session: String,
         pane: Option<u32>,
     },
-    /// A project's earlier sessions opened or closed.
-    OpenEarlier(PathBuf),
     /// A page more of a project's earlier sessions, or of what the search
     /// found among them.
     MoreEarlier(PathBuf),
     /// The read of a project's earlier sessions that failed, sent again.
     EarlierAgain(PathBuf),
-    /// A unit of work, by its root Ask: its Details open.
+    /// Work recorded before 0.9, by its root Ask, to be read.
     SelectWork {
         project: PathBuf,
         unit: String,
@@ -126,10 +119,9 @@ pub enum TreeAct {
         project: PathBuf,
         eval: String,
     },
-    /// Done in the tree's place: every sealed unit of this project.
-    OpenDone(PathBuf),
-    /// Back from Done to the tree.
-    LeaveDone,
+    /// A project's History in the tree's place, and back to the tree.
+    History(PathBuf),
+    LeaveHistory,
     SelectSeal {
         project: PathBuf,
         seal: String,

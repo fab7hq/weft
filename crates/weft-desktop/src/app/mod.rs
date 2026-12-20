@@ -16,6 +16,8 @@ pub(crate) mod tests;
 #[path = "files/tests.rs"]
 mod files_tests;
 #[cfg(test)]
+mod history_tests;
+#[cfg(test)]
 #[path = "progress/tests.rs"]
 mod progress_tests;
 #[cfg(test)]
@@ -261,9 +263,10 @@ pub struct WeftDesktopApp {
     pub tab_menu: Option<crate::panes_view::TabMenu>,
     /// Where the last right click was, in the window.
     pub pointer: (f32, f32),
-    /// The project whose Done list stands in the tree's place.
-    pub done_of: Option<PathBuf>,
-    pub unfolded_earlier: HashSet<PathBuf>,
+    /// The project whose History stands in the tree's place.
+    pub history_of: Option<PathBuf>,
+    /// The ended sessions read, each as its project and its row's key.
+    past_read: Vec<(PathBuf, String)>,
     /// The Details a stage was opened from, the nearest last, each with its
     /// name: what `‹` goes back to.
     pub sheet_back: Vec<(ActiveSheet, String)>,
@@ -359,8 +362,8 @@ impl WeftDesktopApp {
             layout_menu_pane: None,
             tab_menu: None,
             pointer: (0.0, 0.0),
-            done_of: None,
-            unfolded_earlier: HashSet::new(),
+            history_of: None,
+            past_read: Vec::new(),
             sheet_back: Vec::new(),
             followed_at: None,
             conversations: HashMap::new(),
@@ -540,19 +543,52 @@ impl WeftDesktopApp {
         }
     }
 
-    /// What the preview asks for: `<host>|<route>|<task>`, the host the
-    /// first harness Weft has until one is picked.
-    /// Done's rows, when it stands in the tree's place: the project's sealed
-    /// units, narrowed by the search.
-    fn done_rows(&self) -> Option<(PathBuf, Vec<weft_core::done::Done>)> {
-        let root = self.done_of.as_ref()?;
-        let c = self.client(root)?;
-        let q = self.search.text();
-        let rows = weft_core::done::done(&c.work, &c.units)
-            .into_iter()
-            .filter(|d| weft_core::done::matches(d, q))
-            .collect();
-        Some((root.clone(), rows))
+    /// The project whose History stands in the tree's place.
+    pub(crate) fn history(&self) -> Option<&ProjectClient> {
+        self.client(self.history_of.as_ref()?)
+    }
+
+    /// What History lists, read again for what moved.
+    pub(super) fn read_past(&mut self) {
+        let Some(root) = self.history_of.clone() else { return };
+        if let Some(c) = self.client_mut(&root) {
+            let _ = c.reread("past", "", Then::Past);
+        }
+    }
+
+    /// What was said in the ended session shown.
+    fn past_talk(&self) -> Option<crate::gpui::Element> {
+        let Some(ActiveSheet::SessionDetail { project, session }) = &self.active_sheet else {
+            return None;
+        };
+        let c = self.client(project)?;
+        let row = c.session(session)?;
+        let pane = self.past_pane(project, &row.key())?;
+        let items = self.conversations.get(&(project.clone(), pane));
+        let (files, unfolded) = (&self.files, &self.unfolded_steps);
+        Some(crate::panes_view::past_talk(c, pane, items, &row.harness, files, unfolded))
+    }
+
+    /// The number an ended session read here goes by, where a pane's would
+    /// be: counted down, so that no pane has it.
+    fn past_pane(&self, root: &Path, key: &str) -> Option<u32> {
+        let at = self.past_read.iter().position(|(r, k)| r == root && k == key)?;
+        Some(u32::MAX - at as u32)
+    }
+
+    /// The session one of those numbers stands for.
+    fn past_key(&self, pane: u32) -> Option<String> {
+        self.past_read.get((u32::MAX - pane) as usize).map(|(_, key)| key.clone())
+    }
+
+    /// Read what was said in an ended session, its newest page.
+    pub(super) fn read_past_talk(&mut self, root: &Path, key: String) {
+        if self.past_pane(root, &key).is_none() {
+            self.past_read.push((root.to_path_buf(), key.clone()));
+        }
+        if let Some(pane) = self.past_pane(root, &key) {
+            self.read_conversation(root, pane);
+        }
     }
 
     /// What an open settings page asks of the daemon: what judges must not do
@@ -732,10 +768,10 @@ impl WeftDesktopApp {
     /// Take what every project's daemon link brought since; what the window
     /// redraws for it: all of it, or only the terminals that had output.
     pub fn pump(&mut self) -> crate::daemon::Redraw {
-        // The search reaches every earlier session through the daemon.
-        let q = self.search.text().to_string();
+        // History's search reaches every earlier session through the daemon.
         for c in &mut self.clients {
-            c.search_earlier(&q);
+            let here = self.history_of.as_ref() == Some(&c.root);
+            c.search_earlier(if here { self.search.text() } else { "" });
         }
         let (mut changed, mut moved) = (false, false);
         if let Some(m) = &mut self.own_link {
@@ -777,6 +813,7 @@ impl WeftDesktopApp {
             self.notice_waiting();
             self.refresh_active_conversations();
             self.refresh_eval_view();
+            self.read_past();
         }
         if changed {
             self.want_settings();
@@ -1210,8 +1247,9 @@ impl WeftDesktopApp {
     /// or its newest page.
     pub(crate) fn read_conversation(&mut self, root: &Path, pane: u32) {
         let after = self.conversation_cursors.get(&(root.to_path_buf(), pane)).map(|c| c.1.clone());
+        let session = self.past_key(pane);
         if let Some(client) = self.client_mut(root) {
-            let _ = client.conversation(pane, None, after);
+            let _ = client.conversation(pane, session, None, after);
         }
     }
 
@@ -1221,8 +1259,9 @@ impl WeftDesktopApp {
         let Some(before) = self.conversation_cursors.get(&key).and_then(|c| c.0.clone()) else {
             return;
         };
+        let session = self.past_key(pane);
         if let Some(client) = self.client_mut(root) {
-            let _ = client.conversation(pane, Some(before), None);
+            let _ = client.conversation(pane, session, Some(before), None);
         }
     }
 
@@ -1674,21 +1713,27 @@ impl WeftDesktopApp {
         if self.state.settings.sidebar_open && seal.is_none() {
             // A sheet over the panes is what is shown, not the tab behind it.
             let front = self.active_tab().filter(|_| self.active_sheet.is_none());
-            body = body.child(render_tree(&TreeProps {
-                projects: &projects,
-                selection: self.selection.as_ref(),
-                search_query: self.search.text(),
-                searching: self.focus == Focus::Search,
-                plus_popover_project: self.plus_popover_project.as_deref(),
-                harnesses: &harnesses,
-                turbo: self.turbo(),
-                unfolded_earlier: &self.unfolded_earlier,
-                clients: &self.clients,
-                project_menu: self.project_menu.as_deref(),
-                done: self.done_rows(),
-                team: self.tree_team(),
-                front: front.as_ref().map(|t| (t.project.as_path(), t.pane)),
-            }));
+            body = body.child(match self.history() {
+                Some(client) => crate::history::render(&crate::history::HistoryProps {
+                    client,
+                    query: self.search.text(),
+                    searching: self.focus == Focus::Search,
+                    shown: self.active_sheet.as_ref(),
+                }),
+                None => render_tree(&TreeProps {
+                    projects: &projects,
+                    selection: self.selection.as_ref(),
+                    search_query: self.search.text(),
+                    searching: self.focus == Focus::Search,
+                    plus_popover_project: self.plus_popover_project.as_deref(),
+                    harnesses: &harnesses,
+                    turbo: self.turbo(),
+                    clients: &self.clients,
+                    project_menu: self.project_menu.as_deref(),
+                    team: self.tree_team(),
+                    front: front.as_ref().map(|t| (t.project.as_path(), t.pane)),
+                }),
+            });
         }
 
         let harness = self.harness_shown.clone();
@@ -1723,6 +1768,7 @@ impl WeftDesktopApp {
                 team: &self.team,
                 eval_head: eval_head.as_ref(),
                 foot: self.eval_in_front().and_then(|_| self.foot()),
+                talk: self.past_talk(),
             })
         });
         match (seal, sheet) {
