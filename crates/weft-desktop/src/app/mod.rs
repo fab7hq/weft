@@ -1503,7 +1503,8 @@ impl WeftDesktopApp {
     pub fn message_changed(&mut self) {
         let Some(tab) = self.active_tab() else { return };
         let field = self.message_field();
-        let at = crate::file_pick::mention_at(field.text(), field.cursor()).map(|(r, _)| r.start);
+        let at =
+            weft_core::file_pick::mention_at(field.text(), field.cursor()).map(|(r, _)| r.start);
         if at != self.file_pick.at {
             self.file_pick = FilePick { at, ..FilePick::default() };
             if at.is_some()
@@ -1522,13 +1523,13 @@ impl WeftDesktopApp {
         }
         let tab = self.active_tab()?;
         let field = self.messages.get(&(tab.project.clone(), tab.pane))?;
-        let (range, query) = crate::file_pick::mention_at(field.text(), field.cursor())?;
+        let (range, query) = weft_core::file_pick::mention_at(field.text(), field.cursor())?;
         if self.file_pick.closed == Some(range.start) {
             return None;
         }
         let files = self.client(&tab.project)?.read.get(&Then::Files)?["files"].as_array()?;
         let files = files.iter().filter_map(serde_json::Value::as_str);
-        let found = crate::file_pick::matches(files, query, crate::file_pick::SHOWN);
+        let found = weft_core::file_pick::matches(files, query, weft_core::file_pick::SHOWN);
         let chosen = self.file_pick.chosen.min(found.len().saturating_sub(1));
         (!found.is_empty()).then_some((found, chosen))
     }
@@ -1549,7 +1550,8 @@ impl WeftDesktopApp {
     /// The `@` word at the caret, as `@path ` of the file picked.
     fn pick_file(&mut self, path: &str) {
         let field = self.message_field();
-        let Some((range, _)) = crate::file_pick::mention_at(field.text(), field.cursor()) else {
+        let Some((range, _)) = weft_core::file_pick::mention_at(field.text(), field.cursor())
+        else {
             return;
         };
         field.replace(Some(range), &format!("@{path} "), false);

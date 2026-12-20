@@ -176,7 +176,8 @@ pub fn allowed(call: &Call) -> bool {
         // What is installed, looked at: nothing is set up or changed.
         Call::Setup { act, .. } => act == "look",
         // The reads a device's Details and Eval view are gathered from, and
-        // the files an agent's conversation pointed at (weftd reads no other).
+        // the files an agent's conversation pointed at (weftd reads no other),
+        // and the names alone of a project's files.
         Call::Read { what, .. } => {
             matches!(
                 what.as_str(),
@@ -188,6 +189,7 @@ pub fn allowed(call: &Call) -> bool {
                     | "window"
                     | "conversation"
                     | "file"
+                    | "files"
                     | "sessions"
                     | "rules"
                     | "preview"

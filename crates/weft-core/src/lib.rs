@@ -20,6 +20,7 @@ pub mod eval_page;
 pub mod eval_stages;
 pub mod eval_view;
 pub mod export;
+pub mod file_pick;
 pub mod files;
 pub mod harness;
 pub mod headless;

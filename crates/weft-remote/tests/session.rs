@@ -1,4 +1,4 @@
-//! An agent with no terminal, from a device (remote.md §6): its session comes
+//! An agent with no terminal, from a device: its session comes
 //! whole as it stands and again each time it changes, and the person's
 //! message, answer and end go to it.
 
@@ -78,6 +78,25 @@ fn no_device_reaches_an_agents_terminal() {
         d.send(attempt.clone());
         assert_eq!(d.answer(n as i64 + 1)["code"], *code, "{attempt}");
     }
+}
+
+/// `+` in the message field: the names of the project's files that match,
+/// the best first, and nothing of what is in them.
+#[test]
+fn a_device_lists_the_files_of_a_project_by_name() {
+    let mut h = Harness::with("session-files", with_agent);
+    let _app = h.session("work");
+    let work = h.dir.join("work");
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    std::fs::write(work.join("src/login.rs"), "fn secret() {}").unwrap();
+    std::fs::write(work.join("notes.md"), "x").unwrap();
+    let (mut d, _) = h.allowed("d_1");
+    let agent = d.agents(1)[0]["agent"].clone();
+    d.send(json!({"type": "read", "what": "files", "agent": agent, "q": "log", "req": 1}));
+    let said = d.answer(1);
+    assert_eq!(said["files"], json!(["src/login.rs"]), "{said}");
+    d.send(json!({"type": "read", "what": "files", "agent": "nobody-1", "q": "", "req": 2}));
+    assert_eq!(d.answer(2)["code"], "no_agent");
 }
 
 /// An Eval of the session is opened by what it is of, and acted on by its id.

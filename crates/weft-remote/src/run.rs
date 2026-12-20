@@ -142,6 +142,8 @@ enum Carries {
     Conversation(String),
     /// A file an agent's conversation pointed at, located: given a link.
     File,
+    /// A project's files, by name: those that match what is sought.
+    Files(String),
     /// What a followed agent's file grew by, for this device and agent.
     Follow(u64, usize, u32),
     /// The machine's settings, as `config.get` answers them.

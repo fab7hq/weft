@@ -155,6 +155,15 @@ impl Remote {
                         ok["sessions"] = open.agents.sessions(&v);
                     }
                     Carries::Read(what) => ok[what] = v,
+                    Carries::Files(sought) => {
+                        let names = v["files"].as_array().into_iter().flatten();
+                        ok["files"] = weft_core::file_pick::matches(
+                            names.filter_map(Value::as_str),
+                            &sought,
+                            weft_core::file_pick::SHOWN,
+                        )
+                        .into();
+                    }
                     Carries::File => {
                         let f = &v["file"];
                         let device = self.conns.get(&asked.conn).and_then(|c| c.device.clone());
@@ -563,6 +572,21 @@ impl Remote {
             };
             return self.ask(at, call, conn, req, Carries::File);
         }
+        // The names of the project's files, for the message field's `@`.
+        if what == Some("files") {
+            let (at, _) = self.agent(m)?;
+            let call = Call::Read {
+                what: "files".into(),
+                unit: String::new(),
+                pane: None,
+                lines: None,
+                before: None,
+                after: None,
+                q: None,
+            };
+            let sought = m["q"].as_str().unwrap_or_default().to_string();
+            return self.ask(at, call, conn, req, Carries::Files(sought));
+        }
         // What the device reads of a project it names, answered at once from
         // what this process holds: no read reaches weftd for a page. A Seal's
         // facts come at once; whether its receipt holds is its own read.
@@ -654,7 +678,7 @@ impl Remote {
                 return Err((
                     "not_allowed",
                     "a device reads conversation, review, detail, work, seal, receipt, sessions, \
-                     past, commits, questions, file or eval_view"
+                     past, commits, questions, file, files or eval_view"
                         .into(),
                 ));
             }
