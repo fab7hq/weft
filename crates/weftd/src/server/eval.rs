@@ -34,11 +34,11 @@ fn no(code: &'static str, why: impl Into<String>) -> Answer {
 impl Session {
     /// Open an Eval, off the run loop: its readers start once it is open.
     pub(super) fn eval_open(&mut self, call: (u64, u64), at: usize, want: Wanted) -> Answer {
-        let Some(id) = want.unit.strip_prefix("session:").map(str::to_string) else {
+        let id = want.unit.split_once(':').map_or("", |(_, id)| id).to_string();
+        let kind = if self.own.is_item(&id) { "item" } else { "session" };
+        let own = self.own.harness_of(&id).filter(|_| want.unit == format!("{kind}:{id}"));
+        let Some(own) = own else {
             return no("no_unit", "an Eval names the session or the item it reads");
-        };
-        let Some(own) = self.own.harness_of(&id) else {
-            return no("no_unit", "that session is not one of Weft's");
         };
         // Asked again as it was: it is answered with the Eval it opened.
         self.projects[at].ledger.refresh();
@@ -95,8 +95,8 @@ impl Session {
                     if units.works(&id) {
                         return Err(no("works", "a subagent of it still works"));
                     }
-                    crate::review::session(units, &id, &transcripts)
-                        .ok_or_else(|| no("nothing", "it has no finished turn yet"))
+                    crate::review::of(units, &id, &transcripts)
+                        .ok_or_else(|| no("nothing", "it has nothing finished to read yet"))
                 });
                 let unit = unit.unwrap_or_else(|| Err(no("failed", "nothing keeps its work")))?;
                 let agents = eval_stages::agents(&opening.stage);
@@ -189,12 +189,15 @@ impl Session {
         self.stage(at, NO_PANE, built)
     }
 
-    /// What a unit is called: a session by its first prompt, else by the
-    /// agent it is of.
+    /// What a unit is called: an item by what was last decided of it, a
+    /// session by its first prompt, else by the agent it is of.
     fn unit_title(&self, at: usize, unit: &str) -> String {
         let id = unit.split_once(':').map_or(unit, |(_, id)| id);
         let p = &self.projects[at];
-        let titled = self.own.sessions_of(id).find_map(|(_, s)| p.first_prompts.title(s));
+        let decided = p.weaves.iter().flat_map(|w| &w.items).find(|i| i.id == id);
+        let decided = decided.and_then(|i| i.said.clone());
+        let titled = decided
+            .or_else(|| self.own.sessions_of(id).find_map(|(_, s)| p.first_prompts.title(s)));
         titled.unwrap_or_else(|| {
             self.own.harness_of(id).map_or_else(|| unit.to_string(), |h| self.harness_title(at, &h))
         })

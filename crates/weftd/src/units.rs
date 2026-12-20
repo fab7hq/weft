@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 
-use weft_core::own::{Call, Turn, Unit, Whose, whose};
+use weft_core::own::{Call, Turn, Unit, Whose, Words, whose};
 use weft_core::sessions::is_id;
 
 /// A larger file is named and not kept.
@@ -206,6 +206,29 @@ impl Units {
                 u.sessions.push(session);
             }
         });
+    }
+
+    /// Weft itself wrote `text` to the unit's session.
+    pub fn told(&mut self, unit: &str, text: &str) {
+        self.change(unit, |u| _ = u.told.insert(prompt_digest(text)));
+    }
+
+    pub fn said(&mut self, unit: &str, words: Words) {
+        self.change(unit, |u| u.words.push(words));
+    }
+
+    /// Another step of the item is on its way: asked for by its team's lead
+    /// at `led`, in its session's unit.
+    pub fn step(&mut self, item: &str, led: Option<(String, u64)>) {
+        self.change(item, |u| {
+            u.ready = None;
+            u.led.extend(led);
+        });
+    }
+
+    /// The item's result is ready as it stands.
+    pub fn ready(&mut self, item: &str, now: u64) {
+        self.change(item, |u| u.ready = Some(now));
     }
 
     pub fn turn_began(&mut self, unit: &str, folder: &Path, now: u64) {
@@ -524,6 +547,12 @@ fn plain(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// A prompt's digest, whatever its harness does to its white space.
+pub fn prompt_digest(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    ringframe::digest::sha256_bytes(words.join(" ").as_bytes())
 }
 
 #[cfg(test)]

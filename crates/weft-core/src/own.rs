@@ -34,6 +34,32 @@ pub struct Unit {
     pub doubt: BTreeMap<PathBuf, u64>,
     /// Its finished turns, oldest first.
     pub turns: Vec<Turn>,
+    /// What was said of it that no session's transcript holds as such.
+    #[serde(default)]
+    pub words: Vec<Words>,
+    /// The prompts Weft itself wrote to its sessions, by digest: none of
+    /// them is the person's.
+    #[serde(default)]
+    pub told: BTreeSet<String>,
+    /// An item's: each time its team's lead asked for a step of it, with the
+    /// unit of the lead's session.
+    #[serde(default)]
+    pub led: Vec<(String, u64)>,
+    /// An item's: when its result was said ready; none while it is worked on.
+    #[serde(default)]
+    pub ready: Option<u64>,
+    /// An item's: the harness that leads it.
+    #[serde(default)]
+    pub harness: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Words {
+    pub at: u64,
+    pub by: String,
+    pub text: String,
+    /// What the work has to satisfy; else only what was said.
+    pub asked: bool,
 }
 
 /// One finished turn, in a session of its harness's.

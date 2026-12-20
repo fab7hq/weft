@@ -203,6 +203,13 @@ pub fn record(events: &[Value]) -> Record {
 }
 
 impl Record {
+    /// The last Seal on an Eval of this unit.
+    pub fn seal_of(&self, unit: &str) -> Option<&Seal> {
+        let of = |e: &&Eval| e.of.as_ref().is_some_and(|of| of.unit == unit);
+        let evals: Vec<&str> = self.evals.iter().filter(of).map(|e| e.id.as_str()).collect();
+        self.seals.iter().rfind(|s| s.eval.as_deref().is_some_and(|e| evals.contains(&e)))
+    }
+
     /// The last completed Eval of each unit, while no Seal is on it.
     pub fn to_decide(&self) -> impl Iterator<Item = &Eval> {
         let mine = |e: &&Eval| e.of.is_some() && e.completed() && !e.voided;

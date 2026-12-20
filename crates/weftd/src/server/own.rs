@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
-use weft_core::own::Unit;
+use weft_core::own::{Unit, Words};
 use weft_core::signal::Sent;
 
 use super::headless::new_id;
@@ -22,6 +22,8 @@ pub(super) struct Own {
     pub watch: Watch,
     /// By harness and its session's id.
     sessions: HashMap<(String, String), String>,
+    /// The harness that leads each item of a team's.
+    items: HashMap<String, String>,
     /// By project and pane.
     at: HashMap<(usize, u32), Works>,
 }
@@ -32,6 +34,16 @@ struct Works {
     session: String,
     /// The unit its running turn is for, and when a hook last told of it.
     turn: Option<(String, u64)>,
+    /// What Weft wrote to it, until the turn that it begins.
+    told: Vec<String>,
+}
+
+/// What is said of a team's item, and by whom.
+pub(super) struct Says<'a> {
+    pub by: &'static str,
+    pub text: &'a str,
+    /// The item has to satisfy it.
+    pub asked: bool,
 }
 
 /// Who works, and where.
@@ -59,7 +71,9 @@ impl Own {
         };
         // An item's agents are at work for it a while, each in a session.
         let sessions = units.all().filter(|u| !u.item).flat_map(of).collect();
-        Own { watch: Watch::over(units), sessions, at: HashMap::new() }
+        let led = |u: &Unit| Some((u.id.clone(), u.harness.clone()?));
+        let items = units.all().filter(|u| u.item).filter_map(led).collect();
+        Own { watch: Watch::over(units), sessions, items, at: HashMap::new() }
     }
 
     /// The harness sessions a session of Weft's has had.
@@ -67,9 +81,14 @@ impl Own {
         self.sessions.iter().filter(move |(_, unit)| *unit == id).map(|(session, _)| session)
     }
 
-    /// The harness a session is of.
+    /// The harness of a session, or of an item's lead.
     pub fn harness_of(&self, id: &str) -> Option<String> {
-        self.sessions_of(id).next().map(|(h, _)| h.clone())
+        self.items.get(id).or(self.sessions_of(id).next().map(|(h, _)| h)).cloned()
+    }
+
+    /// Whether this unit is a team's item.
+    pub fn is_item(&self, id: &str) -> bool {
+        self.items.contains_key(id)
     }
 
     /// Whether a turn for this unit runs.
@@ -150,11 +169,14 @@ impl Session {
             ..Default::default()
         });
         let (id, now) = (unit.clone(), now());
-        self.own.at.entry((at, pane)).or_default().turn = Some((unit.clone(), now));
+        let here = self.own.at.entry((at, pane)).or_default();
+        here.turn = Some((unit.clone(), now));
+        let told = std::mem::take(&mut here.told);
         self.own.watch.tell(move |units| {
             if let Some(unit) = begins {
                 units.begin(unit, &who.folder, now);
             }
+            told.iter().for_each(|text| units.told(&id, text));
             units.turn_began(&id, &who.folder, now);
         });
         Some(unit)
@@ -176,6 +198,16 @@ impl Session {
     fn at_work_for(&self, at: usize, pane: u32) -> Option<String> {
         let here = self.own.at.get(&(at, pane))?;
         Some(here.turn.as_ref().map_or(&here.session, |(unit, _)| unit).clone())
+    }
+
+    /// Weft itself writes to the agent in this pane: no words of the person's.
+    pub(super) fn own_told(&mut self, at: usize, pane: u32, text: &str) {
+        let here = self.own.at.entry((at, pane)).or_default();
+        let text = text.to_string();
+        match here.turn.clone() {
+            Some((unit, _)) => self.own.watch.tell(move |units| units.told(&unit, &text)),
+            None => here.told.push(text),
+        }
     }
 
     /// The person sent an agent with no terminal a message, or it is told one.
@@ -266,24 +298,28 @@ impl Session {
         Transcripts(self.projects[at].harnesses.iter().filter_map(of).collect())
     }
 
-    /// `read review`: what an Eval of the session in this pane would read if
-    /// it was opened now, and how its last one stands. Off the run loop.
+    /// `read review`: what an Eval of the session in this pane, or of `unit`,
+    /// would read if it was opened now, and how its last one stands. Off the
+    /// run loop.
     pub(super) fn reviewed(
         &mut self,
         (client, call_id): (u64, u64),
         at: usize,
         pane: Option<u32>,
+        unit: &str,
     ) -> Answer {
-        let Some(here) = pane.and_then(|pane| self.own.at.get(&(at, pane))) else {
+        let here = pane.and_then(|pane| self.own.at.get(&(at, pane)));
+        let named = unit.split_once(':').map(|(_, id)| id.to_string());
+        let Some(id) = named.or_else(|| here.map(|h| h.session.clone())) else {
             return Answer::Ok(json!({"unit": null, "works": false, "review": null}));
         };
-        let (id, works) = (here.session.clone(), here.turn.is_some());
+        let works = self.own.runs(&id);
         let (root, transcripts) = (self.projects[at].root.clone(), self.transcripts(at));
         let (watch, tx) = (self.own.watch.clone(), self.tx.clone());
         std::thread::spawn(move || {
             let unit = id.clone();
             let read = watch.ask(move |units| {
-                (units.works(&unit), crate::review::session(units, &unit, &transcripts))
+                (units.works(&unit), crate::review::of(units, &unit, &transcripts))
             });
             let (child, unit) = read.unwrap_or_default();
             let review = unit.map(|unit| crate::ringframe::review_status(&root, &unit));
@@ -298,11 +334,65 @@ impl Session {
         Answer::Later
     }
 
-    /// An item of a team's begins, its agents working from `folder`.
-    pub(super) fn own_item(&mut self, at: usize, id: &str, folder: PathBuf) {
+    /// A step of a team's item, which begins with its first: what it is for
+    /// is the team's `need`, and its agents work from `folder`. `led` is the
+    /// lead's pane and when it asked for the step.
+    pub(super) fn own_step(
+        &mut self,
+        at: usize,
+        id: &str,
+        (folder, harness, need): (PathBuf, String, String),
+        (led, says): (Option<(u32, i64)>, Says),
+    ) {
+        let now = now();
         let id = id.to_string();
-        let project = self.projects[at].root.clone();
-        let (unit, now) = (Unit { id, item: true, project, ..Default::default() }, now());
-        self.own.watch.tell(move |units| units.begin(unit, &folder, now));
+        self.own.items.entry(id.clone()).or_insert(harness.clone());
+        let words = |by: &str, text: &str, asked: bool| Words {
+            at: now,
+            by: by.into(),
+            text: text.trim().into(),
+            asked,
+        };
+        let need = Some(words("team", &need, true)).filter(|w| !w.text.is_empty());
+        let unit = Unit {
+            id: id.clone(),
+            item: true,
+            project: self.projects[at].root.clone(),
+            words: need.into_iter().collect(),
+            harness: Some(harness),
+            ..Default::default()
+        };
+        let led = led.and_then(|(pane, asked)| {
+            let session = &self.own.at.get(&(at, pane))?.session;
+            (!session.is_empty()).then(|| (session.clone(), asked as u64))
+        });
+        let said = words(says.by, says.text, says.asked);
+        self.own.watch.tell(move |units| {
+            units.begin(unit, &folder, now);
+            units.step(&id, led);
+            units.said(&id, said);
+        });
+    }
+
+    /// Words about a team's item that no transcript of its sessions holds.
+    pub(super) fn own_said(&mut self, item: &str, says: Says) {
+        let (at, by, asked) = (now(), says.by.to_string(), says.asked);
+        let (item, text) = (item.to_string(), says.text.trim().to_string());
+        self.own.watch.tell(move |units| units.said(&item, Words { at, by, text, asked }));
+    }
+
+    /// What woke a team's lead: kept with the lead's session, for the items
+    /// that it starts of it.
+    pub(super) fn own_woken(&mut self, at: usize, lead: u32, says: Says) {
+        let session = self.own.at.get(&(at, lead)).map(|w| w.session.clone());
+        if let Some(session) = session.filter(|s| !s.is_empty()) {
+            self.own_said(&session, says);
+        }
+    }
+
+    /// A team's item is ready as it stands, its agents' files included.
+    pub(super) fn own_ready(&mut self, item: &str) {
+        let (item, now) = (item.to_string(), now());
+        self.own.watch.tell(move |units| units.ready(&item, now));
     }
 }

@@ -773,7 +773,32 @@ pub(super) mod tests {
     /// and its second reading says the telemetry serves it too; the reduce
     /// finds nothing met, its confirm all it can cite met. Each second
     /// reading contradicts the first, so each is read a third time.
-    pub(in crate::server) fn answer(task: &api::Task) {
+    /// Answer the task that a reader is given in these words, as it would;
+    /// the task's id, when they give one.
+    pub(in crate::server) fn answer_prompt(root: &std::path::Path, said: &str) -> Option<String> {
+        let (id, rest) = said.strip_prefix("Eval task ")?.split_once(": read ")?;
+        let (brief, rest) = rest.split_once("; answer").unwrap();
+        let answer_to = rest.split_once("--file ").unwrap().1.trim_end_matches('.');
+        let file = std::fs::read_to_string(brief.replace(".brief.md", ".json")).unwrap();
+        let file: serde_json::Value = serde_json::from_str(&file).unwrap();
+        answer(&api::Task {
+            task_id: id.into(),
+            kind: file["kind"].as_str().unwrap().into(),
+            role: String::new(),
+            prompt: String::new(),
+            brief: brief.into(),
+            answer: answer_to.into(),
+            model: None,
+            effort: None,
+            reads: Vec::new(),
+        });
+        let ws = api::workspace(root).unwrap();
+        let took = api::eval_submit(&ws, id, std::path::Path::new(answer_to)).unwrap();
+        assert_eq!(took.outcome, api::Outcome::Accepted, "{:?}", took.errors);
+        Some(id.into())
+    }
+
+    fn answer(task: &api::Task) {
         let file = task.brief.to_string_lossy().replace(".brief.md", ".json");
         let file: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
         let brief = std::fs::read_to_string(&task.brief).unwrap();

@@ -415,6 +415,7 @@ impl Session {
             changed: false,
         });
         let words = w.payload.clone();
+        self.own_told(project, w.pane, &String::from_utf8_lossy(&words));
         let refusal = match self.projects[project].slot(w.pane) {
             Some(slot) => {
                 if let Some(job) = &w.job {

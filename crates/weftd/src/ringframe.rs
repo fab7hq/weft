@@ -338,8 +338,8 @@ pub struct SealEvidence {
     pub not_settled: usize,
 }
 
-/// The evidence of the last Seal over any of `asks`; None when no Seal on
-/// the record names one of them, or the record cannot be read.
+/// The evidence of the last Seal over any of these Asks or Evals; None when
+/// no Seal on the record names one, or the record cannot be read.
 pub fn seal_evidence(project: &Path, asks: &[String]) -> Option<SealEvidence> {
     let ws = workspace(project).ok()?;
     let events = api::events(&ws).ok()?;

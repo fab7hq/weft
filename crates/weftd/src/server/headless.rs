@@ -490,6 +490,9 @@ impl Session {
             a.turn = Some(true);
             let said = json!({"prompt": m.text, "id": m.id});
             self.clients.broadcast(at, &Out::Said { pane, said });
+            if m.team {
+                self.own_told(at, pane, &m.text);
+            }
             self.own_prompted(at, pane);
         }
         self.tell_agent(at, pane);
@@ -1420,7 +1423,7 @@ echo "headless ends" >> log
         /// Answer each task its readers are given, as they would, until the
         /// Eval has completed.
         fn readers_answer(&mut self) -> Value {
-            let ws = ringframe::api::workspace(&self.root).unwrap();
+            use super::super::judges::tests::answer_prompt;
             let mut heard = 0;
             loop {
                 let said =
@@ -1434,28 +1437,8 @@ echo "headless ends" >> log
                     continue;
                 }
                 heard += 1;
-                let Some(task) = said.as_deref().and_then(|s| s.strip_prefix("Eval task ")) else {
-                    continue;
-                };
-                let (id, rest) = task.split_once(": read ").unwrap();
-                let (brief, rest) = rest.split_once("; answer").unwrap();
-                let answer = rest.split_once("--file ").unwrap().1.trim_end_matches('.');
-                let file = std::fs::read_to_string(brief.replace(".brief.md", ".json")).unwrap();
-                let kind = serde_json::from_str::<Value>(&file).unwrap()["kind"].clone();
-                let task = ringframe::api::Task {
-                    task_id: id.into(),
-                    kind: kind.as_str().unwrap().into(),
-                    role: String::new(),
-                    prompt: String::new(),
-                    brief: brief.into(),
-                    answer: answer.into(),
-                    model: None,
-                    effort: None,
-                    reads: Vec::new(),
-                };
-                super::super::judges::tests::answer(&task);
-                let took = ringframe::api::eval_submit(&ws, id, &task.answer).unwrap();
-                assert_eq!(took.outcome, ringframe::api::Outcome::Accepted, "{:?}", took.errors);
+                let asked = said.as_deref().and_then(|s| answer_prompt(&self.root, s));
+                let Some(id) = asked else { continue };
                 std::fs::write(self.dir.path().join(format!("done-{id}")), "").unwrap();
             }
         }

@@ -12,6 +12,7 @@ use weft_core::weave::{Folder, Route, Trigger};
 use weft_proto::WeaveVerb;
 
 use super::headless::{Seat, new_id};
+use super::own::Says;
 use super::typing::{ReadyWait, Typing};
 use super::{Answer, Session, Waiting, Wake, write_whole};
 
@@ -222,9 +223,26 @@ pub(super) struct Item {
     pub ready_at: Option<i64>,
 }
 
-impl Item {
-    fn recorded_as(&self) -> Option<&str> {
-        self.steps.first()?.ask.as_deref()
+/// Whether the person sealed an item as it stands: on an Eval of it, since
+/// it was last said ready. One from before Evals read items goes by the Ask
+/// of its first step.
+struct Sealed {
+    record: std::sync::Arc<weft_core::work::Record>,
+    asks: Vec<String>,
+}
+
+impl Sealed {
+    fn read(ledger: &crate::ledger::Ledger) -> Self {
+        let units = ledger.units();
+        let sealed = units.iter().filter(|u| u.sealed.is_some());
+        Sealed { record: ledger.record(), asks: sealed.map(|u| u.ask_id.clone()).collect() }
+    }
+
+    fn has(&self, id: &str, state: &str, ready_at: Option<i64>, ask: Option<&str>) -> bool {
+        let at = |s: &weft_core::work::Seal| weft_core::turns::millis(&s.at);
+        let seal = self.record.seal_of(&format!("item:{id}")).and_then(at);
+        matches!(state, "ready" | "done") && seal.is_some() && seal >= ready_at
+            || ask.is_some_and(|ask| self.asks.iter().any(|a| a == ask))
     }
 }
 
@@ -559,7 +577,7 @@ impl Session {
                     &agent,
                     (from, item),
                     (text, build),
-                    By::Lead,
+                    By::Lead(now_ms()),
                 )
             }
         }
@@ -649,7 +667,23 @@ impl Session {
                 }
             },
         };
-        self.own_item(at, &item, work_folder(&root, &a));
+        // A lead's step is a plan; a trigger's words, or the person's own, are
+        // what the item is for.
+        let (says, asked) = match &by {
+            By::Person(Some(_), _) | By::Trial => ("person", true),
+            By::Trigger => ("team", build.is_none()),
+            By::Lead(_) | By::Person(None, _) => ("lead", false),
+        };
+        let folder = &self.projects[at].weaves[weave].folder;
+        let harness = folder.lead().unwrap_or(&a).execution.harness.clone();
+        let team = (work_folder(&root, &a), harness, folder.team.body.clone());
+        let led = match by {
+            By::Lead(at) | By::Person(_, at) => Some(at),
+            _ => None,
+        };
+        let led = self.projects[at].weaves[weave].lead.zip(led);
+        let says = Says { by: says, text: &text, asked };
+        self.own_step(at, &item, team, (led, says));
         // A native agent is the lead's to spawn. Its step's words are kept in
         // a file the spawn names: they may be longer than its app lets a
         // command answer, and a spawn cut short starts nothing.
@@ -664,10 +698,10 @@ impl Session {
         let mut send = typed_into(pane, &name, &words);
         (send.id, send.what) = (id.clone(), format!("weave {name}: {agent}"));
         (send.how, send.sends) = (how, Some(id.clone()));
-        let said = matches!(by, By::Lead | By::Person(_) | By::Trial).then(|| said_of(&text));
-        let lead_asked = matches!(by, By::Lead | By::Trial) && client != NOBODY.0;
+        let said = matches!(by, By::Lead(_) | By::Person(..) | By::Trial).then(|| said_of(&text));
+        let lead_asked = matches!(by, By::Lead(_) | By::Trial) && client != NOBODY.0;
         let by_person = match by {
-            By::Person(changed) => changed,
+            By::Person(changed, _) => changed,
             _ => None,
         };
         let mut step = Step {
@@ -712,6 +746,9 @@ impl Session {
         match running.items.iter_mut().find(|i| i.id == item) {
             Some(found) => {
                 found.steps.push(step);
+                if matches!(found.state, "ready" | "done" | "sealed") {
+                    found.state = "open";
+                }
                 found.by_person.extend(by_person);
                 found.said = said.or(found.said.take());
             }
@@ -827,13 +864,16 @@ impl Session {
             }
             ("weave.drop", _) => {
                 let s = running.staged.remove(i);
-                if let Some(item) =
-                    running.items.iter_mut().find(|i| s.item.as_ref() == Some(&i.id))
-                {
+                let of = running.items.iter_mut().find(|i| s.item.as_ref() == Some(&i.id));
+                let dropped = of.map(|item| {
                     let said = one_line(&s.text, EVIDENCE_CHARS);
                     item.by_person.push(format!("dropped a step for {}: \"{said}\"", s.agent));
-                }
+                    (item.id.clone(), format!("Do not do this: {}", s.text))
+                });
                 keep(&p.root, running);
+                if let Some((item, text)) = dropped {
+                    self.own_said(&item, Says { by: "person", text: &text, asked: true });
+                }
                 Answer::nothing()
             }
             ("weave.send", _) => {
@@ -850,7 +890,7 @@ impl Session {
                     &s.agent,
                     (from, after),
                     (s.text, s.build),
-                    By::Person(changed),
+                    By::Person(changed, s.at),
                 )
             }
             _ => Answer::No("unknown_act", format!("{act} is no answer to a staged step")),
@@ -1221,6 +1261,12 @@ impl Session {
         let Some(i) = running.items.iter().position(|i| i.id == item) else {
             return unknown_item(item);
         };
+        // Said again with no step since: it is as ready as it was, and its
+        // Eval is not started again.
+        let state = running.items[i].state;
+        if matches!(state, "ready" | "done" | "sealed") {
+            return Answer::Ok(serde_json::json!({"item": item, "state": state}));
+        }
         let done = {
             let agents: Vec<&str> =
                 running.items[i].steps.iter().map(|s| s.agent.as_str()).collect();
@@ -1233,6 +1279,10 @@ impl Session {
         found.state = if done { "done" } else { "ready" };
         found.said = Some(said_of(&text));
         found.ready_at = Some(now_ms());
+        self.own_said(item, Says { by: "lead", text: &text, asked: false });
+        self.own_ready(item);
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
         // A test round's work is the maker's to read, not the person's to seal.
         if running.trial {
             running.tested = true;
@@ -1251,7 +1301,7 @@ impl Session {
             return Answer::Ok(serde_json::json!({"item": item, "state": "done"}));
         }
         // The team's setting: its run's Eval starts on its own.
-        if running.folder.team.auto_eval && self.eval_on_its_own(at, &self.recorded_as(at, item)) {
+        if running.folder.team.auto_eval && self.eval_on_its_own(at, item) {
             return Answer::Ok(serde_json::json!({"item": item, "eval": "started"}));
         }
         Answer::Ok(serde_json::json!({"item": item, "state": "ready"}))
@@ -1815,7 +1865,10 @@ impl Session {
             kind: "report",
             state: "received",
         };
+        let (item, text) = (mail.item.clone(), mail.text.clone());
         post(&p.root, running, mail);
+        // Its own app keeps what it said: no session of the item's does.
+        self.own_said(&item, Says { by: "agent", text: &text, asked: false });
         self.start_queued(at, weave);
     }
 
@@ -2241,8 +2294,9 @@ impl Session {
                 }
                 _ => {}
             }
-            let Staged { agent, item, from, text, build, .. } = next;
-            self.send_step(NOBODY, (at, weave), &agent, (from, item), (text, build), By::Lead);
+            let Staged { agent, item, from, text, build, at: asked, .. } = next;
+            let by = By::Lead(asked);
+            self.send_step(NOBODY, (at, weave), &agent, (from, item), (text, build), by);
         }
     }
 
@@ -2388,23 +2442,17 @@ impl Session {
         self.deliver(at, w);
     }
 
-    /// What RingFrame knows an item by, its first step's Ask; anything else
-    /// is known by its own id.
-    pub(super) fn recorded_as(&self, at: usize, id: &str) -> String {
-        let mut items = self.projects[at].weaves.iter().flat_map(|r| &r.items);
-        let item = items.find(|i| i.id == id).and_then(Item::recorded_as);
-        item.unwrap_or(id).to_string()
-    }
-
     /// Only the person's Seal closes work: an item they sealed is sealed.
     /// With `auto_coach`, a Seal starts the coach's round.
     pub(super) fn read_seals(&mut self, at: usize) {
-        let units = self.projects[at].ledger.units();
-        let sealed = |id: &str| units.iter().any(|u| u.ask_id == id && u.sealed.is_some());
+        let sealed = Sealed::read(&self.projects[at].ledger);
         let p = &mut self.projects[at];
         for running in &mut p.weaves {
             let mut any = false;
-            let sealed = |i: &Item| i.state != "sealed" && i.recorded_as().is_some_and(sealed);
+            let sealed = |i: &Item| {
+                let ask = i.steps.first().and_then(|s| s.ask.as_deref());
+                i.state != "sealed" && sealed.has(&i.id, i.state, i.ready_at, ask)
+            };
             for item in running.items.iter_mut().filter(|i| sealed(i)) {
                 item.state = "sealed";
                 any = true;
@@ -2663,13 +2711,16 @@ impl Session {
         let touched = |i: &Item| {
             i.at >= since || i.steps.iter().any(|s| s.reported_at.is_some_and(|r| r >= since))
         };
+        let record = p.ledger.record();
         let seals: Vec<serde_json::Value> = running
             .items
             .iter()
             .filter(|i| i.state == "sealed" && touched(i))
             .filter_map(|i| {
-                let asks: Vec<String> = i.steps.iter().filter_map(|s| s.ask.clone()).collect();
-                let sealed = crate::ringframe::seal_evidence(&p.root, &asks)?;
+                let asks = i.steps.iter().filter_map(|s| s.ask.clone());
+                let eval = record.seal_of(&format!("item:{}", i.id)).and_then(|s| s.eval.clone());
+                let of: Vec<String> = asks.chain(eval).collect();
+                let sealed = crate::ringframe::seal_evidence(&p.root, &of)?;
                 Some(serde_json::json!({"item": i.id, "said": i.said,
                                         "seal": seal_lines(&sealed)}))
             })
@@ -3424,8 +3475,7 @@ impl Session {
                 }
             };
         let p = &self.projects[at];
-        let units = p.ledger.units();
-        let sealed = |id: &str| units.iter().any(|u| u.ask_id == id && u.sealed.is_some());
+        let sealed = Sealed::read(&p.ledger);
         let mut names: Vec<&String> = p.weave_shown.folders.keys().collect();
         names.extend(p.weaves.iter().map(|w| &w.name));
         names.sort();
@@ -3449,8 +3499,9 @@ impl Session {
                 let items = v["items"].as_object_mut().into_iter().flatten();
                 for (id, item) in items {
                     let state = item["state"].as_str().unwrap_or_default();
-                    let recorded = item["steps"][0]["ask"].as_str().unwrap_or(id);
-                    if state != "sealed" && sealed(recorded) {
+                    let (ready, ask) =
+                        (item["ready_at"].as_i64(), item["steps"][0]["ask"].as_str());
+                    if state != "sealed" && sealed.has(id, state, ready, ask) {
                         item["state"] = "sealed".into();
                     } else if running.is_none() && matches!(state, "open" | "working") {
                         item["state"] = "stopped".into();
@@ -3717,12 +3768,20 @@ impl Session {
         let p = &mut self.projects[at];
         let running = &mut p.weaves[weave];
         let batch = batch_text(running, &queued);
+        // What a trigger says is the team's own; what a watch saw is data.
+        let woke = queued.iter().map(|i| &running.mail[*i]);
+        let woke = woke.filter(|m| matches!(m.kind, "trigger" | "watch"));
+        let woken: Vec<_> = woke.map(|m| (m.text.clone(), m.kind == "trigger")).collect();
         for i in queued {
             running.mail[i].state = "typed";
             append_mail(&p.root, &running.name, &running.mail[i]);
         }
         running.batch = Some(batch.clone());
         keep(&p.root, running);
+        for (text, asked) in woken {
+            self.own_woken(at, lead, Says { by: "team", text: &text, asked });
+        }
+        let running = &self.projects[at].weaves[weave];
         let name = running.name.clone();
         self.type_now(at, typed_into(lead, &name, &batch));
     }
@@ -4048,9 +4107,11 @@ fn unknown_item(item: &str) -> Answer {
 /// step, the test round the person asked for, or a trigger of a team of one
 /// agent, by its name.
 pub(super) enum By {
-    Lead,
-    /// With what they changed of the lead's step, in plain words.
-    Person(Option<String>),
+    /// When it asked for the step.
+    Lead(i64),
+    /// With what they changed of the lead's step, in plain words, and when
+    /// the lead asked for it.
+    Person(Option<String>, i64),
     Trial,
     Trigger,
 }
@@ -6528,7 +6589,6 @@ mod tests {
     /// A stopped team's work says so: work it was on reads stopped, work
     /// ready stays ready, and once the person seals it, it reads sealed.
     #[test]
-    #[ignore = "a team item is reviewed by its turns and files, not by Asks"]
     fn a_stopped_teams_work_reads_stopped_and_sealed_once_the_person_seals_it() {
         let mut d = Daemon::with_weave(TEAM_MD);
         let lead = d.start_demo();
@@ -6557,7 +6617,7 @@ mod tests {
         assert_eq!(item_in(&stopped, &on)["state"], "stopped", "{stopped}");
         assert_eq!(item_in(&stopped, &done)["state"], "ready");
 
-        seal(&d, "accepted", None, None);
+        seal(&d, &done, "rejected", ("finish_later", "misses a line"));
         let deadline = Instant::now() + Duration::from_secs(5);
         let sealed = loop {
             let v = status(&mut d);
@@ -10502,7 +10562,6 @@ mod tests {
     /// With `auto_eval`, the lead's ready starts the run's Eval: Weft stages
     /// it and says yes itself, and no card asks the person for it.
     #[test]
-    #[ignore = "a team item is reviewed by its turns and files, not by Asks"]
     fn with_auto_eval_a_ready_run_is_evaluated_without_a_card() {
         let team_md =
             TEAM_MD.replace("starts_work: true\n", "starts_work: true\nauto_eval: true\n");
@@ -10546,9 +10605,18 @@ mod tests {
         assert_eq!(ready["eval"], "started", "{ready}");
         let cards = d.state()["cards"].clone();
         assert!(cards.as_array().unwrap().iter().all(|c| c["kind"] != "ready"), "{cards}");
-        until("the Eval is opened", || {
-            d.ledger().iter().any(|e| e["type"].as_str().is_some_and(|t| t.starts_with("eval.")))
-        });
+        let opened = |d: &Daemon| {
+            let of = serde_json::json!(format!("item:{item}"));
+            let ours = |e: &&serde_json::Value| {
+                e["type"] == "eval.opened" && e["data"]["basis"]["unit"] == of
+            };
+            d.ledger().iter().filter(ours).count()
+        };
+        until("the Eval is opened", || opened(&d) == 1);
+        let again = WeaveVerb::Ready { item: item.clone(), text: "Yes.".into(), not_done: false };
+        assert_eq!(d.lead_verb(lead, again).unwrap()["state"], "ready", "ready already");
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(opened(&d), 1, "once for one result");
     }
 
     /// A change may touch any of the folder's files, its frontmatter too,
@@ -10866,7 +10934,6 @@ mod tests {
     /// the person; the coach reads the Seal and the Eval; three things gone
     /// wrong since would start one more, but one change an hour holds it.
     #[test]
-    #[ignore = "a team item is reviewed by its turns and files, not by Asks"]
     fn with_auto_coach_a_seal_starts_a_round_and_one_change_lands_an_hour() {
         let team_md =
             TEAM_MD.replace("starts_work: true\n", "starts_work: true\nauto_coach: true\n");
@@ -10884,18 +10951,7 @@ mod tests {
         let item = d.lead_verb(lead, ask("helper")).unwrap()["item"].as_str().unwrap().to_string();
         let ready = WeaveVerb::Ready { item: item.clone(), text: "Fixed.".into(), not_done: false };
         assert_eq!(d.lead_verb(lead, ready).unwrap()["state"], "ready");
-        let record = serde_json::json!({
-            "schema": "ringframe.eval/2", "eval_id": "evl_t1",
-            "basis": {"asks": ["ask_1"]},
-            "report": {"faults": [{"item": "r|R1", "agreed": 3, "readings": 3, "evidence": [],
-                                   "reason": "adds no entry to CHANGES.md"}],
-                       "cannot_settle": [], "declared": [], "against_decisions": []},
-            "questions": [],
-        });
-        let at = d.root.join(".fab7/rf/evals/evl_t1");
-        std::fs::create_dir_all(&at).unwrap();
-        std::fs::write(at.join("record.json"), record.to_string()).unwrap();
-        seal(&d, "rejected", Some("evl_t1"), Some("broke_something"));
+        seal(&d, &item, "rejected", ("broke_something", "adds no entry to CHANGES.md"));
 
         let coach = coach_pane(&mut d);
         d.wait_for("its round", |d| rounds(d, coach) == 1);
@@ -11027,18 +11083,37 @@ mod tests {
         (dir, root, before)
     }
 
-    /// The person seals the open work, on `eval` when one is named.
-    fn seal(d: &Daemon, disposition: &str, eval: Option<&str>, reason: Option<&str>) {
-        let ws = ringframe::api::workspace(&d.root).unwrap();
-        let seal = ringframe::api::SealCreate {
-            disposition,
-            eval_id: eval,
-            reason,
-            note: None,
-            answers: None,
-            actor_detail: Vec::new(),
+    /// The person seals an Eval of `item` that found this one fault.
+    fn seal(d: &Daemon, item: &str, disposition: &str, (reason, fault): (&str, &str)) {
+        use std::io::Write;
+        let basis = serde_json::json!({"unit": format!("item:{item}"), "revision": "r"});
+        let faults = serde_json::json!([{"item": "r|R1", "agreed": 3, "readings": 3,
+                                         "evidence": [], "reason": fault}]);
+        let report = serde_json::json!({"faults": faults, "cannot_settle": [], "declared": [],
+                                        "against_decisions": []});
+        let at = d.root.join(".fab7/rf/evals/evl_t1");
+        std::fs::create_dir_all(&at).unwrap();
+        let record = serde_json::json!({"schema": "ringframe.eval/2", "eval_id": "evl_t1",
+                                        "basis": basis, "report": report, "questions": []});
+        std::fs::write(at.join("record.json"), record.to_string()).unwrap();
+        let time = weft_core::turns::stamp(super::now_ms());
+        let event = |kind: &str, id: &str, data: serde_json::Value, links: serde_json::Value| {
+            serde_json::json!({"v": 1, "type": kind, "id": id, "time": time, "data": data,
+                               "links": links, "actor": {"kind": "human", "id": "p"}})
         };
-        ringframe::api::seal_create(&ws, seal).unwrap();
+        let none = serde_json::json!([]);
+        let counts = serde_json::json!({"basis": basis, "report": {"faults": 1}});
+        let sealed = serde_json::json!({"disposition": disposition, "reason": reason,
+                                        "eval": {"eval_id": "evl_t1"}});
+        let on = serde_json::json!([{"rel": "seals", "id": "evl_t1"}]);
+        let lines = [
+            event("eval.opened", "evl_t1", serde_json::json!({"basis": basis}), none.clone()),
+            event("eval.completed", "evl_t1", counts, none),
+            event("seal.created", "sel_t1", sealed, on),
+        ];
+        let ledger = d.root.join(".fab7/rf/ledger.jsonl");
+        let mut file = std::fs::File::options().create(true).append(true).open(ledger).unwrap();
+        lines.iter().for_each(|l| writeln!(file, "{l}").unwrap());
     }
 
     #[test]

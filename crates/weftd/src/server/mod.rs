@@ -2396,7 +2396,6 @@ impl Session {
                 if act.starts_with("notice.") {
                     return Ok(self.notice_act(at, &act, pane));
                 }
-                let unit = unit.map(|u| self.recorded_as(at, &u));
                 let on = On {
                     unit: unit.as_deref(),
                     text: text.as_deref(),
@@ -2425,7 +2424,7 @@ impl Session {
                     return Ok(self.conversation(at, pane, before, after));
                 }
                 if what == "review" {
-                    return Ok(self.reviewed((client, call_id), at, pane));
+                    return Ok(self.reviewed((client, call_id), at, pane, &unit));
                 }
                 if what == "file" {
                     return Ok(self.file_located(at, pane, &unit));

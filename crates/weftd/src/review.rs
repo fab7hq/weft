@@ -1,16 +1,17 @@
-//! A session as RingFrame reviews it: its person's messages, what it said and
-//! ran, from its harness's own transcripts, and the files that are its own.
-//! Read when an Eval is opened or its line is shown, never kept.
+//! A session or a team's item as RingFrame reviews it: what it has to
+//! satisfy, what was said and run, from the harnesses' own transcripts, and
+//! the files that are its own. Read when an Eval is opened or its line is
+//! shown, never kept.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use ringframe::api;
 use weft_core::conversation::{Conversation, Item, Kind};
-use weft_core::own::{Turn, Unit};
+use weft_core::own::{Turn, Unit, Words};
 use weft_core::turns::stamp;
 
-use crate::units::Units;
+use crate::units::{Units, prompt_digest};
 
 /// Where each harness keeps its sessions' transcripts.
 pub struct Transcripts(pub HashMap<String, (Conversation, PathBuf)>);
@@ -24,10 +25,14 @@ impl Transcripts {
     }
 }
 
-/// A session up to the end of its last finished turn; none when it has none.
-pub fn session(units: &Units, id: &str, transcripts: &Transcripts) -> Option<api::Unit> {
-    let unit = units.get(id).filter(|u| !u.item)?;
+/// A session up to the end of its last finished turn, or an item as it was
+/// when it was said ready; none before that.
+pub fn of(units: &Units, id: &str, transcripts: &Transcripts) -> Option<api::Unit> {
+    let unit = units.get(id)?;
     let mut out = begun(units, unit)?;
+    if unit.item {
+        asked(&mut out, units, unit, transcripts);
+    }
     let mut items = HashMap::new();
     for session in &unit.sessions {
         match transcripts.items(session) {
@@ -45,8 +50,11 @@ pub fn session(units: &Units, id: &str, transcripts: &Transcripts) -> Option<api
             .filter(|(t, _)| t.session == *session)
             .collect();
         turns.sort_by_key(|(t, _)| t.from);
-        let said = items.remove(session).unwrap_or_default();
-        if said.iter().any(|i| i.kind == Kind::Agent && before(i, unit.began)) {
+        let mut said = items.remove(session).unwrap_or_default();
+        // A team's agent may have worked for others before.
+        said.retain(|i| !unit.item || !before(i, unit.began));
+        let earlier = |i: &Item| i.kind == Kind::Agent && before(i, unit.began);
+        if !unit.item && said.iter().any(earlier) {
             out.gaps.push(format!(
                 "{} session {} began before Weft saw it: what it changed until {} is not known.",
                 session.0,
@@ -54,7 +62,13 @@ pub fn session(units: &Units, id: &str, transcripts: &Transcripts) -> Option<api
                 stamp(unit.began as i64)
             ));
         }
-        add(&mut out, &said, &turns);
+        add(&mut out, &said, &turns, &unit.told);
+    }
+    // What a team is for stood before anything was said to it.
+    let first = out.messages.iter().map(|m| m.at.clone()).min();
+    let need = out.messages.first_mut().filter(|m| unit.item && m.by == "team");
+    if let (Some(need), Some(at)) = (need, first) {
+        need.at = at;
     }
     out.messages.sort_by(|a, b| a.at.cmp(&b.at));
     out.replies.sort_by(|a, b| a.at.cmp(&b.at));
@@ -62,9 +76,93 @@ pub fn session(units: &Units, id: &str, transcripts: &Transcripts) -> Option<api
     Some(out)
 }
 
+/// Where the stretch of a lead's session began that led to what it asked
+/// for at `at`: what the person says to it after it has sent a step is for
+/// the one it sends next.
+fn since(units: &Units, lead: &Unit, at: u64) -> u64 {
+    let led = |t: &&Turn| {
+        let here = |(session, asked): &(String, u64)| {
+            *session == lead.id && (t.from..=t.to).contains(asked)
+        };
+        units.all().flat_map(|u| &u.led).any(here)
+    };
+    lead.turns.iter().filter(|t| t.to < at).filter(led).map(|t| t.to).max().unwrap_or(0)
+}
+
+/// What an item has to satisfy, as its team's need and the person said it,
+/// and what its lead and its agents said of it.
+fn asked(out: &mut api::Unit, units: &Units, item: &Unit, transcripts: &Transcripts) {
+    let mut put = |w: &Words| {
+        let said = api::Said { at: stamp(w.at as i64), by: w.by.clone(), text: w.text.clone() };
+        if w.asked { &mut out.messages } else { &mut out.replies }.push(said);
+    };
+    item.words.iter().for_each(&mut put);
+    let mut heard = item.words.iter().any(|w| w.asked && w.by != "team");
+    let (mut stretches, mut unread) = (std::collections::BTreeSet::new(), Vec::new());
+    for (session, at) in &item.led {
+        let Some(lead) = units.get(session) else { continue };
+        let from = since(units, lead, *at);
+        let within = |t: u64| from < t && t <= *at;
+        let first = stretches.insert((session, from));
+        for w in lead.words.iter().filter(|w| within(w.at) && first) {
+            heard |= w.asked;
+            put(w);
+        }
+        for said in &lead.sessions {
+            let Some(items) = transcripts.items(said) else {
+                unread.push(said);
+                continue;
+            };
+            let before = item.led.iter().filter(|l| l.0 == *session && l.1 < *at);
+            let before = before.filter(|l| since(units, lead, l.1) == from).map(|l| l.1).max();
+            for i in items.iter().filter(|i| i.kind == Kind::Person) {
+                let (Some(t), Some(text)) = (i.at, &i.text) else { continue };
+                let new = from < until(t) as u64 && t as u64 <= *at;
+                let new = new && before.is_none_or(|b| t as u64 > b);
+                if new && !lead.told.contains(&prompt_digest(text)) {
+                    heard = true;
+                    put(&Words {
+                        at: t as u64,
+                        by: "person".into(),
+                        text: text.clone(),
+                        asked: true,
+                    });
+                }
+            }
+        }
+    }
+    unread.sort();
+    unread.dedup();
+    out.gaps.extend(unread.iter().map(|(harness, session)| {
+        format!("What the team's lead was told in {harness} session {session} could not be read.")
+    }));
+    if !heard && !item.led.is_empty() {
+        out.gaps.push(
+            "What the lead started this for is not known: nobody asked it for this in words."
+                .into(),
+        );
+    }
+    let also = |u: &&Unit| {
+        let same = |(session, at): &(String, u64)| {
+            let lead = units.get(session);
+            lead.is_some_and(|l| stretches.contains(&(session, since(units, l, *at))))
+        };
+        u.item && u.id != item.id && u.led.iter().any(same)
+    };
+    match units.all().filter(also).count() {
+        0 => {}
+        n => out.gaps.push(format!(
+            "The lead started {n} more of what the person said to it: a part may be theirs."
+        )),
+    }
+}
+
 /// A unit's start, its cutoff and its files, with nothing said yet.
 fn begun(units: &Units, unit: &Unit) -> Option<api::Unit> {
-    let cutoff = unit.turns.iter().map(|t| t.to).max()?;
+    let cutoff = match unit.item {
+        true => unit.ready?,
+        false => unit.turns.iter().map(|t| t.to).max()?,
+    };
     let others = |p: &PathBuf| {
         let too = |u: &Unit| u.files.get(p).is_some_and(|at| *at >= unit.began);
         units.all().any(|u| u.id != unit.id && too(u))
@@ -106,7 +204,12 @@ fn until(at: i64) -> i64 {
 /// Put what was said in one session with the unit, where the turn it was said
 /// in is the unit's own. A message comes before its turn begins, and a reply
 /// after.
-fn add(out: &mut api::Unit, said: &[Item], turns: &[(&Turn, bool)]) {
+fn add(
+    out: &mut api::Unit,
+    said: &[Item],
+    turns: &[(&Turn, bool)],
+    told: &std::collections::BTreeSet<String>,
+) {
     let mut last = 0;
     for i in said {
         let at = i.at.unwrap_or(last);
@@ -124,7 +227,10 @@ fn add(out: &mut api::Unit, said: &[Item], turns: &[(&Turn, bool)]) {
         let text = i.text.clone().filter(|t| !t.trim().is_empty());
         let says = |by: &str| text.map(|text| api::Said { at: stamp(at), by: by.into(), text });
         match i.kind {
-            Kind::Person => out.messages.extend(says("person")),
+            Kind::Person => {
+                let persons = |s: &api::Said| !told.contains(&prompt_digest(&s.text));
+                out.messages.extend(says("person").filter(persons));
+            }
             Kind::Agent => out.replies.extend(says("agent")),
             Kind::Step => out.checks.extend(i.command.clone().map(|command| {
                 let settles = |o: &&Item| o.kind == Kind::Outcome && o.call == i.call;
@@ -182,7 +288,7 @@ mod tests {
             std::fs::write(self.dir.path().join("s.jsonl"), text).unwrap();
             let map = Conversation::of(&map).unwrap();
             let all = [("h".to_string(), (map, self.dir.path().to_path_buf()))];
-            session(&self.units, "a", &Transcripts(all.into())).unwrap()
+            of(&self.units, "a", &Transcripts(all.into())).unwrap()
         }
     }
 
@@ -227,6 +333,81 @@ mod tests {
         assert_eq!(ran, ["make test succeeded", "make lint failed"]);
         assert_eq!(got.cutoff, stamp(9000));
         assert_eq!(got.gaps, Vec::<String>::new());
+    }
+
+    fn words(at: u64, by: &str, text: &str, asked: bool) -> Words {
+        Words { at, by: by.into(), text: text.into(), asked }
+    }
+
+    /// The bench of an item `a`, whose lead is the session `lead`.
+    fn item(led: &[u64]) -> Unit {
+        let led = led.iter().map(|at| ("lead".to_string(), *at)).collect();
+        let words = vec![
+            words(5000, "team", "Keep the docs right.", true),
+            words(5000, "lead", "Write plan.txt.", false),
+        ];
+        Unit { item: true, sessions: Vec::new(), ready: Some(9000), led, words, ..unit("a", &[]) }
+    }
+
+    #[test]
+    fn an_item_answers_to_its_team_and_to_what_the_person_said_for_it() {
+        let a = item(&[5000, 8500]);
+        let mut lead = unit("lead", &[turn(1000, 2000), turn(3000, 4000), turn(4500, 6000)]);
+        lead.told = [prompt_digest("[weave docs] 1 updates\n- done")].into();
+        lead.words = vec![words(8050, "team", "Look at what is stale.", true)];
+        let earlier = Unit { led: vec![("lead".into(), 1500)], ..item(&[]) };
+        let b = Bench::new(&[a, lead, Unit { id: "e".into(), ..earlier }]);
+        let got = b.review(&[
+            ("person", 900, "Another item."),
+            ("person", 2900, "Plan the release."),
+            ("person", 4400, "With dates."),
+            ("person", 8000, "[weave docs] 1 updates - done"),
+            ("person", 8100, "In UTC."),
+            ("person", 8800, "How is it going?"),
+        ]);
+        let said = [
+            "Keep the docs right.",
+            "Plan the release.",
+            "With dates.",
+            "Look at what is stale.",
+            "In UTC.",
+        ];
+        assert_eq!(texts(&got.messages), said);
+        assert_eq!(texts(&got.replies), ["Write plan.txt."]);
+        assert_eq!((got.kind, got.cutoff), (api::Kind::Item, stamp(9000)));
+        assert_eq!(got.gaps, Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_item_says_when_its_goal_is_not_known_or_is_shared() {
+        let other = Unit { id: "b".into(), ..item(&[5500]) };
+        let b = Bench::new(&[item(&[5000]), other, unit("lead", &[turn(4500, 6000)])]);
+        let got = b.review(&[]);
+        assert_eq!(got.gaps.len(), 2, "{:?}", got.gaps);
+        assert!(got.gaps[0].contains("nobody asked"), "{:?}", got.gaps);
+        assert!(got.gaps[1].contains("started 1 more"), "{:?}", got.gaps);
+    }
+
+    #[test]
+    fn an_item_holds_what_was_said_to_its_agents_and_not_what_weft_wrote_them() {
+        let mut a = item(&[]);
+        a.sessions = vec![("h".into(), "s".into())];
+        a.turns = vec![turn(6000, 7000)];
+        a.told = [prompt_digest("Write plan.txt. [step 1]")].into();
+        let got = Bench::new(&[a]).review(&[
+            ("agent", 1000, "Long ago."),
+            ("person", 5990, "Write plan.txt. [step 1]"),
+            ("person", 6500, "Name the owner too."),
+            ("agent", 6900, "Written."),
+        ]);
+        assert_eq!(texts(&got.messages), ["Keep the docs right.", "Name the owner too."]);
+        assert_eq!(texts(&got.replies), ["Write plan.txt.", "Written."]);
+    }
+
+    #[test]
+    fn an_item_is_nothing_to_review_until_it_is_ready() {
+        let b = Bench::new(&[Unit { ready: None, ..item(&[]) }]);
+        assert_eq!(of(&b.units, "a", &Transcripts(HashMap::new())), None);
     }
 
     #[test]

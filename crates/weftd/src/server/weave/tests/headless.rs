@@ -8,13 +8,17 @@ use super::*;
 
 /// Speaks ACP, keeping each prompt it was handed by pane. What a prompt says
 /// decides what it does: `XHOLD` runs until it is stopped, `XDIE` ends the
-/// process the first time, `XFAIL` fails the first time, `XASK` asks first.
+/// process the first time, `XFAIL` fails the first time, `XASK` asks first,
+/// `XEDIT` makes a file. An Eval's reader answers once its answer is there.
+/// Each session's transcript is kept where its harness keeps it.
 const APP: &str = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 me=$WEFT_PANE
 printf '%s' "$WEFT_PANE_TOKEN" > "token-$me"
 echo starts >> "log-$me"
-say() { echo "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s$me\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"$1\"}}}}"; }
+mkdir -p "sessions/p/s$me"
+keeps() { printf '%s\n' "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"params\":{\"update\":{\"sessionUpdate\":\"$1\",\"content\":{\"text\":\"$2\"}}}}" >> "sessions/p/s$me/updates.jsonl"; }
+say() { keeps agent_message_chunk "$1"; echo "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s$me\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"$1\"}}}}"; }
 ends() { echo "{\"id\":$1,\"result\":{\"stopReason\":\"$2\"}}"; }
 signs() {
   text=$(printf '%s\n' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/')
@@ -23,7 +27,8 @@ signs() {
 once() { [ ! -e "$1-$me" ] && : > "$1-$me"; }
 while read -r line; do
   id=$(printf '%s\n' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
-  case "$line" in *'"session/prompt"'*) printf '%s\n' "$line" >> "prompts-$me" ;; esac
+  case "$line" in *'"session/prompt"'*) printf '%s\n' "$line" >> "prompts-$me"
+    keeps user_message_chunk "$(printf '%s\n' "$line" | sed 's/.*"text":"\(.*\)"}\].*/\1/')" ;; esac
   case "$line" in
     *'"initialize"'*) echo "{\"id\":$id,\"result\":{\"agentCapabilities\":{}}}" ;;
     *'"session/new"'*) echo "{\"id\":$id,\"result\":{\"sessionId\":\"s$me\",\"configOptions\":[{\"id\":\"m\",\"category\":\"model\",\"currentValue\":\"a\",\"options\":[]},{\"id\":\"e\",\"category\":\"thought_level\",\"currentValue\":\"low\",\"options\":[]}]}}" ;;
@@ -31,6 +36,8 @@ while read -r line; do
     *'"session/load"'*) echo loads >> "log-$me"; echo "{\"id\":$id,\"result\":{}}" ;;
     *'"session/cancel"'*) ends "$(cat "turn-$me")" cancelled ;;
     *'"q1"'*) say allowed; ends "$(cat "turn-$me")" end_turn ;;
+    *'"session/prompt"'*'Eval task'*) task=$(printf '%s\n' "$line" | sed 's/.*Eval task \([^:]*\):.*/\1/')
+      while [ ! -e "done-$task" ]; do sleep 0.05; done; ends "$id" end_turn ;;
     *'"session/prompt"'*XHOLD*) echo "$id" > "turn-$me"; signs ;;
     *'"session/prompt"'*XASK*) echo "$id" > "turn-$me"
       what=rm; case "$line" in *XASKPLAN*) what="the plan" ;; esac
@@ -39,6 +46,10 @@ while read -r line; do
       case "$line" in *XDIE*) once died && exit ;; esac
       case "$line" in *XFAIL*) once failed && { signs; echo "{\"id\":$id,\"error\":{\"code\":-1,\"message\":\"overloaded\"}}"; continue; } ;; esac
       say "first words"
+      case "$line" in *XEDIT*)
+        echo "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s$me\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"e\",\"title\":\"run\",\"rawInput\":{\"command\":\"edit\"}}}}"
+        sleep 0.1; echo "made by the edit tool $id" > proj/made.txt; sleep 0.1
+        echo "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s$me\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"e\",\"status\":\"completed\"}}}" ;; esac
       echo "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s$me\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t\",\"title\":\"ls\"}}}"
       say "It is "; say "done."; ends "$id" end_turn ;;
   esac
@@ -113,6 +124,60 @@ impl Daemon {
 
     fn inbox(&mut self, pane: u64, id: &str, act: &str) -> Result<Value, String> {
         self.session(pane, SessionVerb::Inbox { id: id.into(), act: act.into() })
+    }
+
+    /// The team's one item: its id and how it stands.
+    fn item(&self) -> (String, Value) {
+        let items = self.state()["items"].as_object().cloned().unwrap_or_default();
+        items.into_iter().next().unwrap()
+    }
+
+    /// What an Eval of this unit would read now, and how its last one stands.
+    fn review(&mut self, unit: &str) -> Value {
+        let (what, unit, pane) = ("review".into(), unit.into(), None);
+        let (lines, before, after, q) = (None, None, None, None);
+        self.call(Call::Read { what, unit, pane, lines, before, after, q }).unwrap()
+    }
+
+    fn eval(&mut self, unit: &str, request: &str) -> Result<String, String> {
+        let (unit, request) = (unit.into(), request.into());
+        let (harness, model, effort) = (None, None, None);
+        let opened = self.call(Call::EvalOpen { unit, request, harness, model, effort })?;
+        Ok(opened["eval"].as_str().unwrap().into())
+    }
+
+    /// Answer each task its readers are given, until this unit's Eval has
+    /// completed.
+    fn readers_answer(&mut self, unit: &str) -> Value {
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut done = std::collections::BTreeSet::new();
+        loop {
+            assert!(Instant::now() < until, "its readers are done in time");
+            for pane in 0..20 {
+                for line in self.prompts(pane) {
+                    let sent: Value = serde_json::from_str(&line).unwrap();
+                    let said = sent["params"]["prompt"][0]["text"].as_str().unwrap_or_default();
+                    if !said.starts_with("Eval task ") || !done.insert(said.to_string()) {
+                        continue;
+                    }
+                    let id = crate::server::judges::tests::answer_prompt(&self.root, said).unwrap();
+                    std::fs::write(self.dir.path().join(format!("done-{id}")), "").unwrap();
+                }
+            }
+            let review = self.review(unit);
+            if review["review"]["completed"].is_object() && review["review"]["open"].is_null() {
+                return review;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// What the Eval was opened on, as its readers are told it.
+    fn read_by(&self, eval: &str, key: &str) -> Vec<String> {
+        let file = self.root.join(format!(".fab7/rf/evals/{eval}/brief.json"));
+        let brief: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let said = brief["unit"][key].as_array().cloned().unwrap_or_default();
+        said.iter().map(|m| m["text"].as_str().unwrap().to_string()).collect()
     }
 
     fn cards(&self, kind: &str) -> Vec<Value> {
@@ -333,4 +398,66 @@ fn a_step_kept_from_an_earlier_weft_still_waits_on_its_team() {
     d.session(pane, SessionVerb::Resume).unwrap();
     d.inbox(pane, step, "send").unwrap();
     assert_eq!(d.step_is("reported")["tried"][0][0], json!(step));
+}
+
+#[test]
+fn an_item_is_reviewed_by_what_it_is_for_and_sealed_until_it_goes_on() {
+    crate::ringframe::tests::fixture_home();
+    let mut d = Daemon::headless(true);
+    d.open();
+    let lead = d.start_demo();
+    d.wait_for("the lead is at rest", |d| d.state()["lead"]["received"] == true);
+    let prompt = SessionVerb::Prompt { text: "XHOLD Greet them in made.txt.".into() };
+    d.session(lead.into(), prompt).unwrap();
+    d.wait_for("the lead works", |d| d.prompts(lead.into()).len() == 2);
+    let ask = |after: Option<String>, text: &str| WeaveVerb::Ask {
+        agent: "helper".into(),
+        from: None,
+        after,
+        text: text.into(),
+        build: None,
+    };
+    d.lead_verb(lead, ask(None, "XEDIT Write it.")).unwrap();
+    d.step_is("reported");
+    let (item, _) = d.item();
+    let unit = format!("item:{item}");
+    assert_eq!(d.review(&unit)["review"], Value::Null, "not ready yet");
+    assert_eq!(d.eval(&unit, "q0"), Err("nothing".into()));
+    let ready = |item: &str| WeaveVerb::Ready {
+        item: item.into(),
+        text: "The greeting is there.".into(),
+        not_done: false,
+    };
+    assert_eq!(d.lead_verb(lead, ready(&item)).unwrap()["state"], "ready");
+    let files = d.review(&unit)["review"]["files"].clone();
+    assert_eq!(files[0]["path"], "made.txt", "{files}");
+
+    let eval = d.eval(&unit, "q1").unwrap();
+    let asked = d.read_by(&eval, "messages");
+    assert_eq!(asked, ["Ask the helper to reply OK.", "XHOLD Greet them in made.txt."]);
+    let said = d.read_by(&eval, "replies");
+    assert_eq!(said[0], "XEDIT Write it.");
+    assert!(said.contains(&"The greeting is there.".into()), "{said:?}");
+    let read = d.readers_answer(&unit);
+    assert_eq!(read["review"]["completed"]["eval_id"], json!(eval));
+    assert_eq!(d.item().1["state"], "ready", "an Eval decides nothing");
+
+    let (act, text) = ("seal".into(), Some("rejected".into()));
+    let (pane, start, draft) = (None, None, None);
+    let seal = Call::Act { act, unit: None, pane, text, eval: Some(eval), start, draft };
+    d.call(seal).unwrap();
+    d.wait_for("it is sealed", |d| d.item().1["state"] == "sealed");
+
+    d.lead_verb(lead, ask(Some(item.clone()), "Say it once more.")).unwrap();
+    d.wait_for("it goes on", |d| {
+        let i = d.item().1;
+        i["state"] == "working" && i["steps"][1]["state"] == "reported"
+    });
+    assert_eq!(d.review(&unit)["review"], Value::Null);
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(d.lead_verb(lead, ready(&item)).unwrap()["state"], "ready");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(d.item().1["state"], "ready", "that Seal was of what it was");
+    let now = d.review(&unit)["review"]["completed"]["current"].clone();
+    assert_eq!(now, json!(false));
 }
