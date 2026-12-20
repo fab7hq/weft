@@ -919,9 +919,10 @@ mod tests {
                            "turn": false, "unit": "session:s_1"});
         assert_eq!(p.session_heard(&state).unwrap()["evals"], json!([]));
         let basis = json!({"unit": "session:s_1", "revision": "r"});
+        let left = json!([{"kind": "generated", "folder": "data/", "files": 3}]);
         let events = [
             json!({"type": "eval.opened", "id": "evl_1", "time": "2026-12-20T11:24:00Z",
-                   "data": {"basis": basis, "files": 3}}),
+                   "data": {"basis": basis, "files": 3, "not_read": left}}),
             json!({"type": "eval.completed", "id": "evl_1", "time": "2026-12-20T11:26:00Z",
                    "data": {"basis": basis, "report": {"faults": 5}}}),
         ];
@@ -939,6 +940,7 @@ mod tests {
         let (head, agent) = p.eval_head("evl_1", "claude", now).unwrap();
         assert!(head.scope.starts_with("claude’s work to ") && head.scope.ends_with("3 files"));
         assert_eq!((head.n, head.eval.as_str(), head.may_seal), (1, "5 to look at", true));
+        assert_eq!(serde_json::to_value(&head.not_read).unwrap(), left);
         assert_eq!(agent, Some(agent_id(&p.key, 7)));
         assert_eq!(p.finished()[0].title, "fix login");
     }

@@ -26,6 +26,8 @@ pub struct Head {
     pub may_seal: bool,
     /// They rejected it, so the work may be put back.
     pub may_undo: bool,
+    /// What it counted and did not read, by kind and folder.
+    pub not_read: Vec<crate::skip::NotRead>,
 }
 
 /// How the agent of an Eval's work stands now.
@@ -114,7 +116,8 @@ pub fn head(
     let may_seal = e.of.is_some() && e.completed() && !e.voided && sealed.is_none();
     let may_undo = e.of.as_ref().is_some_and(|of| of.unit.starts_with("session:"))
         && sealed.is_some_and(|s| s.disposition == "rejected");
-    Head { n: e.n, scope, agent, eval, reading, seal, may_seal, may_undo }
+    let not_read = e.not_read.clone();
+    Head { n: e.n, scope, agent, eval, reading, seal, may_seal, may_undo, not_read }
 }
 
 #[cfg(test)]
