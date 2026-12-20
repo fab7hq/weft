@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use weft_core::queue::{Kept, Message, Queue, State};
+use weft_core::signal::Sent;
+use weft_core::turns::Turn;
 use weft_proto::SessionVerb;
 
 use super::agents::new_token;
-use super::{Answer, Out, Session, Wake};
+use super::{Answer, Out, Project, Session, Wake};
 use crate::agent::{self, Ask, Event, Models, Pick, Start, Terminal, What};
 use crate::harness::Harness;
 use crate::pane::Pane;
@@ -44,6 +46,46 @@ pub(super) struct Agent {
     kept: PathBuf,
     /// Whether its harness names a message as it takes it.
     signs_at_once: bool,
+    /// What its team's file says it runs on, until the person picks.
+    picks: Vec<Pick>,
+    /// The person has Weft say yes to what its agents ask to do.
+    turbo: bool,
+    /// What it said last, and whether what it says next goes on from it.
+    said: String,
+    goes_on: bool,
+    /// What its harness's hook last said of its goal.
+    goal_going: Option<bool>,
+}
+
+/// Who works where a team sees it: in a terminal, or with none.
+pub(super) struct Seat {
+    pub harness: String,
+    pub session: Option<String>,
+    pub running: bool,
+}
+
+impl Project {
+    /// Whether this harness runs a session with no terminal.
+    pub(super) fn headless(&self, harness: &str) -> bool {
+        self.harnesses.find(harness).is_some_and(|h| h.headless.is_some())
+    }
+
+    pub(super) fn seat(&self, pane: u32) -> Option<Seat> {
+        if let Some(a) = self.agents.iter().find(|a| a.pane == pane) {
+            let session = a.session.clone().filter(|_| a.begun);
+            return Some(Seat { harness: a.harness.clone(), session, running: a.here() });
+        }
+        let map = &self.panes.iter().find(|s| s.map.pane == pane)?.map;
+        let session = map.session.as_ref().map(|b| b.session.clone());
+        Some(Seat { harness: map.harness.clone(), session, running: map.running })
+    }
+
+    /// Whether this pane's token is this one.
+    pub(super) fn vouches(&self, pane: u32, token: &str) -> bool {
+        !token.is_empty()
+            && (self.agents.iter().any(|a| a.is(pane, token))
+                || self.panes.iter().any(|s| s.map.pane == pane && s.token == token))
+    }
 }
 
 enum Runs {
@@ -70,6 +112,8 @@ enum Next {
     /// Its size, in rows and columns.
     Terminal((u16, u16)),
     Nothing,
+    /// Gone from the project, but for what its inbox still holds.
+    Closed,
 }
 
 /// What became of an agent's process, told by its own thread.
@@ -110,6 +154,11 @@ impl Agent {
             queue: Queue::default(),
             kept: inboxes.join(format!("{}.json", new_token()?)),
             signs_at_once: false,
+            picks: Vec::new(),
+            turbo: false,
+            said: String::new(),
+            goes_on: false,
+            goal_going: None,
         })
     }
 
@@ -141,6 +190,23 @@ impl Agent {
     /// Whether it has a process, or will.
     pub(super) fn running(&self) -> bool {
         !matches!(self.runs, Runs::Ended | Runs::Untrusted)
+    }
+
+    /// Whether it runs, or stands at its harness's question about the folder.
+    pub(super) fn here(&self) -> bool {
+        !matches!(self.runs, Runs::Ended | Runs::Handing(Next::Nothing | Next::Closed))
+    }
+
+    /// Its turn, as a pane's is said: waiting when only its person can help.
+    pub(super) fn now(&self) -> Option<Turn> {
+        let stands = matches!(self.runs, Runs::Untrusted) || self.signed_out;
+        match self.turn {
+            _ if !self.here() => None,
+            _ if stands || !self.asks.is_empty() => Some(Turn::Waiting),
+            Some(true) => Some(Turn::Working),
+            Some(false) => Some(Turn::Ready),
+            None => None,
+        }
     }
 
     /// Whether this token is its own.
@@ -178,7 +244,7 @@ impl Agent {
             Runs::Headless { ready: false, .. } | Runs::Handing(Next::Headless) => "starting",
             Runs::Terminal { .. } => "terminal",
             Runs::Handing(Next::Terminal(_)) => "opening",
-            Runs::Handing(Next::Nothing) | Runs::Ended => "ended",
+            Runs::Handing(Next::Nothing | Next::Closed) | Runs::Ended => "ended",
         };
         json!({
             "pane": self.pane,
@@ -208,6 +274,9 @@ impl Agent {
                     *ready = true;
                 }
                 (self.signed_out, self.works) = (false, true);
+                if let Runs::Headless { process, .. } = &self.runs {
+                    self.picks.iter().for_each(|p| process.pick(p));
+                }
             }
             Event::Session(id) => self.holds(&id),
             Event::Asks(ask) => {
@@ -238,15 +307,23 @@ impl Agent {
             }
             Event::Arrived(id) => {
                 self.queue.arrived(&id);
+                self.goes_on = false;
                 return Some(json!({"arrived": id}));
             }
             Event::Refused(why) => return Some(json!({"refused": why})),
             Event::Words { text, child } => {
                 self.works_on(&child);
+                if child.is_none() {
+                    if !std::mem::replace(&mut self.goes_on, true) {
+                        self.said.clear();
+                    }
+                    self.said += &text;
+                }
                 return Some(json!({"words": text, "child": child}));
             }
             Event::Tool { id, name, input, child } => {
                 self.works_on(&child);
+                self.goes_on &= child.is_some();
                 return Some(json!({"tool": name, "id": id, "input": input, "child": child}));
             }
             Event::ToolEnded { id, ok, child } => {
@@ -254,6 +331,37 @@ impl Agent {
             }
         }
         None
+    }
+
+    /// What an event says to the team it works for, as a hook would.
+    fn to_team(&self, event: &Event) -> Option<(Sent, Option<String>)> {
+        let mut sent = Sent {
+            harness: self.harness.clone(),
+            session: self.session.clone().unwrap_or_default(),
+            goal_going: self.goal_going,
+            ..Default::default()
+        };
+        let mut said = None;
+        let state = match event {
+            Event::Arrived(id) => {
+                let m = self.queue.0.iter().find(|m| m.id == *id)?;
+                (sent.forward, sent.prompt) = (Some("prompt".into()), Some(m.text.clone()));
+                "working"
+            }
+            Event::Tool { child: None, .. } if self.turn != Some(true) => "working",
+            Event::Words { child: None, .. } if self.turn != Some(true) => "working",
+            Event::Asks(_) => "waiting",
+            Event::Ended(how) => {
+                said = Some(self.said.clone());
+                if let agent::End::Failed(why) = how {
+                    (sent.outcome, said) = (Some("failed".into()), Some(why.clone()));
+                }
+                "turn_ended"
+            }
+            _ => return None,
+        };
+        sent.state = Some(state.into());
+        Some((sent, said))
     }
 
     /// The agent itself works: a goal goes on by turns nobody prompted.
@@ -371,6 +479,7 @@ impl Session {
         }
         for (at, pane) in late {
             let _ = self.keep_and_tell(at, pane);
+            self.team_holds(at, pane);
         }
     }
 
@@ -393,47 +502,65 @@ impl Session {
         session: Option<String>,
         folder: Option<String>,
     ) -> Answer {
+        let folder = folder.map_or_else(|| self.projects[at].root.clone(), PathBuf::from);
+        match self.agent_start(at, harness, session, &folder, Vec::new()) {
+            Ok(pane) => Answer::Ok(json!({"pane": pane})),
+            Err(no) => no,
+        }
+    }
+
+    /// The same, for the person or for a team, on what `picks` say.
+    pub(super) fn agent_start(
+        &mut self,
+        at: usize,
+        harness: &str,
+        session: Option<String>,
+        folder: &Path,
+        picks: Vec<Pick>,
+    ) -> Result<u32, Answer> {
         let inboxes = Self::inboxes(&self.config);
         let project = &mut self.projects[at];
-        if project.harnesses.find(harness).is_none_or(|h| h.headless.is_none()) {
-            return Answer::No("no_headless", format!("{harness} runs no session by itself"));
+        if !project.headless(harness) {
+            return Err(Answer::No("no_headless", format!("{harness} runs no session by itself")));
         }
         if let Some(id) = &session {
             if !weft_core::sessions::is_id(id) {
-                return no("no_session", "that is no session's id");
+                return Err(no("no_session", "that is no session's id"));
             }
             let in_a_pane = project.panes.iter_mut().any(|s| {
                 let held = s.map.session.as_ref().is_some_and(|b| b.session == *id);
                 held && s.map.harness == harness && s.pane.running()
             });
             if in_a_pane {
-                return no("in_use", "that session runs in a pane");
+                return Err(no("in_use", "that session runs in a pane"));
             }
             let holds = |a: &&Agent| a.harness == harness && a.session.as_ref() == Some(id);
             if let Some(pane) = project.agents.iter().find(holds).map(|a| a.pane) {
                 self.resume(at, pane);
-                return Answer::Ok(json!({"pane": pane}));
+                return Ok(pane);
             }
         }
-        let folder = folder.map_or_else(|| project.root.clone(), PathBuf::from);
         if !folder.is_absolute() || !folder.is_dir() {
-            return Answer::No("no_folder", format!("there is no folder {}", folder.display()));
+            let why = format!("there is no folder {}", folder.display());
+            return Err(Answer::No("no_folder", why));
         }
-        let Some(agent) = Agent::new(project.next_pane, harness, folder, session, &inboxes) else {
-            return no("not_started", "the system gave no randomness for the agent's token");
+        let agent = Agent::new(project.next_pane, harness, folder.into(), session, &inboxes);
+        let Some(mut agent) = agent else {
+            return Err(no("not_started", "the system gave no randomness for the agent's token"));
         };
+        (agent.picks, agent.turbo) = (picks, project.turbo);
         let pane = agent.pane;
         project.next_pane += 1;
         project.agents.push(agent);
         self.acted_in(at);
         self.go(at, pane);
-        Answer::Ok(json!({"pane": pane}))
+        Ok(pane)
     }
 
     /// Start it again when it does not run: one still ending, once it is gone.
     fn resume(&mut self, at: usize, pane: u32) {
         if let Some(a) = self.agent(at, pane)
-            && matches!(a.runs, Runs::Handing(Next::Nothing))
+            && matches!(a.runs, Runs::Handing(Next::Nothing | Next::Closed))
         {
             (a.error, a.signed_out) = (None, false);
             a.runs = Runs::Handing(Next::Headless);
@@ -443,6 +570,18 @@ impl Session {
             (a.error, a.signed_out) = (None, false);
             self.go(at, pane);
         }
+    }
+
+    /// The same for a team: its agent, if it runs again.
+    pub(super) fn resume_agent(&mut self, at: usize, pane: u32) -> Option<u32> {
+        self.resume(at, pane);
+        self.projects[at].seat(pane)?.running.then_some(pane)
+    }
+
+    /// Why an agent's process ended, in its own words.
+    pub(super) fn last_error(&self, at: usize, pane: u32) -> String {
+        let a = self.projects[at].agents.iter().find(|a| a.pane == pane);
+        a.and_then(|a| a.error.clone()).unwrap_or_default()
     }
 
     /// Run it with no terminal, when its harness trusts the folder.
@@ -500,6 +639,10 @@ impl Session {
     fn hand_over(&mut self, at: usize, pane: u32, next: Next) {
         let tx = self.tx.clone();
         let Some(a) = self.agent(at, pane) else { return };
+        // In its terminal the person's own choice of model holds.
+        if matches!(next, Next::Terminal(_)) {
+            a.picks.clear();
+        }
         let process = std::mem::replace(&mut a.runs, Runs::Handing(next));
         a.run += 1;
         a.asks.clear();
@@ -511,6 +654,44 @@ impl Session {
             let _ = tx.send(Wake::Agent { project: at, pane, run, did: Did::Free });
         });
         let _ = self.keep_and_tell(at, pane);
+        self.team_holds(at, pane);
+    }
+
+    /// Take an agent away: its session ends, and stays to be gone on with.
+    pub(super) fn close_agent(&mut self, at: usize, pane: u32) {
+        match self.agent(at, pane).map(|a| &a.runs) {
+            Some(Runs::Headless { .. } | Runs::Terminal { .. }) => {
+                self.hand_over(at, pane, Next::Closed)
+            }
+            Some(Runs::Handing(_)) => {
+                let Some(a) = self.agent(at, pane) else { return };
+                a.runs = Runs::Handing(Next::Closed);
+                self.tell_agent(at, pane);
+            }
+            Some(Runs::Untrusted | Runs::Ended) => self.agent_closed(at, pane),
+            None => {}
+        }
+    }
+
+    /// Its team is stopped: nothing the team sent it is to go any more.
+    pub(super) fn team_gone(&mut self, at: usize, pane: u32) {
+        if let Some(a) = self.agent(at, pane) {
+            a.queue.0.retain(|m| !m.team);
+            let _ = self.keep_and_tell(at, pane);
+        }
+    }
+
+    /// It is gone from the project, unless its inbox holds something for the
+    /// person yet.
+    fn agent_closed(&mut self, at: usize, pane: u32) {
+        let Some(a) = self.agent(at, pane) else { return };
+        a.runs = Runs::Ended;
+        if !a.queue.0.is_empty() {
+            return self.tell_agent(at, pane);
+        }
+        self.projects[at].agents.retain(|a| a.pane != pane);
+        let state = json!({"pane": pane, "runs": "closed"});
+        self.clients.broadcast(at, &Out::Session { state });
     }
 
     fn open_terminal(&mut self, at: usize, pane: u32, size: (u16, u16)) {
@@ -548,6 +729,23 @@ impl Session {
             Did::Said(event) => {
                 let (before, queue) = (a.state(), a.queue.clone());
                 let ready = *event == Event::Ready;
+                if let Event::Asks(ask @ Ask { what: What::Permission { .. }, .. }) = &*event
+                    && a.turbo
+                    && let Runs::Headless { process, .. } = &a.runs
+                {
+                    return process.answer(ask, &agent::Answer::Allow);
+                }
+                let told = a.to_team(&event);
+                let arrived = match &*event {
+                    Event::Arrived(id) => Some(id.clone()),
+                    _ => None,
+                };
+                let works = matches!(
+                    *event,
+                    Event::Words { .. } | Event::Tool { .. } | Event::ToolEnded { .. }
+                );
+                let stopped = *event == Event::Ended(agent::End::Cancelled);
+                let gone = matches!(*event, Event::Gone(_));
                 let said = a.heard(*event);
                 let (changed, moved) = (a.state() != before, a.queue != queue);
                 if let Some(said) = said {
@@ -561,12 +759,34 @@ impl Session {
                 if ready {
                     self.hand_messages(at, pane);
                 }
+                if self.projects[at].weaves.is_empty() {
+                    return;
+                }
+                if let Some(id) = arrived {
+                    self.weave_step_received(at, &id, Ok(true));
+                }
+                if moved {
+                    self.team_holds(at, pane);
+                }
+                if works {
+                    self.pane_child_heard(at, pane);
+                }
+                if stopped {
+                    self.team_step_stopped(at, pane, "the person stopped its turn");
+                }
+                if let Some((sent, said)) = told {
+                    self.weave_heard(at, pane, &sent, said.as_deref());
+                }
+                if gone {
+                    self.weave_pane_exited(at, pane);
+                }
             }
             Did::Printed(seq, bytes) => self.clients.broadcast_output(at, pane, seq, bytes),
             Did::Left => self.hand_over(at, pane, Next::Headless),
             Did::Free => match a.runs {
                 Runs::Handing(Next::Headless) => self.go(at, pane),
                 Runs::Handing(Next::Terminal(size)) => self.open_terminal(at, pane, size),
+                Runs::Handing(Next::Closed) => self.agent_closed(at, pane),
                 _ => {
                     a.runs = Runs::Ended;
                     self.tell_agent(at, pane);
@@ -580,6 +800,9 @@ impl Session {
     pub(super) fn agent_signalled(&mut self, at: usize, pane: u32, sent: &weft_core::signal::Sent) {
         let Some(a) = self.agent(at, pane) else { return };
         let own = sent.harness == a.harness && sent.child.is_none();
+        if own {
+            a.goal_going = sent.goal_going.or(a.goal_going);
+        }
         if !own || !matches!(a.runs, Runs::Terminal { .. }) {
             return;
         }
@@ -645,7 +868,10 @@ impl Session {
         };
         match verb {
             SessionVerb::Resume => self.resume(at, pane),
-            SessionVerb::End if a.running() => self.hand_over(at, pane, Next::Nothing),
+            SessionVerb::End if a.running() => {
+                self.hand_over(at, pane, Next::Nothing);
+                self.team_step_stopped(at, pane, "the person ended its session");
+            }
             SessionVerb::End => {}
             SessionVerb::Terminal { .. } if away => {
                 return no("at_the_machine", "the app's terminal opens at the machine only");
@@ -662,7 +888,10 @@ impl Session {
                 Runs::Terminal { .. } => return turn_runs(),
                 _ => {}
             },
-            SessionVerb::Prompt { text } => return self.prompt(at, pane, text),
+            SessionVerb::Prompt { text } => {
+                self.weave_typed_in(at, pane);
+                return self.prompt(at, pane, text, false);
+            }
             SessionVerb::Inbox { id, act } => return self.in_inbox(at, pane, &id, &act),
             SessionVerb::Answer { ask, allow, picked } => {
                 let Runs::Headless { process, .. } = &a.runs else { return no_process() };
@@ -685,6 +914,7 @@ impl Session {
             }
             SessionVerb::Pick { model, effort } => {
                 let Runs::Headless { process, ready: true } = &a.runs else { return no_process() };
+                a.picks.clear();
                 let picks = [model.map(Pick::Model), effort.map(Pick::Effort)];
                 picks.into_iter().flatten().for_each(|p| process.pick(&p));
             }
@@ -694,22 +924,64 @@ impl Session {
 
     /// Queue a message and hand it over, also during a turn. One for a session
     /// that takes none now is in its inbox; one that does not run has none.
-    fn prompt(&mut self, at: usize, pane: u32, text: String) -> Answer {
+    fn prompt(&mut self, at: usize, pane: u32, text: String, team: bool) -> Answer {
         let Some(id) = new_id() else {
             return no("failed", "the system gave no randomness for the message's id");
         };
+        if self.agent(at, pane).is_none_or(|a| !a.running()) {
+            return no_process();
+        }
+        match self.send_to(at, pane, (id.clone(), text), team) {
+            Ok(()) => Answer::Ok(json!({"id": id})),
+            Err(e) => Answer::No("not_kept", format!("the message cannot be kept: {e}")),
+        }
+    }
+
+    /// The same for what Weft itself sends, such as a team's step: to one
+    /// that takes nothing now, it is in the inbox.
+    pub(super) fn send_to(
+        &mut self,
+        at: usize,
+        pane: u32,
+        (id, text): (String, String),
+        team: bool,
+    ) -> std::io::Result<()> {
         let root = self.projects[at].root.clone();
-        let Some(a) = self.agent(at, pane).filter(|a| a.running()) else { return no_process() };
-        a.queue.add(id.clone(), text, now_millis());
+        let Some(a) = self.agent(at, pane) else { return Ok(()) };
+        a.queue.add(id.clone(), text, team, now_millis());
         if !matches!(a.runs, Runs::Headless { .. } | Runs::Handing(Next::Headless)) {
             a.queue.held(now_millis());
         }
         if let Err(e) = a.keep(&root) {
             a.queue.arrived(&id);
-            return Answer::No("not_kept", format!("the message cannot be kept: {e}"));
+            return Err(e);
         }
         self.hand_messages(at, pane);
-        Answer::Ok(json!({"id": id}))
+        self.team_holds(at, pane);
+        Ok(())
+    }
+
+    /// How a message of this agent's stands while it is in its inbox.
+    pub(super) fn held_as(&self, at: usize, pane: u32, id: &str) -> Option<&'static str> {
+        let a = self.projects[at].agents.iter().find(|a| a.pane == pane)?;
+        match a.queue.0.iter().find(|m| m.id == id)?.state {
+            State::NotSent => Some("not_sent"),
+            State::Unconfirmed => Some("unconfirmed"),
+            _ => None,
+        }
+    }
+
+    /// The messages in this agent's inbox, by their ids.
+    pub(super) fn inbox_of(&self, at: usize, pane: u32) -> Vec<String> {
+        let a = self.projects[at].agents.iter().find(|a| a.pane == pane);
+        let held = a.into_iter().flat_map(|a| &a.queue.0).filter(|m| m.in_inbox());
+        held.map(|m| m.id.clone()).collect()
+    }
+
+    /// The agent whose inbox holds this message.
+    pub(super) fn holder_of(&self, at: usize, id: &str) -> Option<u32> {
+        let holds = |a: &&Agent| a.queue.0.iter().any(|m| m.id == id);
+        self.projects[at].agents.iter().find(holds).map(|a| a.pane)
     }
 
     /// The person's own act on a message in the inbox.
@@ -723,9 +995,16 @@ impl Session {
         };
         match act {
             // Sent again, it is another message: an id is used once.
-            "send" => self.prompt(at, pane, m.text),
+            "send" => {
+                let sent = self.prompt(at, pane, m.text, m.team);
+                if let Answer::Ok(new) = &sent {
+                    self.team_sent_again(at, pane, id, new["id"].as_str().unwrap_or_default());
+                }
+                sent
+            }
             "edit" | "delete" => {
                 let _ = self.keep_and_tell(at, pane);
+                self.team_took_back(at, pane, id);
                 Answer::Ok(json!({"text": m.text}))
             }
             _ => {

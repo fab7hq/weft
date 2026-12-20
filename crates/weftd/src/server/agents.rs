@@ -702,6 +702,9 @@ impl Session {
 
     /// One pane's state, read now.
     pub(super) fn pane_state(&mut self, at: usize, pane: u32) -> Option<Turn> {
+        if let Some(a) = self.projects[at].agents.iter().find(|a| a.pane == pane) {
+            return a.now();
+        }
         let i = self.projects[at].index_of(pane)?;
         self.states_of(at).get(i).copied().flatten()
     }
@@ -709,10 +712,14 @@ impl Session {
     /// What says `pane` may be typed into: its harness's own word, its state
     /// with Sense's reading, and whether it asks its person.
     pub(super) fn signs(&mut self, at: usize, pane: u32) -> super::typing::Signs {
+        let ok = |t| crate::turns::may_type(t).is_ok();
+        if let Some(a) = self.projects[at].agents.iter().find(|a| a.pane == pane) {
+            let (now, asking) = (a.now(), a.now() == Some(Turn::Waiting));
+            return super::typing::Signs { hook: ok(now), read: ok(now), asking };
+        }
         let Some(i) = self.projects[at].index_of(pane) else { return Default::default() };
         let hook = self.hook_states(at).get(i).copied().flatten();
         let read = self.states_of(at).get(i).copied().flatten();
-        let ok = |t| crate::turns::may_type(t).is_ok();
         let asking = read == Some(Turn::Waiting);
         super::typing::Signs { hook: ok(hook), read: ok(read), asking }
     }
@@ -723,7 +730,7 @@ impl Session {
     /// so the list is all a client needs to be told.
     pub(super) fn close(&mut self, project: usize, pane: u32) {
         let Some(p) = self.projects.get_mut(project) else { return };
-        let Some(index) = p.index_of(pane) else { return };
+        let Some(index) = p.index_of(pane) else { return self.close_agent(project, pane) };
         let mut slot = p.panes.remove(index);
         // Its harness's shared server serves other sessions: it stays.
         let harness = p.harnesses.find(&slot.map.harness);
@@ -911,6 +918,7 @@ impl Session {
                     let root = self.projects[at].root.clone();
                     self.write_receipt(&root, &sent);
                     self.tell_agents(at);
+                    self.team_signalled(at, pane, sent);
                     return;
                 }
                 let found = self.projects.iter().position(|p| {

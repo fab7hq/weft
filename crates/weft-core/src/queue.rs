@@ -28,6 +28,9 @@ pub struct Message {
     /// When it last changed state, in milliseconds.
     pub at: i64,
     pub state: State,
+    /// Weft's own, for a team: gone when the team is stopped.
+    #[serde(default)]
+    pub team: bool,
 }
 
 impl Message {
@@ -60,8 +63,8 @@ const SIGN_WITHIN: i64 = 30_000;
 pub struct Queue(pub Vec<Message>);
 
 impl Queue {
-    pub fn add(&mut self, id: String, text: String, now: i64) {
-        self.0.push(Message { id, text, at: now, state: State::Waiting });
+    pub fn add(&mut self, id: String, text: String, team: bool, now: i64) {
+        self.0.push(Message { id, text, at: now, state: State::Waiting, team });
     }
 
     /// The next message to hand over, which counts as handed over from now on:
@@ -117,8 +120,8 @@ mod tests {
 
     fn two() -> Queue {
         let mut q = Queue::default();
-        q.add("a".into(), "one".into(), 0);
-        q.add("b".into(), "two".into(), 0);
+        q.add("a".into(), "one".into(), false, 0);
+        q.add("b".into(), "two".into(), false, 0);
         q
     }
 

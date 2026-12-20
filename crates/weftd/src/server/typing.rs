@@ -373,6 +373,9 @@ impl Session {
     /// person's, and a harness at work queues what is typed into it. Into an
     /// agent Weft types into on its own, it goes as [`ReadyWait`] lets it.
     pub(super) fn type_it(&mut self, project: usize, w: Waiting, when: Typing) {
+        if self.projects[project].agents.iter().any(|a| a.pane == w.pane) {
+            return self.send_whole(project, w);
+        }
         // A pane Weft opens to type into: its opening goes on until it took it.
         if let Some(opened) = self.projects[project].slot(w.pane).and_then(|s| s.opened.as_mut()) {
             opened.types = true;
@@ -387,6 +390,17 @@ impl Session {
         }
         self.projects[project].starting.push(Starting { w, wait });
         self.type_what_started(project);
+    }
+
+    /// Hand a send of Weft's own to an agent with no terminal: its queue
+    /// takes it whatever the agent is at.
+    fn send_whole(&mut self, project: usize, w: Waiting) {
+        let text = String::from_utf8_lossy(&w.payload).into_owned();
+        if let Err(e) = self.send_to(project, w.pane, (w.id.clone(), text), true) {
+            let why = format!("not sent, as it cannot be kept: {e}");
+            eprintln!("weft: a message to an agent is {why}");
+            self.weave_step_received(project, &w.id, Err(why));
+        }
     }
 
     /// What each pane shows while it opens, or of what its agent never took;
@@ -434,6 +448,9 @@ impl Session {
     }
 
     pub(super) fn type_now(&mut self, project: usize, w: Waiting) {
+        if self.projects[project].agents.iter().any(|a| a.pane == w.pane) {
+            return self.send_whole(project, w);
+        }
         self.type_sent(project, w, false)
     }
 
