@@ -1143,9 +1143,9 @@ impl WeftDesktopApp {
                     let _ = self.save_state();
                 }
             }
-            (Then::SignIn { harness }, answer) => {
+            (Then::SignIn, answer) => {
                 if let Some(c) = self.link_mut(root) {
-                    c.signed_in(&harness);
+                    c.signed_in();
                 }
                 if let Err(why) = answer {
                     self.fail(why);
@@ -1580,12 +1580,13 @@ impl WeftDesktopApp {
     }
 
     /// The terminal that takes the keyboard: a login that shows, else the tab
-    /// in front.
+    /// in front, and none while a page covers it.
     fn terminal_in_front(&self) -> Option<(PathBuf, u32)> {
-        match self.signing_in() {
-            Some((root, pane)) => Some((root.to_path_buf(), pane.id)),
-            None => self.active_tab().map(|t| (t.project, t.pane)),
+        if let Some((root, pane)) = self.signing_in() {
+            return Some((root.to_path_buf(), pane.id));
         }
+        let shown = self.active_sheet.is_none() || self.eval_in_front().is_some();
+        self.active_tab().filter(|_| shown).map(|t| (t.project, t.pane))
     }
 
     /// The terminal of the tab in front of the focused pane group.

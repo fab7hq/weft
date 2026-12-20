@@ -9,7 +9,7 @@ use weft_proto::{Call, Event, SessionVerb};
 
 use super::tests::{Wire, pumped, wired_app};
 use super::*;
-use crate::action::{Action, BarAct, Focus, FootMenu, PaneAct, SessionAct};
+use crate::action::{Action, BarAct, Focus, FootMenu, PaneAct, SessionAct, SheetAct};
 use crate::eval_dialog::EvalMenu;
 use crate::gpui::Element;
 
@@ -704,9 +704,22 @@ fn an_agent_signed_out_is_signed_in_with_its_app_s_login_under_settings() {
         .any(|(_, c)| c == Call::Input { pane: weft_proto::SIGN_IN, bytes: b"1234\r".to_vec() });
     assert!(typed);
 
-    // It is over: the terminal goes, and Back is the agent with its draft.
+    // An older login's end is not this one's.
+    app.dispatch(SheetAct::SignIn("claude".into()));
+    let (newer, _) = login_asked(&mut wire).unwrap();
     wire.answer(id, json!({}));
+    wire.event(Event::Turbo { on: true });
+    pumped(&mut app, |a| a.clients[0].turbo);
+    assert!(app.signing_in().is_some());
+
+    // It is over: the terminal goes, what is typed then goes to no agent
+    // behind the page, and Back is the agent with its draft.
+    wire.answer(newer, json!({}));
     pumped(&mut app, |a| a.signing_in().is_none());
+    wire.calls();
+    app.send_active_pane_input(b"5678\r");
+    let typed = wire.calls().into_iter().any(|(_, c)| matches!(c, Call::Input { .. }));
+    assert!(!typed, "typed into a terminal nobody sees");
     assert!(app.render().find_layer("docked terminal").is_none());
     app.dispatch(act(&app.render(), "settings back"));
     assert_eq!(app.message_field().text(), "my draft");
@@ -716,7 +729,7 @@ fn an_agent_signed_out_is_signed_in_with_its_app_s_login_under_settings() {
 fn leaving_settings_or_close_ends_the_login() {
     for close in ["btn Close sign-in", "settings back"] {
         let (_tmp, mut app, mut wire) = talking(at_rest());
-        app.dispatch(crate::action::SheetAct::SignIn("codex".into()));
+        app.dispatch(SheetAct::SignIn("codex".into()));
         assert!(login_asked(&mut wire).is_some());
         app.dispatch(act(&app.render(), close));
         let ended = wire.calls().into_iter();

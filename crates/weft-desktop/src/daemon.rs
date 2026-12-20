@@ -271,9 +271,7 @@ pub enum Then {
         session: Option<String>,
     },
     /// An app's own login, until it is over.
-    SignIn {
-        harness: String,
-    },
+    SignIn,
     /// A pane's conversation, read again.
     Conversation {
         pane: u32,
@@ -1741,7 +1739,7 @@ impl ProjectClient {
             path: String::new(),
         };
         self.told.remove(&SIGN_IN);
-        self.tell(call, Then::SignIn { harness: harness.to_string() })?;
+        self.tell(call, Then::SignIn)?;
         self.sign_in = Some(PaneView::new(SIGN_IN, harness.to_string(), String::new()));
         Ok(())
     }
@@ -1753,9 +1751,11 @@ impl ProjectClient {
         self.tell(call, Then::Refusal).map(|_| ())
     }
 
-    /// `harness`'s login is over.
-    pub fn signed_in(&mut self, harness: &str) {
-        self.sign_in = self.sign_in.take().filter(|p| p.harness != harness);
+    /// A login is over: the one that shows, unless a newer one took its place.
+    pub fn signed_in(&mut self) {
+        if !self.owes_any(|then| *then == Then::SignIn) {
+            self.sign_in = None;
+        }
     }
 
     pub fn remote_act(&mut self, act: Value) -> Result<()> {
