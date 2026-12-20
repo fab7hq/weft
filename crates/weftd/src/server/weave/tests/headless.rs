@@ -475,8 +475,10 @@ fn an_item_is_reviewed_by_what_it_is_for_and_sealed_until_it_goes_on() {
         not_done: false,
     };
     assert_eq!(d.lead_verb(lead, ready(&item)).unwrap()["state"], "ready");
-    let files = d.review(&unit)["review"]["files"].clone();
-    assert_eq!(files[0]["path"], "made.txt", "{files}");
+    let review = d.review(&unit)["review"].clone();
+    assert_eq!(review["files"][0]["path"], "made.txt", "{review}");
+    // With auto_eval off, what is ready is the person's to review.
+    assert_eq!((&review["open"], &review["completed"]), (&Value::Null, &Value::Null));
 
     let eval = d.eval(&unit, "q1").unwrap();
     let asked = d.read_by(&eval, "messages");
