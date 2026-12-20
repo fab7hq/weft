@@ -319,7 +319,7 @@ fn weft() -> PathBuf {
 }
 
 /// Every element of a tree, depth first.
-fn every(el: &Element) -> Vec<&Element> {
+pub(super) fn every(el: &Element) -> Vec<&Element> {
     let mut out = vec![el];
     for c in &el.children {
         out.extend(every(c));

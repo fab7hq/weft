@@ -3063,6 +3063,42 @@ mod tests {
         }
     }
 
+    /// A session whose model, messages, inbox and question have names longer
+    /// than their place: each stays inside the window, and so do its buttons.
+    #[test]
+    fn long_names_and_words_stay_inside_their_session() {
+        windowed(|cx| {
+            let (_tmp, shared, _view, mut wire, cx) = opened_view(cx);
+            for (asks, places) in [
+                (
+                    false,
+                    &[
+                        "composer",
+                        "inbox message",
+                        "msg you",
+                        "Back to the message field",
+                        "Model",
+                        "Send",
+                    ][..],
+                ),
+                (true, &["request", "request options"][..]),
+            ] {
+                {
+                    let mut g = shared.lock().unwrap();
+                    crate::app::session_tests::long_words(&mut g.app, &mut wire, asks);
+                    g.dirty = true;
+                }
+                for place in places {
+                    let at = laid_out(cx, place);
+                    assert!(
+                        at.left() >= px(0.0) && at.right() <= px(960.0),
+                        "{place} {at:?} inside the window"
+                    );
+                }
+            }
+        });
+    }
+
     /// The Seal's review with answers longer than their column: each wraps
     /// beside its question, never over it.
     #[test]

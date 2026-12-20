@@ -24,7 +24,7 @@ mod keyboard_tests;
 #[path = "progress/tests.rs"]
 mod progress_tests;
 #[cfg(test)]
-mod session_tests;
+pub(crate) mod session_tests;
 #[cfg(test)]
 #[path = "skip/tests.rs"]
 mod skip_tests;

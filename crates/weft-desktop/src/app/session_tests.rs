@@ -271,6 +271,63 @@ fn the_terminal_stands_in_place_of_the_line_and_the_field() {
     assert!(app.render().find_layer("composer").unwrap().all_text().contains("a draft"));
 }
 
+/// An agent in front whose every name and word is longer than its place.
+pub(crate) fn long_words(app: &mut WeftDesktopApp, wire: &mut Wire, asks: bool) {
+    let word = "a-name-with-no-space-in-it-".repeat(12);
+    let questions = json!([{"text": word, "many": false,
+                            "options": [{"label": word, "about": word}]}]);
+    let state = with(json!({
+        "model": word, "models": [{"id": word, "name": word}],
+        "asks": if asks { json!([{"id": 1, "child": null, "questions": questions}]) } else { json!([]) },
+        "inbox": [{"id": "a", "text": word, "at": 1_700_000_000_000_i64, "state": "not_sent"}]}));
+    told(app, wire, state);
+    app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 7 });
+    app.settle();
+    let said = |id: &str, kind: Kind, tool: Option<&str>| Item {
+        command: None,
+        id: id.into(),
+        kind,
+        at: None,
+        text: Some(word.clone()),
+        tool: tool.map(str::to_string),
+        arg: tool.map(|_| word.clone()),
+        call: None,
+        failed: None,
+        refs: vec![],
+        mentions: vec![],
+    };
+    let items = vec![said("1:0", Kind::Person, None), said("2:0", Kind::Agent, None)];
+    app.conversations.insert((weft(), 7), items);
+    app.message_field().set_text(&word);
+    if !asks {
+        does(app, SessionAct::Menu(FootMenu::Inbox));
+    }
+}
+
+#[test]
+fn one_terminal_is_shown_and_moving_to_another_pane_leaves_it_as_it_is() {
+    let (_tmp, mut app, mut wire) = talking(with(json!({"runs": "terminal"})));
+    let other = with(json!({"pane": 8, "harness": "codex", "session": "s8", "runs": "terminal"}));
+    wire.event(Event::Session { state: other });
+    pumped(&mut app, |a| a.clients[0].agent(8).is_some());
+    app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 8 });
+    app.dispatch(PaneAct::SplitRight(0));
+    app.settle();
+    wire.calls();
+    let drawn = |app: &mut WeftDesktopApp| {
+        let tree = app.render();
+        let all = super::tests::every(&tree);
+        let heads = all.iter().filter(|e| e.layer_name.as_deref() == Some("terminal head"));
+        heads.map(|e| e.all_text()).collect::<Vec<_>>()
+    };
+    assert_eq!(drawn(&mut app), ["codex weft"]);
+    app.dispatch(PaneAct::Focus(0));
+    assert_eq!(drawn(&mut app), ["claude weft"]);
+    let sent = wire.calls().into_iter().map(|(_, c)| c);
+    let wrote = |c: &Call| matches!(c, Call::Session { .. } | Call::Input { .. });
+    assert_eq!(sent.filter(wrote).count(), 0, "neither is ended or written to");
+}
+
 /// A size given while the terminal still opened reached no terminal.
 #[test]
 fn a_terminal_that_has_opened_is_told_its_size() {
