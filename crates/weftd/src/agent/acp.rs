@@ -68,8 +68,12 @@ impl Acp {
     fn answered(&mut self, message: &Value) -> Heard {
         let call = message["id"].as_u64().unwrap_or_default();
         if let Some(at) = self.prompts.iter().position(|p| p.call == call) {
-            self.prompts.remove(at);
+            let prompt = self.prompts.remove(at);
             let mut events = signed_out(message);
+            // Its answer says that it was taken, where nothing said so before.
+            if message.get("result").is_some() && !prompt.arrived {
+                events.push(Event::Arrived(prompt.id));
+            }
             events.extend(self.ended(end(message)));
             return Heard { events, send: Vec::new() };
         }
@@ -302,6 +306,11 @@ impl Protocol for Acp {
             (Some(_), None) => self.arrived(message),
             (None, _) => self.answered(message),
         }
+    }
+
+    /// The protocol itself answers a prompt when its turn is over.
+    fn signs_at_once(&self) -> bool {
+        self.how.queue.is_some()
     }
 
     fn prompt(&mut self, id: &str, text: &str) -> Vec<Value> {

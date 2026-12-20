@@ -170,6 +170,11 @@ pub trait Protocol: Send {
     fn hear(&mut self, message: &Value) -> Heard;
     /// `id` is Weft's own for this prompt, a UUID; [`Event::Arrived`] names it.
     fn prompt(&mut self, id: &str, text: &str) -> Vec<Value>;
+    /// Whether the harness names a prompt as it takes it, not only once it is
+    /// done with it.
+    fn signs_at_once(&self) -> bool {
+        true
+    }
     /// End the turn that runs; nothing when none does.
     fn cancel(&mut self) -> Vec<Value>;
     fn answer(&mut self, ask: &Ask, answer: &Answer) -> Value;

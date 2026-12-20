@@ -142,7 +142,8 @@ fn a_prompt_streams_its_words_and_its_command_to_the_end_of_the_turn() {
 }
 
 /// One prompt, then three more, the last two sent during the second's turn:
-/// the harness says it holds each, and is at rest twice.
+/// the harness says it holds each, Antigravity by its answer alone, and is at
+/// rest twice.
 #[test]
 fn prompts_sent_during_a_turn_arrive_and_the_turn_ends_once_all_are_answered() {
     for harness in FOUR {
@@ -153,8 +154,7 @@ fn prompts_sent_during_a_turn_arrive_and_the_turn_ends_once_all_are_answered() {
             .collect();
         arrived.sort_unstable();
         arrived.dedup();
-        // Antigravity names none until the session is loaded again.
-        assert_eq!(arrived.len(), if harness == "antigravity" { 0 } else { 4 }, "{harness}");
+        assert_eq!(arrived.len(), 4, "{harness}");
         assert_eq!(count(&told(&events), "arrived"), arrived.len(), "{harness}: each once");
         let told = told(&events);
         assert_eq!(count(&told, "ended Done"), 2, "{harness}: {told:#?}");

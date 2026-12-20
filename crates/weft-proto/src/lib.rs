@@ -258,6 +258,12 @@ pub enum SessionVerb {
     Prompt {
         text: String,
     },
+    /// Something for a message in the inbox: `send` it now, `edit` it, which
+    /// takes it out and answers its `text`, or `delete` it.
+    Inbox {
+        id: String,
+        act: String,
+    },
     /// Answer the request `ask`: allow it or not, or for each of its
     /// questions the options picked.
     Answer {
@@ -293,6 +299,7 @@ impl SessionVerb {
             SessionVerb::Answer { ask, allow, picked } => {
                 json!({"verb": "answer", "ask": ask, "allow": allow, "picked": picked})
             }
+            SessionVerb::Inbox { id, act } => json!({"verb": "inbox", "id": id, "act": act}),
             SessionVerb::Cancel => json!({"verb": "cancel"}),
             SessionVerb::Pick { model, effort } => {
                 json!({"verb": "pick", "model": model, "effort": effort})
@@ -316,6 +323,7 @@ impl SessionVerb {
                 allow: p.get("allow")?.as_bool()?,
                 picked: serde_json::from_value(p.get("picked")?.clone()).ok()?,
             },
+            "inbox" => SessionVerb::Inbox { id: s("id")?, act: s("act")? },
             "cancel" => SessionVerb::Cancel,
             "pick" => SessionVerb::Pick { model: s("model"), effort: s("effort") },
             "terminal" => {
@@ -1561,6 +1569,10 @@ mod tests {
                 },
             },
             Call::Session { pane: 3, verb: SessionVerb::Cancel },
+            Call::Session {
+                pane: 3,
+                verb: SessionVerb::Inbox { id: "m1".into(), act: "edit".into() },
+            },
             Call::Session {
                 pane: 3,
                 verb: SessionVerb::Pick { model: None, effort: Some("low".into()) },

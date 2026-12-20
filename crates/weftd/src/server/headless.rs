@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use weft_core::queue::{Kept, Message, Queue, State};
 use weft_proto::SessionVerb;
 
 use super::agents::new_token;
@@ -13,6 +14,7 @@ use super::{Answer, Out, Session, Wake};
 use crate::agent::{self, Ask, Event, Models, Pick, Start, Terminal, What};
 use crate::harness::Harness;
 use crate::pane::Pane;
+use crate::turns::now_millis;
 
 pub(super) struct Agent {
     pub pane: u32,
@@ -37,6 +39,11 @@ pub(super) struct Agent {
     signed_out: bool,
     hooks: usize,
     error: Option<String>,
+    /// Its messages that did not arrive yet, and the file they are kept in.
+    queue: Queue,
+    kept: PathBuf,
+    /// Whether its harness names a message as it takes it.
+    signs_at_once: bool,
 }
 
 enum Runs {
@@ -76,7 +83,13 @@ pub(super) enum Did {
 }
 
 impl Agent {
-    fn new(pane: u32, harness: &str, folder: PathBuf, session: Option<String>) -> Option<Self> {
+    fn new(
+        pane: u32,
+        harness: &str,
+        folder: PathBuf,
+        session: Option<String>,
+        inboxes: &Path,
+    ) -> Option<Self> {
         Some(Agent {
             pane,
             harness: harness.into(),
@@ -94,7 +107,35 @@ impl Agent {
             signed_out: false,
             hooks: 0,
             error: None,
+            queue: Queue::default(),
+            kept: inboxes.join(format!("{}.json", new_token()?)),
+            signs_at_once: false,
         })
+    }
+
+    /// Keep its messages as they stand, or nothing when there are none.
+    fn keep(&self, project: &Path) -> std::io::Result<()> {
+        if self.queue.0.is_empty() {
+            return match std::fs::remove_file(&self.kept) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+        }
+        let kept = Kept {
+            project: project.into(),
+            harness: self.harness.clone(),
+            folder: self.folder.clone(),
+            session: self.session.clone().filter(|_| self.begun),
+            messages: self.queue.clone(),
+        };
+        crate::state::write_atomic(&self.kept, &serde_json::to_string(&kept)?)
+    }
+
+    /// What its messages came to, now that its process takes none or is gone.
+    fn stops_taking(&mut self) {
+        let now = now_millis();
+        self.queue.held(now);
+        self.queue.unsigned(now);
     }
 
     /// Whether it has a process, or will.
@@ -154,6 +195,8 @@ impl Agent {
             "signed_out": self.signed_out,
             "hooks_to_review": self.hooks,
             "error": self.error,
+            "sending": self.queue.0.iter().filter(|m| !m.in_inbox()).collect::<Vec<_>>(),
+            "inbox": self.queue.0.iter().filter(|m| m.in_inbox()).collect::<Vec<_>>(),
         })
     }
 
@@ -174,6 +217,10 @@ impl Agent {
             Event::Ended(how) => {
                 self.turn = Some(false);
                 self.asks.clear();
+                // One that names each as it takes it may still do so.
+                if !self.signs_at_once {
+                    self.queue.unsigned(now_millis());
+                }
                 self.error = match how {
                     agent::End::Failed(why) => Some(why),
                     _ => None,
@@ -186,9 +233,13 @@ impl Agent {
                 self.runs = Runs::Ended;
                 self.turn = Some(false);
                 self.asks.clear();
+                self.stops_taking();
                 self.error = Some(why);
             }
-            Event::Arrived(id) => return Some(json!({"arrived": id})),
+            Event::Arrived(id) => {
+                self.queue.arrived(&id);
+                return Some(json!({"arrived": id}));
+            }
             Event::Refused(why) => return Some(json!({"refused": why})),
             Event::Words { text, child } => {
                 self.works_on(&child);
@@ -248,6 +299,81 @@ impl Session {
         config.with_file_name("agents")
     }
 
+    fn inboxes(config: &Path) -> PathBuf {
+        config.with_file_name("inboxes")
+    }
+
+    /// The agents of this project whose messages an earlier weftd left here:
+    /// they do not run, and nothing is sent by itself.
+    pub(super) fn read_inboxes(&mut self, at: usize) {
+        let dir = Self::inboxes(&self.config);
+        let project = &mut self.projects[at];
+        for file in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let Ok(kept) = serde_json::from_str::<Kept>(&text) else { continue };
+            if kept.project != project.root || project.harnesses.find(&kept.harness).is_none() {
+                continue;
+            }
+            let pane = project.next_pane;
+            let agent = Agent::new(pane, &kept.harness, kept.folder, kept.session, &dir);
+            let Some(mut agent) = agent else { continue };
+            (agent.queue, agent.kept) = (kept.messages, file);
+            agent.stops_taking();
+            project.next_pane += 1;
+            project.agents.push(agent);
+        }
+    }
+
+    /// Keep an agent's messages as they stand, and say how it stands.
+    fn keep_and_tell(&mut self, at: usize, pane: u32) -> std::io::Result<()> {
+        let root = self.projects[at].root.clone();
+        let kept = self.agent(at, pane).map_or(Ok(()), |a| a.keep(&root));
+        if let Err(e) = &kept {
+            eprintln!("weft: an agent's messages are not kept: {e}");
+        }
+        self.tell_agent(at, pane);
+        kept
+    }
+
+    /// Hand over what waits, each message kept as handed over first.
+    fn hand_messages(&mut self, at: usize, pane: u32) {
+        let root = self.projects[at].root.clone();
+        while let Some(a) = self.agent(at, pane)
+            && let Runs::Headless { ready: true, .. } = a.runs
+            && let Some(m) = a.queue.next(now_millis())
+        {
+            // A command alone may leave nothing in the session.
+            a.begun |= !m.text.starts_with('/');
+            if let Err(e) = a.keep(&root) {
+                eprintln!("weft: a message is not sent, as it cannot be kept: {e}");
+                a.queue.arrived(&m.id);
+                a.queue.0.push(Message { state: State::NotSent, ..m });
+                continue;
+            }
+            let Runs::Headless { process, .. } = &a.runs else { return };
+            process.prompt(&m.id, &m.text);
+            a.turn = Some(true);
+            let said = json!({"prompt": m.text, "id": m.id});
+            self.clients.broadcast(at, &Out::Said { pane, said });
+        }
+        self.tell_agent(at, pane);
+    }
+
+    /// Messages that should have given a sign by now.
+    pub(super) fn overdue(&mut self) {
+        let now = now_millis();
+        let mut late = Vec::new();
+        for (at, p) in self.projects.iter_mut().enumerate().filter(|(_, p)| !p.closed) {
+            for a in p.agents.iter_mut().filter(|a| a.signs_at_once && a.queue.overdue(now)) {
+                a.queue.unsigned(now);
+                late.push((at, a.pane));
+            }
+        }
+        for (at, pane) in late {
+            let _ = self.keep_and_tell(at, pane);
+        }
+    }
+
     fn agent(&mut self, at: usize, pane: u32) -> Option<&mut Agent> {
         self.projects.get_mut(at)?.agents.iter_mut().find(|a| a.pane == pane)
     }
@@ -267,6 +393,7 @@ impl Session {
         session: Option<String>,
         folder: Option<String>,
     ) -> Answer {
+        let inboxes = Self::inboxes(&self.config);
         let project = &mut self.projects[at];
         if project.harnesses.find(harness).is_none_or(|h| h.headless.is_none()) {
             return Answer::No("no_headless", format!("{harness} runs no session by itself"));
@@ -292,7 +419,7 @@ impl Session {
         if !folder.is_absolute() || !folder.is_dir() {
             return Answer::No("no_folder", format!("there is no folder {}", folder.display()));
         }
-        let Some(agent) = Agent::new(project.next_pane, harness, folder, session) else {
+        let Some(agent) = Agent::new(project.next_pane, harness, folder, session, &inboxes) else {
             return no("not_started", "the system gave no randomness for the agent's token");
         };
         let pane = agent.pane;
@@ -332,6 +459,7 @@ impl Session {
             let mark = new_token().unwrap_or_else(|| a.token[..16].into());
             match agent::Session::start(&h, start, &mark, &kept) {
                 Ok((process, events)) => {
+                    a.signs_at_once = process.signs_at_once();
                     let run = a.run;
                     std::thread::spawn(move || {
                         for event in events {
@@ -375,13 +503,14 @@ impl Session {
         let process = std::mem::replace(&mut a.runs, Runs::Handing(next));
         a.run += 1;
         a.asks.clear();
+        a.stops_taking();
         let run = a.run;
         std::thread::spawn(move || {
             // Dropped, each ends with all it started.
             drop(process);
             let _ = tx.send(Wake::Agent { project: at, pane, run, did: Did::Free });
         });
-        self.tell_agent(at, pane);
+        let _ = self.keep_and_tell(at, pane);
     }
 
     fn open_terminal(&mut self, at: usize, pane: u32, size: (u16, u16)) {
@@ -417,14 +546,20 @@ impl Session {
         let Some(a) = self.agent(at, pane).filter(|a| a.run == run) else { return };
         match did {
             Did::Said(event) => {
-                let before = a.state();
+                let (before, queue) = (a.state(), a.queue.clone());
+                let ready = *event == Event::Ready;
                 let said = a.heard(*event);
-                let changed = a.state() != before;
+                let (changed, moved) = (a.state() != before, a.queue != queue);
                 if let Some(said) = said {
                     self.clients.broadcast(at, &Out::Said { pane, said });
                 }
-                if changed {
+                if moved {
+                    let _ = self.keep_and_tell(at, pane);
+                } else if changed {
                     self.tell_agent(at, pane);
+                }
+                if ready {
+                    self.hand_messages(at, pane);
                 }
             }
             Did::Printed(seq, bytes) => self.clients.broadcast_output(at, pane, seq, bytes),
@@ -527,7 +662,8 @@ impl Session {
                 Runs::Terminal { .. } => return turn_runs(),
                 _ => {}
             },
-            SessionVerb::Prompt { text } => return self.prompt(at, pane, &text),
+            SessionVerb::Prompt { text } => return self.prompt(at, pane, text),
+            SessionVerb::Inbox { id, act } => return self.in_inbox(at, pane, &id, &act),
             SessionVerb::Answer { ask, allow, picked } => {
                 let Runs::Headless { process, .. } = &a.runs else { return no_process() };
                 let Some(found) = a.asks.iter().position(|(id, _)| *id == ask) else {
@@ -556,19 +692,47 @@ impl Session {
         Answer::nothing()
     }
 
-    fn prompt(&mut self, at: usize, pane: u32, text: &str) -> Answer {
-        let Some(a) = self.agent(at, pane) else { return no_process() };
-        let Runs::Headless { process, ready: true } = &a.runs else { return no_process() };
+    /// Queue a message and hand it over, also during a turn. One for a session
+    /// that takes none now is in its inbox; one that does not run has none.
+    fn prompt(&mut self, at: usize, pane: u32, text: String) -> Answer {
         let Some(id) = new_id() else {
             return no("failed", "the system gave no randomness for the message's id");
         };
-        process.prompt(&id, text);
-        a.turn = Some(true);
-        // A command alone may leave nothing in the session.
-        a.begun |= !text.starts_with('/');
-        self.clients.broadcast(at, &Out::Said { pane, said: json!({"prompt": text, "id": id}) });
-        self.tell_agent(at, pane);
+        let root = self.projects[at].root.clone();
+        let Some(a) = self.agent(at, pane).filter(|a| a.running()) else { return no_process() };
+        a.queue.add(id.clone(), text, now_millis());
+        if !matches!(a.runs, Runs::Headless { .. } | Runs::Handing(Next::Headless)) {
+            a.queue.held(now_millis());
+        }
+        if let Err(e) = a.keep(&root) {
+            a.queue.arrived(&id);
+            return Answer::No("not_kept", format!("the message cannot be kept: {e}"));
+        }
+        self.hand_messages(at, pane);
         Answer::Ok(json!({"id": id}))
+    }
+
+    /// The person's own act on a message in the inbox.
+    fn in_inbox(&mut self, at: usize, pane: u32, id: &str, act: &str) -> Answer {
+        let Some(a) = self.agent(at, pane) else { return no_process() };
+        if act == "send" && !a.running() {
+            return no_process();
+        }
+        let Some(m) = a.queue.take(id) else {
+            return no("no_message", "that message is not in the inbox any more");
+        };
+        match act {
+            // Sent again, it is another message: an id is used once.
+            "send" => self.prompt(at, pane, m.text),
+            "edit" | "delete" => {
+                let _ = self.keep_and_tell(at, pane);
+                Answer::Ok(json!({"text": m.text}))
+            }
+            _ => {
+                a.queue.0.push(m);
+                no("no_act", "a message is sent, edited or deleted")
+            }
+        }
     }
 }
 
@@ -617,6 +781,7 @@ while read -r line; do
       echo '{"id":"q1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"title":"rm","rawInput":{"command":"rm it"}},"options":[{"optionId":"y","kind":"allow_once"},{"optionId":"n","kind":"reject_once"}]}}' ;;
     *'"q1"'*) echo "answered $line" >> log; echo "{\"id\":$(cat prompt),\"result\":{\"stopReason\":\"end_turn\"}}" ;;
     *stay*) ;;
+    *die*) exit ;;
     *'"session/cancel"'*) ;;
     *'"session/prompt"'*)
       echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"hi"}}}}'
@@ -629,12 +794,30 @@ echo "headless ends" >> log
     struct Bench {
         dir: tempfile::TempDir,
         root: PathBuf,
+        h: Harness,
+        daemon: std::thread::JoinHandle<()>,
         writer: UnixStream,
         lines: Lines<UnixStream>,
         calls: u64,
         /// The last state told of the agent, and what it said.
         state: Value,
         said: Vec<Value>,
+    }
+
+    fn serve(dir: &Path, h: Harness) -> (std::thread::JoinHandle<()>, UnixStream) {
+        let (sock, config) = (dir.join("s"), dir.join("weft/config.toml"));
+        let at = sock.clone();
+        let daemon = std::thread::spawn(move || {
+            Session::serve_with(&at, &config, Some(Harnesses(vec![h]))).unwrap();
+        });
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Ok(stream) = UnixStream::connect(&sock) {
+                return (daemon, stream);
+            }
+            assert!(Instant::now() < until, "no daemon");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     impl Bench {
@@ -653,23 +836,11 @@ echo "headless ends" >> log
             let h = Harness::of("app", &table).unwrap();
             // SAFETY: nextest runs each test in a process of its own.
             unsafe { std::env::set_var(h.config_env.as_ref().unwrap(), dir.path()) };
-            let (sock, config) = (dir.path().join("s"), dir.path().join("weft/config.toml"));
             std::fs::create_dir_all(dir.path().join("weft")).unwrap();
-            let at = sock.clone();
-            std::thread::spawn(move || {
-                Session::serve_with(&at, &config, Some(Harnesses(vec![h]))).unwrap();
-            });
-            let until = Instant::now() + Duration::from_secs(20);
-            let writer = loop {
-                match UnixStream::connect(&sock) {
-                    Ok(s) => break s,
-                    Err(_) => assert!(Instant::now() < until, "no daemon"),
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            };
+            let (daemon, writer) = serve(dir.path(), h.clone());
             let lines = Lines::new(writer.try_clone().unwrap());
             let (state, said) = (Value::Null, Vec::new());
-            let mut b = Bench { dir, root, writer, lines, calls: 0, state, said };
+            let mut b = Bench { dir, root, h, daemon, writer, lines, calls: 0, state, said };
             if trusted {
                 b.trust();
             }
@@ -710,6 +881,34 @@ echo "headless ends" >> log
                 _ => {}
             }
             line
+        }
+
+        /// The daemon stops and another one starts, and the project is opened
+        /// in it: what its answer says of the first agent.
+        fn restart(mut self) -> (Self, Value) {
+            self.call(Call::Shutdown).unwrap();
+            self.daemon.join().unwrap();
+            (self.daemon, self.writer) = serve(self.dir.path(), self.h.clone());
+            self.lines = Lines::new(self.writer.try_clone().unwrap());
+            self.call(Call::Hello { client: "weft-desktop".into(), protocol: PROTOCOL }).unwrap();
+            let path = self.root.display().to_string();
+            let opened = self.call(Call::Open { path, rows: 24, cols: 80, raw: true }).unwrap();
+            (self, opened["sessions"][0].clone())
+        }
+
+        /// Each message in the inbox, and why it is there.
+        fn inbox(&self) -> Vec<(String, String)> {
+            let text = |v: &Value| v.as_str().unwrap().to_string();
+            let all = self.state["inbox"].as_array().unwrap();
+            all.iter().map(|m| (text(&m["text"]), text(&m["state"]))).collect()
+        }
+
+        fn first(&self) -> String {
+            self.state["inbox"][0]["id"].as_str().unwrap().into()
+        }
+
+        fn act(&mut self, id: &str, act: &str) -> Result<Value, String> {
+            self.verb(SessionVerb::Inbox { id: id.into(), act: act.into() })
         }
 
         fn start(&mut self, session: Option<&str>) -> u32 {
@@ -844,11 +1043,8 @@ echo "headless ends" >> log
         b.until("headless", Some(false));
         b.terminal();
         b.until("terminal", Some(false));
-        assert_eq!(
-            b.verb(SessionVerb::Prompt { text: "x".into() }),
-            Err("not_running".into()),
-            "nothing is sent to it there"
-        );
+        b.say("not now");
+        assert_eq!(b.inbox(), [("not now".into(), "not_sent".into())]);
         b.types("a word");
         b.logs("typed a word");
         // Its hooks tell its turns: it is not taken back during one.
@@ -859,6 +1055,7 @@ echo "headless ends" >> log
         b.until("terminal", Some(false));
         b.verb(SessionVerb::Back).unwrap();
         b.until("headless", Some(false));
+        assert_eq!(b.inbox().len(), 1, "nothing is sent from the inbox by itself");
         let log: Vec<_> = b.log().into_iter().filter(|l| !l.starts_with("typed")).collect();
         assert_eq!(
             log,
@@ -898,5 +1095,54 @@ echo "headless ends" >> log
         assert_eq!(b.start(Some("s1")), pane);
         b.until("headless", Some(false));
         assert_eq!(b.log(), ["headless", "loads", "headless ends", "headless", "loads"]);
+    }
+
+    #[test]
+    fn a_message_goes_at_its_sign_and_one_without_a_sign_is_the_persons() {
+        let mut b = Bench::new(true);
+        b.start(None);
+        // Said before the app takes prompts, it waits for that.
+        b.say("hello");
+        b.until("headless", Some(true));
+        b.until("headless", Some(false));
+        assert_eq!((&b.state["sending"], &b.state["inbox"]), (&json!([]), &json!([])));
+
+        b.say("die now");
+        b.until("ended", Some(false));
+        assert_eq!(b.inbox(), [("die now".into(), "unconfirmed".into())]);
+        let id = b.first();
+        assert_eq!(b.act(&id, "send"), Err("not_running".into()));
+        assert_eq!(b.verb(SessionVerb::Prompt { text: "x".into() }), Err("not_running".into()));
+        // It goes on with the session, and the message stays the person's.
+        b.verb(SessionVerb::Resume).unwrap();
+        b.until("headless", Some(false));
+        assert_eq!(b.inbox().len(), 1);
+        assert_eq!(b.act(&id, "edit").unwrap()["text"], "die now");
+        assert_eq!(b.state["inbox"], json!([]));
+        assert_eq!(b.act(&id, "send"), Err("no_message".into()));
+        let said = b.said.iter().filter(|s| s["prompt"] == "die now").count();
+        assert_eq!(said, 1, "handed over once");
+    }
+
+    #[test]
+    fn the_inbox_outlives_the_daemon_and_is_sent_only_by_the_person() {
+        let mut b = Bench::new(true);
+        b.start(None);
+        b.until("headless", Some(false));
+        b.say("hello");
+        b.until("headless", Some(true));
+        b.until("headless", Some(false));
+        b.say("stay with me");
+        b.until("headless", Some(true));
+        let (mut b, agent) = b.restart();
+        assert_eq!((&agent["runs"], &agent["session"]), (&json!("ended"), &json!("s1")));
+        assert_eq!(agent["inbox"][0]["state"], "unconfirmed");
+        b.start(Some("s1"));
+        b.until("headless", Some(false));
+        assert_eq!(b.inbox().len(), 1);
+        let id = b.first();
+        b.act(&id, "delete").unwrap();
+        let (_, agent) = b.restart();
+        assert_eq!(agent, Value::Null, "nothing of it is kept any more");
     }
 }

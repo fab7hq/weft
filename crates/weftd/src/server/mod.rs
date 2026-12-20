@@ -1418,6 +1418,7 @@ impl Session {
                 Wake::Tick => {
                     self.follow_the_record();
                     self.trusted_now();
+                    self.overdue();
                     self.update_when_idle();
                 }
                 Wake::Sensed { root, pane, text, reading } => {
@@ -2956,6 +2957,7 @@ impl Session {
                 self.write_map(at);
                 self.write_projects();
                 self.read_weaves(at);
+                self.read_inboxes(at);
                 at
             }
         }

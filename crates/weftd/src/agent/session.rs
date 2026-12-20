@@ -108,6 +108,11 @@ impl Session {
         self.send(messages);
     }
 
+    /// Whether the harness names a prompt as it takes it.
+    pub fn signs_at_once(&self) -> bool {
+        self.protocol.lock().expect("protocol").signs_at_once()
+    }
+
     /// End the turn that runs.
     pub fn cancel(&self) {
         let messages = self.protocol.lock().expect("protocol").cancel();
@@ -292,6 +297,7 @@ echo 'out of luck' >&2"#;
         let (session, events, _dir) = started(turn, "talks");
         session.prompt("p1", "hello");
         assert_eq!(next(&events), Event::Words { text: "hi".into(), child: None });
+        assert_eq!(next(&events), Event::Arrived("p1".into()), "by its answer");
         assert_eq!(next(&events), Event::Ended(End::Done));
         assert_eq!(next(&events), Event::Gone("out of luck".into()));
     }
