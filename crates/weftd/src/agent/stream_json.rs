@@ -1,14 +1,17 @@
-//! Claude Code's `stream-json`: a line each way, and control requests beside
-//! the conversation.
+//! `stream-json`: a line each way, and control requests beside the
+//! conversation.
 
 use serde_json::{Map, Value, json};
+
+use weft_core::headless::Headless;
 
 use super::{
     Answer, Ask, End, Event, Heard, Protocol, Start, What, cannot_show, list, picked, questions,
     text,
 };
 
-pub struct Claude {
+pub struct StreamJson {
+    how: Headless,
     /// The session's id, once it is known.
     session: Option<String>,
     /// Control requests sent so far.
@@ -20,9 +23,9 @@ pub struct Claude {
 /// The first control request: its answer says the harness takes prompts.
 const INITIALIZE: &str = "r1";
 
-impl Claude {
-    pub fn new(start: Start) -> Self {
-        Claude { session: start.resume, asked: 0, prompts: Vec::new() }
+impl StreamJson {
+    pub fn new(how: Headless, start: Start) -> Self {
+        StreamJson { how, session: start.resume, asked: 0, prompts: Vec::new() }
     }
 
     fn control(&mut self, request: Value) -> Value {
@@ -38,7 +41,7 @@ impl Claude {
         (response["request_id"] == INITIALIZE).then_some(Event::Ready)
     }
 
-    fn asks(message: &Value) -> Heard {
+    fn asks(&self, message: &Value) -> Heard {
         let request = &message["request"];
         if request["subtype"] != "can_use_tool" {
             let (id, asked) = (&message["request_id"], text(&request["subtype"]));
@@ -49,7 +52,9 @@ impl Claude {
             };
         }
         let what = match request["tool_name"].as_str().unwrap_or_default() {
-            "AskUserQuestion" => What::Questions(questions(&request["input"]["questions"])),
+            tool if self.how.question.as_deref() == Some(tool) => {
+                What::Questions(questions(&request["input"]["questions"]))
+            }
             tool => What::Permission { tool: tool.into(), input: request["input"].clone() },
         };
         Event::Asks(Ask {
@@ -105,7 +110,7 @@ impl Claude {
     }
 }
 
-impl Protocol for Claude {
+impl Protocol for StreamJson {
     fn open(&mut self) -> Vec<Value> {
         vec![self.control(json!({"subtype": "initialize", "hooks": null}))]
     }
@@ -122,7 +127,7 @@ impl Protocol for Claude {
         match message["type"].as_str().unwrap_or_default() {
             "control_response" => events.extend(Self::controlled(&message["response"])),
             "control_request" => {
-                let asked = Self::asks(message);
+                let asked = self.asks(message);
                 events.extend(asked.events);
                 send.extend(asked.send);
             }

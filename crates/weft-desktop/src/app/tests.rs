@@ -143,6 +143,8 @@ fn sample_harnesses() -> Harnesses {
         server_args: Vec::new(),
         session_env: None,
         window_title: None,
+        trust: None,
+        headless: None,
         conversation: None,
         eval: None,
     };

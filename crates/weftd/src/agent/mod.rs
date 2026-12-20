@@ -1,19 +1,20 @@
 //! One agent session with no terminal: start it, prompt it, hear it, answer
 //! it, cancel it. A harness speaks one of three protocols, each an adapter of
 //! its own in this folder that turns its messages into [`Event`]s and back.
-//! An adapter only translates; it reads and writes nothing. Nothing above
-//! this module knows which protocol runs.
+//! An adapter only translates; it reads and writes nothing. What only one harness says
+//! in its protocol is in its harness file's `[headless]`. Nothing above this
+//! module knows which protocol runs.
 
 mod acp;
-mod claude;
-mod codex;
+mod app_server;
 mod left;
 mod session;
+mod stream_json;
 
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
-use weft_core::headless::Speaks;
+use weft_core::headless::{Headless, Speaks};
 
 pub use session::Session;
 
@@ -135,11 +136,11 @@ pub trait Protocol: Send {
     fn answer(&mut self, ask: &Ask, answer: &Answer) -> Value;
 }
 
-pub fn protocol(speaks: Speaks, start: Start) -> Box<dyn Protocol> {
-    match speaks {
-        Speaks::StreamJson => Box::new(claude::Claude::new(start)),
-        Speaks::AppServer => Box::new(codex::Codex::new(start)),
-        Speaks::Acp => Box::new(acp::Acp::new(start)),
+pub fn protocol(how: &Headless, start: Start) -> Box<dyn Protocol> {
+    match how.speaks {
+        Speaks::StreamJson => Box::new(stream_json::StreamJson::new(how.clone(), start)),
+        Speaks::AppServer => Box::new(app_server::AppServer::new(start)),
+        Speaks::Acp => Box::new(acp::Acp::new(how.clone(), start)),
     }
 }
 

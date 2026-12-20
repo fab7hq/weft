@@ -1,4 +1,4 @@
-//! Codex's app server: JSON-RPC, one thread for the session.
+//! An app server: JSON-RPC, one thread for the session.
 
 use std::collections::HashMap;
 
@@ -9,7 +9,7 @@ use super::{
     questions, text,
 };
 
-pub struct Codex {
+pub struct AppServer {
     start: Start,
     thread: Option<String>,
     turn: Option<String>,
@@ -22,9 +22,9 @@ pub struct Codex {
 const INITIALIZE: u64 = 1;
 const THREAD: u64 = 2;
 
-impl Codex {
+impl AppServer {
     pub fn new(start: Start) -> Self {
-        Codex { start, thread: None, turn: None, changes: HashMap::new(), calls: 0 }
+        AppServer { start, thread: None, turn: None, changes: HashMap::new(), calls: 0 }
     }
 
     fn call(&mut self, method: &str, params: Value) -> Value {
@@ -154,7 +154,7 @@ fn told_of(item: &Value, starts: bool, child: Option<String>) -> Option<Event> {
     }
 }
 
-impl Protocol for Codex {
+impl Protocol for AppServer {
     fn open(&mut self) -> Vec<Value> {
         let hello = json!({"clientInfo": client(), "capabilities": {"experimentalApi": true}});
         vec![self.call("initialize", hello)]

@@ -3,12 +3,15 @@
 
 use serde_json::{Map, Value, json};
 
+use weft_core::headless::Headless;
+
 use super::{
     Answer, Ask, End, Event, Heard, Protocol, Question, Start, What, client, list, not_shown,
     picked, questions, text,
 };
 
 pub struct Acp {
+    how: Headless,
     start: Start,
     session: Option<String>,
     calls: u64,
@@ -28,8 +31,8 @@ const INITIALIZE: u64 = 1;
 const SESSION: u64 = 2;
 
 impl Acp {
-    pub fn new(start: Start) -> Self {
-        Acp { start, session: None, calls: 0, prompts: Vec::new() }
+    pub fn new(how: Headless, start: Start) -> Self {
+        Acp { how, start, session: None, calls: 0, prompts: Vec::new() }
     }
 
     fn call(&mut self, method: &str, params: Value) -> Value {
@@ -71,9 +74,9 @@ impl Acp {
         }
     }
 
-    /// Antigravity ends a prompt's request as soon as another one comes, its
-    /// turn still running; Grok Build goes on with the next. Neither is at
-    /// rest until the last one is answered.
+    /// Some end a prompt's request as soon as another one comes, its turn still
+    /// running; others go on with the next. None is at rest until the last one
+    /// is answered.
     fn ended(&self, end: End) -> Option<Event> {
         let rests = self.prompts.is_empty() || matches!(end, End::Failed(_));
         rests.then_some(Event::Ended(end))
@@ -82,10 +85,10 @@ impl Acp {
     /// The subagent a message is about: another session than this one, or a
     /// call whose id holds the subagent's own before it.
     fn child(&self, params: &Value) -> Option<String> {
-        let call = &params["toolCall"];
-        let named = call["_meta"]["x.ai/requestingSessionId"].as_str();
+        let named = self.how.child.as_ref().and_then(|at| params.pointer(at)?.as_str());
         let of = named.or(params["sessionId"].as_str()).map(str::to_string);
-        let id = call["toolCallId"].as_str().or(params["update"]["toolCallId"].as_str());
+        let id =
+            params["toolCall"]["toolCallId"].as_str().or(params["update"]["toolCallId"].as_str());
         of.filter(|of| self.session.as_ref() != Some(of))
             .or_else(|| id?.split_once(':').map(|(child, _)| child.to_string()))
     }
@@ -100,19 +103,25 @@ impl Acp {
             "elicitation/create" if params["mode"] == "form" => {
                 What::Questions(fields(params).iter().map(|(_, q)| form(q)).collect())
             }
-            "_x.ai/ask_user_question" => What::Questions(questions(&params["questions"])),
+            method if self.how.question.as_deref() == Some(method) => {
+                What::Questions(questions(&params["questions"]))
+            }
             method => return not_shown(message, method),
         };
         let child = self.child(params);
         Event::Asks(Ask { id: message["id"].clone(), child, what, raw: params.clone() }).into()
     }
 
-    /// Grok Build says which prompts it holds, by their text alone, the ends
-    /// trimmed: the first of those sent that each can be.
-    fn arrived(&mut self, queue: &Value) -> Heard {
-        let held = list(&queue["entries"]).iter().map(|e| &e["text"]);
+    /// The harness names the prompts it holds by their text alone, the ends
+    /// trimmed: each is the first of those sent that it can be.
+    fn arrived(&mut self, message: &Value) -> Heard {
+        let Some(queue) = self.how.queue.as_ref().filter(|q| message["method"] == *q.method) else {
+            return Heard::default();
+        };
+        let params = &message["params"];
+        let waiting = list(&params[&queue.waiting]).iter().map(|e| &e["text"]);
         let mut events = Vec::new();
-        let texts = held.chain([&queue["runningText"]]).filter_map(Value::as_str);
+        let texts = waiting.chain([&params[&queue.running]]).filter_map(Value::as_str);
         let mut left: Vec<&str> = texts.map(str::trim).collect();
         for prompt in &mut self.prompts {
             let Some(at) = left.iter().position(|t| *t == prompt.text.trim()) else { continue };
@@ -207,8 +216,7 @@ impl Protocol for Acp {
                 let params = &message["params"];
                 update(&params["update"], self.child(params)).into()
             }
-            (Some("_x.ai/queue/changed"), None) => self.arrived(&message["params"]),
-            (Some(_), None) => Heard::default(),
+            (Some(_), None) => self.arrived(message),
             (None, _) => self.answered(message),
         }
     }

@@ -1,0 +1,69 @@
+//! One agent session by hand or by a script, for HostLab: a command a line in,
+//! an event a line out. Nothing of Weft's own state is read or written.
+//!
+//!   agent_session <harness file> asks <folder>
+//!   agent_session <harness file> run <folder> <mark> [session]
+//!
+//! Commands: `prompt <text>`, `cancel`, `allow`, `deny`, `pick <option>`, `end`.
+
+use std::collections::VecDeque;
+use std::io::BufRead;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use weftd::agent::{Answer, Ask, Event, Session, Start};
+use weftd::harness::Harness;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [file, op, folder, rest @ ..] = &args[..] else { panic!("see the top of this file") };
+    let h = harness(Path::new(file));
+    match op.as_str() {
+        "asks" => println!("{}", weftd::trust::asks(&h, Path::new(folder))),
+        _ => run(&h, folder, &rest[0], rest.get(1).cloned()),
+    }
+}
+
+fn harness(file: &Path) -> Harness {
+    let text = std::fs::read_to_string(file).expect("the harness file");
+    let table: toml::Table = text.parse().expect("toml");
+    let id = file.file_stem().and_then(|s| s.to_str()).expect("its name");
+    Harness::of(id, &serde_json::to_value(table).expect("json")).expect("a harness")
+}
+
+fn run(h: &Harness, folder: &str, mark: &str, resume: Option<String>) {
+    let start = Start { folder: folder.into(), resume };
+    let (mut session, events) = Session::start(h, start, mark).expect("a session");
+    let asks: Arc<Mutex<VecDeque<Ask>>> = Arc::default();
+    let standing = asks.clone();
+    std::thread::spawn(move || {
+        for event in events {
+            println!("{event:?}");
+            if let Event::Asks(ask) = event {
+                standing.lock().expect("asks").push_back(ask);
+            }
+        }
+    });
+    let answer = |session: &Session, answer: Answer| {
+        if let Some(ask) = asks.lock().expect("asks").pop_front() {
+            session.answer(&ask, &answer);
+        }
+    };
+    // A harness takes no prompt whose id the session already holds.
+    let began = std::time::UNIX_EPOCH.elapsed().expect("a clock").as_millis();
+    let mut sent = 0;
+    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+        match line.split_once(' ').unwrap_or((&line, "")) {
+            ("prompt", text) => {
+                sent += 1;
+                session.prompt(&format!("{sent:08}-0000-4000-8000-{began:012x}"), text);
+            }
+            ("cancel", _) => session.cancel(),
+            ("allow", _) => answer(&session, Answer::Allow),
+            ("deny", _) => answer(&session, Answer::Deny),
+            ("pick", option) => answer(&session, Answer::Picked(vec![vec![option.into()]])),
+            _ => break,
+        }
+    }
+    session.end();
+}

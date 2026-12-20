@@ -194,7 +194,9 @@ fn weft_names_no_harness_in_what_it_ships_or_runs() {
 /// What a harness's own stream says, from its fixture harness file: the
 /// socket, the methods it is greeted with and read by, and the arguments
 /// that mark its shared server. A harness's stream is an adapter,
-/// and the adapter is data.
+/// and the adapter is data. An agent's own session speaks one of three
+/// protocols, whose words are code in `weftd/src/agent`: a harness is named
+/// there no more than anywhere else.
 fn stream_words() -> Vec<String> {
     let dir = root().join("crates/weft-core/tests/fixtures/harnesses");
     let mut out = Vec::new();
@@ -231,7 +233,8 @@ fn stream_words() -> Vec<String> {
 fn no_harness_stream_is_in_wefts_code() {
     let words = stream_words();
     let mut found = Vec::new();
-    for (path, text) in files(WEFT) {
+    let protocols = root().join("crates/weftd/src/agent");
+    for (path, text) in files(WEFT).into_iter().filter(|(p, _)| !p.starts_with(&protocols)) {
         for (n, line) in lines(&path, &text, true) {
             for w in words.iter().filter(|w| line.contains(w.as_str())) {
                 found.push(format!("{}:{n} names {w}: {}", path.display(), line.trim()));

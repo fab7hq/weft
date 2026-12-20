@@ -8,12 +8,13 @@ use serde_json::{Value, json};
 
 use super::*;
 
-const FOUR: [(&str, Speaks); 4] = [
-    ("claude-code", Speaks::StreamJson),
-    ("codex", Speaks::AppServer),
-    ("grok", Speaks::Acp),
-    ("antigravity", Speaks::Acp),
-];
+const FOUR: [&str; 4] = ["claude-code", "codex", "grok", "antigravity"];
+
+/// The harness's protocol, as its own harness file declares it.
+fn speaking(harness: &str, folder: PathBuf) -> Box<dyn Protocol> {
+    let how = &weft_core::harness::fixture::file(harness)["headless"];
+    protocol(&Headless::of(how).expect("its [headless]"), Start { folder, resume: None })
+}
 
 fn recording(harness: &str, op: &str) -> Vec<Value> {
     let root = env!("CARGO_MANIFEST_DIR");
@@ -35,13 +36,13 @@ fn sent(mut v: Value) -> Value {
 /// Plays a recording: what the harness said goes in, and what was sent to it
 /// then must be what the adapter sends now. `answers` are the person's, in
 /// order. Returns every event.
-fn play(harness: &str, speaks: Speaks, op: &str, answers: Vec<Answer>) -> Vec<Event> {
+fn play(harness: &str, op: &str, answers: Vec<Answer>) -> Vec<Event> {
     let lines = recording(harness, op);
     let folder = match &lines.iter().find(|l| l["v"]["params"]["cwd"].is_string()) {
         Some(l) => l["v"]["params"]["cwd"].as_str().unwrap().into(),
         None => PathBuf::new(),
     };
-    let mut p = protocol(speaks, Start { folder, resume: None });
+    let mut p = speaking(harness, folder);
     let mut out: VecDeque<Value> = p.open().into();
     let mut answers: VecDeque<Answer> = answers.into();
     let (mut events, mut open, mut prompts) = (Vec::new(), VecDeque::new(), 0);
@@ -117,8 +118,8 @@ fn count(told: &[String], line: &str) -> usize {
 
 #[test]
 fn a_prompt_streams_its_words_and_its_command_to_the_end_of_the_turn() {
-    for (harness, speaks) in FOUR {
-        let told = told(&play(harness, speaks, "stream", op_answers("stream")));
+    for harness in FOUR {
+        let told = told(&play(harness, "stream", op_answers("stream")));
         assert_eq!(count(&told, "ready"), 1, "{harness}: {told:#?}");
         assert!(count(&told, "session") >= 1, "{harness}: {told:#?}");
         let at = |start: &str| told.iter().position(|t| t.starts_with(start));
@@ -133,8 +134,8 @@ fn a_prompt_streams_its_words_and_its_command_to_the_end_of_the_turn() {
 /// the harness says it holds each, and is at rest twice.
 #[test]
 fn prompts_sent_during_a_turn_arrive_and_the_turn_ends_once_all_are_answered() {
-    for (harness, speaks) in FOUR {
-        let events = play(harness, speaks, "arrival", Vec::new());
+    for harness in FOUR {
+        let events = play(harness, "arrival", Vec::new());
         let mut arrived: Vec<&str> = events
             .iter()
             .filter_map(|e| if let Event::Arrived(id) = e { Some(id.as_str()) } else { None })
@@ -161,8 +162,8 @@ fn op_answers(op: &str) -> Vec<Answer> {
 
 #[test]
 fn a_command_waits_for_its_yes_and_a_no_stops_only_that_one() {
-    for (harness, speaks) in FOUR {
-        let told = told(&play(harness, speaks, "permission", op_answers("permission")));
+    for harness in FOUR {
+        let told = told(&play(harness, "permission", op_answers("permission")));
         assert_eq!(count(&told, "asks"), 3, "{harness}: {told:#?}");
         let ended = told.iter().filter(|t| t.starts_with("ended")).collect::<Vec<_>>();
         // Grok Build ends the turn on a no.
@@ -173,8 +174,8 @@ fn a_command_waits_for_its_yes_and_a_no_stops_only_that_one() {
 
 #[test]
 fn a_question_comes_with_its_options_and_the_one_picked_goes_back() {
-    for (harness, speaks) in FOUR {
-        let told = told(&play(harness, speaks, "question", op_answers("question")));
+    for harness in FOUR {
+        let told = told(&play(harness, "question", op_answers("question")));
         let asked = "asks Which colour should the page use?: Teal/Amber";
         assert_eq!(count(&told, asked), 1, "{harness}: {told:#?}");
     }
@@ -182,8 +183,8 @@ fn a_question_comes_with_its_options_and_the_one_picked_goes_back() {
 
 #[test]
 fn a_cancelled_turn_ends_as_cancelled_and_the_next_one_runs() {
-    for (harness, speaks) in FOUR {
-        let told = told(&play(harness, speaks, "interrupt", op_answers("interrupt")));
+    for harness in FOUR {
+        let told = told(&play(harness, "interrupt", op_answers("interrupt")));
         let ended = told.iter().filter(|t| t.starts_with("ended")).collect::<Vec<_>>();
         assert_eq!(ended, ["ended Done", "ended Cancelled", "ended Done"], "{harness}: {told:#?}");
     }
@@ -191,8 +192,8 @@ fn a_cancelled_turn_ends_as_cancelled_and_the_next_one_runs() {
 
 #[test]
 fn what_a_subagent_does_is_told_apart_and_its_request_says_so() {
-    for (harness, speaks) in FOUR {
-        let told = told(&play(harness, speaks, "team", op_answers("team")));
+    for harness in FOUR {
+        let told = told(&play(harness, "team", op_answers("team")));
         assert_eq!(count(&told, "child asks"), 1, "{harness}: {told:#?}");
         assert!(count(&told, "child runs") >= 1, "{harness}: {told:#?}");
         assert!(told.iter().any(|t| t.contains("says: LEAD HEARD")), "{harness}: {told:#?}");
@@ -201,7 +202,7 @@ fn what_a_subagent_does_is_told_apart_and_its_request_says_so() {
 
 /// Codex, its thread open, then told each of `messages`.
 fn codex(messages: &[Value]) -> Heard {
-    let mut codex = protocol(Speaks::AppServer, Start { folder: "/w".into(), resume: None });
+    let mut codex = speaking("codex", "/w".into());
     codex.hear(&json!({"id": 2, "result": {"thread": {"id": "t"}}}));
     messages.iter().map(|m| codex.hear(m)).last().unwrap()
 }
@@ -244,8 +245,8 @@ fn a_codex_change_to_files_is_shown_or_declined() {
 
 #[test]
 fn a_request_weft_has_no_screen_for_is_answered_at_once() {
-    for (harness, speaks) in FOUR {
-        let mut p = protocol(speaks, Start { folder: "/w".into(), resume: None });
+    for harness in FOUR {
+        let mut p = speaking(harness, "/w".into());
         let ask = json!({"type": "control_request", "request_id": "9", "id": 9,
             "method": "some/new/request", "request": {"subtype": "something_new"}, "params": {}});
         let heard = p.hear(&ask);

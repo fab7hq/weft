@@ -555,27 +555,30 @@ fn under(pid: u32, spare: &[String]) -> Vec<u32> {
     found
 }
 
+/// [`end_now`], off the caller's thread.
+fn end(pids: Vec<u32>) {
+    if !pids.is_empty() {
+        std::thread::spawn(move || end_now(&pids));
+    }
+}
+
 /// Tell each process to hang up, then kill those still there after
-/// [`GRACE`], off the caller's thread.
-pub(crate) fn end(pids: Vec<u32>) {
-    if pids.is_empty() {
-        return;
-    }
-    for &p in &pids {
-        // SAFETY: a signal to a process id; no memory is touched.
-        unsafe { libc::kill(p as libc::pid_t, libc::SIGHUP) };
-    }
-    std::thread::spawn(move || {
-        std::thread::sleep(GRACE);
-        for p in pids {
-            // SAFETY: as above; signal 0 only asks whether it is there.
-            unsafe {
-                if libc::kill(p as libc::pid_t, 0) == 0 {
-                    libc::kill(p as libc::pid_t, libc::SIGKILL);
-                }
-            }
+/// [`GRACE`]. Back once they are gone.
+pub(crate) fn end_now(pids: &[u32]) {
+    let signal = |p: u32, signal| {
+        // SAFETY: a signal to a process id; no memory is touched. Signal 0
+        // only asks whether it is there.
+        unsafe { libc::kill(p as libc::pid_t, signal) == 0 }
+    };
+    for with in [libc::SIGHUP, libc::SIGKILL] {
+        for &p in pids {
+            signal(p, with);
         }
-    });
+        let told = std::time::Instant::now();
+        while told.elapsed() < GRACE && pids.iter().any(|&p| signal(p, 0)) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
 }
 
 #[cfg(test)]

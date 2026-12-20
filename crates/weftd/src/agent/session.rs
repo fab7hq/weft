@@ -67,7 +67,7 @@ impl Session {
             });
         }
         let mut child = command.spawn()?;
-        let mut protocol = protocol(how.speaks, start);
+        let mut protocol = protocol(how, start);
         let (sender, outgoing) = channel();
         for message in protocol.open() {
             let _ = sender.send(message);
@@ -128,7 +128,7 @@ impl Session {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
-        crate::pane::end(self.seen.lock().expect("seen").left(&self.mark));
+        crate::pane::end_now(&self.seen.lock().expect("seen").left(&self.mark));
     }
 
     fn send(&self, messages: impl IntoIterator<Item = Value>) {
@@ -265,14 +265,6 @@ read -r _
         crate::process::info(pid).is_some_and(|i| !i.zombie)
     }
 
-    fn gone(pid: u32) -> bool {
-        let from = Instant::now();
-        while running(pid) && from.elapsed() < Duration::from_secs(10) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        !running(pid)
-    }
-
     #[test]
     fn a_prompt_is_answered_and_the_turn_ends() {
         let turn = r#"echo not a message
@@ -286,12 +278,12 @@ echo 'out of luck' >&2"#;
         assert_eq!(next(&events), Event::Gone("out of luck".into()));
     }
 
-    /// The commands are the system's own, whose mark macOS does not show, and
-    /// one of them leaves the harness's process session.
+    /// The commands are the system's own, whose mark macOS does not show. One
+    /// leaves the harness's process session and does not hang up when told.
     #[test]
     fn what_a_killed_harness_started_is_ended_with_its_session() {
         let turn = r#"/bin/sleep 600 & a=$!
-/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec "/bin/sleep", "600"' & b=$!
+/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); $SIG{HUP} = "IGNORE"; exec "/bin/sleep", "600"' & b=$!
 echo "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"$a $b\"}}}}"
 wait"#;
         let (mut session, events, _dir) = started(turn, "orphans");
@@ -303,7 +295,7 @@ wait"#;
         assert_eq!(next(&events), Event::Gone(String::new()));
         assert!(pids.iter().all(|p| running(*p)), "the harness alone was killed");
         session.end();
-        assert!(pids.iter().all(|p| gone(*p)), "{pids:?} still run");
+        assert!(!pids.iter().any(|p| running(*p)), "{pids:?} still run");
     }
 
     #[test]

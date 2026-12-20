@@ -19,6 +19,9 @@ default = ".grok"
 [headless]   # how it runs a session with no terminal, and what it speaks there
 speaks = "acp"
 command = ["agent", "stdio"]
+question = "_x.ai/ask_user_question"
+child = "/toolCall/_meta/x.ai~1requestingSessionId"
+queue = { method = "_x.ai/queue/changed", waiting = "entries", running = "runningText" }
 
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = "trusted_folders.toml"
