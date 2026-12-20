@@ -31,6 +31,8 @@ pub struct Start {
     pub resume: Option<String>,
     /// Variables it gets beside the person's own.
     pub env: Vec<(String, String)>,
+    /// Words it gets with no terminal, beside its file's.
+    pub words: Vec<String>,
 }
 
 /// What a session said. `child` names the subagent it came from, by the

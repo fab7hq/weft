@@ -46,6 +46,12 @@ pub(super) struct Agent {
     models: Models,
     signed_out: bool,
     hooks: usize,
+    /// The servers of its folder it was started without, as the person has not
+    /// answered about them.
+    servers: Vec<String>,
+    /// Those with no answer in its harness's record that it took prompts with
+    /// in its own terminal: it had nothing to ask about them.
+    settled: Vec<String>,
     error: Option<String>,
     /// When its process ended with its turn unfinished.
     stopped: Option<i64>,
@@ -188,6 +194,8 @@ impl Agent {
             models: Models::default(),
             signed_out: false,
             hooks: 0,
+            servers: Vec::new(),
+            settled: Vec::new(),
             error: None,
             stopped: None,
             queue: Queue::default(),
@@ -256,7 +264,7 @@ impl Agent {
 
     /// It as the session index lists it.
     fn listed(&self) -> Started {
-        let session = self.session.clone().filter(|_| self.begun);
+        let session = self.session.clone();
         Started {
             running: self.here(),
             ..Started::new(self.pane, &self.harness, "", self.since, session)
@@ -281,10 +289,23 @@ impl Agent {
     }
 
     /// Whether no turn runs, as far as anything tells. In a terminal nobody
-    /// typed into, none can.
+    /// typed into, none can; in one they did, only the person may know.
     fn rests(&self) -> bool {
         let untouched = matches!(self.runs, Runs::Terminal { typed: false, .. });
         self.turn == Some(false) || (self.turn.is_none() && untouched)
+    }
+
+    /// Whether its harness's own terminal may ask something before it takes
+    /// prompts.
+    fn asks_first(&self) -> bool {
+        !self.works || !self.servers.is_empty()
+    }
+
+    /// The servers of its folder that the person has yet to answer about.
+    fn unanswered(&self, h: &Harness) -> Vec<String> {
+        let mut names = crate::trust::servers(h, &self.folder);
+        names.retain(|n| !self.settled.contains(n));
+        names
     }
 
     /// Its session is this one from now on.
@@ -323,6 +344,7 @@ impl Agent {
             efforts: self.models.efforts.clone(),
             signed_out: self.signed_out,
             hooks_to_review: self.hooks,
+            servers_to_review: self.servers.len(),
             error: self.error.clone(),
             stopped: self.stopped,
             judge: self.judge.clone(),
@@ -729,15 +751,18 @@ impl Session {
 
     /// Run it with no terminal, when its harness trusts the folder.
     fn go(&mut self, at: usize, pane: u32) {
-        let Some((h, start, kept)) = self.starting(at, pane) else { return };
+        let Some((h, mut start, kept)) = self.starting(at, pane) else { return };
         let (tx, turbo) = (self.tx.clone(), self.projects[at].turbo);
         let Some(a) = self.agent(at, pane) else { return };
         a.run += 1;
         (a.turn, a.turbo) = (Some(false), turbo);
         a.hooks = 0;
+        a.servers.clear();
         a.runs = if !a.works && crate::trust::asks(&h, &a.folder) {
             Runs::Untrusted
         } else {
+            a.servers = a.unanswered(&h);
+            start.words = h.servers.iter().flat_map(|s| s.without(&a.servers)).collect();
             let mark = new_token().unwrap_or_else(|| a.token[..16].into());
             match agent::Session::start(&h, start, &mark, &kept) {
                 Ok((process, events)) => {
@@ -772,7 +797,7 @@ impl Session {
             ("WEFT_SOCKET".to_string(), socket.to_string_lossy().into_owned()),
         ];
         let resume = a.session.clone().filter(|_| a.begun);
-        let start = Start { folder: a.folder.clone(), resume, env };
+        let start = Start { folder: a.folder.clone(), resume, env, words: Vec::new() };
         let harness = a.harness.clone();
         Some((self.projects[at].harnesses.find(&harness)?.clone(), start, kept))
     }
@@ -847,14 +872,14 @@ impl Session {
         let Some((h, start, kept)) = self.starting(at, pane) else { return };
         let tx = self.tx.clone();
         // Its hooks tell its turns: not while some wait to be reviewed, and
-        // in a folder it has not worked in nobody knows yet.
+        // while it may ask something first nobody knows yet.
         let told = h.signal.is_some();
         let Some(a) = self.agent(at, pane) else { return };
         let mark = new_token().unwrap_or_else(|| a.token[..16].into());
         match Terminal::open(&h, &start, &mark, &kept, size) {
             Ok((process, printed)) => {
                 a.run += 1;
-                a.turn = (told && a.works && a.hooks == 0).then_some(false);
+                a.turn = (told && !a.asks_first() && a.hooks == 0).then_some(false);
                 a.runs = Runs::Terminal { process, typed: false };
                 let run = a.run;
                 std::thread::spawn(move || {
@@ -985,33 +1010,42 @@ impl Session {
         a.holds(&sent.session);
         self.own_signalled(at, pane, sent);
         let Some(a) = self.agent(at, pane) else { return };
-        let untrusted = !std::mem::replace(&mut a.works, true);
+        let asked = a.asks_first();
+        a.works = true;
         match sent.state.as_deref() {
             Some("working" | "waiting") => (a.turn, a.begun) = (Some(true), true),
             Some("turn_ended" | "ready") => a.turn = Some(false),
             _ => {}
         }
-        // It asked nothing about the folder after all.
-        if untrusted && a.turn == Some(false) {
+        // It takes prompts: what it had to ask is answered, or it had nothing.
+        if asked && a.turn == Some(false) {
+            if let Some(h) = self.projects[at].harnesses.find(&sent.harness).cloned()
+                && let Some(a) = self.agent(at, pane)
+            {
+                a.settled.extend(a.unanswered(&h));
+            }
             return self.hand_over(at, pane, Next::Headless);
         }
         self.tell_agent(at, pane);
     }
 
-    /// Take up each agent whose folder the person said yes to, in the
-    /// harness's own terminal.
-    pub(super) fn trusted_now(&mut self) {
-        let mut trusted = Vec::new();
+    /// Take up each agent whose harness has its answers about the folder and
+    /// its servers, in its own terminal.
+    pub(super) fn answered_now(&mut self) {
+        let mut answered = Vec::new();
         for (at, p) in self.projects.iter().enumerate().filter(|(_, p)| !p.closed) {
-            let asking = |a: &&Agent| !a.works && matches!(a.runs, Runs::Terminal { .. });
+            let asking = |a: &&Agent| a.asks_first() && matches!(a.runs, Runs::Terminal { .. });
             for a in p.agents.iter().filter(asking) {
                 let h = p.harnesses.find(&a.harness);
-                if h.is_some_and(|h| !crate::trust::asks(h, &a.folder)) {
-                    trusted.push((at, a.pane));
+                let done = |h: &Harness| {
+                    (a.works || !crate::trust::asks(h, &a.folder)) && a.unanswered(h).is_empty()
+                };
+                if h.is_some_and(done) {
+                    answered.push((at, a.pane));
                 }
             }
         }
-        for (at, pane) in trusted {
+        for (at, pane) in answered {
             self.hand_over(at, pane, Next::Headless);
         }
     }
@@ -1050,6 +1084,10 @@ impl Session {
                 self.hand_over(at, pane, Next::Nothing);
                 self.team_step_stopped(at, pane, "the person ended its session");
             }
+            SessionVerb::End if matches!(a.runs, Runs::Untrusted) => {
+                a.runs = Runs::Ended;
+                self.tell_agent(at, pane);
+            }
             SessionVerb::End => {}
             SessionVerb::Terminal { .. } if away => {
                 return no("at_the_machine", "the app's terminal opens at the machine only");
@@ -1062,8 +1100,8 @@ impl Session {
                 _ => return no("not_running", "the agent does not run"),
             },
             SessionVerb::Back => match &a.runs {
-                Runs::Terminal { .. } if a.rests() => self.hand_over(at, pane, Next::Headless),
-                Runs::Terminal { .. } => return turn_runs(),
+                Runs::Terminal { .. } if a.turn == Some(true) => return turn_runs(),
+                Runs::Terminal { .. } => self.hand_over(at, pane, Next::Headless),
                 _ => {}
             },
             SessionVerb::Prompt { text } => {
@@ -1232,7 +1270,7 @@ if [ "$1" != headless ]; then
     echo "typed $line" >> log
   done
 fi
-echo "headless" >> log
+echo "$*" >> log
 while read -r line; do
   id=$(echo "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
   case "$line" in
@@ -1562,21 +1600,95 @@ echo "headless ends" >> log
     }
 
     #[test]
-    fn the_list_has_each_agent_in_its_pane_while_it_runs() {
+    fn the_list_has_each_agent_once_until_it_is_closed() {
         let mut b = Bench::new(true);
         let pane = b.start(None);
-        let row = |b: &mut Bench| b.open()["agents"]["sessions"][0].clone();
-        assert_eq!((&row(&mut b)["pane"], &row(&mut b)["id"]), (&json!(pane), &json!("")));
+        let rows = |b: &mut Bench| b.open()["agents"]["sessions"].as_array().unwrap().clone();
+        let row = |b: &mut Bench| rows(b)[0].clone();
         b.until("headless", Some(false));
+        // Its app's hooks name each session it starts, also one nothing is said in.
+        b.hook("s1", "ready");
+        b.terminal();
+        b.until("terminal", Some(false));
+        b.hook("t1", "ready");
+        b.hook("t1", "ended");
+        b.types("quit");
+        b.until("headless", Some(false));
+        let now = rows(&mut b);
+        assert_eq!((now.len(), &now[0]["pane"]), (1, &json!(pane)), "{now:?}");
         b.say("hello");
         b.until("headless", Some(true));
         b.until("headless", Some(false));
         let listed = row(&mut b);
-        assert_eq!((&listed["id"], &listed["state"]), (&json!("s1"), &json!("running")));
+        assert_eq!((&listed["id"], &listed["state"]), (&b.state["session"], &json!("running")));
         b.verb(SessionVerb::End).unwrap();
         b.until("ended", Some(false));
         let listed = row(&mut b);
-        assert_eq!((&listed["pane"], &listed["state"]), (&Value::Null, &json!("ended")));
+        assert_eq!((&listed["pane"], &listed["state"]), (&json!(pane), &json!("ended")));
+    }
+
+    /// Nothing runs while its app would ask about the folder, and the person may leave it there.
+    #[test]
+    fn an_agent_whose_folder_is_not_trusted_can_be_ended_and_closed() {
+        let mut b = Bench::new(false);
+        let pane = b.start(None);
+        b.until("untrusted", Some(false));
+        b.verb(SessionVerb::End).unwrap();
+        b.until("ended", Some(false));
+        b.verb(SessionVerb::Resume).unwrap();
+        b.until("untrusted", Some(false));
+        b.call(Call::CloseAgent { pane }).unwrap();
+        b.until("closed", None);
+        assert_eq!(b.open()["agents"]["sessions"], json!([]));
+    }
+
+    /// The project names two servers the person has not answered about.
+    fn with_servers() -> Bench {
+        let mut b = Bench::made(true, |h| {
+            h.servers = serde_json::from_value(json!({
+                "file": "servers.json", "named": "all", "settings": ["answers.json"],
+                "project": [], "yes": "yes", "no": "no", "all": "every",
+                "without": ["--without", "{names}"]}))
+            .unwrap();
+        });
+        std::fs::write(b.root.join("servers.json"), r#"{"all": {"a": {}, "b": {}}}"#).unwrap();
+        b.start(None);
+        b.until("headless", Some(false));
+        assert_eq!(b.state["servers_to_review"], 2);
+        b
+    }
+
+    #[test]
+    fn a_server_the_person_has_not_answered_about_is_not_started() {
+        let mut b = with_servers();
+        b.say("hello");
+        b.until("headless", Some(true));
+        b.until("headless", Some(false));
+        b.terminal();
+        // It may stand at its question: nobody knows.
+        b.until("terminal", None);
+        let kept = |text: &str| std::fs::write(b.dir.path().join("answers.json"), text).unwrap();
+        kept(r#"{"no": ["a"]}"#);
+        std::thread::sleep(Duration::from_secs(2));
+        kept(r#"{"no": ["a"], "yes": ["b"]}"#);
+        b.until("headless", Some(false));
+        assert_eq!(b.state["servers_to_review"], 0);
+        let log = b.log();
+        assert_eq!(log[0], r#"headless --without ["a","b"]"#);
+        assert_eq!(log[2..], ["terminal --resume s1", "terminal ends", "headless", "loads"]);
+    }
+
+    /// Its terminal takes prompts with no answer in its record: it had
+    /// nothing to ask, so it is not held back again.
+    #[test]
+    fn a_server_its_terminal_does_not_ask_about_is_settled() {
+        let mut b = with_servers();
+        b.terminal();
+        b.until("terminal", None);
+        b.hook("t1", "ready");
+        b.until("headless", Some(false));
+        assert_eq!(b.state["servers_to_review"], 0);
+        assert_eq!(b.log().last().unwrap(), "headless");
     }
 
     impl Bench {
@@ -1906,6 +2018,21 @@ echo "headless ends" >> log
                 "loads"
             ]
         );
+    }
+
+    /// An app that asks something as it starts, such as about its hooks,
+    /// tells nothing once that is answered: the person sees its terminal.
+    #[test]
+    fn a_terminal_whose_turn_nobody_can_tell_is_left_at_the_persons_word() {
+        let mut b = Bench::new(false);
+        b.start(None);
+        b.until("untrusted", Some(false));
+        b.terminal();
+        b.until("terminal", None);
+        b.types("2");
+        b.logs("typed 2");
+        b.verb(SessionVerb::Back).unwrap();
+        b.until("untrusted", Some(false));
     }
 
     #[test]

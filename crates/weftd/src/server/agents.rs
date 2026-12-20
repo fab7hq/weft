@@ -74,13 +74,74 @@ struct Built {
     panes: Vec<(crate::turns::Started, bool)>,
 }
 
-/// A project's first prompts, as RingFrame last read them.
+/// When a file last changed, and its length.
+type Stamp = Option<(std::time::SystemTime, u64)>;
+
+/// Reads what names a session no Ask has titled: its first prompt, as
+/// RingFrame kept it, or as the harness's own record has it.
+#[derive(Default)]
+pub(super) struct FirstPrompts {
+    kept: ringframe::api::FirstPrompts,
+    /// Each record read: how it stood then, and the title it gave.
+    records: HashMap<String, (Stamp, Option<String>)>,
+}
+
+impl FirstPrompts {
+    fn of(
+        &mut self,
+        root: &Path,
+        harnesses: &weft_core::harness::Harnesses,
+        sessions: &[(String, String)],
+    ) -> std::collections::BTreeMap<String, String> {
+        let kept = ringframe::api::workspace(root).map(|ws| self.kept.of(&ws, sessions));
+        let mut titles = kept.unwrap_or_default();
+        let mut records = std::mem::take(&mut self.records);
+        for (harness, id) in sessions.iter().filter(|(_, id)| !id.is_empty()) {
+            if titles.contains_key(id) {
+                continue;
+            }
+            let (was, title) = records.remove(id).unwrap_or_default();
+            // A first prompt stays the first.
+            let (now, title) = match title {
+                Some(title) => (was, Some(title)),
+                None => Self::recorded(harnesses.find(harness), id, was),
+            };
+            titles.extend(title.clone().map(|t| (id.clone(), t)));
+            self.records.insert(id.clone(), (now, title));
+        }
+        titles
+    }
+
+    /// A session's title by its harness's own record, when it changed since
+    /// `was`.
+    fn recorded(
+        h: Option<&weft_core::harness::Harness>,
+        id: &str,
+        was: Stamp,
+    ) -> (Stamp, Option<String>) {
+        let Some((h, c)) = h.and_then(|h| Some((h, h.conversation.as_ref()?))) else {
+            return (None, None);
+        };
+        let Some(path) =
+            crate::conversation::file(c, &crate::harness::OnThisMachine::config_home(h), id, None)
+        else {
+            return (None, None);
+        };
+        let now = std::fs::metadata(&path).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+        if now == was {
+            return (was, None);
+        }
+        (now, crate::conversation::first_said(c, &path, ringframe::api::title_of))
+    }
+}
+
+/// A project's first prompts, as last read.
 pub(super) struct Firsts {
     titles: std::collections::BTreeMap<String, String>,
     /// Counts the times they changed.
     moves: u64,
-    /// RingFrame's reader, here between reads and away during one.
-    reader: Option<ringframe::api::FirstPrompts>,
+    /// Its reader, here between reads and away during one.
+    reader: Option<FirstPrompts>,
     asked: Option<std::time::Instant>,
 }
 
@@ -141,7 +202,7 @@ impl Session {
         Some(id)
     }
 
-    /// Ask RingFrame for the first prompts of the sessions listed here, at
+    /// Read the first prompts of the sessions listed here, at
     /// most every few seconds and never while it is still reading: a prompt
     /// typed now names its agent soon enough. It reads off the run loop, as
     /// a read can block (a system prompt over the folder), and nothing here
@@ -161,21 +222,19 @@ impl Session {
             .filter(|r| weft_core::sessions::is_id(&r.id))
             .map(|r| (r.harness.clone(), r.id.clone()))
             .collect();
-        let (tx, root) = (self.tx.clone(), p.root.clone());
+        let (tx, root, harnesses) = (self.tx.clone(), p.root.clone(), p.harnesses.clone());
         std::thread::spawn(move || {
-            let titles = ringframe::api::workspace(&root)
-                .map(|ws| reader.of(&ws, &listed))
-                .unwrap_or_default();
+            let titles = reader.of(&root, &harnesses, &listed);
             let _ = tx.send(Wake::FirstPrompts { project: at, reader, titles });
         });
     }
 
-    /// What RingFrame read of a project's first prompts: kept, and told when
+    /// What was read of a project's first prompts: kept, and told when
     /// it changed a title.
     pub(super) fn first_prompts_read(
         &mut self,
         at: usize,
-        reader: ringframe::api::FirstPrompts,
+        reader: FirstPrompts,
         titles: std::collections::BTreeMap<String, String>,
     ) {
         let Some(p) = self.projects.get_mut(at).filter(|p| !p.closed) else { return };
@@ -1651,7 +1710,11 @@ mod index_tests {
         }
 
         /// A receipt, written as if by weftd, but behind this one's back.
+        /// A session in which something was said, and its latest event.
         fn receipt(&self, session: &str, state: &str, at: i64, pid: Option<(u32, String)>) {
+            if state == "ended" {
+                self.receipt(session, "working", at - 1, None);
+            }
             let sent = weft_core::signal::Sent {
                 harness: "claude-code".into(),
                 session: session.into(),
@@ -1783,6 +1846,30 @@ mod index_tests {
             row(rows, "s-slow").and_then(|r| r.title.as_deref()) == Some("fix the flaky test")
         });
         assert!(titled, "the title comes once the read does");
+    }
+
+    /// RingFrame keeps no prompt of a session that only its harness recorded.
+    #[test]
+    fn a_session_is_titled_by_its_harnesss_own_record_of_its_first_prompt() {
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: nextest runs each test in a process of its own.
+        unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", home.path()) };
+        let mut d = Daemon::start();
+        d.receipt("s-new", "working", now(), None);
+        assert_eq!(row(&d.open(), "s-new").unwrap().title, None);
+        let folder = home.path().join("projects/p");
+        std::fs::create_dir_all(&folder).unwrap();
+        let said = |text: &str| {
+            let entry = serde_json::json!({"type": "user", "promptSource": "sdk",
+                "message": {"role": "user", "content": text}});
+            format!("{entry}\n")
+        };
+        let first = [said("/clear"), said("say hi\nto everyone"), said("more")].concat();
+        std::fs::write(folder.join("s-new.jsonl"), first).unwrap();
+        let titled = d.told(Duration::from_secs(8), |rows| {
+            row(rows, "s-new").and_then(|r| r.title.as_deref()) == Some("say hi")
+        });
+        assert!(titled);
     }
 
     #[test]

@@ -111,6 +111,10 @@ impl WeftDesktopApp {
             width: self.panes_width(),
             split: self.state.panes.groups.len() > 1,
             coach_of: coach.as_deref(),
+            reviews: self.talks.get(&(tab.project.clone(), tab.pane)).is_some_and(|t| {
+                let shown = t.answering.as_ref().filter(|a| !a.closed);
+                shown.is_some_and(|a| matches!(a.need, Need::Hooks(_) | Need::Servers(_)))
+            }),
             making: self.making_panes().contains_key(&(tab.project.clone(), tab.pane)),
             on: self.eval_in_front(),
             opening: c.opens_eval(session.unit.as_deref()),

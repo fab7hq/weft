@@ -78,6 +78,8 @@ pub struct Session {
     /// The turn ended with a reply that asks its person: NEEDS YOU, though
     /// Weft may still type (sense-harden ADR-0002).
     pub asked: bool,
+    /// Something was said in it: it did more than start and end.
+    pub used: bool,
 }
 
 /// One `turns.jsonl`, read tolerantly: a line that is torn, unreadable, or
@@ -96,6 +98,7 @@ pub fn read(harness: &str, id: &str, text: &str) -> Option<Session> {
         let asking = v.get("asking") == Some(&Value::Bool(true));
         let turn = if asking && turn != Turn::Ended { Turn::Waiting } else { turn };
         let asked = turn == Turn::TurnEnded && v.get("asked") == Some(&Value::Bool(true));
+        let used = !matches!(turn, Turn::Ready | Turn::Ended);
         match &mut out {
             None => {
                 out = Some(Session {
@@ -105,10 +108,12 @@ pub fn read(harness: &str, id: &str, text: &str) -> Option<Session> {
                     latest: turn,
                     at,
                     asked,
+                    used,
                 })
             }
             Some(s) => {
                 s.first = s.first.min(at);
+                s.used |= used;
                 if at >= s.at {
                     s.latest = turn;
                     s.at = at;
@@ -373,7 +378,15 @@ mod tests {
     }
 
     fn session(harness: &str, id: &str, first: i64, latest: Turn) -> Session {
-        Session { harness: harness.into(), id: id.into(), first, latest, at: first, asked: false }
+        Session {
+            harness: harness.into(),
+            id: id.into(),
+            first,
+            latest,
+            at: first,
+            asked: false,
+            used: true,
+        }
     }
 
     fn asked(id: &str, session: &str) -> Value {
@@ -467,6 +480,7 @@ mod tests {
             latest,
             at,
             asked: false,
+            used: true,
         }
     }
 

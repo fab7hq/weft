@@ -267,6 +267,12 @@ fn first_prompt(host: &str, session: &str, path: &Path) -> Option<String> {
     Some(crate::ask::requested_title(words.as_bytes()))
 }
 
+/// What a session is called by this prompt of its person; none when it says
+/// nothing but a command.
+pub fn title_of(prompt: &str) -> Option<String> {
+    Some(crate::ask::requested_title(words_of(prompt)?.as_bytes()))
+}
+
 /// A prompt's words: without a leading `/command` or `$skill` (Codex names
 /// a skill so); none when nothing is left.
 fn words_of(text: &str) -> Option<String> {

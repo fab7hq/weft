@@ -1617,10 +1617,9 @@ impl Session {
         kept["running"] = false.into();
         kept["lead"] = serde_json::Value::Null;
         kept["staged"] = serde_json::json!([]);
-        kept["cards"] = running.cards.iter().filter(|c| outlives_its_panes(c)).cloned().collect();
+        without_panes(&mut kept);
         for item in kept["items"].as_object_mut().into_iter().flat_map(|m| m.values_mut()) {
             for step in item["steps"].as_array_mut().into_iter().flatten() {
-                step["pane"] = serde_json::Value::Null;
                 let id = step["id"].as_str().unwrap_or_default();
                 if let Some(session) = sessions.get(id) {
                     step["session"] = session.clone();
@@ -3507,7 +3506,8 @@ impl Session {
                 let mut v = view(name, p.weave_shown.folders.get(name), running, &turns);
                 // Stopped, its runs and cards are as it kept them.
                 if running.is_none() {
-                    let kept = kept_state(&p.root, name);
+                    let mut kept = kept_state(&p.root, name);
+                    without_panes(&mut kept);
                     for key in ["items", "cards", "friction", "coach"] {
                         if !kept[key].is_null() {
                             v[key] = kept[key].clone();
@@ -4934,6 +4934,23 @@ fn outlives_its_panes(card: &serde_json::Value) -> bool {
         card["kind"].as_str(),
         Some("proposal" | "coach_failed" | "coach_off" | "watch_failed")
     )
+}
+
+/// What a team kept, with nothing of panes that are gone: another agent may
+/// have their numbers.
+fn without_panes(kept: &mut serde_json::Value) {
+    if let Some(cards) = kept["cards"].as_array_mut() {
+        cards.retain(outlives_its_panes);
+    }
+    for item in kept["items"].as_object_mut().into_iter().flat_map(|m| m.values_mut()) {
+        for step in item["steps"].as_array_mut().into_iter().flatten() {
+            step["pane"] = serde_json::Value::Null;
+        }
+    }
+    if let Some(coach) = kept["coach"].as_object_mut() {
+        coach.insert("pane".into(), serde_json::Value::Null);
+        coach.insert("round".into(), false.into());
+    }
 }
 
 /// The number in a card's id, `<weave>/c-<n>`.
@@ -6571,6 +6588,26 @@ mod tests {
 
     /// A team's runs are its record: Stop keeps them, its page lists them
     /// stopped, and the next start goes on from them.
+    #[test]
+    fn a_team_that_does_not_run_names_no_pane_of_an_earlier_weft() {
+        let d = Daemon::with_weave(TEAM_MD);
+        let file = d.root.join(".fab7/weft/weave/demo/state.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let step = serde_json::json!({"ask": "ask_1", "agent": "helper", "pane": 2});
+        let kept = serde_json::json!({"weave": "demo", "running": true, "lead": null,
+            "items": {"ask_1": {"state": "working", "steps": [step]}},
+            "cards": [{"id": "demo/c-1", "kind": "asks_you", "pane": 2},
+                      {"id": "demo/c-2", "kind": "coach_off"}],
+            "coach": {"pane": 3, "round": true, "at": 5, "changes": [], "issues": []}});
+        std::fs::write(&file, kept.to_string()).unwrap();
+        let now = d.watcher().opened["weaves"][0].clone();
+        assert_eq!(now["coach"]["pane"], serde_json::Value::Null, "{now}");
+        assert_eq!((&now["coach"]["round"], &now["coach"]["at"]), (&false.into(), &5.into()));
+        assert_eq!(now["items"]["ask_1"]["steps"][0]["pane"], serde_json::Value::Null);
+        let cards: Vec<_> = now["cards"].as_array().unwrap().iter().map(|c| &c["id"]).collect();
+        assert_eq!(cards, ["demo/c-2"], "nobody waits in a pane that is gone");
+    }
+
     #[test]
     fn a_teams_runs_outlive_stop_and_its_next_start_goes_on_from_them() {
         // One agent at a time: a step of the run before, whose pane is gone,

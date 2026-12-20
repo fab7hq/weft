@@ -174,7 +174,7 @@ pub fn config_sync_with(progress: &dyn Fn(SyncStep)) -> Result<Value, Error> {
 /// Each session's first prompt that says something, by session id: what
 /// names an agent no Ask has titled. Keep one per workspace and ask it for
 /// the sessions listed: each file is read once, and again only when it changed.
-pub use crate::sessions::FirstPrompts;
+pub use crate::sessions::{FirstPrompts, title_of};
 
 // ---- What a harness was seen doing ------------------------------------------------
 

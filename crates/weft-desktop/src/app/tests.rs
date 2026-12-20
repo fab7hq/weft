@@ -152,6 +152,7 @@ fn sample_harnesses() -> Harnesses {
         session_env: None,
         window_title: None,
         trust: None,
+        servers: None,
         headless: None,
         sign_in: Some(weft_core::harness::SignIn {
             command: vec!["login".into()],
@@ -1536,6 +1537,31 @@ fn with_no_project_open_the_window_offers_to_open_one() {
     assert_eq!(grid.find_layer("woven said").unwrap().all_text(), words::word("workspace.empty"));
     assert!(grid.find_action(&Action::Window(WindowAct::OpenProject)).is_some());
     assert!(window.find_layer("tree").is_none(), "no list of nothing");
+}
+
+/// The last tab closed, or the last project: the window is as it was first.
+#[test]
+fn with_the_last_tab_or_project_gone_the_workspace_is_empty_again() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    app.state.panes.groups.clear();
+    start(&mut app, &mut wire, "claude");
+    app.dispatch(PaneAct::CloseTab { group: 0, tab: 0 });
+    assert!(app.render().find_layer("woven mark").is_some());
+    start(&mut app, &mut wire, "codex");
+    for root in app.state.open_projects.clone() {
+        app.dispatch(BarAct::ConfirmCloseProject(root));
+    }
+    let window = app.render();
+    assert!(window.find_layer("layout button").is_none(), "no panes to lay out");
+    assert_eq!(window.find_layer("woven said").unwrap().all_text(), words::word("workspace.empty"));
+    // Kept by an earlier Weft with one pane and no tab in it.
+    let panes = weft_core::state::SavedPanesLayout {
+        groups: vec![Default::default()],
+        ..Default::default()
+    };
+    let tmp = home_with(WeftState { panes, ..Default::default() });
+    let app = WeftDesktopApp::new(tmp.path().to_path_buf(), "studio");
+    assert!(app.render().find_layer("woven said").is_some());
 }
 
 #[test]

@@ -157,6 +157,10 @@ pub struct Harness {
     /// Where it records the folders its person trusts (`[trust]`).
     #[serde(default)]
     pub trust: Option<crate::trust::Trust>,
+    /// The MCP servers a project names, when it starts them unasked with no
+    /// terminal (`[servers]`).
+    #[serde(default)]
+    pub servers: Option<crate::servers::Servers>,
     /// How it runs a session with no terminal (`[headless]`).
     #[serde(default)]
     pub headless: Option<crate::headless::Headless>,
@@ -307,6 +311,7 @@ impl Harness {
             eval: serde_json::from_value(p["eval"].clone()).ok(),
             window_title: crate::window_title::WindowTitle::of(&p["window_title"]),
             trust: crate::trust::Trust::of(&p["trust"]),
+            servers: serde_json::from_value(p["servers"].clone()).ok(),
             headless: crate::headless::Headless::of(&p["headless"]),
             sign_in: serde_json::from_value(p["sign_in"].clone()).ok(),
         })

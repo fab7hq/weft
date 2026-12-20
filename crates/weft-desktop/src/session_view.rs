@@ -38,6 +38,8 @@ pub struct Foot<'a> {
     pub menu: Option<FootMenu>,
     pub width: f32,
     pub split: bool,
+    /// What its app asks in its own terminal shows over it.
+    pub reviews: bool,
     /// The team whose coach it is: its page shows no Eval.
     pub coach_of: Option<&'a str>,
     /// It makes or changes a team: there is no Eval of it.
@@ -144,8 +146,7 @@ pub fn render_foot(f: Foot) -> Option<Element> {
                 .bg(palette::SURFACE_ALT)
                 // A border would be drawn over the menus that open from here.
                 .child(edge_bar("top", 1, palette::LINE));
-            let line = (s.hooks_to_review == 0 && f.coach_of.is_none() && !f.making)
-                .then(|| eval_line(&f));
+            let line = (!f.reviews && f.coach_of.is_none() && !f.making).then(|| eval_line(&f));
             let foot = foot.children(f.heard.map(|at| heard(at, f.zone)));
             let foot = foot.children(line).child(composer(&f));
             match f.menu {
@@ -619,8 +620,13 @@ pub fn render_request(
         Need::SignedOut => {
             (say("request.signed_out", h), vec![line(word("request.sign_in").into())])
         }
-        Need::Hooks(n) => {
-            let key = if n == 1 { "request.hooks_one" } else { "request.hooks" };
+        Need::Hooks(n) | Need::Servers(n) => {
+            let key = match (a.need, n) {
+                (Need::Hooks(_), 1) => "request.hooks_one",
+                (Need::Hooks(_), _) => "request.hooks",
+                (_, 1) => "request.servers_one",
+                _ => "request.servers",
+            };
             let title = fill(key, &[("harness", h), ("n", &n.to_string())]);
             (title, vec![line(say("request.in_terminal", h))])
         }

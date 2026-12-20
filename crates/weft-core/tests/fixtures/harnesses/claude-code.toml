@@ -48,6 +48,16 @@ folders = "projects"
 yes = { hasTrustDialogAccepted = true }
 covers = "inside"
 
+[servers]   # the MCP servers a project names: it asks about each in its terminal, and starts them unasked without one
+file = ".mcp.json"
+named = "mcpServers"
+settings = ["settings.json"]
+project = [".claude/settings.json", ".claude/settings.local.json"]
+yes = "enabledMcpjsonServers"
+no = "disabledMcpjsonServers"
+all = "enableAllProjectMcpServers"
+without = ["--settings", '{"disabledMcpjsonServers":{names}}']
+
 [plugin]   # the argv for each, as Weft's readiness and RingFrame views run them
 list = ["plugin", "list", "--available", "--json"]
 # The marketplace at the fab7 release Weft runs with (`{release}`, a tag), so the plugin is

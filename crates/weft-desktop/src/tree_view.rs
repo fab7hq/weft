@@ -596,9 +596,9 @@ fn agent_row(
     let (mark, colour) = shape(mark);
     let running = a.state == State::Running;
     let name_colour = match (&a.title, running) {
-        (None, _) => palette::DIM,
-        (Some(_), true) => palette::TEXT,
+        (_, true) => palette::TEXT,
         (Some(_), false) => palette::MUTED,
+        (None, false) => palette::DIM,
     };
     let name = line(a.title.clone().unwrap_or_else(|| a.harness.clone()))
         .layer("agent name")

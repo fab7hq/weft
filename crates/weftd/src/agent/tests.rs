@@ -18,7 +18,7 @@ fn speaking_of(harness: &str) -> Headless {
 fn speaking(harness: &str, folder: PathBuf) -> Box<dyn Protocol> {
     let how = speaking_of(harness);
     let own_model = how.own_model.as_ref().map(|_| "Two (High)".into());
-    protocol(&how, Start { folder, resume: None, env: Vec::new() }, own_model)
+    protocol(&how, Start { folder, resume: None, env: Vec::new(), words: Vec::new() }, own_model)
 }
 
 fn recording(harness: &str, op: &str) -> Vec<Value> {

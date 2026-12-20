@@ -1076,7 +1076,7 @@ impl WeftDesktopApp {
         if g.active_tab >= g.tabs.len() {
             g.active_tab = g.tabs.len().saturating_sub(1);
         }
-        if g.tabs.is_empty() && panes.groups.len() > 1 {
+        if g.tabs.is_empty() {
             panes.groups.remove(group);
             if panes.focused_group >= panes.groups.len() {
                 panes.focused_group = panes.groups.len().saturating_sub(1);
@@ -1124,7 +1124,11 @@ impl WeftDesktopApp {
         self.not_opened.remove(root);
         self.state.open_projects.retain(|p| p != root);
         self.state.folded_projects.retain(|p| p != root);
-        self.drop_gone_panes();
+        let panes = &mut self.state.panes;
+        for g in &mut panes.groups {
+            g.tabs.retain(|t| t.project != root);
+        }
+        self.drop_gone_tabs();
         let _ = self.save_state();
     }
 

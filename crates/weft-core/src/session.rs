@@ -103,6 +103,9 @@ pub struct Session {
     pub efforts: Vec<Named>,
     pub signed_out: bool,
     pub hooks_to_review: usize,
+    /// MCP servers of the project that the person has not said yes or no to:
+    /// it runs without them.
+    pub servers_to_review: usize,
     pub error: Option<String>,
     /// When its process ended with its turn unfinished.
     pub stopped: Option<i64>,
@@ -136,8 +139,19 @@ impl Session {
 
     /// Whether only the person can help it on.
     pub fn needs_you(&self) -> bool {
-        let asks = self.signed_out || self.hooks_to_review > 0 || !self.asks.is_empty();
+        let asks = self.signed_out || self.reviews().is_some() || !self.asks.is_empty();
         self.runs == Runs::Untrusted || (self.here() && asks)
+    }
+
+    /// What its app asks about in its own terminal, as a list says it. Its
+    /// session goes on without an answer, so a turn that runs comes first.
+    fn reviews(&self) -> Option<&'static str> {
+        match self.turn {
+            Some(true) => None,
+            _ if self.hooks_to_review > 0 => Some("session.hooks"),
+            _ if self.servers_to_review > 0 => Some("session.servers"),
+            _ => None,
+        }
     }
 
     /// What only the person can help it on with, as a list says it after its
@@ -149,7 +163,6 @@ impl Session {
         Some(match self.asks.first().map(|a| &a.what) {
             _ if self.runs == Runs::Untrusted => word("session.asks_folder").into(),
             _ if self.signed_out => word("session.signed_out").into(),
-            _ if self.hooks_to_review > 0 => word("session.hooks").into(),
             Some(What::Permission { command: Some(c), .. }) => {
                 fill("session.asks_run", &[("command", c.lines().next().unwrap_or_default())])
             }
@@ -158,7 +171,7 @@ impl Session {
                 Some(q) => fill("session.asks_this", &[("question", &q.text)]),
                 None => word("session.needs_you").into(),
             },
-            None => word("session.needs_you").into(),
+            None => word(self.reviews().unwrap_or("session.needs_you")).into(),
         })
     }
 
@@ -189,8 +202,8 @@ impl Session {
             Runs::Ended => said(Mark::Ended, "session.ended"),
             Runs::Untrusted => said(Mark::Needs, "session.asks_folder"),
             _ if self.signed_out => said(Mark::Needs, "session.signed_out"),
-            _ if self.hooks_to_review > 0 => said(Mark::Needs, "session.hooks"),
             _ if !self.asks.is_empty() => said(Mark::Needs, "session.needs_you"),
+            _ if self.reviews().is_some() => said(Mark::Needs, self.reviews().unwrap_or_default()),
             Runs::Starting => said(Mark::Works, "session.starting"),
             Runs::Opening | Runs::Terminal => match self.turn {
                 Some(true) => said(Mark::Works, "session.terminal"),
@@ -241,6 +254,8 @@ mod tests {
             (with(|s| s.runs = Runs::Untrusted), Mark::Needs, "asks about the folder"),
             (with(|s| s.signed_out = true), Mark::Needs, "signed out"),
             (with(|s| s.hooks_to_review = 2), Mark::Needs, "hooks to review"),
+            (with(|s| s.servers_to_review = 1), Mark::Needs, "MCP servers to review"),
+            (with(|s| (s.hooks_to_review, s.turn) = (2, Some(true))), Mark::Works, "running"),
             (with(|s| s.runs = Runs::Terminal), Mark::Idle, "in its terminal"),
             (with(|s| s.runs = Runs::Ended), Mark::Ended, "ended"),
             (with(|s| (s.runs, s.stopped) = (Runs::Ended, Some(1))), Mark::Ended, "stopped"),

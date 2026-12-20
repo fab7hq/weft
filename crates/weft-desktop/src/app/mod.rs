@@ -363,7 +363,8 @@ impl WeftDesktopApp {
     /// The desktop as `<home>/.fab7/weft/state.json` left it, each open
     /// project not connected yet: the window's own thread connects them.
     pub fn new(home: PathBuf, machine: impl Into<String>) -> Self {
-        let state = load_state_from_home(&home);
+        let mut state = load_state_from_home(&home);
+        state.panes.groups.retain(|g| !g.tabs.is_empty());
         let mut app = Self {
             home,
             machine: machine.into(),
@@ -1058,9 +1059,7 @@ impl WeftDesktopApp {
             g.tabs.retain(|t| !gone(t));
             g.active_tab = g.active_tab.min(g.tabs.len().saturating_sub(1));
         }
-        if panes.groups.len() > 1 {
-            panes.groups.retain(|g| !g.tabs.is_empty());
-        }
+        panes.groups.retain(|g| !g.tabs.is_empty());
         panes.focused_group = panes.focused_group.min(panes.groups.len().saturating_sub(1));
         if panes.groups.iter().map(|g| g.tabs.len()).sum::<usize>() != before {
             let _ = self.save_state();

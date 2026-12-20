@@ -151,6 +151,24 @@ pub fn last_reply(c: &Conversation, path: Option<&Path>) -> Option<String> {
     }
 }
 
+/// The first thing the person said in it that `takes` makes something of,
+/// read no further than that, and only so far into a file that has none.
+pub fn first_said<T>(
+    c: &Conversation,
+    path: &Path,
+    takes: impl Fn(&str) -> Option<T>,
+) -> Option<T> {
+    use std::io::BufRead as _;
+    const MOST: u64 = 8 << 20;
+    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?.take(MOST));
+    file.split(b'\n').map_while(Result::ok).find_map(|mut line| {
+        line.push(b'\n');
+        let items = c.read(&line, 0).ok()?.items;
+        let mut said = items.iter().filter(|i| i.kind == weft_core::conversation::Kind::Person);
+        said.find_map(|i| takes(i.text.as_deref()?))
+    })
+}
+
 /// The newest page, or the page that ends where `before` starts.
 pub fn page(c: &Conversation, path: Option<&Path>, before: Option<Cursor>) -> Answer {
     page_with_sense(c, "unknown", path, before, None)

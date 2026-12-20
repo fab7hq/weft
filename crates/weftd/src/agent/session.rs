@@ -52,6 +52,7 @@ impl Session {
         command
             .args(&h.args)
             .args(how.argv(start.resume.as_deref()).ok_or_else(not_an_id)?)
+            .args(&start.words)
             .current_dir(&start.folder)
             .envs(start.env.iter().map(|(name, value)| (name, value)))
             .env(MARK, mark)
@@ -272,7 +273,8 @@ read -r _
     fn started(turn: &str, mark: &str) -> (Session, Receiver<Event>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let h = stand_in(dir.path(), turn);
-        let start = Start { folder: dir.path().into(), resume: None, env: Vec::new() };
+        let start =
+            Start { folder: dir.path().into(), resume: None, env: Vec::new(), words: Vec::new() };
         let (session, events) =
             Session::start(&h, start, mark, &dir.path().join("agents")).unwrap();
         assert_eq!(next(&events), Event::Session("s1".into()));

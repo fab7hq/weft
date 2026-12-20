@@ -25,6 +25,22 @@ fn asks_at(h: &Harness, home: &Path, default_home: bool, folder: &Path) -> bool 
     t.asks(&place(folder), &table(&home.join(file)))
 }
 
+/// The MCP servers `folder` names that the person has not answered `h` about,
+/// for one that starts them unasked with no terminal.
+pub fn servers(h: &Harness, folder: &Path) -> Vec<String> {
+    servers_at(h, &h.config_home(), folder)
+}
+
+fn servers_at(h: &Harness, home: &Path, folder: &Path) -> Vec<String> {
+    let Some(s) = &h.servers else { return Vec::new() };
+    let Place { folder, repository, main } = place(folder);
+    let files: Vec<_> = folder.ancestors().map(|over| table(&over.join(&s.file))).collect();
+    let kept = [Some(&folder), repository.as_ref(), main.as_ref()].into_iter().flatten();
+    let project = kept.flat_map(|root| s.project.iter().map(move |f| root.join(f)));
+    let own = s.settings.iter().map(|f| home.join(f));
+    s.unanswered(&files, &own.chain(project).map(|f| table(&f)).collect::<Vec<_>>())
+}
+
 /// A TOML or JSON file as one value; null when it is missing or does not read.
 pub(crate) fn table(path: &Path) -> Value {
     let Ok(text) = std::fs::read_to_string(path) else { return Value::Null };
@@ -122,6 +138,44 @@ mod tests {
                 if asks_at(&harness(name), home.path(), false, folder) { 'a' } else { '-' }
             })
             .collect()
+    }
+
+    /// As Claude Code asked in its own terminal.
+    #[test]
+    fn a_server_waits_until_it_is_answered_for_the_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (home, own) = (root.join("home"), repo(root.join("own")));
+        std::fs::create_dir_all(&home).unwrap();
+        let inside = own.join("inside");
+        std::fs::create_dir_all(&inside).unwrap();
+        let tree = root.join("tree");
+        git(&own, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+        let names = |at: &Path, name: &str| {
+            let text = format!(r#"{{"mcpServers":{{"{name}":{{}}}}}}"#);
+            std::fs::write(at.join(".mcp.json"), text).unwrap();
+        };
+        names(&root, "above");
+        names(&own, "here");
+        let waits = |name: &str, at: &Path| servers_at(&harness(name), &home, at).join(" ");
+        assert_eq!(waits("claude-code", &own), "above here");
+        assert_eq!(waits("codex", &own), "", "its trust in the folder covers them");
+        std::fs::create_dir_all(own.join(".claude")).unwrap();
+        let answer = |no: &str| {
+            let text = format!(r#"{{"disabledMcpjsonServers":[{no}]}}"#);
+            std::fs::write(own.join(".claude/settings.local.json"), text).unwrap();
+        };
+        answer(r#""above""#);
+        assert_eq!(waits("claude-code", &own), "here");
+        assert_eq!(waits("claude-code", &inside), "here");
+        assert_eq!(
+            waits("claude-code", &tree),
+            "",
+            "the worktree names none, the one above is answered"
+        );
+        std::fs::write(home.join("settings.json"), r#"{"enabledMcpjsonServers":["here"]}"#)
+            .unwrap();
+        assert_eq!(waits("claude-code", &own), "");
     }
 
     /// What each of the four did in its own terminal: `a` it asked, `-` it

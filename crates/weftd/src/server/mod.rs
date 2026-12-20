@@ -566,11 +566,11 @@ enum Wake {
     Unheard {
         harness: String,
     },
-    /// RingFrame read a project's first prompts, off the run loop: its
-    /// reader comes back with what it read.
+    /// A project's first prompts were read, off the run loop: the reader
+    /// comes back with what it read.
     FirstPrompts {
         project: usize,
-        reader: ringframe::api::FirstPrompts,
+        reader: agents::FirstPrompts,
         titles: std::collections::BTreeMap<String, String>,
     },
     /// Receipts too old to keep were removed from disk.
@@ -1193,7 +1193,7 @@ impl Session {
                 }
                 Wake::Tick => {
                     self.follow_the_record();
-                    self.trusted_now();
+                    self.answered_now();
                     self.overdue();
                     self.update_when_idle();
                 }

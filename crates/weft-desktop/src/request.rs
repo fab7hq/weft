@@ -13,6 +13,7 @@ pub enum Need {
     Trust,
     SignedOut,
     Hooks(usize),
+    Servers(usize),
     Ask(u64),
 }
 
@@ -23,8 +24,12 @@ pub fn need(s: &Session) -> Option<Need> {
     match s.runs {
         Runs::Untrusted => Some(Need::Trust),
         _ if s.signed_out => Some(Need::SignedOut),
-        _ if s.hooks_to_review > 0 => Some(Need::Hooks(s.hooks_to_review)),
-        _ => s.asks.first().map(|a| Need::Ask(a.id)),
+        _ => {
+            let ask = s.asks.first().map(|a| Need::Ask(a.id));
+            let hooks = (s.hooks_to_review > 0).then_some(Need::Hooks(s.hooks_to_review));
+            let servers = (s.servers_to_review > 0).then_some(Need::Servers(s.servers_to_review));
+            ask.or(hooks).or(servers)
+        }
     }
 }
 
@@ -231,8 +236,13 @@ mod tests {
     fn the_first_thing_that_stops_it_is_asked_first() {
         let mut s = command(true);
         assert_eq!(need(&s), Some(Need::Ask(4)));
-        s.hooks_to_review = 2;
+        // Put away, what its app asks in its terminal must not hide a request.
+        (s.hooks_to_review, s.servers_to_review) = (2, 1);
+        assert_eq!(need(&s), Some(Need::Ask(4)));
+        s.asks.clear();
         assert_eq!(need(&s), Some(Need::Hooks(2)));
+        s.hooks_to_review = 0;
+        assert_eq!(need(&s), Some(Need::Servers(1)));
         s.signed_out = true;
         assert_eq!(need(&s), Some(Need::SignedOut));
         s.runs = Runs::Untrusted;

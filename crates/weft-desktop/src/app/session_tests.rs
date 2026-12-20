@@ -248,6 +248,7 @@ fn what_the_app_asks_for_itself_opens_its_terminal() {
     for (state, title, field) in [
         (json!({"runs": "untrusted"}), "claude needs to know you trust this folder", false),
         (json!({"hooks_to_review": 2}), "claude has 2 hooks to review", true),
+        (json!({"servers_to_review": 1}), "claude has 1 MCP server to review", true),
     ] {
         let (_tmp, mut app, mut wire) = talking(with(state));
         let tree = app.render();

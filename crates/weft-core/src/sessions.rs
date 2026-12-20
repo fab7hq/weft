@@ -28,12 +28,10 @@ pub fn is_id(id: &str) -> bool {
 }
 
 /// When a session was last used, from its turn receipts and its last
-/// prompt's time: `None` when it never held a conversation (it only said it
-/// was `ready`), so there is nothing to resume.
+/// prompt's time: `None` when it never held a conversation (it only started
+/// and ended), so there is nothing to resume.
 pub fn last_used(turns: Option<&crate::turns::Session>, prompted: Option<i64>) -> Option<i64> {
-    let turned =
-        turns.filter(|t| t.latest != crate::turns::Turn::Ready || t.first < t.at).map(|t| t.at);
-    prompted.max(turned)
+    prompted.max(turns.filter(|t| t.used).map(|t| t.at))
 }
 
 /// A time reads as its hour and minute, as the receipts count them (UTC).
@@ -110,7 +108,7 @@ pub struct Row {
     pub title: Option<String>,
     /// How many Asks were made in it.
     pub asks: usize,
-    /// The Weft pane that holds it, while one runs.
+    /// The Weft pane that holds it, running or ended, until that is closed.
     #[serde(default)]
     pub pane: Option<u32>,
     /// It held a conversation, so there is something to resume.
@@ -139,8 +137,8 @@ impl Row {
     }
 }
 
-/// Every session of a project: each one Weft's receipts name, each one a
-/// pane is bound to, and each running pane not bound yet. `alive` says whether a recorded harness process still
+/// Every session of a project: each one Weft's receipts name that runs or in
+/// which something was said, and each pane's own, named yet or not. `alive` says whether a recorded harness process still
 /// runs with its recorded start time. Running first, then the rest, each
 /// newest first.
 pub fn index(
@@ -197,53 +195,24 @@ pub fn index(
     }
     // A Weft pane bound to a session is a fact about it: running while the
     // pane runs, ended once the pane's harness has exited.
-    for p in panes {
-        let Some(bound) = p.session.as_ref().filter(|b| named(&p.harness, &b.session)) else {
-            // A running pane whose harness has not named its session yet (a
-            // harness with no hook before its first prompt): a row, with no
-            // id, so it can be Asked. Nothing can resume it.
-            if p.running && is_id(&p.harness) {
-                rows.push(Row {
-                    id: String::new(),
-                    harness: p.harness.clone(),
-                    state: State::Running,
-                    turn: None,
-                    started: p.at,
-                    last: p.at,
-                    title: None,
-                    asks: 0,
-                    pane: Some(p.pane),
-                    resumable: false,
-                    asked: false,
-                });
-            }
-            continue;
-        };
-        let at = rows.iter().position(|r| r.harness == p.harness && r.id == bound.session);
+    for p in panes.iter().filter(|p| is_id(&p.harness)) {
+        // Until its harness names its session, a pane's row has no id.
+        let bound = p.session.as_ref().map(|b| b.session.as_str()).filter(|id| is_id(id));
+        let at =
+            bound.and_then(|id| rows.iter().position(|r| r.harness == p.harness && r.id == id));
         let row = match at {
             Some(i) => &mut rows[i],
             None => {
-                rows.push(Row {
-                    id: bound.session.clone(),
-                    harness: p.harness.clone(),
-                    state: State::Quiet,
-                    turn: None,
-                    started: p.at,
-                    last: p.at,
-                    title: None,
-                    asks: 0,
-                    pane: None,
-                    resumable: false,
-                    asked: false,
-                });
+                let mut row = Row::of(&p.harness, bound.unwrap_or(""), State::Quiet, None, p.at);
+                row.resumable = false;
+                rows.push(row);
                 rows.last_mut().expect("just pushed")
             }
         };
         if p.running {
-            row.state = State::Running;
-            row.pane = Some(p.pane);
+            (row.state, row.pane) = (State::Running, Some(p.pane));
         } else if row.pane.is_none() && row.state != State::Running {
-            row.state = State::Ended;
+            (row.state, row.pane) = (State::Ended, Some(p.pane));
         }
     }
     // The Asks made in each session: one pass over the board, however
@@ -262,6 +231,9 @@ pub fn index(
             (row.asks, row.title) = (*n, Some(latest.title.clone()));
         }
     }
+    // An app starts a session each time it starts: one in which nothing was
+    // said has nothing to read and nothing to go on with.
+    rows.retain(|r| r.state == State::Running || r.pane.is_some() || r.resumable || r.asks > 0);
     rows.sort_by(order);
     rows
 }
@@ -417,13 +389,15 @@ mod tests {
     use crate::turns::{Session, Turn};
 
     fn turns(first: i64, latest: Turn, at: i64) -> Session {
-        Session { harness: "codex".into(), id: "s".into(), first, latest, at, asked: false }
+        let used = !matches!(latest, Turn::Ready | Turn::Ended);
+        Session { harness: "codex".into(), id: "s".into(), first, latest, at, asked: false, used }
     }
 
     #[test]
     fn a_session_was_used_once_it_held_a_conversation() {
         assert_eq!(last_used(None, None), None);
         assert_eq!(last_used(Some(&turns(5, Turn::Ready, 5)), None), None, "only ready");
+        assert_eq!(last_used(Some(&turns(5, Turn::Ended, 9)), None), None, "it only ended");
         assert_eq!(last_used(Some(&turns(5, Turn::TurnEnded, 9)), None), Some(9));
         assert_eq!(last_used(Some(&turns(5, Turn::Ready, 5)), Some(7)), Some(7), "a prompt");
         assert_eq!(last_used(Some(&turns(5, Turn::Working, 6)), Some(7)), Some(7), "the later");
@@ -549,7 +523,7 @@ mod tests {
         let mut rows = index(
             &[
                 heard("claude-code", "s1", NOON, Turn::Ready, NOON),
-                heard("codex", "c1", NOON, Turn::Ready, NOON),
+                heard("codex", "c1", NOON, Turn::TurnEnded, NOON),
             ],
             &[],
             &units,
@@ -564,12 +538,20 @@ mod tests {
         assert_eq!(title("c1").as_deref(), Some("why does CI fail on main"));
     }
 
+    /// An app's own terminal and its session with no terminal each start a new one while nothing was
+    /// said: those hold nothing to read or go on with.
     #[test]
-    fn a_session_that_only_said_ready_is_listed_with_nothing_to_resume() {
-        let rows = index(&[heard("codex", "c1", NOON, Turn::Ready, NOON)], &[], &[], DEAD);
-        assert_eq!((rows[0].state, rows[0].turn), (State::Quiet, Some(Turn::Ready)));
-        assert!(!rows[0].resumable);
-        assert_eq!((rows[0].last, rows[0].title.as_deref(), rows[0].asks), (NOON, None, 0));
+    fn a_session_in_which_nothing_was_said_is_no_row_unless_an_agent_holds_it() {
+        let empty = [
+            heard("claude-code", "e1", NOON, Turn::Ready, NOON),
+            heard("claude-code", "e2", NOON, Turn::Ended, NOON + MIN),
+        ];
+        assert!(index(&empty, &[], &[], DEAD).is_empty());
+        let rows = index(&empty, &[pane(2, "claude-code", "e2", true)], &[], DEAD);
+        assert_eq!((ids(&rows), rows[0].pane, rows[0].resumable), (vec!["e2"], Some(2), false));
+        // One that another program runs is there while it runs.
+        let runs = with_process(empty[0].clone(), 41, "41.1");
+        assert_eq!(ids(&index(&[runs], &[], &[], &|_| true)), ["e1"]);
     }
 
     /// A running pane's session is running whatever its receipts say.
@@ -584,13 +566,13 @@ mod tests {
         let rows = index(&[], &[pane(4, "codex", "c7", true)], &[], DEAD);
         assert_eq!((ids(&rows), rows[0].state, rows[0].turn), (vec!["c7"], State::Running, None));
         assert_eq!(rows[0].started, NOON - 60 * MIN);
-        // A pane that has exited no longer holds it: its harness ended.
+        // One whose harness exited has it still, ended, until it is closed.
         let rows = index(&[h], &[pane(3, "claude-code", "s1", false)], &[], DEAD);
-        assert_eq!((rows[0].state, rows[0].pane), (State::Ended, None));
+        assert_eq!((rows[0].state, rows[0].pane), (State::Ended, Some(3)));
     }
 
     /// A running pane whose harness has not named a session yet is a row,
-    /// with no id, so it can be Asked; one that has exited is not.
+    /// with no id; one that has exited is still one, ended, until it is closed.
     #[test]
     fn a_running_pane_with_no_session_yet_is_a_row_with_no_id() {
         let fresh = |pane: u32, running: bool| {
@@ -615,7 +597,8 @@ mod tests {
                 asked: false,
             }]
         );
-        assert!(index(&[], &[fresh(5, false)], &[], DEAD).is_empty(), "exited: no row");
+        let rows = index(&[], &[fresh(5, false)], &[], DEAD);
+        assert_eq!((rows[0].state, rows[0].pane), (State::Ended, Some(5)));
         // Once its first hook names the session, the pane's row is that one.
         let rows = index(&[], &[pane(5, "antigravity", "a1", true)], &[], DEAD);
         assert_eq!((ids(&rows), rows[0].pane), (vec!["a1"], Some(5)));

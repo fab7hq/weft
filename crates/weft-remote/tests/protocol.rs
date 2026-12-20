@@ -111,7 +111,7 @@ fn the_tree_comes_in_welcome_and_again_when_an_agent_ends() {
     let a = &ended["tree"][0]["agents"];
     assert_eq!(
         (a["running"].clone(), a["ended"].clone(), a["rows"][0]["agent"].clone()),
-        (json!(0), json!(1), Value::Null),
+        (json!(0), json!(1), agent.clone()),
         "its row stays, ended: {ended}"
     );
 }
