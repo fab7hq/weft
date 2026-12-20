@@ -39,7 +39,7 @@ use anyhow::Result;
 use weft_core::conversation::Item;
 use weft_core::harness::Harnesses;
 use weft_core::state::{SavedPaneTab, SavedTabGroup, WeftState, WindowBounds};
-use weft_core::tree::{self, Facts, Fold};
+use weft_core::tree::{self, Facts};
 use weft_core::words;
 
 use crate::action::Focus;
@@ -1427,37 +1427,26 @@ impl WeftDesktopApp {
         for client in &self.clients {
             let pane_infos = client.pane_infos();
             let pane_turns = client.pane_turns();
-            let ready_fn = |h: &str| client.readiness_of(h);
             let facts = Facts {
                 name: &client.name,
-                units: &client.units,
                 panes: &pane_infos,
                 agents: &pane_turns,
                 sessions: &client.sessions,
                 earlier: client.earlier,
-                work: &client.work,
-                readiness: &ready_fn,
-                routing: &client.routing,
                 setup: client.needs,
             };
             let root = &client.root;
-            let folded = |_: usize, fold: Fold| match fold {
-                Fold::Project => self.state.folded_projects.iter().any(|f| f == root),
-                Fold::Sealed => true,
-            };
-            let open = |_: usize, _: Fold| false;
-            let rows = tree::rows(std::slice::from_ref(&facts), &folded).into_iter().next();
-            let work = tree::rows(&[facts], &open).into_iter().next().map(|p| p.work.units);
-            if let Some(project) = rows {
-                let routes =
-                    client.routing.each().into_iter().map(|(a, h)| (a, h.to_string())).collect();
-                out.push(Listed {
-                    root: root.clone(),
-                    project,
-                    routes,
-                    work: work.unwrap_or_default(),
-                });
-            }
+            let folded = self.state.folded_projects.contains(root);
+            out.push(Listed {
+                root: root.clone(),
+                project: tree::project(&facts, folded),
+                routes: client
+                    .routing
+                    .each()
+                    .into_iter()
+                    .map(|(a, h)| (a, h.to_string()))
+                    .collect(),
+            });
         }
         out
     }

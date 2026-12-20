@@ -192,7 +192,6 @@ pub(super) fn earlier_page(total: usize, from: usize, q: &str) -> Value {
 fn earlier_sessions_are_read_a_page_at_a_time() {
     let (_tmp, mut app, mut wire) = opened();
     wire.event(Event::Agents {
-        read: Vec::new(),
         panes: vec![Some(Turn::Working)],
         changed: vec![],
         gone: vec![],

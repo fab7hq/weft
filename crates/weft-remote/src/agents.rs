@@ -11,8 +11,6 @@ use weft_core::board::PaneInfo;
 use weft_core::eval_page::{self, Head};
 use weft_core::harness::Harnesses;
 use weft_core::ledger::Unit;
-use weft_core::readiness::Readiness;
-use weft_core::routing::Routing;
 use weft_core::session::{Mark, Runs, Session};
 use weft_core::turns::Turn;
 use weft_core::work::Eval;
@@ -60,7 +58,6 @@ pub struct Project {
     zone: i64,
     /// What each harness is short of, by the daemon's word.
     readiness: Value,
-    routing: Routing,
     /// The harnesses the person can start here, fresh, and each one's
     /// command line, as `agents.available` last answered.
     starts: Vec<(String, String)>,
@@ -146,17 +143,13 @@ impl Project {
             paged: HashMap::new(),
             zone: answer["agents"]["zone"].as_i64().unwrap_or(0),
             readiness: answer["readiness"].clone(),
-            routing: Routing::opened(&answer["routing"]),
             starts: Vec::new(),
             files: serde_json::from_value(answer["harnesses"].clone()).unwrap_or_default(),
             setup: serde_json::from_value(answer["setup"].clone()).unwrap_or_default(),
             standing: Value::Null,
             turbo: answer["turbo"].as_bool().unwrap_or(false),
             reopened: answer["reopened"].as_i64(),
-            told: answer["records"]
-                .as_object()
-                .map(|r| r.keys().cloned().collect())
-                .unwrap_or_default(),
+            told: HashSet::new(),
             weaves: HashMap::new(),
             templates: serde_json::from_value(answer["weave_templates"].clone())
                 .unwrap_or_default(),
@@ -168,6 +161,8 @@ impl Project {
         for state in answer["weaves"].as_array().into_iter().flatten() {
             p.weave_told(state);
         }
+        // What closed before it opened here is no news.
+        p.finished();
         p.stamp(now());
         p
     }
@@ -327,9 +322,7 @@ impl Project {
 
     /// The Evals closed since last asked, each once.
     pub fn finished(&mut self) -> Vec<crate::push::Finished> {
-        // Its record read says it is closed, and what it has to look at.
-        let closed = |e: &&Eval| self.records[&e.id]["notice"].is_string();
-        let all = self.work.record.evals.iter().filter(closed).filter_map(|e| {
+        let all = self.work.record.to_decide().filter_map(|e| {
             let (title, harness) = self.read_by(e);
             let harness = self.titles.get(&harness).cloned().unwrap_or(harness);
             Some(crate::push::Finished { eval: e.id.clone(), found: e.found()?, title, harness })
@@ -454,17 +447,19 @@ impl Project {
             .collect()
     }
 
-    /// This project's row of the `tree` message (remote.md §6):
-    /// weft-core's AGENTS and WORK, the earlier sessions and the earlier
-    /// sealed units as counts, each session a Weft pane holds naming its agent.
+    /// This project's row of the `tree` message: its agents, the earlier ones
+    /// as a count, each session a Weft pane holds naming its agent.
     pub fn tree(&self) -> Value {
-        let project = self.rows_of(Some(weft_core::tree::Fold::Sealed));
+        let facts = weft_core::tree::Facts {
+            name: &self.name,
+            panes: &self.panes,
+            agents: &self.turns,
+            sessions: &self.sessions,
+            earlier: self.earlier,
+            setup: self.setup,
+        };
+        let project = weft_core::tree::project(&facts, false);
         let mut row = serde_json::to_value(&project).unwrap_or_default();
-        // The record as work is History's, which a device reads when it is open.
-        if let Some(row) = row.as_object_mut() {
-            row.remove("work");
-            row.remove("ask");
-        }
         for (a, at) in project
             .agents
             .rows
@@ -476,24 +471,6 @@ impl Project {
         row["turbo"] = self.turbo.into();
         row["reopened"] = self.reopened.into();
         row
-    }
-
-    /// This project's tree, with `fold` folded, if any.
-    fn rows_of(&self, fold: Option<weft_core::tree::Fold>) -> weft_core::tree::Project {
-        let ready = |h: &str| Readiness::of_word(self.readiness[h].as_str());
-        let facts = weft_core::tree::Facts {
-            name: &self.name,
-            units: &self.units,
-            panes: &self.panes,
-            agents: &self.turns,
-            sessions: &self.sessions,
-            earlier: self.earlier,
-            work: &self.work,
-            readiness: &ready,
-            routing: &self.routing,
-            setup: self.setup,
-        };
-        weft_core::tree::rows(&[facts], &|_, f| Some(f) == fold).remove(0)
     }
 
     /// Take what `agents.available` answered; whether it changed.
@@ -574,7 +551,6 @@ impl Project {
             &self.units,
             &self.work.record,
             &judges,
-            (None, None),
             (now, self.zone),
         );
         Ok(serde_json::to_value(d).unwrap_or_default())
@@ -649,7 +625,6 @@ impl Project {
             at: r.last,
             asks: r.asks,
             pane: r.pane,
-            ask: None,
         });
         let d = weft_core::offers::work_detail(
             unit,
@@ -730,10 +705,8 @@ pub fn act(m: &Value) -> Result<Call, Refusal> {
     Ok(Call::Act {
         act: act.into(),
         unit: None,
-        pane: None,
         text: m["text"].as_str().map(str::to_string),
         eval: Some(eval.to_string()),
-        start: None,
         draft: serde_json::from_value(m["draft"].clone()).ok(),
     })
 }
@@ -804,6 +777,11 @@ mod tests {
     }
 
     fn opened() -> Project {
+        opened_with(&[])
+    }
+
+    /// A project with these events on its record.
+    fn opened_with(events: &[Value]) -> Project {
         let answer = json!({
             "panes": [{"pane": 4, "harness": "claude", "spec": "claude", "running": true}],
             "agents": {"panes": ["waiting"], "sessions": [
@@ -812,7 +790,7 @@ mod tests {
                  "resumable": true}]},
             "harnesses": [{"name": "claude", "title": "Claude Code"}],
             "units": [unit("ask_1", "fix login")],
-            "work": work_of(&[unit("ask_1", "fix login")], &[]),
+            "work": work_of(&[unit("ask_1", "fix login")], events),
             "readiness": {"claude": "ready"},
         });
         Project::opened(Path::new("/work/weft"), &answer)
@@ -832,37 +810,31 @@ mod tests {
         ]
     }
 
-    fn closing(id: &str, asks: &[&str]) -> Vec<Value> {
+    /// The events of an Eval of this unit, opened and completed.
+    fn closing(id: &str, unit: &str) -> Vec<Value> {
+        let basis = json!({"unit": unit, "revision": "r"});
         vec![
             json!({"type": "eval.opened", "id": id, "time": "2026-10-08T10:00:00Z",
-                   "data": {"basis": {"asks": asks}}}),
+                   "data": {"basis": basis}}),
             json!({"type": "eval.completed", "id": id, "time": "2026-10-08T10:05:00Z",
-                   "data": {"basis": {"asks": asks}, "report": {"faults": 0}}}),
+                   "data": {"basis": basis, "report": {"faults": 0}}}),
         ]
     }
 
     /// An Eval that closes while the project is open is told once, with
-    /// what it asks of the person; one closed before it opened is not.
+    /// what it found; one closed before it opened is not.
     #[test]
     fn an_eval_closing_is_told_once_and_one_closed_before_is_not() {
         use crate::push::Finished;
-        let units = [unit("ask_1", "fix login"), unit("ask_2", "old work")];
-        let before = closing("evl_0", &["ask_2"]);
-        let answer = json!({
-            "panes": [], "units": units, "readiness": {},
-            "harnesses": [{"name": "claude", "title": "Claude Code"}],
-            "work": work_of(&units, &before),
-            "records": {"evl_0": {"notice": "needs_you"}},
-        });
-        let mut p = Project::opened(Path::new("/work/weft"), &answer);
+        let before = closing("evl_0", "session:s_0");
+        let units = |events: &[Value]| Event::Units {
+            units: Vec::new(),
+            records: Value::Null,
+            work: work_of(&[], events),
+        };
+        let mut p = opened_with(&before);
         assert_eq!(p.finished(), [], "closed before it opened");
-        let events = [before, closing("evl_1", &["ask_1"])].concat();
-        p.heard(&Event::Units {
-            units: units.to_vec(),
-            records: json!({"evl_0": {"notice": "needs_you"},
-                            "evl_1": {"notice": "ready_to_seal"}}),
-            work: work_of(&units, &events),
-        });
+        p.heard(&units(&[before, closing("evl_1", "session:s_1")].concat()));
         assert_eq!(
             p.finished(),
             [Finished {
@@ -891,10 +863,9 @@ mod tests {
             json!({"type": "eval.completed", "id": "evl_1", "time": "2026-12-20T11:26:00Z",
                    "data": {"basis": basis, "report": {"faults": 5}}}),
         ];
-        let records = || json!({"evl_1": {"notice": "needs_you"}});
         let units = |events: &[Value]| Event::Units {
             units: Vec::new(),
-            records: records(),
+            records: Value::Null,
             work: work_of(&[], events),
         };
         p.heard(&units(&events));
@@ -928,7 +899,7 @@ mod tests {
         ];
         p.heard(&Event::Units {
             units: Vec::new(),
-            records: json!({"evl_1": {"notice": "needs_you"}}),
+            records: Value::Null,
             work: work_of(&[], &events),
         });
         let evals = p.sessions_now()[0]["evals"].clone();
@@ -992,15 +963,12 @@ mod tests {
         assert_eq!(p.weave_pushes(1), [], "held when it opened");
     }
 
-    /// remote.md §6: AGENTS with each session's agent.
+    /// Its sessions, each with the agent that runs it.
     #[test]
     fn the_tree_names_each_sessions_agent() {
         let p = opened();
         let tree = p.tree();
-        assert_eq!(
-            (tree["project"].clone(), tree["open"].clone(), tree["needs"].clone()),
-            (json!("weft"), json!(1), json!(1))
-        );
+        assert_eq!((&tree["project"], &tree["needs"]), (&json!("weft"), &json!(1)));
         let a = &tree["agents"];
         assert_eq!(
             (a["running"].clone(), a["ended"].clone(), a["earlier"].clone()),
@@ -1012,7 +980,7 @@ mod tests {
             (s["session"].clone(), s["turn"].clone(), s["title"].clone()),
             (json!("s_1"), json!("waiting"), json!("fix login"))
         );
-        for gone in ["work", "ask", "harnesses"] {
+        for gone in ["work", "open", "harnesses"] {
             assert!(tree.get(gone).is_none(), "no {gone} in the tree");
         }
     }

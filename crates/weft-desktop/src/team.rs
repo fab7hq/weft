@@ -1759,7 +1759,7 @@ mod tests {
             wrong,
             [
                 ("analyst stalled", "Round · Nov 30", Some(2)),
-                ("you typed into scout's pane", "Battle-pass prices", Some(1)),
+                ("you wrote to scout yourself", "Battle-pass prices", Some(1)),
                 ("Weft: a step's pane closed before its report", "", None),
             ]
         );

@@ -268,28 +268,26 @@ fn a_route_rule_is_written_to_config_and_no_harness_file_changes() {
     one.answer(Call::Shutdown).ok();
 }
 
-/// What the RingFrame tab reads, through the daemon: the practices and every
-/// rule with its source, and the Rules block a route would get.
+/// What Settings reads through the daemon: the practices and every rule with
+/// its source, and what an Eval's readers never do.
 #[test]
-fn the_ringframe_tab_reads_rules_and_a_preview_through_the_daemon() {
+fn settings_reads_the_rules_through_the_daemon() {
     fixture_home("rules");
     let w = World::new(
         "rules",
         "[ringframe.deltas.\"practices/software-development\"]\nentries = [{ id = \"practice.kiss\", enabled = false }]\n",
     );
     let (mut one, _) = Client::open(&w.socket, &w.root.join("one"));
-    let read = |c: &mut Client, what: &str, unit: &str| {
-        c.answer(Call::Read {
-            what: what.into(),
-            unit: unit.into(),
-            pane: None,
-            lines: None,
-            before: None,
-            after: None,
-            q: None,
-        })
+    let read = Call::Read {
+        what: "rules".into(),
+        unit: "machine".into(),
+        pane: None,
+        lines: None,
+        before: None,
+        after: None,
+        q: None,
     };
-    let rules = read(&mut one, "rules", "machine").unwrap();
+    let rules = one.answer(read).unwrap();
     assert!(rules["domains"].as_array().is_some_and(|d| !d.is_empty()), "{rules}");
     let practices = rules["catalogs"]
         .as_array()
@@ -300,15 +298,5 @@ fn the_ringframe_tab_reads_rules_and_a_preview_through_the_daemon() {
     let kiss = practices["entries"].as_array().unwrap().iter().find(|e| e["id"] == "practice.kiss");
     assert_eq!(kiss.unwrap()["enabled"], false, "turned off by Weft's layer: {kiss:?}");
     assert!(rules["judges"]["deny"].is_array(), "what judges must not do, RingFrame's own");
-    let preview = read(&mut one, "preview", "claude-code|native_plan|implement").unwrap();
-    let text = preview["text"].as_str().unwrap();
-    assert!(text.starts_with("Rules:\n") && text.contains("For this route:"), "{text}");
-    assert!(!text.contains("KISS"), "a rule turned off is not offered: {text}");
-    assert!(preview["kept"].as_u64().is_some_and(|n| n > 0), "the rules kept: {preview}");
-    assert!(
-        read(&mut one, "preview", "claude-code").is_err(),
-        "a preview names a host, a route and a task"
-    );
-    assert_eq!(read(&mut one, "profile", "codex").unwrap()["host"], "codex");
     one.answer(Call::Shutdown).ok();
 }

@@ -154,9 +154,6 @@ enum Carries {
     Decisions,
     /// What the daemon answered a read, whole, under the read's name.
     Read(&'static str),
-    /// A yes to a pending, by its id: one the daemon finds its agent not
-    /// ready for may then be sent anyway. True when the yes opens an Eval.
-    Resolve(String, bool),
     /// A page of a project's earlier sessions.
     Sessions,
     /// Whether a Seal's receipt still holds, by the Seal's id, as RingFrame

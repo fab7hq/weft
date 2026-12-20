@@ -333,10 +333,8 @@ fn a_failed_step_holds_the_team_and_goes_again_as_another_once_the_person_resume
     d.call(Call::Act {
         act: "weave.resume".into(),
         unit: Some("demo".into()),
-        pane: None,
         text: None,
         eval: None,
-        start: None,
         draft: None,
     })
     .unwrap();
@@ -443,8 +441,7 @@ fn an_item_is_reviewed_by_what_it_is_for_and_sealed_until_it_goes_on() {
     assert_eq!(d.item().1["state"], "ready", "an Eval decides nothing");
 
     let (act, text) = ("seal".into(), Some("rejected".into()));
-    let (pane, start, draft) = (None, None, None);
-    let seal = Call::Act { act, unit: None, pane, text, eval: Some(eval), start, draft };
+    let seal = Call::Act { act, unit: None, text, eval: Some(eval), draft: None };
     d.call(seal).unwrap();
     d.wait_for("it is sealed", |d| d.item().1["state"] == "sealed");
 

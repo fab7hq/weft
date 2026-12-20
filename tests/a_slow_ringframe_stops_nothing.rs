@@ -19,13 +19,13 @@ use weft::server;
 /// How long the stand-in takes over what it is slow at, unless told otherwise.
 const SLOW: &str = "2";
 
-/// A `git` that takes its time over `rev-parse --show-prefix`, which the
-/// crate's preflight, Eval open and Seal check each ask: as many seconds as
-/// the file `slow` beside it says. While a file `fail` is there, it fails it.
+/// A `git` that takes its time over what the crate's preflight and Seal check
+/// (`--show-prefix`) and an Eval's open (`--no-index`) each ask: as many
+/// seconds as the file `slow` beside it says. While a file `fail` is there, it fails it.
 fn stand_in(dir: &Path) {
     let d = dir.display();
     let git = format!(
-        "#!/bin/sh\ncase \"$*\" in *--show-prefix*) [ -e {d}/fail ] && exit 1; sleep $(cat {d}/slow) ;; esac\nexec /usr/bin/git \"$@\"\n"
+        "#!/bin/sh\ncase \"$*\" in *--show-prefix*|*--no-index*) [ -e {d}/fail ] && exit 128; sleep $(cat {d}/slow) ;; esac\nexec /usr/bin/git \"$@\"\n"
     );
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("git");
@@ -143,7 +143,7 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
     unsafe {
         std::env::set_var("HOME", &home);
     }
-    let ask = support::real_ask(&root, &home, "sh");
+    support::real_ask(&root, &home, "sh");
     let _ = support::git_repo(&fresh);
     stand_in(&bin);
     // SAFETY: as above.
@@ -204,56 +204,23 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
         a.seen
     );
 
-    // Eval: its dialog is staged.
+    // An Eval of what the agent here did.
+    let agents = support::agents_dir(&socket);
     a.call(Call::StartAgent { harness: "sh".into(), spec: agent, session: None });
-    a.wait(|e| matches!(e, Event::Added { .. }).then_some(()));
-    support::pane_says(&socket, &support::agents_dir(&socket), &root, "sh", 0, "s1", "ready");
-    a.wait(|e| match e {
-        Event::Agents { panes, .. }
-            if panes.first().copied().flatten() == Some(weft::turns::Turn::Ready) =>
-        {
-            Some(())
-        }
+    let pane = a.wait(|e| match e {
+        Event::Added { pane, .. } => Some(pane),
         _ => None,
     });
-    let check = a.call(Call::Act {
-        act: "check".into(),
-        unit: Some(ask.clone()),
-        pane: None,
-        text: None,
-        eval: None,
-        start: None,
-        draft: None,
-    });
-    std::thread::sleep(Duration::from_millis(300));
-    let took = probe(&socket);
-    assert!(took < quick, "a hello waited {took:?} on eval open");
-    let staged = a.answer(check, Duration::from_secs(10));
-    assert!(staged["pending"].is_string(), "the Eval staged: {staged}");
+    slow(&bin, "0");
+    let work = support::Work { words: "Ship it.", files: &[("work.txt", "more\n".into())] };
+    let unit = support::works(&socket, &agents, &root, ("sh", pane, "s1"), work);
 
-    // A second yes to the same work's Eval while the first is still opening
-    // opens nothing more: it is refused, and says why.
-    let eval_act = || Call::Act {
-        act: "check".into(),
-        unit: Some(ask.clone()),
-        pane: None,
-        text: None,
-        eval: None,
-        start: None,
-        draft: None,
-    };
-    let yes = |pending: &serde_json::Value| Call::Resolve {
-        pending: pending.as_str().unwrap().to_string(),
-        yes: true,
-        mark: false,
-    };
-    //
     // An open that fails at once is told all the same, failed, to every
     // window; the one that asked gets its call with it.
     std::fs::write(bin.join("fail"), "").expect("fail");
-    let failed = a.call(yes(&staged["pending"]));
+    let failed = a.call(support::eval_open(&unit, "r1"));
     let told = b.wait(|e| job_of("eval_open")(e).filter(|j| j.end.is_some()));
-    assert_eq!(told.on.work.as_deref(), Some(ask.as_str()));
+    assert_eq!(told.on.work.as_deref(), Some(unit.as_str()));
     assert_eq!((told.call, told.end.map(|e| e.ok)), (None, Some(false)), "a failed open ends");
     a.seen.clear();
     assert!(a.reply(failed, Duration::from_secs(30)).is_err(), "the open failed");
@@ -264,20 +231,20 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
     assert_eq!(own.and_then(|j| j.call), Some(failed), "the asker's copy carries its call");
     std::fs::remove_file(bin.join("fail")).expect("fail");
 
-    let staged = a.call(eval_act());
-    let staged = a.answer(staged, Duration::from_secs(10));
     slow(&bin, "4");
-    let first = a.call(yes(&staged["pending"]));
+    let first = a.call(support::eval_open(&unit, "r2"));
     let began = Instant::now();
+    std::thread::sleep(Duration::from_millis(300));
+    let took = probe(&socket);
+    assert!(took < quick, "a hello waited {took:?} on eval open");
     let running = b.wait(job_of("eval_open"));
     assert!(began.elapsed() >= Duration::from_millis(350), "sent only once it has run a moment");
     assert_eq!(
         (running.end.is_none(), running.steps[0].key.as_str()),
         (true, "step.reading_change")
     );
-    let again = a.call(eval_act());
-    let again = a.answer(again, Duration::from_secs(10));
-    let second = a.call(yes(&again["pending"]));
+    // Asked again while it still opens, it opens nothing more.
+    let second = a.call(support::eval_open(&unit, "r3"));
     assert_eq!(a.reply(second, Duration::from_secs(5)), Err("opening".to_string()));
 
     // A window that opens the project meanwhile finds it opening in its answer.
@@ -292,7 +259,7 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
     let opening: Vec<_> =
         jobs.iter().filter(|j| j["kind"] == "eval_open" && j["end"].is_null()).collect();
     assert_eq!(opening.len(), 1, "{joined}");
-    assert_eq!(opening[0]["on"]["work"], serde_json::json!(ask));
+    assert_eq!(opening[0]["on"]["work"], serde_json::json!(unit));
     assert!(
         !jobs.iter().any(|j| j["end"]["ok"] == false),
         "the open that failed went when its Eval was pressed again: {joined}"

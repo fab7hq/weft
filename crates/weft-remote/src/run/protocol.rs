@@ -43,13 +43,6 @@ impl Remote {
                 _ => Err(("bad_request", "skip_add names a file and a line".into())),
             },
             Some("weave") => self.weave(conn, m, &req),
-            Some("eval_cancel") => match m["work"].as_str() {
-                Some(work) => self.project_named(m).and_then(|at| {
-                    let call = Call::EvalCancel { work: work.into() };
-                    self.ask(at, call, conn, &req, Carries::Nothing)
-                }),
-                None => Err(("bad_request", "eval_cancel names a work".into())),
-            },
             Some("seen") => self.seen(conn, m),
             Some("follow") => self.follow(conn, m),
             Some("push") => self.push_subscription(conn, m),
@@ -186,7 +179,6 @@ impl Remote {
                         }
                     }
                     Carries::Starts | Carries::Part(..) | Carries::Follow(..) => {}
-                    Carries::Resolve(..) => {}
                 }
                 self.send(asked.conn, ok);
             }
@@ -289,10 +281,8 @@ impl Remote {
             let call = Call::Act {
                 act: act.into(),
                 unit: Some(id.into()),
-                pane: None,
                 text: m["text"].as_str().map(str::to_string),
                 eval: None,
-                start: None,
                 draft: None,
             };
             return self.ask(at, call, conn, req, Carries::Answer);
@@ -398,24 +388,17 @@ impl Remote {
                 self.send(conn, json!({"type": "ok", "req": req, "settings": supported}));
                 return Ok(true);
             }
-            Some(what @ ("rules" | "preview" | "profile" | "ask")) => Call::Read {
-                what: what.to_string(),
+            Some("rules") => Call::Read {
+                what: "rules".into(),
                 unit: m["unit"].as_str().unwrap_or_default().to_string(),
-                // The agent an Ask sheet is for, by its pane.
-                pane: match m["agent"].is_null() {
-                    true => None,
-                    false => Some(self.agent(m)?.1),
-                },
+                pane: None,
                 lines: None,
                 before: None,
                 after: None,
                 q: None,
             },
             Some(_) => {
-                return Err((
-                    "bad_request",
-                    "settings reads rules, a preview, a profile or the harnesses".into(),
-                ));
+                return Err(("bad_request", "settings reads the rules or the harnesses".into()));
             }
         };
         self.ask(at, call, conn, req, Carries::Settings)
@@ -500,11 +483,8 @@ impl Remote {
             .get(id)
             .map(|(at, _)| *at)
             .ok_or(("gone", "that was already answered".to_string()))?;
-        let opens =
-            yes && self.pendings.get(id).is_some_and(|(_, p)| p["go"]["word"] == "act.eval");
-        let mark = m["mark"].as_bool().unwrap_or(false);
-        let call = Call::Resolve { pending: id.into(), yes, mark };
-        self.ask(at, call, conn, req, Carries::Resolve(id.into(), opens))
+        let call = Call::Resolve { pending: id.into(), yes };
+        self.ask(at, call, conn, req, Carries::Nothing)
     }
 
     fn read(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
@@ -791,20 +771,10 @@ impl Remote {
     pub(super) fn pending_added(&mut self, at: usize, event: Event) {
         let Event::Pending { id, pane, what, why, payload, go } = event else { return };
         // `go`: its yes button's words key, and whether it stops something.
-        // An Eval's dialog carries what it would read, never text to type.
-        let reads = serde_json::from_slice::<Value>(&payload).ok().and_then(|p| {
-            let eval = go.as_ref().is_some_and(|g| g.word == "act.eval");
-            p.get("reads").filter(|_| eval).cloned()
-        });
         let go = go.map(|g| json!({"word": g.word, "warn": g.warn}));
-        let text =
-            if reads.is_some() { String::new() } else { String::from_utf8_lossy(&payload).into() };
-        let mut message = json!({"type": "pending", "id": id, "agent": self.agent_id(at, pane),
-                                 "what": what, "why": why,
-                                 "text": text, "go": go});
-        if let Some(reads) = reads {
-            message["reads"] = reads;
-        }
+        let text = String::from_utf8_lossy(&payload);
+        let message = json!({"type": "pending", "id": id, "agent": self.agent_id(at, pane),
+                             "what": what, "why": why, "text": text, "go": go});
         self.to_devices(&message);
         self.pendings.insert(id, (at, message));
     }

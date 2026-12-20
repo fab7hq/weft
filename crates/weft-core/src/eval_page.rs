@@ -14,7 +14,7 @@ use crate::work::{Eval, Record};
 pub struct Head {
     /// Its place among its project's Evals.
     pub n: usize,
-    /// `claude’s work to 11:24 · 3 files`.
+    /// `<agent>’s work to 11:24 · 3 files`.
     pub scope: String,
     /// How its agent stands; none when that is not known.
     pub agent: Option<String>,

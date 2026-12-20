@@ -32,16 +32,6 @@ pub fn rules(layers: Option<&str>) -> Result<Value, Error> {
     api::catalogs(&overrides(layers)?).map_err(refused)
 }
 
-/// What RingFrame says of `host`: its routes, how each is delivered, its
-/// limits; and the project's plans, when there is a project.
-pub fn profile(project: Option<&Path>, host: &str) -> Result<Value, Error> {
-    match project {
-        Some(project) => api::profile(&workspace(project)?, host),
-        None => api::host_profile(host),
-    }
-    .map_err(refused)
-}
-
 /// What an Eval of this session or item would read if it was opened now.
 pub fn review_status(project: &Path, unit: &api::Unit) -> Result<Value, Error> {
     api::review_status(&workspace(project)?, unit).map_err(refused)
@@ -103,36 +93,6 @@ pub fn mode_shown(host: &str, capability: &str) -> Option<String> {
     route["prompt_prefix_active"].as_str().filter(|_| enters).map(str::to_string)
 }
 
-/// The Rules block an Ask on `host`'s route `capability` for a task of `task`
-/// would carry, through these layers: `{"text", "kept"}`, the practices it
-/// offers.
-pub fn preview(
-    project: Option<&Path>,
-    layers: Option<&str>,
-    (host, capability, task): (&str, &str, &str),
-) -> Result<Value, Error> {
-    let result = if task == "plan" { "plan" } else { "workspace_change" };
-    let classification = api::Classification {
-        task: vec![task.into()],
-        result: result.into(),
-        effects: vec!["read".into(), "write".into()],
-    };
-    let over = overrides(layers)?;
-    let rules = match project {
-        Some(project) => api::rules(&workspace(project)?, host, capability, &classification, &over),
-        None => api::machine_rules(host, capability, &classification, &over),
-    }
-    .map_err(refused)?;
-    let line = |r: &api::Rule| format!("- {}: {}", r.label, r.text);
-    let mut text = vec!["Rules:".to_string()];
-    text.extend(rules.practices.iter().map(line));
-    if !rules.route.is_empty() {
-        text.push("For this route:".into());
-        text.extend(rules.route.iter().map(line));
-    }
-    Ok(serde_json::json!({"text": text.join("\n"), "kept": rules.practices.len()}))
-}
-
 /// Whether RingFrame reads these override layers: every catalog listed
 /// through them, which refuses what any call reading them would.
 pub fn reads_overrides(layers: &str) -> Result<(), Error> {
@@ -183,7 +143,7 @@ pub fn observe(
 /// The tools RingFrame makes something of for this harness, its profile's
 /// `[observe]`, or none when RingFrame cannot say.
 pub fn observe_tools(project: &Path, host: &str) -> Option<Value> {
-    let v = profile(Some(project), host).ok()?;
+    let v = api::profile(&workspace(project).ok()?, host).ok()?;
     Some(v.get("observe").cloned().unwrap_or(Value::Null))
 }
 
@@ -261,7 +221,6 @@ pub fn read_check(project: &Path) -> Vec<weft_core::skip::Finding> {
         commits: f.commits,
         kinds_of_files: f.kinds_of_files,
         fix: f.fix.map(|x| weft_core::skip::Fix { file: x.file, line: x.line }),
-        added: false,
     };
     api::read_check(&ws, None).into_iter().map(finding).collect()
 }
@@ -469,10 +428,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_profile_and_the_rules_are_read_through_the_crate() {
+    fn what_to_observe_and_the_rules_are_read_through_the_crate() {
         fixture_home();
         let repo = folder("profile", true);
-        assert_eq!(profile(Some(&repo), "codex").unwrap()["title"], "Codex");
         let observe = observe_tools(&repo, "claude-code").expect("claude-code's [observe]");
         assert!(observe.get("shell_tool").is_some(), "{observe}");
         let listed = rules(None).unwrap();

@@ -289,7 +289,7 @@ impl WeftDesktopApp {
         let bar = std::mem::replace(&mut self.bottom_bar, BottomBarState::None);
         let BottomBarState::Undo { project, eval, commits, picked } = bar else { return };
         let Some(c) = self.client_mut(&project) else { return };
-        let sent = c.act("undo", None, None, Some(&commits[picked].id), Some(&eval), None);
+        let sent = c.act("undo", None, Some(&commits[picked].id), Some(&eval));
         if let Err(e) = sent {
             self.fail(e.to_string());
         }
@@ -299,7 +299,7 @@ impl WeftDesktopApp {
     pub(super) fn offer_seal(&mut self, project: PathBuf, eval: String) {
         let Some(c) = self.client_mut(&project) else { return };
         if let Some(why) = weft_core::work::sealed_already(&c.work.record, &eval) {
-            return self.fail(why.say());
+            return self.fail(&why);
         }
         let completed = |e: &&weft_core::work::Eval| e.id == eval && e.completed() && !e.voided;
         if !c.work.record.evals.iter().any(|e| completed(&e)) {

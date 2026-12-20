@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use weft::protocol::{Event, Line};
+use weft::protocol::{Call, Event, Line, Lines, PROTOCOL};
 use weft_core::signal::Sent;
 
 /// An agent's command line: it writes the pane variables weftd gave it to
@@ -104,6 +104,106 @@ pub fn git_repo(root: &Path) -> impl Fn(&[&str]) + '_ {
     git(&["init", "-q"]);
     git(&["commit", "-q", "--allow-empty", "-m", "init"]);
     git
+}
+
+/// A project at `root` that RingFrame is set up in, with its test
+/// configuration in `home`. `HOME` must already be `home`.
+pub fn set_up(root: &Path, home: &Path) {
+    let _ = git_repo(root);
+    assert_eq!(std::env::var_os("HOME").as_deref(), Some(home.as_os_str()));
+    let config =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/ringframe/tests/fixtures/config");
+    ringframe::workspace::install_config(Some(&config)).unwrap();
+    ringframe::api::workspace(root).unwrap().ensure().unwrap();
+}
+
+/// What an agent is asked, and what it writes for it.
+pub struct Work<'a> {
+    pub words: &'a str,
+    pub files: &'a [(&'a str, String)],
+}
+
+/// The agent in `pane` (started from [`agent`] in `dir`) does one turn of
+/// `session`: its harness's transcript says what it was asked, and its hooks
+/// when it worked. Returns its work as an Eval names it, once the daemon
+/// would read it.
+pub fn works(
+    socket: &Path,
+    dir: &Path,
+    root: &Path,
+    (harness, pane, session): (&str, u32, &str),
+    work: Work,
+) -> String {
+    let home = PathBuf::from(std::env::var_os("HOME").expect("a home")).join(".stub");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(home.join(format!("{session}.jsonl")))
+        .unwrap();
+    let now = ringframe::sessions::now_millis();
+    writeln!(file, "{}", json!({"time": now, "by": "person", "text": work.words})).unwrap();
+    let says = |event: &str| pane_says(socket, dir, root, harness, pane, session, event);
+    let stream = UnixStream::connect(socket).expect("the daemon");
+    let (mut to, mut lines) = (stream.try_clone().unwrap(), Lines::new(stream));
+    let mut id = 0;
+    let mut ask = |call: Call| {
+        id += 1;
+        to.write_all(&Line::Call { id, call }.encode()).unwrap();
+        loop {
+            match lines.next().expect("the daemon").expect("an answer") {
+                Line::Result { id: got, result } if got == id => return result,
+                Line::Error { id: got, code, .. } if got == id => panic!("refused: {code}"),
+                _ => {}
+            }
+        }
+    };
+    ask(Call::Hello { client: "support".into(), protocol: PROTOCOL });
+    let path = root.to_string_lossy().into_owned();
+    ask(Call::Open { rows: 24, cols: 80, path, raw: false });
+    let mut until = |what: &str, holds: &dyn Fn(&Value) -> bool| -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let read = ask(Call::Read {
+                what: "review".into(),
+                unit: String::new(),
+                pane: Some(pane),
+                lines: None,
+                before: None,
+                after: None,
+                q: None,
+            });
+            if holds(&read) {
+                return read;
+            }
+            assert!(Instant::now() < deadline, "never {what}: {read}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    says("working");
+    until("at work", &|r| r["works"] == true);
+    for (path, text) in work.files {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    // Two signals sent at once can arrive in either order.
+    says("working");
+    std::thread::sleep(Duration::from_millis(300));
+    says("turn_ended");
+    let done = until("done", &|r| r["works"] == false && r["review"]["files"].is_array());
+    format!("session:{}", done["unit"].as_str().expect("its unit"))
+}
+
+/// Open an Eval of this work, as `request`.
+pub fn eval_open(unit: &str, request: &str) -> Call {
+    Call::EvalOpen {
+        unit: unit.into(),
+        request: request.into(),
+        harness: None,
+        model: None,
+        effort: None,
+    }
 }
 
 /// A real RingFrame record at `root`, as the daemon finds one: a Git
@@ -233,7 +333,10 @@ fn stub_file(dir: &Path, script: &str, title: &str) -> String {
          [config]\ndefault = \".stub\"\n[plugin]\nlist = [\"list\"]\n\
          [eval]\nefforts = [\"low\", \"high\"]\neffort = \"model\"\n\
          default = {{ read = \"low\", question = \"low\" }}\n\
-         [eval.launch]\nmodel = [\"--model\", \"{{model}}\"]\neffort = [\"--effort\", \"{{effort}}\"]\n",
+         [eval.launch]\nmodel = [\"--model\", \"{{model}}\"]\neffort = [\"--effort\", \"{{effort}}\"]\n\
+         [conversation]\nverified = \"1\"\npath = \"transcript\"\nfind = \"{{session}}.jsonl\"\n\
+         time = \"time\"\nsteps = []\nperson = {{ when = {{ by = \"person\" }}, text = \"text\" }}\n\
+         agent = {{ when = {{ by = \"agent\" }}, text = \"text\" }}\n",
         path.display()
     )
 }

@@ -19,7 +19,7 @@ use crate::icons::Icon;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Sealed {
     pub title: String,
-    /// `claude’s work to 11:24 · 3 files`.
+    /// `<agent>’s work to 11:24 · 3 files`.
     pub scope: String,
     pub agent: String,
 }

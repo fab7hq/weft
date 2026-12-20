@@ -21,16 +21,6 @@ pub struct Listed {
     /// Where the project sends its acts, as `(act, harness)`; none when it
     /// sets none.
     pub routes: Vec<(&'static str, String)>,
-    /// Every unit of work's row, folded away or not: what an act on one
-    /// says when it cannot run.
-    pub work: Vec<tree::WorkRow>,
-}
-
-impl Listed {
-    /// A unit of work's row, by its root Ask, whatever the tree folds.
-    pub fn work_row(&self, unit: &str) -> Option<&tree::WorkRow> {
-        self.work.iter().find(|w| w.unit == unit)
-    }
 }
 
 /// Which row in the `Tree` is currently selected.

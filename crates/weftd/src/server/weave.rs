@@ -3579,15 +3579,6 @@ impl Session {
         Answer::nothing()
     }
 
-    /// Every weave's cards and staged steps read, for Mark all as read.
-    pub(super) fn read_all_notices(&mut self, at: usize) {
-        let views = self.weave_views(at);
-        for name in views.iter().filter_map(|v| v["weave"].as_str()) {
-            self.read_notices(at, name, None);
-        }
-        self.tell_weaves(at);
-    }
-
     /// Mark the weave's card or staged step `id` read, or all of them with
     /// none, but a proposal, in its running state or, stopped, in what it
     /// keeps: how many there were.
@@ -6811,73 +6802,6 @@ mod tests {
         assert_eq!(d.state()["items"][&items[0]]["state"], "ready", "the runs stay");
     }
 
-    /// The bell's Notifications: an agent's wait, read, stays read until it
-    /// ends; a new wait is unread. Mark all as read reads every wait and
-    /// every card, and they stay.
-    #[test]
-    fn a_wait_read_stays_read_until_a_new_one_and_all_are_read_at_once() {
-        use weft_core::turns::Turn;
-        let mut d = Daemon::start();
-        let lead = d.start_demo();
-        d.typed(lead, "then wait for what wakes you.");
-        let path = d.root.display().to_string();
-        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
-        type Seen<'a> = &'a dyn Fn(&[Option<Turn>], &[bool]) -> bool;
-        let until = |d: &mut Daemon, what: &str, f: Seen| {
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while Instant::now() < deadline {
-                if let Ok(Some(Line::Event(Event::Agents { panes, read, .. }))) = d.reader.next()
-                    && f(&panes, &read)
-                {
-                    return;
-                }
-            }
-            panic!("never {what}");
-        };
-        let read_by = |pane: u32, read: bool| Call::Act {
-            act: if read { "notice.read" } else { "notice.read_all" }.into(),
-            unit: None,
-            pane: Some(pane),
-            text: None,
-            eval: None,
-            start: None,
-            draft: None,
-        };
-        d.signal(d.hook(lead, "lead-1", "waiting"));
-        until(&mut d, "unread", &|p, r| p[0] == Some(Turn::Waiting) && !r[0]);
-        // Its event comes before the act's answer: the open answer says it.
-        let read_now = |d: &mut Daemon| {
-            let path = d.root.display().to_string();
-            let open = d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
-            open["agents"]["read"][0] == true
-        };
-        d.call(read_by(lead, true)).unwrap();
-        assert!(read_now(&mut d), "read");
-        d.signal(d.hook(lead, "lead-1", "working"));
-        until(&mut d, "the wait ended", &|p, r| p[0] == Some(Turn::Working) && !r[0]);
-        d.signal(d.hook(lead, "lead-1", "waiting"));
-        until(&mut d, "a new wait, unread", &|p, r| p[0] == Some(Turn::Waiting) && !r[0]);
-        assert_eq!(d.call(read_by(lead + 9, true)), Err("gone".into()), "no such wait");
-
-        let ready = WeaveVerb::Ask {
-            agent: "helper".into(),
-            from: None,
-            after: None,
-            text: "One.".into(),
-            build: None,
-        };
-        let item = d.lead_verb(lead, ready).unwrap()["item"].as_str().unwrap().to_string();
-        d.lead_verb(lead, WeaveVerb::Ready { item, text: "Done.".into(), not_done: false })
-            .unwrap();
-        assert_eq!(weft_core::weave::needs_you(&d.state()), 0, "its Eval is work, not a notice");
-        // The lead's wait is a card from the daemon's next look, after its event.
-        d.wait_for("the lead's wait on a card", |d| d.state()["cards"][0]["kind"] == "asks_you");
-        d.call(read_by(lead, false)).unwrap();
-        assert!(read_now(&mut d), "every wait read");
-        assert_eq!(d.state()["cards"][0]["read"], true, "the card stays, read");
-        assert_eq!(weft_core::weave::needs_you(&d.state()), 0);
-    }
-
     /// Stop ends the whole team: its lead and every agent it started.
     #[test]
     fn stop_closes_the_lead_and_every_agent_of_the_team() {
@@ -7645,10 +7569,8 @@ mod tests {
         Call::Act {
             act: act.into(),
             unit: staged.as_str().map(str::to_string),
-            pane: None,
             text: text.map(str::to_string),
             eval: None,
-            start: None,
             draft: None,
         }
     }

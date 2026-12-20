@@ -1594,19 +1594,15 @@ impl ProjectClient {
         &mut self,
         act: &str,
         unit: Option<&str>,
-        pane: Option<u32>,
         text: Option<&str>,
         eval: Option<&str>,
-        start: Option<&str>,
     ) -> Result<u64> {
         self.unrecorded = None;
         let call = Call::Act {
             act: act.to_string(),
             unit: unit.map(str::to_string),
-            pane,
             text: text.map(str::to_string),
             eval: eval.map(str::to_string),
-            start: start.map(str::to_string),
             draft: None,
         };
         self.tell(call, Then::Refusal)
@@ -1640,15 +1636,9 @@ impl ProjectClient {
         let call = Call::Act {
             act: "seal".into(),
             unit: None,
-            pane: None,
             text: Some(disposition.to_string()),
             eval: Some(eval.to_string()),
-            start: None,
-            draft: Some(weft_core::ask::Draft {
-                reason: reason.map(str::to_string),
-                answers,
-                ..Default::default()
-            }),
+            draft: Some(weft_core::ask::Draft { reason: reason.map(str::to_string), answers }),
         };
         self.tell(call, Then::Refusal)
     }
@@ -1720,7 +1710,7 @@ impl ProjectClient {
     }
 
     pub fn resolve(&mut self, pending: &str, yes: bool) -> Result<u64> {
-        let call = Call::Resolve { pending: pending.to_string(), yes, mark: false };
+        let call = Call::Resolve { pending: pending.to_string(), yes };
         self.tell(call, Then::Refusal)
     }
 

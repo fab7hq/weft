@@ -165,7 +165,6 @@ pub fn allowed(call: &Call) -> bool {
         // not ready (protocol.rs).
         Call::Resolve { .. } => true,
         // An Eval held while its work's agent marks data and output, dropped.
-        Call::EvalCancel { .. } => true,
         // A project reopened after an unclean end, dismissed.
         Call::Dismiss => true,
         // Which files an Eval should skip, checked again; and a line the
@@ -192,8 +191,6 @@ pub fn allowed(call: &Call) -> bool {
                     | "files"
                     | "sessions"
                     | "rules"
-                    | "preview"
-                    | "profile"
                     | "past"
                     | "commits"
                     | "questions"
@@ -309,10 +306,8 @@ mod tests {
             Call::Act {
                 act: "weave.restart".into(),
                 unit: Some("w/c-1".into()),
-                pane: None,
                 text: None,
                 eval: None,
-                start: None,
                 draft: None,
             },
             Call::Attach { pane: 0, form: "screen".into() },
@@ -321,15 +316,7 @@ mod tests {
             Call::Session { pane: 0, verb: SessionVerb::Terminal { rows: 24, cols: 80 } },
             Call::Session { pane: 0, verb: SessionVerb::Back },
             Call::StartSession { harness: "sh".into(), session: None, folder: Some("/".into()) },
-            Call::Act {
-                act: "ask".into(),
-                unit: None,
-                pane: None,
-                text: None,
-                eval: None,
-                start: None,
-                draft: None,
-            },
+            Call::Act { act: "ask".into(), unit: None, text: None, eval: None, draft: None },
         ];
         for call in never {
             assert!(!allowed(&call), "{call:?}");
@@ -350,37 +337,29 @@ mod tests {
             Call::Act {
                 act: "weave.send".into(),
                 unit: Some("w/st-1".into()),
-                pane: None,
                 text: None,
                 eval: None,
-                start: None,
                 draft: None,
             },
             Call::Act {
                 act: "stop".into(),
                 unit: None,
-                pane: None,
                 text: None,
                 eval: Some("evl_1".into()),
-                start: None,
                 draft: None,
             },
             Call::Act {
                 act: "seal".into(),
                 unit: None,
-                pane: None,
                 text: None,
                 eval: Some("evl_1".into()),
-                start: None,
                 draft: None,
             },
             Call::Act {
                 act: "undo".into(),
                 unit: None,
-                pane: None,
                 text: None,
                 eval: Some("evl_1".into()),
-                start: None,
                 draft: None,
             },
             Call::Say { pane: 0, text: "hi".into() },
@@ -421,7 +400,7 @@ mod tests {
                 after: None,
                 q: None,
             },
-            Call::Resolve { pending: "pnd_1".into(), yes: true, mark: false },
+            Call::Resolve { pending: "pnd_1".into(), yes: true },
             Call::StartAgent {
                 harness: "sh".into(),
                 spec: "sh resume s".into(),

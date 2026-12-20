@@ -1659,8 +1659,7 @@ echo "headless ends" >> log
             text: Option<&str>,
         ) -> Result<Value, String> {
             let (act, eval, text) = (act.into(), Some(eval.into()), text.map(String::from));
-            let (unit, pane, start, draft) = (None, None, None, None);
-            self.call(Call::Act { act, unit, pane, text, eval, start, draft })
+            self.call(Call::Act { act, unit: None, text, eval, draft: None })
         }
 
         /// Answer each task its readers are given, as they would, until the
@@ -1719,7 +1718,7 @@ echo "headless ends" >> log
         assert_ne!(again, eval);
         assert_eq!(b.review()["review"]["open"]["eval_id"], json!(again));
         let pending = b.on_eval("stop", &again).unwrap()["pending"].as_str().unwrap().to_string();
-        b.call(Call::Resolve { pending, yes: true, mark: false }).unwrap();
+        b.call(Call::Resolve { pending, yes: true }).unwrap();
         while b.readers.values().any(|r| r["runs"] != "closed") {
             b.next();
         }

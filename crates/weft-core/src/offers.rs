@@ -3,25 +3,6 @@
 //! These are rules — what to offer, and how to say it — so they live here
 //! rather than in whatever is drawing. Nothing in this file does anything.
 
-use crate::inject::Handoff;
-
-/// One sentence about a handoff that is not a plain paste, for the panel that
-/// asks before typing. Nothing to say when the prompt goes in whole.
-pub fn say_handoff(how: &Handoff, harness: &str) -> Option<String> {
-    use crate::inject::Handoff;
-    match how {
-        Handoff::Whole => None,
-        Handoff::TypeCommand { command, .. } => Some(format!(
-            "{harness} would fold a paste this long and stop reading it for commands, \
-             so Weft types {command} and pastes the rest beside it."
-        )),
-        Handoff::EnterMode { command, active, .. } => Some(format!(
-            "{harness} would fold a paste this long and stop reading it for commands, \
-             so Weft sends {command} first and waits for \"{active}\" before the prompt."
-        )),
-    }
-}
-
 /// A refusal's first line: RingFrame says what is wrong, then what to do, and
 /// a hint has room for the first half.
 pub fn first_line(message: &str) -> String {
@@ -33,47 +14,14 @@ pub fn first_line(message: &str) -> String {
     }
 }
 
-pub fn mark_for(vote: &str) -> &'static str {
-    match vote {
-        "yes" => "✓",
-        "no" => "✗",
-        _ => "?",
-    }
-}
-
-/// What Weft is about to type, and why — for the panel that asks first.
+/// What Weft is about to do, and why — for the panel that asks first.
 ///
 /// The words are a rule: two clients asking the same question must ask it the
-/// same way. What the bytes *are* is the shell's to work out.
+/// same way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asking {
     pub what: String,
     pub why: Vec<String>,
-}
-
-/// Sending a compiled prompt back to the harness it was compiled in.
-pub fn sending(unit: &crate::ledger::Unit, how: &Handoff) -> Asking {
-    let mut why = vec!["This is the exact wording. Weft will not change it.".to_string()];
-    // Say what the extra step is for, before it happens. It is still one
-    // confirmation and the same bytes.
-    if let Some(said) = say_handoff(how, &unit.harness) {
-        why.push(said);
-    }
-    // Where it goes is picked beside it (SEND TO), so the title names none.
-    Asking { what: "Ready to send".into(), why }
-}
-
-/// Asking for something new: the dialog that shows the exact prompt, and
-/// the practice rules left out to fit the harness's limit.
-pub fn asking(harness: &str, how: &Handoff, trimmed: &[String]) -> Asking {
-    let named = [("harness", harness)];
-    let mut why = vec![crate::words::fill("dialog.ask.exact", &named)];
-    if !trimmed.is_empty() {
-        let rules = trimmed.join(", ");
-        why.push(crate::words::fill("dialog.ask.trimmed", &[named[0], ("rules", &rules)]));
-    }
-    why.extend(say_handoff(how, harness));
-    Asking { what: crate::words::fill("dialog.ask.title", &named), why }
 }
 
 /// Stopping a running Eval: its judges stop, and it is voided.
@@ -116,7 +64,7 @@ pub struct SealRef {
     pub seal: String,
     pub n: usize,
 }
-use crate::tree::{Ask, Why, Word};
+use crate::tree::Ask;
 
 /// A time from the ledger, in milliseconds since the epoch.
 fn at(text: &str) -> Option<i64> {
@@ -200,10 +148,6 @@ pub struct WorkDetail {
     pub ask: AskPart,
     /// The session it was asked in, as AGENTS reads it.
     pub session: Option<crate::tree::Agent>,
-    /// A prompt waits to be sent: Proceed applies.
-    pub proceed: bool,
-    /// The id a follow-up on it carries.
-    pub follows: String,
 }
 
 pub fn work_detail(
@@ -288,8 +232,6 @@ pub fn work_detail(
             lines,
         },
         session,
-        proceed: matches!(crate::board::next_step(unit), Some(crate::board::Next::Send)),
-        follows: crate::board::follow_up_of(unit).to_string(),
     }
 }
 
@@ -339,22 +281,14 @@ pub struct UnitDetail {
     /// `2 Asks · <harness> · since 10:52`.
     pub aside: String,
     pub steps: Vec<Step>,
-    /// The id a follow-up on it carries: its newest Eval, else its newest Ask.
-    pub follows: String,
-    /// `None` when Eval can run on it, else why not.
-    pub eval: Option<Why>,
-    /// `None` when Seal can run on it, else why not.
-    pub seal: Option<Why>,
 }
 
-/// A unit's Details. `judges` reads an Eval's record, when there is one;
-/// `eval` and `seal` are its row's why-nots.
+/// A unit's Details. `judges` reads an Eval's record, when there is one.
 pub fn unit_detail(
     u: &crate::work::UnitOfWork,
     units: &[crate::ledger::Unit],
     record: &Rounds,
     judges: &dyn Fn(&str) -> Option<crate::record::Record>,
-    why: (Option<Why>, Option<Why>),
     (now, zone): (i64, i64),
 ) -> UnitDetail {
     use crate::words::{fill, word};
@@ -436,109 +370,6 @@ pub fn unit_detail(
         harness,
         status: u.status.clone(),
         steps,
-        follows: u.follows.clone(),
-        eval: why.0,
-        seal: why.1,
-    }
-}
-
-/// A finding or a check, marked ✓, ✗ or ?.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct Marked {
-    pub mark: &'static str,
-    pub text: String,
-    /// A check's result: `passed` or `failed`, else as recorded.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub result: Option<String>,
-}
-
-/// T11.3: an Eval, once.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct EvalDetail {
-    pub eval: String,
-    pub n: usize,
-    /// The work it is of, by its first Ask's title.
-    pub title: String,
-    pub judging: bool,
-    /// Its report's counts, once it is completed.
-    pub report: Option<crate::ledger::Report>,
-    /// Each harness that read it and its model, `<harness> · <model>`.
-    pub judged_by: Option<String>,
-    /// When it was read, in milliseconds since the epoch.
-    pub at: Option<i64>,
-    /// One sentence: `5 things to look at · 12 settled`, once its record is in.
-    pub headline: Option<String>,
-    /// Its items, each opening its own detail in the Eval view.
-    pub items: Vec<crate::eval_view::Item>,
-    /// How many questions its Seal asks.
-    pub questions: usize,
-    pub checks: Vec<Marked>,
-    pub asks: Vec<Ask>,
-    pub sealed: Option<SealRef>,
-    /// `None` when Seal can run on it, else why not: the act stays.
-    pub seal: Option<Why>,
-    /// What its readers counted and did not read, by kind and folder.
-    pub not_read: Vec<crate::skip::NotRead>,
-}
-
-pub fn eval_detail(
-    eval: &crate::work::Eval,
-    judges: Option<&crate::record::Record>,
-    units: &[crate::ledger::Unit],
-    record: &Rounds,
-    seal: Option<Why>,
-) -> EvalDetail {
-    let judged_by = judges.map(|r| {
-        let mut by: Vec<String> = Vec::new();
-        for j in &r.judges {
-            let one = if j.model.is_empty() {
-                j.host.clone()
-            } else {
-                format!("{} · {}", j.host, j.model)
-            };
-            if !by.contains(&one) {
-                by.push(one);
-            }
-        }
-        by.join(" and ")
-    });
-    let checks = judges
-        .map(|r| {
-            r.checks
-                .iter()
-                .map(|c| {
-                    let (mark, result) = match c.outcome.as_str() {
-                        "succeeded" | "passed" => ("✓", "passed".to_string()),
-                        "failed" => ("✗", "failed".to_string()),
-                        other => ("?", other.to_string()),
-                    };
-                    Marked { mark, text: c.command.clone(), result: Some(result) }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let asks = listed(units, &eval.asks);
-    EvalDetail {
-        eval: eval.id.clone(),
-        n: eval.n,
-        title: asks.first().map(|a| a.title.clone()).unwrap_or_default(),
-        judging: !eval.completed(),
-        report: eval.report,
-        judged_by: judged_by.filter(|b| !b.is_empty()).or_else(|| eval.judged_by.clone()),
-        at: eval.completed_at.as_deref().and_then(at),
-        headline: judges.map(|r| r.view.headline()),
-        items: judges.map(|r| r.view.items.clone()).unwrap_or_default(),
-        questions: judges.map_or(0, |r| r.view.questions),
-        checks,
-        asks,
-        sealed: record
-            .seals
-            .iter()
-            .rev()
-            .find(|s| s.eval.as_deref() == Some(eval.id.as_str()))
-            .map(|s| SealRef { seal: s.id.clone(), n: s.n }),
-        seal,
-        not_read: eval.not_read.clone(),
     }
 }
 
@@ -609,90 +440,13 @@ pub fn seal_detail(
     }
 }
 
-/// An Ask made in a session, with its state word and where it stands.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct SessionAsk {
-    pub unit: String,
-    pub title: String,
-    pub harness: String,
-    pub word: Word,
-    pub eval: Option<usize>,
-    pub seal: Option<usize>,
-}
-
-/// T11.5: a session.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct SessionDetail {
-    pub session: String,
-    pub harness: String,
-    pub state: crate::sessions::State,
-    pub turn: Option<crate::turns::Turn>,
-    pub started: i64,
-    pub last: i64,
-    /// The Weft pane that holds it, while one runs.
-    #[serde(skip)]
-    pub pane: Option<u32>,
-    /// It can be resumed: it held a conversation, and nothing runs it, or
-    /// resuming it joins it where it runs.
-    pub resume: bool,
-    /// It runs with no Weft pane, and its harness's resume joins it there.
-    pub joins: bool,
-    pub asks: Vec<SessionAsk>,
-}
-
-/// A session's Details. `joins`: resuming a session of its harness that runs
-/// elsewhere joins it.
-pub fn session_detail(
-    row: &crate::sessions::Row,
-    units: &[crate::ledger::Unit],
-    record: &Rounds,
-    joins: bool,
-) -> SessionDetail {
-    let running = row.state == crate::sessions::State::Running;
-    let joins = joins && running && row.pane.is_none();
-    let mut mine: Vec<&crate::ledger::Unit> =
-        units.iter().filter(|u| u.session_ref.as_deref() == Some(row.id.as_str())).collect();
-    mine.reverse();
-    mine.sort_by(|a, b| b.asked_at.cmp(&a.asked_at));
-    let n_of = |id: &str| record.evals.iter().find(|e| e.id == id).map(|e| e.n);
-    SessionDetail {
-        session: row.id.clone(),
-        harness: row.harness.clone(),
-        state: row.state,
-        turn: row.turn,
-        started: row.started,
-        last: row.last,
-        pane: row.pane,
-        resume: row.resumable && (!running || joins),
-        joins,
-        asks: mine
-            .into_iter()
-            .map(|u| SessionAsk {
-                unit: u.ask_id.clone(),
-                title: u.title.clone(),
-                harness: u.harness.clone(),
-                word: Word::of(u),
-                eval: u.check.as_ref().and_then(|c| n_of(&c.eval_id)),
-                seal: u
-                    .seal_id
-                    .as_ref()
-                    .and_then(|id| record.seals.iter().find(|s| &s.id == id).map(|s| s.n)),
-            })
-            .collect(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     // --- Details, one level each -----------------------------------------
 
-    use super::{
-        Crumb, CrumbEval, Marked, SealRef, Step, eval_detail, seal_detail, session_detail,
-        unit_detail, work_detail,
-    };
-    use crate::sessions::{Row, State};
+    use super::{Crumb, CrumbEval, Step, seal_detail, unit_detail, work_detail};
     use crate::work::record as record_of;
 
     fn ev(kind: &str, id: &str, minute: u32, data: serde_json::Value) -> serde_json::Value {
@@ -868,7 +622,7 @@ mod tests {
         };
         let health = work.of_ask("ask_h").unwrap();
         let now = crate::turns::millis(&units[0].asked_at).unwrap();
-        let d = unit_detail(health, &units, &work.record, &judges, (None, None), (now, 0));
+        let d = unit_detail(health, &units, &work.record, &judges, (now, 0));
         assert_eq!(
             (d.title.as_str(), d.aside.as_str()),
             ("health endpoint", "2 Asks · claude · Today · recorded before 0.9, read only")
@@ -897,9 +651,8 @@ mod tests {
                 Step::NotSealed,
             ]
         );
-        assert_eq!(d.follows, "evl_3");
         let readme = work.of_ask("ask_r").unwrap();
-        let d = unit_detail(readme, &units, &work.record, &|_| None, (None, None), (0, 0));
+        let d = unit_detail(readme, &units, &work.record, &|_| None, (0, 0));
         assert_eq!(d.aside, "1 Ask · claude · Today · recorded before 0.9, read only");
         assert_eq!(
             d.steps.last(),
@@ -914,50 +667,6 @@ mod tests {
         let v = serde_json::to_value(&d).unwrap();
         assert_eq!(v["steps"][1]["step"], "eval");
         assert_eq!(v["status"], json!({"state": "sealed", "decision": "accepted"}));
-    }
-
-    #[test]
-    fn an_evals_details_say_it_once_with_its_headline_items_checks_and_asks() {
-        let events = sample();
-        let (units, record) = (crate::ledger::project(&events), record_of(&events));
-        let mut v: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/eval-v4/record.json")).unwrap();
-        v["eval_id"] = json!("evl_3");
-        v["readers"] = json!([{"role": "read", "host": "codex", "model": "gpt-5.6-terra"},
-                              {"role": "question", "host": "codex", "model": "gpt-5.6-terra"}]);
-        let judges = crate::record::Record::parse(&v).unwrap();
-        let e = &record.evals[2];
-        let d = eval_detail(e, Some(&judges), &units, &record, None);
-        assert_eq!((d.n, d.report), (3, Some(crate::ledger::Report::default())));
-        assert_eq!(d.judged_by.as_deref(), Some("codex · gpt-5.6-terra"));
-        assert_eq!(d.headline.as_deref(), Some("5 things to look at · 4 settled"));
-        assert_eq!(d.items.len(), 7);
-        assert_eq!(d.items[0].kind, crate::eval_view::Kind::Before, "the carried question on top");
-        assert_eq!(d.questions, 5);
-        assert_eq!(d.title, "health endpoint", "named by its first Ask");
-        assert_eq!(
-            d.checks,
-            [Marked { mark: "✓", text: "npm test".into(), result: Some("passed".into()) }]
-        );
-        assert_eq!(
-            d.asks.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(),
-            ["health endpoint"]
-        );
-        assert_eq!(d.sealed, None);
-        assert_eq!(
-            d.not_read,
-            [crate::skip::NotRead { kind: "generated".into(), folder: "data/".into(), files: 3 }],
-            "what its readers counted and did not read, as opened"
-        );
-        let two = eval_detail(
-            &record.evals[1],
-            None,
-            &units,
-            &record,
-            crate::work::sealed_already(&record, "evl_2"),
-        );
-        assert_eq!(two.sealed, Some(SealRef { seal: "sel_4".into(), n: 1 }));
-        assert_eq!(two.seal.map(|w| w.say()).as_deref(), Some("Eval 2 is sealed already."));
     }
 
     #[test]
@@ -985,40 +694,5 @@ mod tests {
             ]
         );
         assert_eq!(seal_detail(&record.seals[0], &units, &record, None).holds, None, "not checked");
-    }
-
-    #[test]
-    fn a_sessions_details_list_its_asks_with_their_words_cancelled_included() {
-        let events = sample();
-        let (units, record) = (crate::ledger::project(&events), record_of(&events));
-        let mut row = Row::of("claude", "883b9d12", State::Ended, None, 5);
-        row.started = 1;
-        let d = session_detail(&row, &units, &record, false);
-        let asks: Vec<_> =
-            d.asks.iter().map(|a| (a.title.as_str(), a.word.say(), a.eval, a.seal)).collect();
-        assert_eq!(
-            asks,
-            [
-                ("old idea", "CANCELLED", None, None),
-                ("fix login", "ASKED", None, None),
-                ("health endpoint", "EVALED", Some(3), None),
-                ("readme fix", "SEALED", Some(2), Some(1)),
-            ]
-        );
-        assert!(d.resume, "ended, with a conversation");
-        row.state = State::Running;
-        assert!(!session_detail(&row, &units, &record, false).resume, "running: go to it instead");
-        // Running with no Weft pane, for a harness whose resume joins it: Resume joins it.
-        let joined = session_detail(&row, &units, &record, true);
-        assert!(joined.resume && joined.joins, "a running session no pane holds is joined");
-        row.pane = Some(2);
-        let held = session_detail(&row, &units, &record, true);
-        assert!(!held.resume && !held.joins, "a pane holds it: go to that pane");
-        row.pane = None;
-        row.state = State::Quiet;
-        let quiet = session_detail(&row, &units, &record, true);
-        assert!(quiet.resume && !quiet.joins, "quiet: resumed after asking, nothing to join");
-        row.resumable = false;
-        assert!(!session_detail(&row, &units, &record, false).resume, "only ever ready");
     }
 }

@@ -97,7 +97,7 @@ impl WeftDesktopApp {
     }
 
     fn weave_act(&mut self, root: &Path, act: &str, id: &str, text: Option<&str>) {
-        let asked = self.client_mut(root).map(|c| c.act(act, Some(id), None, text, None, None));
+        let asked = self.client_mut(root).map(|c| c.act(act, Some(id), text, None));
         if let Some(Err(e)) = asked {
             self.fail(e.to_string());
         }

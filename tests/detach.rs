@@ -520,130 +520,17 @@ fn a_staged_prompt_reaches_every_client_and_is_answered_once() {
 
     // The second client answers. The first is told, and its own answer finds
     // nothing left to answer.
-    two.send(Call::Resolve { pending: id_two.clone(), yes: true, mark: false });
+    two.send(Call::Resolve { pending: id_two.clone(), yes: true });
     assert_eq!(one.wait_for_resolved(), (id_one.clone(), true));
     assert!(one.wait_for("ship the endpoint", 3).contains("ship the endpoint"), "typed once");
 
     // And the first client's own answer finds nothing left to answer, rather
     // than typing the prompt a second time.
-    assert_eq!(
-        one.answer(Call::Resolve { pending: id_one, yes: true, mark: false }),
-        Err("gone".to_string())
-    );
+    assert_eq!(one.answer(Call::Resolve { pending: id_one, yes: true }), Err("gone".to_string()));
 
     let mut stop = Client::attach(&socket, &root);
     stop.send(Call::Shutdown);
     std::fs::remove_dir_all(&root).ok();
-}
-
-/// Delegation goes to an agent of the act's harness that is free — its latest
-/// event `ready` or `turn_ended` (turn-state.md §4) — and when none is, the
-/// daemon starts one of that harness.
-/// An Eval types into no agent's pane, so its dialog names none and starts
-/// none, whether an agent of its harness is free or busy.
-#[test]
-fn an_eval_names_no_pane_and_starts_no_agent() {
-    let socket = protocol::private_socket("weft-delegate");
-    let root = project("delegate");
-    ask_on_record(&root, "sh");
-    gathered_on_record(&root);
-    let listening = socket.clone();
-    let program = agent(&socket);
-    let harnesses = weft::harness_table::Harnesses(vec![harness_running("sh", &program)]);
-    std::thread::spawn(move || {
-        let _ = server::Session::serve_with(
-            &listening,
-            &listening.with_extension("no-config.toml"),
-            Some(harnesses),
-        );
-    });
-
-    let mut c = Client::attach(&socket, &root);
-    c.hello();
-    c.send(Call::StartAgent { harness: "sh".into(), spec: program.clone(), session: None });
-    assert_eq!(c.wait_for_added(), (0, "sh".to_string()));
-    agent_says(&socket, &root, "sh", 0, "s1", "ready");
-    c.wait_for_state(Some(Turn::Ready));
-    let check = || Call::Act {
-        act: "check".into(),
-        unit: Some("ask_1".into()),
-        pane: None,
-        text: None,
-        eval: None,
-        start: None,
-        draft: None,
-    };
-    let pending_pane = |c: &mut Client| {
-        c.wait_until(|e| match e {
-            Event::Pending { pane, .. } => Some(pane),
-            _ => None,
-        })
-    };
-    // Sent rather than answered: the Pending event comes before the answer.
-    c.send(check());
-    assert_eq!(pending_pane(&mut c), u32::MAX, "free: no pane");
-    agent_says(&socket, &root, "sh", 0, "s1", "working");
-    c.wait_for_state(Some(Turn::Working));
-    c.send(check());
-    assert_eq!(pending_pane(&mut c), u32::MAX, "busy: no pane");
-
-    let mut stop = Client::attach(&socket, &root);
-    let panes = stop.hello();
-    assert_eq!(
-        panes.iter().map(|p| p.spec.as_str()).collect::<Vec<_>>(),
-        [&program],
-        "none started"
-    );
-    stop.send(Call::Shutdown);
-    std::fs::remove_dir_all(&root).ok();
-}
-
-/// A harness of this name that runs `program`, from a fixture profile.
-fn harness_running(name: &str, command: &str) -> weft::harness_table::Harness {
-    let mut p = weft::harness_table::fixture::file("codex");
-    let mut words = command.split_whitespace();
-    p["program"] = words.next().unwrap_or_default().into();
-    p["args"] = words.collect::<Vec<_>>().into();
-    // It runs `command` alone, not Codex: none of Codex's own pane flags.
-    p["pane"] = serde_json::Value::Null;
-    weft::harness_table::Harness::of(name, &p).expect("a harness")
-}
-
-/// One Ask on this project's ledger, asked of `host`.
-fn ask_on_record(root: &Path, host: &str) {
-    std::fs::create_dir_all(root.join(".fab7/rf")).expect("record");
-    let compiled = serde_json::json!({
-        "schema": "ringframe.ledger/1", "event_id": "evt_1", "type": "ask.compiled",
-        "time": "2026-09-19T14:02:00Z", "id": "ask_1",
-        "actor": {"kind": "human", "id": "me"}, "links": [],
-        "data": {"title": "Ship it", "selected_capability": "native_plan",
-                 "delivery_mode": "human_handoff", "host": {"name": host},
-                 "source": {}, "prompt": {}, "source_verified": "exact", "limitations": [],
-                 "classification": {}, "route_explanation": {}}
-    });
-    std::fs::write(root.join(".fab7/rf/ledger.jsonl"), format!("{compiled}\n")).expect("ledger");
-}
-
-/// An Eval of that Ask, opened and gathered: what `ringframe eval open` leaves.
-/// Weft debates it without gathering again, so these tests need no CLI.
-fn gathered_on_record(root: &Path) {
-    let ev = |kind: &str, n: u32, data: serde_json::Value| {
-        serde_json::json!({"schema": "ringframe.ledger/1", "event_id": format!("evt_g{n}"),
-            "type": kind, "time": "2026-09-19T14:03:00Z", "id": "evl_1",
-            "actor": {"kind": "human", "id": "me"}, "links": [], "data": data})
-    };
-    let mut f = std::fs::OpenOptions::new()
-        .append(true)
-        .open(root.join(".fab7/rf/ledger.jsonl"))
-        .expect("ledger");
-    writeln!(f, "{}", ev("eval.opened", 1, serde_json::json!({"basis": {"asks": ["ask_1"]}})))
-        .expect("opened");
-    writeln!(
-        f,
-        "{}",
-        ev("eval.gathered", 2, serde_json::json!({"eval_id": "evl_1", "host": "weft"}))
-    )
-    .expect("gathered");
 }
 
 /// Weft's own pane map: which pane runs which session, decided once, kept by
@@ -872,7 +759,7 @@ fn a_persons_send_is_typed_at_once_whatever_the_agents_state() {
 
     // A fresh agent that has said nothing yet: typed at once all the same.
     let id = stage(&mut c, "first-typed");
-    c.send(Call::Resolve { pending: id, yes: true, mark: false });
+    c.send(Call::Resolve { pending: id, yes: true });
     assert_eq!(c.wait_for_refusal(), None, "typed before the agent said anything");
     agent_says(&socket, &root, "codex", 0, "c1", "ready");
 
@@ -883,13 +770,13 @@ fn a_persons_send_is_typed_at_once_whatever_the_agents_state() {
     agent_says(&socket, &root, "codex", 0, "c1", "working");
     c.wait_for_state(Some(Turn::Working));
     let id = stage(&mut c, "busy-typed");
-    c.send(Call::Resolve { pending: id, yes: true, mark: false });
+    c.send(Call::Resolve { pending: id, yes: true });
     assert_eq!(c.wait_for_refusal(), None, "typed into a working agent");
 
     agent_says(&socket, &root, "codex", 0, "c1", "turn_ended");
     c.wait_for_state(Some(Turn::TurnEnded));
     let id = stage(&mut c, "now-typed");
-    c.send(Call::Resolve { pending: id, yes: true, mark: false });
+    c.send(Call::Resolve { pending: id, yes: true });
     assert_eq!(c.wait_for_refusal(), None);
 
     let mut stop = Client::attach(&socket, &root);
@@ -999,135 +886,6 @@ fn turbo_can_be_switched_and_the_next_agent_follows_it() {
     assert_eq!(panes.iter().map(|p| p.turbo).collect::<Vec<_>>(), [true, false]);
 
     look.send(Call::Shutdown);
-    std::fs::remove_dir_all(&root).ok();
-}
-
-/// Eval and Seal act on a unit of work: a Seal names the unit's Eval,
-/// `--eval`, so RingFrame closes exactly its Asks; one on an Eval still
-/// judged, already sealed, or on no unit is refused; Eval on a unit being
-/// judged goes on with its debate.
-#[test]
-fn a_seal_names_its_units_eval_and_an_eval_acts_on_the_unit() {
-    let root = project("rounds");
-    ask_on_record(&root, "sh");
-    gathered_on_record(&root);
-    let socket = protocol::private_socket("weft-rounds");
-    let listening = socket.clone();
-    let program = agent(&socket);
-    let harnesses = weft::harness_table::Harnesses(vec![harness_running("sh", &program)]);
-    std::thread::spawn(move || {
-        let _ = server::Session::serve_with(
-            &listening,
-            &listening.with_extension("no-config.toml"),
-            Some(harnesses),
-        );
-    });
-    let mut c = Client::attach(&socket, &root);
-    c.hello();
-    c.send(Call::StartAgent { harness: "sh".into(), spec: program.clone(), session: None });
-    c.wait_for_added();
-    agent_says(&socket, &root, "sh", 0, "s1", "ready");
-    c.wait_for_state(Some(Turn::Ready));
-    let act = |act: &str, eval: Option<&str>| Call::Act {
-        act: act.into(),
-        unit: (eval.is_none() && act == "check").then(|| "ask_1".to_string()),
-        pane: None,
-        text: None,
-        eval: eval.map(str::to_string),
-        start: None,
-        draft: None,
-    };
-    assert_eq!(c.answer(act("decide", None)), Err("no_unit".into()));
-    assert_eq!(c.answer(act("decide", Some("evl_1"))), Err("judging".into()));
-    assert_eq!(c.answer(act("decide", Some("evl_9"))), Err("no_unit".into()));
-
-    // Eval on the unit being judged: one dialog, and nothing typed on Send.
-    c.send(act("check", None));
-    let pending = c.wait_until(|e| match e {
-        Event::Pending { id, what, .. } => Some((id, what)),
-        _ => None,
-    });
-    assert_eq!(pending.1, "Eval this work?");
-    c.send(Call::Resolve { pending: pending.0, yes: true, mark: false });
-    std::thread::sleep(Duration::from_millis(600));
-    let read = Call::Read {
-        what: "history".into(),
-        unit: String::new(),
-        pane: Some(0),
-        lines: Some(50),
-        before: None,
-        after: None,
-        q: None,
-    };
-    let screen = c.answer(read).map(|v| v["text"].as_str().unwrap_or_default().to_string());
-    assert!(screen.as_deref().is_ok_and(|s| !s.contains("evl_1")), "typed: {screen:?}");
-
-    // Judged, the Seal on it names it.
-    let line = |kind: &str, id: &str, data: serde_json::Value, links: serde_json::Value| {
-        serde_json::json!({"schema": "ringframe.ledger/1", "event_id": "evt_r", "type": kind,
-            "time": "2026-09-19T14:04:00Z", "id": id,
-            "actor": {"kind": "human", "id": "me"}, "links": links, "data": data})
-    };
-    let mut f = std::fs::OpenOptions::new()
-        .append(true)
-        .open(root.join(".fab7/rf/ledger.jsonl"))
-        .expect("ledger");
-    let basis = serde_json::json!({"basis": {"asks": ["ask_1"]}, "report": {"faults": 0}});
-    writeln!(f, "{}", line("eval.completed", "evl_1", basis, serde_json::json!([]))).unwrap();
-    drop(f);
-    c.wait_until(|e| match e {
-        Event::Units { work, .. }
-            if work.of_eval("evl_1").is_some_and(|u| work.to_seal(u).is_some()) =>
-        {
-            Some(())
-        }
-        _ => None,
-    });
-    // The Seal is RingFrame's record, on the Eval named: nothing is staged
-    // or typed. This Eval was written by hand, with no record of its
-    // judging, so RingFrame refuses it.
-    let seal_as = |text: &str, reason: Option<&str>| Call::Act {
-        act: "decide".into(),
-        unit: None,
-        pane: None,
-        text: Some(text.into()),
-        eval: Some("evl_1".into()),
-        start: None,
-        draft: Some(weft_core::ask::Draft {
-            reason: reason.map(str::to_string),
-            ..Default::default()
-        }),
-    };
-    assert_eq!(c.answer(seal_as("maybe", None)), Err("no_disposition".into()));
-    assert_eq!(c.answer(seal_as("deferred", Some("finish_later"))), Err("refused".into()));
-    assert_eq!(c.answer(act("decide", Some("evl_1"))), Err("refused".into()));
-    let staged = c.next_event(Duration::from_millis(500));
-    assert!(
-        !matches!(staged, Some(Event::Pending { .. } | Event::Injected { .. })),
-        "a Seal stages and types nothing: {staged:?}"
-    );
-
-    // Sealed, the act stays and says so.
-    let mut f = std::fs::OpenOptions::new()
-        .append(true)
-        .open(root.join(".fab7/rf/ledger.jsonl"))
-        .expect("ledger");
-    let links =
-        serde_json::json!([{"rel": "seals", "id": "ask_1"}, {"rel": "seals", "id": "evl_1"}]);
-    let data = serde_json::json!({"basis": {"asks": ["ask_1"]}, "disposition": "accepted"});
-    writeln!(f, "{}", line("seal.created", "sel_1", data, links)).unwrap();
-    drop(f);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let got = c.answer(act("decide", Some("evl_1")));
-        if got == Err("sealed_already".into()) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "a sealed Eval was sealed again: {got:?}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let mut stop = Client::attach(&socket, &root);
-    stop.send(Call::Shutdown);
     std::fs::remove_dir_all(&root).ok();
 }
 

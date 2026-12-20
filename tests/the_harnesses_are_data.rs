@@ -114,9 +114,11 @@ fn files(roots: &[&str]) -> Vec<(PathBuf, String)> {
     paths
         .into_iter()
         // The CLI's shared test fixtures are a test module of their own, and
-        // so is any `tests.rs` and what is in a `src/…/tests/`, declared under
+        // so is any `…tests.rs` and what is in a `src/…/tests/`, declared under
         // `#[cfg(test)]`; a snapshot is a test's expected screen.
-        .filter(|p| !p.ends_with("ringframe/src/testing.rs") && !p.ends_with("tests.rs"))
+        .filter(|p| {
+            !p.ends_with("ringframe/src/testing.rs") && !p.to_string_lossy().ends_with("tests.rs")
+        })
         .filter(|p| !p.components().any(|c| c.as_os_str() == "snapshots"))
         .filter(|p| {
             !p.to_string_lossy().split_once("/src/").is_some_and(|(_, p)| p.contains("/tests/"))
@@ -254,12 +256,13 @@ fn no_hook_or_screen_text_is_left_in_either_programs_code() {
     for (path, text) in files(&[WEFT, &["crates/ringframe/src"]].concat()) {
         let ringframe = path.starts_with(root().join("crates/ringframe"));
         // The words both clients show are a person's words, such as a Stop
-        // button, never a hook's name.
+        // button, never a hook's name or what a harness drew.
         let shown = path.ends_with("crates/weft-core/src/words.rs");
         for (n, line) in lines(&path, &text, false) {
             let names = quoted.iter().filter(|_| ringframe).map(String::as_str);
             let hooks = HOOKS.iter().filter(|_| !shown).copied();
-            for needle in names.chain(hooks).chain(SCREEN.iter().copied()) {
+            let screen = SCREEN.iter().filter(|_| !shown).copied();
+            for needle in names.chain(hooks).chain(screen) {
                 if line.contains(needle) {
                     found.push(format!("{}:{n} names {needle}: {}", path.display(), line.trim()));
                 }

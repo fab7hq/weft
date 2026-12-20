@@ -138,17 +138,6 @@ struct Slot {
     /// While Weft opens it: until its agent is ready and took what Weft
     /// typed into it.
     opened: Option<typing::Opened>,
-    /// Its agent needs the person, and whether they have read that: a new
-    /// wait is unread again.
-    wait: Wait,
-}
-
-/// Whether a pane's agent needs its person, as last told, and whether they
-/// read it (the bell's Notifications).
-#[derive(Clone, Copy, Default, PartialEq, Debug)]
-struct Wait {
-    needs: bool,
-    read: bool,
 }
 
 impl Slot {
@@ -1356,49 +1345,22 @@ impl Session {
         }
     }
 
-    /// The exact wording, or an Eval record, as RingFrame wrote them; and
-    /// for Settings, RingFrame's rules and a route's Rules block.
-    /// Rules through every project's layer (`unit` `machine`) or a
-    /// project's too (`project`); a preview, `<host>|<route>|<task>`, and a
-    /// harness's profile (`unit` its name), through what applies there. With
-    /// no project open, through the machine's layers alone.
-    fn ringframe_read(
-        &mut self,
-        (client, call_id): (u64, u64),
-        at: Option<usize>,
-        what: &str,
-        unit: &str,
-    ) -> Answer {
-        if what == "rules" && unit == "project" && at.is_none() {
+    /// RingFrame's rules, for Settings: through every project's layer (`unit`
+    /// `machine`) or a project's too (`project`). With no project open,
+    /// through the machine's layers alone.
+    fn rules(&mut self, (client, call_id): (u64, u64), at: Option<usize>, unit: &str) -> Answer {
+        if unit == "project" && at.is_none() {
             return Answer::no_project();
         }
-        let root = at.map(|at| self.projects[at].root.clone());
         let config = crate::routing::read_at(&self.config, &self.harnesses_at(at));
-        let layers = match &root {
-            Some(root) if what != "rules" || unit == "project" => config.ringframe_override(root),
-            _ => config.machine_ringframe_override(),
+        let layers = match at.filter(|_| unit == "project") {
+            Some(at) => config.ringframe_override(&self.projects[at].root),
+            None => config.machine_ringframe_override(),
         };
-        let (tx, what, unit) = (self.tx.clone(), what.to_string(), unit.to_string());
+        let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let answer = if what == "rules" {
-                crate::ringframe::rules(layers.as_deref()).map_or_else(ringframe_error, Answer::Ok)
-            } else if what == "profile" {
-                crate::ringframe::profile(root.as_deref(), &unit)
-                    .map_or_else(ringframe_error, Answer::Ok)
-            } else {
-                match unit.split('|').collect::<Vec<_>>()[..] {
-                    [host, capability, task] => crate::ringframe::preview(
-                        root.as_deref(),
-                        layers.as_deref(),
-                        (host, capability, task),
-                    )
-                    .map_or_else(ringframe_error, Answer::Ok),
-                    _ => Answer::No(
-                        "bad_request",
-                        "a preview names a host, a route and a task".into(),
-                    ),
-                }
-            };
+            let answer =
+                crate::ringframe::rules(layers.as_deref()).map_or_else(ringframe_error, Answer::Ok);
             let _ = tx.send(Wake::Answer { client, call_id, answer });
         });
         Answer::Later
@@ -1407,9 +1369,6 @@ impl Session {
     fn read(&mut self, client: u64, call_id: u64, at: usize, what: &str, unit: &str) -> Answer {
         let root = self.projects[at].root.clone();
         match what {
-            "rules" | "preview" | "profile" => {
-                self.ringframe_read((client, call_id), Some(at), what, unit)
-            }
             // The Ask sheet's: no Ask is made any more.
             "ask" => Answer::unsupported(),
             "wording" => match crate::ringframe::ask_copy(&root, unit) {
@@ -1974,18 +1933,13 @@ impl Session {
         let units = self.projects[at].ledger.units();
         let root = self.projects[at].root.clone();
         let record = self.projects[at].ledger.record();
-        // Each Eval's record says whether it is ready to seal.
-        let notices = crate::record::notices(&root, &record);
         let of_asks = units.iter().filter_map(|u| u.check.as_ref()).map(|c| &c.eval_id);
         let of_units = record.evals.iter().filter(|e| e.of.is_some()).map(|e| &e.id);
         let records = of_asks
             .chain(of_units)
             .filter_map(|id| {
-                let mut v = serde_json::to_value(crate::record::read(&root, id)?).ok()?;
-                if let Some(n) = notices.get(id) {
-                    v["notice"] = serde_json::to_value(n).ok()?;
-                }
-                Some((id.clone(), v))
+                let read = crate::record::read(&root, id)?;
+                Some((id.clone(), serde_json::to_value(read).ok()?))
             })
             .collect::<serde_json::Map<_, _>>();
         let work = weft_core::work::work(&units, &record);
@@ -2206,7 +2160,7 @@ impl Session {
             // `skip` event follows once the check this open began is done.
             "skip": self.projects[at].skip.shown(),
             "routing": routing_json(&self.projects[at].routing),
-            "agents": {"panes": agent_panes, "read": told.read(), "sessions": sessions,
+            "agents": {"panes": agent_panes, "sessions": sessions,
                        "earlier": earlier, "zone": crate::turns::zone()},
             // The panes Weft is opening: then a `panes.opening` event each time they move.
             "opening": opening,
@@ -2418,23 +2372,20 @@ impl Session {
                 let want = eval::Wanted { unit, request: Some(request), harness, model, effort };
                 return Ok(self.eval_open((client, call_id), at, want));
             }
-            Call::Act { act, unit, pane, text, eval, draft, .. } => {
+            Call::Act { act, unit, text, eval, draft } => {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
                 if act.starts_with("weave.") {
                     let (unit, text) = (unit.as_deref(), text.as_deref());
                     return Ok(self.weave_act((client, call_id), at, &act, unit, text));
                 }
-                if act.starts_with("notice.") {
-                    return Ok(self.notice_act(at, &act, pane));
-                }
                 let on = On { text: text.as_deref(), eval: eval.as_deref(), draft: draft.as_ref() };
                 return Ok(self.act((client, call_id), at, &act, on));
             }
             Call::Read { what, unit, pane, lines, before, after, q } => {
-                // RingFrame's own reads need no project open.
-                if matches!(what.as_str(), "rules" | "preview" | "profile") {
+                // RingFrame's rules need no project open.
+                if what == "rules" {
                     let at = self.project_of(client);
-                    return Ok(self.ringframe_read((client, call_id), at, &what, &unit));
+                    return Ok(self.rules((client, call_id), at, &unit));
                 }
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
                 if what == "history" {
@@ -2517,7 +2468,6 @@ impl Session {
                     },
                 );
             }
-            Call::EvalCancel { .. } => return Ok(Answer::unsupported()),
             Call::SkipCheck => {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
                 self.check_skip(at, Some((client, call_id)));
@@ -2583,7 +2533,7 @@ impl Session {
                     }
                 }
             }
-            Call::Resolve { pending, yes, .. } => {
+            Call::Resolve { pending, yes } => {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
                 // Taken, not read: whoever answers first answers for everyone,
                 // and a second answer finds nothing to answer.
@@ -3095,13 +3045,7 @@ mod tests {
             q: None,
         };
         // RingFrame answers, or refuses in its own words: never for want of a project.
-        for (id, (what, unit)) in [
-            (5, ("rules", "machine")),
-            (6, ("profile", "claude-code")),
-            (7, ("preview", "claude-code|goal|implement")),
-        ] {
-            assert_ne!(ask(id, read(what, unit)).err().as_deref(), Some("no_project"), "{what}");
-        }
+        assert_ne!(ask(5, read("rules", "machine")).err().as_deref(), Some("no_project"));
         assert_eq!(ask(8, read("rules", "project")).err().as_deref(), Some("no_project"));
         let _ = UnixStream::connect(&sock).map(|mut s| {
             weft_proto::send(&mut s, &Line::Call { id: 1, call: Call::Shutdown }.encode())

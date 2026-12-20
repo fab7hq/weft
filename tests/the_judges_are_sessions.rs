@@ -97,28 +97,21 @@ impl Client {
         panic!("nothing arrived");
     }
 
-    /// An act's dialog, said yes to: its title and why.
-    fn act_and_say_yes(
-        &mut self,
-        act: &str,
-        unit: Option<&str>,
-        eval: Option<&str>,
-    ) -> (String, String) {
+    /// Stop this Eval, and say yes to its dialog: its title.
+    fn stop(&mut self, eval: &str) -> String {
         self.call(Call::Act {
-            act: act.into(),
-            unit: unit.map(str::to_string),
-            pane: None,
+            act: "stop".into(),
+            unit: None,
             text: None,
-            eval: eval.map(str::to_string),
-            start: None,
+            eval: Some(eval.into()),
             draft: None,
         });
-        let (pending, what, why) = self.wait(|e| match e {
-            Event::Pending { id, what, why, .. } => Some((id.clone(), what.clone(), why.clone())),
+        let (pending, what) = self.wait(|e| match e {
+            Event::Pending { id, what, .. } => Some((id.clone(), what.clone())),
             _ => None,
         });
-        self.call(Call::Resolve { pending, yes: true, mark: false });
-        (what, why)
+        self.call(Call::Resolve { pending, yes: true });
+        what
     }
 }
 
@@ -156,13 +149,7 @@ fn the_judges_of_an_eval_are_sessions_weft_starts() {
     }
     // Two files of 60 KB: still one whole reading, whatever its size.
     let files = [("src/uptime.js", big("uptime", 60)), ("src/export.js", big("export", 60))];
-    let ask = support::real_ask_of(
-        &root,
-        &home,
-        "sh",
-        "Add the uptime export to src/uptime.js with a test.",
-        &files,
-    );
+    support::set_up(&root, &home);
 
     let socket = protocol::private_socket("weft-judges");
     let dir = support::agents_dir(&socket);
@@ -191,18 +178,20 @@ fn the_judges_of_an_eval_are_sessions_weft_starts() {
     }
 
     // The work's own agent, ready, which nothing must be typed into.
-    let work_agent = support::agent(&tmp.join("work-agent"));
+    let agents = tmp.join("work-agent");
+    let work_agent = support::agent(&agents);
     c.call(Call::StartAgent { harness: "sh".into(), spec: work_agent, session: None });
     let work = c.wait(|e| match e {
         Event::Added { pane, .. } => Some(*pane),
         _ => None,
     });
-    support::pane_says(&socket, &tmp.join("work-agent"), &root, "sh", work, "work-1", "ready");
-
-    // One dialog; its Eval types nothing into any agent's pane.
-    let (what, why) = c.act_and_say_yes("check", Some(&ask), None);
-    assert_eq!(what, "Eval this work?");
-    assert!(why.contains("Nothing is typed into the agent's pane."), "{why}");
+    let did = |files: &[(&str, String)]| {
+        let words = "Add the uptime export to src/uptime.js with a test.";
+        let did = support::Work { words, files };
+        support::works(&socket, &agents, &root, ("sh", work, "work-1"), did)
+    };
+    let unit = did(&files);
+    c.call(support::eval_open(&unit, "r1"));
 
     // The first judge runs its harness's own command, with its launch words.
     let (first, spec) = c.wait(|e| match e {
@@ -437,20 +426,8 @@ fn the_judges_of_an_eval_are_sessions_weft_starts() {
     let _ = eval;
 
     // Stop: more work, a second Eval, and Stop while its first judge works.
-    std::fs::write(root.join("src/uptime.js"), big("later", 4)).unwrap();
-    let git = |args: &[&str]| {
-        let ok = std::process::Command::new("/usr/bin/git")
-            .arg("-C")
-            .arg(&root)
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(ok.success(), "git {args:?}");
-    };
-    git(&["commit", "-qam", "more"]);
-    std::thread::sleep(Duration::from_millis(600));
-    c.act_and_say_yes("check", Some(&ask), None);
+    let unit = did(&[("src/uptime.js", big("later", 4))]);
+    c.call(support::eval_open(&unit, "r2"));
     let judge = c.wait(|e| match e {
         Event::Added { pane, .. } if *pane != work => Some(*pane),
         _ => None,
@@ -464,8 +441,7 @@ fn the_judges_of_an_eval_are_sessions_weft_starts() {
         assert!(Instant::now() < deadline, "no second Eval");
         std::thread::sleep(Duration::from_millis(50));
     };
-    let (what, _) = c.act_and_say_yes("stop", None, Some(&second));
-    assert_eq!(what, "Stop this Eval?");
+    assert_eq!(c.stop(&second), "Stop this Eval?");
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut open = true;
     while events(&root, "eval.voided").is_empty() || open {

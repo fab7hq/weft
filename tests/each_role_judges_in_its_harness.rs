@@ -93,9 +93,7 @@ fn each_judge_starts_in_its_roles_harness() {
     unsafe {
         std::env::set_var("HOME", &home);
     }
-    let files = [("src/uptime.js", "export const uptime = () => process.uptime();\n".into())];
-    let source = "Add the uptime export to src/uptime.js with a test.";
-    let ask = support::real_ask_of(&root, &home, "sh-a", source, &files);
+    support::set_up(&root, &home);
 
     let socket = protocol::private_socket("weft-role-harness");
     let dir = support::agents_dir(&socket);
@@ -128,27 +126,30 @@ fn each_judge_starts_in_its_roles_harness() {
         }
     }
 
-    // One dialog, naming both harnesses; said yes to.
-    c.call(Call::Act {
-        act: "check".into(),
-        unit: Some(ask),
-        pane: None,
-        text: None,
-        eval: None,
-        start: None,
-        draft: None,
-    });
+    // The work's own agent does it, in the debate's harness.
+    let agents = tmp.join("work-agent");
+    let spec = support::agent(&agents);
+    c.call(Call::StartAgent { harness: "sh-a".into(), spec, session: None });
     let deadline = Instant::now() + Duration::from_secs(10);
-    let (pending, why) = 'asked: loop {
-        assert!(Instant::now() < deadline, "no dialog");
+    let own = 'started: loop {
+        assert!(Instant::now() < deadline, "no agent");
         for line in c.pump(Duration::from_millis(100)) {
-            if let Line::Event(Event::Pending { id, why, .. }) = line {
-                break 'asked (id, why);
+            if let Line::Event(Event::Added { pane, .. }) = line {
+                break 'started pane;
             }
         }
     };
-    assert!(why.contains("sh-a") && why.contains("sh-b"), "{why}");
-    c.call(Call::Resolve { pending, yes: true, mark: false });
+    let unit = support::works(
+        &socket,
+        &agents,
+        &root,
+        ("sh-a", own, "work-1"),
+        support::Work {
+            words: "Add the uptime export to src/uptime.js with a test.",
+            files: &[("src/uptime.js", "export const uptime = () => process.uptime();\n".into())],
+        },
+    );
+    c.call(support::eval_open(&unit, "r1"));
 
     let ws = api::workspace(&root).expect("the workspace");
     let mut judges: BTreeMap<u32, Judge> = BTreeMap::new();

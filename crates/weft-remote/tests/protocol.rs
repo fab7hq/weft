@@ -61,7 +61,7 @@ fn the_tree_comes_in_welcome_and_again_when_an_agent_ends() {
     let agent = welcome["agents"][0]["agent"].clone();
     let tree = &welcome["tree"];
     assert_eq!(tree.as_array().map(Vec::len), Some(1), "{tree}");
-    assert_eq!((tree[0]["project"].clone(), tree[0]["open"].clone()), (json!("work"), json!(0)));
+    assert_eq!(tree[0]["project"], "work");
     assert!(tree[0].get("setup").is_some(), "whether RingFrame is set up here: {tree}");
     // No session named yet: a row all the same, with no id, its agent the pane's.
     let row = &tree[0]["agents"]["rows"][0];
@@ -70,7 +70,7 @@ fn the_tree_comes_in_welcome_and_again_when_an_agent_ends() {
         (json!(""), json!("running"), agent.clone()),
         "{tree}"
     );
-    assert!(tree[0].get("harnesses").is_none(), "no harness rows (remote.md §6)");
+    assert!(tree[0].get("harnesses").is_none(), "no harness rows");
 
     // The shell's hook names its session: it is a row, its agent the pane's.
     let told = std::fs::read_to_string(shell.project.with_extension("pane")).unwrap();
@@ -239,20 +239,14 @@ fn a_device_s_settings_need_no_project_open() {
         .filter_map(|h| h["harness"].as_str())
         .collect();
     assert_eq!(names, ["grok"], "{listed}");
-    for (n, (what, unit)) in
-        [("rules", "machine"), ("preview", "codex|native_plan|implement"), ("profile", "codex")]
-            .into_iter()
-            .enumerate()
-    {
-        let req = 20 + n as i64;
-        d.send(json!({"type": "settings", "project": "", "what": what, "unit": unit, "req": req}));
-        let answer = d.answer(req);
-        assert!(answer["type"] == "ok" || answer["code"] == "refused", "{what}: {answer}");
-    }
+    d.send(
+        json!({"type": "settings", "project": "", "what": "rules", "unit": "machine", "req": 20}),
+    );
+    assert_eq!(d.answer(20)["type"], "ok");
 }
 
-/// The machine's settings, read and changed from a device (weft-after-desktop
-/// ADR-0003 D6): every device is told what changed, Turbo included.
+/// The machine's settings, read and changed from a device: every device is
+/// told what changed, Turbo included.
 #[test]
 fn a_device_reads_and_changes_the_machine_s_settings() {
     let mut h = Harness::with("settings", |dir| {
@@ -262,18 +256,9 @@ fn a_device_reads_and_changes_the_machine_s_settings() {
     });
     let _shell = h.shell("work");
     let (mut d, _) = h.allowed("d_1");
-    let agent = d.agents(1)[0]["agent"].clone();
+    d.agents(1);
     let (mut other, _) = h.allowed("d_2");
     other.agents(1);
-    // An Ask sheet read names the agent it goes to: its plans are those of
-    // the folder that agent works in.
-    let unit = json!({"harness": "claude-code", "words": "Fix it.", "stage": "full"}).to_string();
-    for (req, to) in [(40, agent), (41, json!("nope-9"))] {
-        d.send(json!({"type": "settings", "project": "work", "what": "ask", "unit": unit,
-                      "agent": to, "req": req}));
-        let unknown = d.answer(req)["code"] == "no_agent";
-        assert_eq!(unknown, req == 41, "only an agent not here is refused before the daemon");
-    }
     d.send(json!({"type": "settings", "project": "work", "req": 1}));
     let got = d.answer(1);
     assert_eq!(got["type"], "ok", "{got}");
@@ -289,22 +274,10 @@ fn a_device_reads_and_changes_the_machine_s_settings() {
     d.send(json!({"type": "set", "project": "work", "scope": "machine", "key": ["turbo"],
                   "value": "yes", "req": 3}));
     assert_eq!(d.answer(3)["type"], "error", "what Weft would not read is refused");
-    // RingFrame's rules, a preview and a harness's profile reach the daemon
-    // too, which asks RingFrame.
-    for (n, (what, unit)) in
-        [("rules", "machine"), ("preview", "codex|native_plan|implement"), ("profile", "codex")]
-            .into_iter()
-            .enumerate()
-    {
-        let req = 20 + n as i64;
-        d.send(
-            json!({"type": "settings", "project": "work", "what": what, "unit": unit, "req": req}),
-        );
-        let answer = d.answer(req);
-        // Whatever RingFrame on this machine says: never refused before the
-        // daemon.
-        assert!(answer["type"] == "ok" || answer["code"] == "refused", "{what}: {answer}");
-    }
+    // RingFrame's rules reach the daemon too, which asks RingFrame.
+    d.send(json!({"type": "settings", "project": "work", "what": "rules", "unit": "machine",
+                  "req": 20}));
+    assert_eq!(d.answer(20)["type"], "ok");
     // Every harness this Weft supports, each with how it stands as the
     // machine last said it: answered by the remote from what it holds.
     d.send(json!({"type": "settings", "project": "work", "what": "harnesses", "req": 30}));
@@ -338,7 +311,7 @@ fn job(kind: &str, state: weft_proto::StepState, done: u64, end: Option<&str>) -
     weft_proto::Job {
         id: "job_1".into(),
         kind: kind.into(),
-        on: weft_proto::JobOn { work: Some("ask_1".into()), ..Default::default() },
+        on: weft_proto::JobOn { work: Some("session:a".into()), ..Default::default() },
         call: None,
         steps: vec![weft_proto::JobStep {
             key: "step.reading_change".into(),
@@ -395,32 +368,18 @@ fn the_device_that_asked_is_told_its_job_and_an_eval_that_could_not_open_is_kept
     asking.agents(1);
     let (mut other, _) = h.allowed("d_2");
     other.agents(1);
-    let reads = json!({"since": "ask", "when": "2026-11-19T09:12:00.000Z", "commits": 3,
-                       "files": 14, "skipped": {"generated": 1, "vendored": 0, "binary": 1, "lock": 0},
-                       "folder": "src/", "folder_files": 9, "large": false});
-    let eval = Event::Pending {
-        id: "pnd_e".into(),
-        pane: u32::MAX,
-        what: "Eval".into(),
-        why: String::new(),
-        payload: json!({ "reads": reads }).to_string().into_bytes(),
-        go: Some(weft_proto::Go { word: "act.eval".into(), warn: false }),
-    };
-    h.said.event(eval);
-    let pending = asking.next_of("pending");
-    assert_eq!((pending["reads"].clone(), pending["text"].clone()), (reads, json!("")));
-
-    // The yes: the opening's job ends failed, then RingFrame's refusal, as
+    // The opening's job ends failed, then RingFrame's refusal, as
     // weftd does; the job carries the call it began with.
     let mut failed = job("eval_open", StepState::Failed, 3, Some("git exited 128"));
     failed.call = Some(common::Said::THIS_CALL);
     h.said.refuse(
-        "pending.resolve",
-        vec![Event::Resolved { id: "pnd_e".into(), yes: true }, Event::Progress { job: failed }],
+        "eval.open",
+        vec![Event::Progress { job: failed }],
         "refused",
         "RingFrame could not read the change",
     );
-    asking.send(json!({"type": "resolve", "pending": "pnd_e", "yes": true, "req": 1}));
+    let open = |req: i64| json!({"type": "eval", "project": "work", "unit": "session:a", "request": "r", "req": req});
+    asking.send(open(1));
     let own = asking.next_of("progress");
     assert_eq!((own["req"].clone(), own["job"]["end"]["ok"].clone()), (json!(1), json!(false)));
     assert!(own["job"].get("call").is_none(), "the daemon's call is not the device's");
@@ -437,17 +396,14 @@ fn the_device_that_asked_is_told_its_job_and_an_eval_that_could_not_open_is_kept
     let (mut back, _) = h.again("d_1", &token);
     let kept = back.next_of("jobs");
     assert_eq!(kept["jobs"][0]["end"]["why"], "git exited 128", "{kept}");
-    back.send(
-        json!({"type": "eval", "project": "work", "unit": "ask_1", "request": "r", "req": 2}),
-    );
+    back.send(open(2));
     let cleared = other.next_of("jobs");
     assert_eq!(cleared["jobs"], json!([]), "{cleared}");
 }
 
 /// Which files an Eval should skip reach every device: after its welcome,
 /// and each time the daemon's check moves. A device checks again and takes a
-/// line through the daemon, which writes only a line its own check proposed;
-/// an Eval dialog said again under its id replaces the one devices hold.
+/// line through the daemon, which writes only a line its own check proposed.
 #[test]
 fn a_device_is_told_what_to_skip_and_takes_only_a_proposed_line() {
     use weft_proto::Event;
@@ -482,35 +438,6 @@ fn a_device_is_told_what_to_skip_and_takes_only_a_proposed_line() {
         (json!("error"), json!("decisions")),
         "{listed}"
     );
-
-    // An Eval dialog said again: the same id, its reads as they are now.
-    let dialog = |files: u64, added: bool| {
-        let mut f = finding.clone();
-        if added {
-            f["added"] = json!(true);
-        }
-        let reads = json!({"since": "ask", "files": files, "findings": [f]});
-        Event::Pending {
-            id: "pnd_e".into(),
-            pane: u32::MAX,
-            what: "Eval".into(),
-            why: String::new(),
-            payload: json!({ "reads": reads }).to_string().into_bytes(),
-            go: Some(weft_proto::Go { word: "act.eval".into(), warn: false }),
-        }
-    };
-    h.said.event(dialog(31, false));
-    assert_eq!(d.next_of("pending")["reads"]["files"], 31);
-    h.said.event(dialog(1, true));
-    let again = d.next_of("pending");
-    assert_eq!(
-        (again["id"].clone(), again["reads"]["findings"][0]["added"].clone()),
-        (json!("pnd_e"), json!(true))
-    );
-    let (_, welcome) = h.allowed("d_2");
-    let held = welcome["pendings"].as_array().unwrap();
-    assert_eq!(held.len(), 1, "one dialog, said again: {welcome}");
-    assert_eq!(held[0]["reads"]["files"], 1);
 }
 
 /// A project whose ledger holds one Ask, the Eval that judged it and the Seal

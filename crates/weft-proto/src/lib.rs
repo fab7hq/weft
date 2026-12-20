@@ -100,12 +100,9 @@ pub enum Call {
     Act {
         act: String,
         unit: Option<String>,
-        pane: Option<u32>,
         text: Option<String>,
         /// The Eval a Seal or a stop is of.
         eval: Option<String>,
-        /// For an Eval, the harness that reads.
-        start: Option<String>,
         /// What the person chose in a Seal's dialog.
         draft: Option<weft_core::ask::Draft>,
     },
@@ -177,10 +174,6 @@ pub enum Call {
     Resolve {
         pending: String,
         yes: bool,
-        /// An Eval's yes, its work's agent first marking data and output in
-        /// `.gitattributes` and `.gitignore`: the Eval opens when that
-        /// agent's turn ends.
-        mark: bool,
     },
     /// Open an Eval of a unit of work, `session:<id>` or `item:<id>` as
     /// `read review` names it, on what it did since its last one. Answers
@@ -193,11 +186,6 @@ pub enum Call {
         harness: Option<String>,
         model: Option<String>,
         effort: Option<String>,
-    },
-    /// Drop the Eval of the work `work` (its root Ask) held while its agent
-    /// marks data and output. The agent's turn goes on.
-    EvalCancel {
-        work: String,
     },
     /// A newer Weft, `version`, is installed at `program`: the daemon starts
     /// again on it once no agent is running. Needs no hello, as `shutdown`,
@@ -809,9 +797,6 @@ pub enum Event {
     /// Mac does.
     Agents {
         panes: Vec<Option<Turn>>,
-        /// Whether the person read each pane's wait, in the same order: a
-        /// pane whose agent needs no one is never read.
-        read: Vec<bool>,
         changed: Vec<weft_core::sessions::Row>,
         gone: Vec<String>,
         earlier: usize,
@@ -934,10 +919,10 @@ impl Call {
                 json!({"pane": pane, "bytes": b64(bytes), "how": handoff_json(how),
                        "what": what, "why": why}),
             ),
-            Call::Act { act, unit, pane, text, eval, start, draft } => (
+            Call::Act { act, unit, text, eval, draft } => (
                 "act",
-                json!({"act": act, "unit": unit, "pane": pane, "text": text, "eval": eval,
-                       "start": start, "draft": draft}),
+                json!({"act": act, "unit": unit, "text": text, "eval": eval,
+                       "draft": draft}),
             ),
             Call::Read { what, unit, pane, lines, before, after, q } => (
                 "read",
@@ -958,19 +943,14 @@ impl Call {
             Call::StartAtLogin { on, program, path } => {
                 ("service.login", json!({"on": on, "program": program, "path": path}))
             }
-            Call::Resolve { pending, yes, mark } => {
-                let mut p = json!({"pending": pending, "yes": yes});
-                if *mark {
-                    p["mark"] = json!(true);
-                }
-                ("pending.resolve", p)
+            Call::Resolve { pending, yes } => {
+                ("pending.resolve", json!({"pending": pending, "yes": yes}))
             }
             Call::EvalOpen { unit, request, harness, model, effort } => (
                 "eval.open",
                 json!({"unit": unit, "request": request, "harness": harness, "model": model,
                        "effort": effort}),
             ),
-            Call::EvalCancel { work } => ("eval.cancel", json!({"work": work})),
             Call::Weave { pane, token, session, verb } => {
                 let mut p = verb.to_json();
                 p["pane"] = json!(pane);
@@ -1045,10 +1025,8 @@ impl Call {
             "act" => Call::Act {
                 act: s("act")?,
                 unit: s("unit"),
-                pane: n("pane").map(|n| n as u32),
                 text: s("text"),
                 eval: s("eval"),
-                start: s("start"),
                 draft: p.get("draft").and_then(|d| serde_json::from_value(d.clone()).ok()),
             },
             "read" => Call::Read {
@@ -1088,11 +1066,9 @@ impl Call {
                 program: s("program").unwrap_or_default(),
                 path: s("path").unwrap_or_default(),
             },
-            "pending.resolve" => Call::Resolve {
-                pending: s("pending")?,
-                yes: p.get("yes")?.as_bool()?,
-                mark: p.get("mark").and_then(Value::as_bool).unwrap_or(false),
-            },
+            "pending.resolve" => {
+                Call::Resolve { pending: s("pending")?, yes: p.get("yes")?.as_bool()? }
+            }
             "eval.open" => Call::EvalOpen {
                 unit: s("unit")?,
                 request: s("request")?,
@@ -1100,7 +1076,6 @@ impl Call {
                 model: s("model"),
                 effort: s("effort"),
             },
-            "eval.cancel" => Call::EvalCancel { work: s("work")? },
             "weave" => Call::Weave {
                 pane: n("pane").map(|n| n as u32),
                 token: s("token"),
@@ -1164,9 +1139,9 @@ impl Event {
             Event::Opening { panes } => ("panes.opening", json!({"panes": panes})),
             Event::Setup { view } => ("setup", json!({"view": view})),
             Event::Workspace { setup, gap } => ("workspace", json!({"setup": setup, "gap": gap})),
-            Event::Agents { panes, read, changed, gone, earlier, zone } => (
+            Event::Agents { panes, changed, gone, earlier, zone } => (
                 "agents",
-                json!({"panes": panes, "read": read, "changed": changed, "gone": gone,
+                json!({"panes": panes, "changed": changed, "gone": gone,
                        "earlier": earlier, "zone": zone}),
             ),
             Event::Signal(sent) => ("signal", serde_json::to_value(sent).unwrap_or_default()),
@@ -1251,10 +1226,6 @@ impl Event {
             },
             "agents" => Event::Agents {
                 panes: serde_json::from_value(p.get("panes")?.clone()).ok()?,
-                read: p
-                    .get("read")
-                    .and_then(|r| serde_json::from_value(r.clone()).ok())
-                    .unwrap_or_default(),
                 changed: serde_json::from_value(p.get("changed")?.clone()).ok()?,
                 gone: serde_json::from_value(p.get("gone")?.clone()).ok()?,
                 earlier: n("earlier").unwrap_or(0) as usize,
@@ -1607,9 +1578,8 @@ mod tests {
             Call::Resize { pane: 1, rows: 24, cols: 80 },
             Call::Attach { pane: 1, form: "screen".into() },
             Call::Attach { pane: 1, form: "none".into() },
-            Call::Resolve { pending: "pnd_1".into(), yes: false, mark: false },
-            Call::Resolve { pending: "pnd_1".into(), yes: true, mark: true },
-            Call::EvalCancel { work: "ask_1".into() },
+            Call::Resolve { pending: "pnd_1".into(), yes: false },
+            Call::Resolve { pending: "pnd_1".into(), yes: true },
             Call::EvalOpen {
                 unit: "session:1".into(),
                 request: "r1".into(),
@@ -1620,37 +1590,29 @@ mod tests {
             Call::Act {
                 act: "send".into(),
                 unit: Some("ask_1".into()),
-                pane: None,
                 text: None,
                 eval: None,
-                start: None,
                 draft: None,
             },
             Call::Act {
                 act: "ask".into(),
                 unit: None,
-                pane: Some(1),
                 text: Some("do it".into()),
                 eval: None,
-                start: None,
                 draft: None,
             },
             Call::Act {
                 act: "ask".into(),
                 unit: None,
-                pane: None,
                 text: Some("do it".into()),
                 eval: None,
-                start: Some("codex".into()),
                 draft: None,
             },
             Call::Act {
                 act: "decide".into(),
                 unit: None,
-                pane: None,
                 text: None,
                 eval: Some("evl_1".into()),
-                start: None,
                 draft: None,
             },
             Call::Read {
@@ -1907,7 +1869,6 @@ mod tests {
                         file: ".gitignore".into(),
                         line: "/output/".into(),
                     }),
-                    added: false,
                 }],
             },
             Event::Skip { findings: Vec::new() },
@@ -2003,8 +1964,6 @@ mod tests {
                         seals: Vec::new(),
                         status: weft_core::work::Status::Asked,
                         at: "2026-10-18T10:00:00Z".into(),
-                        route: Some("ask_2".into()),
-                        follows: "ask_2".into(),
                     }],
                     ..Default::default()
                 },
@@ -2067,7 +2026,6 @@ mod tests {
             Event::Workspace { setup: None, gap: None },
             Event::Agents {
                 panes: vec![Some(Turn::TurnEnded), None],
-                read: vec![true, false],
                 gone: vec!["codex/s0".into(), "grok/pane 3".into()],
                 earlier: 1_204,
                 changed: vec![weft_core::sessions::Row {

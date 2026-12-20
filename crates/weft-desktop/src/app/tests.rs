@@ -1634,7 +1634,6 @@ fn a_conversation_is_read_again_when_the_agent_moves_not_when_its_read_is_answer
     }
     assert!(wire.calls().is_empty(), "its own answer asks nothing again");
     wire.event(Event::Agents {
-        read: Vec::new(),
         panes: vec![Some(Turn::Working)],
         changed: Vec::new(),
         gone: Vec::new(),
@@ -1822,7 +1821,6 @@ fn the_tree_follows_what_moved_and_counts_the_earlier_sessions() {
     s1.turn = Some(Turn::Working);
     let today = Row::of("codex", "s-new", State::Ended, None, 1200);
     wire.event(Event::Agents {
-        read: Vec::new(),
         panes: vec![Some(Turn::Working)],
         changed: vec![s1, today],
         gone: vec![kept[3].clone()],
@@ -2176,7 +2174,6 @@ fn an_agent_that_starts_waiting_off_screen_is_told_once() {
     let second = start(&mut app, &mut wire, "codex");
     // codex is in front: its own wait is not told; claude's is, once.
     let turns = |a: Option<Turn>, b: Option<Turn>| Event::Agents {
-        read: Vec::new(),
         panes: vec![a, b],
         changed: Vec::new(),
         gone: Vec::new(),
@@ -2522,7 +2519,6 @@ fn two_waiting(app: &mut WeftDesktopApp, wire: &mut Wire) -> (u32, u32) {
     // The sample's sessions went: only these two are carried.
     let gone = app.clients[0].sessions.iter().map(Row::key).collect();
     wire.event(Event::Agents {
-        read: Vec::new(),
         panes: vec![Some(Turn::Waiting), Some(Turn::Waiting)],
         changed: vec![hooked, read],
         gone,
@@ -2613,7 +2609,6 @@ fn an_agent_whose_reply_asked_its_person_is_in_the_bell() {
     (asked.pane, asked.asked, asked.title) = (Some(a), true, Some("fix login".into()));
     let gone = app.clients[0].sessions.iter().map(Row::key).collect();
     wire.event(Event::Agents {
-        read: Vec::new(),
         panes: vec![Some(Turn::TurnEnded), Some(Turn::Working)],
         changed: vec![asked],
         gone,

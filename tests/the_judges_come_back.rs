@@ -143,30 +143,31 @@ fn a_restarted_weft_finishes_an_open_eval() {
     unsafe {
         std::env::set_var("HOME", &home);
     }
-    let files = [("src/uptime.js", "export const uptime = () => 1;\n".to_string())];
-    let ask = support::real_ask_of(
-        &root,
-        &home,
-        "sh",
-        "Add the uptime export to src/uptime.js with a test.",
-        &files,
-    );
+    support::set_up(&root, &home);
 
     // The first daemon opens the Eval; its judge takes a task and is never
     // answered.
     let (socket, dir) = daemon("weft-judges-back-1");
     let mut c = Client::connect(&socket);
     c.open(&root);
-    c.call(Call::Act {
-        act: "check".into(),
-        unit: Some(ask.clone()),
-        pane: None,
-        text: None,
-        eval: None,
-        start: None,
-        draft: None,
-    });
-    let mut pending = None;
+    let agents = tmp.join("work-agent");
+    let spec = support::agent(&agents);
+    c.call(Call::StartAgent { harness: "sh".into(), spec, session: None });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let own = 'started: loop {
+        assert!(Instant::now() < deadline, "no agent");
+        for line in c.pump(Duration::from_millis(100)) {
+            if let Line::Event(Event::Added { pane, .. }) = line {
+                break 'started pane;
+            }
+        }
+    };
+    let work = support::Work {
+        words: "Add the uptime export to src/uptime.js with a test.",
+        files: &[("src/uptime.js", "export const uptime = () => 1;\n".to_string())],
+    };
+    let unit = support::works(&socket, &agents, &root, ("sh", own, "work-1"), work);
+    c.call(support::eval_open(&unit, "r1"));
     let mut seen = Vec::new();
     let (mut judge, mut ready, mut held) = (None, false, None::<String>);
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -174,13 +175,8 @@ fn a_restarted_weft_finishes_an_open_eval() {
         assert!(Instant::now() < deadline, "no judge took a task");
         let lines = c.pump(Duration::from_millis(100));
         for line in &lines {
-            match line {
-                Line::Event(Event::Pending { id, .. }) if pending.is_none() => {
-                    pending = Some(id.clone());
-                    c.call(Call::Resolve { pending: id.clone(), yes: true, mark: false });
-                }
-                Line::Event(Event::Added { pane, .. }) => judge = Some(*pane),
-                _ => {}
+            if let Line::Event(Event::Added { pane, .. }) = line {
+                judge = Some(*pane);
             }
         }
         seen.extend(lines);
@@ -190,7 +186,11 @@ fn a_restarted_weft_finishes_an_open_eval() {
     }
     let eval = events(&root, "eval.opened")[0]["id"].as_str().unwrap().to_string();
     let listed = judges_in(&seen).expect("the panes, told again once the judge started");
-    assert_eq!(listed, [(judge.unwrap(), Some(eval.clone()))], "a judge names its Eval");
+    assert_eq!(
+        listed,
+        [(own, None), (judge.unwrap(), Some(eval.clone()))],
+        "a judge names its Eval"
+    );
     let held = held.unwrap();
     c.call(Call::Shutdown);
     let deadline = Instant::now() + Duration::from_secs(10);

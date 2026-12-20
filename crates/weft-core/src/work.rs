@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::ledger::{Report, Unit};
-use crate::tree::Why;
 
 /// An Eval on the record, numbered by its `eval.opened` in the ledger.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -275,13 +274,11 @@ impl Record {
 
 /// An Eval a Seal names: sealed already when a Seal on the record
 /// seals it, however many of its Asks are left.
-pub fn sealed_already(record: &Record, id: &str) -> Option<Why> {
+pub fn sealed_already(record: &Record, id: &str) -> Option<String> {
     let e = record.evals.iter().find(|e| e.id == id)?;
-    record.seals.iter().any(|s| s.eval.as_deref() == Some(id)).then(|| Why {
-        key: "why.sealed_already",
-        harness: None,
-        title: Some(format!("Eval {}", e.n)),
-    })
+    let sealed = record.seals.iter().any(|s| s.eval.as_deref() == Some(id));
+    let title = format!("Eval {}", e.n);
+    sealed.then(|| crate::words::fill("why.sealed_already", &[("title", &title)]))
 }
 
 /// Where a unit of work stands, in one status.
@@ -316,13 +313,6 @@ pub struct UnitOfWork {
     pub status: Status,
     /// When it last moved, as the ledger writes a time.
     pub at: String,
-    /// The Ask an act on it goes by: its newest open one that is composed.
-    #[serde(default)]
-    pub route: Option<String>,
-    /// The id a follow-up on it carries: its newest Eval, else its newest
-    /// composed Ask.
-    #[serde(default)]
-    pub follows: String,
 }
 
 impl UnitOfWork {
@@ -349,18 +339,6 @@ impl Work {
     /// The unit an Eval judged.
     pub fn of_eval(&self, eval: &str) -> Option<&UnitOfWork> {
         self.units.iter().find(|u| u.evals.iter().any(|e| e == eval))
-    }
-
-    /// Whether Eval on this unit goes on with the open Eval `id`: only its
-    /// own, its newest, over none but its Asks.
-    pub fn goes_on_with(&self, unit: &UnitOfWork, id: &str) -> bool {
-        unit.evals.last().is_some_and(|e| e == id)
-            && self
-                .record
-                .evals
-                .iter()
-                .find(|e| e.id == id)
-                .is_some_and(|e| e.asks.iter().all(|a| unit.asks.contains(a)))
     }
 
     /// The Eval a Seal on this unit seals: its newest, once judged, while
@@ -460,21 +438,7 @@ pub fn work(units: &[Unit], record: &Record) -> Work {
                 .max()
                 .unwrap_or(&newest.asked_at)
                 .to_string();
-            let composed = |u: &&&Unit| !u.requested_only;
-            let route = mine
-                .iter()
-                .rev()
-                .filter(|u| u.seal_id.is_none())
-                .find(composed)
-                .map(|u| u.ask_id.clone());
-            let follows = evals
-                .last()
-                .map(|e| e.id.clone())
-                .or_else(|| mine.iter().rev().find(composed).map(|u| u.ask_id.clone()))
-                .unwrap_or_else(|| root.clone());
             Some(UnitOfWork {
-                route,
-                follows,
                 root,
                 asks: mine.iter().map(|u| u.ask_id.clone()).collect(),
                 open,
@@ -489,43 +453,6 @@ pub fn work(units: &[Unit], record: &Record) -> Work {
     out.reverse();
     out.sort_by(|a, b| a.sealed().cmp(&b.sealed()).then(b.at.cmp(&a.at)));
     Work { units: out, record: record.clone() }
-}
-
-/// Why Eval cannot run on this unit, if it cannot. It opens an Eval of its
-/// open Asks, or sends the debate of the one being judged; `ready` is the
-/// board's why-not for an Eval with that Ask selected, so it goes where the
-/// project routes it.
-pub fn eval_why(
-    unit: &UnitOfWork,
-    root: &Unit,
-    ready: &dyn Fn(Option<&str>) -> Option<Why>,
-) -> Option<Why> {
-    match (unit.open.is_empty(), &unit.route) {
-        (true, _) => Some(Why::about("why.closed", root)),
-        (false, None) => Some(Why::about("why.composing", root)),
-        (false, Some(ask)) => ready(Some(ask)),
-    }
-}
-
-/// Why Seal cannot run on this unit, if it cannot: sealed, still being
-/// judged, not judged since its last Ask, or as the harness it goes to.
-pub fn seal_why(
-    w: &Work,
-    unit: &UnitOfWork,
-    root: &Unit,
-    ready: &dyn Fn(Option<&str>) -> Option<Why>,
-) -> Option<Why> {
-    let named = |key| Some(Why::about(key, root));
-    match unit.status {
-        Status::Sealed { .. } => named("why.closed"),
-        Status::Judging => named("why.judging"),
-        Status::Asking | Status::Asked if unit.evals.is_empty() => named("why.no_eval"),
-        Status::Asking | Status::Asked => named("why.eval_again"),
-        Status::Evaluated { .. } => match w.to_seal(unit) {
-            Some(_) => ready(unit.route.as_deref()),
-            None => named("why.no_eval"),
-        },
-    }
 }
 
 #[cfg(test)]
@@ -750,94 +677,5 @@ mod tests {
         assert_eq!(w.eval_to_seal("ask_1"), Some("evl_2"));
         assert_eq!(w.eval_to_seal("evl_2"), Some("evl_2"));
         assert_eq!(w.eval_to_seal("ask_2"), None, "no Eval to seal yet");
-    }
-
-    /// Eval goes on with an open Eval only when it is the unit's own: its
-    /// newest, over none but its Asks.
-    #[test]
-    fn eval_goes_on_only_with_the_units_own_eval() {
-        let w = grouped(&[
-            asked("ask_1", 1),
-            asked("ask_2", 2),
-            opened("evl_1", &["ask_1", "ask_2"], 3),
-            asked("ask_3", 4),
-            opened("evl_2", &["ask_3"], 5),
-        ]);
-        let one = w.of_ask("ask_1").unwrap();
-        assert!(!w.goes_on_with(one, "evl_1"), "evl_1 judges ask_2's unit too");
-        let three = w.of_ask("ask_3").unwrap();
-        assert!(w.goes_on_with(three, "evl_2"));
-        assert!(!w.goes_on_with(three, "evl_1"));
-    }
-
-    /// Eval and a follow-up go by an Ask that is composed: one still being
-    /// composed is not yet one RingFrame can name.
-    #[test]
-    fn eval_and_a_follow_up_go_by_a_composed_ask() {
-        let w = grouped(&[asked("ask_1", 1), following(requested("ask_2", 2), "ask_1")]);
-        let u = &w.units[0];
-        assert_eq!((u.route.as_deref(), u.follows.as_str()), (Some("ask_1"), "ask_1"));
-        let w = grouped(&[requested("ask_1", 1)]);
-        let units = project(&[requested("ask_1", 1)]);
-        let picked = std::cell::RefCell::new(None);
-        let ready = |a: Option<&str>| {
-            *picked.borrow_mut() = a.map(str::to_string);
-            None
-        };
-        assert_eq!(eval_why(&w.units[0], &units[0], &ready).map(|w| w.key), Some("why.composing"));
-        assert_eq!(*picked.borrow(), None, "nothing to route by");
-        let w = grouped(&[
-            asked("ask_1", 1),
-            opened("evl_1", &["ask_1"], 2),
-            completed("evl_1", &["ask_1"], "drifted", 3),
-        ]);
-        assert_eq!(w.units[0].follows, "evl_1");
-    }
-
-    fn why(key: &'static str, title: &str) -> Option<Why> {
-        Some(Why { key, harness: Some("codex".into()), title: Some(title.into()) })
-    }
-
-    /// The root Ask the why-nots name: titled `t`.
-    fn t() -> Unit {
-        Unit { title: "t".into(), harness: "codex".into(), ..Default::default() }
-    }
-
-    /// Eval and Seal act on one unit, and say why when they cannot.
-    #[test]
-    fn each_act_on_a_unit_says_why_it_cannot_run() {
-        let ready: &dyn Fn(Option<&str>) -> Option<Why> = &|_| None;
-        let mut events = vec![asked("ask_1", 1)];
-        let w = grouped(&events);
-        let u = &w.units[0];
-        assert_eq!(eval_why(u, &t(), ready), None);
-        assert_eq!(seal_why(&w, u, &t(), ready), why("why.no_eval", "t"));
-
-        events.push(opened("evl_1", &["ask_1"], 2));
-        let w = grouped(&events);
-        assert_eq!(seal_why(&w, &w.units[0], &t(), ready), why("why.judging", "t"));
-
-        events.push(completed("evl_1", &["ask_1"], "aligned", 3));
-        let w = grouped(&events);
-        assert_eq!(w.to_seal(&w.units[0]).map(|e| e.id.as_str()), Some("evl_1"));
-        // The harness the act goes to is the one its newest open Ask names.
-        let picked = std::cell::RefCell::new(None);
-        let named = |a: Option<&str>| {
-            *picked.borrow_mut() = a.map(str::to_string);
-            Some(Why::new("why.not_set_up"))
-        };
-        assert_eq!(seal_why(&w, &w.units[0], &t(), &named), Some(Why::new("why.not_set_up")));
-        assert_eq!(picked.borrow().as_deref(), Some("ask_1"));
-
-        events.push(following(asked("ask_2", 4), "evl_1"));
-        let w = grouped(&events);
-        assert_eq!(seal_why(&w, &w.units[0], &t(), ready), why("why.eval_again", "t"));
-        assert_eq!(eval_why(&w.units[0], &t(), &named), Some(Why::new("why.not_set_up")));
-        assert_eq!(picked.borrow().as_deref(), Some("ask_2"));
-
-        events.push(sealed("sel_1", &["ask_1", "ask_2"], None, 5));
-        let w = grouped(&events);
-        assert_eq!(eval_why(&w.units[0], &t(), ready), why("why.closed", "t"));
-        assert_eq!(seal_why(&w, &w.units[0], &t(), ready), why("why.closed", "t"));
     }
 }

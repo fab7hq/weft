@@ -122,7 +122,7 @@ impl Session {
                 return Some(no("no_harness", format!("{name} is not set up here")));
             };
             let asks = h.headless.is_some() && crate::trust::asks(h, &p.root);
-            asks.then(|| no("untrusted", format!("{} does not trust this folder yet", h.title)))
+            asks.then(|| no("untrusted", format!("this folder is not trusted in {} yet", h.title)))
         })
     }
 

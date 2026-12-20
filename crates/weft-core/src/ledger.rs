@@ -216,14 +216,6 @@ impl Unit {
     ///
     /// `None` means the act has not happened. That is a fact about the work,
     /// not a gap in the record, so the row says so rather than leaving a hole.
-    pub fn ask_state(&self) -> &'static str {
-        if self.cancelled { "cancelled" } else { self.sent_phrase() }
-    }
-
-    pub fn eval_state(&self) -> Option<String> {
-        self.check.as_ref().map(|c| c.report.plain())
-    }
-
     pub fn seal_state(&self) -> Option<String> {
         self.sealed.as_deref().map(|d| match d {
             "deferred" => "parked".to_string(),
@@ -491,7 +483,6 @@ mod tests {
     }
 
     use super::*;
-    use crate::board::Next;
     use serde_json::json;
 
     fn requested(id: &str, title: &str) -> Value {
@@ -516,7 +507,6 @@ mod tests {
         assert!(u.requested_only && u.is_open());
         assert_eq!((u.title.as_str(), u.harness.as_str()), ("fix the login bug", "codex"));
         assert_eq!(u.status(), "asked, still being composed");
-        assert_eq!(crate::board::next_step(u), None, "nothing to send yet");
 
         let both = project(&[
             requested("ask_0", "another"),
@@ -641,7 +631,6 @@ mod tests {
         ]);
         assert_eq!(units[0].sent, Sent::ReadyToSend);
         assert_eq!(units[0].status(), "ready to send");
-        assert_eq!(crate::board::next_step(&units[0]), Some(Next::Send));
     }
 
     #[test]
@@ -654,11 +643,6 @@ mod tests {
         ]);
         assert_eq!(units[0].sent, Sent::TakenByAgent);
         assert_eq!(units[0].status(), "the agent took it");
-        assert_ne!(
-            crate::board::next_step(&units[0]),
-            Some(Next::Send),
-            "a dispatch route has nothing to send"
-        );
     }
 
     #[test]
@@ -676,7 +660,6 @@ mod tests {
             ),
         ]);
         assert_eq!(units[0].sent, Sent::ReadyToSend);
-        assert_eq!(crate::board::next_step(&units[0]), Some(Next::Send));
     }
 
     #[test]
@@ -807,21 +790,6 @@ mod tests {
         ]);
         assert_eq!(units[0].sealed.as_deref(), Some("deferred"));
         assert_eq!(units[0].status(), "parked", "deferred reads as parked");
-        assert_eq!(crate::board::next_step(&units[0]), None);
-    }
-
-    #[test]
-    fn the_three_acts_each_say_where_they_stand() {
-        let units = project(&[
-            compiled("ask_1", "t", "codex", "human_handoff"),
-            ev("ask.confirmed", "ask_1", json!({"confirmation": {}})),
-        ]);
-        let u = &units[0];
-        // An act that has not happened says so. A blank would read as a gap
-        // in the record rather than as work still to do.
-        assert_eq!(u.ask_state(), "ready to send");
-        assert_eq!(u.eval_state(), None);
-        assert_eq!(u.seal_state(), None);
     }
 
     #[test]
@@ -844,26 +812,6 @@ mod tests {
     }
 
     #[test]
-    fn a_checked_but_unsealed_unit_still_needs_you_even_when_it_matched() {
-        let units = project(&[
-            compiled("ask_1", "t", "codex", "human_handoff"),
-            ev(
-                "eval.completed",
-                "evl_1",
-                json!({
-                    "basis": {"asks": ["ask_1"]}, "subject": {},
-                    "report": {"faults": 0}, "artifact": {}, "limitations": []
-                }),
-            ),
-        ]);
-        assert_eq!(
-            crate::board::next_step(&units[0]),
-            Some(Next::Seal),
-            "an aligned verdict still wants a decision"
-        );
-    }
-
-    #[test]
     fn a_cancelled_ask_is_never_waiting_on_you() {
         let units = project(&[
             compiled("ask_1", "t", "codex", "human_handoff"),
@@ -871,7 +819,6 @@ mod tests {
             ev("ask.cancelled", "ask_1", json!({"cancellation": {}})),
         ]);
         assert_eq!(units[0].status(), "cancelled");
-        assert_eq!(crate::board::next_step(&units[0]), None);
     }
 
     #[test]
@@ -973,7 +920,6 @@ mod tests {
             ev("ask.unanswered", "ask_1", json!({"unanswered": {"observed_by": "skill"}})),
         ]);
         assert_eq!(units[0].status(), "not sent yet");
-        assert_eq!(crate::board::next_step(&units[0]), None);
         let cancelled = project(&[
             compiled("ask_1", "t", "codex", "human_handoff"),
             ev("ask.unanswered", "ask_1", json!({"unanswered": {"observed_by": "skill"}})),

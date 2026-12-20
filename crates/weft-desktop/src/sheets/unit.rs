@@ -20,7 +20,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, unit: &str) -> Element 
             |e: &str| c.records.get(e).and_then(|v| serde_json::from_value(v.clone()).ok());
         let now = crate::tree_view::now_millis();
         let (units, record) = (&c.units, &c.work.record);
-        Some(weft_core::offers::unit_detail(u, units, record, &judges, (None, None), (now, c.zone)))
+        Some(weft_core::offers::unit_detail(u, units, record, &judges, (now, c.zone)))
     });
     let Some(d) = detail else {
         return sheet(

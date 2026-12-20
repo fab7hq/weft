@@ -759,7 +759,7 @@ impl WeftDesktopApp {
                 let about = String::new();
                 let working = Working { doing: Doing::Preparing, about, work: None };
                 if let Some(c) = self.client_mut(&project) {
-                    match c.act("stop", None, None, None, Some(&eval), None) {
+                    match c.act("stop", None, None, Some(&eval)) {
                         Ok(id) => c.owed_for(id, Then::Working(working)),
                         Err(e) => self.fail(e.to_string()),
                     }
