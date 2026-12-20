@@ -16,6 +16,13 @@ turbo = ["--always-approve"]
 env = "GROK_HOME"
 default = ".grok"
 
+[trust]   # where it records the folders the person trusts, and what one yes covers
+file = "trusted_folders.toml"
+folders = "folders"
+yes = { trusted = true }
+covers = "repository"
+off = { file = "config.toml", key = "folder_trust.enabled", is = false }
+
 [plugin]   # the argv for each, as Weft's readiness and RingFrame views run them
 list = ["plugin", "list", "--json", "--available"]
 # fab7's marketplace (`.grok-plugin/marketplace.json`) at the fab7 release Weft runs

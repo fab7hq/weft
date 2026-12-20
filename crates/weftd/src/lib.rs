@@ -33,6 +33,7 @@ pub mod service;
 pub mod signal;
 pub mod state;
 pub mod sync;
+pub mod trust;
 pub mod turns;
 pub mod versions;
 pub mod weave;

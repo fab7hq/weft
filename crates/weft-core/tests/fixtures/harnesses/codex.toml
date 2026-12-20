@@ -41,6 +41,13 @@ default = ["activity", "project"]
 env = "CODEX_HOME"
 default = ".codex"
 
+[trust]   # where it records the folders the person trusts, and what one yes covers
+file = "config.toml"
+folders = "projects"
+yes = { trust_level = "trusted" }
+covers = "repository"
+repositories_only = true
+
 [plugin]   # the argv for each, as Weft's readiness and RingFrame views run them
 # Only fab7's marketplace: listing them all waits on OpenAI's remote ones
 # (two minutes on a slow network). `--available` lists rf when only its

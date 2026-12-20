@@ -154,6 +154,9 @@ pub struct Harness {
     /// (`[window_title]`), added to its configuration before a pane starts.
     #[serde(default)]
     pub window_title: Option<crate::window_title::WindowTitle>,
+    /// Where it records the folders its person trusts (`[trust]`).
+    #[serde(default)]
+    pub trust: Option<crate::trust::Trust>,
 }
 
 /// What an Eval judge in a harness takes, for Settings to offer.
@@ -285,6 +288,7 @@ impl Harness {
             // One that does not read leaves the harness offered, without it.
             eval: serde_json::from_value(p["eval"].clone()).ok(),
             window_title: crate::window_title::WindowTitle::of(&p["window_title"]),
+            trust: crate::trust::Trust::of(&p["trust"]),
         })
     }
 

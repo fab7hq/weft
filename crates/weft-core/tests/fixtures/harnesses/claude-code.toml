@@ -27,6 +27,13 @@ unset_env = [
 env = "CLAUDE_CONFIG_DIR"
 default = ".claude"
 
+[trust]   # where it records the folders the person trusts, and what one yes covers
+file = ".claude.json"
+default_file = "../.claude.json"
+folders = "projects"
+yes = { hasTrustDialogAccepted = true }
+covers = "inside"
+
 [plugin]   # the argv for each, as Weft's readiness and RingFrame views run them
 list = ["plugin", "list", "--available", "--json"]
 # The marketplace at the fab7 release Weft runs with (`{release}`, a tag), so the plugin is

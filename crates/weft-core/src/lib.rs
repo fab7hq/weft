@@ -40,6 +40,7 @@ pub mod state;
 pub mod sync;
 pub mod text_keys;
 pub mod tree;
+pub mod trust;
 pub mod turns;
 pub mod weave;
 pub mod window_title;

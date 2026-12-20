@@ -109,6 +109,7 @@ mod tests {
             server_args: Vec::new(),
             session_env: None,
             window_title: None,
+            trust: None,
         }
     }
 
