@@ -3,6 +3,7 @@
 //!
 //!   agent_session <harness file> asks <folder>
 //!   agent_session <harness file> run <folder> <mark> [session]
+//!   agent_session <harness file> conversation <folder> <session>
 //!   agent_session <harness file> end-all <folder>   (after a kill of `run`)
 //!
 //! Commands: `prompt <text>`, `cancel`, `allow`, `deny`, `pick <option>`,
@@ -14,7 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use weftd::agent::{Answer, Ask, Event, Pick, Session, Start};
-use weftd::harness::Harness;
+use weftd::conversation::Answer::Page;
+use weftd::harness::{Harness, OnThisMachine};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -22,8 +24,23 @@ fn main() {
     let h = harness(Path::new(file));
     match op.as_str() {
         "asks" => println!("{}", weftd::trust::asks(&h, Path::new(folder))),
+        "conversation" => conversation(&h, &rest[0]),
         "end-all" => weftd::agent::end_all(&kept()),
         _ => run(&h, folder, &rest[0], rest.get(1).cloned()),
+    }
+}
+
+/// What the session's record holds, an item a line: who, then their words or
+/// the tool.
+fn conversation(h: &Harness, session: &str) {
+    let c = h.conversation.as_ref().expect("its [conversation]");
+    let file = weftd::conversation::file(c, &h.config_home(), session, None);
+    match weftd::conversation::page(c, file.as_deref(), None) {
+        Page { items, .. } => items.iter().for_each(|i| {
+            let said = i.text.as_ref().or(i.tool.as_ref());
+            println!("{:?} {:?}", i.kind, said.map_or("", String::as_str));
+        }),
+        other => println!("{other:?}"),
     }
 }
 

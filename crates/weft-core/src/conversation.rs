@@ -427,11 +427,13 @@ fn string(v: &Value, dotted: &str) -> Option<String> {
     }
 }
 
-/// Whether every path holds its value, or one of a list of values.
+/// Whether every path holds its value, or one of a list of values; for an
+/// empty list, that it holds none.
 fn fields(v: &Value, want: &Map<String, Value>) -> bool {
     want.iter().all(|(p, want)| {
         let got = path(v, p);
         match want {
+            Value::Array(any) if any.is_empty() => got.is_none_or(Value::is_null),
             Value::Array(any) => any.iter().any(|w| got == Some(w)),
             one => got == Some(one),
         }
@@ -569,6 +571,10 @@ mod tests {
                 "step: Bash sleep 30 ✗",
                 // Typed while it worked: the harness queued it.
                 "person: Also tell me how long it slept.",
+                // Sent by Weft, which is no terminal; another session's
+                // message names where it is from, and is not the person's.
+                "person: Sent with no terminal.",
+                "person: Sent during its turn.",
             ]
         );
         assert!(!format!("{:?}", read.items).contains("one\\ntwo"), "a tool's output");

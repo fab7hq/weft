@@ -140,6 +140,9 @@ skip = ["isSidechain", "isMeta"]
 person = [
   { when = { type = "user", "origin.kind" = "human" }, text = "message.content", unwrap = ["pasted_content"] },
   { when = { type = "attachment", "attachment.type" = "queued_command", "attachment.origin.kind" = "human" }, text = "attachment.prompt", unwrap = ["pasted_content"] },
+  # Sent by Weft with no terminal. One from elsewhere, such as another session, names its origin.
+  { when = { type = "user", promptSource = "sdk", origin = [] }, text = "message.content" },
+  { when = { type = "attachment", "attachment.type" = "queued_command", "attachment.commandMode" = "prompt", "attachment.origin" = [] }, text = "attachment.prompt" },
 ]
 agent = { when = { type = "assistant" }, text = "message.content" }
 steps = { when = { type = "assistant" }, in = "message.content", kind = "tool_use", call = "id", tool = "name", input = "input" }
