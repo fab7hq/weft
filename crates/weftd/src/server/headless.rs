@@ -287,7 +287,7 @@ fn no(code: &'static str, why: &str) -> Answer {
 }
 
 /// A prompt's id, in the form harnesses take: a UUID.
-fn new_id() -> Option<String> {
+pub(super) fn new_id() -> Option<String> {
     let t = new_token()?;
     Some(format!("{}-{}-4{}-8{}-{}", &t[..8], &t[8..12], &t[13..16], &t[17..20], &t[20..]))
 }

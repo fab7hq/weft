@@ -397,7 +397,7 @@ impl Team {
         let agent_of = |card: &Value| -> String {
             let steps = items.into_iter().flat_map(|m| m.values()).flat_map(|i| list(&i["steps"]));
             let found = steps.collect::<Vec<_>>().into_iter().rev().find(|st| {
-                (!card["step"].is_null() && st["ask"] == card["step"])
+                (!card["step"].is_null() && st["id"] == card["step"])
                     || (!card["pane"].is_null() && st["pane"] == card["pane"])
             });
             found.map(|st| s(&st["agent"])).unwrap_or_default()
@@ -408,7 +408,7 @@ impl Team {
                 return Some(item.to_string());
             }
             let found = items.into_iter().flatten().find(|(_, i)| {
-                list(&i["steps"]).any(|st| !card["step"].is_null() && st["ask"] == card["step"])
+                list(&i["steps"]).any(|st| !card["step"].is_null() && st["id"] == card["step"])
             });
             found.map(|(id, _)| id.clone())
         };
@@ -481,7 +481,7 @@ impl Team {
                 "failed" => {
                     let step = items.into_iter().flat_map(|m| m.values());
                     let step =
-                        step.flat_map(|i| list(&i["steps"])).find(|st| st["ask"] == c["step"]);
+                        step.flat_map(|i| list(&i["steps"])).find(|st| st["id"] == c["step"]);
                     let cause = step.and_then(|st| st["cause"].as_str()).map(str::to_string);
                     let lead = list(&view["agents"]).find(|a| a["role"] == "lead");
                     let lead = lead.map_or_else(|| "lead".to_string(), |a| s(&a["name"]));
@@ -1270,12 +1270,12 @@ mod tests {
             ],
             "items": {
                 "ask_1": {"state": "working", "said": "sent it back to builder, the test was missing",
-                          "at": NOON - 3 * HOUR, "steps": [{"ask": "ask_1", "agent": "builder", "pane": 2}]},
+                          "at": NOON - 3 * HOUR, "steps": [{"id": "ask_1", "agent": "builder", "pane": 2}]},
                 "ask_2": {"state": "ready", "said": "ready, reviewer found nothing wrong",
                           "learned": "Run the tests first.", "at": NOON - 26 * HOUR,
-                          "steps": [{"ask": "ask_2", "agent": "reviewer", "pane": 4}]},
+                          "steps": [{"id": "ask_2", "agent": "reviewer", "pane": 4}]},
                 "ask_3": {"state": "working", "said": null, "at": NOON - HOUR,
-                          "steps": [{"ask": "ask_3", "agent": "builder", "pane": 3}]},
+                          "steps": [{"id": "ask_3", "agent": "builder", "pane": 3}]},
                 "ask_4": {"state": "sealed", "steps": []}
             },
             "staged": [{"id": "delivery/st-1", "agent": "promoter", "item": "ask_1", "at": NOON - 2 * HOUR,
@@ -1411,8 +1411,8 @@ mod tests {
             json!({"name": name, "role": role, "state": state, "panes": [],
                    "execution": {"title": app}})
         };
-        let done = |ask: &str, agent: &str, sent: i64, reported: i64| json!({"ask": ask, "agent": agent, "state": "reported", "sent_at": sent, "reported_at": reported});
-        let open = |ask: &str, agent: &str, sent: i64| json!({"ask": ask, "agent": agent, "state": "delivered", "sent_at": sent});
+        let done = |ask: &str, agent: &str, sent: i64, reported: i64| json!({"id": ask, "agent": agent, "state": "reported", "sent_at": sent, "reported_at": reported});
+        let open = |ask: &str, agent: &str, sent: i64| json!({"id": ask, "agent": agent, "state": "delivered", "sent_at": sent});
         let mut view = json!({
             "weave": "game-research", "running": true, "trial": false,
             "team": {"does": "Looks at what rival games ship", "on": [],
@@ -1658,7 +1658,7 @@ mod tests {
             "team": {"does": "Drafts the notes for each merged change", "on": []},
             "agents": [{"name": "writer", "state": "working", "panes": [7], "execution": {"title": "Codex"}}],
             "items": {"ask_9": {"state": "ready", "said": "left out the internal refactor, users see no change",
-                                "steps": [{"ask": "ask_9", "agent": "writer", "pane": 7}]}},
+                                "steps": [{"id": "ask_9", "agent": "writer", "pane": 7}]}},
             "staged": [], "cards": []
         }));
         let team = Team::of(&view, &|_| Some("Notes for #409".into()), 0, 0);

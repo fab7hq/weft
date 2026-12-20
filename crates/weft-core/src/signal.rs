@@ -95,6 +95,10 @@ pub struct NativePaths {
     pub follow: Option<NativeAim>,
     #[serde(default)]
     pub stop: Option<NativeAim>,
+    /// What a sub-agent sends the parent itself (`forward = "native_said"`):
+    /// its report, whatever it says last. None where it only ends on it.
+    #[serde(default)]
+    pub report: Option<NativeAim>,
     /// Where a sub-agent's own tool hook names what it reads or runs: the
     /// first that has a text is its `command`.
     #[serde(default)]
@@ -319,7 +323,8 @@ pub struct Row {
     #[serde(default)]
     pub state: Option<String>,
     /// `prompt` or `tool`: weftd may pass it to RingFrame; `native_spawn`
-    /// or `native_report`: a native agent's spawn or end; `native_follow`
+    /// or `native_report`: a native agent's spawn or end; `native_said`: what
+    /// it sends its parent itself; `native_follow`
     /// or `native_stop`: the parent handing a sub-agent it started another
     /// prompt, or stopping it.
     #[serde(default)]
@@ -335,7 +340,7 @@ pub struct Row {
     #[serde(default)]
     pub parent: bool,
     /// A sub-agent fires this hook in its own session, about itself: only
-    /// `forward = "native_report"`.
+    /// `forward = "native_report"` or `"native_said"`.
     #[serde(default)]
     pub child: bool,
 }
@@ -454,7 +459,10 @@ impl Signal {
     pub fn sent(&self, harness: &str, hook: &str, payload: &Value) -> Option<Sent> {
         let session = text_at(payload, &self.session).filter(|s| !s.is_empty())?;
         let child = self.is_child(payload);
-        let Some(row) = self.row(hook, payload) else {
+        let to_parent = |r: &&Row| {
+            r.forward.as_deref() != Some("native_said") || self.reports_to_parent(payload)
+        };
+        let Some(row) = self.row(hook, payload).filter(to_parent) else {
             return self.childs_own(harness, hook, payload, session).filter(|_| child);
         };
         let at = |path: &Option<String>| path.as_deref().and_then(|p| text_at(payload, p));
@@ -489,6 +497,11 @@ impl Signal {
                 sent.said = text_at(payload, &native.said);
                 sent.child = self.child_id(payload, &sent.session);
             }
+            Some("native_said") => {
+                let report = self.native.as_ref()?.report.as_ref()?;
+                sent.said = text_at(payload, &report.prompt);
+                sent.child = self.child_id(payload, &sent.session);
+            }
             Some(aim @ ("native_follow" | "native_stop")) => {
                 let native = self.native.as_ref()?;
                 let aim = if aim == "native_follow" { &native.follow } else { &native.stop };
@@ -516,6 +529,13 @@ impl Signal {
             sent.child = self.child_id(payload, &sent.session);
         }
         Some(sent)
+    }
+
+    /// Whether what this sub-agent sends goes to the session it hangs from.
+    fn reports_to_parent(&self, payload: &Value) -> bool {
+        let to = self.native.as_ref().and_then(|n| n.report.as_ref());
+        let to = to.and_then(|r| text_at(payload, &r.target));
+        to.is_some() && to == self.root.as_deref().and_then(|r| text_at(payload, r))
     }
 
     /// A sub-agent's own hook, for which the table has no row of its own:
@@ -1012,6 +1032,28 @@ mod tests {
             &move |_| Some((0, reply.clone())),
         );
         assert_eq!(said.as_deref(), Some("2 files."));
+    }
+
+    /// Antigravity's subagent reports to its lead by a message of its own, as
+    /// HostLab recorded it (agy 1.5.30), and may end on other words. One to
+    /// another subagent, or one that failed, is no report.
+    #[test]
+    fn what_a_native_agent_sends_its_lead_is_its_report() {
+        let sends = |to: &str, error: &str| {
+            json!({"conversationId": "c2", "rootConversationId": "s1", "error": error,
+                   "toolCall": {"name": "send_message",
+                                "args": {"Recipient": to, "Message": "2 files."}}})
+        };
+        let sent =
+            |payload: Value| signal("antigravity").sent("antigravity", "PostToolUse", &payload);
+        let told = sent(sends("s1", "")).unwrap();
+        let said = (told.forward.as_deref(), told.child.as_deref(), told.said.as_deref());
+        assert_eq!(said, (Some("native_said"), Some("c2"), Some("2 files.")));
+        assert_eq!(told.state, None, "its own turn goes on");
+        assert_eq!(forward(&told, &Value::Null), None);
+        for no_report in [sends("c3", ""), sends("s1", "no such conversation")] {
+            assert_eq!(sent(no_report).unwrap().forward.as_deref(), Some("native_child"));
+        }
     }
 
     /// Codex's newer multi-agent spawn is a native spawn too; a prompt OpenAI's

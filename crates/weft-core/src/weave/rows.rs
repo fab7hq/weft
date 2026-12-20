@@ -195,7 +195,7 @@ impl<'a> Now<'a> {
             .filter(|c| ["unproven", "not_the_ask", "failed"].iter().any(|k| c["kind"] == *k))
             .filter_map(|c| {
                 let of = |s: &&&Value| {
-                    (!c["step"].is_null() && s["ask"] == c["step"])
+                    (!c["step"].is_null() && s["id"] == c["step"])
                         || (!c["pane"].is_null() && s["pane"] == c["pane"])
                 };
                 steps.iter().rev().find(of).and_then(|s| s["agent"].as_str()).map(str::to_string)
@@ -373,7 +373,7 @@ fn needs_on(view: &Value, id: &str) -> usize {
         c["item"] == id
             || (c["item"].is_null()
                 && !c["step"].is_null()
-                && list(steps).any(|s| s["ask"] == c["step"]))
+                && list(steps).any(|s| s["id"] == c["step"]))
     };
     let cards = list(&view["cards"])
         .filter(unread)
@@ -492,12 +492,12 @@ pub fn friction(view: &Value, since: i64) -> Value {
             let again =
                 steps[..n].iter().any(|e| e["agent"] == s["agent"] && e["state"] == "reported");
             if again {
-                case("send_back", &item, &s["agent"], &s["ask"], &Value::Null, at);
+                case("send_back", &item, &s["agent"], &s["id"], &Value::Null, at);
             }
             match s["state"].as_str() {
-                Some("failed") => case("failed", &item, &s["agent"], &s["ask"], &s["cause"], at),
+                Some("failed") => case("failed", &item, &s["agent"], &s["id"], &s["cause"], at),
                 Some("superseded") => {
-                    case("superseded", &item, &s["agent"], &s["ask"], &Value::Null, at)
+                    case("superseded", &item, &s["agent"], &s["id"], &Value::Null, at)
                 }
                 _ => {}
             }
@@ -594,10 +594,10 @@ mod tests {
                 .collect(),
         );
         v["items"] = json!({"round": {"state": "working", "steps": [
-            {"ask": "a1", "agent": "scout", "state": "reported"},
-            {"ask": "a2", "agent": "analyst", "state": "delivered"},
-            {"ask": "a3", "agent": "analyst", "state": "reported"},
-            {"ask": "a4", "agent": "pricer", "state": "reported"}]}});
+            {"id": "a1", "agent": "scout", "state": "reported"},
+            {"id": "a2", "agent": "analyst", "state": "delivered"},
+            {"id": "a3", "agent": "analyst", "state": "reported"},
+            {"id": "a4", "agent": "pricer", "state": "reported"}]}});
         let rows = of(&v);
         assert_eq!(
             names(&rows),
@@ -739,8 +739,8 @@ mod tests {
                 })
                 .collect(),
         );
-        let done = |ask: &str, agent: &str, sent: i64, reported: i64| json!({"ask": ask, "agent": agent, "state": "reported", "sent_at": sent, "reported_at": reported});
-        let open = |ask: &str, agent: &str, sent: i64| json!({"ask": ask, "agent": agent, "state": "delivered", "sent_at": sent, "reported_at": null});
+        let done = |ask: &str, agent: &str, sent: i64, reported: i64| json!({"id": ask, "agent": agent, "state": "reported", "sent_at": sent, "reported_at": reported});
+        let open = |ask: &str, agent: &str, sent: i64| json!({"id": ask, "agent": agent, "state": "delivered", "sent_at": sent, "reported_at": null});
         v["items"] = json!({
             "bp": {"state": "working", "at": 30, "steps": [open("b1", "scout", 300)]},
             "r30": {"state": "working", "at": 20, "steps": [
@@ -862,14 +862,14 @@ mod tests {
         let mut v = view(Vec::new(), Vec::new());
         v["items"] = json!({
             "a": {"state": "ready", "steps": [
-                {"ask": "a1", "agent": "pricer", "state": "reported", "sent_at": 100},
-                {"ask": "a2", "agent": "critic", "state": "reported", "sent_at": 110},
-                {"ask": "a3", "agent": "pricer", "state": "reported", "sent_at": 120},
-                {"ask": "a4", "agent": "pricer", "state": "failed", "cause": "rate limit", "sent_at": 130}]},
+                {"id": "a1", "agent": "pricer", "state": "reported", "sent_at": 100},
+                {"id": "a2", "agent": "critic", "state": "reported", "sent_at": 110},
+                {"id": "a3", "agent": "pricer", "state": "reported", "sent_at": 120},
+                {"id": "a4", "agent": "pricer", "state": "failed", "cause": "rate limit", "sent_at": 130}]},
             "b": {"state": "working", "steps": [
-                {"ask": "b1", "agent": "pricer", "state": "reported", "sent_at": 10},
-                {"ask": "b2", "agent": "pricer", "state": "superseded", "sent_at": 140},
-                {"ask": "b3", "agent": "pricer", "state": "delivered", "sent_at": 150}]}});
+                {"id": "b1", "agent": "pricer", "state": "reported", "sent_at": 10},
+                {"id": "b2", "agent": "pricer", "state": "superseded", "sent_at": 140},
+                {"id": "b3", "agent": "pricer", "state": "delivered", "sent_at": 150}]}});
         v["friction"] = json!([
             {"kind": "stall", "item": "b", "agent": "pricer", "at": 160},
             {"kind": "typed", "item": null, "agent": "scout", "at": 170},
@@ -908,7 +908,7 @@ mod tests {
             vec![agent("lead", "idle", &[1]), agent("scout", "idle", &[4])],
         );
         v["items"] = json!({"i1": {"state": "working",
-            "steps": [{"ask": "a1", "agent": "scout", "pane": 4, "state": "failed"}]}});
+            "steps": [{"id": "a1", "agent": "scout", "pane": 4, "state": "failed"}]}});
         v["cards"] = json!([{"kind": "failed", "step": "a1", "pane": 4}]);
         assert_eq!(names(&of(&v)), ["lead", "scout:0:needs_you", "eval", "seal"]);
     }

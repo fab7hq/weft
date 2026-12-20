@@ -988,7 +988,7 @@ impl Session {
         }
         // A sub-agent's own hook: how its native agent's step stands, and
         // nothing of the pane's.
-        if sent.forward.as_deref() == Some("native_child") {
+        if matches!(sent.forward.as_deref(), Some("native_child" | "native_said")) {
             if let Some(at) = at {
                 self.native_heard(at, &sent);
             }

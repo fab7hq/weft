@@ -3236,6 +3236,7 @@ impl Session {
                 if act.starts_with("notice.") {
                     return Ok(self.notice_act(at, &act, pane));
                 }
+                let unit = unit.map(|u| self.recorded_as(at, &u));
                 let on = On {
                     unit: unit.as_deref(),
                     pane,

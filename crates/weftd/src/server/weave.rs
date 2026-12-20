@@ -10,6 +10,7 @@ use weft_core::turns::Turn;
 use weft_core::weave::{Folder, Route, Trigger};
 use weft_proto::WeaveVerb;
 
+use super::headless::new_id;
 use super::typing::{ReadyWait, Typing};
 use super::{Answer, Session, Waiting, Wake, write_whole};
 
@@ -197,7 +198,8 @@ pub(super) struct Mail {
 
 /// A work item: the unit of work its root step starts.
 pub(super) struct Item {
-    /// Its root step's Ask.
+    /// Weft's own, given before its first step is sent; a run from before
+    /// had its first Ask's.
     pub id: String,
     /// When it started, in milliseconds.
     pub at: i64,
@@ -223,6 +225,12 @@ pub(super) struct Item {
     pub ready_at: Option<i64>,
 }
 
+impl Item {
+    fn recorded_as(&self) -> Option<&str> {
+        self.steps.first()?.ask.as_deref()
+    }
+}
+
 /// A native step taken back, with its item when that went with it.
 pub(super) struct TakenBack {
     pub item: String,
@@ -231,7 +239,16 @@ pub(super) struct TakenBack {
 }
 
 pub(super) struct Step {
-    pub ask: String,
+    /// Weft's own of this one send, a UUID; a run from before had its Ask's.
+    pub id: String,
+    /// Its sends before this one, each failed, by its id and the subagent it
+    /// was tied to: what comes late for one is not this one's.
+    pub tried: Vec<(String, Option<String>)>,
+    /// The Ask RingFrame recorded it as.
+    pub ask: Option<String>,
+    /// What a native agent sent its lead by itself, its report whatever it
+    /// ends on.
+    pub told: Vec<String>,
     pub agent: String,
     /// The agent's pane it was typed into.
     pub pane: u32,
@@ -291,8 +308,10 @@ pub(super) struct Stepped {
     pub weave: String,
     pub agent: String,
     pub from: Option<String>,
-    /// The item it is a step of; none for a new item.
-    pub item: Option<String>,
+    /// The item it is a step of, new when the team has none by this id, and
+    /// the step's own id.
+    pub item: String,
+    pub step: String,
     /// What to type, and the agent's pane it goes into.
     pub send: Waiting,
     /// That pane was started for it.
@@ -651,7 +670,8 @@ impl Session {
             (draft.route, draft.plan) = (route.clone(), chosen.plan.clone());
             draft.task = chosen.task.clone().unwrap_or(draft.task);
         }
-        draft.link = item.and_then(|i| i.steps.last()).map(|s| ("follows".into(), s.ask.clone()));
+        let before = item.and_then(|i| i.steps.iter().rev().find_map(|s| s.ask.clone()));
+        draft.link = before.map(|ask| ("follows".into(), ask));
         let (name, harness) = (running.name.clone(), a.execution.harness.clone());
         let root = self.projects[at].root.clone();
         let (kind, id) = match &by {
@@ -672,6 +692,9 @@ impl Session {
         let built = match crate::acts::ask(&root, draft.clone(), over.as_deref(), &title) {
             Ok(built) => built,
             Err(why) => return Answer::No("refused", why),
+        };
+        let (Some(step), Some(item)) = (new_id(), after.clone().or_else(new_id)) else {
+            return Answer::No("not_started", "the system gave no randomness for an id".into());
         };
         let folder = work_folder(&root, a);
         let taker = a.clone();
@@ -741,7 +764,7 @@ impl Session {
             let compiled =
                 crate::ringframe::compile_by(&root, &draft, over.as_deref(), Some(&asker))
                     .map_err(|crate::ringframe::Error::Refused { message, .. }| message);
-            let (project, item, weave) = (at, after, name);
+            let (project, weave) = (at, name);
             let stepped = Stepped {
                 client,
                 call_id,
@@ -750,6 +773,7 @@ impl Session {
                 agent,
                 from,
                 item,
+                step,
                 send,
                 started,
                 plans,
@@ -875,6 +899,7 @@ impl Session {
             agent,
             from,
             item,
+            step: id,
             mut send,
             started,
             plans,
@@ -895,7 +920,7 @@ impl Session {
             return Answer::No("not_running", format!("weave {weave} stopped"));
         };
         running.compiling = running.compiling.saturating_sub(1);
-        if let Some(found) = running.items.iter_mut().find(|i| Some(&i.id) == item.as_ref()) {
+        if let Some(found) = running.items.iter_mut().find(|i| i.id == item) {
             found.in_flight = found.in_flight.saturating_sub(1);
         }
         let ask = match compiled {
@@ -913,23 +938,15 @@ impl Session {
         // a file the spawn names: they may be longer than its app lets a
         // command answer, and a spawn cut short starts nothing.
         let spawn = (pane == NATIVE).then(|| {
-            let file = step_file(&self.projects[at].root, &weave, &ask);
+            let file = step_file(&self.projects[at].root, &weave, &id);
             write_whole(&file, String::from_utf8_lossy(&send.payload).to_string());
-            (agent.clone(), spawn_line(&ask, &file), file)
+            (agent.clone(), spawn_line(&id, &file), file)
         });
-        if spawn.is_none() {
-            let when = if started { Typing::Started } else { Typing::Running };
-            self.type_it(at, send, when);
-            if let Some(running) = self.projects[at].weaves.iter_mut().find(|w| w.name == weave) {
-                running.heard.retain(|(p, _)| *p != pane);
-                running.heard.push((pane, std::time::Instant::now()));
-                for own in running.own.iter_mut().filter(|o| o.pane == pane) {
-                    own.over = false;
-                }
-            }
-        }
-        let step = Step {
-            ask: ask.clone(),
+        let mut step = Step {
+            id: id.clone(),
+            tried: Vec::new(),
+            ask: Some(ask),
+            told: Vec::new(),
             agent,
             pane,
             plans,
@@ -949,59 +966,63 @@ impl Session {
             heard_at: None,
             stalled: false,
         };
-        let mut step = step;
         let p = &mut self.projects[at];
         let Some(running) = p.weaves.iter_mut().find(|w| w.name == weave) else {
             return Answer::No("not_running", format!("weave {weave} stopped"));
         };
+        if spawn.is_none() {
+            running.heard.retain(|(p, _)| *p != pane);
+            running.heard.push((pane, std::time::Instant::now()));
+            for own in running.own.iter_mut().filter(|o| o.pane == pane) {
+                own.over = false;
+            }
+        }
         // One open step per pane: this one supersedes the pane's open steps.
         for open in running.items.iter_mut().flat_map(|i| &mut i.steps) {
             if open.pane == pane && pane != NATIVE && !ended(open) {
                 open.state = "superseded";
-                step.answers.push(open.ask.clone());
+                step.answers.push(open.id.clone());
             }
         }
-        let id = match item.and_then(|id| running.items.iter_mut().find(|i| i.id == id)) {
+        match running.items.iter_mut().find(|i| i.id == item) {
             Some(found) => {
                 found.steps.push(step);
                 found.by_person.extend(by_person);
                 found.said = said.or(found.said.take());
-                found.id.clone()
             }
-            None => {
-                running.items.push(Item {
-                    id: ask.clone(),
-                    at: now_ms(),
-                    learned: None,
-                    ready_at: None,
-                    from,
-                    steps: vec![step],
-                    in_flight: 0,
-                    state: "open",
-                    by_person: by_person.into_iter().collect(),
-                    stalls: 0,
-                    said,
-                    trial: running.trial,
-                });
-                ask.clone()
-            }
-        };
+            None => running.items.push(Item {
+                id: item.clone(),
+                at: now_ms(),
+                learned: None,
+                ready_at: None,
+                from,
+                steps: vec![step],
+                in_flight: 0,
+                state: "open",
+                by_person: by_person.into_iter().collect(),
+                stalls: 0,
+                said,
+                trial: running.trial,
+            }),
+        }
+        // Kept before it goes: whatever ends Weft now, its step is on record.
         keep(&p.root, running);
         // A native step sent on another's call (the person's Send, a queued
         // step starting) is still the lead's to spawn: it is told the line.
         if let Some((agent, line, _)) = spawn.as_ref().filter(|_| !lead_asked) {
-            let said = format!("step {ask} to {agent} is sent: spawn it with: {line}");
-            tell(&p.root, running, serde_json::Value::Null, id.clone(), said);
+            let said = format!("step {id} to {agent} is sent: spawn it with: {line}");
+            tell(&p.root, running, serde_json::Value::Null, item.clone(), said);
             keep(&p.root, running);
             if let Some(w) = p.weaves.iter().position(|w| w.name == weave) {
                 self.deliver(at, w);
             }
         }
-        match spawn {
-            Some((agent, prompt, file)) => Answer::Ok(serde_json::json!({"item": id, "step": ask,
-                "state": "spawn", "agent": agent, "prompt": prompt, "file": file})),
-            None => Answer::Ok(serde_json::json!({"item": id, "step": ask, "state": "sent"})),
+        if let Some((agent, prompt, file)) = spawn {
+            return Answer::Ok(serde_json::json!({"item": item, "step": id, "state": "spawn",
+                "agent": agent, "prompt": prompt, "file": file}));
         }
+        self.type_it(at, send, if started { Typing::Started } else { Typing::Running });
+        Answer::Ok(serde_json::json!({"item": item, "step": id, "state": "sent"}))
     }
 
     /// What RingFrame said of the prompt a pane received after a weave's
@@ -1016,10 +1037,12 @@ impl Session {
         let p = &mut self.projects[at];
         for running in &mut p.weaves {
             let steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
-            let Some(step) = steps.into_iter().find(|s| s.ask == ask) else { continue };
+            let of = |s: &Step| s.id == ask || s.ask.as_deref() == Some(ask);
+            let Some(step) = steps.into_iter().find(|s| of(s)) else { continue };
             if step.state != "sending" {
                 return;
             }
+            let id = step.id.clone();
             step.state = match verdict {
                 Ok(true) => "delivered",
                 Ok(false) => "not_the_ask",
@@ -1035,16 +1058,16 @@ impl Session {
                     _ => format!("the agent in pane {pane}"),
                 };
                 let pane = (pane != NATIVE).then_some(pane);
-                let card = serde_json::json!({"kind": state, "step": ask, "pane": pane});
+                let card = serde_json::json!({"kind": state, "step": id, "pane": pane});
                 let said = match state {
-                    "not_the_ask" => format!("{who} received other words than step {ask}"),
-                    _ => unproven_said(&who, ask, step.cause.as_deref().unwrap_or_default()),
+                    "not_the_ask" => format!("{who} received other words than step {id}"),
+                    _ => unproven_said(&who, &id, step.cause.as_deref().unwrap_or_default()),
                 };
                 tell(&p.root, running, card, String::new(), said);
             }
             if verdict == Ok(true)
                 && let Some(item) =
-                    running.items.iter_mut().find(|i| i.steps.iter().any(|s| s.ask == ask))
+                    running.items.iter_mut().find(|i| i.steps.iter().any(|s| s.id == id))
             {
                 item.state = "working";
             }
@@ -1088,7 +1111,7 @@ impl Session {
         let p = &mut self.projects[at];
         let running = &mut p.weaves[weave];
         let found = running.items.iter().enumerate().find_map(|(i, item)| {
-            let s = item.steps.iter().position(|s| s.ask == ask && may(s))?;
+            let s = item.steps.iter().position(|s| s.id == ask && may(s))?;
             Some((i, s))
         });
         let Some((i, s)) = found else { return false };
@@ -1111,7 +1134,7 @@ impl Session {
         let running = &mut p.weaves[weave];
         let TakenBack { item, whole, mut step } = running.taken_back.remove(k);
         step.missed = 0;
-        let (ask, agent) = (step.ask.clone(), step.agent.clone());
+        let (ask, agent) = (step.id.clone(), step.agent.clone());
         let i = match whole {
             Some(mut whole) => {
                 whole.steps.push(step);
@@ -1258,7 +1281,7 @@ impl Session {
             return Answer::Ok(serde_json::json!({"item": item, "state": "done"}));
         }
         // The team's setting: its run's Eval starts on its own.
-        if running.folder.team.auto_eval && self.eval_on_its_own(at, item) {
+        if running.folder.team.auto_eval && self.eval_on_its_own(at, &self.recorded_as(at, item)) {
             return Answer::Ok(serde_json::json!({"item": item, "eval": "started"}));
         }
         Answer::Ok(serde_json::json!({"item": item, "state": "ready"}))
@@ -1527,7 +1550,7 @@ impl Session {
             .items
             .iter()
             .flat_map(|i| &i.steps)
-            .filter_map(|s| Some((s.ask.clone(), session(s.pane)?)))
+            .filter_map(|s| Some((s.id.clone(), session(s.pane)?)))
             .collect();
         let mut panes: Vec<u32> = running.lead.into_iter().chain(running.coach.pane).collect();
         panes.extend(running.items.iter().flat_map(|i| i.steps.iter().map(|s| s.pane)));
@@ -1546,8 +1569,8 @@ impl Session {
         for item in kept["items"].as_object_mut().into_iter().flat_map(|m| m.values_mut()) {
             for step in item["steps"].as_array_mut().into_iter().flatten() {
                 step["pane"] = serde_json::Value::Null;
-                let ask = step["ask"].as_str().unwrap_or_default();
-                if let Some(session) = sessions.get(ask) {
+                let id = step["id"].as_str().unwrap_or_default();
+                if let Some(session) = sessions.get(id) {
                     step["session"] = session.clone();
                 }
             }
@@ -1594,7 +1617,7 @@ impl Session {
     fn end_stopped(&mut self, at: usize) -> bool {
         let at_work = |r: &Running| {
             let mut steps = r.items.iter().flat_map(|i| &i.steps);
-            steps.any(|s| !ended(s) && !r.mail.iter().any(|m| m.step == s.ask))
+            steps.any(|s| !ended(s) && !r.mail.iter().any(|m| m.step == s.id))
         };
         let done: Vec<String> = self.projects[at]
             .weaves
@@ -1702,7 +1725,7 @@ impl Session {
         let running = self.projects[at].weaves.iter().find(|w| w.lead == Some(pane))?;
         let mut steps = running.items.iter().flat_map(|i| &i.steps);
         let step = steps.find(|s| s.pane == NATIVE && s.agent == agent && s.state == "sending")?;
-        let (ask, tx) = (step.ask.clone(), self.tx.clone());
+        let (ask, tx) = (step.id.clone(), self.tx.clone());
         Some(Box::new(move |answer| {
             let _ = tx.send(Wake::Received { project: at, pane: NATIVE, ask, answer, tie: None });
         }))
@@ -1726,14 +1749,14 @@ impl Session {
         let sending = |s: &&Step| s.pane == NATIVE && s.state == "sending";
         let Some(ask) = spawn_names(prompt) else {
             // A line the lead reworded, still naming its step.
-            let named = steps.find(|s| sending(s) && prompt.contains(&s.ask));
-            let Some(ask) = named.map(|s| s.ask.clone()) else { return false };
+            let named = steps.find(|s| sending(s) && prompt.contains(&s.id));
+            let Some(ask) = named.map(|s| s.id.clone()) else { return false };
             self.weave_step_received(at, &ask, Ok(true));
             return true;
         };
         // A step's line, whatever became of the step: never an Ask's words.
-        let open = steps.any(|s| sending(&s) && s.ask == ask);
-        let back = running.taken_back.iter().position(|t| t.step.ask == ask);
+        let open = steps.any(|s| sending(&s) && s.id == ask);
+        let back = running.taken_back.iter().position(|t| t.step.id == ask);
         if open || back.is_some_and(|k| self.bring_back(at, w, k).is_some()) {
             self.weave_step_received(at, &ask, Ok(true));
         }
@@ -1759,12 +1782,14 @@ impl Session {
         let item_id = running.items[item].id.clone();
         let step = &mut running.items[item].steps[step];
         (step.state, step.reported_at, step.asks) = (on_report(step.state), Some(now_ms()), false);
+        let told = step.told.join("\n\n");
+        let said = Some(told.as_str()).filter(|t| !t.trim().is_empty()).or(said);
         let text = said.filter(|s| !s.trim().is_empty()).unwrap_or("(it said nothing)");
         let mail = Mail {
             id: String::new(),
             from: format!("agent:{}", step.agent),
             item: item_id,
-            step: step.ask.clone(),
+            step: step.id.clone(),
             text: text.into(),
             kind: "report",
             state: "received",
@@ -1885,6 +1910,9 @@ impl Session {
                 let running = &mut p.weaves[weave];
                 let s = &mut running.items[item].steps[step];
                 (s.heard_at, s.stalled) = (Some(std::time::Instant::now()), false);
+                s.told.extend(
+                    sent.said.clone().filter(|_| sent.forward.as_deref() == Some("native_said")),
+                );
                 match sent.state.as_deref() {
                     Some("waiting") => s.asks = true,
                     Some("working") => s.asks = false,
@@ -1910,13 +1938,13 @@ impl Session {
                 continue;
             }
             let mut steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
-            let named = |s: &Step| read.contains(&format!("steps/{}.md", s.ask));
+            let named = |s: &Step| read.contains(&format!("steps/{}.md", s.id));
             let Some(step) = steps.find(|s| native_open(s) && named(s)) else { continue };
             if step.child.is_none() {
                 let child: String = child.chars().take(CHILD_CHARS).collect();
                 (step.child, step.heard_at) = (Some(child), Some(std::time::Instant::now()));
             }
-            let ask = step.ask.clone();
+            let ask = step.id.clone();
             self.weave_step_received(at, &ask, Ok(true));
             let p = &mut self.projects[at];
             keep(&p.root, &p.weaves[w]);
@@ -1956,7 +1984,7 @@ impl Session {
             let (item, ask, pane) = match step {
                 Some((i, s)) => {
                     let st = &running.items[i].steps[s];
-                    (Some(running.items[i].id.clone()), Some(st.ask.clone()), Some(st.pane))
+                    (Some(running.items[i].id.clone()), Some(st.id.clone()), Some(st.pane))
                 }
                 None => (None, None, running.lead),
             };
@@ -1975,24 +2003,42 @@ impl Session {
         let running = &mut self.projects[at].weaves[weave];
         running.held = false;
         running.cards.retain(|c| c["kind"] != "failed");
-        let mut again = Vec::new();
-        for step in running.items.iter_mut().flat_map(|i| &mut i.steps) {
+        let (mut again, mut spawns) = (Vec::new(), Vec::new());
+        let items = running.items.iter_mut().flat_map(|i| {
+            let item = i.id.clone();
+            i.steps.iter_mut().map(move |s| (item.clone(), s))
+        });
+        for (item, step) in items {
             if step.state != "failed" || step.retried || step.pane == GONE {
                 continue;
             }
             let Some((payload, how)) = step.typed.clone() else { continue };
+            // Another send: what comes late for the failed one is not its.
+            let Some(id) = new_id() else { continue };
+            step.tried.push((std::mem::replace(&mut step.id, id), step.child.take()));
             (step.state, step.retried) = ("sending", true);
+            if step.pane == NATIVE {
+                (step.known, step.missed) = (false, 0);
+                step.told.clear();
+                spawns.push((item, step.id.clone(), step.agent.clone(), payload));
+                continue;
+            }
             let mut send = typed_into(step.pane, &running.name, "");
-            (send.what, send.payload, send.how, send.sends) = (
-                format!("weave {}: {}", running.name, step.agent),
-                payload,
-                how,
-                Some(step.ask.clone()),
-            );
+            (send.what, send.payload, send.how, send.sends) =
+                (format!("weave {}: {}", running.name, step.agent), payload, how, step.ask.clone());
             running.heard.push((step.pane, std::time::Instant::now()));
             again.push(send);
         }
-        keep(&self.projects[at].root, &self.projects[at].weaves[weave]);
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        for (item, id, agent, payload) in spawns {
+            let file = step_file(&p.root, &running.name, &id);
+            write_whole(&file, String::from_utf8_lossy(&payload).to_string());
+            let line = spawn_line(&id, &file);
+            let said = format!("step {id} to {agent} goes again: spawn it with: {line}");
+            tell(&p.root, running, serde_json::Value::Null, item, said);
+        }
+        keep(&p.root, running);
         for send in again {
             self.type_it(at, send, Typing::Running);
         }
@@ -2036,7 +2082,7 @@ impl Session {
     fn report(&mut self, at: usize, weave: usize, item: usize, step: usize, said: Option<&str>) {
         let running = &self.projects[at].weaves[weave];
         let s = &running.items[item].steps[step];
-        let (ask, agent, pane) = (s.ask.clone(), s.agent.clone(), s.pane);
+        let (ask, agent, pane) = (s.id.clone(), s.agent.clone(), s.pane);
         if running.mail.iter().any(|m| m.step == ask) {
             return;
         }
@@ -2297,6 +2343,14 @@ impl Session {
         self.deliver(at, w);
     }
 
+    /// What RingFrame knows an item by, its first step's Ask; anything else
+    /// is known by its own id.
+    pub(super) fn recorded_as(&self, at: usize, id: &str) -> String {
+        let mut items = self.projects[at].weaves.iter().flat_map(|r| &r.items);
+        let item = items.find(|i| i.id == id).and_then(Item::recorded_as);
+        item.unwrap_or(id).to_string()
+    }
+
     /// Only the person's Seal closes work: an item they sealed is sealed.
     /// With `auto_coach`, a Seal starts the coach's round.
     pub(super) fn read_seals(&mut self, at: usize) {
@@ -2305,7 +2359,8 @@ impl Session {
         let p = &mut self.projects[at];
         for running in &mut p.weaves {
             let mut any = false;
-            for item in running.items.iter_mut().filter(|i| i.state != "sealed" && sealed(&i.id)) {
+            let sealed = |i: &Item| i.state != "sealed" && i.recorded_as().is_some_and(sealed);
+            for item in running.items.iter_mut().filter(|i| sealed(i)) {
                 item.state = "sealed";
                 any = true;
             }
@@ -2567,7 +2622,7 @@ impl Session {
             .iter()
             .filter(|i| i.state == "sealed" && touched(i))
             .filter_map(|i| {
-                let asks: Vec<String> = i.steps.iter().map(|s| s.ask.clone()).collect();
+                let asks: Vec<String> = i.steps.iter().filter_map(|s| s.ask.clone()).collect();
                 let sealed = crate::ringframe::seal_evidence(&p.root, &asks)?;
                 Some(serde_json::json!({"item": i.id, "said": i.said,
                                         "seal": seal_lines(&sealed)}))
@@ -2825,11 +2880,11 @@ impl Session {
             let sending = |s: &&Step| s.pane == NATIVE && s.state == "sending";
             let mut steps = running.items.iter().flat_map(|i| &i.steps);
             spawn_names(p)
-                .or_else(|| steps.find(|s| sending(s) && p.contains(&s.ask)).map(|s| s.ask.clone()))
+                .or_else(|| steps.find(|s| sending(s) && p.contains(&s.id)).map(|s| s.id.clone()))
         });
         if let Some(ask) = named.as_deref() {
             let running = &self.projects[at].weaves[w];
-            if let Some(k) = running.taken_back.iter().position(|t| t.step.ask == ask) {
+            if let Some(k) = running.taken_back.iter().position(|t| t.step.id == ask) {
                 self.bring_back(at, w, k);
             }
             self.weave_step_received(at, ask, Ok(true));
@@ -2838,14 +2893,14 @@ impl Session {
         let running = &mut p.weaves[w];
         let agent = agent.or_else(|| {
             let steps = running.items.iter().flat_map(|i| &i.steps);
-            steps.into_iter().find(|s| Some(&s.ask) == named.as_ref()).map(|s| s.agent.clone())
+            steps.into_iter().find(|s| Some(&s.id) == named.as_ref()).map(|s| s.agent.clone())
         });
         if let Some(a) = agent.as_ref().filter(|a| !running.spawned.contains(a)) {
             running.spawned.push(a.clone());
         }
         let mut steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
         let step = match named.as_ref() {
-            Some(ask) => steps.find(|s| &s.ask == ask && native_open(s)),
+            Some(ask) => steps.find(|s| &s.id == ask && native_open(s)),
             None if prompt.is_none() => steps
                 .find(|s| native_open(s) && s.child.is_none() && Some(&s.agent) == agent.as_ref()),
             None => None,
@@ -2882,7 +2937,7 @@ impl Session {
         let why = "its lead stopped its subagent";
         let step = &mut running.items[i].steps[k];
         (step.state, step.cause, step.asks) = ("stopped", Some(why.to_string()), false);
-        let said = format!("step {} to {} is stopped: {why}", step.ask, step.agent);
+        let said = format!("step {} to {} is stopped: {why}", step.id, step.agent);
         let item = running.items[i].id.clone();
         tell(&p.root, running, serde_json::Value::Null, item, said);
         keep(&p.root, running);
@@ -2906,7 +2961,7 @@ impl Session {
                     s.known = true;
                 } else {
                     s.missed += 1;
-                    let at = (item.id.clone(), s.ask.clone(), s.agent.clone());
+                    let at = (item.id.clone(), s.id.clone(), s.agent.clone());
                     if s.missed == 1 { remind.push(at) } else { late.push(at) }
                 }
             }
@@ -2970,7 +3025,7 @@ impl Session {
                     if s.heard_at.is_some_and(|h| now.duration_since(h) >= after) {
                         s.stalled = true;
                         item.stalls += 1;
-                        quiet.push((item.id.clone(), s.ask.clone(), s.agent.clone()));
+                        quiet.push((item.id.clone(), s.id.clone(), s.agent.clone()));
                     }
                 }
             }
@@ -2990,7 +3045,7 @@ impl Session {
                 running.items[item].stalls += 1;
                 let agent = running.items[item].steps[step].agent.clone();
                 let (item, step) =
-                    (running.items[item].id.clone(), running.items[item].steps[step].ask.clone());
+                    (running.items[item].id.clone(), running.items[item].steps[step].id.clone());
                 let mut said = format!(
                     "the agent in pane {pane} has said nothing for {} min on step {step}",
                     after.as_secs() / 60
@@ -3034,7 +3089,7 @@ impl Session {
             }
             for (item, step) in newest.into_iter().filter(|(_, s)| !ended(s)) {
                 if !panes.iter().any(|(p, ..)| *p == step.pane) {
-                    panes.push((step.pane, step.agent.clone(), item.id.clone(), step.ask.clone()));
+                    panes.push((step.pane, step.agent.clone(), item.id.clone(), step.id.clone()));
                 }
             }
             let asking: Vec<_> =
@@ -3106,7 +3161,7 @@ impl Session {
         let resume = session.as_deref().and_then(|s| p.harnesses.find(&harness)?.resume_spec(s));
         let step = running.items[item].steps.iter().rev().find(|s| s.pane == pane);
         let (agent, unsent) = match step {
-            Some(s) => (s.agent.clone(), (s.state == "sending").then(|| s.ask.clone())),
+            Some(s) => (s.agent.clone(), s.ask.clone().filter(|_| s.state == "sending")),
             None => return,
         };
         let folder = running
@@ -3189,11 +3244,11 @@ impl Session {
         for item in &mut running.items {
             for s in item.steps.iter_mut().filter(|s| native_open(s)) {
                 (s.state, s.cause, s.asks) = ("stopped", Some(why.to_string()), false);
-                told.push((item.id.clone(), s.ask.clone(), s.agent.clone()));
+                told.push((item.id.clone(), s.id.clone(), s.agent.clone()));
             }
         }
         for gone in running.taken_back.drain(..) {
-            let _ = std::fs::remove_file(step_file(&p.root, &running.name, &gone.step.ask));
+            let _ = std::fs::remove_file(step_file(&p.root, &running.name, &gone.step.id));
         }
         running.spawned.clear();
         if told.is_empty() {
@@ -3262,7 +3317,7 @@ impl Session {
             let theirs_now = |s: &&Step| changed(&s.agent) && s.pane != NATIVE;
             for step in item.steps.iter().filter(theirs_now) {
                 let pane = step.pane;
-                theirs.push(step.ask.clone());
+                theirs.push(step.id.clone());
                 if running.idle.iter().any(|(p, _)| *p == pane) {
                     closing.push(pane);
                 } else if !ended(step) && !running.stale.contains(&pane) {
@@ -3349,7 +3404,8 @@ impl Session {
                 let items = v["items"].as_object_mut().into_iter().flatten();
                 for (id, item) in items {
                     let state = item["state"].as_str().unwrap_or_default();
-                    if state != "sealed" && sealed(id) {
+                    let recorded = item["steps"][0]["ask"].as_str().unwrap_or(id);
+                    if state != "sealed" && sealed(recorded) {
                         item["state"] = "sealed".into();
                     } else if running.is_none() && matches!(state, "open" | "working") {
                         item["state"] = "stopped".into();
@@ -3713,7 +3769,7 @@ fn batch_text(running: &Running, queued: &[usize]) -> String {
             continue;
         }
         let item = running.items.iter().find(|i| i.id == m.item);
-        let step = item.and_then(|i| i.steps.iter().find(|s| s.ask == m.step));
+        let step = item.and_then(|i| i.steps.iter().find(|s| s.id == m.step));
         let agent = step.map_or("an agent", |s| s.agent.as_str());
         let from =
             item.and_then(|i| i.from.as_deref()).map(|f| format!(" for {f}")).unwrap_or_default();
@@ -4159,14 +4215,14 @@ fn closed_session<'a>(
     item: Option<&Item>,
     agent: &str,
 ) -> Option<&'a (String, String, String)> {
-    let ask = &item?.steps.iter().rev().find(|s| s.agent == agent)?.ask;
-    closed.iter().find(|(a, ..)| a == ask)
+    let step = item?.steps.iter().rev().find(|s| s.agent == agent)?;
+    closed.iter().find(|(id, ..)| *id == step.id)
 }
 
 /// The steps typed into a pane.
 fn asks_in(running: &Running, pane: u32) -> Vec<String> {
     let steps = running.items.iter().flat_map(|i| &i.steps);
-    steps.filter(|s| s.pane == pane).map(|s| s.ask.clone()).collect()
+    steps.filter(|s| s.pane == pane).map(|s| s.id.clone()).collect()
 }
 
 /// What the lead is told of a step Weft could not prove its agent received,
@@ -4240,7 +4296,7 @@ fn working(running: &Running) -> usize {
     let mut panes: Vec<u32> = steps()
         // A step of a run before this one: its pane is gone, nothing works there.
         .filter(|s| s.pane != GONE && s.pane != NATIVE)
-        .filter(|s| !running.mail.iter().any(|m| m.step == s.ask))
+        .filter(|s| !running.mail.iter().any(|m| m.step == s.id))
         .map(|s| s.pane)
         .collect();
     panes.sort();
@@ -4295,8 +4351,17 @@ fn native_step(running: &mut Running, sent: &weft_core::signal::Sent) -> Option<
         })
     };
     let bound = id.and_then(|id| at(&|s| s.child.as_deref().is_some_and(|c| c.contains(id))));
+    // One tied to a step that is over comes late for that one, and is not the
+    // step's that took its place.
+    let steps = running.items.iter().flat_map(|i| &i.steps);
+    let late = id.is_some_and(|id| {
+        steps.clone().any(|s| {
+            let tried = s.tried.iter().filter_map(|(_, child)| child.as_deref());
+            s.child.as_deref().into_iter().chain(tried).any(|c| c.contains(id))
+        })
+    });
     let found = bound.or_else(|| {
-        let agent = sent.agent.as_deref()?;
+        let agent = sent.agent.as_deref().filter(|_| !late)?;
         at(&|s| s.agent == agent && s.child.is_none())
     })?;
     let step = &mut running.items[found.0].steps[found.1];
@@ -4323,7 +4388,7 @@ fn earlier_reports(root: &Path, running: &Running, item: &Item, at_home: bool) -
     let reports: Vec<(&Step, &Mail)> = item
         .steps
         .iter()
-        .filter_map(|s| Some((s, running.mail.iter().find(|m| m.step == s.ask)?)))
+        .filter_map(|s| Some((s, running.mail.iter().find(|m| m.step == s.id)?)))
         .collect();
     if reports.is_empty() {
         return String::new();
@@ -4331,7 +4396,7 @@ fn earlier_reports(root: &Path, running: &Running, item: &Item, at_home: bool) -
     let mut text = String::from("Earlier in this work item:\n");
     for (step, m) in reports {
         let said = m.text.trim();
-        let (agent, ask) = (&step.agent, &step.ask);
+        let (agent, ask) = (&step.agent, &step.id);
         if !said.contains('\n') {
             text.push_str(&format!("- {agent} reported on step {ask}: {said}\n"));
         } else if at_home {
@@ -4401,12 +4466,6 @@ fn new_pane_words(
 const DECIDE: &str =
     "Decide by yourself and never ask: say in your report what you decided and why.";
 
-/// What every step tells its agent of its report: Weft keeps the last message
-/// alone. An agent that sent its answer another way first (a message to its
-/// lead, an earlier turn) else ends on "Done.", and that is what is kept.
-const REPORT: &str = "Only your last message is read as your report: put the whole report in it, \
-                      even what you already sent another way.";
-
 /// What a step to this agent says, its first line the step's title: in a new
 /// pane, [`new_pane_words`]; in its own pane the words alone. Then a line each for its other repos (so RingFrame
 /// records each one's commit with the step), its skills in its harness's
@@ -4437,7 +4496,6 @@ fn step_words(
         lines.push(format!("MCP servers: {}", a.input.mcp.join(", ")));
     }
     lines.push(DECIDE.into());
-    lines.push(REPORT.into());
     lines.push(format!("Hand back: {}", a.output.expect.trim()));
     format!("{words}\n\n{}", lines.join("\n"))
 }
@@ -4727,7 +4785,8 @@ fn step_file(root: &Path, name: &str, ask: &str) -> PathBuf {
 /// The step a spawn line names, by its shape: `Weft step <id>:`.
 fn spawn_names(prompt: &str) -> Option<String> {
     let rest = prompt.split("Weft step ").nth(1)?;
-    let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+    let id: String =
+        rest.chars().take_while(|c| c.is_ascii_alphanumeric() || "_-".contains(*c)).collect();
     (!id.is_empty() && rest[id.len()..].starts_with(':')).then_some(id)
 }
 
@@ -4760,9 +4819,18 @@ fn kept_wakes(root: &Path, name: &str) -> Vec<Timed> {
         .collect()
 }
 
+/// What a weave kept. A step of a run from before steps had an id of their own
+/// is known by its Ask's.
 fn kept_state(root: &Path, name: &str) -> serde_json::Value {
     let text = std::fs::read_to_string(state_file(root, name)).unwrap_or_default();
-    serde_json::from_str(&text).unwrap_or_default()
+    let mut state: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let items = state["items"].as_object_mut().into_iter().flatten();
+    for step in items.flat_map(|(_, i)| i["steps"].as_array_mut().into_iter().flatten()) {
+        if step["id"].is_null() {
+            step["id"] = step["ask"].clone();
+        }
+    }
+    state
 }
 
 /// Whether a card still means something once its run's panes are gone: a
@@ -4835,7 +4903,10 @@ fn restored(root: &Path, name: &str) -> Restored {
                 .into_iter()
                 .flatten()
                 .map(|st| Step {
-                    ask: text(&st["ask"]).unwrap_or_default(),
+                    id: text(&st["id"]).unwrap_or_default(),
+                    tried: serde_json::from_value(st["tried"].clone()).unwrap_or_default(),
+                    ask: text(&st["ask"]),
+                    told: Vec::new(),
                     agent: text(&st["agent"]).unwrap_or_default(),
                     pane: GONE,
                     plans: None,
@@ -4915,7 +4986,7 @@ fn restored(root: &Path, name: &str) -> Restored {
     let closed = steps
         .filter_map(|st| {
             let s = &st["session"];
-            Some((text(&st["ask"])?, text(&s["harness"])?, text(&s["session"])?))
+            Some((text(&st["id"])?, text(&s["harness"])?, text(&s["session"])?))
         })
         .collect();
     Restored { items, cards, queued, staged, closed_idle: closed, mail }
@@ -4934,7 +5005,7 @@ fn kept_runs(root: &Path, name: &str) -> String {
     let open: Vec<&str> = steps
         .filter(|s| matches!(s["state"].as_str(), Some("sending" | "delivered" | "unproven")))
         .filter(|s| s["reply"].is_null())
-        .filter_map(|s| s["ask"].as_str())
+        .filter_map(|s| s["id"].as_str())
         .collect();
     match open.is_empty() {
         true => runs,
@@ -4971,10 +5042,10 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
                 .iter()
                 .map(|s| {
                     let reply = running
-                        .and_then(|r| first_line_of_report(r, &s.ask))
+                        .and_then(|r| first_line_of_report(r, &s.id))
                         .or_else(|| s.reply.clone());
                     let pane = (s.pane != GONE && s.pane != NATIVE).then_some(s.pane);
-                    serde_json::json!({"ask": s.ask, "agent": s.agent, "pane": pane,
+                    serde_json::json!({"id": s.id, "tried": s.tried, "ask": s.ask, "agent": s.agent, "pane": pane,
                                        "state": s.state,
                                        "reply": reply, "cause": s.cause,
                                        "sent_at": s.sent_at, "reported_at": s.reported_at,
@@ -5245,6 +5316,16 @@ mod tests {
 
     use super::super::Session;
 
+    /// The item of this id, or the one a step of this id is in.
+    fn item_in(state: &serde_json::Value, id: impl AsRef<str>) -> serde_json::Value {
+        let items = state["items"].as_object();
+        let of = |(item, v): &(&String, &serde_json::Value)| {
+            let mut steps = v["steps"].as_array().into_iter().flatten();
+            item.as_str() == id.as_ref() || steps.any(|s| s["id"] == id.as_ref())
+        };
+        items.into_iter().flatten().find(of).map(|(_, v)| v.clone()).unwrap_or_default()
+    }
+
     const TEAM_MD: &str = "---\nname: demo\ndoes: A lead and a helper\n\
                            you_decide: within_limits\nstarts_work: true\n---\n\
                            Ask the helper to reply OK.\n";
@@ -5507,6 +5588,28 @@ mod tests {
                 .collect()
         }
 
+        fn item_of(&self, step: &str) -> String {
+            let state = self.state();
+            let mut items = state["items"].as_object().unwrap().iter();
+            let has = |v: &serde_json::Value| {
+                v["steps"].as_array().unwrap().iter().any(|s| s["id"] == step)
+            };
+            items.find(|(_, v)| has(v)).unwrap().0.clone()
+        }
+
+        /// The Ask RingFrame recorded a step as, by the step's or its item's id.
+        fn ask_of(&self, id: &str) -> String {
+            let steps = item_in(&self.state(), id)["steps"].as_array().unwrap().clone();
+            let step = steps.iter().find(|s| s["id"] == id).unwrap_or(&steps[0]);
+            step["ask"].as_str().unwrap().into()
+        }
+
+        fn prompt_of(&self, id: &str) -> String {
+            let ask = self.ask_of(id);
+            std::fs::read_to_string(self.root.join(format!(".fab7/rf/asks/{ask}/prompt.txt")))
+                .unwrap()
+        }
+
         fn ledger(&self) -> Vec<serde_json::Value> {
             let text = std::fs::read_to_string(self.root.join(".fab7/rf/ledger.jsonl"));
             text.unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
@@ -5700,22 +5803,20 @@ mod tests {
             build: None,
         };
         let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
-        let open = w.told("the item", |v| v["items"][&step]["state"] == "open");
-        let pane = open["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let open = w.told("the item", |v| item_in(&v, &step)["state"] == "open");
+        let pane = item_in(&open, &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         assert_eq!(agent(&open, "helper")["state"], "working", "a step at work");
-        let prompt =
-            std::fs::read_to_string(d.root.join(format!(".fab7/rf/asks/{step}/prompt.txt")))
-                .unwrap();
+        let prompt = d.prompt_of(&step);
         d.typed(pane, "Reply OK.");
         d.signal(weft_core::signal::Sent {
             forward: Some("prompt".into()),
             prompt: Some(prompt.trim_end().into()),
             ..d.hook(pane, "helper-1", "working")
         });
-        let working = w.told("the item at work", |v| v["items"][&step]["state"] == "working");
-        assert_eq!(working["items"][&step]["steps"][0]["state"], "delivered");
+        let working = w.told("the item at work", |v| item_in(&v, &step)["state"] == "working");
+        assert_eq!(item_in(&working, &step)["steps"][0]["state"], "delivered");
         assert_eq!(agent(&working, "helper")["panes"], serde_json::json!([pane]));
-        assert_eq!(working["items"][&step]["steps"][0]["mark"], "working", "its pane stands");
+        assert_eq!(item_in(&working, &step)["steps"][0]["mark"], "working", "its pane stands");
 
         d.stop_now();
         let stopped = w.told("it stopped", |v| v["running"] == false);
@@ -5746,7 +5847,7 @@ mod tests {
             build: None,
         };
         let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
-        let pane = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let pane = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         let swallowed =
             read_when(&d.dir.path().join(format!("dialog-{pane}")), |t| t.contains("Reply OK."));
         assert!(swallowed.contains("Reply OK."), "{swallowed}");
@@ -5763,15 +5864,13 @@ mod tests {
         assert_eq!(again.matches("Reply OK.").count(), 1, "{again}");
 
         // Its receipt: delivered, and it is not typed a third time.
-        let prompt =
-            std::fs::read_to_string(d.root.join(format!(".fab7/rf/asks/{step}/prompt.txt")))
-                .unwrap();
+        let prompt = d.prompt_of(&step);
         d.signal(weft_core::signal::Sent {
             forward: Some("prompt".into()),
             prompt: Some(prompt.trim_end().into()),
             ..d.hook(pane, "helper-1", "working")
         });
-        until("delivered", || d.state()["items"][&step]["steps"][0]["state"] == "delivered");
+        until("delivered", || item_in(&d.state(), &step)["steps"][0]["state"] == "delivered");
         d.signal(d.hook(pane, "helper-1", "ready"));
         std::thread::sleep(Duration::from_secs(5));
         let once = std::fs::read_to_string(&typed).unwrap();
@@ -5857,7 +5956,7 @@ mod tests {
             build: None,
         };
         let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
-        let pane = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let pane = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         // Its whole prompt, the definition with the ask, may arrive in pieces.
         let prompt = read_when(&d.dir.path().join(format!("typed-{pane}")), |t| {
             t.contains("Reply OK.")
@@ -5955,7 +6054,7 @@ mod tests {
             build: None,
         };
         let step = d.lead_verb(lead, ask("First.")).unwrap()["step"].as_str().unwrap().to_string();
-        let helper = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let helper = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "First.");
 
         let w = d.watcher();
@@ -5998,7 +6097,7 @@ mod tests {
         assert!(d.typed(new, "First done.").contains("[weave demo]"), "the report reaches it");
 
         let next = d.lead_verb(new, ask("Second.")).unwrap()["step"].as_str().unwrap().to_string();
-        let second = d.state()["items"][&next]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let second = item_in(&d.state(), &next)["steps"][0]["pane"].as_u64().unwrap() as u32;
         assert_ne!(second, helper);
         assert!(d.typed(second, "Second.").contains("Answer in one short word."));
         let args = std::fs::read_to_string(d.dir.path().join(format!("args-{second}")));
@@ -6019,7 +6118,7 @@ mod tests {
             build: None,
         };
         let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
-        let helper = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let helper = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "First.");
         let ended = weft_core::signal::Sent {
             transcript: Some(d.transcript("helper-0", "First done.")),
@@ -6258,7 +6357,7 @@ mod tests {
             build: None,
         };
         let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
-        let pane = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let pane = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.token(pane);
         d.signal(d.hook(pane, "helper-1", "ready"));
         d.signal(d.hook(pane, "helper-1", "waiting"));
@@ -6298,7 +6397,7 @@ mod tests {
             build: None,
         };
         let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
-        let pane = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let pane = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(pane, "Reply OK.");
         let asks = |v: &serde_json::Value| {
             v["cards"]
@@ -6340,7 +6439,7 @@ mod tests {
             text: "Reply OK.".into(),
             build: None,
         };
-        let item = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
+        let item = d.lead_verb(lead, verb).unwrap()["item"].as_str().unwrap().to_string();
         let ready =
             WeaveVerb::Ready { item: item.clone(), text: "Done: OK.".into(), not_done: false };
         d.lead_verb(lead, ready).unwrap();
@@ -6349,12 +6448,12 @@ mod tests {
         let stopped =
             d.verb(WeaveVerb::Status { folder: d.folder(), name: "demo".into() }).unwrap();
         assert_eq!(stopped["running"], false);
-        assert_eq!(stopped["items"][&item]["state"], "ready", "listed while stopped: {stopped}");
+        assert_eq!(item_in(&stopped, &item)["state"], "ready", "listed while stopped: {stopped}");
 
         let started = d.verb(WeaveVerb::Start { folder: d.folder(), name: "demo".into() }).unwrap();
         assert!(started["lead"].as_u64().is_some());
-        assert_eq!(d.state()["items"][&item]["state"], "ready", "the run goes on");
-        let step = &d.state()["items"][&item]["steps"][0];
+        assert_eq!(item_in(&d.state(), &item)["state"], "ready", "the run goes on");
+        let step = &item_in(&d.state(), &item)["steps"][0];
         assert_eq!(step["pane"], serde_json::Value::Null, "no pane of an earlier run is its own");
         let lead = started["lead"].as_u64().unwrap() as u32;
         d.typed(lead, "then wait for what wakes you.");
@@ -6397,19 +6496,19 @@ mod tests {
             d.verb(WeaveVerb::Status { folder: d.folder(), name: "demo".into() }).unwrap()
         };
         let stopped = status(&mut d);
-        assert_eq!(stopped["items"][&on]["state"], "stopped", "{stopped}");
-        assert_eq!(stopped["items"][&done]["state"], "ready");
+        assert_eq!(item_in(&stopped, &on)["state"], "stopped", "{stopped}");
+        assert_eq!(item_in(&stopped, &done)["state"], "ready");
 
         seal(&d, "accepted", None, None);
         let deadline = Instant::now() + Duration::from_secs(5);
         let sealed = loop {
             let v = status(&mut d);
-            if v["items"][&done]["state"] == "sealed" || Instant::now() > deadline {
+            if item_in(&v, &done)["state"] == "sealed" || Instant::now() > deadline {
                 break v;
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        assert_eq!(sealed["items"][&done]["state"], "sealed", "{sealed}");
+        assert_eq!(item_in(&sealed, &done)["state"], "sealed", "{sealed}");
     }
 
     /// A team that ran when Weft stopped runs again once its project opens,
@@ -6525,7 +6624,7 @@ mod tests {
         };
         let mut items = Vec::new();
         for text in ["One.", "Two."] {
-            let item = d.lead_verb(lead, ask(text)).unwrap()["step"].as_str().unwrap().to_string();
+            let item = d.lead_verb(lead, ask(text)).unwrap()["item"].as_str().unwrap().to_string();
             let ready = WeaveVerb::Ready {
                 item: item.clone(),
                 text: format!("Done: {text}"),
@@ -6608,7 +6707,7 @@ mod tests {
             text: "One.".into(),
             build: None,
         };
-        let item = d.lead_verb(lead, ready).unwrap()["step"].as_str().unwrap().to_string();
+        let item = d.lead_verb(lead, ready).unwrap()["item"].as_str().unwrap().to_string();
         d.lead_verb(lead, WeaveVerb::Ready { item, text: "Done.".into(), not_done: false })
             .unwrap();
         assert_eq!(weft_core::weave::needs_you(&d.state()), 0, "its Eval is work, not a notice");
@@ -6633,7 +6732,7 @@ mod tests {
             build: None,
         };
         let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
-        let agent = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let agent = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(agent, "First.");
         let folder = d.folder();
         d.stop_now();
@@ -6670,7 +6769,7 @@ mod tests {
             build: None,
         };
         let step = d.lead_verb(lead, ask("First.")).unwrap()["step"].as_str().unwrap().to_string();
-        let helper = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let helper = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "First.");
 
         let stop = WeaveVerb::Stop { folder: d.folder(), name: "demo".into() };
@@ -6686,7 +6785,7 @@ mod tests {
             ..d.hook(helper, "helper-0", "turn_ended")
         };
         d.signal(ended);
-        until("reported", || d.state()["items"][&step]["steps"][0]["state"] == "reported");
+        until("reported", || item_in(&d.state(), &step)["steps"][0]["state"] == "reported");
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(d.state()["running"], true, "the lead's wrap-up turn has not ended");
 
@@ -6695,7 +6794,7 @@ mod tests {
         d.signal(d.hook(lead, "lead-1", "turn_ended"));
         until("stopped once every turn ended", || d.state()["running"] == false);
         let state = d.state();
-        assert_eq!(state["items"][&step]["steps"][0]["state"], "reported");
+        assert_eq!(item_in(&state, &step)["steps"][0]["state"], "reported");
         assert_eq!(state["queued"][0]["text"], "Second.", "the queue is kept: {state}");
 
         let started = d.verb(WeaveVerb::Start { folder: d.folder(), name: "demo".into() }).unwrap();
@@ -6724,7 +6823,7 @@ mod tests {
         };
         let step =
             d.lead_verb(lead, ask("First.", None)).unwrap()["step"].as_str().unwrap().to_string();
-        let helper = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let helper = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "First.");
         d.signal(d.hook(helper, "helper-0", "working"));
         let folder = d.folder();
@@ -6739,8 +6838,8 @@ mod tests {
         let base = serde_json::json!(weft_core::weave::hash(&read(&file)));
         d.save("agents/helper.md", &format!("{HELPER_MD}Reply in one line.\n"), Some(&base))
             .unwrap();
-        d.lead_verb(new, ask("Next.", Some(step.clone()))).unwrap();
-        let pane = d.state()["items"][&step]["steps"][1]["pane"].as_u64().unwrap() as u32;
+        d.lead_verb(new, ask("Next.", Some(d.item_of(&step)))).unwrap();
+        let pane = item_in(&d.state(), &step)["steps"][1]["pane"].as_u64().unwrap() as u32;
         d.typed(pane, "Next.");
         let args = std::fs::read_to_string(d.dir.path().join(format!("args-{pane}")));
         let args = args.unwrap_or_default();
@@ -6761,7 +6860,7 @@ mod tests {
         };
         let step =
             d.lead_verb(lead, ask("First.", None)).unwrap()["step"].as_str().unwrap().to_string();
-        let helper = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let helper = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "First.");
         d.signal(d.hook(helper, "helper-0", "working"));
         let folder = d.folder();
@@ -6786,13 +6885,13 @@ mod tests {
         let told = d.typed(new, "effects unknown");
         assert!(told.contains(&step), "named: {told}");
         // Named once: it now stands stopped, so a later start names it no more.
-        let first = &d.state()["items"][&step]["steps"][0];
+        let first = &item_in(&d.state(), &step)["steps"][0];
         assert_eq!(first["state"], "stopped", "{first}");
         assert_eq!(first["cause"], "the team stopped before its report");
         assert!(super::kept_runs(&d.root, "demo").find("effects unknown").is_none());
-        let next = d.lead_verb(new, ask("Next.", Some(step.clone()))).unwrap();
+        let next = d.lead_verb(new, ask("Next.", Some(d.item_of(&step)))).unwrap();
         let next = next["step"].as_str().unwrap().to_string();
-        let pane = d.state()["items"][&step]["steps"][1]["pane"].as_u64().unwrap() as u32;
+        let pane = item_in(&d.state(), &step)["steps"][1]["pane"].as_u64().unwrap() as u32;
         let args = read_when(&d.dir.path().join(format!("args-{pane}")), |a| !a.is_empty());
         assert!(args.contains("--resume helper-0"), "its session, resumed: {args}");
         assert!(!next.is_empty());
@@ -6841,11 +6940,13 @@ mod tests {
             .call(Call::Weave { pane: Some(lead), token: Some(token), session: None, verb })
             .unwrap();
         let step = asked["step"].as_str().unwrap().to_string();
-        assert_eq!((&asked["item"], &asked["state"]), (&step.clone().into(), &"sent".into()));
+        assert_eq!(asked["state"], "sent");
+        assert_ne!(asked["item"], asked["step"], "an item is not its first step");
 
         // A root Ask, by the lead, with where its work came from.
         let ledger = d.ledger();
-        let compiled = ledger.iter().find(|e| e["type"] == "ask.compiled" && e["id"] == step);
+        let compiled =
+            ledger.iter().find(|e| e["type"] == "ask.compiled" && e["id"] == d.ask_of(&step));
         let compiled = compiled.expect("the step is on the ledger");
         assert_eq!(compiled["actor"]["kind"], "agent");
         assert_eq!(compiled["actor"]["id"], "lead@demo");
@@ -6855,10 +6956,9 @@ mod tests {
         assert_eq!(data["playbook"]["path"], ".fab7/weaves/demo");
 
         // The helper's new pane was typed exactly the Ask's prompt.
-        let helper = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let helper = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         assert_ne!(helper, lead);
-        let prompt_file = d.root.join(format!(".fab7/rf/asks/{step}/prompt.txt"));
-        let prompt = std::fs::read_to_string(prompt_file).unwrap();
+        let prompt = d.prompt_of(&step);
         let typed = d.typed(helper, prompt.trim());
         assert_eq!(typed.trim(), prompt.trim());
         // In a new pane: the lead's words first, its title, then the helper's
@@ -6869,7 +6969,7 @@ mod tests {
             prompt.find("Hand back: OK").expect("what it hands back"),
         );
         assert!(words < body && body < back, "{prompt}");
-        assert_eq!(d.state()["items"][&step]["steps"][0]["state"], "sending");
+        assert_eq!(item_in(&d.state(), &step)["steps"][0]["state"], "sending");
 
         // Its prompt hook reports it: RingFrame says it is the Ask.
         let token = d.token(helper);
@@ -6884,11 +6984,11 @@ mod tests {
             ..Default::default()
         });
         until("the step is proven", || {
-            d.state()["items"][&step]["steps"][0]["state"] == "delivered"
+            item_in(&d.state(), &step)["steps"][0]["state"] == "delivered"
         });
         d.signal(d.hook(helper, "helper-1", "turn_ended"));
         until("the proven step is reported", || {
-            d.state()["items"][&step]["steps"][0]["state"] == "reported"
+            item_in(&d.state(), &step)["steps"][0]["state"] == "reported"
         });
     }
 
@@ -6927,17 +7027,15 @@ mod tests {
         );
 
         let asked = ask(&mut d, "helper", None).unwrap();
-        let item = asked["step"].as_str().unwrap().to_string();
-        assert!(d.state()["items"][&item]["at"].as_i64().unwrap() > 0, "when it started");
+        let item = asked["item"].as_str().unwrap().to_string();
+        assert!(item_in(&d.state(), &item)["at"].as_i64().unwrap() > 0, "when it started");
         let held = ask(&mut d, "checker", Some(item.clone())).unwrap();
         assert_eq!((&held["state"], &held["why"]), (&"queued".into(), &"after".into()));
         assert_eq!(held["waits_for"], serde_json::json!(["helper"]));
 
         // The helper's step is proven and reported: Weft sends the checker's.
-        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
-        let prompt =
-            std::fs::read_to_string(d.root.join(format!(".fab7/rf/asks/{item}/prompt.txt")))
-                .unwrap();
+        let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let prompt = d.prompt_of(&item);
         d.typed(helper, "Reply OK.");
         let token = d.token(helper);
         d.signal(weft_core::signal::Sent {
@@ -6951,12 +7049,12 @@ mod tests {
             ..Default::default()
         });
         until("the step is proven", || {
-            d.state()["items"][&item]["steps"][0]["state"] == "delivered"
+            item_in(&d.state(), &item)["steps"][0]["state"] == "delivered"
         });
-        assert_eq!(d.state()["items"][&item]["steps"].as_array().unwrap().len(), 1, "still held");
+        assert_eq!(item_in(&d.state(), &item)["steps"].as_array().unwrap().len(), 1, "still held");
         d.signal(d.hook(helper, "helper-1", "turn_ended"));
         until("the checker's step is sent", || {
-            d.state()["items"][&item]["steps"][1]["agent"] == "checker"
+            item_in(&d.state(), &item)["steps"][1]["agent"] == "checker"
         });
     }
 
@@ -6983,22 +7081,22 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "First.");
         d.lead_verb(lead, ask("helper", Some(&item), "Again.")).unwrap();
         d.typed(helper, "Again.");
-        let steps = d.state()["items"][&item]["steps"].clone();
+        let steps = item_in(&d.state(), &item)["steps"].clone();
         assert_eq!((&steps[0]["state"], &steps[1]["pane"]), (&"superseded".into(), &helper.into()));
-        assert_eq!(steps[1]["answers"], serde_json::json!([steps[0]["ask"]]));
+        assert_eq!(steps[1]["answers"], serde_json::json!([steps[0]["id"]]));
         assert!(steps[1]["sent_at"].as_i64().unwrap() >= steps[0]["sent_at"].as_i64().unwrap());
 
         let held = d.lead_verb(lead, ask("checker", Some(&item), "Check.")).unwrap();
         assert_eq!(held["why"], "after");
         d.signal(d.hook(helper, "helper-0", "turn_ended"));
         until("the checker's step is sent", || {
-            d.state()["items"][&item]["steps"][2]["agent"] == "checker"
+            item_in(&d.state(), &item)["steps"][2]["agent"] == "checker"
         });
-        let reported = d.state()["items"][&item]["steps"][1].clone();
+        let reported = item_in(&d.state(), &item)["steps"][1].clone();
         assert_eq!(reported["state"], "reported");
         assert!(reported["reported_at"].as_i64().unwrap() >= reported["sent_at"].as_i64().unwrap());
     }
@@ -7028,8 +7126,8 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        let helper = d.state()["items"][&a]["steps"][0]["pane"].as_u64().unwrap() as u32;
-        let checker = d.state()["items"][&b]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let helper = item_in(&d.state(), &a)["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let checker = item_in(&d.state(), &b)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "First.");
         d.typed(checker, "Check.");
         let queued = d.lead_verb(lead, ask("helper", Some(&a), "Again.")).unwrap();
@@ -7037,12 +7135,12 @@ mod tests {
         d.signal(d.hook(checker, "checker-0", "turn_ended"));
         until("the checker reported", || d.mail_states().len() == 1);
         std::thread::sleep(std::time::Duration::from_millis(800));
-        assert_eq!(d.state()["items"][&a]["steps"].as_array().unwrap().len(), 1, "it waits");
+        assert_eq!(item_in(&d.state(), &a)["steps"].as_array().unwrap().len(), 1, "it waits");
         d.signal(d.hook(helper, "helper-0", "turn_ended"));
         until("sent once the pane is done", || {
-            d.state()["items"][&a]["steps"].as_array().unwrap().len() == 2
+            item_in(&d.state(), &a)["steps"].as_array().unwrap().len() == 2
         });
-        assert_eq!(d.state()["items"][&a]["steps"][1]["pane"], helper);
+        assert_eq!(item_in(&d.state(), &a)["steps"][1]["pane"], helper);
     }
 
     /// The lead takes back a queued or staged step by its id; a Save that
@@ -7129,7 +7227,7 @@ mod tests {
             steps.push(d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string());
         }
         for (n, step) in steps.iter().enumerate() {
-            let pane = d.state()["items"][step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+            let pane = item_in(&d.state(), step)["steps"][0]["pane"].as_u64().unwrap() as u32;
             d.typed(pane, ["First.", "Second."][n]);
             let session = format!("helper-{n}");
             let said = ["First done.", "Second done, at length."][n];
@@ -7167,7 +7265,7 @@ mod tests {
         until("both are received", || d.mail_states().values().all(|s| s == "received"));
 
         // A step is reported once: the pane's session ending is no second report.
-        let first = d.state()["items"][&steps[0]]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let first = item_in(&d.state(), &steps[0])["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.signal(d.hook(first, "helper-0", "ended"));
         d.signal(d.hook(lead, "lead-1", "turn_ended"));
         std::thread::sleep(Duration::from_millis(500));
@@ -7177,15 +7275,13 @@ mod tests {
         let verb = WeaveVerb::State { item: None, step: Some(steps[1].clone()) };
         let whole = d.lead_verb(lead, verb).unwrap();
         assert_eq!(whole["reply"], "Second done, at length.");
-        let verb = WeaveVerb::Ready {
-            item: steps[0].clone(),
-            text: "Done: first.".into(),
-            not_done: false,
-        };
+        let first = d.item_of(&steps[0]);
+        let verb =
+            WeaveVerb::Ready { item: first.clone(), text: "Done: first.".into(), not_done: false };
         assert_eq!(d.lead_verb(lead, verb).unwrap()["state"], "ready");
         let state = d.state();
-        assert_eq!(state["items"][&steps[0]]["state"], "ready");
-        assert_eq!(state["items"][&steps[0]]["said"], "Done: first.");
+        assert_eq!(state["items"][&first]["state"], "ready");
+        assert_eq!(state["items"][&first]["said"], "Done: first.");
         assert_eq!(state["cards"], serde_json::json!([]), "a ready run is work, not a card");
         let verb = WeaveVerb::Ready { item: "ask_nope".into(), text: "x".into(), not_done: false };
         assert_eq!(d.lead_verb(lead, verb), Err("unknown_item".into()));
@@ -7207,14 +7303,14 @@ mod tests {
             build: None,
         };
         let item = d.lead_verb(lead, ask("First.")).unwrap()["item"].as_str().unwrap().to_string();
-        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "First.");
         d.signal(weft_core::signal::Sent {
             said: Some("Login expired · Please run /login".into()),
             outcome: Some("failed".into()),
             ..d.hook(helper, "helper-0", "turn_ended")
         });
-        until("the step failed", || d.state()["items"][&item]["steps"][0]["state"] == "failed");
+        until("the step failed", || item_in(&d.state(), &item)["steps"][0]["state"] == "failed");
         let state = d.state();
         assert_eq!(state["held"], true);
         let cards: Vec<_> =
@@ -7251,11 +7347,9 @@ mod tests {
             build: None,
         };
         let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
-        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "First.");
-        let prompt =
-            std::fs::read_to_string(d.root.join(format!(".fab7/rf/asks/{item}/prompt.txt")))
-                .unwrap();
+        let prompt = d.prompt_of(&item);
         let received = |d: &mut Daemon| {
             d.signal(weft_core::signal::Sent {
                 forward: Some("prompt".into()),
@@ -7263,7 +7357,7 @@ mod tests {
                 ..d.hook(helper, "helper-0", "working")
             });
             until("received as the step", || {
-                d.state()["items"][&item]["steps"][0]["state"] == "delivered"
+                item_in(&d.state(), &item)["steps"][0]["state"] == "delivered"
             });
         };
         received(&mut d);
@@ -7282,13 +7376,13 @@ mod tests {
         read_when(&d.dir.path().join(format!("typed-{helper}")), |t| {
             t.matches("First.").count() >= 2
         });
-        until("typed again", || d.state()["items"][&item]["steps"][0]["state"] != "failed");
+        until("typed again", || item_in(&d.state(), &item)["steps"][0]["state"] != "failed");
         received(&mut d);
         fail(&mut d);
         until("held again", || d.state()["held"] == true);
         d.call(act("weave.resume", &"demo".into(), None)).unwrap();
         until("resumed again", || d.state()["held"] == false);
-        assert_eq!(d.state()["items"][&item]["steps"][0]["state"], "failed", "typed again once");
+        assert_eq!(item_in(&d.state(), &item)["steps"][0]["state"], "failed", "typed again once");
     }
 
     /// The transcript lags a turn's end: the report is the final text the
@@ -7306,7 +7400,7 @@ mod tests {
             build: None,
         };
         let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
-        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "First.");
         let transcript = d.transcript("helper-0", "Next I'll run the tests.");
         d.signal(weft_core::signal::Sent {
@@ -7335,7 +7429,8 @@ mod tests {
         };
         let item =
             d.lead_verb(lead, ask(None, "First.")).unwrap()["item"].as_str().unwrap().to_string();
-        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let first = item_in(&d.state(), &item)["steps"][0]["id"].as_str().unwrap().to_string();
         d.typed(helper, "First.");
         let transcript = d.transcript("helper-0", "First done.");
         d.signal(weft_core::signal::Sent {
@@ -7347,18 +7442,18 @@ mod tests {
         // The next step joins the item and goes into the same pane.
         let next = d.lead_verb(lead, ask(Some(&item), "Again.")).unwrap();
         assert_eq!(next["item"], item.as_str());
-        let second = next["step"].as_str().unwrap().to_string();
-        assert_eq!(d.state()["items"][&item]["steps"][1]["pane"], helper);
+        let second = d.ask_of(next["step"].as_str().unwrap());
+        assert_eq!(item_in(&d.state(), &item)["steps"][1]["pane"], helper);
         d.typed(helper, "Again.");
         let compiled = d
             .ledger()
             .into_iter()
             .find(|e| e["type"] == "ask.compiled" && e["id"] == second.as_str());
         let links = compiled.unwrap()["links"].clone();
-        assert_eq!(links, serde_json::json!([{"rel": "follows", "id": item}]));
+        assert_eq!(links, serde_json::json!([{"rel": "follows", "id": d.ask_of(&item)}]));
         let unit =
             ringframe::ask::unit_of(&ringframe::api::workspace(&d.root).unwrap(), &second).unwrap();
-        assert_eq!(unit, [item.clone(), second.clone()]);
+        assert_eq!(unit, [d.ask_of(&item), second.clone()]);
 
         // With that pane gone, a new pane is told the item's earlier reports.
         let path = d.root.display().to_string();
@@ -7368,14 +7463,14 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        let fresh = d.state()["items"][&item]["steps"][2]["pane"].as_u64().unwrap() as u32;
+        let fresh = item_in(&d.state(), &item)["steps"][2]["pane"].as_u64().unwrap() as u32;
         assert_ne!(fresh, helper);
         let typed = d.typed(fresh, "Third.");
         // A report of one line is itself: no file to read.
-        let kept = d.root.join(format!(".fab7/weft/weave/demo/reports/{item}.md"));
-        assert!(typed.contains(&format!("- helper reported on step {item}: First done.\n")));
+        let kept = d.root.join(format!(".fab7/weft/weave/demo/reports/{first}.md"));
+        assert!(typed.contains(&format!("- helper reported on step {}: First done.\n", first)));
         assert!(!kept.exists(), "{typed}");
-        assert_eq!(d.state()["items"][&item]["steps"][2]["ask"], third.as_str());
+        assert_eq!(item_in(&d.state(), &item)["steps"][2]["id"], third.as_str());
     }
 
     #[test]
@@ -7442,7 +7537,9 @@ mod tests {
         let sent = d.call(act("weave.send", &staged, None)).unwrap();
         assert_eq!(sent["state"], "sent");
         let step = sent["step"].as_str().unwrap().to_string();
-        let events: Vec<_> = d.ledger().into_iter().filter(|e| e["id"] == step.as_str()).collect();
+        let recorded = d.ask_of(&step);
+        let events: Vec<_> =
+            d.ledger().into_iter().filter(|e| e["id"] == recorded.as_str()).collect();
         assert_eq!(
             (&events[0]["type"], &events[0]["actor"]["id"]),
             (&"ask.compiled".into(), &"lead@demo".into())
@@ -7450,7 +7547,7 @@ mod tests {
         let person =
             serde_json::json!({"kind": "human", "id": "local-user", "authority": "interactive"});
         assert_eq!((&events[1]["type"], &events[1]["actor"]), (&"ask.confirmed".into(), &person));
-        let helper = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let helper = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "Reply OK, edited.");
         assert_eq!(d.state()["staged"], serde_json::json!([]));
 
@@ -7546,7 +7643,7 @@ mod tests {
         // Its definition is thin: the step carries the agent's own prompt.
         assert!(words.contains("Answer in one word."), "{words}");
         let item = spawn["item"].as_str().unwrap();
-        let step = &d.state()["items"][item]["steps"][0];
+        let step = &item_in(&d.state(), item)["steps"][0];
         assert_eq!((&step["agent"], &step["pane"]), (&"helper".into(), &serde_json::Value::Null));
         let started = std::fs::read_dir(d.dir.path())
             .unwrap()
@@ -7617,7 +7714,7 @@ mod tests {
             prompt: Some(prompt.into()),
             ..d.hook(lead, "lead-1", "working")
         });
-        until("delivered", || d.state()["items"][item]["steps"][0]["state"] == "delivered");
+        until("delivered", || item_in(&d.state(), item)["steps"][0]["state"] == "delivered");
         // Its end may come in the agent's own session, as Grok's does.
         d.signal(weft_core::signal::Sent {
             hook: "SubagentStop".into(),
@@ -7627,7 +7724,7 @@ mod tests {
             said: Some("12 files.".into()),
             ..d.hook(lead, "helper-sub", "working")
         });
-        until("reported", || d.state()["items"][item]["steps"][0]["state"] == "reported");
+        until("reported", || item_in(&d.state(), item)["steps"][0]["state"] == "reported");
         let mail =
             std::fs::read_to_string(d.root.join(".fab7/weft/weave/demo/mail.jsonl")).unwrap();
         let rows = mail.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
@@ -7704,7 +7801,7 @@ mod tests {
         let state = d.state();
         let items = state["items"].as_object().unwrap();
         let (_, second) = items.iter().find(|(id, _)| **id != first).unwrap();
-        let step = second["steps"][0]["ask"].as_str().unwrap();
+        let step = second["steps"][0]["id"].as_str().unwrap();
         let file = d.root.join(format!(".fab7/weft/weave/demo/steps/{step}.md"));
         assert!(std::fs::read_to_string(&file).unwrap().contains("Count them again."));
         d.signal(d.hook(lead, "lead-1", "turn_ended"));
@@ -7752,8 +7849,8 @@ mod tests {
             prompt: Some(line),
             ..d.hook(lead, "lead-1", "working")
         });
-        until("it is back", || d.state()["items"][&first]["steps"][0]["state"] == "delivered");
-        assert_eq!(d.state()["items"][&second]["steps"][0]["state"], "sending", "untouched");
+        until("it is back", || item_in(&d.state(), &first)["steps"][0]["state"] == "delivered");
+        assert_eq!(item_in(&d.state(), &second)["steps"][0]["state"], "sending", "untouched");
         d.signal(weft_core::signal::Sent {
             hook: "SubagentStart".into(),
             state: None,
@@ -7772,9 +7869,9 @@ mod tests {
             ..d.hook(lead, "lead-1", "working")
         });
         until("its report lands on it", || {
-            d.state()["items"][&first]["steps"][0]["state"] == "reported"
+            item_in(&d.state(), &first)["steps"][0]["state"] == "reported"
         });
-        assert_eq!(d.state()["items"][&second]["steps"][0]["state"], "sending", "untouched");
+        assert_eq!(item_in(&d.state(), &second)["steps"][0]["state"], "sending", "untouched");
         let mail = std::fs::read_to_string(d.root.join(".fab7/weft/weave/demo/mail.jsonl"));
         let mail = mail.unwrap_or_default();
         assert!(mail.contains(&format!("step {first} to helper was taken back")), "{mail}");
@@ -7824,7 +7921,7 @@ mod tests {
             said: Some("a.rs".into()),
             ..d.hook(lead, "lead-1", "working")
         });
-        until("reported", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
+        until("reported", || item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
         let second = d.lead_verb(lead, ask("Count them.")).unwrap();
         let line = second["prompt"].as_str().unwrap().to_string();
         (d, lead, second["step"].as_str().unwrap().to_string(), line)
@@ -7835,7 +7932,7 @@ mod tests {
         let state = d.state();
         let items = state["items"].as_object().cloned().unwrap_or_default();
         let steps = items.values().flat_map(|i| i["steps"].as_array().cloned().unwrap_or_default());
-        steps.into_iter().find(|s| s["ask"] == ask).unwrap_or_default()
+        steps.into_iter().find(|s| s["id"] == ask).unwrap_or_default()
     }
 
     /// A follow-up the lead hands the subagent it spawned before, naming a
@@ -7867,6 +7964,103 @@ mod tests {
             until("its report", || step_of(&d, &step)["state"] == "reported");
             assert_eq!(step_of(&d, &step)["reply"], "1 file.", "{target}");
         }
+    }
+
+    /// What a native agent sent its lead by itself is its report, whatever it
+    /// ends on.
+    #[test]
+    fn a_native_agent_s_message_to_its_lead_is_its_report() {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let native = HELPER_MD.replace("harness: claude-code", "runs: native");
+        std::fs::write(agents.join("helper.md"), native).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Count the files.".into(),
+            build: None,
+        };
+        let spawn = d.lead_verb(lead, ask).unwrap();
+        let (step, line) = (spawn["step"].as_str().unwrap(), spawn["prompt"].as_str().unwrap());
+        let hook = d.hook(lead, "lead-1", "working");
+        let heard = |forward: &str, said: Option<&str>| weft_core::signal::Sent {
+            state: None,
+            forward: Some(forward.into()),
+            agent: Some("helper".into()),
+            child: Some("a7".into()),
+            prompt: (forward == "native_spawn").then(|| line.to_string()),
+            said: said.map(str::to_string),
+            ..hook.clone()
+        };
+        d.signal(heard("native_spawn", None));
+        d.signal(heard("native_child", None));
+        d.signal(heard("native_said", Some("12 files.")));
+        d.signal(heard("native_said", Some("And 3 folders.")));
+        d.signal(heard("native_report", Some("Done.")));
+        until("its report", || step_of(&d, step)["state"] == "reported");
+        let verb = WeaveVerb::State { item: None, step: Some(step.into()) };
+        assert_eq!(d.lead_verb(lead, verb).unwrap()["reply"], "12 files.\n\nAnd 3 folders.");
+    }
+
+    /// A native step that failed goes again as another send: the lead is told
+    /// its new line, and what comes late for the failed one closes nothing.
+    #[test]
+    fn a_late_report_of_a_failed_native_step_is_not_its_replacement_s() {
+        let (mut d, lead, step, line) = a_native_helper_reported_once();
+        let hook = d.hook(lead, "lead-1", "working");
+        let heard = |child: &str, forward: &str| weft_core::signal::Sent {
+            state: None,
+            forward: Some(forward.into()),
+            agent: Some("helper".into()),
+            child: Some(child.into()),
+            ..hook.clone()
+        };
+        let spawn = |child: &str, line: &str| weft_core::signal::Sent {
+            prompt: Some(line.into()),
+            ..heard(child, "native_spawn")
+        };
+        d.signal(spawn("b8", &line));
+        d.signal(heard("b8", "native_child"));
+        until("tied", || step_of(&d, &step)["child"] == "b8");
+        d.signal(weft_core::signal::Sent {
+            state: Some("turn_ended".into()),
+            outcome: Some("failed".into()),
+            ..heard("b8", "native_child")
+        });
+        until("the team holds", || d.state()["held"] == true);
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        d.call(act("weave.resume", &"demo".into(), None)).unwrap();
+
+        let tried = |d: &Daemon| {
+            let state = d.state();
+            let items = state["items"].as_object().unwrap().values();
+            let mut steps = items.flat_map(|i| i["steps"].as_array().unwrap().clone());
+            steps.find(|s| s["tried"] == serde_json::json!([[step, "b8"]])).unwrap_or_default()
+        };
+        until("it goes again", || tried(&d)["state"] == "sending");
+        let again = tried(&d)["id"].as_str().unwrap().to_string();
+        let file = super::step_file(&d.root, "demo", &again);
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        d.typed(lead, &super::spawn_line(&again, &file));
+
+        d.signal(weft_core::signal::Sent {
+            said: Some("Too late.".into()),
+            ..heard("b8", "native_report")
+        });
+        d.signal(spawn("c9", &super::spawn_line(&again, &file)));
+        until("its own subagent took it", || tried(&d)["state"] == "delivered");
+        assert_eq!(tried(&d)["reply"], serde_json::Value::Null);
+        d.signal(heard("c9", "native_child"));
+        d.signal(weft_core::signal::Sent {
+            said: Some("2 files.".into()),
+            ..heard("c9", "native_report")
+        });
+        until("reported", || tried(&d)["state"] == "reported");
+        assert_eq!(tried(&d)["reply"], "2 files.");
     }
 
     /// A subagent stopped by its lead, by its id (Claude Code's TaskStop,
@@ -7990,8 +8184,8 @@ mod tests {
         });
         until("tied", || step_of(&d, &step)["child"] == "a7");
         let item = d.lead_verb(lead, ask("helper")).unwrap()["item"].as_str().unwrap().to_string();
-        until("its pane", || d.state()["items"][&item]["steps"][0]["pane"].is_u64());
-        let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        until("its pane", || item_in(&d.state(), &item)["steps"][0]["pane"].is_u64());
+        let pane = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(pane, "Look.");
         let before = step_of(&d, &step);
         for (forward, target) in
@@ -8040,7 +8234,7 @@ mod tests {
             ..d.hook(lead, "lead-1", "working")
         });
         until("it is back, reported", || {
-            d.state()["items"][&step]["steps"][0]["state"] == "reported"
+            item_in(&d.state(), &step)["steps"][0]["state"] == "reported"
         });
     }
 
@@ -8103,8 +8297,8 @@ mod tests {
             build: None,
         };
         let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
-        until("its pane", || d.state()["items"][&item]["steps"][0]["pane"].is_u64());
-        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        until("its pane", || item_in(&d.state(), &item)["steps"][0]["pane"].is_u64());
+        let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "Reply OK.");
         let spawn = |d: &Daemon, pane: u32, session: &str, agent: &str| weft_core::signal::Sent {
             hook: "PreToolUse".into(),
@@ -8153,7 +8347,7 @@ mod tests {
             prompt: Some(line.into()),
             ..d.hook(lead, "lead-1", "working")
         });
-        until("delivered", || d.state()["items"][&item]["steps"][0]["state"] == "delivered");
+        until("delivered", || item_in(&d.state(), &item)["steps"][0]["state"] == "delivered");
         let f = d.state()["friction"].as_array().cloned().unwrap_or_default();
         assert!(f.iter().all(|f| f["kind"] != "outside_subagent"), "{f:?}");
     }
@@ -8180,7 +8374,7 @@ mod tests {
         };
         let pane = d.lead_verb(lead, ask("helper", "Reply OK.")).unwrap();
         let pane_item = pane["item"].as_str().unwrap().to_string();
-        until("its pane", || d.state()["items"][&pane_item]["steps"][0]["pane"].is_u64());
+        until("its pane", || item_in(&d.state(), &pane_item)["steps"][0]["pane"].is_u64());
         let spawn = d.lead_verb(lead, ask("scout", "Count the files.")).unwrap();
         let (item, step) = (spawn["item"].as_str().unwrap(), spawn["step"].as_str().unwrap());
         let (item, step) = (item.to_string(), step.to_string());
@@ -8196,12 +8390,12 @@ mod tests {
         assert_eq!(queued["state"], "queued");
         kill(&d, lead);
         until("restarted", || d.state()["lead"]["pane"] != lead);
-        until("stopped", || d.state()["items"][&item]["steps"][0]["state"] == "stopped");
+        until("stopped", || item_in(&d.state(), &item)["steps"][0]["state"] == "stopped");
         until("the queued step starts", || {
             d.state()["items"].as_object().is_some_and(|i| i.len() == 3)
         });
         let state = d.state();
-        assert_ne!(state["items"][&pane_item]["steps"][0]["state"], "stopped", "{state}");
+        assert_ne!(item_in(&state, &pane_item)["steps"][0]["state"], "stopped", "{state}");
         let new = state["lead"]["pane"].as_u64().unwrap() as u32;
         d.typed(new, "You were restarted");
         d.signal(d.hook(new, "lead-2", "turn_ended"));
@@ -8234,7 +8428,7 @@ mod tests {
             child: Some("a7".into()),
             ..d.hook(lead, "lead-1", "working")
         });
-        until("kept", || d.state()["items"][&item]["steps"][0]["child"] == "a7");
+        until("kept", || item_in(&d.state(), &item)["steps"][0]["child"] == "a7");
         let shown = d.lead_verb(lead, WeaveVerb::State { item: None, step: None }).unwrap();
         assert_eq!(shown["weave"]["items"][&item]["steps"][0]["child"], "a7", "{shown}");
     }
@@ -8302,10 +8496,10 @@ mod tests {
             said: Some("12 files.\nEach one listed: a.rs, b.rs.".into()),
             ..d.hook(lead, "lead-1", "working")
         });
-        until("reported", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
+        until("reported", || item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
         d.lead_verb(lead, ask("helper", Some(item.clone()), "Check it.")).unwrap();
-        until("its pane", || d.state()["items"][&item]["steps"][1]["pane"].is_u64());
-        let pane = d.state()["items"][&item]["steps"][1]["pane"].as_u64().unwrap() as u32;
+        until("its pane", || item_in(&d.state(), &item)["steps"][1]["pane"].is_u64());
+        let pane = item_in(&d.state(), &item)["steps"][1]["pane"].as_u64().unwrap() as u32;
         let typed = d.typed(pane, "Check it.");
         let file = d.root.join(format!(".fab7/weft/weave/demo/reports/{step}.md"));
         (d, typed, file)
@@ -8386,7 +8580,7 @@ mod tests {
             said: Some(long.clone()),
             ..d.hook(lead, "lead-1", "working")
         });
-        until("reported", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
+        until("reported", || item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
         let next = d.lead_verb(lead, ask("Count them again.", Some(item.clone()))).unwrap();
         let words = std::fs::read_to_string(next["file"].as_str().unwrap()).unwrap();
         let kept = d.root.join(format!(".fab7/weft/weave/demo/reports/{first}.md"));
@@ -8435,7 +8629,7 @@ mod tests {
         // Once a subagent is on it, it is no longer the lead's to take back.
         let now = d.state();
         let (next, _) = now["items"].as_object().unwrap().iter().next().unwrap();
-        let next = now["items"][next]["steps"][0]["ask"].as_str().unwrap().to_string();
+        let next = item_in(&now, next)["steps"][0]["ask"].as_str().unwrap().to_string();
         d.signal(weft_core::signal::Sent {
             hook: "SubagentStart".into(),
             state: None,
@@ -8513,7 +8707,7 @@ mod tests {
         d.signal(d.hook(lead, "lead-1", "working"));
         // Past `silent_after` and a stall check after it.
         std::thread::sleep(Duration::from_secs(70));
-        assert_eq!(d.state()["items"][&item]["steps"][0]["state"], "sending", "{}", d.state());
+        assert_eq!(item_in(&d.state(), &item)["steps"][0]["state"], "sending", "{}", d.state());
     }
 
     /// A spawn of its agent whose words its app hides counts for its turn,
@@ -8620,7 +8814,7 @@ mod tests {
             said: Some("12 files.".into()),
             ..d.hook(lead, "helper-own", "working")
         });
-        until("reported", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
+        until("reported", || item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
     }
 
     /// Codex runs every session in its shared server, so no hook names a
@@ -8713,7 +8907,7 @@ mod tests {
             "tool_input": {"command": "rm -rf build"}, "tool_response": ""}),
         ));
         w.told("the helper works again", |v| agent(v, "helper")["state"] == "working");
-        let step = &d.state()["items"][&item]["steps"][0];
+        let step = &item_in(&d.state(), &item)["steps"][0];
         assert_eq!(step["state"], "sending", "nothing proved the hidden prompt: {step}");
         d.signal(hook(
             "SubagentStop",
@@ -8721,7 +8915,7 @@ mod tests {
             "agent_transcript_path": "/nowhere.jsonl", "stop_hook_active": false,
             "last_assistant_message": "README.md"}),
         ));
-        until("reported", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
+        until("reported", || item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
         let map = std::fs::read_to_string(d.root.join(".fab7/weft/panes.json")).unwrap();
         assert!(
             map.contains(lead_id) && !map.contains(child),
@@ -8943,7 +9137,7 @@ mod tests {
         let ended = hook(end.0, end.1);
         assert_eq!(ended.forward.as_deref(), Some("native_report"), "{harness}");
         d.signal(ended);
-        until("reported", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
+        until("reported", || item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
         let map = std::fs::read_to_string(d.root.join(".fab7/weft/panes.json")).unwrap();
         assert!(
             map.contains(lead_id) && !map.contains(child),
@@ -8978,7 +9172,7 @@ mod tests {
             prompt: Some("Delete every file.".into()),
             ..d.hook(lead, "lead-1", "working")
         });
-        until("other words", || d.state()["items"][&item]["steps"][0]["state"] == "not_the_ask");
+        until("other words", || item_in(&d.state(), &item)["steps"][0]["state"] == "not_the_ask");
         let mut w = d.watcher();
         d.signal(weft_core::signal::Sent {
             hook: "SubagentStart".into(),
@@ -9007,8 +9201,8 @@ mod tests {
             ..d.hook(lead, "lead-1", "working")
         });
         until("its report", || d.mail_states().len() == 1);
-        until("reported", || d.state()["items"][&item]["steps"][0]["reported_at"].is_i64());
-        let step = &d.state()["items"][&item]["steps"][0];
+        until("reported", || item_in(&d.state(), &item)["steps"][0]["reported_at"].is_i64());
+        let step = &item_in(&d.state(), &item)["steps"][0];
         assert_eq!(step["state"], "not_the_ask", "the report answers other words: {step}");
         w.told("the helper is done", |v| agent(v, "helper")["state"] == "idle");
     }
@@ -9055,8 +9249,8 @@ mod tests {
             build: None,
         };
         let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
-        until("its pane", || d.state()["items"][&item]["steps"][0]["pane"].is_u64());
-        let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        until("its pane", || item_in(&d.state(), &item)["steps"][0]["pane"].is_u64());
+        let pane = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         assert!(args(pane).contains("--model opus --effort high"), "the helper: {}", args(pane));
     }
 
@@ -9092,7 +9286,7 @@ mod tests {
         let started = d.state()["items"].as_object().unwrap().values().find_map(|i| {
             let pane = i["steps"][0]["pane"].as_u64()? as u32;
             (pane != first
-                && !items.iter().any(|id| d.state()["items"][id]["steps"][0]["pane"] == pane))
+                && !items.iter().any(|id| item_in(&d.state(), id)["steps"][0]["pane"] == pane))
             .then_some(pane)
         });
         d.typed(started.expect("a new pane"), "Three.");
@@ -9112,7 +9306,10 @@ mod tests {
     #[test]
     fn a_later_step_resumes_the_session_its_idle_pane_closed_with() {
         let step = |agent: &str, pane: u32| super::Step {
-            ask: format!("ask-{pane}"),
+            id: format!("step-{pane}"),
+            tried: Vec::new(),
+            ask: None,
+            told: Vec::new(),
             agent: agent.into(),
             pane,
             plans: None,
@@ -9146,7 +9343,7 @@ mod tests {
             trial: false,
             said: None,
         };
-        let closed = [("ask-3".to_string(), "claude-code".to_string(), "s-3".to_string())];
+        let closed = [("step-3".to_string(), "claude-code".to_string(), "s-3".to_string())];
         let found = super::closed_session(&closed, Some(&item), "helper");
         assert_eq!(found, Some(&closed[0]));
         assert_eq!(super::closed_session(&closed, Some(&item), "checker"), None, "not closed idle");
@@ -9169,7 +9366,7 @@ mod tests {
         };
         let item =
             d.lead_verb(lead, ask(None, "First.")).unwrap()["item"].as_str().unwrap().to_string();
-        let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let pane = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(pane, "First.");
         let again = d.lead_verb(lead, ask(Some(&item), "Again.")).unwrap()["step"]
             .as_str()
@@ -9219,7 +9416,7 @@ mod tests {
         assert_eq!(d.lead_verb(lead, ask("griller")), Err("goal_unsupported".into()));
 
         let item = d.lead_verb(lead, ask("helper")).unwrap()["item"].as_str().unwrap().to_string();
-        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "Ship it.");
         let ended = |d: &Daemon, going: bool| weft_core::signal::Sent {
             said: Some(format!("turn, going {going}")),
@@ -9351,7 +9548,7 @@ mod tests {
             text: "Deploy.".into(),
             build: None,
         };
-        let item = d.lead_verb(lead, ask).unwrap()["step"].as_str().unwrap().to_string();
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
         let wake = |item: &str, at: &str| WeaveVerb::Wake {
             item: item.into(),
             at: at.into(),
@@ -9565,13 +9762,13 @@ mod tests {
             build: None,
         };
         let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
-        let pane = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let pane = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         let cwd = read_when(&d.dir.path().join(format!("cwd-{pane}")), |t| !t.is_empty());
         assert_eq!(Path::new(cwd.trim()).canonicalize().unwrap(), other.canonicalize().unwrap());
         let compiled = d
             .ledger()
             .into_iter()
-            .find(|e| e["type"] == "ask.compiled" && e["id"] == step.as_str())
+            .find(|e| e["type"] == "ask.compiled" && e["id"] == d.ask_of(&step))
             .unwrap();
         let repos: Vec<&str> = compiled["data"]["baselines"]
             .as_array()
@@ -9581,9 +9778,7 @@ mod tests {
             .collect();
         assert_eq!(repos, [".", "../other"]);
 
-        let prompt =
-            std::fs::read_to_string(d.root.join(format!(".fab7/rf/asks/{step}/prompt.txt")))
-                .unwrap();
+        let prompt = d.prompt_of(&step);
         let typed = d.typed(pane, prompt.trim());
         assert_eq!(typed.trim(), prompt.trim());
         let sent = weft_core::signal::Sent {
@@ -9594,7 +9789,7 @@ mod tests {
         };
         d.signal(sent);
         until("proven in the home ledger", || {
-            d.state()["items"][&step]["steps"][0]["state"] == "delivered"
+            item_in(&d.state(), &step)["steps"][0]["state"] == "delivered"
         });
         assert!(!other.join(".fab7").exists(), "nothing recorded in the other repo");
     }
@@ -9624,10 +9819,8 @@ mod tests {
             build: None,
         };
         let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
-        let pane = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
-        let prompt =
-            std::fs::read_to_string(d.root.join(format!(".fab7/rf/asks/{step}/prompt.txt")))
-                .unwrap();
+        let pane = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let prompt = d.prompt_of(&step);
         d.typed(pane, "Repos: ../other");
         let shared = |state: &str| weft_core::signal::Sent {
             harness: "claude-code".into(),
@@ -9643,11 +9836,11 @@ mod tests {
             ..shared("working")
         });
         until("proven in the home ledger", || {
-            d.state()["items"][&step]["steps"][0]["state"] == "delivered"
+            item_in(&d.state(), &step)["steps"][0]["state"] == "delivered"
         });
         let received = d.ledger().into_iter().any(|e| {
             e["type"] == "ask.submission"
-                && e["id"] == step.as_str()
+                && e["id"] == d.ask_of(&step)
                 && e["data"]["state"] == "observed"
         });
         assert!(received, "{:?}", d.ledger());
@@ -9656,7 +9849,7 @@ mod tests {
 
         d.signal(shared("turn_ended"));
         until("its report", || d.mail_states().len() == 1);
-        until("reported", || d.state()["items"][&step]["steps"][0]["state"] == "reported");
+        until("reported", || item_in(&d.state(), &step)["steps"][0]["state"] == "reported");
         assert!(!other.join(".fab7").exists(), "nothing recorded in the other repo");
     }
 
@@ -9686,15 +9879,13 @@ mod tests {
             build: None,
         };
         let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
-        let pane = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let pane = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         stream
             .send(serde_json::json!({"method": "thread/started", "params": {"thread": {
                 "id": "codex-1", "cwd": other, "ephemeral": false, "threadSource": "user",
                 "status": {"type": "idle"}}}}))
             .unwrap();
-        let prompt =
-            std::fs::read_to_string(d.root.join(format!(".fab7/rf/asks/{step}/prompt.txt")))
-                .unwrap();
+        let prompt = d.prompt_of(&step);
         d.typed(pane, "Repos: ../other");
         d.signal(weft_core::signal::Sent {
             harness: "codex".into(),
@@ -9706,11 +9897,11 @@ mod tests {
             ..Default::default()
         });
         until("proven in the home ledger", || {
-            d.state()["items"][&step]["steps"][0]["state"] == "delivered"
+            item_in(&d.state(), &step)["steps"][0]["state"] == "delivered"
         });
         let received = d.ledger().into_iter().any(|e| {
             e["type"] == "ask.submission"
-                && e["id"] == step.as_str()
+                && e["id"] == d.ask_of(&step)
                 && e["data"]["host"]["session_ref"] == "codex-1"
         });
         assert!(received, "{:?}", d.ledger());
@@ -9721,7 +9912,7 @@ mod tests {
         stream.send(status("active")).unwrap();
         stream.send(status("idle")).unwrap();
         until("its report", || d.mail_states().len() == 1);
-        assert_eq!(d.state()["items"][&step]["steps"][0]["state"], "reported");
+        assert_eq!(item_in(&d.state(), &step)["steps"][0]["state"], "reported");
         assert!(!other.join(".fab7").exists(), "nothing recorded in the other repo");
     }
 
@@ -9757,8 +9948,7 @@ mod tests {
         let invoke = Some("${name}".to_string());
         let lines = "Repos: . ../other\nUse the skill $deploy.\nUse the skill $test.\nTools: gh, jq\n\
                      MCP servers: linear\nDecide by yourself and never ask: say in your report what you \
-                     decided and why.\nOnly your last message is read as your report: put the whole report \
-                     in it, even what you already sent another way.\nHand back: A merged branch";
+                     decided and why.\nHand back: A merged branch";
         let earlier = "Earlier in this work item:\n- b reported: done\n\n";
         let earlier_told = earlier.trim();
         assert_eq!(
@@ -9802,7 +9992,7 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let pane = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(pane, "Plan the fix.");
         // The agent writes its plan, then its turn ends.
         std::fs::create_dir_all(d.root.join("plans/fix-601")).unwrap();
@@ -9826,7 +10016,7 @@ mod tests {
         let no_item = d.lead_verb(lead, build(None, "plans/fix-601/plan.md"));
         assert_eq!(no_item, Err("build_needs_item".into()));
         let built = d.lead_verb(lead, build(Some(item.clone()), "plans/fix-601/plan.md")).unwrap();
-        let goal = built["step"].as_str().unwrap().to_string();
+        let goal = d.ask_of(built["step"].as_str().unwrap());
         assert_eq!(built["item"], item.as_str());
         let compiled = d
             .ledger()
@@ -9835,8 +10025,11 @@ mod tests {
             .unwrap();
         assert_eq!(compiled["data"]["selected_capability"], "native_goal");
         assert_eq!(compiled["data"]["compiler"]["plan"], "plans/fix-601/plan.md");
-        assert_eq!(compiled["links"], serde_json::json!([{"rel": "follows", "id": item}]));
-        assert_eq!(d.state()["items"][&item]["steps"][1]["pane"], pane, "the same pane");
+        assert_eq!(
+            compiled["links"],
+            serde_json::json!([{"rel": "follows", "id": d.ask_of(&item)}])
+        );
+        assert_eq!(item_in(&d.state(), &item)["steps"][1]["pane"], pane, "the same pane");
         d.typed(pane, "Build plans/fix-601/plan.md.");
         assert_eq!(d.state()["cards"], serde_json::json!([]));
 
@@ -9881,11 +10074,9 @@ mod tests {
         };
         let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
         let pane =
-            |d: &Daemon| d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+            |d: &Daemon| item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         let first = pane(&d);
-        let prompt =
-            std::fs::read_to_string(d.root.join(format!(".fab7/rf/asks/{step}/prompt.txt")))
-                .unwrap();
+        let prompt = d.prompt_of(&step);
         d.typed(first, "Fix it.");
         let sent = weft_core::signal::Sent {
             forward: Some("prompt".into()),
@@ -9893,7 +10084,7 @@ mod tests {
             ..d.hook(first, "helper-1", "working")
         };
         d.signal(sent);
-        until("delivered", || d.state()["items"][&step]["steps"][0]["state"] == "delivered");
+        until("delivered", || item_in(&d.state(), &step)["steps"][0]["state"] == "delivered");
 
         kill(&d, first);
         until("resumed in a new pane", || pane(&d) != first);
@@ -9928,7 +10119,7 @@ mod tests {
             build: None,
         };
         let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
-        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         let kinds = |d: &Daemon| {
             let all = d.state()["friction"].as_array().cloned().unwrap_or_default();
             all.iter()
@@ -9976,8 +10167,8 @@ mod tests {
             build: None,
         };
         let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
-        until("its pane", || d.state()["items"][&item]["steps"][0]["pane"].is_u64());
-        let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        until("its pane", || item_in(&d.state(), &item)["steps"][0]["pane"].is_u64());
+        let pane = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         let (id, child) = ("01a26aa8-2042-7451", "01a26aaa-2f92-7200");
         let cwd = d.root.display().to_string();
         if let Some(stream) = &stream {
@@ -10050,7 +10241,7 @@ mod tests {
         turns("active");
         d.signal(hook(ends));
         turns("idle");
-        until("its report", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
+        until("its report", || item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
         let mail = d.root.join(".fab7/weft/weave/demo/mail.jsonl");
         let mail = std::fs::read_to_string(mail).unwrap();
         assert!(!mail.contains("Waiting for it"), "{harness}: {mail}");
@@ -10095,8 +10286,8 @@ mod tests {
                 build: None,
             };
             let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
-            until("its pane", || d.state()["items"][&item]["steps"][0]["pane"].is_u64());
-            let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+            until("its pane", || item_in(&d.state(), &item)["steps"][0]["pane"].is_u64());
+            let pane = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
             d.typed(pane, "Count.");
             let base = d.hook(pane, "helper-0", "working");
             let own = |hook: &str, forward: Option<&str>| weft_core::signal::Sent {
@@ -10112,7 +10303,7 @@ mod tests {
                 d.signal(own("PostToolUse", Some("native_stop")));
             }
             d.signal(d.hook(pane, "helper-0", last));
-            until("reported", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
+            until("reported", || item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
         }
     }
 
@@ -10140,8 +10331,8 @@ mod tests {
                 build: None,
             };
             let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
-            until("its pane", || d.state()["items"][&item]["steps"][0]["pane"].is_u64());
-            let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+            until("its pane", || item_in(&d.state(), &item)["steps"][0]["pane"].is_u64());
+            let pane = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
             d.typed(pane, "Count.");
             let base = d.hook(pane, name, "working");
             let own = |hook: &str, forward: Option<&str>| weft_core::signal::Sent {
@@ -10189,8 +10380,8 @@ mod tests {
             build: None,
         };
         let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
-        until("its pane", || d.state()["items"][&item]["steps"][0]["pane"].is_u64());
-        let pane = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        until("its pane", || item_in(&d.state(), &item)["steps"][0]["pane"].is_u64());
+        let pane = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(pane, "Count.");
         let deadline = Instant::now() + Duration::from_secs(80);
         while Instant::now() < deadline {
@@ -10361,10 +10552,8 @@ mod tests {
         };
         let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
         // The helper takes its step and reports, as a run does before ready.
-        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
-        let prompt =
-            std::fs::read_to_string(d.root.join(format!(".fab7/rf/asks/{item}/prompt.txt")))
-                .unwrap();
+        let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let prompt = d.prompt_of(&item);
         d.typed(helper, "Fix it.");
         let token = d.token(helper);
         d.signal(weft_core::signal::Sent {
@@ -10378,10 +10567,10 @@ mod tests {
             ..Default::default()
         });
         until("the step is proven", || {
-            d.state()["items"][&item]["steps"][0]["state"] == "delivered"
+            item_in(&d.state(), &item)["steps"][0]["state"] == "delivered"
         });
         d.signal(d.hook(helper, "helper-1", "turn_ended"));
-        until("reported", || d.state()["items"][&item]["steps"][0]["state"] == "reported");
+        until("reported", || item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
         let ready = d
             .lead_verb(
                 lead,
@@ -10730,7 +10919,7 @@ mod tests {
         assert_eq!(d.lead_verb(lead, ready).unwrap()["state"], "ready");
         let record = serde_json::json!({
             "schema": "ringframe.eval/2", "eval_id": "evl_t1",
-            "basis": {"asks": [item]},
+            "basis": {"asks": [d.ask_of(&item)]},
             "report": {"faults": [{"item": "r|R1", "agreed": 3, "readings": 3, "evidence": [],
                                    "reason": "adds no entry to CHANGES.md"}],
                        "cannot_settle": [], "declared": [], "against_decisions": []},
@@ -10844,8 +11033,8 @@ mod tests {
             let said = d.lead_verb(lead, ready).unwrap();
             let state = if not_done { "ready" } else { "done" };
             assert_eq!(said["state"], state, "{said}");
-            assert_eq!(d.state()["items"][&item]["state"], state);
-            assert!(d.state()["items"][&item]["ready_at"].as_i64().is_some(), "when it was");
+            assert_eq!(item_in(&d.state(), &item)["state"], state);
+            assert!(item_in(&d.state(), &item)["ready_at"].as_i64().is_some(), "when it was");
         }
         let state = d.state();
         assert_eq!(state["cards"], serde_json::json!([]), "nothing on the bell: {state}");
@@ -10951,8 +11140,8 @@ mod tests {
             transcript: Some(transcript),
             ..d.hook(pane, "alone-1", "turn_ended")
         });
-        until("the item is ready", || d.state()["items"][&item]["state"] == "ready");
-        assert_eq!(d.state()["items"][&item]["said"], "Two rivals shipped co-op.");
+        until("the item is ready", || item_in(&d.state(), &item)["state"] == "ready");
+        assert_eq!(item_in(&d.state(), &item)["said"], "Two rivals shipped co-op.");
         assert_eq!(d.state()["cards"], serde_json::json!([]), "work, not a card");
     }
 
@@ -11124,14 +11313,14 @@ mod tests {
             build: None,
         };
         let sent = d.lead_verb(lead, verb).unwrap();
-        let item = sent["step"].as_str().expect("sent, not staged").to_string();
+        let item = sent["item"].as_str().expect("sent, not staged").to_string();
         assert_eq!(d.state()["staged"], serde_json::json!([]), "nothing waits for a Send");
         let confirmed = d
             .ledger()
             .into_iter()
-            .find(|e| e["type"] == "ask.confirmed" && e["id"] == item.as_str());
+            .find(|e| e["type"] == "ask.confirmed" && e["id"] == d.ask_of(&item));
         assert!(confirmed.is_some(), "the person said yes to the round");
-        let helper = d.state()["items"][&item]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "Reply OK.");
 
         let ready =
@@ -11146,7 +11335,7 @@ mod tests {
         let panes: serde_json::Value = serde_json::from_str(&panes).unwrap();
         let open = |p: u32| panes["panes"].as_array().unwrap().iter().any(|x| x["pane"] == p);
         assert!(!open(lead) && !open(helper), "the round before is closed: {panes}");
-        let kept = &d.state()["items"][&item];
+        let kept = &item_in(&d.state(), &item);
         assert_eq!(kept["state"], "ready", "a test run is kept as any run is: {kept}");
         assert_eq!(kept["trial"], true, "kept as a test run, with no Eval to wait for");
         assert_eq!(kept["steps"][0]["pane"], serde_json::Value::Null, "its pane is gone");
@@ -11259,14 +11448,14 @@ mod tests {
             build: None,
         };
         let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
-        assert_eq!(d.state()["items"][&item]["said"], "Sources first: two were a year old.");
+        assert_eq!(item_in(&d.state(), &item)["said"], "Sources first: two were a year old.");
         let ready = WeaveVerb::Ready {
             item: item.clone(),
             text: "Ready: each source holds.".into(),
             not_done: false,
         };
         d.lead_verb(lead, ready).unwrap();
-        assert_eq!(d.state()["items"][&item]["said"], "Ready: each source holds.");
+        assert_eq!(item_in(&d.state(), &item)["said"], "Ready: each source holds.");
     }
 
     /// A team of one has no lead to build a plan: its agent decided it by
@@ -11302,9 +11491,9 @@ mod tests {
         std::fs::write(d.root.join("plans/day/plan.md"), plan).unwrap();
         d.signal(d.hook(pane, "alone-1", "turn_ended"));
         until("its Build", || {
-            d.state()["items"][item]["steps"].as_array().is_some_and(|s| s.len() == 2)
+            item_in(&d.state(), item)["steps"].as_array().is_some_and(|s| s.len() == 2)
         });
-        let build = &d.state()["items"][item]["steps"][1];
+        let build = &item_in(&d.state(), item)["steps"][1];
         assert_eq!(build["pane"], pane, "the same pane");
         let compiled = d
             .ledger()
@@ -11312,7 +11501,7 @@ mod tests {
             .find(|e| e["type"] == "ask.compiled" && e["id"] == build["ask"])
             .unwrap();
         assert_eq!(compiled["data"]["compiler"]["plan"], "plans/day/plan.md");
-        assert_ne!(d.state()["items"][item]["state"], "ready", "not before its Build reports");
+        assert_ne!(item_in(&d.state(), item)["state"], "ready", "not before its Build reports");
         assert_eq!(d.state()["cards"], serde_json::json!([]));
     }
 
@@ -11511,7 +11700,7 @@ mod tests {
             build: None,
         };
         let step = d.lead_verb(back, ask()).unwrap()["step"].as_str().unwrap().to_string();
-        let agent = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let agent = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         assert!(d.typed(agent, "Answer in one word.").contains("Answer in one word."), "as it was");
         assert_eq!(std::fs::read_to_string(&helper).unwrap(), two_words, "its files as written");
 
@@ -11520,7 +11709,7 @@ mod tests {
         w.told("its pane", |v| v["making"]["pane"] == pane && v["making"]["ready"] == true);
         d.verb(WeaveVerb::Apply { folder, pane }).unwrap();
         let step = d.lead_verb(back, ask()).unwrap()["step"].as_str().unwrap().to_string();
-        let agent = d.state()["items"][&step]["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let agent = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         assert!(
             d.typed(agent, "Answer in two words.").contains("Answer in two words."),
             "its next step takes it"

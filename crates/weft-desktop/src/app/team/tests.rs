@@ -45,7 +45,7 @@ fn delivery() -> Value {
              "execution": {"harness": "claude", "title": "Claude Code"}}
         ],
         "items": {"ask_1": {"state": "working", "said": "sent it back to builder, the test was missing",
-                            "at": 2000, "steps": [{"ask": "ask_1", "agent": "builder", "pane": 2, "mark": "silent"}]}},
+                            "at": 2000, "steps": [{"id": "ask_1", "agent": "builder", "pane": 2, "mark": "silent"}]}},
         "staged": [{"id": "delivery/st-1", "agent": "builder", "item": "ask_1", "text": "Fix it.", "why": "needs_me", "at": 4000}],
         "cards": [
             {"id": "delivery/c-2", "kind": "stalled", "item": "ask_1", "step": "ask_1", "pane": 2, "at": 3000},
@@ -564,11 +564,11 @@ fn a_test_round_shows_live_in_the_panel_its_start_the_leads_decision_and_who_wor
             {"name": "checker", "state": "idle", "panes": [], "file": "agents/checker.md",
              "execution": {"title": "Claude Code"}}],
         "items": {"i-1": {"state": "working", "said": "research first",
-                          "steps": [{"ask": "a-1", "agent": "researcher", "pane": 21}]},
+                          "steps": [{"id": "a-1", "agent": "researcher", "pane": 21}]},
                   "i-2": {"state": "working", "said": "research first, then the check",
                           "steps": []},
                   "i-3": {"state": "working", "said": null,
-                          "steps": [{"ask": "a-3", "agent": "researcher", "pane": 21,
+                          "steps": [{"id": "a-3", "agent": "researcher", "pane": 21,
                                      "state": "delivered"}]}},
         "staged": [], "cards": [],
         "making": {"pane": pane, "kind": "new", "ready": true, "testing": true,
@@ -608,7 +608,7 @@ fn a_team_is_one_row_in_the_tree_and_its_panes_are_left_out_of_agents() {
     // A second copy of builder, at work on another item: still the team's.
     let mut two = delivery();
     two["items"]["ask_9"] = json!({"state": "working", "at": 6000,
-        "steps": [{"ask": "ask_9", "agent": "builder", "pane": 3, "mark": "working"}]});
+        "steps": [{"id": "ask_9", "agent": "builder", "pane": 3, "mark": "working"}]});
     two["agents"][1]["panes"] = json!([2, 3]);
     let (_tmp, mut app, _wire) = with_teams(vec![told(two)]);
     let el = app.render();
@@ -845,7 +845,7 @@ fn a_read_notice_keeps_its_button_loses_its_x_and_its_edge_goes_grey() {
 fn ready() -> Value {
     let mut view = delivery();
     view["items"]["ask_3"] = json!({"state": "ready", "said": "the endpoint answers", "at": 1500,
-        "steps": [{"ask": "ask_3", "agent": "builder", "state": "reported", "sent_at": 1500,
+        "steps": [{"id": "ask_3", "agent": "builder", "state": "reported", "sent_at": 1500,
                    "reported_at": 1800}]});
     let coach = json!({"name": "coach", "role": "coach", "state": "idle", "panes": [],
         "execution": {"harness": "claude", "title": "Claude Code"}});
