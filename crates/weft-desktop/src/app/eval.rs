@@ -7,7 +7,7 @@ use weft_core::eval_line::EvalLine;
 use weft_core::eval_page::{Head, agent, head};
 use weft_core::eval_stages;
 use weft_core::eval_view::EvalView;
-use weft_core::session::{Named, Runs, Session};
+use weft_core::session::{Named, Session};
 use weft_core::words::word;
 
 use super::{ActiveSheet, BottomBarState, SealQuestions, WeftDesktopApp};
