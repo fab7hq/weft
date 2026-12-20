@@ -301,6 +301,16 @@ pub enum Then {
     },
     /// Nothing but a refusal, which the person is shown.
     Refusal,
+    /// A message for the agent in this pane: refused, its words go back to
+    /// its field.
+    Said {
+        pane: u32,
+        text: String,
+    },
+    /// A message out of the inbox, back to its pane's field.
+    Draft {
+        pane: u32,
+    },
     /// Which files an Eval of the project should skip, looked at again.
     SkipCheck,
     /// A line a finding proposed, written into its file.
@@ -1320,8 +1330,11 @@ impl ProjectClient {
                     }
                 }
                 Ok(line) => {
-                    p.changed = true;
-                    p.moved |= matches!(&line, Line::Event(_));
+                    // What an agent says comes in pieces, and is read whole.
+                    if !matches!(&line, Line::Event(Event::Said { .. })) {
+                        p.changed = true;
+                        p.moved |= matches!(&line, Line::Event(_));
+                    }
                     if let Some(a) = self.take(line) {
                         p.answered.push(a);
                     }
@@ -1552,11 +1565,11 @@ impl ProjectClient {
             p.scroll_to_bottom();
         }
         let text = text.to_string();
-        let call = match self.agent(pane) {
-            Some(_) => Call::Session { pane, verb: weft_proto::SessionVerb::Prompt { text } },
-            None => Call::Say { pane, text },
-        };
-        self.tell(call, Then::Refusal).map(|_| ())
+        if self.agent(pane).is_some() {
+            let verb = weft_proto::SessionVerb::Prompt { text: text.clone() };
+            return self.tell(Call::Session { pane, verb }, Then::Said { pane, text }).map(|_| ());
+        }
+        self.tell(Call::Say { pane, text }, Then::Refusal).map(|_| ())
     }
 
     pub fn scroll(&mut self, pane: u32, delta: i32) {

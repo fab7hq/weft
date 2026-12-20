@@ -968,7 +968,7 @@ fn render_earlier_pages(
 }
 
 /// What time it is, in milliseconds since the epoch.
-fn now_millis() -> i64 {
+pub(crate) fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)

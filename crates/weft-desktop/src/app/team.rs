@@ -65,7 +65,7 @@ impl WeftDesktopApp {
         let front = self.active_tab().map(|t| (t.project, t.pane));
         if let Some(pane) = pane.filter(|p| front != Some((project.clone(), *p))) {
             self.bring_to_front(project, pane);
-            self.focus = Focus::Terminal;
+            self.focus = self.rest();
         }
     }
 
@@ -171,7 +171,7 @@ impl WeftDesktopApp {
                 self.weave_act(&root, "weave.edit", &id, Some(&words));
                 self.weave_act(&root, "weave.send", &id, None);
                 self.team.open = None;
-                self.focus = Focus::Terminal;
+                self.focus = self.rest();
             }
             TeamAct::Pick(harness) if self.not_ready(&harness).is_none() => {
                 self.team.harness = Some(harness)
@@ -306,7 +306,7 @@ impl WeftDesktopApp {
                 let Some(pane) = v["pane"].as_u64().map(|p| p as u32) else { return };
                 self.team.made.push(Made { project: root.to_path_buf(), pane });
                 self.active_sheet = None;
-                self.focus = Focus::Terminal;
+                self.focus = self.rest();
                 self.bring_to_front(root.to_path_buf(), pane);
             }
             ("apply", Ok(_)) => {

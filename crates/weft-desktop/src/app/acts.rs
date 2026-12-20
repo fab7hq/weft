@@ -9,7 +9,9 @@ use weft_core::tree;
 use weft_core::words;
 
 use super::{ActiveSheet, BottomBarState, EvalPick, SealQuestions, WeftDesktopApp};
-use crate::action::{Action, Answer, BarAct, Focus, PaneAct, SheetAct, TreeAct, WindowAct};
+use crate::action::{
+    Action, Answer, BarAct, Focus, PaneAct, SessionAct, SheetAct, TreeAct, WindowAct,
+};
 use crate::daemon::{Doing, Then, Working};
 use crate::panes_view::{join_all_panes, move_tab_to_next_pane, split_pane_down, split_pane_right};
 use crate::sheets::send_to::{pane_in, pane_key};
@@ -42,7 +44,13 @@ impl WeftDesktopApp {
                     | WindowAct::ToggleNotices
                     | WindowAct::ReadAllNotices
             ) | Action::Tree(TreeAct::TogglePlus(_) | TreeAct::ToggleProjectMenu(_))
-                | Action::Pane(PaneAct::ToggleLayoutMenu(_))
+                | Action::Pane(
+                    PaneAct::ToggleLayoutMenu(_)
+                        | PaneAct::Session {
+                            act: SessionAct::Menu(_) | SessionAct::Inbox { .. },
+                            ..
+                        }
+                )
         ) {
             self.close_popovers();
         }
@@ -61,6 +69,7 @@ impl WeftDesktopApp {
         if !tree && self.front() != front {
             self.select_front();
         }
+        self.settle();
         self.want_ask_sheet_at(std::time::Instant::now());
     }
 
@@ -97,6 +106,7 @@ impl WeftDesktopApp {
         self.plus_popover_project = None;
         self.layout_menu_pane = None;
         self.tab_menu = None;
+        self.foot_menu = None;
     }
 
     pub(super) fn why_not(&mut self, sentence: impl Into<String>) {
@@ -333,7 +343,7 @@ impl WeftDesktopApp {
             }
             TreeAct::ClearSearch => {
                 self.search.set_text("");
-                self.focus = Focus::Terminal;
+                self.focus = self.rest();
             }
         }
     }
@@ -529,7 +539,7 @@ impl WeftDesktopApp {
         }
         match words {
             Some((_, true)) => self.focus = Focus::SealWords,
-            _ if self.focus == Focus::SealWords => self.focus = Focus::Terminal,
+            _ if self.focus == Focus::SealWords => self.focus = self.rest(),
             _ => {}
         }
     }
@@ -605,7 +615,7 @@ impl WeftDesktopApp {
                 }
                 self.act_warning = None;
                 if self.focus == Focus::SealWords {
-                    self.focus = Focus::Terminal;
+                    self.focus = self.rest();
                 }
             }
             // Picking an answer sends nothing: only Seal does.
@@ -625,7 +635,7 @@ impl WeftDesktopApp {
                     }
                 }
                 if self.focus == Focus::SealWords {
-                    self.focus = Focus::Terminal;
+                    self.focus = self.rest();
                 }
             }
             BarAct::SealReading(n) => {
@@ -639,7 +649,7 @@ impl WeftDesktopApp {
                     }
                 }
                 if self.focus == Focus::SealWords {
-                    self.focus = Focus::Terminal;
+                    self.focus = self.rest();
                 }
             }
             BarAct::SealNext => {
@@ -811,7 +821,7 @@ impl WeftDesktopApp {
                 self.bottom_bar = BottomBarState::None;
                 self.active_sheet = None;
                 if self.focus == Focus::SealWords {
-                    self.focus = Focus::Terminal;
+                    self.focus = self.rest();
                 }
             }
             BarAct::LeaveRunningAndQuit => {
@@ -956,7 +966,7 @@ impl WeftDesktopApp {
         self.focus = Focus::Ask;
     }
 
-    fn sheet_act(&mut self, a: SheetAct) {
+    pub(super) fn sheet_act(&mut self, a: SheetAct) {
         match a {
             SheetAct::Back => {
                 if let Some((sheet, _)) = self.sheet_back.pop() {
@@ -1054,7 +1064,7 @@ impl WeftDesktopApp {
                         } else if text.is_empty() {
                             self.set_setting(None, &key, None);
                         }
-                        self.focus = Focus::Terminal;
+                        self.focus = self.rest();
                         return;
                     }
                     let value = (!text.is_empty()).then(|| {
@@ -1071,7 +1081,7 @@ impl WeftDesktopApp {
                     });
                     self.set_setting(project.as_deref(), &key, value);
                 }
-                self.focus = Focus::Terminal;
+                self.focus = self.rest();
             }
             SheetAct::AddProjectSetting => {
                 self.choice =
@@ -1103,7 +1113,7 @@ impl WeftDesktopApp {
                     _ => None,
                 };
                 if team.is_none() {
-                    self.focus = Focus::Terminal;
+                    self.focus = self.rest();
                 }
                 self.active_sheet = team;
             }
@@ -1135,7 +1145,7 @@ impl WeftDesktopApp {
                         &draft,
                     ) {
                         self.active_sheet = None;
-                        self.focus = Focus::Terminal;
+                        self.focus = self.rest();
                     }
                 }
             }
@@ -1454,7 +1464,7 @@ impl WeftDesktopApp {
                     let _ = self.save_state();
                     self.select_front();
                 }
-                self.focus = Focus::Terminal;
+                self.focus = self.rest();
             }
             PaneAct::SelectTab { group, tab } => {
                 if let Some(gr) = self.state.panes.groups.get_mut(group)
@@ -1465,7 +1475,10 @@ impl WeftDesktopApp {
                     let _ = self.save_state();
                     self.select_front();
                 }
-                self.focus = Focus::Terminal;
+                if let Some((project, pane)) = self.front() {
+                    self.show_request(&project, pane);
+                }
+                self.focus = self.rest();
             }
             PaneAct::DropTab { group, tab, target } => self.drag_pane_tab(group, tab, target),
             PaneAct::CloseTab { group, tab } => self.close_tab(group, tab),
@@ -1512,6 +1525,7 @@ impl WeftDesktopApp {
                     self.unfolded_steps.insert(key);
                 }
             }
+            PaneAct::Session { project, pane, act } => self.session_act(project, pane, act),
             PaneAct::PickFile(path) => self.pick_file(&path),
             PaneAct::MoveFilePick(by) => {
                 if let Some((found, chosen)) = self.file_matches() {

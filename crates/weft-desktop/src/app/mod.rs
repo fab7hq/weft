@@ -6,6 +6,7 @@ mod acts;
 mod notices;
 #[cfg(test)]
 pub(crate) mod seal_tests;
+pub(crate) mod session;
 mod team;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -16,6 +17,8 @@ mod files_tests;
 #[cfg(test)]
 #[path = "progress/tests.rs"]
 mod progress_tests;
+#[cfg(test)]
+mod session_tests;
 #[cfg(test)]
 #[path = "skip/tests.rs"]
 mod skip_tests;
@@ -328,6 +331,10 @@ pub struct WeftDesktopApp {
     /// Each agent's message field, by its project and pane: switching
     /// agents brings each one's draft back. The open Ask's field.
     pub messages: HashMap<(PathBuf, u32), TextField>,
+    /// What the window holds of each agent that runs with no terminal.
+    pub(crate) talks: HashMap<(PathBuf, u32), session::Talk>,
+    /// The list open over the foot of the agent in front.
+    pub(crate) foot_menu: Option<crate::action::FootMenu>,
     /// The message field's file list.
     pub file_pick: FilePick,
     pub ask: TextField,
@@ -443,6 +450,8 @@ impl WeftDesktopApp {
             conversation_cursors: HashMap::new(),
             unfolded_steps: HashSet::new(),
             messages: HashMap::new(),
+            talks: HashMap::new(),
+            foot_menu: None,
             file_pick: FilePick::default(),
             ask: TextField::new(Shape::Area),
             ask_sheet: None,
@@ -978,6 +987,7 @@ impl WeftDesktopApp {
             self.offer_allow();
             self.offer_updates();
             self.drop_gone_tabs();
+            self.settle();
             self.note_running();
             self.open_wanted_eval_view();
             self.coach_in_front();
@@ -1330,6 +1340,7 @@ impl WeftDesktopApp {
         self.conversations.retain(|k, _| here(k));
         self.conversation_cursors.retain(|k, _| here(k));
         self.messages.retain(|k, _| here(k));
+        self.talks.retain(|k, _| here(k));
     }
 
     /// The Eval's dialog answered anywhere: its pick goes with it. Answered
@@ -1640,6 +1651,7 @@ impl WeftDesktopApp {
             }
             (Then::Conversation { pane }, Ok(v)) => {
                 self.take_conversation(root, pane, false, &v["conversation"]);
+                self.landed(root, pane);
             }
             (Then::Older { pane }, Ok(v)) => {
                 self.take_conversation(root, pane, true, &v["conversation"]);
@@ -1672,6 +1684,14 @@ impl WeftDesktopApp {
                 }
                 _ => self.fail(why),
             },
+            (Then::Said { pane, text }, Err(why)) => {
+                self.back_in_field(root, pane, &text);
+                self.fail(why);
+            }
+            (Then::Draft { pane }, Ok(v)) => {
+                self.back_in_field(root, pane, v["text"].as_str().unwrap_or_default());
+            }
+            (Then::Draft { .. }, Err(why)) => self.fail(why),
             // A refusal of an act, said in the bar until the person acts. A
             // read refused is said where it would be shown.
             (Then::Started { .. } | Then::Refusal | Then::Setup { .. }, Err(why)) => self.fail(why),
@@ -1707,7 +1727,10 @@ impl WeftDesktopApp {
         groups
             .iter()
             .filter_map(front)
-            .filter(|t| t.view == PaneViewMode::Conversation)
+            .filter(|t| {
+                t.view == PaneViewMode::Conversation
+                    || self.client(&t.project).is_some_and(|c| c.agent(t.pane).is_some())
+            })
             .map(|t| (t.project, t.pane))
             .collect()
     }
@@ -1945,7 +1968,14 @@ impl WeftDesktopApp {
 
     /// The message field of the agent in front.
     pub fn message_field(&mut self) -> &mut TextField {
-        let key = self.active_tab().map_or_else(Default::default, |t| (t.project, t.pane));
+        let (project, pane) =
+            self.active_tab().map_or_else(Default::default, |t| (t.project, t.pane));
+        self.field_of(&project, pane)
+    }
+
+    /// The message field of one agent.
+    fn field_of(&mut self, project: &Path, pane: u32) -> &mut TextField {
+        let key = (project.to_path_buf(), pane);
         self.messages.entry(key).or_insert_with(|| TextField::new(Shape::Area))
     }
 
@@ -2136,6 +2166,7 @@ impl WeftDesktopApp {
             || self.plus_popover_project.is_some()
             || self.layout_menu_pane.is_some()
             || self.tab_menu.is_some()
+            || self.foot_menu.is_some()
         {
             body = body.child(
                 div()
@@ -2268,6 +2299,9 @@ impl WeftDesktopApp {
                     layout_menu_pane: self.layout_menu_pane,
                     conversations: &self.conversations,
                     unfolded_steps: &self.unfolded_steps,
+                    talks: &self.talks,
+                    foot_menu: self.foot_menu,
+                    focus: self.focus,
                     message_draft: self.message_text(),
                     typing: self.focus == Focus::Message,
                     file_matches: self.file_matches(),

@@ -1,0 +1,258 @@
+//! The agents that run with no terminal: what their conversations and their
+//! foot hold here, and what each act there does.
+
+use std::path::{Path, PathBuf};
+
+use weft_core::conversation::{Item, Kind};
+use weft_core::session::{Runs, Session};
+use weft_proto::SessionVerb;
+
+use super::WeftDesktopApp;
+use crate::action::{Focus, FootMenu, SessionAct, SheetAct};
+use crate::daemon::Then;
+use crate::request::{Answering, Need};
+use crate::text_field::TextField;
+use crate::tree_view::now_millis;
+
+/// What the window holds of one agent besides what weftd tells of it.
+#[derive(Debug, Default)]
+pub struct Talk {
+    /// What it needs of the person, as chosen so far.
+    pub answering: Option<Answering>,
+    /// What was answered in it, and when: kept in its conversation.
+    pub answered: Vec<(i64, String)>,
+}
+
+impl WeftDesktopApp {
+    /// The session of the agent in front, when it runs with no terminal.
+    pub(super) fn front_agent(&self) -> Option<(PathBuf, &Session)> {
+        let tab = self.active_tab()?;
+        let s = self.client(&tab.project)?.agent(tab.pane)?;
+        Some((tab.project, s))
+    }
+
+    /// Where the keyboard rests: the message field of the agent in front, or
+    /// its terminal where that is what shows.
+    pub(super) fn rest(&self) -> Focus {
+        let shown = self.active_sheet.is_none();
+        match self.front_agent() {
+            Some((_, s)) if shown && matches!(s.runs, Runs::Starting | Runs::Headless) => {
+                if s.signed_out { Focus::Terminal } else { Focus::Message }
+            }
+            _ => Focus::Terminal,
+        }
+    }
+
+    /// Each agent's request as it stands, and the keyboard where there is
+    /// something to type in. A request that arrives never takes it.
+    pub(crate) fn settle(&mut self) {
+        let mut needs = Vec::new();
+        for c in &self.clients {
+            for p in &c.panes {
+                needs
+                    .extend(p.session.as_ref().map(|s| ((c.root.clone(), p.id), Answering::of(s))));
+            }
+        }
+        for (key, now) in needs {
+            let talk = self.talks.entry(key).or_default();
+            if talk.answering.as_ref().map(|a| a.need) != now.as_ref().map(|a| a.need) {
+                talk.answering = now;
+            }
+        }
+        let resting = match self.focus {
+            Focus::Request(part) => self.request_field(part).is_none(),
+            Focus::Terminal | Focus::Message => self.front_agent().is_some(),
+            _ => false,
+        };
+        if resting {
+            self.focus = self.rest();
+        }
+    }
+
+    fn front_talk(&mut self) -> Option<&mut Talk> {
+        let tab = self.active_tab()?;
+        self.talks.get_mut(&(tab.project, tab.pane))
+    }
+
+    /// The person's own words for one part of what the agent in front asks.
+    pub fn request_field(&mut self, part: usize) -> Option<&mut TextField> {
+        let answering = self.front_talk()?.answering.as_mut().filter(|a| !a.closed)?;
+        answering.own.get_mut(part)
+    }
+
+    /// The field with the keyboard changed.
+    pub(crate) fn typed(&mut self) {
+        match self.focus {
+            Focus::Message => self.message_changed(),
+            Focus::Request(part) => self.request_changed(part),
+            _ => {}
+        }
+    }
+
+    /// Words were typed there: they stand in place of the option picked.
+    fn request_changed(&mut self, part: usize) {
+        let many = self.front_agent().is_some_and(|(_, s)| {
+            let asks = s.asks.first();
+            asks.is_some_and(|a| {
+                crate::request::chooses(a, &s.harness).get(part).is_some_and(|c| c.many)
+            })
+        });
+        if let Some(a) = self.front_talk().and_then(|t| t.answering.as_mut()) {
+            a.wrote(part, many);
+        }
+    }
+
+    /// A request put away shows again once its agent is brought to front.
+    pub(super) fn show_request(&mut self, project: &Path, pane: u32) {
+        let talk = self.talks.get_mut(&(project.to_path_buf(), pane));
+        if let Some(a) = talk.and_then(|t| t.answering.as_mut()) {
+            a.closed = false;
+        }
+    }
+
+    pub(super) fn session_act(&mut self, project: PathBuf, pane: u32, act: SessionAct) {
+        let Some(s) = self.client(&project).and_then(|c| c.agent(pane)).cloned() else { return };
+        let does = match act {
+            SessionAct::Menu(menu) => {
+                self.foot_menu = (self.foot_menu != Some(menu)).then_some(menu);
+                return;
+            }
+            SessionAct::Model(id) => SessionVerb::Pick { model: Some(id), effort: None },
+            SessionAct::Effort(id) => SessionVerb::Pick { model: None, effort: Some(id) },
+            SessionAct::Stop => SessionVerb::Cancel,
+            SessionAct::Inbox { id, act } => {
+                self.foot_menu = (s.inbox.len() > 1).then_some(FootMenu::Inbox);
+                if act == "edit" {
+                    self.foot_menu = None;
+                    let verb = SessionVerb::Inbox { id, act: act.into() };
+                    let call = weft_proto::Call::Session { pane, verb };
+                    self.ask_of(&project, call, Then::Draft { pane });
+                    return;
+                }
+                SessionVerb::Inbox { id, act: act.into() }
+            }
+            SessionAct::Choose { part, option, many } => {
+                if let Some(a) = self.answering(&project, pane) {
+                    a.choose(part, option, many);
+                }
+                return;
+            }
+            SessionAct::Close => {
+                if let Some(a) = self.answering(&project, pane) {
+                    a.closed = true;
+                }
+                self.settle();
+                return;
+            }
+            SessionAct::Proceed => return self.proceed(&project, &s),
+            SessionAct::Terminal => match s.runs {
+                Runs::Terminal => SessionVerb::Back,
+                _ => self.terminal_of(&project, pane),
+            },
+            SessionAct::Resume => SessionVerb::Resume,
+            SessionAct::End => SessionVerb::End,
+            SessionAct::Eval => return,
+            SessionAct::StopEval(eval) => {
+                return self.sheet_act(SheetAct::StopEval { project, eval });
+            }
+            SessionAct::OpenEval(eval) => {
+                return self.sheet_act(SheetAct::EvalView { project, eval });
+            }
+        };
+        self.session_verb(&project, pane, does);
+    }
+
+    fn answering(&mut self, project: &Path, pane: u32) -> Option<&mut Answering> {
+        self.talks.get_mut(&(project.to_path_buf(), pane))?.answering.as_mut()
+    }
+
+    /// The app's own terminal, the size its place on screen last had.
+    fn terminal_of(&self, project: &Path, pane: u32) -> SessionVerb {
+        let (rows, cols) = self.pane_view(project, pane).map_or((24, 80), |v| v.size());
+        SessionVerb::Terminal { rows, cols }
+    }
+
+    fn session_verb(&mut self, project: &Path, pane: u32, verb: SessionVerb) {
+        let sent = self.client_mut(project).map(|c| c.session_act(pane, verb));
+        if let Some(Err(e)) = sent {
+            self.why_not(e.to_string());
+        }
+    }
+
+    fn ask_of(&mut self, project: &Path, call: weft_proto::Call, then: Then) {
+        let sent = self.client_mut(project).map(|c| c.tell(call, then));
+        if let Some(Err(e)) = sent {
+            self.why_not(e.to_string());
+        }
+    }
+
+    /// What was chosen is answered; what its app asks for itself opens there.
+    fn proceed(&mut self, project: &Path, s: &Session) {
+        let key = (project.to_path_buf(), s.pane);
+        let answering = self.talks.get(&key).and_then(|t| t.answering.clone());
+        let Some(a) = answering.filter(|a| !a.closed) else { return };
+        if !matches!(a.need, Need::Ask(_)) {
+            let verb = self.terminal_of(project, s.pane);
+            return self.session_verb(project, s.pane, verb);
+        }
+        let Some((verb, words)) = a.answer(s) else { return };
+        let now = now_millis();
+        let zone = self.client(project).map_or(0, |c| c.zone);
+        let kept = a.kept(s, &verb, &crate::tree_view::clock(now, zone));
+        self.session_verb(project, s.pane, verb);
+        if let Some(talk) = self.talks.get_mut(&key) {
+            talk.answered.extend(kept.map(|k| (now, k)));
+            // One answer each: what is asked next comes with what weftd says.
+            if let Some(a) = &mut talk.answering {
+                a.closed = true;
+            }
+        }
+        if let Some(words) = words {
+            self.say_to(project, s.pane, words);
+        }
+        self.settle();
+    }
+
+    /// A message for an agent: the field is free at once, and has the words
+    /// back if it could not be taken.
+    pub(super) fn say_to(&mut self, project: &Path, pane: u32, text: String) {
+        let verb = SessionVerb::Prompt { text: text.clone() };
+        let call = weft_proto::Call::Session { pane, verb };
+        let sent =
+            self.client_mut(project).map(|c| c.tell(call, Then::Said { pane, text: text.clone() }));
+        if let Some(Err(e)) = sent {
+            self.why_not(e.to_string());
+            self.back_in_field(project, pane, &text);
+        }
+    }
+
+    /// Words put back in an agent's message field, before what it holds now.
+    pub(super) fn back_in_field(&mut self, project: &Path, pane: u32, words: &str) {
+        let field = self.field_of(project, pane);
+        let held = field.text().to_string();
+        let all = if held.is_empty() { words.to_string() } else { format!("{words}\n{held}") };
+        field.set_text(&all);
+        self.settle();
+    }
+
+    /// What its agent took that its conversation shows by now is no longer
+    /// shown after it. What the conversation has from the person since then
+    /// is these, in their order: an app may keep a command in other words.
+    pub(super) fn landed(&mut self, project: &Path, pane: u32) {
+        let Some(items) = self.conversations.get(&(project.to_path_buf(), pane)).cloned() else {
+            return;
+        };
+        if let Some(view) = self.pane_view_mut(project, pane) {
+            let shown = shown(&items, view.landed.first().map(|m| m.at));
+            view.landed.drain(..shown.min(view.landed.len()));
+        }
+    }
+}
+
+/// How many messages of the person's a conversation has since `from`. The
+/// app's clock may be a little before weftd's.
+fn shown(items: &[Item], from: Option<i64>) -> usize {
+    let Some(from) = from else { return 0 };
+    let since = |i: &&Item| i.kind == Kind::Person && i.at.is_none_or(|at| at >= from - 2_000);
+    items.iter().filter(since).count()
+}

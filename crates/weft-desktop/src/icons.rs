@@ -1,0 +1,55 @@
+//! The signs buttons carry, each drawn in the ink it is given.
+
+use crate::gpui::{Element, svg_el};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Play,
+    Add,
+    Close,
+    Edit,
+    Bin,
+    Inbox,
+    Running,
+    Terminal,
+    Layout,
+}
+
+impl Icon {
+    /// The side of the box it is drawn in, and what is drawn.
+    fn drawn(self) -> (u32, &'static str) {
+        let path = match self {
+            Icon::Play => r#"<path d="M5 3.5v9l7-4.5z" fill="INK"/>"#,
+            Icon::Add => r#"<path d="M8 3v10M3 8h10"/>"#,
+            Icon::Close => r#"<path d="M4 4l8 8M12 4l-8 8"/>"#,
+            Icon::Edit => {
+                r#"<path d="M3 13l.7-2.9L10.6 3.2a1.2 1.2 0 0 1 1.7 0l.5.5a1.2 1.2 0 0 1 0 1.7L5.9 12.3z"/>"#
+            }
+            Icon::Bin => r#"<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>"#,
+            Icon::Inbox => {
+                r#"<path d="M2.5 9l2-5.5h7l2 5.5v3.5h-11zM2.5 9h3.2c.3 1 1.2 1.6 2.3 1.6S10 10 10.3 9h3.2"/>"#
+            }
+            Icon::Running => {
+                return (
+                    18,
+                    r#"<circle cx="9" cy="9" r="7.5"/><rect x="6" y="6" width="6" height="6" rx="1" fill="INK" stroke="none"/>"#,
+                );
+            }
+            Icon::Terminal => {
+                r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10.5h3"/>"#
+            }
+            Icon::Layout => {
+                r#"<rect x="1.5" y="1.5" width="13" height="13" rx="2"/><path d="M8 1.5v13M1.5 8h13"/>"#
+            }
+        };
+        (16, path)
+    }
+}
+
+pub fn icon(which: Icon, ink: &str) -> Element {
+    let (side, drawn) = which.drawn();
+    let head = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}" viewBox="0 0 {side} {side}" fill="none" stroke="{ink}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">"#
+    );
+    svg_el(format!("{head}{}</svg>", drawn.replace("INK", ink))).w(side).h(side).shrink_0()
+}

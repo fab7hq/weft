@@ -38,6 +38,7 @@ fn field(app: &mut WeftDesktopApp, which: Focus) -> Option<&mut TextField> {
     match which {
         Focus::Search => Some(&mut app.search),
         Focus::Message => Some(app.message_field()),
+        Focus::Request(part) => app.request_field(part),
         Focus::Ask => app.ask_draft_mut(),
         Focus::Setting => app.setting_field_mut(),
         Focus::SealWords => app.seal_words_mut(),
@@ -892,12 +893,13 @@ impl GpuiDesktopView {
                 _ => {}
             },
             // Escape leaves the field.
-            Outcome::Leave => guard.app.focus = Focus::Terminal,
+            Outcome::Leave => {
+                guard.app.focus = Focus::Terminal;
+                guard.app.settle();
+            }
             Outcome::Changed | Outcome::Nothing => {}
         }
-        if which == Focus::Message {
-            guard.app.message_changed();
-        }
+        guard.app.typed();
         cx.notify();
         true
     }
@@ -2103,9 +2105,7 @@ impl EntityInputHandler for GpuiDesktopView {
                 None if f.marked.is_some() => f.replace(None, text, false),
                 None => f.type_text(text),
             }
-            if guard.app.focus == Focus::Message {
-                guard.app.message_changed();
-            }
+            guard.app.typed();
         }
         cx.notify();
     }

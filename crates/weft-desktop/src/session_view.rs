@@ -1,0 +1,784 @@
+//! An agent that runs with no terminal: what its conversation ends with, and
+//! the foot under the panes. The foot is its Eval line and message field, its
+//! app's own terminal in place of both, or Resume.
+
+use std::path::Path;
+
+use weft_core::eval_line::EvalLine;
+use weft_core::queue::{Message, State};
+use weft_core::session::{Named, Runs, Session, What};
+use weft_core::words::{fill, say, word};
+
+use crate::action::{Focus, FootMenu, PaneAct, SessionAct};
+use crate::gpui::{Element, div, input_el, palette, span, terminal_el, textarea_el};
+use crate::icons::{Icon, icon};
+use crate::request::{Answering, Need, chooses};
+use crate::ui::{Size, Tone, button};
+
+/// The width a conversation and what is under it keep to.
+pub const COLUMN: f32 = 740.0;
+
+pub struct Foot<'a> {
+    pub project: &'a Path,
+    /// What the project is called.
+    pub name: &'a str,
+    pub session: &'a Session,
+    /// Whether the machine is heard from: what is known is of before else.
+    pub connected: bool,
+    pub draft: &'a str,
+    pub typing: bool,
+    /// The files the field's `@` word lists.
+    pub files: Option<Element>,
+    pub menu: Option<FootMenu>,
+    pub width: f32,
+    pub split: bool,
+    pub now: i64,
+    pub zone: i64,
+}
+
+impl Foot<'_> {
+    fn does(&self, act: SessionAct) -> PaneAct {
+        session_act(self.project, self.session.pane, act)
+    }
+}
+
+pub fn session_act(project: &Path, pane: u32, act: SessionAct) -> PaneAct {
+    PaneAct::Session { project: project.to_path_buf(), pane, act }
+}
+
+/// A button whose sign says it: its name is for a screen reader and under
+/// the pointer. One that is off is faint, and does nothing.
+fn sign(which: Icon, name: &str, act: Option<PaneAct>) -> Element {
+    let ink = if act.is_some() { palette::TEXT } else { palette::DIM };
+    let el = div()
+        .layer(name)
+        .role("button")
+        .aria_label(name)
+        .w(34)
+        .h(34)
+        .shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .bg(palette::SURFACE)
+        .border(palette::LINE)
+        .child(icon(which, ink));
+    match act {
+        Some(act) => el.on_click(act),
+        None => el.style("opacity", "0.45"),
+    }
+}
+
+/// A button that starts work, 42 by 34 px: ▶, or the circle that runs with
+/// the square that stops it.
+fn key(which: Icon, name: &str, (ink, bg, line): (&str, &str, &str)) -> Element {
+    div()
+        .layer(name)
+        .role("button")
+        .aria_label(name)
+        .w(42)
+        .h(34)
+        .shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .bg(bg)
+        .border(line)
+        .child(icon(which, ink))
+}
+
+fn running(name: &str, act: PaneAct) -> Element {
+    key(Icon::Running, name, (palette::TEAL, palette::TEAL_BG, palette::TEAL)).on_click(act)
+}
+
+fn off_unless(el: Element, act: Option<PaneAct>) -> Element {
+    match act {
+        Some(act) => el.on_click(act),
+        None => el.style("opacity", "0.45"),
+    }
+}
+
+/// A row as wide as the conversation, in the middle of the pane.
+fn column(child: Element) -> Element {
+    div()
+        .self_stretch()
+        .shrink_0()
+        .flex_col()
+        .items_center()
+        .pad(0, 12)
+        .bg(palette::SURFACE_ALT)
+        .child(child.self_stretch().style("max-width", format!("{COLUMN}px")))
+}
+
+/// What sits under the panes for the agent in front.
+pub fn render_foot(f: Foot) -> Option<Element> {
+    let s = f.session;
+    Some(match s.runs {
+        Runs::Ended | Runs::Closed => resume(&f),
+        Runs::Opening | Runs::Terminal => terminal(&f),
+        // Its app asks before anything else can be said to it.
+        Runs::Untrusted => return None,
+        _ if s.signed_out => return None,
+        Runs::Starting | Runs::Headless => {
+            let foot = div()
+                .layer("session foot")
+                .self_stretch()
+                .shrink_0()
+                .flex_col()
+                .style("position", "relative")
+                .bg(palette::SURFACE_ALT)
+                .border_top(palette::LINE);
+            let line = (s.hooks_to_review == 0).then(|| eval_line(&f));
+            let foot = foot.children(line).child(composer(&f));
+            match f.menu {
+                Some(FootMenu::Inbox) => foot.child(inbox(&f)),
+                _ => foot,
+            }
+        }
+    })
+}
+
+/// A session that does not run: Resume, and nothing else.
+fn resume(f: &Foot) -> Element {
+    div()
+        .layer("resume foot")
+        .self_stretch()
+        .shrink_0()
+        .flex_row()
+        .justify_center()
+        .pad(14, 12)
+        .bg(palette::SURFACE_ALT)
+        .border_top(palette::LINE)
+        .child(
+            button(
+                "btn Resume",
+                word("session.resume"),
+                f.does(SessionAct::Resume),
+                Tone::Primary,
+                Size::Sheet,
+            )
+            .style("min-width", "140px")
+            .style("text-align", "center"),
+        )
+}
+
+/// The app's own terminal on the session, in place of the line and the field.
+fn terminal(f: &Foot) -> Element {
+    div()
+        .layer("agent terminal")
+        .self_stretch()
+        .shrink_0()
+        .h(if f.split { 270 } else { 292 })
+        .flex_col()
+        .bg(palette::TERMINAL_BG)
+        .border_top(palette::LINE_HOVER)
+        .child(
+            div()
+                .layer("terminal head")
+                .self_stretch()
+                .shrink_0()
+                .h(30)
+                .flex_row()
+                .items_center()
+                .gap(14)
+                .pad(0, 14)
+                .bg(palette::SURFACE_ALT)
+                .border_bottom(palette::LINE)
+                .font_size(12)
+                .child(span(f.session.harness.clone()))
+                .child(span(f.name).font_mono().font_size(11).color(palette::DIM)),
+        )
+        .child(
+            div()
+                .layer("terminal at rest")
+                .self_stretch()
+                .flex_1()
+                .flex_col()
+                .pad(10, 14)
+                .style("min-height", "0")
+                .style("overflow", "hidden")
+                .child(
+                    terminal_el(f.project, f.session.pane)
+                        .layer("terminal")
+                        .self_stretch()
+                        .flex_1(),
+                ),
+        )
+}
+
+/// What the line of a session's Eval says, and what it opens and starts.
+fn eval_line(f: &Foot) -> Element {
+    let s = f.session;
+    let line = s.eval.as_ref().filter(|_| f.connected);
+    let said = line
+        .map_or_else(|| word("evline.unknown").to_string(), |l| l.said(&s.harness, f.now, f.zone));
+    let mut text = div()
+        .layer("eval line said")
+        .flex_1()
+        .flex_row()
+        .items_baseline()
+        .gap(10)
+        .style("min-width", "0")
+        .font_size(13)
+        .child(span(word("evline.eval")).shrink_0().font_weight(500).color(palette::TEXT))
+        .child(
+            span(said)
+                .layer("eval line state")
+                .color(palette::MUTED)
+                .style("white-space", "nowrap")
+                .style("overflow", "hidden")
+                .style("text-overflow", "ellipsis"),
+        );
+    if let Some(eval) = line.and_then(EvalLine::eval) {
+        text = text
+            .child(span("›").shrink_0().color(palette::BLUE_BORDER))
+            .on_click(f.does(SessionAct::OpenEval(eval.to_string())));
+    }
+    let start = match line {
+        Some(EvalLine::Reading { eval, .. }) => {
+            running(word("evline.stop"), f.does(SessionAct::StopEval(eval.clone())))
+        }
+        _ => {
+            let act = line.filter(|l| l.ready()).map(|_| f.does(SessionAct::Eval));
+            let ink = (palette::BLUE_BORDER, palette::SURFACE_ALT, palette::LINE);
+            off_unless(key(Icon::Play, word("evline.eval"), ink), act)
+        }
+    };
+    let row = div()
+        .layer("eval line")
+        .flex_row()
+        .items_center()
+        .gap(12)
+        .style("padding", "10px 6px 4px 1px")
+        .child(inbox_button(f))
+        .child(text)
+        .child(start);
+    column(row)
+}
+
+fn inbox_button(f: &Foot) -> Element {
+    let n = f.session.inbox.len();
+    let (ink, line, bg) = match n {
+        0 => (palette::MUTED, palette::LINE, palette::SURFACE),
+        _ => (palette::AMBER, palette::AMBER_BORDER, palette::AMBER_BG),
+    };
+    let el = div()
+        .layer("inbox button")
+        .role("button")
+        .aria_label(
+            format!(
+                "{} {}",
+                word("inbox.title"),
+                if n > 0 { n.to_string() } else { String::new() }
+            )
+            .trim(),
+        )
+        .on_click(f.does(SessionAct::Menu(FootMenu::Inbox)))
+        .style("position", "relative")
+        .w(34)
+        .h(34)
+        .shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .bg(bg)
+        .border(line)
+        .child(icon(Icon::Inbox, ink));
+    if n == 0 {
+        return el;
+    }
+    el.child(
+        div()
+            .layer("inbox count")
+            .style("position", "absolute")
+            .style("top", "-6px")
+            .style("right", "-6px")
+            .pad(1, 5)
+            .bg(palette::AMBER)
+            .border(palette::AMBER)
+            .font_mono()
+            .font_size(10)
+            .font_weight(600)
+            .color(palette::CANVAS)
+            .text(n.to_string()),
+    )
+}
+
+/// What an id of the app's is called.
+fn called<'a>(all: &'a [Named], id: &'a str) -> &'a str {
+    all.iter().find(|n| n.id == id).map_or(id, |n| n.name.as_str())
+}
+
+/// The message field: one box with a file, the words, the model with its
+/// effort, and one button. One line at rest; the words take the width once
+/// they need it, and always in a narrow pane.
+fn composer(f: &Foot) -> Element {
+    let s = f.session;
+    let to = format!("{} · {}", f.name, s.harness);
+    let pick = |menu: FootMenu, list: &[Named], said: &str, name: &str, ink: &str| {
+        let open = f.menu == Some(menu);
+        let el = div()
+            .layer(name)
+            .aria_label(name)
+            .h(34)
+            .flex_row()
+            .items_center()
+            .pad(0, 7)
+            .font_size(13)
+            .color(if open { palette::BLUE_BORDER } else { ink })
+            .style("white-space", "nowrap")
+            .style("overflow", "hidden")
+            .style("text-overflow", "ellipsis")
+            .text(said.to_string());
+        let el = if open { el.bg(palette::SELECTED_BG) } else { el };
+        // An app that says no list has its model by name, not to be changed.
+        match list.is_empty() || !f.connected {
+            true => el,
+            false => el.role("button").on_click(f.does(SessionAct::Menu(menu))),
+        }
+    };
+    let model = called(&s.models, &s.model);
+    let effort = s.effort.as_deref().filter(|_| !s.efforts.is_empty());
+    let effort = effort.map(|e| called(&s.efforts, e));
+    let picks = div()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .style("min-width", "0")
+        .style("max-width", "300px")
+        .style("overflow", "hidden")
+        .style("padding-right", "6px")
+        .children((!model.is_empty()).then(|| {
+            pick(FootMenu::Models, &s.models, model, word("composer.model"), palette::TEXT)
+        }))
+        .children(effort.map(|e| {
+            pick(FootMenu::Efforts, &s.efforts, e, word("composer.effort"), palette::MUTED)
+                .shrink_0()
+        }));
+
+    let works = s.turn == Some(true) && !s.needs_you();
+    let send = match works && f.draft.trim().is_empty() && f.connected {
+        true => running(word("session.stop_turn"), f.does(SessionAct::Stop)),
+        false => {
+            let ink = (palette::CANVAS, palette::BLUE, palette::BLUE_BORDER);
+            let act = f.connected.then_some(PaneAct::SendMessage);
+            off_unless(key(Icon::Play, word("composer.send"), ink), act)
+        }
+    };
+    let add = div()
+        .layer("attach a file")
+        .role("button")
+        .aria_label(word("desktop.attach"))
+        .on_click(PaneAct::AttachFile)
+        .w(34)
+        .h(34)
+        .shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .child(icon(Icon::Add, palette::TEXT));
+
+    // At about 7.6 px a letter, whether the words fit beside the rest.
+    let letters = |t: &str| t.chars().count() as f32 * 7.6;
+    let beside = f.width.min(COLUMN + 24.0) - 24.0 - 34.0 - 42.0 - 60.0;
+    let room = beside - letters(model).min(230.0) - letters(effort.unwrap_or_default());
+    let tall = room < 260.0 || f.draft.contains('\n') || letters(f.draft) > room;
+    let field = input_el(Focus::Message)
+        .self_stretch()
+        .placeholder(fill("composer.placeholder", &[("to", &to)]))
+        .font_size(14)
+        .style("line-height", "20px")
+        .color(palette::TEXT)
+        .text(f.draft.to_string());
+
+    let mut body = div()
+        .layer("composer")
+        .style("position", "relative")
+        .flex_col()
+        .pad(5, 5)
+        .bg(palette::SURFACE)
+        .border(if f.typing { palette::BLUE_BORDER } else { palette::LINE_HOVER })
+        .panel_corners();
+    let row = div().self_stretch().flex_row().items_center().gap(4).child(add);
+    body = if tall {
+        let words = div().self_stretch().flex_col().style("padding", "7px 9px 8px");
+        body.child(words.child(field)).child(row.child(div().flex_1()).child(picks).child(send))
+    } else {
+        let words = div().flex_1().flex_col().style("min-width", "0").pad(0, 6);
+        body.child(row.child(words.child(field)).child(picks.shrink_0()).child(send))
+    };
+    body = body.children(f.files.clone());
+    body = match f.menu {
+        Some(FootMenu::Models) => body.child(picking(f, FootMenu::Models, model)),
+        Some(FootMenu::Efforts) => body.child(picking(f, FootMenu::Efforts, model)),
+        _ => body,
+    };
+    column(div().flex_col().style("padding", "6px 0 14px").child(body))
+}
+
+/// The app's own list of models, or of the model's efforts, over the field.
+fn picking(f: &Foot, menu: FootMenu, model: &str) -> Element {
+    let s = f.session;
+    let (head, list, now, wide) = match menu {
+        FootMenu::Efforts => {
+            (fill("composer.efforts", &[("model", model)]), &s.efforts, s.effort.as_deref(), 200)
+        }
+        _ => (say("composer.models", &s.harness), &s.models, Some(s.model.as_str()), 260),
+    };
+    let at = list.iter().position(|n| Some(n.id.as_str()) == now);
+    let rows = list.iter().enumerate().map(|(i, n)| {
+        let act = match menu {
+            FootMenu::Efforts => SessionAct::Effort(n.id.clone()),
+            _ => SessionAct::Model(n.id.clone()),
+        };
+        let row = div()
+            .layer(format!("pick {}", n.name))
+            .on_click(f.does(act))
+            .self_stretch()
+            .shrink_0()
+            .pad(8, 12)
+            .font_size(14)
+            .text(n.name.clone());
+        if at == Some(i) { row.bg(palette::SELECTED_BG).color(palette::BLUE_BORDER) } else { row }
+    });
+    let list = div()
+        .layer("pick list")
+        .w(wide)
+        .flex_col()
+        .bg(palette::SURFACE)
+        .border(palette::BLUE_BORDER)
+        .panel_corners()
+        .style("max-height", "320px")
+        .style("overflow-y", "auto")
+        .shows(at.map_or(0, |at| at + 1))
+        .child(
+            div()
+                .shrink_0()
+                .pad(8, 12)
+                .font_mono()
+                .font_size(11)
+                .font_weight(600)
+                .color(palette::DIM)
+                .text(head.to_uppercase()),
+        )
+        .children(rows);
+    div()
+        .style("position", "absolute")
+        .style("bottom", "100%")
+        .style("right", "0px")
+        .style("padding-bottom", "8px")
+        .child(list)
+}
+
+/// What did not reach the session, as mail: why, when, and what to do with
+/// each.
+fn inbox(f: &Foot) -> Element {
+    let s = f.session;
+    let head = div()
+        .self_stretch()
+        .h(42)
+        .shrink_0()
+        .flex_row()
+        .items_center()
+        .gap(10)
+        .style("padding", "0 8px 0 14px")
+        .font_size(14)
+        .child(span(word("inbox.title")).font_weight(600))
+        .child(span(s.inbox.len().to_string()).color(palette::MUTED))
+        .child(div().flex_1())
+        .child(
+            sign(Icon::Close, word("act.close"), Some(f.does(SessionAct::Menu(FootMenu::Inbox))))
+                .layer("close inbox"),
+        );
+    let list = div()
+        .layer("inbox")
+        .self_stretch()
+        .flex_col()
+        .bg(palette::SURFACE_ALT)
+        .border(palette::BLUE_BORDER)
+        .panel_corners()
+        .style("max-height", "360px")
+        .style("overflow-y", "auto")
+        .child(head)
+        .children(s.inbox.iter().map(|m| mail(f, m)));
+    div()
+        .style("position", "absolute")
+        .style("bottom", "100%")
+        .style("left", "0px")
+        .style("right", "0px")
+        .style("padding-bottom", "2px")
+        .flex_col()
+        .items_center()
+        .pad(0, 12)
+        .child(
+            div().self_stretch().flex_col().style("max-width", format!("{COLUMN}px")).child(list),
+        )
+}
+
+fn mail(f: &Foot, m: &Message) -> Element {
+    let unconfirmed = m.state == State::Unconfirmed;
+    let (mark, ink, state, why, send) = match unconfirmed {
+        true => {
+            ("?", palette::AMBER, "inbox.unconfirmed", "inbox.unconfirmed_why", "inbox.send_again")
+        }
+        false => ("■", palette::MUTED, "inbox.not_sent", "inbox.not_sent_why", "inbox.send_now"),
+    };
+    // One sent now goes only where there is a session to take it.
+    let takes = f.connected && f.session.runs == Runs::Headless;
+    let act = |act: &'static str| f.does(SessionAct::Inbox { id: m.id.clone(), act });
+    div()
+        .layer("inbox message")
+        .self_stretch()
+        .shrink_0()
+        .flex_row()
+        .items_center()
+        .gap(12)
+        .pad(10, 14)
+        .border_top(palette::LINE)
+        .font_size(13)
+        .child(span(mark).w(14).shrink_0().font_size(11).color(ink))
+        .child(
+            div()
+                .flex_1()
+                .flex_col()
+                .style("min-width", "0")
+                .child(
+                    div()
+                        .font_weight(500)
+                        .style("white-space", "nowrap")
+                        .style("overflow", "hidden")
+                        .style("text-overflow", "ellipsis")
+                        .text(m.text.lines().next().unwrap_or_default().to_string()),
+                )
+                .child(div().font_size(12).color(palette::MUTED).text(format!(
+                    "{} · {}",
+                    word(state),
+                    say(why, &f.session.harness)
+                ))),
+        )
+        .child(
+            span(crate::tree_view::clock(m.at, f.zone))
+                .shrink_0()
+                .font_size(12)
+                .color(palette::DIM),
+        )
+        .child(
+            div()
+                .shrink_0()
+                .flex_row()
+                .gap(6)
+                .child(sign(Icon::Play, word(send), takes.then(|| act("send"))))
+                .child(sign(Icon::Edit, word("inbox.edit"), f.connected.then(|| act("edit"))))
+                .child(sign(Icon::Bin, word("inbox.delete"), f.connected.then(|| act("delete")))),
+        )
+}
+
+/// What an agent needs of the person, as the last thing in its conversation:
+/// amber says it waits.
+pub fn render_request(
+    project: &Path,
+    name: &str,
+    s: &Session,
+    a: &Answering,
+    focus: Focus,
+) -> Option<Element> {
+    if a.closed {
+        return None;
+    }
+    let act = |act| session_act(project, s.pane, act);
+    let h = &s.harness;
+    let ask = s.asks.iter().find(|ask| a.need == Need::Ask(ask.id));
+    let line = |t: String| div().font_size(14).style("line-height", "21px").text(t);
+    let (title, mut body) = match a.need {
+        Need::Trust => (say("request.trust", h), vec![line(say("request.in_terminal", h))]),
+        Need::SignedOut => {
+            (say("request.signed_out", h), vec![line(word("request.sign_in").into())])
+        }
+        Need::Hooks(n) => {
+            let key = if n == 1 { "request.hooks_one" } else { "request.hooks" };
+            let title = fill(key, &[("harness", h), ("n", &n.to_string())]);
+            (title, vec![line(say("request.in_terminal", h))])
+        }
+        Need::Ask(_) => match &ask?.what {
+            What::Permission { command: Some(command), .. } => {
+                let title = fill("request.run", &[("harness", h), ("project", name)]);
+                (title, vec![code(command)])
+            }
+            What::Permission { tool, input, .. } => {
+                let with = [("harness", h.as_str()), ("tool", tool), ("project", name)];
+                (fill("request.use", &with), vec![code(&input_said(input))])
+            }
+            What::Questions { questions } => match questions.as_slice() {
+                [q] => (fill("request.asks", &[("harness", h), ("question", &q.text)]), Vec::new()),
+                all => {
+                    let n = all.len().to_string();
+                    (fill("request.asks_many", &[("harness", h), ("n", &n)]), Vec::new())
+                }
+            },
+        },
+    };
+    for (part, c) in ask.iter().flat_map(|ask| chooses(ask, h)).enumerate() {
+        body.extend(c.text.clone().map(|t| line(t).font_weight(500)));
+        if !c.options.is_empty() {
+            let picked = &a.picked[part];
+            let rows = c.options.iter().enumerate().map(|(o, (label, about))| {
+                let choose = act(SessionAct::Choose { part, option: o, many: c.many });
+                option(label, about, (picked.contains(&o), c.many)).on_click(choose)
+            });
+            body.push(crate::ui::row_list(rows.collect()).layer("request options").panel_corners());
+        }
+        let typing = focus == Focus::Request(part);
+        body.push(
+            textarea_el(Focus::Request(part))
+                .layer("request own")
+                .self_stretch()
+                .pad(9, 12)
+                .bg(palette::SURFACE)
+                .border(if typing { palette::BLUE_BORDER } else { palette::LINE })
+                .placeholder(c.own)
+                .font_size(13)
+                .color(palette::TEXT)
+                .text(a.own[part].text().to_string()),
+        );
+    }
+    let ready = ask.is_none() || a.answer(s).is_some();
+    let close = button(
+        "btn Close request",
+        word("act.close"),
+        act(SessionAct::Close),
+        Tone::Plain,
+        Size::Sheet,
+    );
+    let mut go = button(
+        "btn Proceed",
+        word("request.proceed"),
+        act(SessionAct::Proceed),
+        Tone::Primary,
+        Size::Sheet,
+    );
+    if !ready {
+        go.action = None;
+        go = go.style("opacity", "0.45");
+    }
+    let head = div()
+        .self_stretch()
+        .pad(9, 14)
+        .bg(palette::AMBER_BG)
+        .font_size(13)
+        .color(palette::AMBER)
+        .text(title);
+    let acts = div().self_stretch().flex_row().gap(10).justify_end().child(close).child(go);
+    Some(
+        div()
+            .layer("request")
+            .self_stretch()
+            .shrink_0()
+            .flex_col()
+            .bg(palette::SURFACE_ALT)
+            .border(palette::AMBER_BORDER)
+            .panel_corners()
+            .style("overflow", "hidden")
+            .child(head)
+            .child(div().self_stretch().flex_col().gap(10).pad(12, 14).children(body).child(acts)),
+    )
+}
+
+fn code(text: &str) -> Element {
+    div()
+        .layer("request command")
+        .self_stretch()
+        .pad(8, 10)
+        .bg(palette::TERMINAL_BG)
+        .border(palette::LINE)
+        .font_mono()
+        .font_size(12)
+        .style("line-height", "18px")
+        .style("white-space", "pre-wrap")
+        .style("max-height", "240px")
+        .style("overflow-y", "auto")
+        .text(text.to_string())
+}
+
+/// What a tool was given: the words of it, without the braces.
+fn input_said(input: &serde_json::Value) -> String {
+    let said = |v: &serde_json::Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+    match input.as_object() {
+        Some(all) => {
+            all.iter().map(|(k, v)| format!("{k}: {}", said(v))).collect::<Vec<_>>().join("\n")
+        }
+        None => said(input),
+    }
+}
+
+/// One option to pick: a circle, or a square where many may be.
+fn option(label: &str, about: &str, (on, many): (bool, bool)) -> Element {
+    let line = if on { palette::BLUE_BORDER } else { palette::LINE_HOVER };
+    let mut mark = div()
+        .w(14)
+        .h(14)
+        .shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .border(line)
+        .style("border-radius", if many { "2px" } else { "7px" });
+    if on {
+        let dot = div().w(6).h(6).bg(palette::BLUE_BORDER);
+        mark = mark.child(dot.style("border-radius", if many { "1px" } else { "3px" }));
+    }
+    let mut said = div()
+        .flex_1()
+        .flex_col()
+        .style("min-width", "0")
+        .child(div().font_size(14).font_weight(500).text(label.to_string()));
+    if !about.is_empty() {
+        said = said.child(div().font_size(12).color(palette::MUTED).text(about.to_string()));
+    }
+    let row = div()
+        .layer(format!("option {label}"))
+        .self_stretch()
+        .flex_row()
+        .items_center()
+        .gap(12)
+        .pad(8, 12)
+        .child(mark)
+        .child(said);
+    if on { row.bg(palette::SELECTED_BG) } else { row }
+}
+
+/// What ended before the turn did, or a turn that ended on an error.
+pub fn render_stopped(s: &Session, zone: i64) -> Option<Element> {
+    let (title, what) = match s.stopped {
+        Some(at) => {
+            let at = crate::tree_view::clock(at, zone);
+            let what = fill("session.stopped_what", &[("at", &at)]);
+            (say("session.stopped_turn", &s.harness), what)
+        }
+        None => (say("session.failed_turn", &s.harness), s.error.clone()?),
+    };
+    Some(
+        div()
+            .layer("agent stopped")
+            .self_stretch()
+            .shrink_0()
+            .flex_col()
+            .style("position", "relative")
+            .style("padding", "8px 8px 8px 14px")
+            .bg(palette::SURFACE_ALT)
+            .border(palette::LINE)
+            .font_size(13)
+            .child(crate::gpui::edge_bar("left", 2, palette::RED))
+            .child(div().text(title))
+            .child(div().font_size(12).color(palette::MUTED).text(what)),
+    )
+}
+
+/// The terminal button, beside the layout's.
+pub fn terminal_button(project: &Path, s: &Session, connected: bool) -> Element {
+    let open = matches!(s.runs, Runs::Opening | Runs::Terminal);
+    // It opens and closes only while no turn runs.
+    let may = s.may_open() || (s.runs == Runs::Terminal && s.turn != Some(true));
+    let act = (connected && may).then(|| session_act(project, s.pane, SessionAct::Terminal));
+    let el = sign(Icon::Terminal, word("web.view.terminal"), act).layer("terminal button");
+    if open { el.bg(palette::SELECTED_BG).border(palette::BLUE_BORDER) } else { el }
+}

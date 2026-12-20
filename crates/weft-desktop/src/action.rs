@@ -19,12 +19,14 @@ pub enum Action {
 /// Where the keyboard goes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Focus {
-    /// The agent in front's terminal.
+    /// The terminal of the agent in front, when one shows; else nothing here.
     #[default]
     Terminal,
     Search,
     /// The agent in front's message field.
     Message,
+    /// The person's own words for one part of what the agent in front asks.
+    Request(usize),
     /// The open Ask's field.
     Ask,
     /// A setting typed in Settings (a role's model).
@@ -436,6 +438,12 @@ pub enum PaneAct {
         pane: u32,
     },
     SendMessage,
+    /// Something for an agent that runs with no terminal.
+    Session {
+        project: PathBuf,
+        pane: u32,
+        act: SessionAct,
+    },
     /// The `@` word in the message field, as this file.
     PickFile(String),
     /// The file list's next (`1`) or previous (`-1`) file.
@@ -445,6 +453,48 @@ pub enum PaneAct {
     /// The system's file picker, for any file: the one picked goes in at the
     /// caret as `@path`.
     AttachFile,
+}
+
+/// What opens over the foot of the agent in front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FootMenu {
+    Inbox,
+    Models,
+    Efforts,
+}
+
+/// What a session's conversation and its foot ask.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionAct {
+    /// One of the foot's lists opened, or closed again.
+    Menu(FootMenu),
+    Model(String),
+    Effort(String),
+    /// End the turn that runs.
+    Stop,
+    /// `send`, `edit` or `delete` a message in the inbox.
+    Inbox {
+        id: String,
+        act: &'static str,
+    },
+    /// Pick an option of one part of what it asks. Nothing is sent.
+    Choose {
+        part: usize,
+        option: usize,
+        many: bool,
+    },
+    /// What it needs is put away: it still waits.
+    Close,
+    /// Answer it as chosen, or open the terminal its app asks in.
+    Proceed,
+    /// Its app's own terminal, opened or closed.
+    Terminal,
+    Resume,
+    End,
+    /// The Eval dialog on what it did.
+    Eval,
+    StopEval(String),
+    OpenEval(String),
 }
 
 /// A file an agent pointed at, and the viewer showing one, by its id.

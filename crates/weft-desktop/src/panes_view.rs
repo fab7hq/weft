@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use weft_core::conversation::{Item, Kind};
+use weft_core::session::Session;
 use weft_core::sessions::State;
 use weft_core::state::{PaneViewMode, SavedPaneTab, SavedPanesLayout, SavedTabGroup, SplitLayout};
 use weft_core::turns::{self, Turn};
@@ -14,6 +15,8 @@ use weft_core::words;
 use crate::action::{Focus, PaneAct};
 use crate::daemon::ProjectClient;
 use crate::gpui::{Element, div, edge_bar, img_el, input_el, palette, span, svg_el, terminal_el};
+use crate::icons::{Icon, icon};
+use crate::session_view::{Foot, render_foot, render_request, render_stopped, terminal_button};
 
 /// Where a dragged tab is dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,6 +235,10 @@ pub struct PanesProps<'a> {
     pub layout_menu_pane: Option<usize>,
     pub conversations: &'a HashMap<(PathBuf, u32), Vec<Item>>,
     pub unfolded_steps: &'a HashSet<(PathBuf, u32, usize)>,
+    /// What the window holds of each agent that runs with no terminal.
+    pub talks: &'a HashMap<(PathBuf, u32), crate::app::session::Talk>,
+    pub foot_menu: Option<crate::action::FootMenu>,
+    pub focus: Focus,
     pub message_draft: &'a str,
     /// The message field has the keyboard.
     pub typing: bool,
@@ -394,6 +401,22 @@ pub fn render_panes_workspace(props: &PanesProps) -> Element {
     // The docked Ask, or the focused pane's message row while its agent runs.
     if let Some(dock) = &props.dock {
         container = container.child(dock.clone());
+    } else if let Some((client, s)) = focused_agent(props, focused_idx) {
+        let files = props.file_matches.as_ref().map(|(found, chosen)| file_list(found, *chosen));
+        container = container.children(render_foot(Foot {
+            project: &client.root,
+            name: &client.name,
+            session: s,
+            connected: client.is_connected(),
+            draft: props.message_draft,
+            typing: props.typing,
+            files,
+            menu: props.foot_menu,
+            width: props.width,
+            split,
+            now: crate::tree_view::now_millis(),
+            zone: client.zone,
+        }));
     } else if let Some(group) = props.panes.groups.get(focused_idx)
         && let Some(active_tab) =
             group.tabs.get(group.active_tab.min(group.tabs.len().saturating_sub(1)))
@@ -409,6 +432,23 @@ pub fn render_panes_workspace(props: &PanesProps) -> Element {
     }
 
     container
+}
+
+/// The session of a tab's agent, when it runs with no terminal.
+fn agent_of<'a>(
+    props: &PanesProps<'a>,
+    tab: &SavedPaneTab,
+) -> Option<(&'a ProjectClient, &'a Session)> {
+    let client = props.clients.iter().find(|c| c.root == tab.project)?;
+    Some((client, client.agent(tab.pane)?))
+}
+
+fn focused_agent<'a>(
+    props: &PanesProps<'a>,
+    group: usize,
+) -> Option<(&'a ProjectClient, &'a Session)> {
+    let group = props.panes.groups.get(group)?;
+    agent_of(props, group.tabs.get(group.active_tab.min(group.tabs.len().saturating_sub(1)))?)
 }
 
 /// What a tab shows: the agent's status shape when it is not plainly
@@ -439,8 +479,32 @@ fn tab_label(
     }
 }
 
-/// The view switch and the layout button, for the focused pane.
-fn render_view_controls(g_idx: usize, active_idx: usize, view: PaneViewMode) -> Vec<Element> {
+/// The focused pane's own controls: its agent's terminal, or for one in a
+/// terminal of its own the view switch, then the layout button.
+fn render_view_controls(
+    props: &PanesProps,
+    g_idx: usize,
+    active_idx: usize,
+    tab: Option<&SavedPaneTab>,
+) -> Vec<Element> {
+    let layout_btn = div()
+        .layer("layout button")
+        .role("button")
+        .aria_label(words::word("act.layout"))
+        .on_click(PaneAct::ToggleLayoutMenu(g_idx))
+        .h(34)
+        .flex_row()
+        .gap(6)
+        .pad(0, 8)
+        .items_center()
+        .bg(palette::SURFACE)
+        .border(palette::LINE)
+        .child(icon(Icon::Layout, palette::TEXT))
+        .child(span("▾").font_size(10).color(palette::MUTED));
+    if let Some((client, s)) = tab.and_then(|t| agent_of(props, t)) {
+        return vec![terminal_button(&client.root, s, client.is_connected()), layout_btn];
+    }
+    let view = tab.map(|t| t.view).unwrap_or(PaneViewMode::Terminal);
     let seg = |selected: bool, layer: &str, mode: PaneViewMode, word: &str| {
         let mut el = div()
             .layer(if selected { format!("{layer} selected") } else { layer.to_string() })
@@ -467,19 +531,6 @@ fn render_view_controls(g_idx: usize, active_idx: usize, view: PaneViewMode) -> 
     first = first.border_right(if term { palette::BLUE_BORDER } else { palette::LINE });
     let switch =
         div().layer("view switch").flex_row().border(palette::LINE).child(first).child(second);
-    let layout_btn = div()
-        .layer("layout button")
-        .role("button")
-        .aria_label(words::word("act.layout"))
-        .on_click(PaneAct::ToggleLayoutMenu(g_idx))
-        .flex_row()
-        .gap(6)
-        .pad(4, 8)
-        .items_center()
-        .bg(palette::SURFACE)
-        .border(palette::LINE)
-        .child(span("⊞").font_size(14).color(palette::TEXT))
-        .child(span("▾").font_size(10).color(palette::MUTED));
     vec![switch, layout_btn]
 }
 
@@ -488,7 +539,6 @@ fn render_view_controls(g_idx: usize, active_idx: usize, view: PaneViewMode) -> 
 fn render_split_toolbar(props: &PanesProps, g_idx: usize, group: &SavedTabGroup) -> Element {
     let active_idx = group.active_tab.min(group.tabs.len().saturating_sub(1));
     let tab = group.tabs.get(active_idx);
-    let view = tab.map(|t| t.view).unwrap_or(PaneViewMode::Terminal);
     let focused = tab
         .map(|t| tab_label(props, t))
         .map(|(label, _, turbo)| if turbo { format!("{label} ⚡") } else { label });
@@ -521,7 +571,7 @@ fn render_split_toolbar(props: &PanesProps, g_idx: usize, group: &SavedTabGroup)
                 .flex_row()
                 .gap(8)
                 .items_center()
-                .children(render_view_controls(g_idx, active_idx, view)),
+                .children(render_view_controls(props, g_idx, active_idx, tab)),
         )
 }
 
@@ -612,7 +662,6 @@ fn render_pane_group(
         .border_bottom(palette::LINE)
         .child(tabs);
     if !split {
-        let view = active_tab.map(|t| t.view).unwrap_or(PaneViewMode::Terminal);
         tab_strip = tab_strip.child(
             div()
                 .layer("view controls")
@@ -623,16 +672,18 @@ fn render_pane_group(
                 .pad(0, 12)
                 .items_center()
                 .border_left(palette::LINE)
-                .children(render_view_controls(g_idx, active_idx, view)),
+                .children(render_view_controls(props, g_idx, active_idx, active_tab)),
         );
     }
 
     let body = if let Some(tab) = active_tab {
         match tab.view {
-            PaneViewMode::Terminal => render_terminal_viewport(props, g_idx, tab, split),
-            PaneViewMode::Conversation => {
+            PaneViewMode::Terminal if agent_of(props, tab).is_none() => {
+                render_terminal_viewport(props, g_idx, tab, split)
+            }
+            _ => {
                 let width = pane_width(props, props.panes.groups.len());
-                with_file(props, tab, render_conversation_viewport(props, tab), width)
+                with_file(props, tab, render_conversation_viewport(props, g_idx, tab), width)
             }
         }
     } else {
@@ -928,10 +979,82 @@ fn to_end(project: &std::path::Path, pane: u32) -> Element {
         .text("↓")
 }
 
-fn render_conversation_viewport(props: &PanesProps, tab: &SavedPaneTab) -> Element {
+/// What stands in an agent's conversation besides what was said: each
+/// request answered, and each Eval of it, which opens.
+fn kept_of(props: &PanesProps, client: &ProjectClient, s: &Session) -> Vec<(i64, Element)> {
+    let talk = props.talks.get(&(client.root.clone(), s.pane));
+    let answered = talk.into_iter().flat_map(|t| &t.answered).map(|(at, said)| {
+        let note = div()
+            .layer("answered")
+            .self_stretch()
+            .flex_row()
+            .justify_center()
+            .font_mono()
+            .font_size(11)
+            .color(palette::DIM)
+            .text(said.clone());
+        (*at, note)
+    });
+    let evals =
+        client.work.record.evals.iter().filter(|e| {
+            e.of.as_ref().is_some_and(|of| s.unit.as_deref() == Some(of.unit.as_str()))
+        });
+    let evals = evals.enumerate().filter_map(|(n, e)| {
+        let (at, r) = (turns::millis(e.completed_at.as_deref()?)?, e.report?);
+        let found = weft_core::eval_line::found(
+            r.faults + r.against_decisions + r.earlier_open,
+            r.cannot_settle,
+        );
+        let clock = crate::tree_view::clock(at, client.zone);
+        let said = format!("{} {} · {clock} · {found} ›", words::word("evline.eval"), n + 1);
+        let open =
+            crate::action::SheetAct::EvalView { project: client.root.clone(), eval: e.id.clone() };
+        let link = div()
+            .layer(format!("eval {}", n + 1))
+            .on_click(open)
+            .self_stretch()
+            .font_size(13)
+            .color(palette::BLUE_BORDER)
+            .text(said);
+        Some((at, link))
+    });
+    let mut all: Vec<_> = answered.chain(evals).collect();
+    all.sort_by_key(|(at, _)| *at);
+    all
+}
+
+/// A message of the person's.
+fn person(text: &str, beside: &str) -> Element {
+    div()
+        .layer("msg you")
+        .self_stretch()
+        .style("position", "relative")
+        .flex_col()
+        .gap(4)
+        .style("padding", "12px 16px 12px 19px")
+        .bg(palette::SURFACE)
+        .border(palette::LINE)
+        .child(edge_bar("left", 3, palette::BLUE_BORDER))
+        .child(
+            div()
+                .self_stretch()
+                .flex_row()
+                .justify_between()
+                .font_mono()
+                .font_size(11)
+                .child(span("YOU").font_weight(600).color(palette::BLUE_BORDER))
+                .child(span(beside).color(palette::DIM)),
+        )
+        .child(div().font_size(14).style("line-height", "21px").text(text))
+}
+
+fn render_conversation_viewport(props: &PanesProps, g_idx: usize, tab: &SavedPaneTab) -> Element {
     let info = resolve_tab_info(props.clients, tab);
     let harness = info.as_ref().map(|i| i.harness.clone()).unwrap_or_default();
-    let needs_you = info.as_ref().is_some_and(|i| turns::needs_you(i.turn, i.asked));
+    let agent = agent_of(props, tab);
+    // An agent with no terminal asks in its conversation, not in a line of it.
+    let needs_you =
+        agent.is_none() && info.as_ref().is_some_and(|i| turns::needs_you(i.turn, i.asked));
     let zone = props.clients.iter().find(|c| c.root == tab.project).map_or(0, |c| c.zone);
 
     let has_items = props.conversations.contains_key(&(tab.project.clone(), tab.pane));
@@ -970,9 +1093,24 @@ fn render_conversation_viewport(props: &PanesProps, tab: &SavedPaneTab) -> Eleme
             (&tab.project, tab.pane),
             props.files,
             props.unfolded_steps,
-            needs_you,
-            zone,
+            (needs_you, zone),
+            agent.map(|(client, s)| kept_of(props, client, s)).unwrap_or_default(),
         ));
+    }
+    if let Some((client, s)) = agent {
+        let view = client.view(tab.pane);
+        let landed = view.into_iter().flat_map(|v| &v.landed);
+        chat_col.extend(landed.map(|m| person(&m.text, &crate::tree_view::clock(m.at, zone))));
+        let sending = words::word("session.sending");
+        chat_col.extend(s.sending.iter().map(|m| person(&m.text, sending)));
+        chat_col.extend(render_stopped(s, zone));
+        let answering =
+            props.talks.get(&(tab.project.clone(), tab.pane)).and_then(|t| t.answering.as_ref());
+        chat_col.extend(answering.and_then(|a| {
+            let focus =
+                if props.panes.focused_group == g_idx { props.focus } else { Focus::Terminal };
+            render_request(&tab.project, &client.name, s, a, focus)
+        }));
     }
 
     // Nothing read yet: lines that breathe while it comes, or why it could not be.
@@ -1044,9 +1182,10 @@ fn conversation_blocks(
     (project, pane): (&std::path::Path, u32),
     files: &crate::files::Files,
     unfolded_steps: &HashSet<(PathBuf, u32, usize)>,
-    waiting: bool,
-    zone: i64,
+    (waiting, zone): (bool, i64),
+    kept: Vec<(i64, Element)>,
 ) -> Vec<Element> {
+    let mut kept = kept.into_iter().peekable();
     // The last thing the agent said leads with its state: the square while it
     // waits for you, the circle otherwise.
     let mut chat_col = Vec::new();
@@ -1066,37 +1205,18 @@ fn conversation_blocks(
     let mut agent_msg_count = 0usize;
 
     while i < items.len() {
+        // What Weft keeps of it stands where it happened.
+        while let Some(at) = items[i].at
+            && let Some((_, el)) = kept.next_if(|(kept, _)| *kept <= at)
+        {
+            chat_col.push(el);
+        }
         match items[i].kind {
             Kind::Person => {
                 let text = items[i].text.as_deref().unwrap_or("");
                 let clock =
                     items[i].at.map_or_else(String::new, |at| crate::tree_view::clock(at, zone));
-                chat_col.push(
-                    div()
-                        .layer("msg you")
-                        .id(items[i].id.clone())
-                        .self_stretch()
-                        .style("position", "relative")
-                        .flex_col()
-                        .gap(4)
-                        .style("padding", "12px 16px 12px 19px")
-                        .bg(palette::SURFACE)
-                        .border(palette::LINE)
-                        .child(edge_bar("left", 3, palette::BLUE_BORDER))
-                        .child(
-                            div()
-                                .self_stretch()
-                                .flex_row()
-                                .justify_between()
-                                .font_mono()
-                                .font_size(11)
-                                .child(span("YOU").font_weight(600).color(palette::BLUE_BORDER))
-                                .child(span(clock).color(palette::DIM)),
-                        )
-                        .child(
-                            div().font_size(14).style("line-height", "21px").text(text.to_string()),
-                        ),
-                );
+                chat_col.push(person(text, &clock).id(items[i].id.clone()));
                 i += 1;
             }
             Kind::Agent => {
@@ -1177,7 +1297,7 @@ fn conversation_blocks(
             }
         }
     }
-
+    chat_col.extend(kept.map(|(_, el)| el));
     chat_col
 }
 
