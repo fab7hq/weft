@@ -103,8 +103,8 @@ impl Session {
 
     /// Hand a prompt over, also during a turn. `id` is a UUID of Weft's own.
     pub fn prompt(&self, id: &str, text: &str) {
-        let message = self.protocol.lock().expect("protocol").prompt(id, text);
-        self.send([message]);
+        let messages = self.protocol.lock().expect("protocol").prompt(id, text);
+        self.send(messages);
     }
 
     /// End the turn that runs.

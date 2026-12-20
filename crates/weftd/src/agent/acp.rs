@@ -7,7 +7,7 @@ use weft_core::headless::Headless;
 
 use super::{
     Answer, Ask, End, Event, Heard, Models, Pick, Protocol, Question, Start, What, client, list,
-    named, not_shown, picked, questions, text,
+    named, not_shown, picked, questions, text, to_plan,
 };
 
 pub struct Acp {
@@ -21,6 +21,9 @@ pub struct Acp {
     /// The prompts the harness has not ended yet: the request, Weft's id of
     /// the prompt and its text.
     prompts: Vec<Prompt>,
+    /// The change of mode that a typed command asked for and is not answered
+    /// yet, and Weft's id of the prompt.
+    command: Option<(u64, String)>,
 }
 
 struct Prompt {
@@ -43,6 +46,7 @@ impl Acp {
             options: Value::Null,
             calls: 0,
             prompts: Vec::new(),
+            command: None,
         }
     }
 
@@ -69,10 +73,14 @@ impl Acp {
             events.extend(self.ended(end(message)));
             return Heard { events, send: Vec::new() };
         }
+        let command = self.command.take_if(|(asked, _)| *asked == call);
         if let Some(error) = message.get("error") {
             let mut events = signed_out(message);
             events.push(Event::Refused(refusal(error)));
             return Heard { events, send: Vec::new() };
+        }
+        if let Some((_, prompt)) = command {
+            return Event::Arrived(prompt).into();
         }
         let result = &message["result"];
         match call {
@@ -89,6 +97,15 @@ impl Acp {
             }
             _ => Heard::default(),
         }
+    }
+
+    fn say(&mut self, id: &str, text: &str) -> Value {
+        let prompt = json!([{"type": "text", "text": text}]);
+        let params = json!({"sessionId": self.session, "prompt": prompt});
+        let request = self.call("session/prompt", params);
+        let (id, text) = (id.to_string(), text.to_string());
+        self.prompts.push(Prompt { call: self.calls, id, text, arrived: false });
+        request
     }
 
     /// The person's own model, for a harness that began on another one.
@@ -285,13 +302,16 @@ impl Protocol for Acp {
         }
     }
 
-    fn prompt(&mut self, id: &str, text: &str) -> Value {
-        let prompt = json!([{"type": "text", "text": text}]);
-        let params = json!({"sessionId": self.session, "prompt": prompt});
-        let request = self.call("session/prompt", params);
-        let (id, text) = (id.to_string(), text.to_string());
-        self.prompts.push(Prompt { call: self.calls, id, text, arrived: false });
-        request
+    fn prompt(&mut self, id: &str, text: &str) -> Vec<Value> {
+        let mode = self.how.plan_mode.clone().zip(to_plan(text));
+        let Some((mode, text)) = mode else { return vec![self.say(id, text)] };
+        let params = json!({"sessionId": self.session, "modeId": mode});
+        let set = self.call("session/set_mode", params);
+        if text.is_empty() {
+            self.command = Some((self.calls, id.into()));
+            return vec![set];
+        }
+        vec![set, self.say(id, text)]
     }
 
     fn cancel(&mut self) -> Vec<Value> {

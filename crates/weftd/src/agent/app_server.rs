@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     Answer, Ask, End, Event, Heard, Models, Pick, Protocol, Start, What, cannot_show, client,
-    levels, list, named, not_shown, picked, questions, text,
+    levels, list, named, not_shown, picked, questions, text, to_plan,
 };
 
 pub struct AppServer {
@@ -19,6 +19,9 @@ pub struct AppServer {
     /// The models the harness listed, then what the thread runs on.
     models: Value,
     runs: (String, Option<String>),
+    /// The commands sent as calls and not answered yet: the call, and Weft's
+    /// id of the prompt.
+    commands: HashMap<u64, String>,
     calls: u64,
 }
 
@@ -38,6 +41,7 @@ impl AppServer {
             changes: HashMap::new(),
             models: Value::Null,
             runs: Default::default(),
+            commands: HashMap::new(),
             calls: 0,
         }
     }
@@ -47,9 +51,41 @@ impl AppServer {
         json!({"id": self.calls, "method": method, "params": params})
     }
 
+    /// What its own terminal does with a command typed there: the call, and
+    /// what it says beside the thread. None for a message of words.
+    fn command(&self, typed: &str) -> Option<(&'static str, Value)> {
+        if to_plan(typed) == Some("") {
+            return Some(("thread/settings/update", json!({"collaborationMode": self.planning()})));
+        }
+        let (name, rest) = typed.split_once(char::is_whitespace).unwrap_or((typed, ""));
+        Some(match (name, rest.trim()) {
+            ("/goal", "clear") => ("thread/goal/clear", json!({})),
+            ("/goal", objective) if !objective.is_empty() => {
+                ("thread/goal/set", json!({"objective": objective}))
+            }
+            ("/review", "") => ("review/start", json!({"target": {"type": "uncommittedChanges"}})),
+            ("/review", what) => {
+                let target = json!({"type": "custom", "instructions": what});
+                ("review/start", json!({"target": target}))
+            }
+            _ => return None,
+        })
+    }
+
+    fn planning(&self) -> Value {
+        let (model, effort) = &self.runs;
+        let settings =
+            json!({"model": model, "reasoning_effort": effort, "developer_instructions": null});
+        json!({"mode": "plan", "settings": settings})
+    }
+
     fn answered(&mut self, message: &Value) -> Heard {
+        let command = message["id"].as_u64().and_then(|call| self.commands.remove(&call));
         if let Some(error) = message.get("error") {
             return Event::Refused(text(&error["message"])).into();
+        }
+        if let Some(prompt) = command {
+            return Event::Arrived(prompt).into();
         }
         let result = &message["result"];
         match message["id"].as_str() {
@@ -250,10 +286,21 @@ impl Protocol for AppServer {
         }
     }
 
-    fn prompt(&mut self, id: &str, text: &str) -> Value {
-        let input = json!([{"type": "text", "text": text, "text_elements": []}]);
-        let params = json!({"threadId": self.thread, "input": input, "clientUserMessageId": id});
-        self.call("turn/start", params)
+    fn prompt(&mut self, id: &str, text: &str) -> Vec<Value> {
+        if let Some((method, mut params)) = self.command(text) {
+            params["threadId"] = json!(self.thread);
+            let call = self.call(method, params);
+            self.commands.insert(self.calls, id.into());
+            return vec![call];
+        }
+        let to_plan = to_plan(text);
+        let input = json!([{"type": "text", "text": to_plan.unwrap_or(text), "text_elements": []}]);
+        let mut params =
+            json!({"threadId": self.thread, "input": input, "clientUserMessageId": id});
+        if to_plan.is_some() {
+            params["collaborationMode"] = self.planning();
+        }
+        vec![self.call("turn/start", params)]
     }
 
     /// The turn, and the commands it left running: they outlive it here.

@@ -165,7 +165,7 @@ pub trait Protocol: Send {
     fn open(&mut self) -> Vec<Value>;
     fn hear(&mut self, message: &Value) -> Heard;
     /// `id` is Weft's own for this prompt, a UUID; [`Event::Arrived`] names it.
-    fn prompt(&mut self, id: &str, text: &str) -> Value;
+    fn prompt(&mut self, id: &str, text: &str) -> Vec<Value>;
     /// End the turn that runs; nothing when none does.
     fn cancel(&mut self) -> Vec<Value>;
     fn answer(&mut self, ask: &Ask, answer: &Answer) -> Value;
@@ -181,6 +181,13 @@ pub fn protocol(how: &Headless, start: Start, own_model: Option<String>) -> Box<
         Speaks::AppServer => Box::new(app_server::AppServer::new(start)),
         Speaks::Acp => Box::new(acp::Acp::new(how.clone(), start, own_model)),
     }
+}
+
+/// What a message typed as `/plan …` asks to have planned: nothing, for the
+/// command alone.
+fn to_plan(typed: &str) -> Option<&str> {
+    let rest = typed.strip_prefix("/plan")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
 /// How Weft names itself to a harness.

@@ -7,7 +7,7 @@ use weft_core::headless::Headless;
 
 use super::{
     Answer, Ask, End, Event, Heard, Models, Pick, Protocol, Start, What, cannot_show, levels, list,
-    named, picked, questions, text,
+    named, picked, questions, text, to_plan,
 };
 
 pub struct StreamJson {
@@ -18,6 +18,9 @@ pub struct StreamJson {
     asked: u64,
     /// The prompts sent and not answered yet.
     prompts: Vec<String>,
+    /// The change of mode that a typed command asked for and is not answered
+    /// yet, and Weft's id of the prompt.
+    command: Option<(Value, String)>,
     /// The models the harness listed, and the one last picked.
     models: Value,
     picked: Option<String>,
@@ -47,6 +50,7 @@ impl StreamJson {
             session: start.resume,
             asked: 0,
             prompts: Vec::new(),
+            command: None,
             models: Value::Null,
             picked: None,
         }
@@ -59,8 +63,12 @@ impl StreamJson {
     }
 
     fn controlled(&mut self, response: &Value) -> Heard {
+        let command = self.command.take_if(|(call, _)| *call == response["request_id"]);
         if response["subtype"] == "error" {
             return Event::Refused(text(&response["error"])).into();
+        }
+        if let Some((_, prompt)) = command {
+            return Event::Arrived(prompt).into();
         }
         match response["request_id"].as_str() {
             Some(INITIALIZE) => {
@@ -72,6 +80,17 @@ impl StreamJson {
             // A change was made. Asked along with it, the answer comes first.
             _ => Heard { events: Vec::new(), send: vec![settings()] },
         }
+    }
+
+    fn say(&mut self, id: &str, text: &str) -> Value {
+        self.prompts.push(id.into());
+        json!({
+            "type": "user",
+            "uuid": id,
+            "session_id": self.session.as_deref().unwrap_or_default(),
+            "parent_tool_use_id": null,
+            "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+        })
     }
 
     /// Several names may stand for the model that runs: the one picked is
@@ -206,15 +225,15 @@ impl Protocol for StreamJson {
         Heard { events, send }
     }
 
-    fn prompt(&mut self, id: &str, text: &str) -> Value {
-        self.prompts.push(id.into());
-        json!({
-            "type": "user",
-            "uuid": id,
-            "session_id": self.session.as_deref().unwrap_or_default(),
-            "parent_tool_use_id": null,
-            "message": {"role": "user", "content": [{"type": "text", "text": text}]},
-        })
+    fn prompt(&mut self, id: &str, text: &str) -> Vec<Value> {
+        let mode = self.how.plan_mode.clone().zip(to_plan(text));
+        let Some((mode, text)) = mode else { return vec![self.say(id, text)] };
+        let set = self.control(json!({"subtype": "set_permission_mode", "mode": mode}));
+        if text.is_empty() {
+            self.command = Some((set["request_id"].clone(), id.into()));
+            return vec![set];
+        }
+        vec![set, self.say(id, text)]
     }
 
     fn cancel(&mut self) -> Vec<Value> {

@@ -32,6 +32,7 @@ speaks = "stream-json"
 command = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages", "--forward-subagent-text", "--permission-prompt-tool", "stdio"]
 resume = ["--resume"]
 question = "AskUserQuestion"
+plan_mode = "plan"   # it takes no typed /plan here
 
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = ".claude.json"

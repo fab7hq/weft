@@ -75,7 +75,7 @@ fn play(harness: &str, op: &str, answers: Vec<Answer>) -> Vec<Event> {
             prompts += 1;
             let id = v["uuid"].as_str().or(v["params"]["clientUserMessageId"].as_str());
             let id = id.map_or(format!("prompt-{prompts}"), str::to_string);
-            out.push_back(p.prompt(&id, said));
+            out.extend(p.prompt(&id, said));
         } else if v.get("method").is_none() && v["type"] != "control_request" {
             let ask = open.pop_front().expect("a request to answer");
             out.push_back(p.answer(&ask, &answers.pop_front().expect("an answer to it")));
@@ -454,7 +454,7 @@ fn a_prompt_that_fails_as_signed_out_is_told_from_any_other_failure() {
             let mut p = speaking(harness, "/w".into());
             p.open();
             runs_on(&mut p, &models_of(harness)[0]);
-            let prompt = p.prompt("p1", "hello");
+            let prompt = p.prompt("p1", "hello").remove(0);
             let mut messages = failed(harness, signed_out);
             if messages[0].get("id").is_some() {
                 messages[0]["id"] = prompt["id"].clone();
@@ -506,4 +506,85 @@ fn hooks_that_wait_for_the_persons_review_are_counted() {
     ];
     assert_eq!(p.hear(&listed(all.to_vec())).events, [Event::HooksToReview(2)]);
     assert_eq!(p.hear(&listed(all[..2].to_vec())), Heard::default());
+}
+
+/// The app server has no typed commands: its own terminal turns them into
+/// calls, and so does Weft.
+#[test]
+fn a_typed_command_is_the_app_servers_own_call() {
+    let plan = json!({"mode": "plan", "settings":
+        {"model": "one", "reasoning_effort": "low", "developer_instructions": null}});
+    let cases = [
+        ("/plan", "thread/settings/update", json!({"collaborationMode": plan})),
+        (
+            "/goal Ship it.\nThen rest.",
+            "thread/goal/set",
+            json!({"objective": "Ship it.\nThen rest."}),
+        ),
+        ("/goal clear", "thread/goal/clear", json!({})),
+        ("/review", "review/start", json!({"target": {"type": "uncommittedChanges"}})),
+        (
+            "/review the parser",
+            "review/start",
+            json!({"target": {"type": "custom", "instructions": "the parser"}}),
+        ),
+    ];
+    for (typed, method, mut params) in cases {
+        let mut p = speaking("codex", "/w".into());
+        p.open();
+        runs_on(&mut p, &models_of("codex")[0]);
+        let sent = p.prompt("p1", typed).remove(0);
+        params["threadId"] = json!("t");
+        assert_eq!((&sent["method"], &sent["params"]), (&json!(method), &params), "{typed}");
+        // Taken once the app says so, and not when it refuses.
+        let yes = p.hear(&json!({"id": sent["id"], "result": {}}));
+        assert_eq!(yes.events, [Event::Arrived("p1".into())], "{typed}");
+        let sent = p.prompt("p2", typed).remove(0);
+        let no = p.hear(&json!({"id": sent["id"], "error": {"message": "not now"}}));
+        assert_eq!(no.events, [Event::Refused("not now".into())], "{typed}");
+    }
+}
+
+#[test]
+fn a_command_with_a_message_plans_it_and_other_words_stay_words() {
+    let mut p = speaking("codex", "/w".into());
+    p.open();
+    runs_on(&mut p, &models_of("codex")[0]);
+    let sent = p.prompt("p1", "/plan Move the parser.").remove(0);
+    assert_eq!(sent["method"], "turn/start");
+    assert_eq!(sent["params"]["input"][0]["text"], "Move the parser.");
+    assert_eq!(sent["params"]["collaborationMode"]["mode"], "plan");
+    for words in ["/goals are fine", "Do it.\n/goal Ship it", "/w/src/main.rs fails", "/goal"] {
+        let sent = p.prompt("p2", words).remove(0);
+        assert_eq!(sent["method"], "turn/start", "{words}");
+        assert_eq!(sent["params"]["input"][0]["text"], words);
+        assert!(sent["params"].get("collaborationMode").is_none(), "{words}");
+    }
+}
+
+/// One that takes no `/plan` without its terminal has its mode set; one that
+/// does gets it as typed.
+#[test]
+fn a_typed_plan_is_the_harnesss_own_mode() {
+    for harness in ["claude-code", "grok"] {
+        let mut p = speaking(harness, "/w".into());
+        p.open();
+        runs_on(&mut p, &models_of(harness)[0]);
+        let sent = p.prompt("p1", "/plan");
+        assert_eq!(sent.len(), 1, "{harness}: no turn runs");
+        assert!(sent[0].to_string().contains("\"plan\""), "{harness}: {sent:?}");
+        let id = sent[0].get("request_id").or(sent[0].get("id"));
+        let yes = json!({"id": id, "type": "control_response", "result": {},
+            "response": {"subtype": "success", "request_id": id}});
+        assert_eq!(p.hear(&yes).events, [Event::Arrived("p1".into())], "{harness}");
+
+        let sent = p.prompt("p2", "/plan Move the parser.");
+        assert_eq!(sent.len(), 2, "{harness}");
+        assert!(sent[1].to_string().contains("\"Move the parser.\""), "{harness}: {sent:?}");
+        for words in ["/planning is hard", "Then /plan it"] {
+            assert_eq!(p.prompt("p3", words).len(), 1, "{harness}");
+        }
+    }
+    let mut p = speaking("antigravity", "/w".into());
+    assert!(p.prompt("p1", "/plan")[0].to_string().contains("\"/plan\""));
 }

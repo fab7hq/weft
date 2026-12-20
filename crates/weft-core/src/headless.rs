@@ -28,6 +28,10 @@ pub struct Headless {
     /// a session with no terminal on another one.
     #[serde(default)]
     pub own_model: Option<OwnModel>,
+    /// Its mode that plans and changes nothing, for one that does not take a
+    /// typed `/plan` without its terminal: Weft then sets the mode.
+    #[serde(default)]
+    pub plan_mode: Option<String>,
 }
 
 /// A setting in a file of the harness's configuration folder.
