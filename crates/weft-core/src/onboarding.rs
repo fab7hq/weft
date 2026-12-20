@@ -54,7 +54,15 @@ impl State {
         }
     }
 
-    /// What the row says after its name.
+    /// Which of these it is, for a program to choose by.
+    pub fn code(&self) -> String {
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::String(code)) => code,
+            Ok(serde_json::Value::Object(of)) => of.keys().next().cloned().unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
     /// How it stands in a word or two, for a list of harnesses.
     pub fn label(&self) -> &'static str {
         match self {

@@ -192,11 +192,30 @@ impl Project {
         &self.templates
     }
 
-    /// Each weave here, running or not, by name, as weftd last told it.
+    /// Each weave here, running or not, by name: as weftd last told it, and
+    /// how the last Eval of each of its items stands.
     pub fn weaves(&self) -> Vec<Value> {
         let mut names: Vec<&String> = self.weaves.keys().collect();
         names.sort();
-        names.into_iter().map(|n| self.weaves[n].clone()).collect()
+        names.into_iter().filter_map(|n| self.weave(n)).collect()
+    }
+
+    /// One weave, the same.
+    pub fn weave(&self, name: &str) -> Option<Value> {
+        let mut view = self.weaves.get(name)?.clone();
+        let items = view["items"].as_object().into_iter().flat_map(|i| i.keys());
+        let eval = |item: &String| Some((item.clone(), self.item_eval(item)?));
+        view["evals"] = Value::Object(items.filter_map(eval).collect());
+        Some(view)
+    }
+
+    fn item_eval(&self, item: &str) -> Option<Value> {
+        let record = &self.work.record;
+        let e = record.eval_of(&format!("item:{item}"))?;
+        let head = eval_page::head(e, record, ("", None), None, (now(), self.zone));
+        let at = e.completed_at.as_deref().and_then(weft_core::turns::millis);
+        Some(json!({"id": e.id, "found": e.found(), "at": at, "reading": head.reading,
+                    "eval": head.eval, "seal": head.seal, "may_seal": head.may_seal}))
     }
 
     /// Take an event; whether the list a device sees changed.
@@ -495,8 +514,8 @@ impl Project {
 
     /// This project's rows of the `harnesses` message: what can be started.
     /// Every harness this Weft supports, for Settings: its title, its own
-    /// version and the one it was verified with, how it stands, as a mark
-    /// and a word or two, and what an Eval judge there takes.
+    /// version and the one it was verified with, how it stands, as a code
+    /// with why it is not offered, and what an Eval judge there takes.
     pub fn supported(&self) -> Value {
         supported(&self.files, &self.standing)
     }
@@ -512,14 +531,14 @@ pub fn supported(files: &Harnesses, standing: &Value) -> Value {
         .iter()
         .map(|h| {
             let row = rows.iter().find(|r| r["name"] == h.name.as_str());
-            let state: Option<State> =
-                row.and_then(|r| serde_json::from_value(r["state"].clone()).ok());
+            let state = row.and_then(|r| serde_json::from_value(r["state"].clone()).ok());
+            let state: State = state.unwrap_or(State::Unknown);
             json!({
                 "harness": h.name, "title": h.title,
                 "version": row.and_then(|r| r["version"].as_str()),
                 "verified": h.conversation.as_ref().map(|c| c.verified.clone()),
-                "mark": state.as_ref().map_or("?", State::mark),
-                "state": state.as_ref().map_or("", State::label),
+                "state": state.code(),
+                "not_ready": state.not_ready(),
                 "eval": h.eval,
             })
         })
@@ -532,7 +551,10 @@ impl Project {
             .iter()
             .map(|(h, _)| {
                 let title = self.titles.get(h).map_or(h.as_str(), String::as_str);
-                json!({"project": self.name, "harness": h, "title": title})
+                // The app's own review, as it is typed.
+                let app = self.files.find(h).and_then(|h| h.headless.as_ref());
+                let review = app.and_then(|h| h.review.as_deref());
+                json!({"project": self.name, "harness": h, "title": title, "review": review})
             })
             .collect()
     }
@@ -865,6 +887,41 @@ mod tests {
         assert_eq!(p.finished(), [], "told once");
     }
 
+    /// A team's view says how the last Eval of each of its items stands, and
+    /// whether the person has still to decide on it.
+    #[test]
+    fn a_teams_view_says_how_the_eval_of_each_item_stands() {
+        let mut p = opened();
+        let view = json!({"weave": "delivery", "staged": [], "cards": [],
+                          "items": {"itm_1": {"state": "ready"}, "itm_2": {"state": "working"}}});
+        p.heard(&Event::Weave { state: view });
+        assert_eq!(p.weaves()[0]["evals"], json!({}));
+        let basis = json!({"unit": "item:itm_1", "revision": "r"});
+        let mut events = vec![
+            json!({"type": "eval.opened", "id": "evl_1", "time": "2026-12-20T11:24:00Z",
+                   "data": {"basis": basis, "files": 3}}),
+            json!({"type": "eval.completed", "id": "evl_1", "time": "2026-12-20T11:26:00Z",
+                   "data": {"basis": basis, "report": {"faults": 5}}}),
+        ];
+        let records = || json!({"evl_1": {"notice": "needs_you"}});
+        let units = |events: &[Value]| Event::Units {
+            units: Vec::new(),
+            records: records(),
+            work: work_of(&[], events),
+        };
+        p.heard(&units(&events));
+        let eval = p.weaves()[0]["evals"]["itm_1"].clone();
+        assert_eq!((&eval["id"], &eval["found"]), (&json!("evl_1"), &json!("5 to look at")));
+        assert_eq!(eval["at"], weft_core::turns::millis("2026-12-20T11:26:00Z").unwrap());
+        assert_eq!((&eval["reading"], &eval["may_seal"]), (&json!(false), &json!(true)));
+        events.push(json!({"type": "seal.created", "id": "sel_1", "time": "2026-12-20T11:30:00Z",
+                           "links": [{"rel": "seals", "id": "evl_1"}],
+                           "data": {"disposition": "accepted", "basis": basis}}));
+        p.heard(&units(&events));
+        let eval = p.weaves()[0]["evals"]["itm_1"].clone();
+        assert_eq!(eval["may_seal"], false);
+    }
+
     /// A session's done Evals come with it, and its Eval's page says how its
     /// agent and its decision stand.
     #[test]
@@ -1074,6 +1131,25 @@ mod tests {
         assert_eq!(rows[1]["eval"], Value::Null);
     }
 
+    /// How an app stands goes as a code, with the words of why it is not
+    /// offered, for a device to choose by.
+    #[test]
+    fn how_a_harness_stands_goes_as_a_code() {
+        let files = weft_core::harness::fixture::harnesses();
+        let standing = json!([
+            {"name": "claude-code", "state": {"ready": {"version": null}}},
+            {"name": "codex", "state": "signed_out"}]);
+        let rows = supported(&files, &standing);
+        let of = |name: &str| {
+            let row = rows.as_array().unwrap().iter().find(|r| r["harness"] == name).unwrap();
+            (row["state"].clone(), row["not_ready"].clone())
+        };
+        assert_eq!(of("claude-code"), (json!("ready"), Value::Null));
+        assert_eq!(of("codex"), (json!("signed_out"), json!("settings.apps.signed_out")));
+        let unsaid = supported(&files, &Value::Null);
+        assert_eq!(unsaid[0]["state"], "unknown", "an app not asked yet is not known to stand");
+    }
+
     /// The header's ⚡ turbo (M2.9): the project's switch, as opened and as
     /// switched since, from the desktop app or another window.
     #[test]
@@ -1097,8 +1173,8 @@ mod tests {
         assert_eq!(
             p.harnesses(),
             [
-                json!({"project": "weft", "harness": "claude", "title": "Claude Code"}),
-                json!({"project": "weft", "harness": "codex", "title": "codex"})
+                json!({"project": "weft", "harness": "claude", "title": "Claude Code", "review": null}),
+                json!({"project": "weft", "harness": "codex", "title": "codex", "review": null})
             ]
         );
         assert_eq!(
@@ -1109,6 +1185,7 @@ mod tests {
         // One whose file says how runs with no terminal, fresh or resumed.
         let files = weft_core::harness::fixture::harnesses();
         p.files = weft_core::harness::Harnesses(vec![files.find("codex").unwrap().clone()]);
+        assert_eq!(p.harnesses()[1]["review"], "/review", "its own review, as it is typed");
         let session = |id: Option<&str>| Call::StartSession {
             harness: "codex".into(),
             session: id.map(str::to_string),

@@ -315,7 +315,7 @@ fn a_device_reads_and_changes_the_machine_s_settings() {
         (&json!("grok"), &json!("Grok Build")),
         "{listed}"
     );
-    for field in ["verified", "mark", "state"] {
+    for field in ["verified", "not_ready", "state"] {
         assert!(grok[field].is_string(), "{field}: {grok}");
     }
     // Which program runs, for a harness or the tunnel, is set on the machine

@@ -227,6 +227,11 @@ impl Open {
         json!({"type": "skip", "project": self.agents.name, "findings": self.skip})
     }
 
+    /// What a device is told when a weave here moves.
+    fn weave_message(&self, view: &Value) -> Value {
+        json!({"type": "weave", "project": self.agents.name, "weave": view})
+    }
+
     /// What a device is told of the weaves here, running or not, and the
     /// templates a new one can be written from.
     fn weaves_message(&self) -> Value {
@@ -568,9 +573,11 @@ impl Remote {
             Heard::Event(at, Event::Progress { job }) => self.progress(at, job),
             Heard::Event(at, Event::Weave { state }) => {
                 if let Some(open) = self.projects.get_mut(at).and_then(Option::as_mut) {
-                    let told =
-                        json!({"type": "weave", "project": open.agents.name, "weave": state});
+                    let name = state["weave"].as_str().unwrap_or_default().to_string();
+                    let gone = state.clone();
                     open.agents.heard(&Event::Weave { state });
+                    let view = open.agents.weave(&name).unwrap_or(gone);
+                    let told = open.weave_message(&view);
                     self.to_devices(&told);
                 }
             }
@@ -586,10 +593,16 @@ impl Remote {
                 let Some(open) = self.projects.get_mut(at).and_then(Option::as_mut) else {
                     return true;
                 };
-                // What the record says of a session is told with it.
-                let before = open.agents.sessions_now();
+                // What the record says of a session, or of a team's work, is
+                // told with it.
+                let now = |open: &Open| {
+                    let teams = open.agents.weaves();
+                    let teams = teams.iter().map(|w| open.weave_message(w));
+                    open.agents.sessions_now().into_iter().chain(teams).collect::<Vec<_>>()
+                };
+                let before = now(open);
                 let changed = open.agents.heard(&event);
-                let mut told = open.agents.sessions_now();
+                let mut told = now(open);
                 told.retain(|s| !before.contains(s));
                 for session in &told {
                     self.to_devices(session);

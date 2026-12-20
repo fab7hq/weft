@@ -295,6 +295,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("start.title", "Start an agent"),
     ("start.runs", "It runs with your own settings."),
     ("workspace.empty", "Open a project to get started."),
+    ("web.workspace.empty", "Open a project in Weft on your machine. It then shows here."),
     // The acts, as a bar or a button names them.
     ("act.ask", "Ask"),
     ("act.eval", "Eval"),
@@ -698,10 +699,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("web.steps.one", "1 tool step"),
     ("web.steps.many", "{n} tool steps"),
     ("web.step.running", "running"),
-    (
-        "web.conversation.unreadable",
-        "{harness}'s conversation cannot be shown here — Terminal shows everything.",
-    ),
+    ("web.conversation.unreadable", "{harness}'s conversation cannot be shown here."),
     ("web.waiting.for_you", "Waiting for you"),
     ("why.nothing_needs_you", "Nothing needs your input."),
     // The web app's own wording of the same things: a screen, not keys, the
