@@ -15,7 +15,7 @@ fn speaking(harness: &str, folder: PathBuf) -> Box<dyn Protocol> {
     let how = &weft_core::harness::fixture::file(harness)["headless"];
     let how = Headless::of(how).expect("its [headless]");
     let own_model = how.own_model.as_ref().map(|_| "Two (High)".into());
-    protocol(&how, Start { folder, resume: None }, own_model)
+    protocol(&how, Start { folder, resume: None, env: Vec::new() }, own_model)
 }
 
 fn recording(harness: &str, op: &str) -> Vec<Value> {
@@ -538,11 +538,30 @@ fn a_typed_command_is_the_app_servers_own_call() {
         assert_eq!((&sent["method"], &sent["params"]), (&json!(method), &params), "{typed}");
         // Taken once the app says so, and not when it refuses.
         let yes = p.hear(&json!({"id": sent["id"], "result": {}}));
-        assert_eq!(yes.events, [Event::Arrived("p1".into())], "{typed}");
+        // A goal and a review start a turn; nothing else is to come of the others.
+        let turn = ["thread/goal/set", "review/start"].contains(&method);
+        let rest = (!turn).then_some(Event::Ended(End::Done));
+        let arrived = Event::Arrived("p1".into());
+        assert_eq!(yes.events, [Some(arrived), rest].into_iter().flatten().collect::<Vec<_>>());
         let sent = p.prompt("p2", typed).remove(0);
         let no = p.hear(&json!({"id": sent["id"], "error": {"message": "not now"}}));
-        assert_eq!(no.events, [Event::Refused("not now".into())], "{typed}");
+        let failed = Event::Ended(End::Failed("not now".into()));
+        assert_eq!(no.events, [Event::Refused("not now".into()), failed], "{typed}");
     }
+}
+
+/// A prompt whose turn never starts leaves no turn to wait for.
+#[test]
+fn a_prompt_the_app_server_refuses_ends_its_turn() {
+    let mut p = speaking("codex", "/w".into());
+    p.open();
+    runs_on(&mut p, &models_of("codex")[0]);
+    let sent = p.prompt("p1", "hello").remove(0);
+    assert_eq!(p.hear(&json!({"id": sent["id"], "result": {}})).events, []);
+    let sent = p.prompt("p2", "hello").remove(0);
+    let no = p.hear(&json!({"id": sent["id"], "error": {"message": "no"}}));
+    let failed = Event::Ended(End::Failed("no".into()));
+    assert_eq!(no.events, [Event::Refused("no".into()), failed]);
 }
 
 #[test]
@@ -576,7 +595,8 @@ fn a_typed_plan_is_the_harnesss_own_mode() {
         let id = sent[0].get("request_id").or(sent[0].get("id"));
         let yes = json!({"id": id, "type": "control_response", "result": {},
             "response": {"subtype": "success", "request_id": id}});
-        assert_eq!(p.hear(&yes).events, [Event::Arrived("p1".into())], "{harness}");
+        let done = [Event::Arrived("p1".into()), Event::Ended(End::Done)];
+        assert_eq!(p.hear(&yes).events, done, "{harness}");
 
         let sent = p.prompt("p2", "/plan Move the parser.");
         assert_eq!(sent.len(), 2, "{harness}");

@@ -6,8 +6,8 @@ use serde_json::{Map, Value, json};
 use weft_core::headless::Headless;
 
 use super::{
-    Answer, Ask, End, Event, Heard, Models, Pick, Protocol, Start, What, cannot_show, levels, list,
-    named, picked, questions, text, to_plan,
+    Answer, Ask, End, Event, Heard, Models, Pick, Protocol, Start, What, cannot_show, command_done,
+    levels, list, named, picked, questions, text, to_plan,
 };
 
 pub struct StreamJson {
@@ -64,11 +64,13 @@ impl StreamJson {
 
     fn controlled(&mut self, response: &Value) -> Heard {
         let command = self.command.take_if(|(call, _)| *call == response["request_id"]);
-        if response["subtype"] == "error" {
-            return Event::Refused(text(&response["error"])).into();
-        }
+        let refused = (response["subtype"] == "error").then(|| text(&response["error"]));
         if let Some((_, prompt)) = command {
-            return Event::Arrived(prompt).into();
+            let events = command_done(prompt, refused, self.prompts.is_empty());
+            return Heard { events, send: Vec::new() };
+        }
+        if let Some(why) = refused {
+            return Event::Refused(why).into();
         }
         match response["request_id"].as_str() {
             Some(INITIALIZE) => {

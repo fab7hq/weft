@@ -6,8 +6,8 @@ use serde_json::{Map, Value, json};
 use weft_core::headless::Headless;
 
 use super::{
-    Answer, Ask, End, Event, Heard, Models, Pick, Protocol, Question, Start, What, client, list,
-    named, not_shown, picked, questions, text, to_plan,
+    Answer, Ask, End, Event, Heard, Models, Pick, Protocol, Question, Start, What, client,
+    command_done, list, named, not_shown, picked, questions, text, to_plan,
 };
 
 pub struct Acp {
@@ -74,13 +74,15 @@ impl Acp {
             return Heard { events, send: Vec::new() };
         }
         let command = self.command.take_if(|(asked, _)| *asked == call);
+        if let Some((_, prompt)) = command {
+            let refused = message.get("error").map(refusal);
+            let events = command_done(prompt, refused, self.prompts.is_empty());
+            return Heard { events, send: Vec::new() };
+        }
         if let Some(error) = message.get("error") {
             let mut events = signed_out(message);
             events.push(Event::Refused(refusal(error)));
             return Heard { events, send: Vec::new() };
-        }
-        if let Some((_, prompt)) = command {
-            return Event::Arrived(prompt).into();
         }
         let result = &message["result"];
         match call {

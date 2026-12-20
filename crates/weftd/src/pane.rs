@@ -195,7 +195,7 @@ impl Pane {
     /// group or not: a command it runs, a server it put in the background.
     /// Its program hangs up as on a closed terminal and is killed if it
     /// stays; what it started is told the same, and killed a moment later
-    /// if it stays. A process whose arguments hold a word of `spare` is
+    /// if it stays. A process whose arguments hold all of `spare` is
     /// left, with what it started: its harness's shared server, which other
     /// sessions use.
     pub fn stop_sparing(&mut self, spare: &[String]) {
@@ -205,6 +205,11 @@ impl Pane {
         }
         let _ = self.child.wait();
         end(started);
+    }
+
+    /// Its program's process, while it runs.
+    pub fn id(&self) -> Option<u32> {
+        self.child.process_id()
     }
 
     pub fn running(&mut self) -> bool {
@@ -523,7 +528,7 @@ const GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Every process under `pid`, its children's children too, as `ps` lists
 /// them now, before the agent ends and they are handed to the system: but a
-/// process whose arguments hold a word of `spare`, and what it started.
+/// process whose arguments hold all of `spare`, and what it started.
 fn under(pid: u32, spare: &[String]) -> Vec<u32> {
     let Ok(out) = std::process::Command::new("/bin/ps").args(["-axo", "pid=,ppid=,args="]).output()
     else {
@@ -536,7 +541,8 @@ fn under(pid: u32, spare: &[String]) -> Vec<u32> {
             let mut words = line.split_whitespace();
             let p = words.next()?.parse().ok()?;
             let parent = words.next()?.parse().ok()?;
-            let spared = words.any(|w| spare.iter().any(|s| s == w));
+            let args: Vec<String> = words.map(str::to_string).collect();
+            let spared = crate::process::serves(&args, spare);
             Some((p, parent, spared))
         })
         .collect();

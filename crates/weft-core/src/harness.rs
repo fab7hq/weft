@@ -133,7 +133,7 @@ pub struct Harness {
     /// Resuming a session another program runs joins it.
     #[serde(default)]
     pub resume_joins: bool,
-    /// Words in its program's arguments that mark it as its shared server,
+    /// Words that, all in its program's arguments, mark it as its shared server,
     /// which holds every session and so is no session's process.
     #[serde(default)]
     pub server_args: Vec<String>,

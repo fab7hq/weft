@@ -10,6 +10,7 @@ mod app_server;
 mod left;
 mod session;
 mod stream_json;
+mod terminal;
 
 use std::path::PathBuf;
 
@@ -18,12 +19,15 @@ use weft_core::headless::{Headless, Speaks};
 
 pub use left::end_all;
 pub use session::Session;
+pub use terminal::Terminal;
 
 /// Where a session starts, and the recorded one it goes on with.
 #[derive(Debug, Clone)]
 pub struct Start {
     pub folder: PathBuf,
     pub resume: Option<String>,
+    /// Variables it gets beside the person's own.
+    pub env: Vec<(String, String)>,
 }
 
 /// What a session said. `child` names the subagent it came from, by the
@@ -188,6 +192,16 @@ pub fn protocol(how: &Headless, start: Start, own_model: Option<String>) -> Box<
 fn to_plan(typed: &str) -> Option<&str> {
     let rest = typed.strip_prefix("/plan")?;
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
+/// What a typed command that starts no turn came to. `rests` when no turn
+/// runs beside it: none will end, so this says it.
+fn command_done(prompt: String, refused: Option<String>, rests: bool) -> Vec<Event> {
+    let (told, end) = match refused {
+        Some(why) => (Event::Refused(why.clone()), End::Failed(why)),
+        None => (Event::Arrived(prompt), End::Done),
+    };
+    std::iter::once(told).chain(rests.then_some(Event::Ended(end))).collect()
 }
 
 /// How Weft names itself to a harness.

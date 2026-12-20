@@ -25,6 +25,7 @@ use crate::turns::Turn;
 
 mod agents;
 mod config;
+mod headless;
 mod jobs;
 mod judges;
 mod login;
@@ -214,6 +215,8 @@ struct Project {
     /// When this daemon opened it, as receipts count time.
     opened: i64,
     panes: Vec<Slot>,
+    /// The agents that run with no terminal, numbered as the panes are.
+    agents: Vec<headless::Agent>,
     /// The id the next pane started here is given.
     next_pane: u32,
     /// The record, followed here rather than in every client. One reader, and
@@ -299,6 +302,10 @@ struct Project {
 impl Project {
     fn slot(&mut self, id: u32) -> Option<&mut Slot> {
         self.panes.iter_mut().find(|s| s.map.pane == id)
+    }
+
+    fn runs_agents(&self) -> bool {
+        self.agents.iter().any(|a| a.running())
     }
 
     /// Where the pane with this id is in the list, which is the order the
@@ -458,6 +465,14 @@ enum Wake {
     Exited {
         project: usize,
         pane: u32,
+    },
+    /// What became of the process of an agent that runs with no terminal, its
+    /// `run`th.
+    Agent {
+        project: usize,
+        pane: u32,
+        run: u64,
+        did: headless::Did,
     },
     /// Time to look at the ledgers again.
     Tick,
@@ -1150,6 +1165,8 @@ impl Session {
         // The socket is this daemon's: no other starts beside it. Its home is
         // made ready before any thread runs and anything is read from it.
         prepare();
+        // What the agents of a daemon that crashed left running.
+        crate::agent::end_all(&Session::agents_kept(config));
 
         let (tx, rx) = channel();
         // The record changes on disk without telling anyone, so it is polled.
@@ -1395,8 +1412,12 @@ impl Session {
                         self.judged(project, &eval_id, did, seen);
                     }
                 }
+                Wake::Agent { project, pane, run, did } => {
+                    self.agent_did(project, pane, run, did);
+                }
                 Wake::Tick => {
                     self.follow_the_record();
+                    self.trusted_now();
                     self.update_when_idle();
                 }
                 Wake::Sensed { root, pane, text, reading } => {
@@ -2734,7 +2755,7 @@ impl Session {
             .projects
             .iter_mut()
             .filter(|p| !p.closed)
-            .any(|p| p.panes.iter_mut().any(|s| s.pane.running()));
+            .any(|p| p.panes.iter_mut().any(|s| s.pane.running()) || p.runs_agents());
         if busy {
             return;
         }
@@ -2838,7 +2859,8 @@ impl Session {
             .iter()
             .any(|(c, p)| *p == at && !self.clients.named(*c, "weft-remote"));
         let Some(p) = self.projects.get_mut(at).filter(|p| !p.closed) else { return };
-        if windows || p.reopened.is_some() || p.panes.iter_mut().any(|s| s.pane.running()) {
+        let runs = p.panes.iter_mut().any(|s| s.pane.running()) || p.runs_agents();
+        if windows || p.reopened.is_some() || runs {
             return;
         }
         p.closed = true;
@@ -2885,6 +2907,7 @@ impl Session {
                     turbo: config.turbo(),
                     root,
                     panes: Vec::new(),
+                    agents: Vec::new(),
                     next_pane: 0,
                     ledger,
                     first_prompts: Default::default(),
@@ -2952,14 +2975,19 @@ impl Session {
         // events sent before it. A client that waits for its answer
         // cannot miss what it asked for, and events from here on carry
         // only what changes: output numbered after the screen's.
-        let screens: Vec<_> = self.projects[at]
+        let sessions_now: Vec<_> = self.projects[at].agents.iter().map(|a| a.state()).collect();
+        let project = &self.projects[at];
+        let terminals = project.agents.iter().filter_map(|a| Some((a.pane, a.terminal()?)));
+        let screens: Vec<_> = project
             .panes
             .iter()
+            .map(|s| (s.map.pane, &s.pane))
+            .chain(terminals)
             .filter(|_| raw)
-            .map(|s| {
-                let (bytes, seq, (rows, cols)) = s.pane.screen_at(HISTORY_MAX);
+            .map(|(id, pane)| {
+                let (bytes, seq, (rows, cols)) = pane.screen_at(HISTORY_MAX);
                 weft_proto::screen_json(&weft_proto::OpenScreen {
-                    pane: s.map.pane,
+                    pane: id,
                     seq,
                     rows,
                     cols,
@@ -2973,6 +3001,9 @@ impl Session {
             "records": records,
             "work": work,
             "screens": screens,
+            // The agents that run with no terminal, each as its
+            // `session.state` event says it.
+            "sessions": sessions_now,
             // What is already waiting on a person, so a client that
             // arrives after it was staged can still answer it.
             "remote": self.clients.remote.as_ref().map(|(_, v)| v),
@@ -3097,9 +3128,21 @@ impl Session {
                     let _ = slot.pane.send(&bytes);
                 }
                 if let Some(at) = self.project_of(client) {
+                    if !self.clients.named(client, "weft-remote") {
+                        self.type_in_terminal(at, pane, &bytes);
+                    }
                     self.answered(at, pane);
                     self.weave_typed_in(at, pane);
                 }
+            }
+            Call::StartSession { harness, session, folder } => {
+                let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
+                return Ok(self.session_start(at, &harness, session, folder));
+            }
+            Call::Session { pane, verb } => {
+                self.clients.typed(client);
+                let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
+                return Ok(self.session_verb(client, at, pane, verb));
             }
             Call::Say { pane, text } => {
                 self.clients.typed(client);
@@ -3142,6 +3185,11 @@ impl Session {
                 if let Some(slot) = self.watched(client).and_then(|(_, p)| p.slot(pane)) {
                     slot.wants.insert(client, (rows, cols));
                     slot.follow(client);
+                }
+                if let Some(at) = self.project_of(client)
+                    && !self.clients.named(client, "weft-remote")
+                {
+                    self.resize_terminal(at, pane, (rows, cols));
                 }
             }
             Call::Attach { pane, form } => return Ok(self.attach(client, pane, &form)),

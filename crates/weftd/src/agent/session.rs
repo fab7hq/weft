@@ -53,6 +53,7 @@ impl Session {
             .args(&h.args)
             .args(how.argv(start.resume.as_deref()).ok_or_else(not_an_id)?)
             .current_dir(&start.folder)
+            .envs(start.env.iter().map(|(name, value)| (name, value)))
             .env(MARK, mark)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -230,7 +231,7 @@ fn gone(pid: u32, all_read: &Receiver<()>, errors: &Mutex<Vec<u8>>, events: &Eve
 
 /// Look at what runs under the harness now and then, for as long as the
 /// session is held: once the harness is gone, nobody can tell any more.
-fn watch(seen: Weak<Mutex<Seen>>) {
+pub(super) fn watch(seen: Weak<Mutex<Seen>>) {
     std::thread::spawn(move || {
         while let Some(seen) = seen.upgrade() {
             seen.lock().expect("seen").look();
@@ -266,7 +267,7 @@ read -r _
     fn started(turn: &str, mark: &str) -> (Session, Receiver<Event>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let h = stand_in(dir.path(), turn);
-        let start = Start { folder: dir.path().into(), resume: None };
+        let start = Start { folder: dir.path().into(), resume: None, env: Vec::new() };
         let (session, events) =
             Session::start(&h, start, mark, &dir.path().join("agents")).unwrap();
         assert_eq!(next(&events), Event::Session("s1".into()));

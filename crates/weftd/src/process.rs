@@ -44,11 +44,15 @@ pub fn alive(p: &weft_core::sessions::Process) -> bool {
 }
 
 /// Whether a recorded process is, still, a harness's shared server: that
-/// pid, with that start time, its arguments holding one of `server`.
+/// pid, with that start time, its arguments holding all of `server`.
 pub fn is_server(p: &weft_core::sessions::Process, server: &[String]) -> bool {
-    !server.is_empty()
-        && info(p.pid)
-            .is_some_and(|me| me.start == p.start && me.args.iter().any(|a| server.contains(a)))
+    info(p.pid).is_some_and(|me| me.start == p.start && serves(&me.args, server))
+}
+
+/// Whether a process with these arguments is the shared server that `server`
+/// tells of: a session of its own may run by some of the same words.
+pub fn serves(args: &[String], server: &[String]) -> bool {
+    !server.is_empty() && server.iter().all(|word| args.contains(word))
 }
 
 /// What holds the session a hook runs for.
@@ -56,7 +60,7 @@ pub fn is_server(p: &weft_core::sessions::Process, server: &[String]) -> bool {
 pub enum Holder {
     /// Its own harness process.
     Session(Process),
-    /// The harness's shared server, whose arguments hold one of the harness
+    /// The harness's shared server, whose arguments hold all of the harness
     /// file's `server_args`: it holds every session, so it is no session's,
     /// and the program above it only started it.
     Server,
@@ -73,7 +77,7 @@ fn walk(from: u32, program: &str, server: &[String], info: &dyn Fn(u32) -> Optio
     for _ in 0..64 {
         let Some(me) = info(pid).filter(|_| pid != 0) else { return Holder::Unknown };
         if me.name == want || me.argv0.as_deref() == Some(want) {
-            if me.args.iter().any(|a| server.contains(a)) {
+            if serves(&me.args, server) {
                 return Holder::Server;
             }
             return Holder::Session(Process { pid, start: me.start });
@@ -330,7 +334,7 @@ mod tests {
     /// the program that started the server above it.
     #[test]
     fn a_shared_server_is_not_a_sessions_process() {
-        let server = ["app-server".to_string()];
+        let server = ["app-server".to_string(), "--listen".to_string()];
         let under_server = chain(&[
             (30, "sh", &["hook.sh"]),
             (20, "codex", &["app-server", "--listen", "unix://"]),
@@ -341,6 +345,12 @@ mod tests {
         assert_eq!(
             walk(30, "codex", &server, &under_its_own),
             Holder::Session(Process { pid: 10, start: "10.1".into() })
+        );
+        // A session that runs by itself, by some of the server's words.
+        let alone = chain(&[(30, "sh", &["hook.sh"]), (20, "codex", &["app-server"])]);
+        assert_eq!(
+            walk(30, "codex", &server, &alone),
+            Holder::Session(Process { pid: 20, start: "20.1".into() })
         );
         // A harness file that names no server: the first program found, as before.
         assert_eq!(

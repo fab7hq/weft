@@ -903,6 +903,16 @@ impl Session {
         let (at, root) = match sent.pane {
             Some(pane) => {
                 let token = sent.token.as_deref().unwrap_or_default();
+                let agents = self.projects.iter().position(|p| {
+                    !p.closed && !token.is_empty() && p.agents.iter().any(|a| a.is(pane, token))
+                });
+                if let Some(at) = agents {
+                    self.agent_signalled(at, pane, &sent);
+                    let root = self.projects[at].root.clone();
+                    self.write_receipt(&root, &sent);
+                    self.tell_agents(at);
+                    return;
+                }
                 let found = self.projects.iter().position(|p| {
                     !p.closed
                         && p.panes
@@ -1322,7 +1332,7 @@ impl Session {
 
 /// 128 random bits, as hex, or none when the system gives none: a pane is
 /// never started with a token anyone could guess.
-fn new_token() -> Option<String> {
+pub(super) fn new_token() -> Option<String> {
     use std::io::Read as _;
     let mut bytes = [0u8; 16];
     std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).ok()?;

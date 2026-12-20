@@ -233,10 +233,100 @@ pub enum Call {
         session: Option<String>,
         verb: WeaveVerb,
     },
+    /// Start an agent with no terminal, in the project or in `folder`; or go
+    /// on with `session`, a recorded one. Answers `{pane}`. An app that would
+    /// ask for trust in the folder first starts nothing.
+    StartSession {
+        harness: String,
+        session: Option<String>,
+        folder: Option<String>,
+    },
+    /// Something for an agent with no terminal, named by its pane.
+    Session {
+        pane: u32,
+        verb: SessionVerb,
+    },
     /// Leave, without stopping anything.
     Detach,
     /// Stop every agent and end the session.
     Shutdown,
+}
+
+/// What a client asks of an agent that runs with no terminal.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionVerb {
+    Prompt {
+        text: String,
+    },
+    /// Answer the request `ask`: allow it or not, or for each of its
+    /// questions the options picked.
+    Answer {
+        ask: u64,
+        allow: bool,
+        picked: Vec<Vec<String>>,
+    },
+    /// End the turn that runs.
+    Cancel,
+    /// Change its model or its effort, by the app's own id.
+    Pick {
+        model: Option<String>,
+        effort: Option<String>,
+    },
+    /// Open the app's own terminal on the session, in place of it.
+    Terminal {
+        rows: u16,
+        cols: u16,
+    },
+    /// Close that terminal and take the session again.
+    Back,
+    /// Start it, when it does not run: the app's record of trust is read
+    /// again.
+    Resume,
+    /// End it. It can be resumed.
+    End,
+}
+
+impl SessionVerb {
+    fn json(&self) -> Value {
+        match self {
+            SessionVerb::Prompt { text } => json!({"verb": "prompt", "text": text}),
+            SessionVerb::Answer { ask, allow, picked } => {
+                json!({"verb": "answer", "ask": ask, "allow": allow, "picked": picked})
+            }
+            SessionVerb::Cancel => json!({"verb": "cancel"}),
+            SessionVerb::Pick { model, effort } => {
+                json!({"verb": "pick", "model": model, "effort": effort})
+            }
+            SessionVerb::Terminal { rows, cols } => {
+                json!({"verb": "terminal", "rows": rows, "cols": cols})
+            }
+            SessionVerb::Back => json!({"verb": "back"}),
+            SessionVerb::Resume => json!({"verb": "resume"}),
+            SessionVerb::End => json!({"verb": "end"}),
+        }
+    }
+
+    fn of(p: &Value) -> Option<Self> {
+        let s = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
+        let n = |k: &str| p.get(k).and_then(Value::as_u64);
+        Some(match s("verb")?.as_str() {
+            "prompt" => SessionVerb::Prompt { text: s("text")? },
+            "answer" => SessionVerb::Answer {
+                ask: n("ask")?,
+                allow: p.get("allow")?.as_bool()?,
+                picked: serde_json::from_value(p.get("picked")?.clone()).ok()?,
+            },
+            "cancel" => SessionVerb::Cancel,
+            "pick" => SessionVerb::Pick { model: s("model"), effort: s("effort") },
+            "terminal" => {
+                SessionVerb::Terminal { rows: n("rows")? as u16, cols: n("cols")? as u16 }
+            }
+            "back" => SessionVerb::Back,
+            "resume" => SessionVerb::Resume,
+            "end" => SessionVerb::End,
+            _ => return None,
+        })
+    }
 }
 
 /// What `weft` asks of a weave.
@@ -672,6 +762,16 @@ pub enum Event {
     Weave {
         state: Value,
     },
+    /// An agent that runs with no terminal, as it stands, each time that
+    /// changes: where it runs, its turn, what it asks, its model.
+    Session {
+        state: Value,
+    },
+    /// Something such an agent said or did, as it came.
+    Said {
+        pane: u32,
+        said: Value,
+    },
     /// The project was reopened after an unclean end at `since`
     /// (milliseconds), or no longer only that: someone acted in it.
     Reopened {
@@ -858,6 +958,14 @@ impl Call {
             Call::Detach => ("detach", json!({})),
             Call::Dismiss => ("project.dismiss", json!({})),
             Call::Prepare => ("project.prepare", json!({})),
+            Call::StartSession { harness, session, folder } => {
+                ("session.start", json!({"harness": harness, "session": session, "folder": folder}))
+            }
+            Call::Session { pane, verb } => {
+                let mut p = verb.json();
+                p["pane"] = json!(pane);
+                ("session", p)
+            }
             Call::SkipCheck => ("skip.check", json!({})),
             Call::Decisions => ("decisions.list", json!({})),
             Call::SkipAdd { file, line } => ("skip.add", json!({"file": file, "line": line})),
@@ -888,6 +996,12 @@ impl Call {
                 Call::StartAgent { harness: s("harness")?, spec: s("spec")?, session: s("session") }
             }
             "agent.close" => Call::CloseAgent { pane: n("pane")? as u32 },
+            "session.start" => Call::StartSession {
+                harness: s("harness")?,
+                session: s("session"),
+                folder: s("folder"),
+            },
+            "session" => Call::Session { pane: n("pane")? as u32, verb: SessionVerb::of(p)? },
             "pane.input" => Call::Input { pane: n("pane")? as u32, bytes: bytes("bytes")? },
             "pane.say" => Call::Say { pane: n("pane")? as u32, text: s("text")? },
             "pane.resize" => Call::Resize {
@@ -1012,6 +1126,8 @@ impl Event {
             Event::StartAtLogin { on } => ("start_at_login", json!({"on": on})),
             Event::Reopened { since } => ("project.reopened", json!({"since": since})),
             Event::Weave { state } => ("weave.state", state.clone()),
+            Event::Session { state } => ("session.state", state.clone()),
+            Event::Said { pane, said } => ("session.said", json!({"pane": pane, "said": said})),
             Event::Update { version } => ("update.waiting", json!({"version": version})),
             Event::Remote { view } => ("remote", json!({"view": view})),
             Event::RemoteAct { act } => ("remote.act", act.clone()),
@@ -1086,6 +1202,8 @@ impl Event {
             "start_at_login" => Event::StartAtLogin { on: p.get("on")?.as_bool()? },
             "project.reopened" => Event::Reopened { since: p.get("since")?.as_i64() },
             "weave.state" => Event::Weave { state: p.clone() },
+            "session.state" => Event::Session { state: p.clone() },
+            "session.said" => Event::Said { pane: n("pane")? as u32, said: p.get("said")?.clone() },
             "update.waiting" => {
                 Event::Update { version: p.get("version")?.as_str().map(str::to_string) }
             }
@@ -1428,6 +1546,29 @@ mod tests {
             },
             Call::StartAgent { harness: "codex".into(), spec: "codex".into(), session: None },
             Call::CloseAgent { pane: 3 },
+            Call::StartSession {
+                harness: "grok".into(),
+                session: Some("s1".into()),
+                folder: Some("/w".into()),
+            },
+            Call::Session { pane: 3, verb: SessionVerb::Prompt { text: "Hi.\nNow.".into() } },
+            Call::Session {
+                pane: 3,
+                verb: SessionVerb::Answer {
+                    ask: 2,
+                    allow: true,
+                    picked: vec![vec!["Red".into()], Vec::new()],
+                },
+            },
+            Call::Session { pane: 3, verb: SessionVerb::Cancel },
+            Call::Session {
+                pane: 3,
+                verb: SessionVerb::Pick { model: None, effort: Some("low".into()) },
+            },
+            Call::Session { pane: 3, verb: SessionVerb::Terminal { rows: 24, cols: 80 } },
+            Call::Session { pane: 3, verb: SessionVerb::Back },
+            Call::Session { pane: 3, verb: SessionVerb::Resume },
+            Call::Session { pane: 3, verb: SessionVerb::End },
             // Arbitrary bytes, including what JSON cannot hold as text.
             Call::Input { pane: 2, bytes: vec![0x00, 0x1b, 0xff, b'a'] },
             Call::Say { pane: 2, text: "one\ntwo".into() },
@@ -1874,6 +2015,8 @@ mod tests {
             Event::StartAtLogin { on: false },
             Event::Reopened { since: Some(1_790_000_000_000) },
             Event::Weave { state: json!({"weave": "demo", "staged": [], "cards": []}) },
+            Event::Session { state: json!({"pane": 3, "runs": "headless"}) },
+            Event::Said { pane: 3, said: json!({"words": "hi"}) },
             Event::Reopened { since: None },
             Event::Update { version: Some("0.2.1".into()) },
             Event::Update { version: None },

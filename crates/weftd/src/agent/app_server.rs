@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     Answer, Ask, End, Event, Heard, Models, Pick, Protocol, Start, What, cannot_show, client,
-    levels, list, named, not_shown, picked, questions, text, to_plan,
+    command_done, levels, list, named, not_shown, picked, questions, text, to_plan,
 };
 
 pub struct AppServer {
@@ -19,10 +19,18 @@ pub struct AppServer {
     /// The models the harness listed, then what the thread runs on.
     models: Value,
     runs: (String, Option<String>),
-    /// The commands sent as calls and not answered yet: the call, and Weft's
-    /// id of the prompt.
-    commands: HashMap<u64, String>,
+    /// The prompts sent and not answered yet, by their call.
+    prompts: HashMap<u64, Prompt>,
     calls: u64,
+}
+
+/// A prompt as it was sent.
+struct Prompt {
+    id: String,
+    /// It starts a turn.
+    turn: bool,
+    /// It was sent as a command's call, whose answer says that it arrived.
+    command: bool,
 }
 
 const INITIALIZE: u64 = 1;
@@ -41,7 +49,7 @@ impl AppServer {
             changes: HashMap::new(),
             models: Value::Null,
             runs: Default::default(),
-            commands: HashMap::new(),
+            prompts: HashMap::new(),
             calls: 0,
         }
     }
@@ -80,12 +88,16 @@ impl AppServer {
     }
 
     fn answered(&mut self, message: &Value) -> Heard {
-        let command = message["id"].as_u64().and_then(|call| self.commands.remove(&call));
-        if let Some(error) = message.get("error") {
-            return Event::Refused(text(&error["message"])).into();
+        let refused = message.get("error").map(|e| text(&e["message"]));
+        let prompt = message["id"].as_u64().and_then(|call| self.prompts.remove(&call));
+        if let Some(Prompt { id, turn, command }) = prompt
+            && (command || refused.is_some())
+        {
+            let rests = self.turn.is_none() && (!turn || refused.is_some());
+            return Heard { events: command_done(id, refused, rests), send: Vec::new() };
         }
-        if let Some(prompt) = command {
-            return Event::Arrived(prompt).into();
+        if let Some(why) = refused {
+            return Event::Refused(why).into();
         }
         let result = &message["result"];
         match message["id"].as_str() {
@@ -289,8 +301,9 @@ impl Protocol for AppServer {
     fn prompt(&mut self, id: &str, text: &str) -> Vec<Value> {
         if let Some((method, mut params)) = self.command(text) {
             params["threadId"] = json!(self.thread);
+            let turn = matches!(method, "thread/goal/set" | "review/start");
             let call = self.call(method, params);
-            self.commands.insert(self.calls, id.into());
+            self.prompts.insert(self.calls, Prompt { id: id.into(), turn, command: true });
             return vec![call];
         }
         let to_plan = to_plan(text);
@@ -300,7 +313,9 @@ impl Protocol for AppServer {
         if to_plan.is_some() {
             params["collaborationMode"] = self.planning();
         }
-        vec![self.call("turn/start", params)]
+        let call = self.call("turn/start", params);
+        self.prompts.insert(self.calls, Prompt { id: id.into(), turn: true, command: false });
+        vec![call]
     }
 
     /// The turn, and the commands it left running: they outlive it here.

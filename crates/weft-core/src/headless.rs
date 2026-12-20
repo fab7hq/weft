@@ -13,6 +13,10 @@ pub struct Headless {
     /// with one by its command line. Without them the protocol asks for it.
     #[serde(default)]
     pub resume: Vec<String>,
+    /// The words its own terminal takes to hold a session alone, when it would
+    /// share it otherwise.
+    #[serde(default)]
+    pub terminal: Vec<String>,
     /// How its own protocol names a question to the person: a tool, or a
     /// request beside the protocol's.
     #[serde(default)]
