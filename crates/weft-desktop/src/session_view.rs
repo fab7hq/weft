@@ -34,6 +34,8 @@ pub struct Foot<'a> {
     pub menu: Option<FootMenu>,
     pub width: f32,
     pub split: bool,
+    /// The team whose coach it is: its page shows no Eval.
+    pub coach_of: Option<&'a str>,
     /// The Eval whose page this is under.
     pub on: Option<&'a str>,
     /// Its Eval was asked for and has not opened yet.
@@ -134,7 +136,7 @@ pub fn render_foot(f: Foot) -> Option<Element> {
                 .style("position", "relative")
                 .bg(palette::SURFACE_ALT)
                 .border_top(palette::LINE);
-            let line = (s.hooks_to_review == 0).then(|| eval_line(&f));
+            let line = (s.hooks_to_review == 0 && f.coach_of.is_none()).then(|| eval_line(&f));
             let foot = foot.children(f.heard.map(|at| heard(at, f.zone)));
             let foot = foot.children(line).child(composer(&f));
             match f.menu {
@@ -341,7 +343,10 @@ fn called<'a>(all: &'a [Named], id: &'a str) -> &'a str {
 /// they need it, and always in a narrow pane.
 fn composer(f: &Foot) -> Element {
     let s = f.session;
-    let to = format!("{} · {}", f.name, s.harness);
+    let to = match f.coach_of {
+        Some(team) => format!("{team} · {}", word("team.coach_name")),
+        None => format!("{} · {}", f.name, s.harness),
+    };
     let pick = |menu: FootMenu, list: &[Named], said: &str, name: &str, ink: &str| {
         let open = f.menu == Some(menu);
         let el = div()
@@ -409,7 +414,8 @@ fn composer(f: &Foot) -> Element {
     let letters = |t: &str| t.chars().count() as f32 * 7.6;
     let beside = f.width.min(COLUMN + 24.0) - 24.0 - 34.0 - 42.0 - 60.0;
     let room = beside - letters(model).min(230.0) - letters(effort.unwrap_or_default());
-    let tall = room < 260.0 || f.draft.contains('\n') || letters(f.draft) > room;
+    let tall =
+        f.coach_of.is_some() || room < 260.0 || f.draft.contains('\n') || letters(f.draft) > room;
     let field = input_el(Focus::Message)
         .self_stretch()
         .placeholder(fill("composer.placeholder", &[("to", &to)]))

@@ -597,7 +597,7 @@ fn render_pane_group(
             None => render_terminal_viewport(props, g_idx, tab, split),
             Some(agent) => {
                 let width = pane_width(props, props.panes.groups.len());
-                let said = render_conversation_viewport(props, g_idx, tab, agent);
+                let said = render_conversation_viewport(props, g_idx, tab, agent, None);
                 with_file(props, tab, said, width)
             }
         }
@@ -1012,6 +1012,7 @@ fn render_conversation_viewport(
     g_idx: usize,
     tab: &SavedPaneTab,
     (client, s): (&ProjectClient, &Session),
+    speaks: Option<&str>,
 ) -> Element {
     let zone = client.zone;
     let harness = &s.harness;
@@ -1038,7 +1039,7 @@ fn render_conversation_viewport(
         chat_col.extend(reading(client, older));
         chat_col.extend(conversation_blocks(
             items,
-            harness,
+            speaks.unwrap_or(harness),
             (&tab.project, tab.pane),
             props.files,
             props.unfolded_steps,
@@ -1065,6 +1066,15 @@ fn render_conversation_viewport(
     }
 
     scrolls(&tab.project, tab.pane, chat_col)
+}
+
+/// The conversation of the agent in front, as `speaks` says it there, for a
+/// page of its own.
+pub fn talk_in_front(props: &PanesProps, speaks: &str) -> Option<Element> {
+    let g = props.panes.focused_group.min(props.panes.groups.len().checked_sub(1)?);
+    let group = &props.panes.groups[g];
+    let tab = group.tabs.get(group.active_tab)?;
+    Some(render_conversation_viewport(props, g, tab, agent_of(props, tab)?, Some(speaks)))
 }
 
 /// What was said in a session no pane holds, read as `pane`.

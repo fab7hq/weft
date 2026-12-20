@@ -34,12 +34,21 @@ impl WeftDesktopApp {
         Some((tab.project, s))
     }
 
+    /// Whether the agent in front shows: its pane, its Eval's page, or its
+    /// page as a team's coach.
+    pub(super) fn front_shows(&self) -> bool {
+        self.active_sheet.is_none()
+            || self.eval_in_front().is_some()
+            || self.coach_shown().is_some()
+    }
+
     /// Where the keyboard rests: the message field of the agent in front, or
     /// its terminal where that is what shows.
     pub(super) fn rest(&self) -> Focus {
-        let shown = self.active_sheet.is_none() || self.eval_in_front().is_some();
         match self.front_agent() {
-            Some((_, s)) if shown && matches!(s.runs, Runs::Starting | Runs::Headless) => {
+            Some((_, s))
+                if self.front_shows() && matches!(s.runs, Runs::Starting | Runs::Headless) =>
+            {
                 if s.signed_out { Focus::Terminal } else { Focus::Message }
             }
             _ => Focus::Terminal,
@@ -79,6 +88,7 @@ impl WeftDesktopApp {
         let c = self.client(&tab.project)?;
         let view = c.view(tab.pane)?;
         let typing = self.focus == Focus::Message;
+        let coach = self.coach_shown();
         let files = self.file_matches().map(|(found, chosen)| file_list(&found, chosen));
         let Some(session) = &view.session else {
             let row =
@@ -97,6 +107,7 @@ impl WeftDesktopApp {
             menu: self.foot_menu,
             width: self.panes_width(),
             split: self.state.panes.groups.len() > 1,
+            coach_of: coach.as_deref(),
             on: self.eval_in_front(),
             opening: c.opens_eval(session.unit.as_deref()),
             now: now_millis(),

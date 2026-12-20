@@ -1035,3 +1035,32 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
     app.dispatch(close.action.clone().unwrap());
     assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
 }
+
+/// Its coach is an agent like any other: the same conversation and message
+/// field on its page, with no Eval of its own.
+#[test]
+fn the_coach_is_talked_to_on_its_page_as_any_agent_is() {
+    let (_tmp, mut app, mut wire) = with_teams(vec![ready()]);
+    let state = json!({"pane": 9, "harness": "claude", "folder": "/work/weft", "session": "s9",
+                       "runs": "headless", "turn": false, "model": "opus", "unit": "session:s9",
+                       "eval": {"is": "nothing"}});
+    wire.event(Event::Session { state });
+    pumped(&mut app, |a| a.clients[0].agent(9).is_some());
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    app.dispatch(TeamAct::Coach);
+    let el = app.render();
+    let coach = layer(&el, "coach").unwrap();
+    assert!(layer(coach, "pane conversation").is_some() && layer(coach, "terminal").is_none());
+    assert!(layer(coach, "eval line").is_none(), "an Eval reads the team's work, not its coach");
+    assert_eq!(app.focus, crate::action::Focus::Message);
+
+    let field = format!("{:?}", app.render().find_layer("composer").unwrap());
+    assert!(field.contains("Message delivery · coach…"));
+    wire.calls();
+    app.message_field().type_text("why that one?");
+    app.dispatch(crate::action::PaneAct::SendMessage);
+    let sent = wire.calls().into_iter().any(|(_, c)| {
+        matches!(c, Call::Session { pane: 9, verb: weft_proto::SessionVerb::Prompt { text } } if text == "why that one?")
+    });
+    assert!(sent);
+}

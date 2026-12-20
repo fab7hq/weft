@@ -46,6 +46,15 @@ impl WeftDesktopApp {
         Some(crate::team::shown(self.client(root)?, view, Self::now()))
     }
 
+    /// The team whose coach's page shows, with the coach in front.
+    pub(super) fn coach_shown(&self) -> Option<String> {
+        let Some(ActiveSheet::Coach { project, weave }) = &self.active_sheet else { return None };
+        let team = self.team_model(project, weave)?;
+        let front = self.active_tab()?;
+        let coach = team.coach.and_then(|c| c.pane) == Some(front.pane);
+        (coach && front.project == *project).then_some(team.title)
+    }
+
     /// On the coach's screen, its pane in front once a round has one, so
     /// what the person types goes to it.
     pub(super) fn coach_in_front(&mut self) {

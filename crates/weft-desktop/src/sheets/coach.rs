@@ -8,11 +8,12 @@ use std::path::Path;
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
-use super::team::{eyebrow, model, small};
+use super::team::{eyebrow, model, sign, small};
 use crate::action::TeamAct;
 use crate::gpui::{Element, div, edge_bar, palette, terminal_el};
+use crate::icons::Icon;
 use crate::team::{Change, Coach, Proposed, Wrong};
-use crate::ui::{Size, Tone, button};
+use crate::ui::{Size, Tone, button, icon_only};
 
 /// A box of rows, a line between each.
 fn boxed(layer: &str, rows: Vec<Element>) -> Element {
@@ -57,16 +58,8 @@ fn wrong_row(w: &Wrong, largest: bool) -> Element {
 
 fn change_row(c: &Change) -> Element {
     let colour = if c.undone { palette::MUTED } else { palette::TEXT };
-    let undo = (!c.undone).then(|| {
-        let label = word("team.undo");
-        button(
-            format!("btn {label}"),
-            label,
-            TeamAct::Undo(c.commit.clone()),
-            Tone::Plain,
-            Size::Row,
-        )
-    });
+    let undo = (!c.undone)
+        .then(|| sign("btn Undo", "team.undo", Icon::Undo, TeamAct::Undo(c.commit.clone())));
     ln(format!("change {}", c.line), div().color(colour).text(c.line.clone()), &c.about, undo)
 }
 
@@ -108,20 +101,14 @@ fn side(coach: &Coach) -> Element {
             .flex_row()
             .gap(8)
             .justify_end()
-            .child(button(
-                "btn Drop",
-                word("team.drop"),
-                TeamAct::DropProposal(p.id.clone()),
-                Tone::Plain,
-                Size::Row,
-            ))
+            .child(sign("btn Drop", "team.drop", Icon::Bin, TeamAct::DropProposal(p.id.clone())))
             .child(test_button(p))
             .child(button(
                 "btn Save",
                 word("team.save"),
                 TeamAct::SaveProposal(p.id.clone()),
                 Tone::Primary,
-                Size::Row,
+                Size::Bar,
             ));
         let proposed = div()
             .layer("proposed")
@@ -186,22 +173,28 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         )
         .children(coach.state.as_ref().map(|s| {
             div().shrink_0().font_mono().font_size(12).color(palette::TEAL).text(format!("● {s}"))
-        }));
+        }))
+        .child(icon_only("btn Close", Icon::Close, word("team.close")).on_click(back));
     let mut term = div()
         .layer("coach pane")
         .flex_1()
         .self_stretch()
         .flex_col()
         .style("min-width", "0px")
+        .style("min-height", "0px")
         .style("overflow", "hidden")
-        .style("padding", "14px 16px")
         .bg(palette::TERMINAL_BG)
-        .border(palette::LINE);
-    if let Some(pane) = coach.pane {
-        term = term
+        .border(palette::LINE)
+        .panel_corners();
+    // An agent that runs in a terminal has no conversation here.
+    term = match (&props.talk, coach.pane) {
+        (Some(talk), _) => term.child(talk.clone()).children(props.foot.clone()),
+        (None, Some(pane)) => term
             .style("position", "relative")
-            .child(terminal_el(project, pane).layer("terminal").self_stretch().flex_1());
-    }
+            .style("padding", "14px 16px")
+            .child(terminal_el(project, pane).layer("terminal").self_stretch().flex_1()),
+        (None, None) => term,
+    };
     let cols = div()
         .self_stretch()
         .flex_1()
@@ -210,9 +203,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         .style("min-height", "0px")
         .child(term)
         .child(side(coach));
-    // Close, as every sheet, back to the team's page.
-    let close = button("btn Close", word("team.close"), back, Tone::Plain, Size::Sheet);
-    sheet.child(page.child(head).child(cols)).child(crate::ui::sheet_foot(Vec::new(), vec![close]))
+    sheet.child(page.child(head).child(cols))
 }
 
 /// Test, or Testing while the team's test round runs with the change: then
@@ -220,7 +211,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
 fn test_button(p: &Proposed) -> Element {
     let label = if p.testing { word("team.testing_button") } else { word("team.test") };
     let act = TeamAct::TestProposal(p.id.clone());
-    let el = button("btn Test", label, act, Tone::Plain, Size::Row);
+    let el = button("btn Test", label, act, Tone::Plain, Size::Bar);
     if !p.testing {
         return el;
     }

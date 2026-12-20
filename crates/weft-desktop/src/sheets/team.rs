@@ -253,6 +253,11 @@ fn between(list: Element) -> Element {
     list
 }
 
+/// A button whose sign says it.
+pub(super) fn sign(layer: &str, key: &str, which: Icon, act: TeamAct) -> Element {
+    icon_only(layer, which, word(key)).bg(palette::SURFACE).border(palette::LINE).on_click(act)
+}
+
 /// The team's screen.
 pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element {
     let pane = div()
@@ -276,9 +281,6 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     let b = |layer: &str, key: &str, act: TeamAct| btn(layer, word(key), act, false, false);
     // Change changes the team; Coach, there when it has a coach, opens its
     // coach. A draft never runs: it is deleted or changed.
-    let sign = |layer: &str, key: &str, which: Icon, act: TeamAct| {
-        icon_only(layer, which, word(key)).bg(palette::SURFACE).border(palette::LINE).on_click(act)
-    };
     let change = sign("btn Change", "team.change", Icon::Edit, TeamAct::Change);
     let acts = match (team.draft, team.running) {
         (true, _) => vec![sign("btn Delete", "team.delete", Icon::Bin, TeamAct::Delete), change],

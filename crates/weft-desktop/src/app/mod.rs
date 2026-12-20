@@ -1585,8 +1585,7 @@ impl WeftDesktopApp {
         if let Some((root, pane)) = self.signing_in() {
             return Some((root.to_path_buf(), pane.id));
         }
-        let shown = self.active_sheet.is_none() || self.eval_in_front().is_some();
-        self.active_tab().filter(|_| shown).map(|t| (t.project, t.pane))
+        self.active_tab().filter(|_| self.front_shows()).map(|t| (t.project, t.pane))
     }
 
     /// The terminal of the tab in front of the focused pane group.
@@ -1762,6 +1761,26 @@ impl WeftDesktopApp {
 
         let harness = self.harness_shown.clone();
         let not_ready = |h: &str| self.not_ready(h);
+        let making = self.making_panes();
+        let panes = PanesProps {
+            panes: &self.state.panes,
+            clients: &self.clients,
+            layout_menu_pane: self.layout_menu_pane,
+            conversations: &self.conversations,
+            unfolded_steps: &self.unfolded_steps,
+            talks: &self.talks,
+            focus: self.focus,
+            foot: self.active_sheet.is_none().then(|| self.foot()).flatten(),
+            files: &self.files,
+            making: &making,
+            width: self.panes_width(),
+            covered: self.menu_open
+                || self.notices_open
+                || self.layout_menu_pane.is_some()
+                || self.tab_menu.is_some()
+                || self.project_menu.is_some(),
+        };
+        let coach = self.coach_shown().map(|_| words::word("team.coach_name"));
         let eval_head = match &self.active_sheet {
             Some(ActiveSheet::EvalView { project, eval, .. }) => self.eval_head(project, eval),
             _ => None,
@@ -1792,32 +1811,18 @@ impl WeftDesktopApp {
                 signing_in: self.signing_in(),
                 team: &self.team,
                 eval_head: eval_head.as_ref(),
-                foot: self.eval_in_front().and_then(|_| self.foot()),
-                talk: self.past_talk(),
+                foot: self.front_shows().then(|| self.foot()).flatten(),
+                talk: match coach {
+                    Some(name) => crate::panes_view::talk_in_front(&panes, name),
+                    None => self.past_talk(),
+                },
             })
         });
         match (seal, sheet) {
             (Some(seal), _) => body = body.child(seal),
             (None, Some(sheet)) => body = body.child(sheet),
             (None, None) => {
-                body = body.child(render_panes_workspace(&PanesProps {
-                    panes: &self.state.panes,
-                    clients: &self.clients,
-                    layout_menu_pane: self.layout_menu_pane,
-                    conversations: &self.conversations,
-                    unfolded_steps: &self.unfolded_steps,
-                    talks: &self.talks,
-                    focus: self.focus,
-                    foot: self.foot(),
-                    files: &self.files,
-                    making: &self.making_panes(),
-                    width: self.panes_width(),
-                    covered: self.menu_open
-                        || self.notices_open
-                        || self.layout_menu_pane.is_some()
-                        || self.tab_menu.is_some()
-                        || self.project_menu.is_some(),
-                }))
+                body = body.child(render_panes_workspace(&panes));
             }
         }
 

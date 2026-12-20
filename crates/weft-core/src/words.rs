@@ -1424,6 +1424,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.count_not_started", "never started"),
     ("team.count_outside_subagent", "subagents outside the team"),
     ("team.close", "Close"),
+    ("team.coach_name", "coach"),
     ("team.deciding", "deciding"),
     ("team.effort", "{app} · effort {effort}"),
     ("team.coach_off", "Two changes undone: it no longer coaches on its own"),

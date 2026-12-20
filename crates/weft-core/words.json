@@ -762,6 +762,7 @@
   "team.coach_about": "learns from what went wrong and your Seals",
   "team.coach_failed": "The coach's change did not read, twice",
   "team.coach_last": "last change {when}",
+  "team.coach_name": "coach",
   "team.coach_off": "Two changes undone: it no longer coaches on its own",
   "team.coach_title": "{team} · Coach",
   "team.coaching": "coaching",
