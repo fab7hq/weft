@@ -589,8 +589,8 @@ impl Project {
     /// A session as AGENTS sends it (remote.md §6 `Agent`).
     fn agent_json(&self, r: &weft_core::sessions::Row) -> Value {
         json!({"session": r.id, "harness": r.harness, "state": r.state, "turn": r.turn,
-               "title": r.title, "at": r.last, "asks": r.asks,
-               "agent": r.pane.map(|p| agent_id(&self.key, p))})
+               "title": r.title, "started": r.started, "at": r.last, "asks": r.asks,
+               "resumable": r.resumable, "agent": r.pane.map(|p| agent_id(&self.key, p))})
     }
 
     /// The call that resumes a session by its id: one the
@@ -704,24 +704,12 @@ impl Project {
     }
 
     /// A page of the earlier sessions, as weftd answered `read` `sessions`
-    /// (narrowed by its `q`, after its cursor), grouped by the Mac's date;
-    /// each row kept, so a device can open or resume it.
-    pub fn sessions(&mut self, answer: &Value, now: i64) -> Value {
-        use weft_core::sessions::{Group, Row};
+    /// (narrowed by its `q`, after its cursor); each row kept, so a device
+    /// can open or resume it.
+    pub fn sessions(&mut self, answer: &Value) -> Value {
+        use weft_core::sessions::Row;
         let read: Vec<Row> = serde_json::from_value(answer["rows"].clone()).unwrap_or_default();
-        let rows: Vec<Value> = read
-            .iter()
-            .map(|r| {
-                let group = match Group::of(r.last, now, self.zone) {
-                    Group::Today => "today",
-                    Group::Yesterday => "yesterday",
-                    Group::Week => "week",
-                    Group::Earlier => "earlier",
-                };
-                json!({"session": r.id, "harness": r.harness, "title": r.title,
-                       "asks": r.asks, "at": r.last, "group": group})
-            })
-            .collect();
+        let rows: Vec<Value> = read.iter().map(|r| self.agent_json(r)).collect();
         for r in read.into_iter().filter(|r| weft_core::sessions::is_id(&r.id)) {
             self.paged.insert(r.id.clone(), r);
         }
@@ -950,7 +938,7 @@ mod tests {
         let now = weft_core::turns::millis("2026-12-20T11:30:00Z").unwrap();
         let (head, agent) = p.eval_head("evl_1", "claude", now).unwrap();
         assert!(head.scope.starts_with("claude’s work to ") && head.scope.ends_with("3 files"));
-        assert_eq!((head.eval.as_str(), head.may_seal), ("5 to look at", true));
+        assert_eq!((head.n, head.eval.as_str(), head.may_seal), (1, "5 to look at", true));
         assert_eq!(agent, Some(agent_id(&p.key, 7)));
         assert_eq!(p.finished()[0].title, "fix login");
     }
@@ -1328,15 +1316,16 @@ mod tests {
         // A page as weftd answers it, as a device reads it.
         let answer = json!({"total": 292, "next": "codex/s057",
                             "rows": (8..58).map(row).collect::<Vec<_>>()});
-        let page = p.sessions(&answer, 10_000);
+        let page = p.sessions(&answer);
         assert_eq!(
             (page["total"].clone(), page["next"].clone()),
             (json!(292), json!("codex/s057"))
         );
         assert_eq!(
             page["rows"][0],
-            json!({"session": "s008", "harness": "claude",
-            "title": "work number 8", "asks": 0, "at": 9_992, "group": "today"})
+            json!({"session": "s008", "harness": "claude", "state": "ended", "turn": null,
+                   "title": "work number 8", "started": 9_992, "at": 9_992, "asks": 0,
+                   "resumable": true, "agent": null})
         );
         assert_eq!(p.session_row("s057").map(|r| r.harness.as_str()), Some("codex"));
         assert!(p.resume("codex", "s057").is_ok(), "an earlier session read is resumed");

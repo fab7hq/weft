@@ -2893,15 +2893,14 @@ fn advanced_settings_show_the_expert_controls_and_are_kept() {
     assert!(switched(dom.find_layer("setting Advanced settings").unwrap()));
     assert_eq!(dom.find_layer("advanced mark").unwrap().all_text(), "ADVANCED");
     assert!(dom.find_layer("setting Read effort").is_some());
-    assert!(dom.find_layer("setting Seal").is_some(), "who runs each step");
     assert!(saved(&mut app).settings.advanced, "kept");
 }
 
-/// Eval, with Advanced settings: who runs each step and its readers, every
-/// project's; a choice lists "The agent you are in" and each harness; a
+/// Eval, with Advanced settings: the app that reads and each reader, every
+/// project's; a choice lists "The agent’s own app" and each harness; a
 /// reader's model is typed and kept on Enter.
 #[test]
-fn eval_sets_every_project_s_routing_and_debate() {
+fn eval_sets_every_project_s_readers() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.clients[0].config = Some(json!({"machine": {"routing": {"eval": "claude"},
         "eval": {"debate": {"harness": "codex", "read": {"effort": "low"}}}}, "project": null}));
@@ -2920,20 +2919,15 @@ fn eval_sets_every_project_s_routing_and_debate() {
             .unwrap()
             .all_text()
     };
-    assert_eq!(
-        value("setting Ask"),
-        format!("{} ▾", words::word("desktop.settings.agent_you_are_in"))
-    );
-    assert_eq!(value("setting Eval"), "Claude Code ▾");
     assert_eq!(value("setting Readers run in"), "Codex ▾");
     assert_eq!(value("setting Read effort"), "low ▾");
 
     let key = |k: &[&str]| k.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    app.dispatch(SheetAct::OpenChoice(key(&["routing", "seal"])));
+    app.dispatch(SheetAct::OpenChoice(key(&["eval", "debate", "harness"])));
     let dom = app.render();
-    let list = dom.find_layer("choices routing.seal").expect("the choices");
+    let list = dom.find_layer("choices eval.debate.harness").expect("the choices");
     for option in [
-        "choice The agent you are in",
+        "choice The agent’s own app",
         "choice Antigravity",
         "choice Claude Code",
         "choice Codex",
@@ -2943,7 +2937,7 @@ fn eval_sets_every_project_s_routing_and_debate() {
     }
     app.dispatch(SheetAct::Choose {
         project: None,
-        key: key(&["routing", "seal"]),
+        key: key(&["eval", "debate", "harness"]),
         value: Some(json!("codex")),
     });
     let (_, call) = wire.call();
@@ -2951,16 +2945,24 @@ fn eval_sets_every_project_s_routing_and_debate() {
         call,
         Call::ConfigSet {
             scope: "machine".into(),
-            key: key(&["routing", "seal"]),
+            key: key(&["eval", "debate", "harness"]),
             value: Some(json!("codex"))
         }
     );
-    assert!(app.render().find_layer("choices routing.seal").is_none(), "closed once chosen");
-    app.dispatch(SheetAct::Choose { project: None, key: key(&["routing", "eval"]), value: None });
+    assert!(app.render().find_layer("choices eval.debate.harness").is_none(), "closed once chosen");
+    app.dispatch(SheetAct::Choose {
+        project: None,
+        key: key(&["eval", "debate", "harness"]),
+        value: None,
+    });
     let (_, call) = wire.call();
     assert_eq!(
         call,
-        Call::ConfigSet { scope: "machine".into(), key: key(&["routing", "eval"]), value: None }
+        Call::ConfigSet {
+            scope: "machine".into(),
+            key: key(&["eval", "debate", "harness"]),
+            value: None
+        }
     );
 
     app.dispatch(SheetAct::EditSetting {
@@ -3041,8 +3043,8 @@ fn eval_s_judges_look_as_hard_as_chosen_and_show_their_defaults() {
 fn a_project_s_own_settings_list_what_differs_and_reset_it() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.clients[0].config = Some(json!({
-        "machine": {"routing": {"eval": "claude"}},
-        "project": {"routing": {"eval": "codex"}}}));
+        "machine": {"eval": {"debate": {"harness": "claude"}}},
+        "project": {"eval": {"debate": {"harness": "codex"}}}}));
     app.dispatch(TreeAct::ToggleProjectMenu(weft()));
     assert!(app.render().find_layer("project menu Settings").is_some());
     app.dispatch(TreeAct::OpenProjectSettings(weft()));
@@ -3051,14 +3053,14 @@ fn a_project_s_own_settings_list_what_differs_and_reset_it() {
     );
     let dom = app.render();
     let sheet = dom.find_layer("sheet Project settings").expect("the project's settings");
-    let row = sheet.find_layer("project setting routing.eval").expect("Eval differs here");
+    let row = sheet.find_layer("project setting eval.debate.harness").expect("Eval differs here");
     assert_eq!(row.find_layer("setting value").unwrap().all_text(), "Codex ▾");
     assert!(
         row.all_text().contains("Claude Code"),
         "every project's value beside it: {}",
         row.all_text()
     );
-    let key = vec!["routing".to_string(), "eval".to_string()];
+    let key = ["eval", "debate", "harness"].map(String::from).to_vec();
     app.dispatch(SheetAct::Choose { project: Some(weft()), key: key.clone(), value: None });
     let (_, call) =
         super::waiting_tests::call_of(&mut wire, |c| matches!(c, Call::ConfigSet { .. }));
@@ -3066,7 +3068,7 @@ fn a_project_s_own_settings_list_what_differs_and_reset_it() {
     app.dispatch(SheetAct::AddProjectSetting);
     let dom = app.render();
     let list = dom.find_layer("choices add").expect("what can be set here");
-    assert!(list.find_layer("choice Seal").is_some());
+    assert!(list.find_layer("choice Read effort").is_some());
     assert!(list.find_layer("choice Turbo").is_none(), "Turbo is every project's only");
 }
 

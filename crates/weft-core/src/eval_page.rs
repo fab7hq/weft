@@ -12,6 +12,8 @@ use crate::work::{Eval, Record};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Head {
+    /// Its place among its project's Evals.
+    pub n: usize,
     /// `claude’s work to 11:24 · 3 files`.
     pub scope: String,
     /// How its agent stands; none when that is not known.
@@ -112,7 +114,7 @@ pub fn head(
     let may_seal = e.of.is_some() && e.completed() && !e.voided && sealed.is_none();
     let may_undo = e.of.as_ref().is_some_and(|of| of.unit.starts_with("session:"))
         && sealed.is_some_and(|s| s.disposition == "rejected");
-    Head { scope, agent, eval, reading, seal, may_seal, may_undo }
+    Head { n: e.n, scope, agent, eval, reading, seal, may_seal, may_undo }
 }
 
 #[cfg(test)]

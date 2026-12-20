@@ -19,9 +19,7 @@ use crate::ui::section_label;
 /// What a setting takes.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
-    /// A harness, or the agent you are in.
-    Act,
-    /// A harness, or where Eval runs.
+    /// A harness, or the agent's own.
     DebateHarness,
     /// An effort, or the judge's default.
     Effort,
@@ -47,25 +45,13 @@ const ROLES: [(&str, &str, &str); 2] = [
 
 /// Every setting Workflow holds, in its order.
 pub(super) fn entries() -> Vec<Entry> {
-    let act = |key, name: &str, label: &str, what: &str| Entry {
-        key,
-        name: name.to_string(),
-        label: label.to_string(),
-        what: Some(word(what).to_string()),
-        kind: Kind::Act,
-    };
-    let mut out = vec![
-        act(&["routing", "ask"][..], "Ask", "Ask", "desktop.settings.ask_what"),
-        act(&["routing", "eval"][..], "Eval", "Eval", "desktop.settings.eval_what"),
-        act(&["routing", "seal"][..], "Seal", "Seal", "desktop.settings.seal_what"),
-        Entry {
-            key: &["eval", "debate", "harness"],
-            name: word("desktop.settings.runs_in").to_string(),
-            label: word("desktop.settings.runs_in").to_string(),
-            what: Some(word("desktop.settings.runs_in_what").to_string()),
-            kind: Kind::DebateHarness,
-        },
-    ];
+    let mut out = vec![Entry {
+        key: &["eval", "debate", "harness"],
+        name: word("desktop.settings.runs_in").to_string(),
+        label: word("desktop.settings.runs_in").to_string(),
+        what: Some(word("desktop.settings.runs_in_what").to_string()),
+        kind: Kind::DebateHarness,
+    }];
     for (role, name, key) in ROLES {
         let role_key: &'static [&'static str] = match role {
             "read" => &["eval", "debate", "read", "model"],
@@ -500,12 +486,12 @@ fn eval(props: &SheetProps) -> Element {
         .child(group(word("settings.eval.care"), false, None))
         .child(care(props))
         .child(group(word("settings.eval.who"), false, None))
-        .child(row_of(&all[3], Some(("settings.eval.read_by", "settings.eval.read_by_what"))));
+        .child(row_of(&all[0], Some(("settings.eval.read_by", "settings.eval.read_by_what"))));
     if props.advanced {
         body = body.child(group(word("settings.eval.each"), true, None));
         // Each reader on one row: its model and its effort.
         for (i, (_, name, key)) in ROLES.iter().enumerate() {
-            let (model, effort) = (&all[4 + 2 * i], &all[5 + 2 * i]);
+            let (model, effort) = (&all[1 + 2 * i], &all[2 + 2 * i]);
             let what = word(&format!("{key}_what")).to_string();
             body = body.child(
                 div()
@@ -529,11 +515,6 @@ fn eval(props: &SheetProps) -> Element {
                     .children(choices(props, None, effort)),
             );
         }
-        body = body
-            .child(group(word("settings.eval.steps"), true, None))
-            .child(row_of(&all[0], None))
-            .child(row_of(&all[1], Some(("act.eval", "settings.eval.eval_what"))))
-            .child(row_of(&all[2], None));
     }
     body.child(super::ringframe::eval_never(props))
 }
@@ -642,7 +623,6 @@ fn default_of<'a>(judge: &'a weft_core::harness::Eval, role: &str) -> Option<&'a
 /// nothing set by what applies then.
 pub(super) fn shown(props: &SheetProps, kind: Kind, key: &[&str], v: &Value) -> String {
     match (kind, v.as_str()) {
-        (Kind::Act, None) => word("desktop.settings.agent_you_are_in").to_string(),
         (Kind::DebateHarness, None) => word("desktop.settings.where_eval_runs").to_string(),
         (Kind::Effort, None) => {
             // The judge's default, by its value, where the harness says it.
@@ -653,7 +633,7 @@ pub(super) fn shown(props: &SheetProps, kind: Kind, key: &[&str], v: &Value) -> 
             }
         }
         (Kind::Model, None) => word("desktop.settings.own_model").to_string(),
-        (Kind::Act | Kind::DebateHarness, Some(h)) => {
+        (Kind::DebateHarness, Some(h)) => {
             props.harnesses.iter().find(|x| x.name == h).map_or(h.to_string(), |x| x.title.clone())
         }
         (_, Some(s)) => s.to_string(),
@@ -709,7 +689,7 @@ pub(super) fn choices(props: &SheetProps, project: Option<&Path>, e: &Entry) -> 
     let none = shown(props, e.kind, e.key, &Value::Null);
     let mut options: Vec<(String, Option<Value>)> = vec![(none, None)];
     match e.kind {
-        Kind::Act | Kind::DebateHarness => {
+        Kind::DebateHarness => {
             options.extend(props.harnesses.iter().map(|h| (h.title.clone(), Some(json!(h.name)))))
         }
         Kind::Effort => {

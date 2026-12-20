@@ -152,7 +152,7 @@ impl Remote {
                         let Some(open) = self.projects.get_mut(at).and_then(Option::as_mut) else {
                             return;
                         };
-                        ok["sessions"] = open.agents.sessions(&v, now_millis());
+                        ok["sessions"] = open.agents.sessions(&v);
                     }
                     Carries::Read(what) => ok[what] = v,
                     Carries::File => {
