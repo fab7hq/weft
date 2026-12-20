@@ -271,6 +271,18 @@ fn the_terminal_stands_in_place_of_the_line_and_the_field() {
     assert!(app.render().find_layer("composer").unwrap().all_text().contains("a draft"));
 }
 
+/// A size given while the terminal still opened reached no terminal.
+#[test]
+fn a_terminal_that_has_opened_is_told_its_size() {
+    let (_tmp, mut app, mut wire) = talking(with(json!({"runs": "opening"})));
+    app.resize_pane(&weft(), 7, 13, 100);
+    told(&mut app, &mut wire, with(json!({"runs": "terminal"})));
+    wire.calls();
+    app.resize_pane(&weft(), 7, 13, 100);
+    let sizes = wire.calls().into_iter().filter(|(_, c)| matches!(c, Call::Resize { .. })).count();
+    assert_eq!(sizes, 1);
+}
+
 #[test]
 fn a_session_that_does_not_run_has_resume_alone() {
     let stopped = json!({"runs": "ended", "stopped": 1_700_000_000_000_i64});

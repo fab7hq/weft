@@ -903,6 +903,10 @@ impl ProjectClient {
         if self.view(s.pane).is_none() {
             self.panes.push(PaneView::new(s.pane, s.harness.clone(), String::new()));
         }
+        // A size given before its terminal was there reached none.
+        if self.agent(s.pane).is_none_or(|was| was.runs != s.runs) {
+            self.told.remove(&s.pane);
+        }
         if let Some(view) = self.view_mut(s.pane) {
             view.tell(s);
         }
