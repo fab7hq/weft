@@ -480,6 +480,36 @@ fn a_message_shows_from_the_moment_it_is_sent_and_once() {
     assert_eq!(mine(&app), 1, "its record has it");
 }
 
+/// Some apps say that they took a message only as its turn ends, with it in
+/// their record all along.
+#[test]
+fn a_message_its_conversation_has_is_not_shown_as_sending_too() {
+    let at = 1_700_000_000_000_i64;
+    let sending = json!([{"id": "a", "text": "fix it", "at": at, "state": "handed"},
+        {"id": "b", "text": "then that", "at": at, "state": "waiting"}]);
+    let (_tmp, mut app, _wire) = talking(with(json!({"turn": true, "sending": sending})));
+    let said = |text: &str, at| Item {
+        command: None,
+        id: format!("{at}:0"),
+        kind: Kind::Person,
+        at: Some(at),
+        text: Some(text.into()),
+        tool: None,
+        arg: None,
+        call: None,
+        failed: None,
+        refs: vec![],
+        mentions: vec![],
+    };
+    let key = (weft(), 7);
+    let count = |app: &WeftDesktopApp, text| app.render().all_text().matches(text).count();
+    app.conversations.insert(key.clone(), vec![said("before", at - 60_000)]);
+    assert_eq!((count(&app, "fix it"), count(&app, "sending")), (1, 2));
+    app.conversations.get_mut(&key).unwrap().push(said("fix it", at + 500));
+    assert_eq!((count(&app, "fix it"), count(&app, "sending")), (1, 1));
+    assert_eq!(count(&app, "then that"), 1, "not handed over, so it is not in there");
+}
+
 #[test]
 fn a_model_is_picked_from_the_apps_own_list() {
     let (_tmp, mut app, mut wire) = talking(at_rest());

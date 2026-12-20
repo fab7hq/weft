@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use weft_core::conversation::{Item, Kind};
+use weft_core::queue::{Message, State};
 use weft_core::session::{Runs, Session};
 use weft_proto::SessionVerb;
 
@@ -309,6 +310,23 @@ impl WeftDesktopApp {
             view.landed.drain(..shown.min(view.landed.len()));
         }
     }
+}
+
+/// What is on its way that the conversation does not have yet: an app may say
+/// that it took a message only as its turn ends, and have it there before.
+pub(crate) fn unseen<'a>(
+    landed: &[Message],
+    sending: &'a [Message],
+    items: &[Item],
+) -> impl Iterator<Item = &'a Message> {
+    let handed = |m: &&Message| m.state == State::Handed;
+    let first = landed.first().or(sending.iter().find(handed)).map(|m| m.at);
+    let mut seen = shown(items, first).saturating_sub(landed.len());
+    sending.iter().filter(move |m| {
+        let there = m.state == State::Handed && seen > 0;
+        seen -= usize::from(there);
+        !there
+    })
 }
 
 /// How many messages of the person's a conversation has since `from`. The
