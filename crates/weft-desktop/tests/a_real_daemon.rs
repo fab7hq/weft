@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use weft_core::harness::{Harness, Harnesses};
+use weft_core::turns::Turn;
 use weft_desktop::daemon::{Again, Answered, ProjectClient, Then};
+use weft_proto::SessionVerb;
 
 /// A harness of this name that runs `command`, from a fixture profile.
 fn harness(name: &str, command: &str) -> Harness {
@@ -16,11 +18,16 @@ fn harness(name: &str, command: &str) -> Harness {
     p["args"] = words.collect::<Vec<_>>().into();
     // It runs `command` alone, not Codex: none of Codex's own pane flags.
     p["pane"] = serde_json::Value::Null;
+    p["headless"] = serde_json::Value::Null;
     Harness::of(name, &p).expect("a harness")
 }
 
 /// A daemon on its own socket, serving a project with one harness that runs `cat`.
 fn daemon(name: &str) -> (PathBuf, PathBuf) {
+    daemon_with(name, harness("cat", "cat"))
+}
+
+fn daemon_with(name: &str, h: Harness) -> (PathBuf, PathBuf) {
     let root = std::env::temp_dir().join(format!("weft-desktop-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&root).expect("root");
     let socket = weft_proto::private_socket(&format!("weft-desktop-{name}"));
@@ -28,7 +35,7 @@ fn daemon(name: &str) -> (PathBuf, PathBuf) {
     let listening = socket.clone();
     std::thread::spawn(move || {
         let config = listening.with_extension("no-config.toml");
-        let harnesses = Harnesses(vec![harness("cat", "cat")]);
+        let harnesses = Harnesses(vec![h]);
         let _ = weftd::server::Session::serve_with(&listening, &config, Some(harnesses));
     });
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -156,5 +163,71 @@ fn a_lost_project_comes_back_only_to_a_daemon_that_listens() {
         Again::Back(c) => assert!(c.is_connected()),
         _ => panic!("the daemon listens"),
     }
+    shutdown(&socket, &root);
+}
+
+/// An app that speaks ACP with `headless` as its first word, and is else a
+/// terminal that says so.
+const APP: &str = r#"
+if [ "$1" != headless ]; then echo "the app's own screen"; read -r _; exit; fi
+while read -r line; do
+  id=$(echo "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+  case "$line" in
+    *'"initialize"'*) echo "{\"id\":$id,\"result\":{\"agentCapabilities\":{}}}" ;;
+    *'"session/new"'*) echo "{\"id\":$id,\"result\":{\"sessionId\":\"s1\"}}" ;;
+    *'"session/load"'*) echo "{\"id\":$id,\"result\":{}}" ;;
+    *'"q1"'*) echo "{\"id\":$(cat prompt),\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+    *'"session/prompt"'*) echo "$id" > prompt
+      echo '{"id":"q1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"title":"rm","rawInput":{"command":"rm it"}},"options":[{"optionId":"y","kind":"allow_once"},{"optionId":"n","kind":"reject_once"}]}}' ;;
+  esac
+done
+"#;
+
+#[test]
+fn an_agent_with_no_terminal_is_talked_with_through_the_link() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.sh"), APP).unwrap();
+    let mut p = weft_core::harness::fixture::file("grok");
+    p["program"] = "/bin/sh".into();
+    p["args"] = serde_json::json!([dir.path().join("app.sh")]);
+    p["headless"]["command"] = serde_json::json!(["headless"]);
+    let h = Harness::of("app", &p).expect("a harness");
+    // SAFETY: nextest runs each test in a process of its own.
+    unsafe { std::env::set_var(h.config_env.as_ref().unwrap(), dir.path()) };
+    let root = std::env::temp_dir().join(format!("weft-desktop-talk-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("root");
+    let trusted =
+        format!("[folders.\"{}\"]\ntrusted = true\n", root.canonicalize().unwrap().display());
+    std::fs::write(dir.path().join("trusted_folders.toml"), trusted).unwrap();
+    let (socket, root) = daemon_with("talk", h);
+
+    let mut c = ProjectClient::connect(&socket, &root, 24, 80).expect("connected");
+    c.spawn("app", "unused", None).expect("asked");
+    let rests = |c: &ProjectClient, _: &[Answered]| c.agent(0).is_some_and(|a| a.may_open());
+    until(&mut c, rests);
+    assert_eq!(c.view(0).unwrap().turn, Some(Turn::Ready));
+
+    c.say(0, "remove it").expect("said");
+    until(&mut c, |c, _| c.agent(0).is_some_and(|a| !a.asks.is_empty()));
+    assert_eq!(c.view(0).unwrap().turn, Some(Turn::Waiting));
+    let ask = c.agent(0).unwrap().asks[0].id;
+    let yes = SessionVerb::Answer { ask, allow: true, for_session: false, picked: Vec::new() };
+    c.session_act(0, yes).expect("answered");
+    until(&mut c, rests);
+    assert_eq!(c.view(0).unwrap().landed[0].text, "remove it", "shown until its record has it");
+
+    // Its own terminal is a screen of its own, new each time it opens.
+    c.session_act(0, SessionVerb::Terminal { rows: 24, cols: 80 }).expect("opened");
+    until(&mut c, |c, _| c.view(0).unwrap().contents().contains("the app's own screen"));
+    c.session_act(0, SessionVerb::Back).expect("closed");
+    until(&mut c, rests);
+    assert_eq!(c.agent(0).unwrap().session.as_deref(), Some("s1"), "the same session");
+
+    // A window opened later is told of it as it stands.
+    let mut later = ProjectClient::connect(&socket, &root, 24, 80).expect("connected");
+    until(&mut later, |c, _| c.agent(0).is_some());
+    c.session_act(0, SessionVerb::End).expect("ended");
+    until(&mut c, |c, _| c.agent(0).is_some_and(|a| !a.here()));
+    assert!(!c.view(0).unwrap().running, "an ended one stays, to be gone on with");
     shutdown(&socket, &root);
 }

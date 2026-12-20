@@ -17,8 +17,10 @@ use serde_json::Value;
 use weft_core::board::PaneInfo;
 use weft_core::harness::Harnesses;
 use weft_core::ledger::Unit;
+use weft_core::queue::Message;
 use weft_core::readiness::Readiness;
 use weft_core::routing::Routing;
+use weft_core::session::{Runs, Session};
 use weft_core::turns::Turn;
 use weft_core::work::Work;
 use weft_proto::{Call, Event, Job, Line, Lines, PROTOCOL, clear_dead, is_live, socket_path};
@@ -29,8 +31,13 @@ use weft_proto::{Call, Event, Job, Line, Lines, PROTOCOL, clear_dead, is_live, s
 const SAID_IN_THE_BAR: [&str; 7] =
     ["eval_open", "readers", "seal", "send", "ask", "undo", "prepare"];
 
-/// One pane, as `weft-desktop` sees it.
+/// One agent, as `weft-desktop` sees it: in a pane of its own, or one Weft
+/// runs with no terminal, which has this only while its app's own is open.
 pub struct PaneView {
+    /// What weftd last told of it, for one with no terminal.
+    pub session: Option<Session>,
+    /// What its agent took that its conversation does not show yet.
+    pub landed: Vec<Message>,
     pub id: u32,
     pub harness: String,
     pub spec: String,
@@ -61,6 +68,8 @@ impl PaneView {
 
     pub fn new(id: u32, harness: String, spec: String) -> Self {
         let mut v = Self {
+            session: None,
+            landed: Vec::new(),
             id,
             harness,
             spec,
@@ -75,6 +84,27 @@ impl PaneView {
         };
         v.repaint();
         v
+    }
+
+    /// It as weftd tells it now.
+    fn tell(&mut self, s: Session) {
+        let was = self.session.take();
+        let in_terminal = |s: &Session| s.runs == Runs::Terminal;
+        // Its app's terminal is a new one each time it opens.
+        if in_terminal(&s) && !was.as_ref().is_some_and(in_terminal) {
+            let (rows, cols) = self.term.size();
+            (self.term, self.seq) = (Self::terminal(rows, cols), 0);
+            self.repaint();
+        }
+        for m in was.iter().flat_map(|was| &was.sending) {
+            let still = s.sending.iter().chain(&s.inbox).any(|now| now.id == m.id);
+            if !still && s.here() {
+                self.landed.push(m.clone());
+            }
+        }
+        self.harness.clone_from(&s.harness);
+        (self.running, self.turn, self.judge) = (s.here(), s.turn_now(), s.judge.clone());
+        self.session = Some(s);
     }
 
     /// The daemon answers what a harness asks about its terminal; this copy
@@ -818,6 +848,9 @@ impl ProjectClient {
             self.panes = panes.into_iter().map(PaneView::of).collect();
             self.opened = true;
         }
+        for s in opened["sessions"].as_array().into_iter().flatten() {
+            self.take_session(s);
+        }
         if let Some(weaves) = opened.get("weaves").and_then(Value::as_array) {
             self.weaves = weaves.clone();
         }
@@ -879,6 +912,30 @@ impl ProjectClient {
                 p.show(&s);
             }
         }
+    }
+
+    /// An agent with no terminal, as weftd tells it now.
+    fn take_session(&mut self, state: &Value) {
+        let Ok(s) = serde_json::from_value::<Session>(state.clone()) else { return };
+        if s.runs == Runs::Closed {
+            return self.panes.retain(|p| p.id != s.pane);
+        }
+        if self.view(s.pane).is_none() {
+            self.panes.push(PaneView::new(s.pane, s.harness.clone(), String::new()));
+        }
+        if let Some(view) = self.view_mut(s.pane) {
+            view.tell(s);
+        }
+    }
+
+    /// The session of the agent in this pane, for one with no terminal.
+    pub fn agent(&self, pane: u32) -> Option<&Session> {
+        self.view(pane)?.session.as_ref()
+    }
+
+    /// Something for the agent in this pane, which runs with no terminal.
+    pub fn session_act(&mut self, pane: u32, verb: weft_proto::SessionVerb) -> Result<u64> {
+        self.tell(Call::Session { pane, verb }, Then::Refusal)
     }
 
     /// A dialog staged, in the place of the one with its id, which the
@@ -1035,15 +1092,20 @@ impl ProjectClient {
         }
     }
 
+    /// The agents in terminals of their own, in the daemon's order.
+    fn in_terminals(&mut self) -> impl Iterator<Item = &mut PaneView> {
+        self.panes.iter_mut().filter(|p| p.session.is_none())
+    }
+
     pub fn set_turns(&mut self, turns: Vec<Option<Turn>>) {
-        for (i, p) in self.panes.iter_mut().enumerate() {
+        for (i, p) in self.in_terminals().enumerate() {
             p.turn = turns.get(i).copied().flatten();
         }
     }
 
     /// Whether the person read each pane's wait, in the panes' order.
     pub fn set_read(&mut self, read: Vec<bool>) {
-        for (i, p) in self.panes.iter_mut().enumerate() {
+        for (i, p) in self.in_terminals().enumerate() {
             p.read = read.get(i).copied().unwrap_or(false);
         }
     }
@@ -1337,8 +1399,10 @@ impl ProjectClient {
             Line::Call { .. } => return None,
         };
         match event {
+            Event::Session { state } => self.take_session(&state),
             Event::Panes { panes } => {
-                let mut kept = std::mem::take(&mut self.panes);
+                let (agents, mut kept): (Vec<_>, Vec<_>) =
+                    std::mem::take(&mut self.panes).into_iter().partition(|p| p.session.is_some());
                 self.panes = panes
                     .into_iter()
                     .map(|info| match kept.iter().position(|v| v.id == info.pane) {
@@ -1351,6 +1415,7 @@ impl ProjectClient {
                         }
                         None => PaneView::of(info),
                     })
+                    .chain(agents)
                     .collect();
             }
             Event::Output { pane, seq, bytes } => {
@@ -1462,10 +1527,11 @@ impl ProjectClient {
 
     /// Start a new agent (or resume `session`); its pane comes in the answer.
     pub fn spawn(&mut self, harness: &str, spec: &str, session: Option<&str>) -> Result<u64> {
-        let call = Call::StartAgent {
-            harness: harness.to_string(),
-            spec: spec.to_string(),
-            session: session.map(str::to_string),
+        let headless = self.harnesses.find(harness).is_some_and(|h| h.headless.is_some());
+        let (name, session_id) = (harness.to_string(), session.map(str::to_string));
+        let call = match headless {
+            true => Call::StartSession { harness: name, session: session_id, folder: None },
+            false => Call::StartAgent { harness: name, spec: spec.into(), session: session_id },
         };
         let then =
             Then::Started { harness: harness.to_string(), session: session.map(str::to_string) };
@@ -1485,7 +1551,12 @@ impl ProjectClient {
         if let Some(p) = self.view_mut(pane) {
             p.scroll_to_bottom();
         }
-        self.tell(Call::Say { pane, text: text.to_string() }, Then::Refusal).map(|_| ())
+        let text = text.to_string();
+        let call = match self.agent(pane) {
+            Some(_) => Call::Session { pane, verb: weft_proto::SessionVerb::Prompt { text } },
+            None => Call::Say { pane, text },
+        };
+        self.tell(call, Then::Refusal).map(|_| ())
     }
 
     pub fn scroll(&mut self, pane: u32, delta: i32) {

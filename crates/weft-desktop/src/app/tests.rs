@@ -323,6 +323,7 @@ fn style<'a>(el: &'a Element, k: &str) -> Option<&'a str> {
 
 fn item(id: &str, kind: Kind, at: Option<i64>, text: Option<&str>) -> Item {
     Item {
+        command: None,
         id: id.into(),
         kind,
         at,

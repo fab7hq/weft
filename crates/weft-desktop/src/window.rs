@@ -2666,6 +2666,7 @@ mod tests {
                     });
                     let items = (0..40)
                         .map(|i| weft_core::conversation::Item {
+                            command: None,
                             id: format!("{n}.{i}"),
                             kind: weft_core::conversation::Kind::Person,
                             at: None,

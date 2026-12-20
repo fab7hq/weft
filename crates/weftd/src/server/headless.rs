@@ -45,6 +45,8 @@ pub(super) struct Agent {
     signed_out: bool,
     hooks: usize,
     error: Option<String>,
+    /// When its process ended with its turn unfinished.
+    stopped: Option<i64>,
     /// Its messages that did not arrive yet, and the file they are kept in.
     queue: Queue,
     kept: PathBuf,
@@ -183,6 +185,7 @@ impl Agent {
             signed_out: false,
             hooks: 0,
             error: None,
+            stopped: None,
             queue: Queue::default(),
             kept: inboxes.join(format!("{}.json", new_token()?)),
             signs_at_once: false,
@@ -316,6 +319,7 @@ impl Agent {
             signed_out: self.signed_out,
             hooks_to_review: self.hooks,
             error: self.error.clone(),
+            stopped: self.stopped,
             judge: self.judge.clone(),
             unit: self.eval_line.unit.as_ref().map(|id| format!("session:{id}")),
             eval: self.eval_line.shown(self.turn == Some(true)),
@@ -390,6 +394,7 @@ impl Agent {
             Event::HooksToReview(n) => self.hooks = n,
             Event::Gone(why) => {
                 self.runs = Runs::Ended;
+                self.stopped = (self.turn == Some(true)).then(now_millis);
                 self.turn = Some(false);
                 self.asks.clear();
                 self.stops_taking();
@@ -1024,7 +1029,7 @@ impl Session {
             SessionVerb::Terminal { rows, cols } => match &a.runs {
                 Runs::Headless { .. } if !a.rests() => return turn_runs(),
                 Runs::Headless { .. } => self.hand_over(at, pane, Next::Terminal((rows, cols))),
-                Runs::Untrusted => self.open_terminal(at, pane, (rows, cols)),
+                Runs::Untrusted | Runs::Ended => self.open_terminal(at, pane, (rows, cols)),
                 Runs::Terminal { .. } => {}
                 _ => return no("not_running", "the agent does not run"),
             },
@@ -1523,9 +1528,15 @@ echo "headless ends" >> log
     }
 
     impl Bench {
+        /// While a window opens a project it is told nothing: the answer says
+        /// how each agent stands.
         fn open(&mut self) -> Value {
             let path = self.root.display().to_string();
-            self.call(Call::Open { path, rows: 24, cols: 80, raw: true }).unwrap()
+            let opened = self.call(Call::Open { path, rows: 24, cols: 80, raw: true }).unwrap();
+            if let Some(state) = opened["sessions"].get(0) {
+                self.state = state.clone();
+            }
+            opened
         }
 
         fn git(&self) {

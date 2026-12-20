@@ -8,6 +8,8 @@ use serde_json::Value;
 
 use crate::eval_line::EvalLine;
 use crate::queue::Message;
+use crate::turns::Turn;
+use crate::words::{fill, word};
 
 /// How it runs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +98,8 @@ pub struct Session {
     pub signed_out: bool,
     pub hooks_to_review: usize,
     pub error: Option<String>,
+    /// When its process ended with its turn unfinished.
+    pub stopped: Option<i64>,
     /// The Eval it reads, for a session Weft started to read one.
     pub judge: Option<String>,
     /// What an Eval of it is of.
@@ -108,10 +112,117 @@ pub struct Session {
     pub inbox: Vec<Message>,
 }
 
+/// What a list shows of it, beside its word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Works,
+    Needs,
+    Idle,
+    Ended,
+    Unknown,
+}
+
+impl Session {
+    /// Whether it runs, or stands at its app's question about the folder.
+    pub fn here(&self) -> bool {
+        !matches!(self.runs, Runs::Ended | Runs::Closed)
+    }
+
+    /// Whether only the person can help it on.
+    pub fn needs_you(&self) -> bool {
+        let asks = self.signed_out || self.hooks_to_review > 0 || !self.asks.is_empty();
+        self.runs == Runs::Untrusted || (self.here() && asks)
+    }
+
+    /// Its turn, as a pane's is said.
+    pub fn turn_now(&self) -> Option<Turn> {
+        match self.turn {
+            _ if !self.here() => None,
+            _ if self.needs_you() => Some(Turn::Waiting),
+            Some(true) => Some(Turn::Working),
+            Some(false) => Some(Turn::Ready),
+            None => None,
+        }
+    }
+
+    /// Whether its app's own terminal may be opened on it now.
+    pub fn may_open(&self) -> bool {
+        self.runs == Runs::Headless && self.turn == Some(false)
+    }
+
+    /// How a list says it stands.
+    pub fn stands(&self) -> (Mark, String) {
+        let said = |mark, key: &str| (mark, word(key).to_string());
+        let (mark, how) = match self.runs {
+            Runs::Closed => said(Mark::Ended, "session.ended"),
+            Runs::Ended if self.stopped.is_some() || self.error.is_some() => {
+                said(Mark::Ended, "session.stopped")
+            }
+            Runs::Ended => said(Mark::Ended, "session.ended"),
+            Runs::Untrusted => said(Mark::Needs, "session.asks_folder"),
+            _ if self.signed_out => said(Mark::Needs, "session.signed_out"),
+            _ if self.hooks_to_review > 0 => said(Mark::Needs, "session.hooks"),
+            _ if !self.asks.is_empty() => said(Mark::Needs, "session.needs_you"),
+            Runs::Starting => said(Mark::Works, "session.starting"),
+            Runs::Opening | Runs::Terminal => match self.turn {
+                Some(true) => said(Mark::Works, "session.terminal"),
+                _ => said(Mark::Idle, "session.terminal"),
+            },
+            Runs::Headless => match self.turn {
+                Some(true) => said(Mark::Works, "session.running"),
+                Some(false) => said(Mark::Idle, "session.idle"),
+                None => said(Mark::Unknown, "session.unknown"),
+            },
+        };
+        match self.inbox.len() {
+            n if n > 0 && matches!(mark, Mark::Works | Mark::Idle | Mark::Unknown) => {
+                (mark, fill("session.inbox", &[("n", &n.to_string())]))
+            }
+            _ => (mark, how),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_list_says_how_a_session_stands_by_what_stops_it_first() {
+        let headless = Session { runs: Runs::Headless, turn: Some(false), ..Default::default() };
+        let ask = Ask { id: 1, child: None, what: What::Questions { questions: Vec::new() } };
+        let message = Message {
+            id: "m".into(),
+            text: "t".into(),
+            at: 0,
+            state: crate::queue::State::NotSent,
+            team: false,
+        };
+        let with = |change: fn(&mut Session)| {
+            let mut s = headless.clone();
+            change(&mut s);
+            s
+        };
+        let held = Session { inbox: vec![message], ..headless.clone() };
+        let asking = Session { asks: vec![ask], turn: Some(true), ..held.clone() };
+        for (s, mark, said) in [
+            (headless.clone(), Mark::Idle, "idle"),
+            (with(|s| s.turn = Some(true)), Mark::Works, "running"),
+            (with(|s| s.turn = None), Mark::Unknown, "unknown"),
+            (with(|s| s.runs = Runs::Untrusted), Mark::Needs, "asks about the folder"),
+            (with(|s| s.signed_out = true), Mark::Needs, "signed out"),
+            (with(|s| s.hooks_to_review = 2), Mark::Needs, "hooks to review"),
+            (with(|s| s.runs = Runs::Terminal), Mark::Idle, "in its terminal"),
+            (with(|s| s.runs = Runs::Ended), Mark::Ended, "ended"),
+            (with(|s| (s.runs, s.stopped) = (Runs::Ended, Some(1))), Mark::Ended, "stopped"),
+            (held, Mark::Idle, "1 in its inbox"),
+            (asking, Mark::Needs, "needs you"),
+        ] {
+            assert_eq!(s.stands(), (mark, said.to_string()));
+            assert_eq!(s.needs_you(), mark == Mark::Needs, "{said}");
+        }
+    }
 
     #[test]
     fn a_closed_session_and_both_kinds_of_request_are_read() {
