@@ -3,13 +3,14 @@
 //!
 //!   agent_session <harness file> asks <folder>
 //!   agent_session <harness file> run <folder> <mark> [session]
+//!   agent_session <harness file> end-all <folder>   (after a kill of `run`)
 //!
 //! Commands: `prompt <text>`, `cancel`, `allow`, `deny`, `pick <option>`,
 //! `model <id>`, `effort <id>`, `end`.
 
 use std::collections::VecDeque;
 use std::io::BufRead;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use weftd::agent::{Answer, Ask, Event, Pick, Session, Start};
@@ -21,8 +22,14 @@ fn main() {
     let h = harness(Path::new(file));
     match op.as_str() {
         "asks" => println!("{}", weftd::trust::asks(&h, Path::new(folder))),
+        "end-all" => weftd::agent::end_all(&kept()),
         _ => run(&h, folder, &rest[0], rest.get(1).cloned()),
     }
+}
+
+/// Where the processes of its sessions are kept.
+fn kept() -> PathBuf {
+    std::env::temp_dir().join("agent-session")
 }
 
 fn harness(file: &Path) -> Harness {
@@ -34,7 +41,7 @@ fn harness(file: &Path) -> Harness {
 
 fn run(h: &Harness, folder: &str, mark: &str, resume: Option<String>) {
     let start = Start { folder: folder.into(), resume };
-    let (mut session, events) = Session::start(h, start, mark).expect("a session");
+    let (mut session, events) = Session::start(h, start, mark, &kept()).expect("a session");
     let asks: Arc<Mutex<VecDeque<Ask>>> = Arc::default();
     let standing = asks.clone();
     std::thread::spawn(move || {

@@ -28,6 +28,15 @@ pub struct Info {
     pub zombie: bool,
 }
 
+/// Where a process stands: the cheap part of [`Info`], for looking at all of
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Life {
+    pub parent: u32,
+    pub start: String,
+    pub zombie: bool,
+}
+
 /// Whether the process a session's receipts name still runs: that pid, with
 /// that start time, and not a zombie.
 pub fn alive(p: &weft_core::sessions::Process) -> bool {
@@ -139,14 +148,19 @@ fn base(path: &str) -> &str {
 /// since a name may hold either; after it, the state is field 3, the parent
 /// field 4 and the start time, in clock ticks since boot, field 22.
 #[cfg(target_os = "linux")]
-pub fn info(pid: u32) -> Option<Info> {
+fn stat(pid: u32) -> Option<(String, Life)> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let (open, close) = (stat.find('(')?, stat.rfind(')')?);
     let name = stat.get(open + 1..close)?.to_string();
     let rest: Vec<&str> = stat.get(close + 1..)?.split_whitespace().collect();
-    let zombie = rest.first() == Some(&"Z");
     let parent = rest.get(1)?.parse().ok()?;
     let start = rest.get(19)?.to_string();
+    Some((name, Life { parent, start, zombie: rest.first() == Some(&"Z") }))
+}
+
+#[cfg(target_os = "linux")]
+pub fn info(pid: u32) -> Option<Info> {
+    let (name, Life { parent, start, zombie }) = stat(pid)?;
     let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
     let mut words = cmdline.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned());
     let argv0 = words.next().filter(|a| !a.is_empty()).map(|a| base(&a).to_string());
@@ -159,9 +173,9 @@ pub fn info(pid: u32) -> Option<Info> {
 }
 
 /// `proc_pidinfo(PROC_PIDTBSDINFO)`: the name (`p_comm`), the parent and the
-/// start time, seconds and microseconds; its argv from `KERN_PROCARGS2`.
+/// start time, seconds and microseconds.
 #[cfg(target_os = "macos")]
-pub fn info(pid: u32) -> Option<Info> {
+fn stat(pid: u32) -> Option<(String, Life)> {
     let mut bsd: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: `bsd` is a zeroed `proc_bsdinfo` of exactly `size` bytes.
@@ -178,16 +192,27 @@ pub fn info(pid: u32) -> Option<Info> {
         return None;
     }
     let comm: Vec<u8> = bsd.pbi_comm.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
-    let mut words = argv(pid).unwrap_or_default().into_iter();
-    Some(Info {
-        name: String::from_utf8_lossy(&comm).into_owned(),
-        argv0: words.next().map(|a| base(&a).to_string()),
-        args: words.collect(),
+    let life = Life {
         parent: bsd.pbi_ppid,
         start: format!("{}.{:06}", bsd.pbi_start_tvsec, bsd.pbi_start_tvusec),
         // `SZOMB` in <sys/proc.h>.
         zombie: bsd.pbi_status == 5,
-    })
+    };
+    Some((String::from_utf8_lossy(&comm).into_owned(), life))
+}
+
+/// Its argv from `KERN_PROCARGS2`.
+#[cfg(target_os = "macos")]
+pub fn info(pid: u32) -> Option<Info> {
+    let (name, Life { parent, start, zombie }) = stat(pid)?;
+    let mut words = argv(pid).unwrap_or_default().into_iter();
+    let argv0 = words.next().map(|a| base(&a).to_string());
+    Some(Info { name, argv0, args: words.collect(), parent, start, zombie })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn life(pid: u32) -> Option<Life> {
+    stat(pid).map(|(_, life)| life)
 }
 
 /// `KERN_PROCARGS2` holds `argc`, the executable's path, padding, then argv.

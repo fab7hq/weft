@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 use weft_core::headless::{Headless, Speaks};
 
+pub use left::end_all;
 pub use session::Session;
 
 /// Where a session starts, and the recorded one it goes on with.

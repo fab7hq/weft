@@ -3,6 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
@@ -30,19 +31,20 @@ type Events = Arc<Mutex<Option<Sender<Event>>>>;
 
 pub struct Session {
     child: Child,
-    mark: String,
     protocol: Arc<Mutex<Box<dyn Protocol>>>,
     out: Out,
     seen: Arc<Mutex<Seen>>,
 }
 
 impl Session {
-    /// Start `h` in `start.folder`, its processes marked `mark`. What it says
-    /// comes out of the receiver, [`Event::Gone`] last.
+    /// Start `h` in `start.folder`, its processes marked `mark` and kept under
+    /// `kept` for [`end_all`](super::end_all). What it says comes out of the
+    /// receiver, [`Event::Gone`] last.
     pub fn start(
         h: &Harness,
         start: Start,
         mark: &str,
+        kept: &Path,
     ) -> std::io::Result<(Session, Receiver<Event>)> {
         let none = || std::io::Error::other(format!("{} runs no session by itself", h.title));
         let how = h.headless.as_ref().ok_or_else(none)?;
@@ -74,7 +76,7 @@ impl Session {
         }
         let out: Out = Arc::new(Mutex::new(Some(sender)));
         let protocol = Arc::new(Mutex::new(protocol));
-        let seen = Arc::new(Mutex::new(Seen::new(child.id())));
+        let seen = Arc::new(Mutex::new(Seen::new(child.id(), mark, kept)));
         let (events, heard) = channel();
         let stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
@@ -95,8 +97,8 @@ impl Session {
         });
         let pid = child.id();
         std::thread::spawn(move || gone(pid, &all_read, &errors, &events));
-        watch(child.id(), Arc::downgrade(&seen));
-        Ok((Session { child, mark: mark.into(), protocol, out, seen }, heard))
+        watch(Arc::downgrade(&seen));
+        Ok((Session { child, protocol, out, seen }, heard))
     }
 
     /// Hand a prompt over, also during a turn. `id` is a UUID of Weft's own.
@@ -120,7 +122,7 @@ impl Session {
     /// still there after [`GRACE`]. What it started ends with it. Its
     /// conversation stays the harness's, to go on with by its id.
     pub fn end(&mut self) {
-        self.seen.lock().expect("seen").look(self.child.id());
+        self.seen.lock().expect("seen").look();
         *self.out.lock().expect("out") = None;
         let asked = Instant::now();
         while asked.elapsed() < GRACE && matches!(self.child.try_wait(), Ok(None)) {
@@ -128,7 +130,7 @@ impl Session {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
-        crate::pane::end_now(&self.seen.lock().expect("seen").left(&self.mark));
+        self.seen.lock().expect("seen").end();
     }
 
     /// Change the model or its effort, for this session alone.
@@ -228,10 +230,10 @@ fn gone(pid: u32, all_read: &Receiver<()>, errors: &Mutex<Vec<u8>>, events: &Eve
 
 /// Look at what runs under the harness now and then, for as long as the
 /// session is held: once the harness is gone, nobody can tell any more.
-fn watch(leader: u32, seen: Weak<Mutex<Seen>>) {
+fn watch(seen: Weak<Mutex<Seen>>) {
     std::thread::spawn(move || {
         while let Some(seen) = seen.upgrade() {
-            seen.lock().expect("seen").look(leader);
+            seen.lock().expect("seen").look();
             drop(seen);
             std::thread::sleep(LOOK);
         }
@@ -265,7 +267,8 @@ read -r _
         let dir = tempfile::tempdir().unwrap();
         let h = stand_in(dir.path(), turn);
         let start = Start { folder: dir.path().into(), resume: None };
-        let (session, events) = Session::start(&h, start, mark).unwrap();
+        let (session, events) =
+            Session::start(&h, start, mark, &dir.path().join("agents")).unwrap();
         assert_eq!(next(&events), Event::Session("s1".into()));
         assert_eq!(next(&events), Event::Ready);
         (session, events, dir)
@@ -294,17 +297,45 @@ echo 'out of luck' >&2"#;
 
     /// The commands are the system's own, whose mark macOS does not show. One
     /// leaves the harness's process session and does not hang up when told.
-    #[test]
-    fn what_a_killed_harness_started_is_ended_with_its_session() {
-        let turn = r#"/bin/sleep 600 & a=$!
+    const COMMANDS: &str = r#"/bin/sleep 600 & a=$!
 /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); $SIG{HUP} = "IGNORE"; exec "/bin/sleep", "600"' & b=$!
 echo "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"$a $b\"}}}}"
 wait"#;
-        let (mut session, events, _dir) = started(turn, "orphans");
+
+    /// Start [`COMMANDS`], and stay until weftd has looked.
+    fn its_commands(session: &Session, events: &Receiver<Event>) -> Vec<u32> {
         session.prompt("p1", "run them");
-        let Event::Words { text: said, .. } = next(&events) else { panic!("no pids") };
-        let pids: Vec<u32> = said.split(' ').map(|p| p.parse().unwrap()).collect();
+        let Event::Words { text: said, .. } = next(events) else { panic!("no pids") };
         std::thread::sleep(LOOK * 2);
+        said.split(' ').map(|p| p.parse().unwrap()).collect()
+    }
+
+    /// As after a crash: the session is not ended, its harness is killed, and
+    /// all that is left is what was kept.
+    #[test]
+    fn what_a_weftd_that_crashed_left_running_is_ended_by_the_next() {
+        let (mut session, events, dir) = started(COMMANDS, "crashed");
+        let pids = its_commands(&session, &events);
+        session.child.kill().unwrap();
+        session.child.wait().unwrap();
+        std::mem::forget(session);
+        let kept = dir.path().join("agents");
+        // The number of a process that is gone, now somebody else's.
+        let mut other = Command::new("/bin/sleep").arg("600").spawn().unwrap();
+        let reused = json!([{"pid": other.id(), "start": "1.000000"}]);
+        std::fs::write(kept.join("long-gone.json"), reused.to_string()).unwrap();
+        crate::agent::end_all(&kept);
+        assert!(!pids.iter().any(|p| running(*p)), "{pids:?} still run");
+        assert!(running(other.id()), "a process of nobody's agent was ended");
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 0, "they are forgotten");
+    }
+
+    #[test]
+    fn what_a_killed_harness_started_is_ended_with_its_session() {
+        let (mut session, events, _dir) = started(COMMANDS, "orphans");
+        let pids = its_commands(&session, &events);
         session.child.kill().unwrap();
         assert_eq!(next(&events), Event::Gone(String::new()));
         assert!(pids.iter().all(|p| running(*p)), "the harness alone was killed");
