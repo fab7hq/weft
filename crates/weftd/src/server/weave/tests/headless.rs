@@ -122,6 +122,15 @@ impl Daemon {
         self.call(Call::Session { pane: pane as u32, verb })
     }
 
+    /// What this agent asks the person now, as a window that opens is told.
+    fn asks(&mut self, pane: u64) -> Value {
+        let path = self.root.to_string_lossy().into_owned();
+        let open = Call::Open { rows: 24, cols: 80, path, raw: false };
+        let sessions = self.call(open).unwrap()["sessions"].clone();
+        let mine = sessions.as_array().unwrap().iter().find(|s| s["pane"] == pane);
+        mine.unwrap()["asks"].clone()
+    }
+
     fn inbox(&mut self, pane: u64, id: &str, act: &str) -> Result<Value, String> {
         self.session(pane, SessionVerb::Inbox { id: id.into(), act: act.into() })
     }
@@ -348,7 +357,12 @@ fn an_agent_that_asks_is_on_its_team_until_the_person_answers() {
     d.asked("XASK");
     d.wait_for("it asks", |d| d.cards("asks_you").len() == 1);
     let pane = d.step()["pane"].as_u64().unwrap();
-    let yes = SessionVerb::Answer { ask: 1, allow: true, for_session: false, picked: Vec::new() };
+    let yes = SessionVerb::Answer {
+        ask: d.asks(pane)[0]["id"].as_u64().unwrap(),
+        allow: true,
+        for_session: false,
+        picked: Vec::new(),
+    };
     d.session(pane, yes).unwrap();
     assert_eq!(d.step_is("reported")["reply"], "allowed");
     d.wait_for("it asks no more", |d| d.cards("asks_you").is_empty());

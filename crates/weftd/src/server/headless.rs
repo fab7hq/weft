@@ -40,6 +40,8 @@ pub(super) struct Agent {
     /// The harness has worked in this folder, whatever its record says.
     works: bool,
     asks: Vec<(u64, Ask)>,
+    /// The number of the last one asked. It starts at the time, so that an
+    /// answer to one from before weftd began again is never another's.
     asked: u64,
     models: Models,
     signed_out: bool,
@@ -182,7 +184,7 @@ impl Agent {
             turn: Some(false),
             works: false,
             asks: Vec::new(),
-            asked: 0,
+            asked: now_millis() as u64,
             models: Models::default(),
             signed_out: false,
             hooks: 0,
@@ -1472,6 +1474,7 @@ echo "headless ends" >> log
 
     #[test]
     fn a_prompt_is_answered_and_a_request_waits_for_the_person() {
+        let begun = now_millis() as u64;
         let mut b = Bench::new(true);
         b.start(None);
         b.until("headless", Some(false));
@@ -1486,6 +1489,7 @@ echo "headless ends" >> log
         }
         let ask = b.state["asks"][0]["id"].as_u64().unwrap();
         assert_eq!(b.state["asks"][0]["command"], json!("rm it"));
+        assert!(ask > begun, "never the number of one asked before weftd began: {ask}");
         let yes = SessionVerb::Answer { ask, allow: true, for_session: false, picked: Vec::new() };
         b.verb(yes.clone()).unwrap();
         b.until("headless", Some(false));
