@@ -100,6 +100,7 @@ impl WeftDesktopApp {
         render_foot(Foot {
             project: &c.root,
             name: &c.name,
+            title: c.row_of(tab.pane).and_then(|r| r.title.as_deref()),
             session,
             connected: c.is_connected(),
             heard: c.lost,
@@ -110,6 +111,7 @@ impl WeftDesktopApp {
             width: self.panes_width(),
             split: self.state.panes.groups.len() > 1,
             coach_of: coach.as_deref(),
+            making: self.making_panes().contains_key(&(tab.project.clone(), tab.pane)),
             on: self.eval_in_front(),
             opening: c.opens_eval(session.unit.as_deref()),
             now: now_millis(),

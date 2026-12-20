@@ -77,7 +77,14 @@ pub(super) fn render(props: &SheetProps) -> Element {
         .layer("harnesses")
         .self_stretch()
         .flex_col()
-        .child(div().font_size(12).color(palette::MUTED).pad(4, 0).text(word("settings.apps_what")))
+        .child(
+            div()
+                .font_size(13)
+                .style("line-height", "19px")
+                .style("padding", "4px 0 0")
+                .color(palette::MUTED)
+                .text(word("settings.apps_what")),
+        )
         .child(group(word("settings.apps.on"), false, None));
     for h in props.harnesses.iter() {
         let state = state_of(props, &h.name);
@@ -124,18 +131,20 @@ pub(super) fn render(props: &SheetProps) -> Element {
             .layer(format!("harness {}", h.title))
             .self_stretch()
             .flex_row()
-            .gap(14)
-            .pad(12, 0)
+            .gap(12)
+            .pad(14, 0)
             .items_center()
             .border_bottom(palette::LINE)
             .bg(if open { palette::SELECTED_BG } else { "transparent" })
-            .child(div().w(14).font_mono().font_size(12).color(text).text(st.mark))
+            .child(
+                div().w(16).style("text-align", "center").font_size(13).color(text).text(st.mark),
+            )
             .child(label)
             .children(chip.then(|| {
                 div()
                     .layer("harness standing")
                     .pad(3, 8)
-                    .font_size(12)
+                    .font_size(13)
                     .color(text)
                     .border(line)
                     .bg(bg)
@@ -185,11 +194,13 @@ fn signing_in(title: &str) -> Element {
         .layer(format!("harness {title}"))
         .self_stretch()
         .flex_row()
-        .gap(14)
-        .pad(12, 0)
+        .gap(12)
+        .pad(14, 0)
         .items_center()
         .border_bottom(palette::LINE)
-        .child(div().w(14).font_mono().font_size(12).color(palette::TEAL).text("●"))
+        .child(
+            div().w(16).style("text-align", "center").font_size(13).color(palette::TEAL).text("●"),
+        )
         .child(div().flex_1().flex_col().gap(2).child(div().font_size(16).text(title)).child(
             div().font_size(13).color(palette::MUTED).text(word("settings.apps.signing_in")),
         ))

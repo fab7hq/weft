@@ -1039,6 +1039,11 @@ impl ProjectClient {
         }
     }
 
+    /// The row of the session a pane is on.
+    pub fn row_of(&self, pane: u32) -> Option<&weft_core::sessions::Row> {
+        self.sessions.iter().find(|r| r.pane == Some(pane))
+    }
+
     /// A session by its id: one carried as it is, or an earlier one read.
     pub fn session(&self, id: &str) -> Option<&weft_core::sessions::Row> {
         let found = self.earlier_found.iter().flat_map(|f| &f.rows);

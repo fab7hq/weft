@@ -30,6 +30,13 @@ pub fn load(cx: &App) {
     }
 }
 
+/// How high a line is when nothing says: the font's own ascent and descent,
+/// each a whole pixel, as a browser draws it. GPUI's own is a third more.
+pub fn line(size: f32, mono: bool) -> f32 {
+    let (ascent, descent) = if mono { (1.02, 0.3) } else { (0.97, 0.29) };
+    (size * ascent).round() + (size * descent).round()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

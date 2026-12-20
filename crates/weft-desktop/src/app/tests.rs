@@ -381,6 +381,13 @@ fn restores_window_bounds_and_open_projects_from_durable_state_json() {
 fn renders_header_and_collapsible_tree() {
     let (_tmp, mut app) = sample_app(true);
     app.selection = Some(TreeSelection::Agent { project: weft(), session: "s1".into() });
+    // The list hides only beside an agent: with none in front it is the page.
+    app.state.settings.sidebar_open = false;
+    let alone = app.render();
+    assert!(alone.find_layer("the list's toggle").is_none());
+    assert!(alone.find_layer("tree").is_some());
+    app.state.settings.sidebar_open = true;
+    app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 2 });
     let root = app.render();
     assert!(root.find_layer("the list's toggle").is_some());
     // Turbo is on the agents' titles and Updates in ☰, never in the bar.
@@ -565,7 +572,8 @@ fn the_conversation_is_read_through_the_daemon_and_drawn() {
     let first = dom.find_layer("msg antigravity").expect("its first reply");
     assert!(first.all_text().contains("I'll update src/login.rs.\nThen run the tests."));
     assert!(!first.all_text().contains("11:20"), "no time where none was given");
-    assert!(dom.find_layer("tool steps folded").is_some());
+    let folded = dom.find_layer("tool steps folded").unwrap().all_text();
+    assert_eq!(folded, "▸ 1 tool step · Read src/login.rs", "folded, it says what they were");
 
     app.dispatch(PaneAct::ToggleSteps { project: weft(), pane, block: 0 });
     assert!(app.render().find_layer("step Read").is_some());
@@ -1521,6 +1529,16 @@ fn the_paperclip_puts_any_picked_file_at_the_caret_as_an_at_path() {
 }
 
 #[test]
+fn with_no_project_open_the_window_offers_to_open_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let window = WeftDesktopApp::new(tmp.path().to_path_buf(), "studio").render();
+    let grid = window.find_layer("empty panes").expect("the empty workspace");
+    assert_eq!(grid.find_layer("woven said").unwrap().all_text(), words::word("workspace.empty"));
+    assert!(grid.find_action(&Action::Window(WindowAct::OpenProject)).is_some());
+    assert!(window.find_layer("tree").is_none(), "no list of nothing");
+}
+
+#[test]
 fn the_workspace_is_edge_to_edge_panes_or_the_blueprint_grid() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
@@ -1529,7 +1547,7 @@ fn the_workspace_is_edge_to_edge_panes_or_the_blueprint_grid() {
     assert_eq!(style(grid, "background"), Some(palette::TERMINAL_BG));
     assert!(grid.find_layer("hairline grid").is_some());
     assert!(grid.find_layer("woven mark").is_some());
-    assert_eq!(grid.find_layer("woven said").unwrap().all_text(), words::word("workspace.empty"));
+    assert!(grid.find_layer("woven said").is_none(), "its project is open");
 
     start(&mut app, &mut wire, "claude");
     start(&mut app, &mut wire, "codex");
@@ -1539,7 +1557,8 @@ fn the_workspace_is_edge_to_edge_panes_or_the_blueprint_grid() {
     assert!(strip.find_layer("layout button").is_some());
     assert!(one.find_layer("split toolbar").is_none());
     let pane = one.find_layer("pane").expect("the pane");
-    assert_eq!(style(pane, "border"), None, "alone, no frame");
+    assert_eq!(style(pane, "border"), None);
+    assert!(one.find_layer("focused pane").is_none(), "alone, no frame");
 
     app.dispatch(PaneAct::SplitRight(0));
     let two = app.render();
@@ -1548,7 +1567,11 @@ fn the_workspace_is_edge_to_edge_panes_or_the_blueprint_grid() {
     let buttons = every(&two).into_iter();
     let buttons = buttons.filter(|e| e.layer_name.as_deref() == Some("layout button")).count();
     assert_eq!(buttons, 1, "the layout button once, not per pane");
-    assert_eq!(style(two.find_layer("pane").unwrap(), "border"), Some("2px solid #58a6ff"));
+    let frames = every(&two).into_iter();
+    let frames: Vec<_> =
+        frames.filter(|e| e.layer_name.as_deref() == Some("focused pane")).collect();
+    assert_eq!(frames.len(), 1, "only the focused pane is framed");
+    assert_eq!(style(frames[0], "border"), Some("2px solid #58a6ff"));
 }
 
 /// Every screen the sample app shows, one after another.
@@ -1643,6 +1666,42 @@ fn a_conversation_is_read_again_when_the_agent_moves_not_when_its_read_is_answer
     pumped(&mut app, |a| a.clients[0].owes(&Then::Conversation { pane }));
     let (_, call) = wire.call();
     assert!(matches!(call, Call::Read { ref what, .. } if what == "conversation"));
+}
+
+#[test]
+fn the_conversation_of_an_agent_brought_to_the_front_is_read() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    app.state.panes.groups.clear();
+    let first = talk(&mut app, &mut wire, "claude");
+    let read_of = |app: &mut WeftDesktopApp, wire: &mut Wire, pane| {
+        let (id, call) = wire.call();
+        assert!(matches!(call, Call::Read { .. }), "{call:?}");
+        wire.answer(id, json!({"conversation": {"items": []}}));
+        pumped(app, |a| a.conversations.contains_key(&(weft(), pane)));
+    };
+    read_of(&mut app, &mut wire, first);
+    let second = talk(&mut app, &mut wire, "codex");
+    read_of(&mut app, &mut wire, second);
+    // As after a restart: the first was not read here, and does not move.
+    app.conversations.remove(&(weft(), first));
+    app.conversation_cursors.remove(&(weft(), first));
+
+    let tab = SavedPaneTab { project: weft(), pane: first };
+    let at = app.state.panes.groups[0].tabs.iter().position(|t| *t == tab).unwrap();
+    app.dispatch(PaneAct::SelectTab { group: 0, tab: at });
+    let mut now = std::time::Instant::now() + Duration::from_secs(5);
+    app.follow_conversations(now);
+    let read = |wire: &mut Wire| {
+        let of =
+            |(id, c)| matches!(c, Call::Read { pane: Some(p), .. } if p == first).then_some(id);
+        wire.calls().into_iter().find_map(of)
+    };
+    let id = read(&mut wire).expect("its conversation is read as it is shown");
+    wire.refuse(id, "not on disk");
+    pumped(&mut app, |a| !a.clients[0].owes(&Then::Conversation { pane: first }));
+    now += Duration::from_secs(5);
+    app.follow_conversations(now);
+    assert!(read(&mut wire).is_none(), "one that could not be read is read again by the person");
 }
 
 #[test]

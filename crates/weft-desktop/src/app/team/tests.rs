@@ -627,6 +627,19 @@ fn a_team_is_one_row_in_the_tree_and_its_panes_are_left_out_of_agents() {
     assert!(selected(&app));
     app.dispatch(TeamAct::OpenPane { project: root(), pane: 0 });
     assert!(!selected(&app));
+
+    // Its page open, the row is the only one highlighted: the agent whose
+    // row was clicked last is behind it.
+    app.dispatch(row_act(&app, "row agent antigravity fix login"));
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    assert!(selected(&app));
+    let el = app.render();
+    let agent = layer(&el, "row agent antigravity fix login").unwrap();
+    assert!(style(agent, "background").is_none());
+}
+
+fn row_act(app: &WeftDesktopApp, row: &str) -> crate::action::Action {
+    layer(&app.render(), row).unwrap().action.clone().unwrap()
 }
 
 #[test]
@@ -856,9 +869,20 @@ fn judged(app: &mut WeftDesktopApp, sealed: Option<&str>) {
 
 #[test]
 fn a_ready_run_waits_for_its_eval_then_for_its_seal_and_a_click_opens_its_page() {
-    let (_tmp, mut app, _wire) = with_teams(vec![ready()]);
-    let el = app.render();
-    assert_eq!(texts(layer(&el, "row team delivery").unwrap()).last().unwrap(), "■ 1");
+    let mut view = ready();
+    let (_tmp, mut app, _wire) = with_teams(vec![view.clone()]);
+    let count = |app: &WeftDesktopApp| {
+        let el = app.render();
+        texts(layer(&el, "row team delivery").unwrap()).last().unwrap().to_string()
+    };
+    assert_eq!(count(&app), "■ 4", "what needs the person and the run to review");
+    let asks = json!({"id": "a", "kind": "asks_you", "agent": "builder", "at": 1900});
+    view["cards"].as_array_mut().unwrap().push(asks);
+    app.clients[0].weaves = vec![told(view.clone())];
+    assert_eq!(count(&app), "■ 5", "and an agent of it that asks");
+    view["cards"].as_array_mut().unwrap().last_mut().unwrap()["read"] = json!(true);
+    app.clients[0].weaves = vec![told(view)];
+    assert_eq!(count(&app), "■ 4", "until the person read it");
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
     let stands = |app: &WeftDesktopApp| {
         let el = app.render();
@@ -969,6 +993,7 @@ fn a_held_team_s_work_offers_resume_and_nothing_else() {
     let page = layer(&el, "sheet TeamWork").unwrap();
     assert!(texts(page).iter().any(|t| t.contains("1 failed, API error 529")), "{:?}", texts(page));
     assert_eq!(layers(page, &["btn "]), ["btn Resume"]);
+    assert!(texts(page).contains(&"■ held".to_string()), "how many need you is the row's to say");
     app.dispatch(TeamAct::Resume);
     assert_eq!(act_call(&mut wire), ("weave.resume".into(), Some("delivery".into()), None));
 }
@@ -988,6 +1013,8 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
     // Its pane in front, so what the person types goes to it.
     assert_eq!(app.active_tab().map(|t| t.pane), Some(9));
     let el = app.render();
+    let row = every(layer(&el, "row team delivery").unwrap());
+    assert!(row.iter().any(|e| style(e, "background") == Some(palette::SELECTED_BG)), "its team");
     let coach = layer(&el, "coach").unwrap();
     assert!(layer(coach, "terminal").is_some());
     assert!(texts(coach).contains(&"● proposing".to_string()), "a change waits for Save");

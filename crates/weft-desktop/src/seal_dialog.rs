@@ -91,6 +91,8 @@ pub fn render(props: &SealProps) -> Element {
         .flex_1()
         .flex_col()
         .bg(palette::SURFACE_ALT)
+        .font_size(14)
+        .style("line-height", "21px")
         .style("overflow-y", "auto")
         .child(div().self_stretch().flex_row().justify_center().pad(0, 16).child(col))
 }
@@ -235,9 +237,10 @@ fn question(props: &SealProps, a: &Answering, q: &Question) -> Element {
     let next = div()
         .layer("btn Next")
         .shrink_0()
-        .pad(10, 24)
+        .pad(7, 24)
         .font_weight(600)
-        .font_size(14)
+        .font_size(13)
+        .style("line-height", "18px")
         .color(palette::CANVAS)
         .child(span(word("seal.q.next")));
     let next = if ready {
@@ -245,10 +248,10 @@ fn question(props: &SealProps, a: &Answering, q: &Question) -> Element {
     } else {
         next.bg(NEXT_WAITS_BG).border(NEXT_WAITS_LINE)
     };
-    let back = span(word("seal.q.back")).layer("btn Back").font_size(14).color(if a.at == 0 {
+    let back = span(word("seal.q.back")).layer("btn Back").font_size(13).color(if a.at == 0 {
         palette::DIM
     } else {
-        palette::MUTED
+        palette::BLUE_BORDER
     });
     let back = if a.at == 0 { back } else { back.on_click(BarAct::SealBack) };
 
@@ -263,6 +266,7 @@ fn question(props: &SealProps, a: &Answering, q: &Question) -> Element {
         div()
             .layer("behaviour")
             .font_size(20)
+            .style("line-height", "29px")
             .font_weight(600)
             .color(palette::TEXT)
             .text(q.behaviour.clone()),
@@ -341,6 +345,7 @@ fn review(props: &SealProps, a: &Answering) -> Element {
             .bg(ground)
             .border(text)
             .font_size(14)
+            .style("line-height", "20px")
             .font_weight(600)
             .color(text)
             .child(dot(text, 8))
@@ -394,11 +399,12 @@ fn review(props: &SealProps, a: &Answering) -> Element {
     let seal = div()
         .layer("btn Seal")
         .shrink_0()
-        .pad(10, 28)
+        .pad(7, 28)
         .bg(palette::BLUE)
         .border(palette::BLUE_BORDER)
         .font_weight(600)
-        .font_size(14)
+        .font_size(13)
+        .style("line-height", "18px")
         .color(palette::CANVAS)
         .text(word("act.seal"));
     // Seal is there only once every question has an answer.
@@ -426,6 +432,7 @@ fn review(props: &SealProps, a: &Answering) -> Element {
         .child(
             div()
                 .font_size(20)
+                .style("line-height", "30px")
                 .font_weight(600)
                 .color(palette::TEXT)
                 .text(word("seal.q.your_answers")),
@@ -439,7 +446,7 @@ fn review(props: &SealProps, a: &Answering) -> Element {
                 .border_top(palette::LINE)
                 .children(rows),
         )
-        .child(gap(24))
+        .child(gap(10))
         .child(
             div()
                 .layer("decision")
@@ -455,10 +462,10 @@ fn review(props: &SealProps, a: &Answering) -> Element {
                 .flex_row()
                 .items_center()
                 .gap(16)
-                .pad(10, 0)
+                .style("padding", "10px 0 0")
                 .child(label("seal.q.why"))
                 .child(chips)
-                .child(span(word("dialog.seal.optional")).font_size(14).color(palette::DIM))
+                .child(span(word("dialog.seal.optional")).font_size(12).color(palette::DIM))
         }))
         .children(git_note(props).map(|offer| {
             div()
@@ -466,7 +473,7 @@ fn review(props: &SealProps, a: &Answering) -> Element {
                 .flex_row()
                 .items_center()
                 .gap(16)
-                .pad(10, 0)
+                .style("padding", "10px 0 0")
                 .child(label("seal.q.git"))
                 .child(offer)
                 .child(
@@ -487,8 +494,8 @@ fn review(props: &SealProps, a: &Answering) -> Element {
                     span(word("seal.q.back"))
                         .layer("btn Back")
                         .on_click(BarAct::SealBack)
-                        .font_size(14)
-                        .color(palette::MUTED),
+                        .font_size(13)
+                        .color(palette::BLUE_BORDER),
                 )
                 .child(div().flex_1())
                 .child(span(records).font_size(14).color(palette::DIM))

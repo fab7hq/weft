@@ -16,6 +16,8 @@ pub struct HeaderProps {
     /// What the link to Weft on this machine is doing, while it is not up.
     pub link: Option<&'static str>,
     pub menu_open: bool,
+    /// An agent is in front: the list hides only beside one.
+    pub agent: bool,
     /// Settings has the window: only the way back is here.
     pub settings: bool,
 }
@@ -30,8 +32,8 @@ pub fn render_header(props: &HeaderProps) -> Element {
     };
     let icon_color = if props.sidebar_open { palette::BLUE_BORDER } else { palette::DIM };
     let toggle_icon = div()
-        .w(14)
-        .h(11)
+        .w(16)
+        .h(13)
         .border(icon_color)
         .flex_row()
         .items_center()
@@ -70,7 +72,7 @@ pub fn render_header(props: &HeaderProps) -> Element {
         .items_center()
         .bg(palette::CANVAS)
         .border_bottom(palette::LINE)
-        .children((!props.settings).then_some(toggle))
+        .children(props.agent.then_some(toggle))
         .child(brand)
         .child(div().flex_1().flex_row().items_center());
 

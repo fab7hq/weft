@@ -71,7 +71,7 @@ pub(super) fn btn(
 pub(super) fn eyebrow(text: &str, top: u32) -> Element {
     div()
         .self_stretch()
-        .style("padding", format!("{top}px 0 6px"))
+        .style("padding", format!("{top}px 0 8px"))
         .font_mono()
         .font_size(11)
         .font_weight(600)
@@ -117,7 +117,6 @@ fn name(l: &Line) -> Element {
         .gap(4)
         .items_baseline()
         .style("min-width", "0px")
-        .font_size(14)
         .color(colour)
         .child(line(l.name.clone()));
     if l.pane.is_some() {
@@ -163,7 +162,7 @@ pub(super) fn toned(parts: &[(String, Tone)]) -> Element {
         .style("text-overflow", "ellipsis")
 }
 
-/// A team's rows, on its page or, with `panel`, beside a making pane: the
+/// A team's rows, on its page or, in two lines, beside a making pane: the
 /// lines and dots in their gutter, each row's name, app line and state,
 /// then what starts the team. A click on a row with a pane puts it in front.
 /// It is there to watch: what needs the person is in WORK.
@@ -171,10 +170,10 @@ pub(super) fn rows(
     project: &Path,
     rows: &Rows,
     starts: &[Start],
-    panel: bool,
+    look: Look,
     accent: bool,
 ) -> Element {
-    let look: Look = if panel { PANEL } else { PAGE };
+    let panel = look.row == PANEL.row;
     let gut = crate::team_lines::width(rows, look);
     let mut list = div().layer("rows").self_stretch().flex_col();
     for (i, l) in rows.lines.iter().enumerate() {
@@ -193,7 +192,7 @@ pub(super) fn rows(
             .child(gutter);
         row = if panel {
             let col = div().flex_1().style("min-width", "0px").flex_col().gap(2);
-            row.child(col.child(name(l)).child(app_line(l)))
+            row.child(col.child(name(l).font_size(14)).child(app_line(l)))
                 .child(div().shrink_0().style("padding", "0 12px").child(state(l)))
         } else {
             let on = l.on.clone().map(|on| small(on, palette::MUTED));
@@ -318,10 +317,10 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         .children(acts);
     let pane = pane.child(head);
     if team.draft {
-        let team_rows = rows(project, &team.rows, &team.starts, false, false);
+        let team_rows = rows(project, &team.rows, &team.starts, PAGE, false);
         return pane.child(eyebrow(word("team.team_label"), 16)).child(team_rows);
     }
-    let team_rows = rows(project, &team.rows, &team.starts, false, false);
+    let team_rows = rows(project, &team.rows, &team.starts, PAGE, false);
     let mut pane = pane.child(eyebrow(word("team.team_label"), 16)).child(team_rows);
     // WORK, a tree without lines: what is about no work shown first, then
     // each work and, under it, its leaves.
@@ -432,7 +431,7 @@ fn item_body(props: &SheetProps, r: &Row) -> Element {
         .style("min-width", "0px")
         .flex_col()
         .gap(10)
-        .style("padding", "8px 14px 8px 52px")
+        .style("padding", "8px 14px 8px 62px")
         // Read, it no longer counts: its edge goes grey.
         .style(
             "border-left",

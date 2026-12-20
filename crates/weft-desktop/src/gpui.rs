@@ -12,6 +12,8 @@ pub mod palette {
     pub const SURFACE_ALT: &str = "#0b111d";
     pub const TERMINAL_BG: &str = "#05080f";
     pub const SELECTED_BG: &str = "#16233a";
+    /// What lies under an open list.
+    pub const SCRIM: &str = "#090d168c";
     pub const TITLEBAR_BG: &str = "#151b28";
     pub const LINE: &str = "#253550";
     pub const LINE_HOVER: &str = "#3a4a66";

@@ -58,7 +58,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str, item: &str
 
     let steps = w.given.iter().enumerate().map(|(i, g)| step(project, i + 1, g)).collect();
     let body = sheet_body()
-        .gap(10)
+        .gap(14)
         .style("padding", "12px 20px")
         .child(section_label(word("team.steps_label")))
         .child(row_list(steps));
@@ -79,7 +79,8 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str, item: &str
         acts.push(button("btn Eval", word("act.eval"), act, Tone::Primary, Size::Sheet));
     }
     let of = fill("team.work_of", &[("team", &team.title), ("at", &w.since)]);
-    let head = page_head(w.title.clone(), (w.status.clone(), colour(w.tone)), of).child(facts);
+    let status = if w.held { format!("■ {}", word("team.held")) } else { w.status.clone() };
+    let head = page_head(w.title.clone(), (status, colour(w.tone)), of).child(facts);
     let page = page.child(head).child(body);
     match acts.is_empty() {
         true => page,
@@ -97,7 +98,7 @@ fn step(project: &Path, n: usize, g: &Given) -> Element {
         .gap(3)
         .child(section_label(g.agent.clone()))
         .child(div().font_size(14).color(colour(g.tone)).text(g.text.clone()))
-        .children(g.asides.iter().map(aside));
+        .child(div().flex_col().children(g.asides.iter().map(aside)));
     let n =
         div().w(18).shrink_0().font_mono().font_size(12).color(palette::DIM).text(format!("{n}"));
     let row = div()

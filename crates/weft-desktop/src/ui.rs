@@ -38,7 +38,7 @@ pub fn button(
     size: Size,
 ) -> Element {
     let (v, h, font) = match size {
-        Size::Sheet => (9, 18, 14),
+        Size::Sheet => (7, 18, 13),
         Size::Bar => (7, 16, 13),
         Size::Row => (5, 12, 12),
     };
@@ -58,6 +58,7 @@ pub fn button(
         .border(line)
         .font_weight(600)
         .font_size(font)
+        .style("line-height", "18px")
         .color(text)
         .text(label)
 }
@@ -205,7 +206,7 @@ pub fn pick_list(head: Option<String>, wide: u32, rows: Vec<PickRow>) -> Element
     let head = head.map(|h| {
         div()
             .shrink_0()
-            .pad(8, 12)
+            .style("padding", "10px 12px 4px 12px")
             .font_mono()
             .font_size(11)
             .font_weight(600)
@@ -222,6 +223,7 @@ pub fn pick_list(head: Option<String>, wide: u32, rows: Vec<PickRow>) -> Element
             .gap(8)
             .pad(8, 12)
             .font_size(14)
+            .style("line-height", "17px")
             .child(div().flex_1().text(r.name));
         if !r.note.is_empty() {
             row = row.child(div().shrink_0().font_size(12).color(palette::MUTED).text(r.note));
@@ -239,6 +241,7 @@ pub fn pick_list(head: Option<String>, wide: u32, rows: Vec<PickRow>) -> Element
         .layer("pick list")
         .w(wide)
         .flex_col()
+        .style("padding", "4px 0 6px 0")
         .bg(palette::SURFACE)
         .border(palette::BLUE_BORDER)
         .panel_corners()

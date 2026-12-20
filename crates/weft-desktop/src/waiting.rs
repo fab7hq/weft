@@ -331,31 +331,27 @@ pub fn steps_inline_of(steps: &[JobStep]) -> Element {
         .layer("steps")
         .flex_row()
         .style("flex-wrap", "wrap")
-        .gap(8)
+        .gap(16)
         .items_center()
-        .font_size(12);
-    for (i, s) in steps.iter().enumerate() {
-        if i > 0 {
-            row = row.child(div().color(palette::DIM).text("·"));
-        }
+        .font_mono()
+        .font_size(11);
+    for s in steps {
         let (colour, mark) = match s.state {
-            StepState::Done => (palette::MUTED, div().font_mono().color(palette::TEAL).text("✓")),
+            StepState::Done => (palette::MUTED, div().color(palette::TEAL).text("✓")),
             StepState::Now => (palette::TEXT, dot().w(6).h(6).style("border-radius", "3px")),
-            StepState::Failed => {
-                (palette::AMBER, div().font_mono().color(palette::AMBER).text("✗"))
-            }
+            StepState::Failed => (palette::AMBER, div().color(palette::AMBER).text("✗")),
             StepState::Next | StepState::Skipped => {
-                (palette::DIM, div().font_mono().color(palette::DIM).text("○"))
+                (palette::DIM, div().color(palette::DIM).text("○"))
             }
         };
         row = row.child(
             div()
                 .layer(format!("step {}", state_name(s.state)))
                 .flex_row()
-                .gap(8)
+                .gap(10)
                 .items_center()
-                .child(div().color(colour).text(step_said(s)))
-                .child(mark),
+                .child(mark)
+                .child(div().color(colour).text(step_said(s))),
         );
     }
     row
@@ -477,7 +473,7 @@ pub fn pane_opening(o: &OpeningShown, now: Instant) -> Element {
         .gap(10)
         .items_center()
         .child(dot())
-        .child(div().font_size(13).color(palette::TEXT).text(said))
+        .child(div().font_size(14).color(palette::TEXT).text(said))
         .child(div().flex_1())
         .child(time);
     strip

@@ -227,7 +227,7 @@ pub(crate) fn search_box(query: &str, searching: bool, placeholder: &str) -> Ele
                 .style("overflow", "hidden")
                 .placeholder(placeholder)
                 .text(query.to_string())
-                .font_size(13)
+                .font_size(16)
                 .color(palette::TEXT),
         );
 
@@ -465,8 +465,7 @@ fn team_row(
 
 /// A team's row: ● working or testing, ■ waiting for the person (its lead
 /// gone, or held), ◌ stopping, ○ stopped or a draft; then a draft or its
-/// test round, how many runs wait for review, else how many things need the
-/// person, or how it stands.
+/// test round, how many things wait for the person, or how it stands.
 fn render_team_row(
     project: &Path,
     view: &serde_json::Value,
@@ -485,12 +484,16 @@ fn render_team_row(
     let changing = view["making"]["kind"] == "change";
     let trial = view["trial"] == true;
     let coaching = view["coach"]["round"] == true;
+    // An agent of it that asks, until the person has read it.
+    let cards = view["cards"].as_array().into_iter().flatten();
+    let asks = cards.filter(|c| c["kind"] == "asks_you" && c["read"] != true).count();
     let (said, said_colour) = match (team.needs, team.running) {
         _ if lost && !stopped => (words::word("session.unknown").to_string(), palette::DIM),
         _ if team.draft && !trial => (words::word("team.draft").to_string(), palette::DIM),
         _ if trial => (words::word("team.testing").to_string(), palette::DIM),
-        _ if team.review > 0 => (format!("■ {}", team.review), palette::AMBER),
-        (n, _) if n > 0 => (format!("■ {n}"), palette::AMBER),
+        (n, _) if n + team.review + asks > 0 => {
+            (format!("■ {}", n + team.review + asks), palette::AMBER)
+        }
         _ if team.standing == Standing::Stopping => {
             (words::word("team.stopping").to_string(), palette::DIM)
         }
@@ -555,6 +558,8 @@ fn agent_row(
 ) -> Element {
     let selected = match props.front {
         Some((root, pane)) => root == project && a.pane == Some(pane),
+        // A team's page is open: its own row is the one selected.
+        None if props.team.weave.is_some() => false,
         None => {
             props.selection
                 == Some(&TreeSelection::Agent {
@@ -598,6 +603,7 @@ fn agent_row(
     let name = line(a.title.clone().unwrap_or_else(|| a.harness.clone()))
         .layer("agent name")
         .font_size(13)
+        .style("line-height", "18px")
         .font_weight(if selected { 600 } else { 400 })
         .color(name_colour);
     let first = div().self_stretch().flex_row().gap(6).items_center().child(name).children(
@@ -611,13 +617,23 @@ fn agent_row(
     row(layer_name, 52, 32, selected)
         .style("align-items", "flex-start")
         .style("padding", "8px 16px 8px 32px")
+        .gap(8)
         .on_click(TreeAct::SelectAgent {
             project: project.to_path_buf(),
             session: a.session.clone(),
             pane: a.pane,
         })
-        .child(div().shrink_0().w(10).font_mono().font_size(11).color(colour).text(mark))
-        .child(div().flex_1().style("min-width", "0").flex_col().gap(2).child(first).child(about))
+        .child(
+            div()
+                .shrink_0()
+                .w(10)
+                .font_mono()
+                .font_size(11)
+                .style("line-height", "20px")
+                .color(colour)
+                .text(mark),
+        )
+        .child(div().flex_1().style("min-width", "0").flex_col().gap(3).child(first).child(about))
 }
 
 /// What ends the earlier sessions read a page at a time: why a read failed,

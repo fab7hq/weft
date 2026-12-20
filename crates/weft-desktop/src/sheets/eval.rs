@@ -244,7 +244,7 @@ fn detail_pane(project: &Path, it: &Item, reads_open: bool, quotes: bool) -> Ele
     if let Some(check) = &it.check {
         pane = pane.child(note(check.clone(), palette::MUTED).font_size(14));
     }
-    let mut links = div().flex_row().gap(24);
+    let mut links = div().flex_row().gap(24).font_size(13).style("line-height", "18px");
     if quotes {
         let quote = SheetAct::Quote { project: project.to_path_buf(), words: it.big.clone() };
         links = links.child(
@@ -464,7 +464,7 @@ fn progress_pane(
             .child(div().color(palette::DIM).text(p.note.clone())),
     );
     let steps = match job.filter(|j| !j.job.steps.is_empty()) {
-        Some(j) => crate::waiting::steps(j, now, true).gap(10),
+        Some(j) => crate::waiting::steps(j, now, true).font_size(14).gap(7),
         None => lit_steps(&p.steps),
     };
     let steps =
@@ -607,7 +607,7 @@ pub(super) fn render_view(
         .self_stretch()
         .flex_col()
         .children(props.eval_head.map(|h| page_head(project, eval_id, title, h)))
-        .child(panes)
+        .child(panes.font_size(14).style("line-height", "21px"))
         .children(props.foot.clone())
 }
 
@@ -627,6 +627,7 @@ fn page_head(project: &Path, eval: &str, title: Option<String>, h: &Head) -> Ele
                 .style("overflow", "hidden")
                 .style("text-overflow", "ellipsis")
                 .font_size(16)
+                .style("line-height", "24px")
                 .font_weight(600)
                 .text(t)
         }))
@@ -644,6 +645,7 @@ fn page_head(project: &Path, eval: &str, title: Option<String>, h: &Head) -> Ele
             .items_baseline()
             .gap(8)
             .font_size(12)
+            .style("line-height", "18px")
             .child(span(word(name)).font_mono().font_size(10).font_weight(600).color(palette::DIM))
             .child(said)
     };
@@ -661,18 +663,18 @@ fn page_head(project: &Path, eval: &str, title: Option<String>, h: &Head) -> Ele
         .child(fact("eval.seal", span(h.seal.clone())));
     let seal = h.may_seal.then(|| {
         let act = SheetAct::Seal { project: project.to_path_buf(), eval: eval.to_string() };
-        button("btn Seal", word("act.seal"), act, Tone::Plain, Size::Row)
+        button("btn Seal", word("act.seal"), act, Tone::Plain, Size::Bar)
     });
     let undo = h.may_undo.then(|| {
         let act = SheetAct::Undo { project: project.to_path_buf(), eval: eval.to_string() };
-        button("btn Undo", format!("{}…", word("offer.undo")), act, Tone::Plain, Size::Row)
+        button("btn Undo", format!("{}…", word("offer.undo")), act, Tone::Plain, Size::Bar)
     });
     div()
         .layer("eval head")
         .self_stretch()
         .shrink_0()
         .flex_row()
-        .items_center()
+        .items_start()
         .gap(16)
         .pad(14, 20)
         .border_bottom(palette::LINE)

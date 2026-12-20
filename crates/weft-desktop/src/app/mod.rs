@@ -1035,9 +1035,12 @@ impl WeftDesktopApp {
         }
         self.followed_at = Some(now);
         for (root, pane) in self.shown_conversations() {
-            let owed = self.client(&root).is_none_or(|c| c.owes(&Then::Conversation { pane }));
-            // Its first read is asked for as it is shown; its file may come later.
-            if !owed && self.conversations.contains_key(&(root.clone(), pane)) {
+            let then = Then::Conversation { pane };
+            let owed = self.client(&root).is_none_or(|c| c.owes(&then));
+            // One never read is read as it is shown, and its file may come
+            // later. A first read refused is asked again by the person.
+            let refused = self.client(&root).is_some_and(|c| c.refused.contains_key(&then));
+            if !owed && (self.conversations.contains_key(&(root.clone(), pane)) || !refused) {
                 self.read_conversation(&root, pane);
             }
         }
@@ -1069,9 +1072,12 @@ impl WeftDesktopApp {
     /// goes with it: once its project's daemon has said it has no such pane,
     /// or the project is closed. So does where a send no longer staged goes.
     pub(crate) fn drop_gone_panes(&mut self) {
-        let clients = &self.clients;
+        let (clients, past) = (&self.clients, self.past_read.len());
+        // An ended session read in History has no pane: it stays while its project does.
+        let ended = |pane: u32| ((u32::MAX - pane) as usize) < past;
         let here = |(root, pane): &(PathBuf, u32)| {
-            clients.iter().any(|c| &c.root == root && (!c.opened || c.view(*pane).is_some()))
+            let held = |c: &ProjectClient| !c.opened || c.view(*pane).is_some() || ended(*pane);
+            clients.iter().any(|c| &c.root == root && held(c))
         };
         self.conversations.retain(|k, _| here(k));
         self.conversation_cursors.retain(|k, _| here(k));
@@ -1466,6 +1472,11 @@ impl WeftDesktopApp {
         let _ = self.save_state();
     }
 
+    /// Whether an agent has the window beside the list: no page is open over it.
+    fn agent_in_front(&self) -> bool {
+        self.active_sheet.is_none() && self.active_tab().is_some()
+    }
+
     /// How wide the panes are together: the window's width, less the list
     /// beside them.
     fn panes_width(&self) -> f32 {
@@ -1648,9 +1659,9 @@ impl WeftDesktopApp {
             Some(
                 ActiveSheet::Team { project, weave }
                 | ActiveSheet::TeamWork { project, weave, .. }
-                | ActiveSheet::TeamSettings { project, weave },
+                | ActiveSheet::TeamSettings { project, weave }
+                | ActiveSheet::Coach { project, weave },
             ) => crate::tree_view::TeamShown { project: Some(project), weave: Some(weave) },
-            // On its coach's screen, the coach's row is the one picked.
             Some(ActiveSheet::MakeTeam { project, change }) => {
                 crate::tree_view::TeamShown { project: Some(project), weave: change.as_deref() }
             }
@@ -1687,6 +1698,7 @@ impl WeftDesktopApp {
                 words::word(key)
             }),
             menu_open: self.menu_open,
+            agent: self.agent_in_front(),
             settings: matches!(self.active_sheet, Some(ActiveSheet::Settings { .. })),
         });
 
@@ -1743,7 +1755,8 @@ impl WeftDesktopApp {
         };
 
         let settings = matches!(self.active_sheet, Some(ActiveSheet::Settings { .. }));
-        if self.state.settings.sidebar_open && seal.is_none() && !settings {
+        let list = self.state.settings.sidebar_open || !self.agent_in_front();
+        if list && !projects.is_empty() && seal.is_none() && !settings {
             // A sheet over the panes is what is shown, not the tab behind it.
             let front = self.active_tab().filter(|_| self.active_sheet.is_none());
             body = body.child(match self.history() {
@@ -1836,6 +1849,9 @@ impl WeftDesktopApp {
         }
 
         if self.notices_open {
+            // What is under the list is dim while it is open.
+            let dim = div().style("position", "absolute").style("inset", "0").bg(palette::SCRIM);
+            body = body.child(dim.layer("notifications dim"));
             body = body.child(crate::notices::render(&notices));
         }
         if self.menu_open {

@@ -216,6 +216,8 @@ pub struct Work {
     pub when: String,
     /// It waits for the person: an amber edge.
     pub review: bool,
+    /// Its team is held, and something in it needs the person.
+    pub held: bool,
     /// It is over, as far as its agents go: it can be read.
     pub over: bool,
     /// When it started, with its day.
@@ -689,6 +691,7 @@ impl Team {
                     stage: stage_of(view, w),
                     when: said_at(at(i), now, zone),
                     review: w["state"] == "review",
+                    held: w["state"] == "held" && w["needs"].as_u64().unwrap_or(0) > 0,
                     over: matches!(w["state"].as_str(), Some("review" | "done")),
                     since: weft_core::sessions::day_time(at(i), now, zone),
                     given: list(&w["assigned"]).map(|g| given(g, now, zone)).collect(),
@@ -1321,6 +1324,8 @@ pub struct Making {
     pub testing: bool,
     /// A test round runs the team: its rows show it live.
     pub trial: bool,
+    /// A new team no test round runs yet: its lines are a sketch.
+    pub sketch: bool,
     /// Each file that differs from when the pane opened: `team.md` first,
     /// then the agents in the team's order, the lead first.
     pub files: Vec<(String, FileState)>,
@@ -1387,6 +1392,7 @@ impl Making {
             ready: m["ready"].as_bool().unwrap_or(false),
             testing: m["testing"] == true,
             trial,
+            sketch: m["kind"] == "new" && !trial && m["testing"] != true,
             files,
             team: Some(team),
         })

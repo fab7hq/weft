@@ -15,6 +15,7 @@ use crate::daemon::ProjectClient;
 use crate::gpui::{Element, div, edge_bar, img_el, input_el, palette, span, svg_el, terminal_el};
 use crate::icons::{Icon, icon};
 use crate::session_view::{render_request, render_stopped, terminal_button};
+use crate::ui::{Size, Tone, button};
 
 /// Where a dragged tab is dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -282,6 +283,19 @@ fn hairline_grid() -> Element {
     grid
 }
 
+/// With no project open, what to do: open one.
+fn no_project() -> Element {
+    let said = div().layer("woven said").font_size(13).color(palette::MUTED);
+    let (open, go) = (words::word("desktop.menu.open"), crate::action::WindowAct::OpenProject);
+    div()
+        .flex_col()
+        .items_center()
+        .gap(34)
+        .style("padding", "16px 0 0")
+        .child(said.text(words::word("workspace.empty")))
+        .child(button("btn Open project", open, go, Tone::Primary, Size::Sheet))
+}
+
 /// Render the workspace: the panes edge to edge with 1 px lines between
 /// them, or the blueprint grid when no agent is open.
 pub fn render_panes_workspace(props: &PanesProps) -> Element {
@@ -302,18 +316,11 @@ pub fn render_panes_workspace(props: &PanesProps) -> Element {
                         .style("position", "absolute")
                         .style("inset", "0")
                         .flex_col()
-                        .gap(16)
                         .items_center()
                         .justify_center()
                         // Weft's banner, as the web draws it.
                         .child(img_el("weft-banner").layer("woven mark").w(189).h(60))
-                        .child(
-                            div()
-                                .layer("woven said")
-                                .font_size(13)
-                                .color(palette::MUTED)
-                                .text(words::word("workspace.empty")),
-                        ),
+                        .children(props.clients.is_empty().then(no_project)),
                 ),
         );
     }
@@ -666,6 +673,14 @@ fn render_pane_group(
         .style("min-height", "0")
         .style("position", "relative")
         .child(body)
+        // Split, the focused pane is framed; alone, it needs no frame.
+        .children((split && props.panes.focused_group == g_idx).then(|| {
+            div()
+                .layer("focused pane")
+                .style("position", "absolute")
+                .style("inset", "0")
+                .style("border", format!("2px solid {}", palette::BLUE_BORDER))
+        }))
         .child(zone(
             "drop here",
             DropTarget::TabBar { group: g_idx, index: usize::MAX },
@@ -806,7 +821,8 @@ pub fn render_tab_menu(m: &TabMenu, tabs: usize, client: &ProjectClient, pane: u
         .bg(palette::SURFACE)
         .border(palette::LINE)
         .panel_corners()
-        .font_size(13);
+        .font_size(15)
+        .style("line-height", "19px");
     let groups = [first.into_iter().flatten().collect(), layout.into_iter().flatten().collect()];
     for rows in groups.into_iter().chain([end.into_iter().collect::<Vec<_>>()]) {
         if rows.is_empty() {
@@ -816,9 +832,9 @@ pub fn render_tab_menu(m: &TabMenu, tabs: usize, client: &ProjectClient, pane: u
             menu = menu.child(
                 div()
                     .self_stretch()
-                    .h(9)
+                    .flex_col()
                     .pad(4, 4)
-                    .child(div().self_stretch().flex_1().bg(palette::LINE)),
+                    .child(div().self_stretch().h(1).bg(palette::LINE)),
             );
         }
         menu = menu.children(rows);
@@ -889,10 +905,6 @@ fn render_terminal_viewport(
         .style("overflow", "hidden")
         .bg(palette::TERMINAL_BG);
     pane = if split { pane.pad(12, 14) } else { pane.pad(16, 20) };
-    // Split, the focused pane is framed; alone, it needs no frame.
-    if split && is_focused {
-        pane = pane.style("border", format!("2px solid {}", palette::BLUE_BORDER));
-    }
     // An agent that ended says so where its terminal was.
     if let Some(info) = resolve_tab_info(props.clients, tab).filter(|i| !i.running) {
         return pane.child(
@@ -1051,7 +1063,9 @@ fn render_conversation_viewport(
         props.talks.get(&(tab.project.clone(), tab.pane)).and_then(|t| t.answering.as_ref());
     chat_col.extend(answering.and_then(|a| {
         let focus = if props.panes.focused_group == g_idx { props.focus } else { Focus::Terminal };
-        render_request(&tab.project, &client.name, s, a, focus)
+        let since = client.row_of(s.pane).map(|r| r.last);
+        let when = since.filter(|at| *at > 0).map(|at| crate::tree_view::clock(at, zone));
+        render_request((&tab.project, &client.name), when, s, a, focus)
     }));
 
     // Nothing read yet: lines that breathe while it comes, or why it could not be.
@@ -1300,13 +1314,22 @@ fn render_step_block(
         .font_mono()
         .font_size(12)
         .style("line-height", "18px");
-    let mut head = div()
-        .color(palette::MUTED)
-        .style("white-space", "nowrap")
-        .text(format!("{caret} {count_label}"));
-    if is_open {
-        head = head.style("padding", "0 0 4px 0").border_bottom(palette::LINE);
-    }
+    let line = div().self_stretch().color(palette::MUTED).style("white-space", "nowrap");
+    let head = if is_open {
+        line.style("padding", "0 0 4px 0")
+            .border_bottom(palette::LINE)
+            .text(format!("{caret} {count_label}"))
+    } else {
+        // Folded, it says what they were, as far as the line goes.
+        let said = |s: &&Item| {
+            let of = [s.tool.as_deref(), s.arg.as_deref()].into_iter().flatten();
+            of.filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+        };
+        let all = steps.iter().map(said).collect::<Vec<_>>().join(", ");
+        line.style("overflow", "hidden")
+            .style("text-overflow", "ellipsis")
+            .text(format!("{caret} {count_label} · {all}"))
+    };
     box_el = box_el.child(head);
 
     if is_open {

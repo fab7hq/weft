@@ -15,20 +15,22 @@ pub struct Look {
     pub x0: f32,
     pub lane: f32,
     pub gutter: f32,
+    /// A team still being made: every line is dashed.
+    pub sketch: bool,
 }
 
 /// The team's page: one-line rows.
-pub const PAGE: Look = Look { row: 40.0, x0: 18.0, lane: 16.0, gutter: 40.0 };
+pub const PAGE: Look = Look { row: 40.0, x0: 18.0, lane: 16.0, gutter: 40.0, sketch: false };
 /// The panel beside a making pane: two-line rows.
-pub const PANEL: Look = Look { row: 52.0, x0: 16.0, lane: 14.0, gutter: 40.0 };
+pub const PANEL: Look = Look { row: 52.0, x0: 16.0, lane: 14.0, gutter: 40.0, sketch: false };
 
 /// One thing drawn in the gutter.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
     /// A filled dot, in its colour.
     Dot { x: f32, y: f32, fill: &'static str },
-    /// A hollow ring.
-    Ring { x: f32, y: f32 },
+    /// A hollow ring, dashed while its agent is not written.
+    Ring { x: f32, y: f32, missing: bool },
     /// A hollow square.
     Square { x: f32, y: f32 },
     /// A line through its points; dashed takes findings back.
@@ -97,7 +99,7 @@ pub fn shapes(rows: &Rows, look: Look) -> Vec<Shape> {
             Dot::Working => Shape::Dot { x, y, fill: palette::TEAL },
             Dot::Reported => Shape::Dot { x, y, fill: palette::MUTED },
             Dot::NeedsYou => Shape::Dot { x, y, fill: palette::AMBER_BORDER },
-            Dot::Ring => Shape::Ring { x, y },
+            Dot::Ring => Shape::Ring { x, y, missing: l.missing },
             Dot::Square => Shape::Square { x, y },
         });
     }
@@ -142,7 +144,7 @@ fn framed(rows: &Rows, look: Look, top: f32, h: f32) -> String {
         out.push_str(&match s {
             Shape::Path { points, dashed } => {
                 let d: Vec<String> = points.iter().map(|(x, y)| format!("{x},{y}")).collect();
-                let dash = if dashed { r#" stroke-dasharray="3 3""# } else { "" };
+                let dash = if dashed || look.sketch { r#" stroke-dasharray="3 3""# } else { "" };
                 format!(
                     r#"<polyline points="{}" fill="none" stroke="{faint}" stroke-width="1.5"{dash}/>"#,
                     d.join(" ")
@@ -158,9 +160,10 @@ fn framed(rows: &Rows, look: Look, top: f32, h: f32) -> String {
             Shape::Dot { x, y, fill } => {
                 format!(r#"<circle cx="{x}" cy="{y}" r="5" fill="{fill}"/>"#)
             }
-            Shape::Ring { x, y } => format!(
-                r#"<circle cx="{x}" cy="{y}" r="4.5" fill="{}" stroke="{faint}" stroke-width="1.5"/>"#,
-                palette::SURFACE
+            Shape::Ring { x, y, missing } => format!(
+                r#"<circle cx="{x}" cy="{y}" r="4.5" fill="{}" stroke="{faint}" stroke-width="1.5"{}/>"#,
+                palette::SURFACE,
+                if missing { r#" stroke-dasharray="2 2""# } else { "" }
             ),
             Shape::Square { x, y } => format!(
                 r#"<rect x="{}" y="{}" width="10" height="10" fill="{}" stroke="{faint}" stroke-width="1.5"/>"#,
@@ -281,7 +284,7 @@ mod tests {
             [
                 Shape::Dot { x: 16.0, y: 78.0, fill: palette::MUTED },
                 Shape::Dot { x: 30.0, y: 130.0, fill: palette::TEAL },
-                Shape::Ring { x: 16.0, y: 182.0 },
+                Shape::Ring { x: 16.0, y: 182.0, missing: false },
                 Shape::Square { x: 16.0, y: 234.0 },
                 Shape::Square { x: 16.0, y: 286.0 },
             ]

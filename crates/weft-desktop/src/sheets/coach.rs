@@ -71,10 +71,9 @@ fn side(coach: &Coach) -> Element {
         .shrink_0()
         .self_stretch()
         .flex_col()
-        .gap(8)
         .style("min-height", "0px")
         .style("overflow-y", "auto")
-        .child(eyebrow(&coach.since, 0));
+        .child(eyebrow(&coach.since, 4));
     let wrong: Vec<Element> = match coach.wrong.is_empty() {
         true => vec![ln(
             "wrong none".into(),
@@ -122,11 +121,11 @@ fn side(coach: &Coach) -> Element {
             .child(div().text(p.line.clone()))
             .children((!p.files.is_empty()).then_some(files))
             .child(acts);
-        side = side.child(eyebrow(word("team.proposed"), 4)).child(proposed);
+        side = side.child(eyebrow(word("team.proposed"), 12)).child(proposed);
     }
     if !coach.changes.is_empty() {
         let changes = coach.changes.iter().map(change_row).collect();
-        side = side.child(eyebrow(word("team.changes"), 4)).child(boxed("changes", changes));
+        side = side.child(eyebrow(word("team.changes"), 12)).child(boxed("changes", changes));
     }
     side
 }
@@ -143,7 +142,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         .flex_1()
         .self_stretch()
         .flex_col()
-        .gap(12)
+        .gap(16)
         .style("min-width", "0px")
         .style("min-height", "0px")
         .style("padding", "16px 20px");

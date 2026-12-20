@@ -11,12 +11,16 @@ use super::team::{boxed, btn, rows};
 use crate::action::TeamAct;
 use crate::gpui::{Element, div, palette};
 use crate::team::{FileState, Making};
+use crate::team_lines::{Look, PANEL};
 
 /// The team as its folder reads so far: its rows, or its test round live,
 /// and what starts it, in the accent when `team.md` changed.
 fn team(project: &Path, m: &Making) -> Element {
     match &m.team {
-        Some(team) => rows(project, &team.rows, &team.starts, true, m.changed("team.md")),
+        Some(team) => {
+            let look = Look { sketch: m.sketch, ..PANEL };
+            rows(project, &team.rows, &team.starts, look, m.changed("team.md"))
+        }
         None => div().layer("team rows").self_stretch().bg(palette::SURFACE).border(palette::LINE),
     }
 }

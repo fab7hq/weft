@@ -130,7 +130,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, unit: &str) -> Element 
         })
         .collect();
     let body = sheet_body()
-        .gap(4)
+        .gap(14)
         .style("padding", "12px 20px")
         .child(section_label(word("unit.workflow")))
         .child(row_list(steps));

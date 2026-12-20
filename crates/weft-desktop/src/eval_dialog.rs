@@ -10,7 +10,7 @@ use weft_core::words::{fill, word};
 
 use crate::action::{BarAct, SheetAct};
 use crate::daemon::Then;
-use crate::gpui::{Element, div, palette, span};
+use crate::gpui::{Element, div, edge_bar, palette, span};
 use crate::ui::{PickRow, Size, Tone, button, pick_list};
 
 /// An Eval the person is about to start.
@@ -96,7 +96,7 @@ fn strings(v: &Value) -> Vec<String> {
 }
 
 /// One row: its name, then what stands out and the rest of its sentence.
-fn row(name: &str, strong: String, rest: String, faint: Option<String>) -> Element {
+fn row(name: &str, strong: Element, rest: String, faint: Option<String>) -> Element {
     div()
         .layer(format!("eval {name}"))
         .self_stretch()
@@ -113,7 +113,7 @@ fn row(name: &str, strong: String, rest: String, faint: Option<String>) -> Eleme
                 .gap(4)
                 .style("min-width", "0")
                 .style("flex-wrap", "wrap")
-                .child(span(strong))
+                .child(strong)
                 .children((!rest.is_empty()).then(|| span(rest).color(palette::MUTED)))
                 .children(faint.map(|f| span(f).font_size(12).color(palette::DIM))),
         )
@@ -134,7 +134,7 @@ fn rows(p: &Props, read: &Value) -> Vec<Element> {
     let files = weft_core::eval_page::files(count(&review["to_read"]["files"]) as usize);
     let mut out = vec![row(
         "dialog.eval.reads",
-        files,
+        span(files).font_mono(),
         fill(since, &[("at", &at)]),
         (skipped > 0).then(|| format!("· {}", n("dialog.eval.skipped", skipped))),
     )];
@@ -148,7 +148,7 @@ fn rows(p: &Props, read: &Value) -> Vec<Element> {
             if decisions == 1 { "dialog.eval.decisions_one" } else { "dialog.eval.decisions" };
         fill(key, &[("n", &decisions.to_string()), ("project", p.project)])
     });
-    out.push(row("dialog.eval.against", said, earlier.unwrap_or_default(), None));
+    out.push(row("dialog.eval.against", span(said), earlier.unwrap_or_default(), None));
     let nobody: Vec<String> = strings(&review["unattributed"]);
     let mut cant: Vec<(String, String)> =
         strings(&review["gaps"]).into_iter().map(|g| (g, String::new())).collect();
@@ -157,7 +157,7 @@ fn rows(p: &Props, read: &Value) -> Vec<Element> {
     }
     let many = cant.len();
     for (i, (what, why)) in cant.into_iter().enumerate() {
-        let row = row("dialog.eval.cant", what, why, None);
+        let row = row("dialog.eval.cant", span(what), why, None);
         out.push(if i == 0 { row } else { row.layer(format!("eval cant {} of {many}", i + 1)) });
     }
     out
@@ -227,7 +227,7 @@ fn read_by(p: &Props) -> Element {
         div()
             .style("position", "absolute")
             .style("bottom", "100%")
-            .style("right", "0px")
+            .style("right", "28px")
             .style("padding-bottom", "8px")
             .child(pick_list(None, 280, rows))
     });
@@ -281,9 +281,11 @@ pub fn render(p: &Props) -> Element {
         .shrink_0()
         .flex_col()
         .gap(8)
-        .pad(10, 20)
+        .style("position", "relative")
+        .style("padding", "12px 20px 10px")
         .bg(palette::SURFACE_ALT)
-        .style("border-top", format!("2px solid {}", palette::BLUE_BORDER))
+        // A border would be drawn over the list that opens from here.
+        .child(edge_bar("top", 2, palette::BLUE_BORDER))
         .child(
             div()
                 .self_stretch()

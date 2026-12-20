@@ -10,10 +10,12 @@ use weft_core::session::{Named, Runs, Session, What};
 use weft_core::words::{fill, say, word};
 
 use crate::action::{Focus, FootMenu, PaneAct, SessionAct};
-use crate::gpui::{Element, div, input_el, palette, span, terminal_el, textarea_el};
+use crate::gpui::{
+    Element, Run, div, edge_bar, input_el, palette, rich, span, terminal_el, textarea_el,
+};
 use crate::icons::{Icon, icon};
 use crate::request::{Answering, Need, chooses};
-use crate::ui::{PickRow, Size, Tone, button, pick_list};
+use crate::ui::{PickRow, Size, Tone, button, icon_only, pick_list};
 
 /// The width a conversation and what is under it keep to.
 pub const COLUMN: f32 = 740.0;
@@ -22,6 +24,8 @@ pub struct Foot<'a> {
     pub project: &'a Path,
     /// What the project is called.
     pub name: &'a str,
+    /// What the session is about, once its app says.
+    pub title: Option<&'a str>,
     pub session: &'a Session,
     /// Whether the machine is heard from: what is known is of before else.
     pub connected: bool,
@@ -36,6 +40,8 @@ pub struct Foot<'a> {
     pub split: bool,
     /// The team whose coach it is: its page shows no Eval.
     pub coach_of: Option<&'a str>,
+    /// It makes or changes a team: there is no Eval of it.
+    pub making: bool,
     /// The Eval whose page this is under.
     pub on: Option<&'a str>,
     /// Its Eval was asked for and has not opened yet.
@@ -134,9 +140,12 @@ pub fn render_foot(f: Foot) -> Option<Element> {
                 .shrink_0()
                 .flex_col()
                 .style("position", "relative")
+                .style("padding", "1px 0 0")
                 .bg(palette::SURFACE_ALT)
-                .border_top(palette::LINE);
-            let line = (s.hooks_to_review == 0 && f.coach_of.is_none()).then(|| eval_line(&f));
+                // A border would be drawn over the menus that open from here.
+                .child(edge_bar("top", 1, palette::LINE));
+            let line = (s.hooks_to_review == 0 && f.coach_of.is_none() && !f.making)
+                .then(|| eval_line(&f));
             let foot = foot.children(f.heard.map(|at| heard(at, f.zone)));
             let foot = foot.children(line).child(composer(&f));
             match f.menu {
@@ -182,7 +191,7 @@ pub fn resume_foot(does: impl Into<crate::action::Action>) -> Element {
 
 /// The app's own terminal on the session, in place of the line and the field.
 fn terminal(f: &Foot) -> Element {
-    let named = (f.session.harness.clone(), f.name.to_string());
+    let named = (f.session.harness.clone(), f.title.unwrap_or(f.name).to_string());
     docked_terminal(if f.split { 270 } else { 292 }, named, (f.project, f.session.pane))
         .layer("agent terminal")
 }
@@ -474,7 +483,7 @@ fn picking(f: &Foot, menu: FootMenu, model: &str) -> Element {
     div()
         .style("position", "absolute")
         .style("bottom", "100%")
-        .style("right", "0px")
+        .style("right", "52px")
         .style("padding-bottom", "8px")
         .child(list)
 }
@@ -496,8 +505,8 @@ fn inbox(f: &Foot) -> Element {
         .child(span(s.inbox.len().to_string()).color(palette::MUTED))
         .child(div().flex_1())
         .child(
-            sign(Icon::Close, word("act.close"), Some(f.does(SessionAct::Menu(FootMenu::Inbox))))
-                .layer("close inbox"),
+            icon_only("close inbox", Icon::Close, word("act.close"))
+                .on_click(f.does(SessionAct::Menu(FootMenu::Inbox))),
         );
     let list = div()
         .layer("inbox")
@@ -530,7 +539,7 @@ fn mail(f: &Foot, m: &Message) -> Element {
         true => {
             ("?", palette::AMBER, "inbox.unconfirmed", "inbox.unconfirmed_why", "inbox.send_again")
         }
-        false => ("■", palette::MUTED, "inbox.not_sent", "inbox.not_sent_why", "inbox.send_now"),
+        false => ("■", palette::AMBER, "inbox.not_sent", "inbox.not_sent_why", "inbox.send_now"),
     };
     // One sent now goes only where there is a session to take it.
     let takes = f.connected && f.session.runs == Runs::Headless;
@@ -559,11 +568,15 @@ fn mail(f: &Foot, m: &Message) -> Element {
                         .style("text-overflow", "ellipsis")
                         .text(m.text.lines().next().unwrap_or_default().to_string()),
                 )
-                .child(div().font_size(12).color(palette::MUTED).text(format!(
-                    "{} · {}",
-                    word(state),
-                    say(why, &f.session.harness)
-                ))),
+                .child(
+                    div()
+                        .flex_row()
+                        .gap(4)
+                        .font_size(12)
+                        .color(palette::MUTED)
+                        .child(span(word(state)).shrink_0().color(palette::AMBER))
+                        .child(div().flex_1().text(say(why, &f.session.harness))),
+                ),
         )
         .child(
             span(crate::tree_view::clock(m.at, f.zone))
@@ -583,10 +596,10 @@ fn mail(f: &Foot, m: &Message) -> Element {
 }
 
 /// What an agent needs of the person, as the last thing in its conversation:
-/// amber says it waits.
+/// amber says it waits, and since `when`.
 pub fn render_request(
-    project: &Path,
-    name: &str,
+    (project, name): (&Path, &str),
+    when: Option<String>,
     s: &Session,
     a: &Answering,
     focus: Focus,
@@ -599,7 +612,10 @@ pub fn render_request(
     let ask = s.asks.iter().find(|ask| a.need == Need::Ask(ask.id));
     let line = |t: String| div().font_size(14).style("line-height", "21px").text(t);
     let (title, mut body) = match a.need {
-        Need::Trust => (say("request.trust", h), vec![line(say("request.in_terminal", h))]),
+        Need::Trust => {
+            let folder = code(&s.folder.display().to_string()).layer("request folder");
+            (say("request.trust", h), vec![folder, line(say("request.in_terminal", h))])
+        }
         Need::SignedOut => {
             (say("request.signed_out", h), vec![line(word("request.sign_in").into())])
         }
@@ -632,13 +648,17 @@ pub fn render_request(
             },
         },
     };
+    let command = ask.and_then(|ask| match &ask.what {
+        What::Permission { command, .. } => command.as_deref(),
+        What::Questions { .. } => None,
+    });
     for (part, c) in ask.iter().flat_map(|ask| chooses(ask, h)).enumerate() {
         body.extend(c.text.clone().map(|t| line(t).font_weight(500)));
         if !c.options.is_empty() {
             let picked = &a.picked[part];
             let rows = c.options.iter().enumerate().map(|(o, (label, about))| {
                 let choose = act(SessionAct::Choose { part, option: o, many: c.many });
-                option(label, about, (picked.contains(&o), c.many)).on_click(choose)
+                option((label, command), about, (picked.contains(&o), c.many)).on_click(choose)
             });
             body.push(crate::ui::row_list(rows.collect()).layer("request options").panel_corners());
         }
@@ -677,11 +697,15 @@ pub fn render_request(
     }
     let head = div()
         .self_stretch()
+        .flex_row()
+        .items_center()
+        .gap(10)
         .pad(9, 14)
         .bg(palette::AMBER_BG)
         .font_size(13)
         .color(palette::AMBER)
-        .text(title);
+        .child(div().flex_1().text(title))
+        .children(when.map(|w| span(w).shrink_0().font_mono().font_size(11).color(palette::DIM)));
     let acts = div().self_stretch().flex_row().gap(10).justify_end().child(close).child(go);
     Some(
         div()
@@ -726,7 +750,12 @@ fn input_said(input: &serde_json::Value) -> String {
 }
 
 /// One option to pick: a circle, or a square where many may be.
-fn option(label: &str, about: &str, (on, many): (bool, bool)) -> Element {
+/// The command in its words is written as a command is.
+fn option(
+    (label, command): (&str, Option<&str>),
+    about: &str,
+    (on, many): (bool, bool),
+) -> Element {
     let line = if on { palette::BLUE_BORDER } else { palette::LINE_HOVER };
     let mut mark = div()
         .w(14)
@@ -741,13 +770,17 @@ fn option(label: &str, about: &str, (on, many): (bool, bool)) -> Element {
         let dot = div().w(6).h(6).bg(palette::BLUE_BORDER);
         mark = mark.child(dot.style("border-radius", if many { "1px" } else { "3px" }));
     }
+    let mono = command.and_then(|c| label.find(c).map(|at| at..at + c.len()));
+    let mono = mono.map(|at| (at, Run { mono: true, ..Run::default() }));
     let mut said = div()
         .flex_1()
-        .flex_col()
+        .flex_row()
+        .style("flex-wrap", "wrap")
+        .style("gap", "12px")
         .style("min-width", "0")
-        .child(div().font_size(14).font_weight(500).text(label.to_string()));
+        .child(rich(label, mono.into_iter().collect()).font_weight(if on { 600 } else { 500 }));
     if !about.is_empty() {
-        said = said.child(div().font_size(12).color(palette::MUTED).text(about.to_string()));
+        said = said.child(div().color(palette::MUTED).text(about.to_string()));
     }
     let row = div()
         .layer(format!("option {label}"))
@@ -755,7 +788,8 @@ fn option(label: &str, about: &str, (on, many): (bool, bool)) -> Element {
         .flex_row()
         .items_center()
         .gap(12)
-        .pad(8, 12)
+        .pad(9, 12)
+        .font_size(13)
         .child(mark)
         .child(said);
     if on { row.bg(palette::SELECTED_BG) } else { row }
@@ -783,7 +817,7 @@ pub fn render_stopped(s: &Session, zone: i64) -> Option<Element> {
             .border(palette::LINE)
             .font_size(13)
             .child(crate::gpui::edge_bar("left", 2, palette::RED))
-            .child(div().text(title))
+            .child(div().color(palette::RED).text(title))
             .child(div().font_size(12).color(palette::MUTED).text(what)),
     )
 }

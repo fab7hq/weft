@@ -97,7 +97,7 @@ pub(super) fn render(props: &SheetProps, tab: SettingsTab) -> Element {
                 .flex_row()
                 .gap(10)
                 .items_center()
-                .child(div().font_weight(600).font_size(18).text(title.to_string()))
+                .child(div().font_weight(600).font_size(17).text(title.to_string()))
                 .children(props.advanced.then(advanced_mark)),
         )
         .child(body);
@@ -108,7 +108,7 @@ pub(super) fn render(props: &SheetProps, tab: SettingsTab) -> Element {
         .flex_row()
         .justify_center()
         .gap(48)
-        .pad(32, 20)
+        .style("padding", "32px 16px 20px")
         .style("min-height", "0px")
         .child(nav(props, tab))
         .child(
@@ -153,11 +153,11 @@ fn advanced_mark() -> Element {
 fn nav(props: &SheetProps, shown: SettingsTab) -> Element {
     let needing = super::harnesses::needing(props);
     let mut list =
-        div().layer("settings sections").w(210).self_stretch().shrink_0().flex_col().child(
+        div().layer("settings sections").w(210).self_stretch().shrink_0().flex_col().gap(2).child(
             div()
-                .style("padding", "0 0 20px 0")
+                .style("padding", "0 0 14px 0")
                 .font_weight(600)
-                .font_size(20)
+                .font_size(19)
                 .text(word("web.settings.title")),
         );
     for (tab, name, key) in SECTIONS {
@@ -170,6 +170,7 @@ fn nav(props: &SheetProps, shown: SettingsTab) -> Element {
             .items_center()
             .pad(8, 10)
             .font_size(14)
+            .style("line-height", "18px")
             .font_weight(if on { 600 } else { 400 })
             .color(if on { palette::TEXT } else { palette::MUTED })
             .bg(if on { palette::SELECTED_BG } else { "transparent" })
@@ -182,8 +183,8 @@ fn nav(props: &SheetProps, shown: SettingsTab) -> Element {
             item = item.child(
                 div()
                     .layer("apps needing")
-                    .font_mono()
-                    .font_size(11)
+                    .font_size(12)
+                    .font_weight(600)
                     .color(palette::AMBER)
                     .text(format!("■ {needing}")),
             );
@@ -198,7 +199,7 @@ fn nav(props: &SheetProps, shown: SettingsTab) -> Element {
             .flex_row()
             .items_center()
             .gap(10)
-            .pad(12, 10)
+            .style("padding", "12px 10px 0")
             .border_top(palette::LINE)
             .child(
                 div().flex_1().font_size(13).color(palette::MUTED).text(word("settings.advanced")),
@@ -217,16 +218,16 @@ pub(super) fn toggle(on: bool, amber: bool) -> Element {
     };
     let knob = div()
         .layer(if on { "switch on" } else { "switch off" })
-        .w(18)
-        .h(18)
+        .w(14)
+        .h(14)
         .bg(palette::TEXT)
         .style("border-radius", format!("{}px", palette::RADIUS_CONTROL));
     let mut el = div()
         .layer("setting switch")
         .shrink_0()
-        .w(40)
-        .h(24)
-        .pad(3, 3)
+        .w(32)
+        .h(22)
+        .pad(4, 3)
         .flex_row()
         .items_center()
         .bg(track)
@@ -257,7 +258,7 @@ pub(super) fn group(name: impl Into<String>, more: bool, act: Option<Element>) -
         .self_stretch()
         .flex_row()
         .items_center()
-        .style("padding", "16px 0 6px")
+        .style("padding", "20px 0 6px")
         .child(label)
         .children(act)
 }

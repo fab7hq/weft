@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use weft_core::conversation::{Item, Kind};
+use weft_core::sessions::{Row, State};
 use weft_proto::{Call, Event, SessionVerb};
 
 use super::tests::{Wire, pumped, wired_app};
@@ -165,6 +166,11 @@ fn a_command_is_asked_in_the_conversation_and_answered_once() {
     ] {
         assert!(shown.contains(said), "{said}: {shown}");
     }
+    let waits = Some(weft_core::turns::Turn::Waiting);
+    let mut row = Row::of("claude", "s7", State::Running, waits, 41_460_000);
+    row.pane = Some(7);
+    app.clients[0].sessions.push(row);
+    assert!(text(&app.render(), "request").contains("11:31"), "and since when it waits");
     assert!(off(&tree, "btn Proceed"), "nothing is chosen");
     assert!(tree.find_layer("Send").is_some(), "it waits: there is no turn to stop");
     does(&mut app, SessionAct::Proceed);
@@ -246,6 +252,9 @@ fn what_the_app_asks_for_itself_opens_its_terminal() {
         let (_tmp, mut app, mut wire) = talking(with(state));
         let tree = app.render();
         assert!(text(&tree, "request").starts_with(title), "{title}");
+        // It says which folder it asks about.
+        let folder = tree.find_layer("request folder").map(Element::all_text);
+        assert_eq!(folder.as_deref(), (!field).then_some("/work/weft"), "{title}");
         assert_eq!(tree.find_layer("composer").is_some(), field, "{title}");
         assert!(tree.find_layer("eval line").is_none(), "{title}");
         assert_eq!(app.focus == Focus::Message, field, "nothing is typed where nothing shows");
@@ -255,10 +264,29 @@ fn what_the_app_asks_for_itself_opens_its_terminal() {
 }
 
 #[test]
+fn the_terminal_says_which_session_it_is() {
+    let (_tmp, mut app, _wire) = talking(with(json!({"runs": "terminal"})));
+    let mut row = Row::of("claude", "s7", State::Running, None, 41_460_000);
+    (row.pane, row.title) = (Some(7), Some("fix login".into()));
+    app.clients[0].sessions.push(row);
+    assert_eq!(text(&app.render(), "terminal head"), "claude fix login");
+}
+
+#[test]
+fn an_agent_making_a_team_has_no_eval_line() {
+    let (_tmp, mut app, _wire) = talking(with(json!({})));
+    assert!(app.render().find_layer("eval line").is_some());
+    app.clients[0].weaves.push(json!({"weave": "research", "draft": true, "agents": [],
+        "making": {"pane": 7, "kind": "new", "files": {}}}));
+    let tree = app.render();
+    assert!(tree.find_layer("eval line").is_none() && tree.find_layer("composer").is_some());
+}
+
+#[test]
 fn the_terminal_stands_in_place_of_the_line_and_the_field() {
     let (_tmp, mut app, mut wire) = talking(with(json!({"runs": "terminal"})));
     let tree = app.render();
-    assert_eq!(text(&tree, "terminal head"), "claude weft");
+    assert_eq!(text(&tree, "terminal head"), "claude weft", "a session with no title yet");
     assert!(tree.find_layer("terminal").is_some() && tree.find_layer("composer").is_none());
     assert!(tree.find_layer("eval line").is_none());
     assert!(tree.find_layer("pane conversation").is_some(), "the conversation stays");

@@ -1226,9 +1226,10 @@ impl GpuiDesktopView {
         if text_style.font_mono {
             d = d.font_family(crate::fonts::MONO);
         }
-        if let Some(lh) = text_style.line_height {
-            d = d.line_height(px(lh));
-        }
+        let line = text_style
+            .line_height
+            .unwrap_or_else(|| crate::fonts::line(text_style.font_size, text_style.font_mono));
+        d = d.line_height(px(line));
         if text_style.nowrap {
             d = d.whitespace_nowrap();
         }
@@ -1670,7 +1671,7 @@ impl GpuiDesktopView {
     ) -> AnyElement {
         let mut lists = self.lists.borrow_mut();
         let listed = lists.entry(key.to_string()).or_insert_with(|| {
-            let state = ListState::new(0, ListAlignment::Top, px(600.0));
+            let state = ListState::new(0, ListAlignment::Bottom, px(600.0));
             state.set_follow_mode(FollowMode::Tail);
             let (shared, desktop, key) =
                 (Arc::clone(&self.shared), cx.weak_entity(), key.to_string());

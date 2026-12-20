@@ -142,6 +142,10 @@ fn an_ended_session_is_read_as_it_was_and_resumed() {
         assert!(shown.all_text().contains(said), "{said} in {}", shown.all_text());
     }
     assert_ne!(app.focus, Focus::Message, "there is nothing to write in");
+    // It stays while the machine goes on: no pane holds it, and none is needed.
+    app.clients[0].opened = true;
+    app.drop_gone_tabs();
+    assert!(sheet(&app).all_text().contains("Fix the readme"));
 
     // The other ended one is read for itself, not shown the first's words.
     app.dispatch(TreeAct::SelectAgent { project: weft(), session: "old_0".into(), pane: None });
