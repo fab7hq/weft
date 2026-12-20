@@ -46,9 +46,8 @@ pub fn render_bottom_bar(props: &BottomBarProps) -> Element {
         BottomBarState::CloseProjectConfirm { project } => render_close_project_bar(project),
         BottomBarState::EndAgent { project, pane } => {
             let agent = props.clients.iter().find(|c| c.root == *project);
-            div().children(
-                agent.and_then(|c| c.agent(*pane)).map(|s| render_end_bar(project, *pane, s)),
-            )
+            let agent = agent.and_then(|c| c.agent(*pane));
+            agent.map_or_else(div, |s| render_end_bar(project, *pane, s))
         }
         BottomBarState::SealDisposition { project, eval, selected, reason, questions } => {
             let sealed = props.sealed.cloned().unwrap_or_default();
@@ -89,7 +88,7 @@ pub fn render_bottom_bar(props: &BottomBarProps) -> Element {
         BottomBarState::GitNoteConfirm { project, .. } => render_git_note_bar(project),
         BottomBarState::Undo { commits, picked, .. } => render_undo_bar(commits, *picked),
         // Its dialog is drawn with what the window knows of its reader.
-        BottomBarState::EvalAsk(_) => div().children(props.eval.clone()),
+        BottomBarState::EvalAsk(_) => props.eval.clone().unwrap_or_else(div),
         // A yes still waiting on the machine keeps the bar as its working
         // bar until the answer comes; what failed is said beneath it.
         BottomBarState::None => match props.working {

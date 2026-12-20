@@ -1355,7 +1355,22 @@ fn project_of(path: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+type Files = std::collections::HashSet<PathBuf>;
+type Talks<'a> = (&'a str, Option<&'a str>, Option<&'a Path>, &'a mut Files);
+
 impl Session {
+    /// An agent's harness, its session, where its hooks said its transcript is,
+    /// and the files its conversation pointed at: in a terminal, or with none.
+    fn talks(&mut self, at: usize, pane: u32) -> Option<Talks<'_>> {
+        let p = &mut self.projects[at];
+        if let Some(a) = p.agents.iter_mut().find(|a| a.pane == pane) {
+            return Some((&a.harness, a.session.as_deref(), None, &mut a.files));
+        }
+        let slot = p.panes.iter_mut().find(|s| s.map.pane == pane)?;
+        let session = slot.map.session.as_ref().map(|b| b.session.as_str());
+        Some((&slot.map.harness, session, slot.transcript.as_deref(), &mut slot.files))
+    }
+
     /// `read conversation`: a pane's newest page, the page before a cursor,
     /// or what was added after one. A harness without `[conversation]`, or no
     /// file known, found or allowed, reads as unreadable, never refused.
@@ -1366,18 +1381,17 @@ impl Session {
         before: Option<String>,
         after: Option<String>,
     ) -> Answer {
-        let Some(slot) = self.projects[at].panes.iter().find(|s| s.map.pane == pane) else {
+        let Some((harness, session, transcript, files)) = self.talks(at, pane) else {
             return Answer::No("no_pane", "there is no such pane here".into());
         };
-        let session = slot.map.session.as_ref().map(|b| b.session.clone());
-        let (harness, transcript) = (slot.map.harness.clone(), slot.transcript.clone());
-        let of = (harness.as_str(), session.as_deref(), transcript.as_deref());
+        let (harness, session) = (harness.to_string(), session.map(str::to_string));
         // The files its items point at, found on the disk now: a device may
         // read only these.
-        let mut files = slot.files.clone();
+        let (transcript, mut files) = (transcript.map(Path::to_path_buf), files.clone());
+        let of = (harness.as_str(), session.as_deref(), transcript.as_deref());
         let read = self.conversation_of(at, of, (before, after), &mut files);
-        if let Some(slot) = self.projects[at].slot(pane) {
-            slot.files = files;
+        if let Some((.., held)) = self.talks(at, pane) {
+            *held = files;
         }
         read
     }
@@ -1433,14 +1447,14 @@ impl Session {
     }
 
     /// Where a file the pane's conversation pointed at (`unit`) is.
-    pub(super) fn file_located(&self, at: usize, pane: Option<u32>, unit: &str) -> Answer {
-        let p = &self.projects[at];
-        let Some(slot) = pane.and_then(|n| p.panes.iter().find(|s| s.map.pane == n)) else {
+    pub(super) fn file_located(&mut self, at: usize, pane: Option<u32>, unit: &str) -> Answer {
+        let root = self.projects[at].root.clone();
+        let Some((.., files)) = pane.and_then(|n| self.talks(at, n)) else {
             return Answer::No("no_pane", "there is no such pane here".into());
         };
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        let base = crate::files::Base { root: &p.root, home: home.as_deref() };
-        match crate::files::located(&base, &slot.files, unit) {
+        let base = crate::files::Base { root: &root, home: home.as_deref() };
+        match crate::files::located(&base, files, unit) {
             Some(v) => Answer::Ok(v),
             None => Answer::No("no_file", "that file is not one this agent pointed at".into()),
         }

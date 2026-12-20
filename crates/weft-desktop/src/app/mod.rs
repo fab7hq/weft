@@ -1036,8 +1036,8 @@ impl WeftDesktopApp {
         self.followed_at = Some(now);
         for (root, pane) in self.shown_conversations() {
             let owed = self.client(&root).is_none_or(|c| c.owes(&Then::Conversation { pane }));
-            // Read whole once: until then, its first read is still to come.
-            if !owed && self.conversation_cursors.contains_key(&(root.clone(), pane)) {
+            // Its first read is asked for as it is shown; its file may come later.
+            if !owed && self.conversations.contains_key(&(root.clone(), pane)) {
                 self.read_conversation(&root, pane);
             }
         }

@@ -22,7 +22,7 @@ use crate::turns::now_millis;
 
 pub(super) struct Agent {
     pub pane: u32,
-    harness: String,
+    pub harness: String,
     folder: PathBuf,
     /// When it was started here.
     since: i64,
@@ -33,7 +33,7 @@ pub(super) struct Agent {
     run: u64,
     /// The harness's id of its session, and whether that holds anything yet:
     /// an empty one cannot be gone on with.
-    session: Option<String>,
+    pub session: Option<String>,
     begun: bool,
     /// Whether a turn runs; none when nothing tells.
     turn: Option<bool>,
@@ -65,6 +65,8 @@ pub(super) struct Agent {
     /// The person said no and the turn that ends with it has not ended: what
     /// is sent now would be lost.
     refusing: bool,
+    /// The files its conversation pointed at: the only ones its devices may read.
+    pub files: std::collections::HashSet<PathBuf>,
     /// What it said last, and whether what it says next goes on from it.
     said: String,
     goes_on: bool,
@@ -194,6 +196,7 @@ impl Agent {
             how,
             allowed: Vec::new(),
             refusing: false,
+            files: Default::default(),
             said: String::new(),
             goes_on: false,
             goal_going: None,
@@ -539,6 +542,8 @@ impl Session {
         while let Some(a) = self.agent(at, pane)
             && let Runs::Headless { ready: true, .. } = a.runs
             && !a.refusing
+            // Sent while its harness waits for an answer, it may be refused.
+            && a.asks.is_empty()
             && let Some(m) = a.queue.next(now_millis())
         {
             // A command alone may leave nothing in the session.
@@ -1082,7 +1087,7 @@ impl Session {
                     a.allowed.extend(a.same(&ask.what));
                 }
                 self.own_answered(at, pane);
-                self.tell_agent(at, pane);
+                self.hand_messages(at, pane);
             }
             SessionVerb::Cancel => {
                 let Runs::Headless { process, .. } = &a.runs else { return no_process() };
@@ -1765,6 +1770,22 @@ echo "headless ends" >> log
         b.on_eval_with("seal", &eval, Some("rejected")).unwrap();
         assert_eq!(b.read("past", "").unwrap()["reviewed"][0]["decided"], json!("rejected"));
 
+        let call = |before| Call::Read {
+            what: "conversation".into(),
+            pane: Some(0),
+            unit: String::new(),
+            before,
+            after: None,
+            lines: None,
+            q: None,
+        };
+        let shown = b.call(call(None)).unwrap();
+        assert_eq!(
+            shown["conversation"]["items"][0]["text"],
+            json!("Add made.txt, please."),
+            "{shown}"
+        );
+
         // Its agent ended: the app's own file is read.
         b.verb(SessionVerb::End).unwrap();
         b.until("ended", Some(false));
@@ -1775,6 +1796,26 @@ echo "headless ends" >> log
             "{read}"
         );
         assert_eq!(b.read("conversation", "app/other"), Err("no_session".into()));
+    }
+
+    #[test]
+    fn a_message_said_while_a_request_is_open_goes_once_it_is_answered() {
+        let mut b = Bench::new(true);
+        b.start(None);
+        b.until("headless", Some(false));
+        b.say("ask first");
+        while b.state["asks"] == json!([]) {
+            b.next();
+        }
+        b.say("hello too");
+        assert!(!b.said.iter().any(|s| s["prompt"] == json!("hello too")), "{:?}", b.said);
+        assert_eq!(b.state["inbox"], json!([]), "it waits, and is not the person's again");
+        let ask = b.state["asks"][0]["id"].as_u64().unwrap();
+        b.verb(SessionVerb::Answer { ask, allow: true, for_session: false, picked: vec![] })
+            .unwrap();
+        while !b.said.iter().any(|s| s["words"] == json!("hi")) {
+            b.next();
+        }
     }
 
     #[test]

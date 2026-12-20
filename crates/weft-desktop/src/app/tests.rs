@@ -3077,8 +3077,14 @@ fn a_shown_conversation_reads_what_its_file_added_each_second_one_read_at_a_time
     let pane = talk(&mut app, &mut wire, "claude");
     let key = (weft(), pane);
     let (id, _) = wire.call();
-    wire.answer(id, json!({"conversation": {"items": [], "after": "1:10"}}));
+    wire.answer(id, json!({"conversation": {"readable": false, "items": []}}));
     pumped(&mut app, |a| a.conversations.contains_key(&key));
+
+    // A new session's file comes after its first message.
+    app.follow_conversations(std::time::Instant::now() + Duration::from_secs(1));
+    let (id, _) = wire.call();
+    wire.answer(id, json!({"conversation": {"items": [], "after": "1:10"}}));
+    pumped(&mut app, |a| a.conversation_cursors.contains_key(&key));
 
     // The person's message reaches the file after the agent moved: with
     // nothing else asking, the shown conversation reads what was added.

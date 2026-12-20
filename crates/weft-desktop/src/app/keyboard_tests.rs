@@ -103,6 +103,11 @@ fn the_eval_shortcut_is_its_button_and_the_dialog_gives_the_keyboard_back_to_it(
     app.shortcut(Shortcut::Eval);
     eval_asked(&mut app, &mut wire, Ok(review()));
     assert!(matches!(app.bottom_bar, BottomBarState::EvalAsk(_)));
+    let window = app.render();
+    assert!(
+        window.children.iter().any(|c| c.layer_name.as_deref() == Some("Eval dialog")),
+        "as wide"
+    );
     assert_eq!(on(&app).as_deref(), Some("btn Close"), "on what changes nothing");
     press(&mut app, &["escape"]);
     assert!(matches!(app.bottom_bar, BottomBarState::None));
