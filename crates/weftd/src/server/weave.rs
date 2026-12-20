@@ -223,8 +223,8 @@ pub(super) struct Item {
     pub ready_at: Option<i64>,
 }
 
-/// Whether the person sealed an item as it stands: on an Eval of it, since
-/// it was last said ready. One from before Evals read items goes by the Ask
+/// Whether the person sealed an item as it stands: on an Eval of it opened
+/// since it was last said ready. One from before Evals read items goes by the Ask
 /// of its first step.
 struct Sealed {
     record: std::sync::Arc<weft_core::work::Record>,
@@ -239,9 +239,13 @@ impl Sealed {
     }
 
     fn has(&self, id: &str, state: &str, ready_at: Option<i64>, ask: Option<&str>) -> bool {
-        let at = |s: &weft_core::work::Seal| weft_core::turns::millis(&s.at);
-        let seal = self.record.seal_of(&format!("item:{id}")).and_then(at);
-        matches!(state, "ready" | "done") && seal.is_some() && seal >= ready_at
+        // A Seal is of what its Eval read: one opened before the item was
+        // ready again says nothing of what it is now.
+        let eval = self.record.seal_of(&format!("item:{id}")).and_then(|s| s.eval.as_ref());
+        let eval = self.record.evals.iter().find(|e| Some(&e.id) == eval);
+        let read = eval.and_then(|e| weft_core::turns::millis(&e.opened_at));
+        let now = matches!(state, "ready" | "done");
+        now && ready_at.zip(read).is_some_and(|(ready, read)| read >= ready)
             || ask.is_some_and(|ask| self.asks.iter().any(|a| a == ask))
     }
 }
@@ -5363,6 +5367,24 @@ pub(super) fn keep(root: &Path, running: &Running) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_seal_is_of_the_result_that_its_eval_read() {
+        use serde_json::json;
+        let time = |at: i64| weft_core::turns::stamp(at);
+        let data = json!({"basis": {"unit": "item:i", "revision": "r"}});
+        let events = [
+            json!({"type": "eval.opened", "id": "evl_1", "time": time(2000), "data": data}),
+            json!({"type": "seal.created", "id": "sel_1", "time": time(9000),
+                   "data": {"disposition": "accepted"}, "links": [{"rel": "seals", "id": "evl_1"}]}),
+        ];
+        let record = weft_core::work::record(&events).into();
+        let sealed = super::Sealed { record, asks: Vec::new() };
+        assert!(sealed.has("i", "ready", Some(1000), None));
+        assert!(!sealed.has("i", "ready", Some(5000), None), "sealed after it was ready again");
+        assert!(!sealed.has("i", "working", Some(1000), None));
+        assert!(!sealed.has("i", "ready", None, None), "when it was ready is not known");
+    }
+
     #[test]
     fn only_the_command_of_a_steps_route_is_typed_and_a_mode_is_confirmed() {
         use super::{Handoff, Route, sent_as};
