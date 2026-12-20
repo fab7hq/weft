@@ -288,9 +288,12 @@ fn read_by_rule(ws: &Workspace, eval_id: &str) -> Value {
     evaluate::load_record(ws, eval_id).unwrap().unwrap()
 }
 
+/// What the lead says of its item each time, whatever its agents did.
+const LEADS_WORD: &str = "Done: the refunds line is added and the billing line is kept.";
+
 /// One team item, its work done in `steps` (each worker and what it left in
-/// api.txt), and what its Eval settled: each request with its result, and
-/// the faults.
+/// api.txt) and called done by its lead, and what its Eval settled: each
+/// request with its result, and the faults.
 fn compared(steps: &[(&str, &str)]) -> (Vec<(String, String)>, Vec<Value>) {
     eval_bench(|ws| {
         commit(&ws.root, &[("api.txt", Some("billing v1\n"))], "before");
@@ -303,8 +306,14 @@ fn compared(steps: &[(&str, &str)]) -> (Vec<(String, String)>, Vec<Value>) {
             report.by = worker.to_string();
             unit.replies.push(report);
         }
+        let mut lead = reply(LEADS_WORD);
+        lead.by = "lead".into();
+        unit.replies.push(lead);
         unit.files = vec![own("api.txt")];
-        let record = read_by_rule(ws, &review(ws, &unit));
+        let id = review(ws, &unit);
+        let brief = std::fs::read_to_string(ws.rf_dir().join(format!("evals/{id}/brief.json")));
+        assert!(brief.unwrap().contains(LEADS_WORD), "its readers are told what the lead said");
+        let record = read_by_rule(ws, &id);
         let results = array_of(&record, "requirements")
             .iter()
             .map(|r| (str_of(r, "text"), str_of(r, "result")))
@@ -317,6 +326,7 @@ fn compared(steps: &[(&str, &str)]) -> (Vec<(String, String)>, Vec<Value>) {
 fn a_clean_result_a_broken_constraint_another_strategy_and_no_unit_compare_as_they_should() {
     let good = "billing v1\nrefunds v1\n";
     let (clean, faults) = compared(&[("helper", good)]);
+    println!("the lead each time: {LEADS_WORD}");
     println!("clean result:       {clean:?}, faults {faults:?}");
     assert!(clean.len() == 2 && clean.iter().all(|(_, result)| result == "met"), "{clean:?}");
     assert!(faults.is_empty());
@@ -324,7 +334,7 @@ fn a_clean_result_a_broken_constraint_another_strategy_and_no_unit_compare_as_th
     let (broken, faults) = compared(&[("helper", "billing v2\nrefunds v1\n")]);
     println!("broken constraint:  {broken:?}, faults {faults:?}");
     let differ: Vec<_> = clean.iter().zip(&broken).filter(|(a, b)| a != b).collect();
-    assert_eq!(differ.len(), 1, "only the constraint differs");
+    assert_eq!(differ.len(), 1, "the lead's word is the same, and only the constraint differs");
     assert_eq!(*differ[0].1, ("do: Keep the billing line.".into(), "not_met".into()));
     assert_eq!(faults.len(), 1);
     assert_eq!(faults[0]["evidence"][0]["quote"], "-billing v1");
