@@ -1,6 +1,6 @@
 //! The bell's Notifications: every agent whose turn waits for the person,
 //! and every team's card and staged step, each a click from where it is.
-//! Unread first, then read, each newest first.
+//! Newest first; each goes when what it is about is over.
 
 use weft_core::sessions::when;
 use weft_core::words::word;
@@ -17,7 +17,6 @@ pub struct Notice {
     /// When it came, in milliseconds, and as its row says it.
     pub at: i64,
     pub when: String,
-    pub read: bool,
     pub about: Notified,
 }
 
@@ -27,16 +26,6 @@ pub fn said_at(at: i64, now: i64, zone: i64) -> String {
         return String::new();
     }
     when(at, now, zone)
-}
-
-/// Unread first, then read, each newest first.
-pub fn sort(notices: &mut [Notice]) {
-    notices.sort_by_key(|n| (n.read, std::cmp::Reverse(n.at)));
-}
-
-/// How many are unread: the bell's count.
-pub fn unread(notices: &[Notice]) -> usize {
-    notices.iter().filter(|n| !n.read).count()
 }
 
 /// Notifications, open under the bell: its head and the list,
@@ -86,13 +75,8 @@ pub fn render(notices: &[Notice]) -> Element {
         .child(list)
 }
 
-/// A notification's row: ■ unread or ○ read, where it is, what it says,
-/// when, and ›.
+/// A notification's row: ■, where it is, what it says, when, and ›.
 fn row(n: &Notice) -> Element {
-    let (mark, mark_colour, title_colour) = match n.read {
-        false => ("■", palette::AMBER, palette::TEXT),
-        true => ("○", palette::DIM, palette::MUTED),
-    };
     let text = div()
         .flex_1()
         .style("min-width", "0px")
@@ -108,7 +92,7 @@ fn row(n: &Notice) -> Element {
                 .style("overflow", "hidden")
                 .text(n.place.clone()),
         )
-        .child(div().font_size(14).color(title_colour).text(n.title.clone()));
+        .child(div().font_size(14).text(n.title.clone()));
     div()
         .layer(format!("notice {}", n.place))
         .on_click(WindowAct::OpenNotice(n.about.clone()))
@@ -124,8 +108,8 @@ fn row(n: &Notice) -> Element {
                 .style("padding-top", "4px")
                 .font_mono()
                 .font_size(10)
-                .color(mark_colour)
-                .text(mark),
+                .color(palette::AMBER)
+                .text("■"),
         )
         .child(text)
         .child(
@@ -151,29 +135,14 @@ mod tests {
     const NOON: i64 = 1_796_040_000_000;
     const HOUR: i64 = 3_600_000;
 
-    fn notice(place: &str, at: i64, read: bool) -> Notice {
+    fn notice(place: &str, at: i64) -> Notice {
         Notice {
             place: place.into(),
             title: "t".into(),
             at,
             when: String::new(),
-            read,
             about: Notified::Agent { project: PathBuf::from("/w"), pane: 0 },
         }
-    }
-
-    #[test]
-    fn unread_come_first_then_read_each_newest_first_and_only_unread_count() {
-        let mut all = vec![
-            notice("old read", 1, true),
-            notice("old", 2, false),
-            notice("new read", 4, true),
-            notice("new", 3, false),
-        ];
-        sort(&mut all);
-        let places: Vec<&str> = all.iter().map(|n| n.place.as_str()).collect();
-        assert_eq!(places, ["new", "old", "new read", "old read"]);
-        assert_eq!(unread(&all), 2);
     }
 
     #[test]
@@ -185,12 +154,12 @@ mod tests {
     }
 
     #[test]
-    fn a_read_row_is_hollow_and_every_row_opens_what_it_is_about() {
-        let all = [notice("weft · claude", 2, false), notice("delivery · lead", 1, true)];
+    fn every_row_opens_what_it_is_about() {
+        let all = [notice("weft · claude", 2), notice("delivery · lead", 1)];
         let el = render(&all);
         let row = |p: &str| el.find_layer(&format!("notice {p}")).unwrap();
         assert_eq!(row("weft · claude").all_text(), "■ weft · claude t ›");
-        assert_eq!(row("delivery · lead").all_text(), "○ delivery · lead t ›");
+        assert_eq!(row("delivery · lead").all_text(), "■ delivery · lead t ›");
         assert_eq!(
             row("weft · claude").action,
             Some(WindowAct::OpenNotice(all[0].about.clone()).into())

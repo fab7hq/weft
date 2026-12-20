@@ -54,6 +54,8 @@ pub enum RowAct {
     Show,
     /// The work it is about.
     Work,
+    /// What the person's Eval found, where they decide.
+    Eval,
 }
 
 /// Whom a row is about: an agent, the lead, or its work alone.
@@ -86,13 +88,16 @@ pub struct Row {
     pub when: String,
     /// Its one button.
     pub button: Option<RowAct>,
-    /// It asks nothing and is unread: ✕ marks it read.
+    /// Close puts it away.
     pub dismiss: bool,
-    /// The person read it: it stays, with its button, and no longer counts.
+    /// The person closed it: it stays here, with its button, and no longer
+    /// counts.
     pub read: bool,
     /// It is one of the bell's Notifications: any but an agent app asking,
     /// which is its agent's.
     pub notice: bool,
+    /// An agent app asks.
+    pub asks: bool,
     /// What a click on the row does.
     pub click: Option<RowAct>,
     /// What the row offers once opened in place.
@@ -530,6 +535,7 @@ impl Team {
                     dismiss: false,
                     read: read(st),
                     notice: true,
+                    asks: false,
                     click: Some(RowAct::Show),
                     more: vec![RowAct::Edit, RowAct::Drop],
                     work: None,
@@ -634,6 +640,7 @@ impl Team {
                     dismiss: dismiss && !read(c),
                     read: read(c),
                     notice: kind != "asks_you",
+                    asks: kind == "asks_you",
                     click,
                     more,
                     work: None,
@@ -712,11 +719,58 @@ impl Team {
         }
     }
 
-    /// Each run waiting for review says it waits for the person's Seal
-    /// once its Eval judged it, by `judged`.
-    pub fn judged(&mut self, judged: &dyn Fn(&str) -> bool) {
-        for w in self.work.iter_mut().filter(|w| w.review && judged(&w.item)) {
+    /// Each run waiting for review whose Eval judged it, by `judged`, waits
+    /// for the person's Seal: its row, the team's, and what it found.
+    pub fn judged(&mut self, judged: &dyn Fn(&str) -> Option<Judged>, now: i64, zone: i64) {
+        let mut titles = Vec::new();
+        for (i, w) in self.work.iter_mut().enumerate().filter(|(_, w)| w.review) {
+            let Some(j) = judged(&w.item) else { continue };
+            titles.push(w.title.clone());
             w.status = format!("■ {}", word("team.waits_seal"));
+            w.stage.pop();
+            w.stage.extend([
+                (format!("{} ✓", word("act.eval")), Tone::Muted),
+                (" › ".into(), Tone::Faint),
+                (format!("{} ■", word("act.seal")), Tone::Amber),
+            ]);
+            let title = fill("team.eval_found", &[("found", &j.found)]);
+            self.needs_you.push(Row {
+                id: j.eval,
+                short: title.clone(),
+                title,
+                about: String::new(),
+                agent: None,
+                item: Some(w.item.clone()),
+                pane: None,
+                text: String::new(),
+                at: j.at,
+                when: said_at(j.at, now, zone),
+                button: Some(RowAct::Eval),
+                dismiss: false,
+                read: false,
+                notice: true,
+                asks: false,
+                click: Some(RowAct::Eval),
+                more: Vec::new(),
+                work: Some(i),
+            });
+        }
+        if titles.is_empty() {
+            return;
+        }
+        let waits = |n: usize| {
+            (format!("■ {}", fill("team.eval_waits", &[("n", &n.to_string())])), Tone::Amber)
+        };
+        let left = self.review - titles.len();
+        let unread = self.work.iter().find(|w| w.review && !titles.contains(&w.title));
+        let unread = unread.map(|w| w.title.clone());
+        for l in &mut self.rows.lines {
+            (l.state, l.on) = match l.kind {
+                Kind::Eval if left > 0 => (Some(waits(left)), unread.clone()),
+                Kind::Eval => (Some((format!("○ {}", word("team.after_run")), Tone::Faint)), None),
+                Kind::Seal => (Some(waits(titles.len())), titles.first().cloned()),
+                _ => continue,
+            };
         }
     }
 }
@@ -818,7 +872,11 @@ fn stage_of(view: &Value, w: &Value) -> Vec<(String, Tone)> {
                 1 => String::new(),
                 n => format!(" ×{n}"),
             };
-            out.push((format!("{} {mark}{copies}", s(&e["agent"])), tone));
+            let tried = match e["try"].as_u64().unwrap_or(1) {
+                1 => String::new(),
+                n => format!(" {}", fill("team.try_n", &[("n", &n.to_string())])),
+            };
+            out.push((format!("{} {mark}{tried}{copies}", s(&e["agent"])), tone));
         }
     }
     let item = s(&w["item"]);
@@ -946,10 +1004,40 @@ pub fn unit_of(item: &str) -> String {
     format!("item:{item}")
 }
 
-/// Whether an Eval judged this item and no Seal decided on it.
-pub fn undecided(record: &weft_core::work::Record, item: &str) -> bool {
+/// An Eval that judged an item no Seal decided on yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Judged {
+    pub eval: String,
+    pub found: String,
+    pub at: i64,
+}
+
+pub fn judged_of(record: &weft_core::work::Record, item: &str) -> Option<Judged> {
     let unit = unit_of(item);
-    record.to_decide().any(|e| e.of.as_ref().is_some_and(|of| of.unit == unit))
+    let e = record.to_decide().find(|e| e.of.as_ref().is_some_and(|of| of.unit == unit))?;
+    let at = e.completed_at.as_deref().and_then(weft_core::turns::millis);
+    Some(Judged { eval: e.id.clone(), found: e.found()?, at: at.unwrap_or_default() })
+}
+
+/// The team a view of `client` tells, as each screen and the bell show it.
+pub fn shown(client: &crate::daemon::ProjectClient, view: &Value, now: i64) -> Team {
+    let title =
+        |item: &str| client.units.iter().find(|u| u.ask_id == item).map(|u| u.title.clone());
+    let mut team = Team::of(view, &title, now, client.zone);
+    team.judged(&|item| judged_of(&client.work.record, item), now, client.zone);
+    for r in team.needs_you.iter_mut().filter(|r| r.asks) {
+        let said = r.pane.and_then(|p| client.agent(p)?.asks_for());
+        if let (Some(said), Some(agent)) = (said, &r.agent) {
+            (r.title, r.short) = (format!("{agent} {said}"), capital(&said));
+        }
+    }
+    team
+}
+
+/// Words that follow a name, as they stand on their own.
+pub fn capital(said: &str) -> String {
+    let mut chars = said.chars();
+    chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
 /// Each row put as a leaf of the work it is about, if that work is shown.
@@ -1126,7 +1214,8 @@ fn rows_of(
                 Kind::Lead => notes.push(word("team.picks").to_string()),
                 _ if end && trial => {}
                 Kind::Eval if r["auto"] == true => notes.push(word("team.on_its_own").to_string()),
-                _ if end => notes.push(word("team.you_start_it").to_string()),
+                Kind::Eval => notes.push(word("team.you_start_it").to_string()),
+                Kind::Seal => notes.push(word("team.ends_with_yours").to_string()),
                 _ => {}
             }
             let dot = match (kind, mark) {
@@ -1441,7 +1530,11 @@ mod tests {
         );
         assert_eq!(team.review, 1);
         assert!(team.work.iter().filter(|w| w.item != "ask_2").all(|w| !w.review));
-        team.judged(&|item| item == "ask_2");
+        let judged = |item: &str| {
+            let found = || Judged { eval: "evl_1".into(), found: "1 to look at".into(), at: NOON };
+            (item == "ask_2").then(found)
+        };
+        team.judged(&judged, NOON, 0);
         assert_eq!(team.work[2].status, "■ waits for your Seal");
     }
 
@@ -1776,7 +1869,12 @@ mod tests {
                 ("reviewer", "Codex", Some("○ not asked yet"), Some("findings back to builder")),
                 ("promoter", "Claude Code", Some("■ waits for you"), None),
                 ("Eval", "the whole run", Some("■ 1 waits"), Some("runs on its own")),
-                ("Seal", "the whole run", Some("○ after the Eval"), Some("you start it")),
+                (
+                    "Seal",
+                    "the whole run",
+                    Some("○ after the Eval"),
+                    Some("a run ends only with yours")
+                ),
             ]
         );
         let dots: Vec<(Dot, Option<u32>)> =
@@ -1876,7 +1974,7 @@ mod tests {
         );
         assert_eq!(
             (r.short.as_str(), r.agent.as_deref()),
-            ("Its step failed: the team is held", Some("builder"))
+            ("Stopped, and the team waits for it", Some("builder"))
         );
         assert_eq!(under(&team), ["work Missing PROD stop"]);
         // Its agent's row says how many of its steps failed.

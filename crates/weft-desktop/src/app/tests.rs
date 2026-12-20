@@ -2546,19 +2546,9 @@ fn two_waiting(app: &mut WeftDesktopApp, wire: &mut Wire) -> (u32, u32) {
     (a, b)
 }
 
-/// The next act call the desktop makes, skipping any other.
-fn act_call(wire: &mut Wire) -> Call {
-    loop {
-        let (_, call) = wire.call();
-        if matches!(call, Call::Act { .. }) {
-            return call;
-        }
-    }
-}
-
 /// Each notification's place, whether it is read, in the list's order.
-fn listed(app: &WeftDesktopApp) -> Vec<(String, bool)> {
-    app.notices().into_iter().map(|n| (n.place, n.read)).collect()
+fn listed(app: &WeftDesktopApp) -> Vec<String> {
+    app.notices().into_iter().map(|n| n.place).collect()
 }
 
 /// A team's agent whose app asks its person is named by its team and says
@@ -2572,18 +2562,14 @@ fn the_bell_names_a_team_agent_whose_app_asks_its_person() {
     let notices = app.notices();
     let team = notices.iter().find(|n| n.place.contains("analyst"));
     let said = team.map(|n| (n.place.as_str(), n.title.as_str()));
-    assert_eq!(said, Some(("game research · analyst", words::word("team.app_asks"))));
+    assert_eq!(said, Some(("game research · analyst", words::word("notice.waits"))));
 }
 
 #[test]
-fn the_bell_lists_each_waiting_agent_and_opening_one_reads_it_and_shows_its_pane() {
+fn the_bell_lists_each_waiting_agent_until_it_waits_no_more() {
     let (_tmp, mut app, mut wire) = wired_app();
     let (a, b) = two_waiting(&mut app, &mut wire);
-    assert_eq!(
-        listed(&app),
-        [("weft · claude".to_string(), false), ("weft · codex".to_string(), false)],
-        "newest first"
-    );
+    assert_eq!(listed(&app), ["weft · claude", "weft · codex"], "newest first");
     assert_eq!(app.notices()[0].title, words::word("notice.waits"));
     let count = |app: &WeftDesktopApp| app.render().find_layer("bell count").map(Element::all_text);
     assert_eq!(count(&app).as_deref(), Some("2"));
@@ -2595,34 +2581,39 @@ fn the_bell_lists_each_waiting_agent_and_opening_one_reads_it_and_shows_its_pane
     app.dispatch(WindowAct::ToggleNotices);
     assert!(app.render().find_layer("notifications").is_none());
 
-    // A row opened: its wait read, its pane in front, the list closed.
+    // A row opened: its pane in front, the list closed, and it waits on.
     assert_eq!(app.active_tab().map(|t| t.pane), Some(b), "codex in front");
     app.dispatch(WindowAct::ToggleNotices);
     let row = app.render().find_layer("notice weft · claude").unwrap().action.clone().unwrap();
     app.dispatch(row);
-    let Call::Act { act, pane, unit, .. } = act_call(&mut wire) else { unreachable!() };
-    assert_eq!((act.as_str(), pane, unit), ("notice.read", Some(a), None));
     assert_eq!(app.active_tab().map(|t| t.pane), Some(a));
     assert!(!app.notices_open);
+    assert!(!wire.calls().iter().any(|(_, c)| matches!(c, Call::Act { .. })), "only shown");
+    assert_eq!(count(&app).as_deref(), Some("2"), "looked at is not answered");
+}
 
-    // The daemon says it read: unread first, the read one stays.
-    wire.event(Event::Agents {
-        read: vec![true, false],
-        panes: vec![Some(Turn::Waiting), Some(Turn::Waiting)],
-        changed: Vec::new(),
-        gone: Vec::new(),
-        earlier: 0,
-        zone: 0,
-    });
-    pumped(&mut app, |app| app.clients[0].view(a).is_some_and(|v| v.read));
-    assert_eq!(
-        listed(&app),
-        [("weft · codex".to_string(), false), ("weft · claude".to_string(), true)]
-    );
-    assert_eq!(count(&app).as_deref(), Some("1"));
-    // Opened again, it is only shown: there is nothing to read.
-    app.dispatch(WindowAct::OpenNotice(Notified::Agent { project: weft(), pane: a }));
-    assert!(!wire.calls().iter().any(|(_, c)| matches!(c, Call::Act { .. })), "read already");
+/// An agent with no terminal says in the bell what it asks.
+#[test]
+fn the_bell_says_what_an_agent_asks() {
+    use weft_core::session::{Ask, Runs, Session, What};
+    let (_tmp, mut app, mut wire) = wired_app();
+    let (a, _) = two_waiting(&mut app, &mut wire);
+    let mut s =
+        Session { pane: a, harness: "claude".into(), runs: Runs::Headless, ..Default::default() };
+    let questions =
+        serde_json::json!({"questions": [{"text": "Which store?", "options": [], "many": false}]});
+    let command = serde_json::json!({"tool": "Bash", "input": {}, "command": "cargo publish\n--dry-run", "for_session": false});
+    for (what, title) in [
+        (serde_json::from_value::<What>(command).unwrap(), "Asks to run cargo publish"),
+        (serde_json::from_value::<What>(questions).unwrap(), "Asks: Which store?"),
+    ] {
+        s.asks = vec![Ask { id: 1, child: None, what }];
+        app.clients[0].panes.iter_mut().find(|p| p.id == a).unwrap().session = Some(s.clone());
+        assert_eq!(app.notices()[0].title, title);
+    }
+    s.signed_out = true;
+    app.clients[0].panes.iter_mut().find(|p| p.id == a).unwrap().session = Some(s);
+    assert_eq!(app.notices()[0].title, "Signed out", "what stops it first");
 }
 
 #[test]
@@ -2643,7 +2634,7 @@ fn an_agent_whose_reply_asked_its_person_is_in_the_bell() {
         zone: 0,
     });
     pumped(&mut app, |a| a.clients[0].sessions.len() == 1);
-    assert_eq!(listed(&app), [("weft · claude · fix login".to_string(), false)]);
+    assert_eq!(listed(&app), ["weft · claude · fix login"]);
     assert_eq!(app.active_tab().map(|t| t.pane), Some(b));
     app.dispatch(WindowAct::OpenNotice(Notified::Agent { project: weft(), pane: a }));
     assert_eq!(app.active_tab().map(|t| t.pane), Some(a), "the one that asked, in front");

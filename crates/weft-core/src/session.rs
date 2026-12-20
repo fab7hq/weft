@@ -140,6 +140,28 @@ impl Session {
         self.runs == Runs::Untrusted || (self.here() && asks)
     }
 
+    /// What only the person can help it on with, as a list says it after its
+    /// name: `asks to run cargo publish`.
+    pub fn asks_for(&self) -> Option<String> {
+        if !self.needs_you() {
+            return None;
+        }
+        Some(match self.asks.first().map(|a| &a.what) {
+            _ if self.runs == Runs::Untrusted => word("session.asks_folder").into(),
+            _ if self.signed_out => word("session.signed_out").into(),
+            _ if self.hooks_to_review > 0 => word("session.hooks").into(),
+            Some(What::Permission { command: Some(c), .. }) => {
+                fill("session.asks_run", &[("command", c.lines().next().unwrap_or_default())])
+            }
+            Some(What::Permission { tool, .. }) => fill("session.asks_use", &[("tool", tool)]),
+            Some(What::Questions { questions }) => match questions.first() {
+                Some(q) => fill("session.asks_this", &[("question", &q.text)]),
+                None => word("session.needs_you").into(),
+            },
+            None => word("session.needs_you").into(),
+        })
+    }
+
     /// Its turn, as a pane's is said.
     pub fn turn_now(&self) -> Option<Turn> {
         match self.turn {

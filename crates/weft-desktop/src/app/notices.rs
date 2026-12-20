@@ -6,13 +6,13 @@ use weft_core::turns;
 
 use super::WeftDesktopApp;
 use crate::action::{Notified, TeamAct};
-use crate::notices::{Notice, said_at, sort};
-use crate::team::Team;
+use crate::notices::{Notice, said_at};
 
 impl WeftDesktopApp {
     /// Every notification: each agent with a pane whose turn waits for the
-    /// person, then each team's card and staged step but a change offered
-    /// and an agent app asking (its agent's); a test round's none.
+    /// person, then each team's card and staged step the person did not
+    /// close, but a change offered and an agent app asking (its agent's); a
+    /// test round's none. Each goes when what it is about is over.
     pub fn notices(&self) -> Vec<Notice> {
         self.notices_of(&self.tree_projects())
     }
@@ -31,10 +31,10 @@ impl WeftDesktopApp {
             for a in waiting {
                 let Some(pane) = a.pane else { continue };
                 // A team's agent is named by its team: its app asks its person.
-                let (place, title) = match crate::team::pane_of(&client.weaves, pane) {
+                let asks = client.agent(pane).and_then(|s| s.asks_for());
+                let place = match crate::team::pane_of(&client.weaves, pane) {
                     Some((weave, agent)) => {
-                        let place = format!("{} · {agent}", crate::team::title_of(&weave));
-                        (place, weft_core::words::word("team.app_asks"))
+                        format!("{} · {agent}", crate::team::title_of(&weave))
                     }
                     None => {
                         let parts = [
@@ -44,22 +44,23 @@ impl WeftDesktopApp {
                         ];
                         let place: Vec<&str> =
                             parts.into_iter().flatten().filter(|p| !p.is_empty()).collect();
-                        (place.join(" · "), weft_core::words::word("notice.waits"))
+                        place.join(" · ")
                     }
                 };
                 out.push(Notice {
                     place,
-                    title: title.to_string(),
+                    title: asks.map_or_else(
+                        || weft_core::words::word("notice.waits").to_string(),
+                        |asks| crate::team::capital(&asks),
+                    ),
                     at: a.at,
                     when: said_at(a.at, now, zone),
-                    read: client.view(pane).is_some_and(|p| p.read),
                     about: Notified::Agent { project: listed.root.clone(), pane },
                 });
             }
             for view in client.weaves.iter().filter(|v| v["trial"] != true) {
-                let title = |item: &str| self.item_title(&listed.root, item);
-                let team = Team::of(view, &title, now, zone);
-                for r in team.needs_you.iter().filter(|r| r.notice) {
+                let team = crate::team::shown(client, view, now);
+                for r in team.needs_you.iter().filter(|r| r.notice && !r.read) {
                     // Its agent's, else its work's.
                     let of = r
                         .agent
@@ -75,7 +76,6 @@ impl WeftDesktopApp {
                         title,
                         at: r.at,
                         when: said_at(r.at, now, zone),
-                        read: r.read,
                         about: Notified::Team {
                             project: listed.root.clone(),
                             weave: team.name.clone(),
@@ -85,26 +85,21 @@ impl WeftDesktopApp {
                 }
             }
         }
-        sort(&mut out);
+        out.sort_by_key(|n| std::cmp::Reverse(n.at));
         out
     }
 
-    /// A notification opened: read, if it was not, and what it is about in
-    /// front: an agent's pane, or its team's page at the notice.
+    /// A notification opened: what it is about in front, an agent's pane with
+    /// its request, or its team's page at the notice.
     pub(super) fn open_notice_of(&mut self, about: Notified) {
-        let unread = self.notices().iter().any(|n| n.about == about && !n.read);
         match about {
             Notified::Agent { project, pane } => {
-                if unread && let Some(c) = self.client_mut(&project) {
-                    let _ = c.act("notice.read", None, Some(pane), None, None, None);
-                }
                 self.active_sheet = None;
+                self.show_request(&project, pane);
                 self.bring_to_front(project, pane);
+                self.settle();
             }
             Notified::Team { project, weave, id } => {
-                if unread && let Some(c) = self.client_mut(&project) {
-                    let _ = c.act("weave.dismiss", Some(&id), None, None, None, None);
-                }
                 self.team_act(TeamAct::Show { project, weave });
                 self.team.notice = Some(id);
             }

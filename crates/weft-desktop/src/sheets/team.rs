@@ -10,18 +10,16 @@ use weft_core::words::{fill, word};
 use super::SheetProps;
 use crate::action::{Action, Focus, TeamAct, TeamSetting};
 use crate::gpui::{Element, Run, div, edge_bar, palette, rich, svg_el, textarea_el};
+use crate::icons::Icon;
 use crate::team::{Line, Row, RowAct, Rows, Standing, Start, Team, Tone, Work};
 use crate::team_lines::{Look, PAGE, PANEL};
+use crate::ui::icon_only;
 
 /// The team the daemon last said, as its screen shows it.
 pub(super) fn model(props: &SheetProps, project: &Path, weave: &str) -> Option<Team> {
     let client = props.client(project)?;
     let view = client.weaves.iter().find(|w| w["weave"] == weave)?;
-    let title =
-        |item: &str| client.units.iter().find(|u| u.ask_id == item).map(|u| u.title.clone());
-    let mut team = Team::of(view, &title, now(), client.zone);
-    team.judged(&|item| crate::team::undecided(&client.work.record, item));
-    Some(team)
+    Some(crate::team::shown(client, view, now()))
 }
 
 pub(super) fn now() -> i64 {
@@ -276,19 +274,21 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         Standing::Stopped => Some(("○", word("team.stopped"), palette::DIM)),
     };
     let b = |layer: &str, key: &str, act: TeamAct| btn(layer, word(key), act, false, false);
-    // A team with a coach is changed on its coach's screen.
     // Change changes the team; Coach, there when it has a coach, opens its
     // coach. A draft never runs: it is deleted or changed.
-    let change = b("btn Change", "team.change", TeamAct::Change);
+    let sign = |layer: &str, key: &str, which: Icon, act: TeamAct| {
+        icon_only(layer, which, word(key)).bg(palette::SURFACE).border(palette::LINE).on_click(act)
+    };
+    let change = sign("btn Change", "team.change", Icon::Edit, TeamAct::Change);
     let acts = match (team.draft, team.running) {
-        (true, _) => vec![b("btn Delete", "team.delete", TeamAct::Delete), change],
+        (true, _) => vec![sign("btn Delete", "team.delete", Icon::Bin, TeamAct::Delete), change],
         (false, running) => [change]
             .into_iter()
             .chain(team.coach.as_ref().map(|_| b("btn Coach", "team.coach", TeamAct::Coach)))
             .chain([
-                b("btn Settings", "team.settings", TeamAct::Settings),
+                sign("btn Settings", "team.settings", Icon::Settings, TeamAct::Settings),
                 match running {
-                    true => b("btn Stop", "team.stop", TeamAct::Stop),
+                    true => sign("btn Stop", "team.stop", Icon::Stop, TeamAct::Stop),
                     false => b("btn Start", "act.start", TeamAct::Start),
                 },
             ])
@@ -374,24 +374,23 @@ fn work_row(w: &Work) -> Element {
     }
 }
 
+/// A row ends with Close, which puts it away, and Proceed, which does what
+/// its title says is next; a staged step's words may be changed or dropped.
 fn act_btn(act: RowAct, id: &str) -> Element {
     let on = TeamAct::Row { act, id: id.to_string() };
     let (key, primary) = match act {
-        RowAct::Send => ("act.send", true),
-        RowAct::Restart => ("team.restart", true),
-        RowAct::Resume => ("team.resume", true),
-        RowAct::Open => ("team.open", false),
         RowAct::Edit => ("team.edit", false),
         RowAct::Drop => ("team.drop", false),
-        RowAct::Dismiss | RowAct::Show | RowAct::Work => ("team.dismiss", false),
+        RowAct::Dismiss => ("act.close", false),
+        _ => ("request.proceed", true),
     };
     btn(format!("btn {}", word(key)), word(key), on, primary, false)
 }
 
 /// What needs the person, a leaf of its work: its two lines (what, and when
-/// and about) indented, and its actions in fixed places, the main one and ✕;
-/// opened, a staged step's words, and what it offers then. Edit opens the
-/// step's words, with Cancel and Send.
+/// and about) indented, and its Close and Proceed; opened, a staged step's
+/// words, and what it offers then. Edit opens the step's words, with Cancel
+/// and Send.
 fn item(props: &SheetProps, r: &Row) -> Element {
     let mut row = div().layer(format!("row {}", r.id)).self_stretch().flex_row();
     if let Some(click) = r.click {
@@ -417,7 +416,13 @@ fn item_body(props: &SheetProps, r: &Row) -> Element {
         .style("min-width", "0px")
         .flex_col()
         .gap(2)
-        .child(line(r.title.clone()).font_size(14))
+        .child(
+            line(match r.click {
+                Some(_) => format!("{} ›", r.title),
+                None => r.title.clone(),
+            })
+            .font_size(14),
+        )
         .child(about);
     let mut first = div().self_stretch().flex_row().items_center().gap(8).child(lab);
     let body = div()
@@ -450,33 +455,9 @@ fn item_body(props: &SheetProps, r: &Row) -> Element {
             .child(btn("btn Send", word("act.send"), TeamAct::SendRow, true, false));
         return body.child(first).child(field).child(acts);
     }
-    // The main action and ✕ each in their own place, kept when absent, so
-    // every row's buttons line up.
-    let main = match r.button {
-        Some(a) => act_btn(a, &r.id).w(96).justify_center(),
-        None => div().w(96).shrink_0(),
-    };
-    let x = match r.dismiss {
-        true => {
-            let on = TeamAct::Row { act: RowAct::Dismiss, id: r.id.clone() };
-            div()
-                .layer("btn ✕")
-                .on_click(on)
-                .shrink_0()
-                .w(32)
-                .h(32)
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .bg(palette::SURFACE)
-                .border(palette::LINE)
-                .font_size(14)
-                .color(palette::MUTED)
-                .text("✕")
-        }
-        false => div().w(32).shrink_0(),
-    };
-    first = first.child(main).child(x);
+    first = first
+        .children(r.dismiss.then(|| act_btn(RowAct::Dismiss, &r.id)))
+        .children(r.button.map(|a| act_btn(a, &r.id)));
     let mut body = body.child(first);
     if props.team.shown.as_deref() == Some(r.id.as_str()) {
         let text = div()

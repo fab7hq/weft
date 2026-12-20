@@ -1646,7 +1646,7 @@ impl WeftDesktopApp {
         let header = render_header(&HeaderProps {
             machine: machine.clone(),
             sidebar_open: self.state.settings.sidebar_open,
-            unread: crate::notices::unread(&notices),
+            unread: notices.len(),
             notices_open: self.notices_open,
             link: self.clients.iter().find(|c| !c.is_connected()).map(|c| {
                 words::word(if c.lost { "web.link.reconnecting" } else { "web.link.connecting" })

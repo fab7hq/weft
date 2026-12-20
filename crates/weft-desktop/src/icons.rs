@@ -13,6 +13,9 @@ pub enum Icon {
     Running,
     Terminal,
     Layout,
+    Settings,
+    Stop,
+    Undo,
 }
 
 impl Icon {
@@ -38,6 +41,11 @@ impl Icon {
             Icon::Terminal => {
                 r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10.5h3"/>"#
             }
+            Icon::Settings => {
+                r#"<path d="M2.5 5h6M11.5 5h2M2.5 11h2M7.5 11h6"/><circle cx="10" cy="5" r="1.5"/><circle cx="6" cy="11" r="1.5"/>"#
+            }
+            Icon::Stop => r#"<rect x="4" y="4" width="8" height="8" rx="1" fill="INK"/>"#,
+            Icon::Undo => r#"<path d="M5.5 3L3 5.5 5.5 8M3.2 5.5H10a3.2 3.2 0 0 1 0 6.5H6"/>"#,
             Icon::Layout => {
                 r#"<rect x="1.5" y="1.5" width="13" height="13" rx="2"/><path d="M8 1.5v13M1.5 8h13"/>"#
             }

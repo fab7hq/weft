@@ -330,8 +330,8 @@ impl<'a> Runs<'a> {
 /// or `working`; `needs` counts what is unread on it. `stage` is its steps in
 /// the order sent, a list of groups one after the other, each group the steps
 /// sent while one of them was still at work, an agent's copies one entry
-/// `{"agent", "mark", "copies"}`, `mark` one of `working`, `failed` or
-/// `done`. `next` is what comes next on an open run that waits for no time,
+/// `{"agent", "mark", "copies", "try"}`, `mark` one of `working`, `failed`
+/// or `done`. `next` is what comes next on an open run that waits for no time,
 /// `{"agent", "after", "why"}`: its queued step, else the first step
 /// `team.md` lists that it has not asked. `assigned` is who it was given to:
 /// see [`assigned`].
@@ -402,11 +402,15 @@ fn stage(item: &Value) -> Vec<Value> {
             Some("failed") => "failed",
             _ => "done",
         };
+        // Which send of it this is, while it is at work.
+        let tried = if at_work(s) { list(&s["tried"]).count() + 1 } else { 1 };
+        let entry = || json!({"agent": s["agent"], "mark": mark, "copies": 1, "try": tried});
         match groups.last_mut() {
             Some((until, group)) if *until > sent => {
                 *until = (*until).max(end);
                 match group.iter_mut().find(|e| e["agent"] == s["agent"]) {
                     Some(e) => {
+                        e["try"] = e["try"].as_u64().unwrap_or(1).max(tried as u64).into();
                         e["copies"] = (e["copies"].as_u64().unwrap_or(1) + 1).into();
                         let rank =
                             |m: &Value| ["done", "failed", "working"].iter().position(|k| m == *k);
@@ -414,10 +418,10 @@ fn stage(item: &Value) -> Vec<Value> {
                             e["mark"] = mark.into();
                         }
                     }
-                    None => group.push(json!({"agent": s["agent"], "mark": mark, "copies": 1})),
+                    None => group.push(entry()),
                 }
             }
-            _ => groups.push((end, vec![json!({"agent": s["agent"], "mark": mark, "copies": 1})])),
+            _ => groups.push((end, vec![entry()])),
         }
     }
     groups.into_iter().map(|(_, g)| Value::Array(g)).collect()
@@ -869,10 +873,10 @@ mod tests {
         );
         assert_eq!(
             w[1]["stage"],
-            json!([[{"agent": "scout", "mark": "done", "copies": 1}],
-                   [{"agent": "analyst", "mark": "working", "copies": 3},
-                    {"agent": "pricer", "mark": "done", "copies": 1},
-                    {"agent": "listener", "mark": "working", "copies": 1}]])
+            json!([[{"agent": "scout", "mark": "done", "copies": 1, "try": 1}],
+                   [{"agent": "analyst", "mark": "working", "copies": 3, "try": 1},
+                    {"agent": "pricer", "mark": "done", "copies": 1, "try": 1},
+                    {"agent": "listener", "mark": "working", "copies": 1, "try": 1}]])
         );
         assert_eq!(
             w[1]["next"],

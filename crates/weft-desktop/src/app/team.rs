@@ -34,12 +34,6 @@ impl WeftDesktopApp {
         self.client(root)?.weaves.iter().find(|w| w["weave"] == name)
     }
 
-    /// The work an item is, by its root Ask: its title.
-    pub(crate) fn item_title(&self, root: &Path, item: &str) -> Option<String> {
-        let client = self.client(root)?;
-        client.units.iter().find(|u| u.ask_id == item).map(|u| u.title.clone())
-    }
-
     pub(super) fn now() -> i64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -49,11 +43,7 @@ impl WeftDesktopApp {
     /// A team, as its screen shows it.
     pub(crate) fn team_model(&self, root: &Path, name: &str) -> Option<Team> {
         let view = self.team_view(root, name)?;
-        let client = self.client(root)?;
-        let mut team =
-            Team::of(view, &|item| self.item_title(root, item), Self::now(), client.zone);
-        team.judged(&|item| crate::team::undecided(&client.work.record, item));
-        Some(team)
+        Some(crate::team::shown(self.client(root)?, view, Self::now()))
     }
 
     /// On the coach's screen, its pane in front once a round has one, so
@@ -292,6 +282,7 @@ impl WeftDesktopApp {
                     self.team_act(TeamAct::Work(item));
                 }
             }
+            RowAct::Eval => self.show_eval(root, id, Vec::new()),
             RowAct::Restart => {
                 let verb = WeaveVerb::Start { folder: Self::folder(&root), name: name.clone() };
                 self.weave_verb(&root, &name, verb);

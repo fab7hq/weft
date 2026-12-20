@@ -210,9 +210,9 @@ fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
         .collect();
     assert_eq!(counts, ["■ 2 need you"], "no count at a section's head, only builder's own");
     let buttons = |id: &str| layers(layer(&el, &format!("row {id}")).unwrap(), &["btn "]);
-    assert_eq!(buttons("delivery/c-3"), ["btn Restart", "btn ✕"], "any card can be dismissed");
-    assert_eq!(buttons("delivery/st-1"), ["btn Send"]);
-    assert_eq!(buttons("delivery/c-2"), ["btn Open", "btn ✕"]);
+    assert_eq!(buttons("delivery/c-3"), ["btn Close", "btn Proceed"], "any card can be dismissed");
+    assert_eq!(buttons("delivery/st-1"), ["btn Proceed"]);
+    assert_eq!(buttons("delivery/c-2"), ["btn Close", "btn Proceed"]);
     assert!(layer(&el, "btn Dismiss all").is_none(), "each is answered where it is");
 
     // Its rows: the lead, its agent, the run's Eval and Seal, their lines
@@ -239,20 +239,20 @@ fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
 /// A held team: its failed step a leaf with Resume, which goes on with the
 /// whole team; in the bell by its agent.
 #[test]
-fn resume_on_a_failed_steps_leaf_goes_on_with_the_held_team() {
+fn proceed_on_a_failed_steps_leaf_goes_on_with_the_held_team() {
     let mut view = delivery();
     view["held"] = true.into();
     view["staged"] = json!([]);
     view["cards"] = json!([{"id": "delivery/c-9", "kind": "failed", "item": "ask_1",
                             "step": "ask_1", "pane": 2, "at": 6000, "why": "builder's step failed"}]);
     let (_tmp, mut app, mut wire) = with_teams(vec![told(view)]);
-    let s = |p: &str, t: &str| (p.to_string(), t.to_string(), false);
-    assert_eq!(team_notices(&app), [s("delivery · builder", "Its step failed: the team is held")]);
+    let s = |p: &str, t: &str| (p.to_string(), t.to_string());
+    assert_eq!(team_notices(&app), [s("delivery · builder", "Stopped, and the team waits for it")]);
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
     let el = app.render();
     assert!(texts(layer(&el, "team head").unwrap()).iter().any(|t| t == "■ held"));
     let leaf = layer(&el, "row delivery/c-9").unwrap();
-    assert_eq!(layers(leaf, &["btn "]), ["btn Resume", "btn ✕"]);
+    assert_eq!(layers(leaf, &["btn "]), ["btn Close", "btn Proceed"]);
     app.dispatch(TeamAct::Row { act: RowAct::Resume, id: "delivery/c-9".into() });
     assert_eq!(act_call(&mut wire), ("weave.resume".into(), Some("delivery".into()), None));
 }
@@ -276,7 +276,7 @@ fn each_row_answers_through_the_daemon_with_one_confirmation() {
     let el = app.render();
     let row = layer(&el, "row delivery/st-1").unwrap();
     assert_eq!(texts(layer(row, "shown").unwrap()), ["Fix it."]);
-    assert_eq!(layers(row, &["btn "]), ["btn Send", "btn Edit", "btn Drop"]);
+    assert_eq!(layers(row, &["btn "]), ["btn Proceed", "btn Edit", "btn Drop"]);
 
     // Edit opens the step's words; its Send sends them, and nothing goes before.
     app.dispatch(TeamAct::Row { act: RowAct::Edit, id: "delivery/st-1".into() });
@@ -639,7 +639,7 @@ fn a_drafts_page_offers_delete_and_change_and_shows_only_its_strip() {
     let el = app.render();
     assert_eq!(texts(layer(&el, "row team research").unwrap()), ["○", "research", "draft"]);
     let head = layer(&el, "team head").unwrap();
-    assert_eq!(texts(head), ["research", "Answers", "○ draft", "Delete", "Change"]);
+    assert_eq!(texts(head), ["research", "Answers", "○ draft"]);
     assert!(layer(head, "btn Stop").is_none() && layer(head, "btn Start").is_none());
     let page = layer(&el, "team").unwrap();
     assert!(layer(page, "team rows").is_some());
@@ -754,23 +754,23 @@ fn change_opens_the_same_picker_on_the_team_and_its_panel_saves_what_changed() {
     assert_eq!(app.team.made.len(), 1, "a refusal keeps the panel");
 }
 
-/// Each notification's place, title and whether it is read, a team's only.
-fn team_notices(app: &WeftDesktopApp) -> Vec<(String, String, bool)> {
+/// Each notification's place and title, a team's only.
+fn team_notices(app: &WeftDesktopApp) -> Vec<(String, String)> {
     let teams = app.notices().into_iter().filter(|n| matches!(n.about, Notified::Team { .. }));
-    teams.map(|n| (n.place, n.title, n.read)).collect()
+    teams.map(|n| (n.place, n.title)).collect()
 }
 
 #[test]
-fn the_bell_lists_a_teams_cards_and_steps_and_opening_one_reads_it_on_the_teams_page() {
+fn the_bell_lists_a_teams_cards_and_steps_until_each_is_closed_or_over() {
     let (_tmp, mut app, mut wire) = with_teams(vec![research(), delivery()]);
-    let s = |p: &str, t: &str, read: bool| (p.to_string(), t.to_string(), read);
+    let s = |p: &str, t: &str| (p.to_string(), t.to_string());
     // A change offered is no notification; each sits by its agent.
     assert_eq!(
         team_notices(&app),
         [
-            s("delivery · lead", "Stopped and could not restart", false),
-            s("delivery · builder", "Next step waits for your yes", false),
-            s("delivery · builder", "No news for 10 min", false),
+            s("delivery · lead", "Stopped and could not restart"),
+            s("delivery · builder", "Next step waits for your yes"),
+            s("delivery · builder", "No news for 10 min"),
         ]
     );
     app.dispatch(WindowAct::ToggleNotices);
@@ -778,19 +778,17 @@ fn the_bell_lists_a_teams_cards_and_steps_and_opening_one_reads_it_on_the_teams_
         Notified::Team { project: root(), weave: "delivery".into(), id: "delivery/c-2".into() };
     let row = app.render().find_action(&WindowAct::OpenNotice(open.clone()).into()).cloned();
     assert_eq!(row.and_then(|r| r.layer_name), Some("notice delivery · builder".into()));
-    app.dispatch(WindowAct::OpenNotice(open.clone()));
-    assert_eq!(act_call(&mut wire), ("weave.dismiss".into(), Some("delivery/c-2".into()), None));
+    app.dispatch(WindowAct::OpenNotice(open));
+    assert!(!wire.calls().iter().any(|(_, c)| matches!(c, Call::Act { .. })), "only shown");
     assert_eq!(app.team_open(), Some((root(), "delivery".to_string())));
     assert_eq!(app.team.notice.as_deref(), Some("delivery/c-2"), "the page at its notice");
     assert!(!app.notices_open);
 
-    // Read, it stays: last, hollow; opened again, nothing to read.
+    // Closed, it stays on the team's page alone.
     let mut read = delivery();
     read["cards"][0]["read"] = true.into();
     app.clients[0].weaves = vec![research(), read];
-    assert_eq!(team_notices(&app)[2], s("delivery · builder", "No news for 10 min", true));
-    app.dispatch(WindowAct::OpenNotice(open));
-    assert!(!wire.calls().iter().any(|(_, c)| matches!(c, Call::Act { .. })));
+    assert_eq!(team_notices(&app).len(), 2);
 
     // A test round puts nothing in the bell.
     let mut trial = delivery();
@@ -800,7 +798,7 @@ fn the_bell_lists_a_teams_cards_and_steps_and_opening_one_reads_it_on_the_teams_
 }
 
 #[test]
-fn a_read_notice_keeps_its_button_loses_its_x_and_its_edge_goes_grey() {
+fn a_closed_row_keeps_proceed_and_its_edge_goes_grey() {
     let mut view = delivery();
     view["cards"][0]["read"] = true.into();
     view["staged"][0]["read"] = true.into();
@@ -811,9 +809,9 @@ fn a_read_notice_keeps_its_button_loses_its_x_and_its_edge_goes_grey() {
     let edge = |id: &str| {
         every(row(id)).into_iter().find_map(|e| style(e, "border-left")).unwrap().to_string()
     };
-    assert_eq!(layers(row("delivery/c-2"), &["btn "]), ["btn Open"], "read: no ✕");
-    assert_eq!(layers(row("delivery/st-1"), &["btn "]), ["btn Send"]);
-    assert_eq!(layers(row("delivery/c-3"), &["btn "]), ["btn Restart", "btn ✕"], "unread");
+    assert_eq!(layers(row("delivery/c-2"), &["btn "]), ["btn Proceed"], "closed once");
+    assert_eq!(layers(row("delivery/st-1"), &["btn "]), ["btn Proceed"]);
+    assert_eq!(layers(row("delivery/c-3"), &["btn "]), ["btn Close", "btn Proceed"], "not closed");
     let grey = format!("2px solid {}", palette::LINE);
     assert_eq!((edge("delivery/c-2"), edge("delivery/st-1")), (grey.clone(), grey));
     assert_eq!(edge("delivery/c-3"), format!("2px solid {}", palette::AMBER_BORDER));
@@ -874,6 +872,21 @@ fn a_ready_run_waits_for_its_eval_then_for_its_seal_and_a_click_opens_its_page()
     let el = app.render();
     let open = layer(&el, "work health endpoint").unwrap().action.clone().expect("a click opens");
     assert_eq!(open, TeamAct::Work("ask_3".into()).into());
+
+    // What it found is a row of its own, in the bell too: Proceed opens it.
+    let found = layer(&el, "row evl_9").expect("what the Eval found");
+    assert!(texts(found).contains(&"Your Eval: 1 to look at ›".to_string()), "{:?}", texts(found));
+    assert_eq!(layers(found, &["btn "]), ["btn Proceed"]);
+    assert_eq!(texts(layer(&el, "line Seal").unwrap())[2..], ["■ 1 waits", "health endpoint"]);
+    assert_eq!(texts(layer(&el, "line Eval").unwrap()).last().unwrap(), "○ after the run");
+    assert!(
+        team_notices(&app)
+            .contains(&("delivery · health endpoint".into(), "Your Eval: 1 to look at".into()))
+    );
+    app.dispatch(TeamAct::Row { act: RowAct::Eval, id: "evl_9".into() });
+    assert!(
+        matches!(&app.active_sheet, Some(ActiveSheet::EvalView { eval, .. }) if eval == "evl_9")
+    );
 }
 
 /// The daemon's own name for an item is what its row and its page say.
