@@ -193,8 +193,34 @@ pub fn info(pid: u32) -> Option<Info> {
 /// `KERN_PROCARGS2` holds `argc`, the executable's path, padding, then argv.
 #[cfg(target_os = "macos")]
 fn argv(pid: u32) -> Option<Vec<String>> {
+    let buf = procargs(pid)?;
+    let argc = i32::from_ne_bytes(buf[..4].try_into().ok()?) as usize;
+    let rest = &buf[4..];
+    let path_end = rest.iter().position(|b| *b == 0)?;
+    let args = &rest[path_end..];
+    let start = args.iter().position(|b| *b != 0)?;
+    let words = args[start..].split(|b| *b == 0).take(argc);
+    Some(words.map(|a| String::from_utf8_lossy(a).into_owned()).collect())
+}
+
+/// What a process was started with, its environment after its words, each
+/// ended by a zero byte. The system leaves out the environment of its own
+/// programs.
+#[cfg(target_os = "macos")]
+pub fn environment(pid: u32) -> Option<Vec<u8>> {
+    procargs(pid)
+}
+
+#[cfg(target_os = "linux")]
+pub fn environment(pid: u32) -> Option<Vec<u8>> {
+    std::fs::read(format!("/proc/{pid}/environ")).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn procargs(pid: u32) -> Option<Vec<u8>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
-    let mut buf = vec![0u8; 64 * 1024];
+    // `ARG_MAX`: words and environment never take more.
+    let mut buf = vec![0u8; 1024 * 1024];
     let mut len = buf.len();
     // SAFETY: `buf` is `len` bytes, and the kernel writes at most that many.
     let ok = unsafe {
@@ -210,13 +236,8 @@ fn argv(pid: u32) -> Option<Vec<String>> {
     if ok != 0 || len < 4 {
         return None;
     }
-    let argc = i32::from_ne_bytes(buf[..4].try_into().ok()?) as usize;
-    let rest = &buf[4..len];
-    let path_end = rest.iter().position(|b| *b == 0)?;
-    let args = &rest[path_end..];
-    let start = args.iter().position(|b| *b != 0)?;
-    let words = args[start..].split(|b| *b == 0).take(argc);
-    Some(words.map(|a| String::from_utf8_lossy(a).into_owned()).collect())
+    buf.truncate(len);
+    Some(buf)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]

@@ -1,19 +1,21 @@
 //! Codex's app server: JSON-RPC, one thread for the session.
 
+use std::collections::HashMap;
+
 use serde_json::{Map, Value, json};
 
 use super::{
-    Answer, Ask, End, Event, Heard, Protocol, Start, What, client, not_shown, picked, questions,
-    text,
+    Answer, Ask, End, Event, Heard, Protocol, Start, What, cannot_show, client, not_shown, picked,
+    questions, text,
 };
 
 pub struct Codex {
     start: Start,
     thread: Option<String>,
     turn: Option<String>,
-    /// The item that started last: a request about files names it and holds
-    /// nothing of the change itself.
-    item: Value,
+    /// The changes to files that started and are not done, by their item: a
+    /// request about one names the item and holds nothing of the change.
+    changes: HashMap<String, Value>,
     calls: u64,
 }
 
@@ -22,7 +24,7 @@ const THREAD: u64 = 2;
 
 impl Codex {
     pub fn new(start: Start) -> Self {
-        Codex { start, thread: None, turn: None, item: Value::Null, calls: 0 }
+        Codex { start, thread: None, turn: None, changes: HashMap::new(), calls: 0 }
     }
 
     fn call(&mut self, method: &str, params: Value) -> Value {
@@ -63,13 +65,16 @@ impl Codex {
         let params = &message["params"];
         let what = match message["method"].as_str().unwrap_or_default() {
             "item/tool/requestUserInput" => What::Questions(questions(&params["questions"])),
-            "item/commandExecution/requestApproval" => {
-                What::Permission { tool: "command".into(), input: params["command"].clone() }
+            "item/commandExecution/requestApproval" if params["command"].is_string() => {
+                What::Permission { tool: "command".into(), input: scope(params) }
             }
             "item/fileChange/requestApproval" => {
-                let known = self.item["id"] == params["itemId"];
-                let input = if known { &self.item["changes"] } else { &params["reason"] };
-                What::Permission { tool: "files".into(), input: input.clone() }
+                let Some(changes) = self.changes.get(&text(&params["itemId"])) else {
+                    return declined(message);
+                };
+                let mut input = scope(params);
+                input["changes"] = changes.clone();
+                What::Permission { tool: "files".into(), input }
             }
             method => return not_shown(message, method),
         };
@@ -94,18 +99,45 @@ impl Codex {
             }
             "item/agentMessage/delta" => Some(Event::Words { text: text(&params["delta"]), child }),
             "item/started" | "item/completed" => {
-                if method == "item/started" {
-                    self.item = params["item"].clone();
+                let item = &params["item"];
+                if item["type"] == "fileChange" {
+                    let id = text(&item["id"]);
+                    if method == "item/started" {
+                        self.changes.insert(id, item["changes"].clone());
+                    } else {
+                        self.changes.remove(&id);
+                    }
                 }
-                item(&params["item"], method == "item/started", child)
+                told_of(item, method == "item/started", child)
             }
             _ => None,
         }
     }
 }
 
+/// All that a request asks for, without the ids that only name it: what Weft
+/// does not know of is shown as well.
+fn scope(params: &Value) -> Value {
+    let mut asked = params.clone();
+    if let Some(fields) = asked.as_object_mut() {
+        for name in ["threadId", "turnId", "itemId", "startedAtMs", "environmentId"] {
+            fields.remove(name);
+        }
+        fields.retain(|_, v| !v.is_null());
+    }
+    asked
+}
+
+/// A change to files that was never told cannot be shown: no yes is asked for.
+fn declined(message: &Value) -> Heard {
+    Heard {
+        events: vec![Event::Refused(cannot_show("a change to files"))],
+        send: vec![json!({"id": message["id"], "result": {"decision": "decline"}})],
+    }
+}
+
 /// What a thread's item says as it starts or is done.
-fn item(item: &Value, starts: bool, child: Option<String>) -> Option<Event> {
+fn told_of(item: &Value, starts: bool, child: Option<String>) -> Option<Event> {
     let id = text(&item["id"]);
     match item["type"].as_str()? {
         "userMessage" if !starts => Some(Event::Arrived(text(&item["clientId"])))

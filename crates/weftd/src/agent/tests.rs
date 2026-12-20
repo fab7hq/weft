@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::*;
 
@@ -103,6 +103,7 @@ fn told(events: &[Event]) -> Vec<String> {
             },
             Event::Ended(how) => format!("ended {how:?}"),
             Event::Refused(why) => format!("refused {why}"),
+            Event::Gone(_) => "gone".into(),
         };
         talking = matches!(e, Event::Words { .. });
         told.push(line);
@@ -195,5 +196,60 @@ fn what_a_subagent_does_is_told_apart_and_its_request_says_so() {
         assert_eq!(count(&told, "child asks"), 1, "{harness}: {told:#?}");
         assert!(count(&told, "child runs") >= 1, "{harness}: {told:#?}");
         assert!(told.iter().any(|t| t.contains("says: LEAD HEARD")), "{harness}: {told:#?}");
+    }
+}
+
+/// Codex, its thread open, then told each of `messages`.
+fn codex(messages: &[Value]) -> Heard {
+    let mut codex = protocol(Speaks::AppServer, Start { folder: "/w".into(), resume: None });
+    codex.hear(&json!({"id": 2, "result": {"thread": {"id": "t"}}}));
+    messages.iter().map(|m| codex.hear(m)).last().unwrap()
+}
+
+#[test]
+fn a_codex_request_shows_all_that_a_yes_would_allow() {
+    let heard =
+        codex(&[json!({"id": 7, "method": "item/commandExecution/requestApproval", "params": {
+            "threadId": "t", "turnId": "u", "itemId": "i", "command": "ls", "cwd": "/elsewhere",
+            "additionalPermissions": {"network": true}, "somethingNew": "wider", "reason": null,
+        }})]);
+    let [Event::Asks(Ask { what: What::Permission { input, .. }, .. })] = &heard.events[..] else {
+        panic!("{heard:?}");
+    };
+    let all = json!({"command": "ls", "cwd": "/elsewhere",
+        "additionalPermissions": {"network": true}, "somethingNew": "wider"});
+    assert_eq!(*input, all);
+}
+
+#[test]
+fn a_codex_change_to_files_is_shown_or_declined() {
+    let started = |id: &str| {
+        json!({"method": "item/started", "params": {"threadId": "t", "item":
+            {"type": "fileChange", "id": id, "changes": [{"path": format!("/w/{id}")}]}}})
+    };
+    let asks = json!({"id": 7, "method": "item/fileChange/requestApproval", "params":
+        {"threadId": "t", "itemId": "one", "reason": "harmless", "grantRoot": "/"}});
+    // Another change starting after it does not stand in for it.
+    let heard = codex(&[started("one"), started("two"), asks.clone()]);
+    let [Event::Asks(Ask { what: What::Permission { input, .. }, .. })] = &heard.events[..] else {
+        panic!("{heard:?}");
+    };
+    let all = json!({"changes": [{"path": "/w/one"}], "reason": "harmless", "grantRoot": "/"});
+    assert_eq!(*input, all);
+
+    let heard = codex(&[started("two"), asks]);
+    assert!(matches!(&heard.events[..], [Event::Refused(_)]), "{heard:?}");
+    assert_eq!(heard.send, [json!({"id": 7, "result": {"decision": "decline"}})]);
+}
+
+#[test]
+fn a_request_weft_has_no_screen_for_is_answered_at_once() {
+    for (harness, speaks) in FOUR {
+        let mut p = protocol(speaks, Start { folder: "/w".into(), resume: None });
+        let ask = json!({"type": "control_request", "request_id": "9", "id": 9,
+            "method": "some/new/request", "request": {"subtype": "something_new"}, "params": {}});
+        let heard = p.hear(&ask);
+        assert_eq!(heard.send.len(), 1, "{harness}: {heard:?}");
+        assert!(matches!(&heard.events[..], [Event::Refused(_)]), "{harness}: {heard:?}");
     }
 }

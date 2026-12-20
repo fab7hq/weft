@@ -557,7 +557,7 @@ fn under(pid: u32, spare: &[String]) -> Vec<u32> {
 
 /// Tell each process to hang up, then kill those still there after
 /// [`GRACE`], off the caller's thread.
-fn end(pids: Vec<u32>) {
+pub(crate) fn end(pids: Vec<u32>) {
     if pids.is_empty() {
         return;
     }

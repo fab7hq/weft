@@ -31,13 +31,38 @@ impl Headless {
         serde_json::from_value(v.clone()).ok()
     }
 
-    /// The words after the program for a session, a new one or `resume`.
-    pub fn argv(&self, resume: Option<&str>) -> Vec<String> {
+    /// The words after the program for a session, a new one or `resume`; none
+    /// for an id that is not only an id.
+    pub fn argv(&self, resume: Option<&str>) -> Option<Vec<String>> {
+        if resume.is_some_and(|id| !crate::sessions::is_id(id)) {
+            return None;
+        }
         let mut words = self.command.clone();
         if let Some(id) = resume.filter(|_| !self.resume.is_empty()) {
             words.extend(self.resume.iter().cloned());
             words.push(id.into());
         }
-        words
+        Some(words)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::fixture::file;
+
+    #[test]
+    fn a_session_goes_on_by_its_id_and_by_nothing_else() {
+        let of = |name: &str| Headless::of(&file(name)["headless"]).expect("its [headless]");
+        let id = "0c9d5460-2f51-4320-8a24-7e407abfad5e";
+        let claude = of("claude-code");
+        assert!(claude.argv(Some(id)).unwrap().ends_with(&["--resume".into(), id.into()]));
+        // The others are asked for it by their protocol.
+        for name in ["codex", "grok", "antigravity"] {
+            assert_eq!(of(name).argv(Some(id)), of(name).argv(None), "{name}");
+        }
+        for bad in ["--dangerously-skip-permissions", "", "a b", "../x"] {
+            assert_eq!(claude.argv(Some(bad)), None, "{bad:?}");
+        }
     }
 }

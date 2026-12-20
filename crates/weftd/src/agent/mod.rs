@@ -7,11 +7,15 @@
 mod acp;
 mod claude;
 mod codex;
+mod left;
+mod session;
 
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use weft_core::headless::Speaks;
+
+pub use session::Session;
 
 /// Where a session starts, and the recorded one it goes on with.
 #[derive(Debug, Clone)]
@@ -52,6 +56,8 @@ pub enum Event {
     /// The harness refused something Weft asked of it, in its own words, or
     /// asked for something Weft cannot show.
     Refused(String),
+    /// The harness is gone, and the last it said of an error.
+    Gone(String),
 }
 
 /// How a turn ended.
