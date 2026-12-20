@@ -303,7 +303,7 @@ impl Units {
             .collect();
         places.insert(place.clone());
         let mut changed: BTreeMap<PathBuf, u64> = BTreeMap::new();
-        for place in places {
+        for place in places.into_iter().filter(|p| *p == place || runs_nothing(p)) {
             let (paths, since) = self.changed_in(&place, now);
             let at = |p: PathBuf| Some((changed_at(&p).filter(|at| *at >= since)?, p));
             changed.extend(paths.into_iter().filter_map(at).map(|(at, p)| (p, at)));
@@ -400,11 +400,14 @@ fn content(path: &Path) -> Option<Vec<u8>> {
     (read as u64 <= KEEP_BYTES).then_some(bytes)
 }
 
+/// The settings by which a look at a repository may start a program.
+const STARTS: &str = r"^(filter\.|core\.(fsmonitor|sshcommand)$|extensions\.partialclone$|remote\..*\.(promisor|uploadpack|partialclonefilter)$)";
+
 /// Whether git's look at this repository starts no program that its own
 /// settings name: a tool's input is enough to bring one here, and the person
 /// trusted only their project.
 fn runs_nothing(top: &Path) -> bool {
-    let args = ["--includes", "--show-scope", "--name-only", "--get-regexp", "^filter\\."];
+    let args = ["--includes", "--show-scope", "--name-only", "--get-regexp", STARTS];
     let mut git = std::process::Command::new("git");
     let Ok(said) = git.current_dir(top).arg("config").args(args).output() else { return false };
     let own = |l: &str| l.starts_with("local") || l.starts_with("worktree");
@@ -437,6 +440,8 @@ fn changed_at(path: &Path) -> Option<u64> {
 fn git_bytes(folder: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let mut git = std::process::Command::new("git");
     let own = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
+    // Nor one that fetches what a partial clone left out.
+    let git = git.env("GIT_NO_LAZY_FETCH", "1");
     let done = git.current_dir(folder).args(own).args(args).output().ok()?;
     done.status.success().then_some(done.stdout)
 }
@@ -751,11 +756,12 @@ mod tests {
         std::fs::write(other.join(".gitattributes"), "* filter=x\n").unwrap();
         std::fs::write(other.join("there.txt"), "start\n").unwrap();
         b.git_in(&other, &["add", "there.txt"]);
-        b.git_in(&other, &["config", "filter.x.clean", &runs]);
         b.turn("a");
         let there = other.join("there.txt");
-        b.call("a", serde_json::json!({"path": there}), |_| {
+        // Its settings change while the tool runs, once it was looked at.
+        b.call("a", serde_json::json!({"path": there}), |b| {
             std::fs::write(&there, "other\n").unwrap();
+            b.git_in(&other, &["config", "filter.x.clean", &runs]);
         });
         assert!(!ran.exists());
         let unit = b.units.get("a").unwrap();
