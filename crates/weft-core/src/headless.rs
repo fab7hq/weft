@@ -36,6 +36,10 @@ pub struct Headless {
     /// typed `/plan` without its terminal: Weft then sets the mode.
     #[serde(default)]
     pub plan_mode: Option<String>,
+    /// The tool whose request for permission asks the person to approve a
+    /// plan: a decision of theirs, whatever they allow without asking.
+    #[serde(default)]
+    pub plan_ready: Option<String>,
 }
 
 /// A setting in a file of the harness's configuration folder.

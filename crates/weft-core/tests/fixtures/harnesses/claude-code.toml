@@ -33,6 +33,7 @@ command = ["-p", "--input-format", "stream-json", "--output-format", "stream-jso
 resume = ["--resume"]
 question = "AskUserQuestion"
 plan_mode = "plan"   # it takes no typed /plan here
+plan_ready = "ExitPlanMode"   # its request for this one is the person's yes to a plan
 
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = ".claude.json"

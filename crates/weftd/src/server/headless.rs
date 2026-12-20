@@ -48,8 +48,11 @@ pub(super) struct Agent {
     signs_at_once: bool,
     /// What its team's file says it runs on, until the person picks.
     picks: Vec<Pick>,
-    /// The person has Weft say yes to what its agents ask to do.
+    /// It was started with Weft saying yes to what it asks to do, as the
+    /// person set it: for as long as that is still set.
     turbo: bool,
+    /// The tool that asks for the person's yes to a plan, never Weft's.
+    plan_ready: Option<String>,
     /// What it said last, and whether what it says next goes on from it.
     said: String,
     goes_on: bool,
@@ -156,6 +159,7 @@ impl Agent {
             signs_at_once: false,
             picks: Vec::new(),
             turbo: false,
+            plan_ready: None,
             said: String::new(),
             goes_on: false,
             goal_going: None,
@@ -548,7 +552,7 @@ impl Session {
         let Some(mut agent) = agent else {
             return Err(no("not_started", "the system gave no randomness for the agent's token"));
         };
-        (agent.picks, agent.turbo) = (picks, project.turbo);
+        agent.picks = picks;
         let pane = agent.pane;
         project.next_pane += 1;
         project.agents.push(agent);
@@ -587,10 +591,11 @@ impl Session {
     /// Run it with no terminal, when its harness trusts the folder.
     fn go(&mut self, at: usize, pane: u32) {
         let Some((h, start, kept)) = self.starting(at, pane) else { return };
-        let tx = self.tx.clone();
+        let (tx, turbo) = (self.tx.clone(), self.projects[at].turbo);
         let Some(a) = self.agent(at, pane) else { return };
         a.run += 1;
-        a.turn = Some(false);
+        (a.turn, a.turbo) = (Some(false), turbo);
+        a.plan_ready = h.headless.as_ref().and_then(|how| how.plan_ready.clone());
         a.hooks = 0;
         a.runs = if !a.works && crate::trust::asks(&h, &a.folder) {
             Runs::Untrusted
@@ -724,13 +729,16 @@ impl Session {
     }
 
     pub(super) fn agent_did(&mut self, at: usize, pane: u32, run: u64, did: Did) {
+        let turbo = self.projects[at].turbo;
         let Some(a) = self.agent(at, pane).filter(|a| a.run == run) else { return };
         match did {
             Did::Said(event) => {
                 let (before, queue) = (a.state(), a.queue.clone());
                 let ready = *event == Event::Ready;
-                if let Event::Asks(ask @ Ask { what: What::Permission { .. }, .. }) = &*event
+                if let Event::Asks(ask @ Ask { what: What::Permission { tool, .. }, .. }) = &*event
                     && a.turbo
+                    && turbo
+                    && a.plan_ready.as_ref() != Some(tool)
                     && let Runs::Headless { process, .. } = &a.runs
                 {
                     return process.answer(ask, &agent::Answer::Allow);

@@ -33,7 +33,8 @@ while read -r line; do
     *'"q1"'*) say allowed; ends "$(cat "turn-$me")" end_turn ;;
     *'"session/prompt"'*XHOLD*) echo "$id" > "turn-$me"; signs ;;
     *'"session/prompt"'*XASK*) echo "$id" > "turn-$me"
-      echo "{\"id\":\"q1\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s$me\",\"toolCall\":{\"title\":\"rm\",\"rawInput\":{}},\"options\":[{\"optionId\":\"y\",\"kind\":\"allow_once\"}]}}" ;;
+      what=rm; case "$line" in *XASKPLAN*) what="the plan" ;; esac
+      echo "{\"id\":\"q1\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s$me\",\"toolCall\":{\"title\":\"$what\",\"rawInput\":{}},\"options\":[{\"optionId\":\"y\",\"kind\":\"allow_once\"}]}}" ;;
     *'"session/prompt"'*)
       case "$line" in *XDIE*) once died && exit ;; esac
       case "$line" in *XFAIL*) once failed && { signs; echo "{\"id\":$id,\"error\":{\"code\":-1,\"message\":\"overloaded\"}}"; continue; } ;; esac
@@ -51,6 +52,7 @@ impl Daemon {
         let d = Self::with_files(TEAM_MD, &["grok"], &["grok"], |_, table| {
             let Some(headless) = table["headless"].as_table_mut() else { return };
             headless.insert("command".into(), toml::Value::Array(Vec::new()));
+            headless.insert("plan_ready".into(), "the plan".into());
         });
         std::fs::write(d.dir.path().join("agent.sh"), APP).unwrap();
         for file in ["lead", "helper"] {
@@ -174,9 +176,19 @@ fn in_turbo_what_an_agent_asks_to_do_is_allowed_at_once() {
     let config = d.dir.path().join("weft/config.toml");
     let text = std::fs::read_to_string(&config).unwrap();
     std::fs::write(&config, format!("turbo = true\n{text}")).unwrap();
-    d.asked("XASK");
+    let (lead, _) = d.asked("XASK");
     assert_eq!(d.step_is("reported")["reply"], "allowed");
     assert_eq!(d.cards("asks_you"), [] as [Value; 0]);
+    // A plan is the person's to approve.
+    d.session(lead as u64, SessionVerb::Prompt { text: "XASKPLAN".into() }).unwrap();
+    d.wait_for("it asks", |d| d.cards("asks_you").len() == 1);
+    d.session(lead as u64, SessionVerb::Cancel).unwrap();
+    d.wait_for("stopped", |d| d.cards("asks_you").is_empty());
+    // Turned off, an agent that runs already asks its person again.
+    let (scope, key) = ("machine".into(), vec!["turbo".into()]);
+    d.call(Call::ConfigSet { scope, key, value: Some(json!(false)) }).unwrap();
+    d.session(lead as u64, SessionVerb::Prompt { text: "XASK".into() }).unwrap();
+    d.wait_for("it asks", |d| d.cards("asks_you").len() == 1);
 }
 
 #[test]

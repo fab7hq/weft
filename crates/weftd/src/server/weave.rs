@@ -1815,8 +1815,8 @@ impl Session {
                 let state = running.items[i].steps[s].state;
                 // One with no terminal says when a message arrived.
                 let unsaid = self.projects[at].agents.iter().any(|a| a.pane == pane);
-                !matches!(state, "failed" | "superseded" | "stopped")
-                    && !(unsaid && unarrived(&running.items[i].steps[s]))
+                let over = matches!(state, "failed" | "superseded" | "stopped");
+                !over && (!unsaid || !unarrived(&running.items[i].steps[s]))
             });
             let mine = lead || running.items.iter().any(|i| i.steps.iter().any(|s| s.pane == pane));
             if failed && lead {
@@ -6040,7 +6040,7 @@ mod tests {
             build: None,
         };
         let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
-        let open = w.told("the item", |v| item_in(&v, &step)["state"] == "open");
+        let open = w.told("the item", |v| item_in(v, &step)["state"] == "open");
         let pane = item_in(&open, &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         assert_eq!(agent(&open, "helper")["state"], "working", "a step at work");
         let prompt = d.prompt_of(&step);
@@ -6050,7 +6050,7 @@ mod tests {
             prompt: Some(prompt.trim_end().into()),
             ..d.hook(pane, "helper-1", "working")
         });
-        let working = w.told("the item at work", |v| item_in(&v, &step)["state"] == "working");
+        let working = w.told("the item at work", |v| item_in(v, &step)["state"] == "working");
         assert_eq!(item_in(&working, &step)["steps"][0]["state"], "delivered");
         assert_eq!(agent(&working, "helper")["panes"], serde_json::json!([pane]));
         assert_eq!(item_in(&working, &step)["steps"][0]["mark"], "working", "its pane stands");
