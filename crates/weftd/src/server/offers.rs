@@ -1,55 +1,36 @@
-//! What sealed work offers: follow up, undo. Each has
-//! one dialog; what an offer types goes into the work's own agent, where the
-//! person can watch it, and Weft runs no Git itself.
+//! Undo, which a rejected Eval offers: one dialog, then one message to the
+//! session whose work it is, where the person can watch it. Weft runs no Git
+//! itself.
 
-use weft_core::work::{Status, UnitOfWork};
+use weft_core::after_seal::{self, Commit};
 
 use super::*;
 
-/// What sealed work is, for an offer on it.
-struct Sealed {
-    unit: UnitOfWork,
-    /// Its Asks, oldest first, as the ledger has them.
-    asks: Vec<weft_core::ledger::Unit>,
-}
-
-impl Sealed {
-    fn root(&self) -> &weft_core::ledger::Unit {
-        &self.asks[0]
-    }
-
-    fn newest(&self) -> &weft_core::ledger::Unit {
-        self.asks.last().expect("a unit has an Ask")
-    }
-}
-
 impl Session {
-    /// An offer on sealed work, named by any of its Asks.
-    pub(super) fn offer(
-        &mut self,
-        asked: (u64, u64),
-        at: usize,
-        unit: Option<&str>,
-        commit: Option<&str>,
-    ) -> Answer {
-        match self.sealed(at, unit, "rejected") {
-            Ok(sealed) => self.undo(asked, at, &sealed, commit),
-            Err(no) => no,
+    /// The session whose rejected work this Eval read, what that work is
+    /// called, and the commits it can go back to.
+    fn rejected(&mut self, at: usize, eval: &str) -> Result<(u32, String, Vec<Commit>), Answer> {
+        let (e, of) = self.eval_of(at, Some(eval))?;
+        let record = self.projects[at].ledger.record();
+        let sealed = record.seals.iter().rev().find(|s| s.eval.as_deref() == Some(e.id.as_str()));
+        if sealed.is_none_or(|s| s.disposition != "rejected") {
+            let why = "this is for work sealed as rejected".to_string();
+            return Err(Answer::No("not_offered", why));
         }
+        let commits = self.commits_of(at, &e.id)?;
+        let session = of.unit.strip_prefix("session:").unwrap_or_default();
+        let mut panes = self.projects[at].agents.iter().map(|a| a.pane);
+        let pane = panes.find(|p| self.unit_here(at, *p).as_deref() == Some(session));
+        let pane = pane.ok_or_else(|| Answer::No("no_pane", "its session is not open".into()))?;
+        Ok((pane, self.unit_title(at, &of.unit), commits))
     }
 
-    /// Undo, as its dialog in the client picked: the work's agent puts the
-    /// code back as it was at `commit`, one of `commits`, by default where
-    /// the work started. Typed at once: the dialog was the confirmation.
-    fn undo(
-        &mut self,
-        asked: (u64, u64),
-        at: usize,
-        sealed: &Sealed,
-        commit: Option<&str>,
-    ) -> Answer {
-        let commits = match self.commits_of(at, sealed) {
-            Ok(commits) => commits,
+    /// Undo, as its dialog in the client picked: the session puts the code
+    /// back as it was at `commit`, one of `commits`, by default where the
+    /// work started. Sent at once: the dialog was the confirmation.
+    pub(super) fn undo(&mut self, at: usize, eval: &str, commit: Option<&str>) -> Answer {
+        let (pane, title, commits) = match self.rejected(at, eval) {
+            Ok(found) => found,
             Err(no) => return no,
         };
         let picked = match commit {
@@ -57,148 +38,37 @@ impl Session {
             Some(id) => commits.iter().find(|c| c.id == id || c.short == id),
         };
         let Some(picked) = picked else {
-            return Answer::No(
-                "no_commit",
-                "that commit is not one this work can go back to".into(),
-            );
+            let why = "that commit is not one this work can go back to";
+            return Answer::No("no_commit", why.into());
         };
-        let pane = match self.pane_of(at, sealed.newest()) {
-            Ok(pane) => pane,
-            Err(no) => return no,
-        };
-        let request = weft_core::after_seal::undo_request(&sealed.root().title, &picked.id);
-        let agent = self.projects[at].slot(pane).map(|s| s.map.harness.clone()).unwrap_or_default();
-        let on = weft_proto::JobOn {
-            work: Some(sealed.unit.root.clone()),
-            pane: Some(pane),
-            harness: Some(agent.clone()),
-            ..Default::default()
-        };
-        let steps = vec![jobs::step("step.typing_request", &[], None)];
-        let job = self.jobs.begin("undo", on, Some(at), Some(asked), steps);
-        let typing = Waiting {
-            id: String::new(),
-            pane,
-            what: String::new(),
-            why: String::new(),
-            payload: request.into_bytes(),
-            how: weft_core::inject::Handoff::Whole,
-            sends: None,
-            stop: None,
-            go: None,
-            hidden: true,
-            job: Some(job),
-        };
-        self.type_it(at, typing, super::typing::Typing::Now);
-        Answer::nothing()
+        self.prompt(at, pane, after_seal::undo_request(&title, &picked.id), false)
     }
 
-    /// The commits Undo offers for rejected work, named by any of its Asks.
-    pub(super) fn commits(&self, at: usize, ask: &str) -> Answer {
-        let sealed = match self.sealed(at, Some(ask), "rejected") {
-            Ok(sealed) => sealed,
-            Err(no) => return no,
-        };
-        match self.commits_of(at, &sealed) {
-            Ok(commits) => Answer::Ok(serde_json::json!({ "commits": commits })),
+    /// The commits Undo offers for the rejected work this Eval read.
+    pub(super) fn commits(&mut self, at: usize, eval: &str) -> Answer {
+        match self.rejected(at, eval) {
+            Ok((.., commits)) => Answer::Ok(serde_json::json!({ "commits": commits })),
             Err(no) => no,
         }
     }
 
-    /// The project's commits from the one the work's first Ask was sent on
-    /// up to now, newest first. Weft only reads them.
-    fn commits_of(
-        &self,
-        at: usize,
-        sealed: &Sealed,
-    ) -> Result<Vec<weft_core::after_seal::Commit>, Answer> {
-        let base = sealed.root().base_commit.as_deref();
-        let Some(base) = base.filter(|b| weft_core::after_seal::is_commit_id(b)) else {
-            let why = "RingFrame recorded no commit for this work's first Ask".to_string();
+    /// The project's commits from the one the work started on up to now,
+    /// newest first. Weft only reads them.
+    fn commits_of(&self, at: usize, eval: &str) -> Result<Vec<Commit>, Answer> {
+        let root = &self.projects[at].root;
+        let base = crate::record::started_on(root, eval);
+        let Some(base) = base.filter(|b| after_seal::is_commit_id(b)) else {
+            let why = "no commit is known for where this work started".to_string();
             return Err(Answer::No("no_commit", why));
         };
-        let root = &self.projects[at].root;
-        let format = format!("--format={}", weft_core::after_seal::LOG_FORMAT);
+        let format = format!("--format={}", after_seal::LOG_FORMAT);
         let read = |args: &[&str]| crate::export::git(root, args);
         let log = read(&["log", "--first-parent", &format, &format!("{base}..HEAD")])
-            .and_then(|later| Ok(later + &read(&["log", "-1", &format, base])?))
+            .and_then(|later| Ok(later + &read(&["log", "-1", &format, &base])?))
             .map_err(|e| Answer::No("no_commit", e))?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
-        Ok(weft_core::after_seal::commits(&log, base, now, crate::turns::zone()))
-    }
-
-    /// A follow-up's words for rejected work: what its Eval found, with that
-    /// Eval, its number and the work's title for the sheet to name.
-    pub(super) fn remedy(&self, at: usize, ask: &str) -> Answer {
-        let sealed = match self.sealed(at, Some(ask), "rejected") {
-            Ok(sealed) => sealed,
-            Err(no) => return no,
-        };
-        let ("remediates", eval) = weft_core::after_seal::follow_up_link(&sealed.unit) else {
-            return Answer::No("not_offered", "no Eval judged this work".into());
-        };
-        let root = &self.projects[at].root;
-        let found = crate::record::eval_view(root, eval)
-            .map(|v| weft_core::after_seal::remedy_lines(&v))
-            .unwrap_or_default();
-        // What the person decided at the Seal, from its receipt, word for word.
-        let receipt = sealed.unit.seals.last().and_then(|id| {
-            let path = root.join(".fab7/rf/seals").join(format!("{id}.json"));
-            serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).ok()?).ok()
-        });
-        let decided = receipt
-            .and_then(|r| r["decisions"].as_array().cloned())
-            .map(|d| weft_core::after_seal::decision_lines(&d))
-            .unwrap_or_default();
-        let n = self.projects[at].ledger.record().evals.iter().find(|e| e.id == eval).map(|e| e.n);
-        Answer::Ok(serde_json::json!({
-            "words": weft_core::after_seal::remedy_words(&found, &decided),
-            "eval": eval,
-            "n": n,
-            "title": sealed.root().title,
-        }))
-    }
-
-    /// The work an Ask is in, when it was sealed as `decided`.
-    fn sealed(&self, at: usize, ask: Option<&str>, decided: &str) -> Result<Sealed, Answer> {
-        let units = self.projects[at].ledger.units();
-        let work = weft_core::work::work(&units, &self.projects[at].ledger.record());
-        let Some(unit) = ask.and_then(|a| work.of_ask(a)) else {
-            return Err(Answer::No("no_unit", "that Ask is not on the board".into()));
-        };
-        if !matches!(&unit.status, Status::Sealed { decision } if decision == decided) {
-            let why = format!("this offer is for work sealed as {decided}");
-            return Err(Answer::No("not_offered", why));
-        }
-        let asks = unit
-            .asks
-            .iter()
-            .filter_map(|id| units.iter().find(|u| &u.ask_id == id).cloned())
-            .collect::<Vec<_>>();
-        if asks.is_empty() {
-            return Err(Answer::No("no_unit", "that work's Asks are not on the board".into()));
-        }
-        Ok(Sealed { unit: unit.clone(), asks })
-    }
-
-    /// The pane of the work's agent: the one running its newest Ask's
-    /// session, else any of its harness.
-    pub(super) fn pane_of(
-        &mut self,
-        at: usize,
-        unit: &weft_core::ledger::Unit,
-    ) -> Result<u32, Answer> {
-        let map: Vec<_> = self.projects[at]
-            .panes
-            .iter_mut()
-            .map(|s| {
-                s.map.running = s.pane.running();
-                s.map.clone()
-            })
-            .collect();
-        crate::turns::owning_pane(&map, unit)
-            .ok_or_else(|| Answer::No("no_pane", format!("no {} pane is open here", unit.harness)))
+        Ok(after_seal::commits(&log, &base, now, crate::turns::zone()))
     }
 }

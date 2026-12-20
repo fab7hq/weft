@@ -261,6 +261,10 @@ impl Staged {
 /// What a call's answer is for, kept until the answer comes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Then {
+    /// What an Eval of `unit` would read, for its dialog.
+    Review {
+        unit: String,
+    },
     /// An agent of `harness` started: show its pane; it resumes `session`
     /// when it names one.
     Started {
@@ -318,37 +322,15 @@ pub enum Then {
         file: String,
         line: String,
     },
-    /// An Eval's dialog staged: its pending id, or why not.
-    Eval,
     /// The person's decisions in the project, as its settings list them.
     Decisions,
     /// The project's files, for the message field's `@`.
     Files,
-    /// RingFrame's practices and rules: every project's, or this project's too.
-    Rules {
-        project: bool,
-    },
-    /// The Rules block a route would get: `<host>|<route>|<task>`.
-    Preview {
-        unit: String,
-    },
-    /// What RingFrame says of a harness: its routes and its limits.
-    Profile {
-        host: String,
-    },
-    /// What the open Ask's sheet offers, for `{"harness", "words", "route"}`
-    /// and the agent's pane it goes to, if it runs.
-    AskSheet {
-        query: String,
-        pane: Option<u32>,
-    },
-    /// A follow-up's words for rejected work, from what its Eval found.
-    Remedy {
-        unit: String,
-    },
+    /// What judges must not do, as RingFrame says it.
+    Rules,
     /// The commits Undo offers for rejected work.
     Commits {
-        unit: String,
+        eval: String,
     },
     /// The questions an Eval left for its Seal.
     Questions {
@@ -379,17 +361,10 @@ pub enum Then {
 }
 
 impl Then {
-    /// What Settings asks RingFrame, and the open Ask's sheet: asked again
+    /// What Settings asks RingFrame: asked again
     /// each time they open, so a refusal of them is forgotten then.
     pub fn is_settings(&self) -> bool {
-        matches!(
-            self,
-            Then::Rules { .. }
-                | Then::Preview { .. }
-                | Then::Profile { .. }
-                | Then::AskSheet { .. }
-                | Then::Decisions
-        )
+        matches!(self, Then::Rules | Then::Decisions)
     }
 
     /// A read whose answer is kept in [`ProjectClient::read`], or its
@@ -418,7 +393,6 @@ pub enum Doing {
     Opening,
     Sealing,
     Sending,
-    Asking,
     Stopping,
     Undoing,
     Saving,
@@ -432,7 +406,6 @@ impl Doing {
             Doing::Opening => "wait.opening_eval",
             Doing::Sealing => "wait.sealing",
             Doing::Sending => "wait.sending",
-            Doing::Asking => "wait.asking",
             Doing::Stopping => "wait.stopping_eval",
             Doing::Undoing => "wait.undoing",
             Doing::Saving => "wait.saving",
@@ -445,7 +418,6 @@ impl Doing {
             Doing::Opening => Some("eval_open"),
             Doing::Sealing => Some("seal"),
             Doing::Sending => Some("send"),
-            Doing::Asking => Some("ask"),
             Doing::Undoing => Some("undo"),
             Doing::Preparing | Doing::Stopping | Doing::Saving => None,
         }
@@ -454,7 +426,6 @@ impl Doing {
     /// What its work's row says while it works, when its row says so.
     pub fn row(self) -> Option<&'static str> {
         match self {
-            Doing::Opening => Some(weft_core::words::word("wait.row_opening_eval")),
             Doing::Sealing => Some(weft_core::words::word("wait.row_sealing")),
             _ => None,
         }
@@ -943,6 +914,17 @@ impl ProjectClient {
         self.view(pane)?.session.as_ref()
     }
 
+    /// Whether an Eval of this unit opens, asked for here or anywhere.
+    pub fn opens_eval(&self, unit: Option<&str>) -> bool {
+        let asked = |then: &Then| {
+            matches!(then, Then::Working(w)
+                if w.doing == Doing::Opening && w.work.as_deref() == unit)
+        };
+        let opens = |j: &weft_proto::Job| j.kind == "eval_open" && j.on.work.as_deref() == unit;
+        unit.is_some()
+            && (self.owed_calls().any(|(_, then, _)| asked(then)) || self.job(opens).is_some())
+    }
+
     /// Something for the agent in this pane, which runs with no terminal.
     pub fn session_act(&mut self, pane: u32, verb: weft_proto::SessionVerb) -> Result<u64> {
         self.tell(Call::Session { pane, verb }, Then::Refusal)
@@ -1282,22 +1264,12 @@ impl ProjectClient {
         self.jobs.iter().any(crate::waiting::Progress::running)
     }
 
-    /// What the work `root`'s row says while something is done to it: its
-    /// Eval opening, or its Seal, here or from anywhere; at work while its
-    /// agent marks data and output before the Eval opens.
+    /// What the work `root`'s row says while something is done to it, here or
+    /// from anywhere.
     pub fn row_doing(&self, root: &str) -> Option<&'static str> {
-        let job = self.job(|j| {
-            j.on.work.as_deref() == Some(root) && matches!(j.kind.as_str(), "eval_open" | "seal")
-        });
-        if job.is_some_and(|p| p.job.kind == "eval_open" && p.marking()) {
-            return Some(weft_core::words::word("turn.working"));
-        }
-        let on = job.and_then(|p| match p.job.kind.as_str() {
-            "eval_open" => Doing::Opening.row(),
-            _ => Doing::Sealing.row(),
-        });
-        if on.is_some() {
-            return on;
+        let sealing = |j: &weft_proto::Job| j.kind == "seal" && j.on.work.as_deref() == Some(root);
+        if self.job(sealing).is_some() {
+            return Doing::Sealing.row();
         }
         self.owed.values().find_map(|(t, _)| match t {
             Then::Working(w) if w.work.as_deref() == Some(root) => w.doing.row(),
@@ -1440,12 +1412,7 @@ impl ProjectClient {
             Event::Config { config } => {
                 self.config = Some(config);
                 // What RingFrame said of the rules may no longer hold.
-                self.read.retain(|then, _| {
-                    !matches!(
-                        then,
-                        Then::Rules { .. } | Then::Preview { .. } | Then::Profile { .. }
-                    )
-                });
+                self.read.retain(|then, _| *then != Then::Rules);
                 self.refused.retain(|then, _| !then.is_settings());
             }
             Event::StartAtLogin { on } => self.start_at_login = on,
@@ -1656,44 +1623,6 @@ impl ProjectClient {
         self.tell(Call::Weave { pane: None, token: None, session: None, verb }, then)
     }
 
-    /// Eval the work `unit` names, read by `start` when the person picked a
-    /// harness in its dialog; the answer names the dialog staged.
-    pub fn eval(&mut self, unit: &str, pane: Option<u32>, start: Option<&str>) -> Result<u64> {
-        self.unrecorded = None;
-        let call = Call::Act {
-            act: "eval".into(),
-            unit: Some(unit.to_string()),
-            pane,
-            text: None,
-            eval: None,
-            start: start.map(str::to_string),
-            draft: None,
-        };
-        self.tell(call, Then::Eval)
-    }
-
-    /// Ask, or follow up, with what the person kept of the sheet's draft.
-    pub fn ask(
-        &mut self,
-        act: &str,
-        unit: Option<&str>,
-        (pane, start): (Option<u32>, Option<&str>),
-        text: &str,
-        draft: Option<weft_core::ask::Draft>,
-    ) -> Result<u64> {
-        self.unrecorded = None;
-        let call = Call::Act {
-            act: act.to_string(),
-            unit: unit.map(str::to_string),
-            pane,
-            text: Some(text.to_string()),
-            eval: None,
-            start: start.map(str::to_string),
-            draft,
-        };
-        self.tell(call, Then::Refusal)
-    }
-
     /// Seal the work an Eval judged, as decided in the Seal's dialog, with
     /// the person's answers to the Eval's questions, when it asked any.
     pub fn seal(
@@ -1783,14 +1712,9 @@ impl ProjectClient {
         self.tell(call, then).map(|_| ())
     }
 
-    pub fn resolve(&mut self, pending: &str, yes: bool, mark: bool) -> Result<u64> {
-        let call = Call::Resolve { pending: pending.to_string(), yes, mark };
+    pub fn resolve(&mut self, pending: &str, yes: bool) -> Result<u64> {
+        let call = Call::Resolve { pending: pending.to_string(), yes, mark: false };
         self.tell(call, Then::Refusal)
-    }
-
-    /// Drop the Eval of `work` held while its agent marks data and output.
-    pub fn eval_cancel(&mut self, work: &str) -> Result<u64> {
-        self.tell(Call::EvalCancel { work: work.to_string() }, Then::Refusal)
     }
 
     pub fn setup(&mut self, act: &str, harness: &str, path: &str) -> Result<()> {
@@ -1957,22 +1881,17 @@ mod tests {
         c.take_opened(&serde_json::json!({"jobs": [job("job_1", "eval_open", "ask_1", 18_000)]}));
         let first = c.jobs[0].since;
         assert!(first.elapsed() >= Duration::from_secs(18), "begun 18 s ago");
-        assert_eq!(c.row_doing("ask_1"), Some(weft_core::words::word("wait.row_opening_eval")));
+        assert!(c.opens_eval(Some("ask_1")));
         c.take(Line::Event(Event::Progress { job: job("job_1", "eval_open", "ask_1", 19_000) }));
         c.take(Line::Event(Event::Progress { job: job("job_2", "seal", "ask_3", 500) }));
         assert_eq!(c.jobs.len(), 2);
         assert_eq!(c.jobs[0].since, first, "the same job keeps its time");
         assert_eq!(c.row_doing("ask_3"), Some(weft_core::words::word("wait.row_sealing")));
-        // While its agent marks data and output, the work is at work.
-        let mut marking = job("job_1", "eval_open", "ask_1", 19_500);
-        marking.steps[0].key = "step.marking".into();
-        c.take(Line::Event(Event::Progress { job: marking }));
-        assert_eq!(c.row_doing("ask_1"), Some(weft_core::words::word("turn.working")));
-        // Ended well: it goes, and its row says nothing more.
+        // Ended well: it goes.
         let mut done = job("job_1", "eval_open", "ask_1", 20_000);
         done.end = Some(weft_proto::JobEnd { ok: true, why: None });
         c.take(Line::Event(Event::Progress { job: done }));
-        assert!(c.row_doing("ask_1").is_none());
+        assert!(!c.opens_eval(Some("ask_1")));
         assert!(c.jobs_failed.is_empty());
     }
 
@@ -1989,7 +1908,7 @@ mod tests {
         c.take(Line::Event(Event::Progress { job: failed }));
         assert_eq!(c.jobs_failed.len(), 1, "said once");
         assert!(c.job_failed(|j| j.kind == "eval_open").is_some());
-        assert!(c.row_doing("ask_1").is_none(), "it no longer runs");
+        assert!(!c.opens_eval(Some("ask_1")), "it no longer runs");
         // Opened again: the new job takes the failed one's place.
         c.take(Line::Event(Event::Progress { job: job("job_2", "eval_open", "ask_1", 400) }));
         assert!(c.job_failed(|j| j.kind == "eval_open").is_none());

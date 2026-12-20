@@ -6,10 +6,10 @@ use serde_json::{Value, json};
 use weft_core::skip::NotRead;
 use weft_proto::{Call, Event};
 
-use super::tests::{Wire, pumped, sample_app, wired_app};
-use super::waiting_tests::{act_call, call_of, weft};
+use super::tests::{pumped, wired_app};
+use super::waiting_tests::{call_of, weft};
 use super::*;
-use crate::action::{Answer, BarAct, SheetAct, TreeAct};
+use crate::action::{SheetAct, TreeAct};
 use crate::gpui::Element;
 
 const EVIDENCE: &str = "research/papers/to-err-is-agentic/evidence/";
@@ -63,175 +63,6 @@ fn drawn(screen: &Element) {
             assert!(k != "border-radius" || radii.contains(v), "{:?} rounds by {v}", el.layer_name);
         }
     }
-}
-
-/// The Eval dialog of `ask_1`, staged as `id` with `reads`.
-fn dialog(app: &mut WeftDesktopApp, wire: &mut Wire, id: &str, reads: Value) {
-    app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_1".into() });
-    app.dispatch(BarAct::Eval);
-    let call = act_call(wire, "eval");
-    said_again(wire, id, reads);
-    wire.answer(call, json!({ "pending": id }));
-    pumped(app, |a| a.clients[0].waiting.iter().any(|w| w.id == id));
-}
-
-/// The daemon says the dialog `id` again, with `reads`.
-fn said_again(wire: &mut Wire, id: &str, reads: Value) {
-    wire.event(Event::Pending {
-        id: id.into(),
-        pane: u32::MAX,
-        what: words::word("dialog.eval.title").into(),
-        why: "weft 0.7 updates · 3 Asks\nantigravity reads the whole change.".into(),
-        payload: serde_json::to_vec(&json!({ "reads": reads })).unwrap(),
-        go: Some(weft_proto::Go { word: "act.eval".into(), warn: false }),
-    });
-}
-
-fn bar(app: &WeftDesktopApp) -> Element {
-    app.render().find_layer("Cancel / Send bar").expect("the dialog").clone()
-}
-
-/// Under Reads, what to check before it reads: each finding with its exact
-/// line and one button; a nested repository a muted line with none. Its
-/// line written, the daemon says the dialog again under the same id: it
-/// shows once, the row in teal, and Reads counts fewer files.
-#[test]
-fn the_eval_dialog_lists_its_findings_and_a_line_written_turns_its_row_teal() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let reads = |files: u64, findings: Vec<Value>, before: Option<u64>| {
-        let mut r = json!({"since": "ask", "when": "2026-11-08T09:12:00Z", "commits": 52,
-                           "files": files, "skipped": {}, "large": false, "findings": findings});
-        if let Some(b) = before {
-            r["files_before"] = json!(b);
-        }
-        r
-    };
-    dialog(
-        &mut app,
-        &mut wire,
-        "p1",
-        reads(14_181, vec![output(false), evidence(), homepage()], None),
-    );
-    let b = bar(&app);
-    drawn(&b);
-    let check = b.find_layer("check before").expect("Check before it reads").clone();
-    let head = check.all_text();
-    assert!(head.starts_with(words::word("skip.check_before")), "{head}");
-    assert_eq!(check.find_layer("findings left").unwrap().all_text(), "2 of 2 left");
-    let row = check.find_layer("finding output/").unwrap();
-    assert_eq!(
-        row.find_layer("finding said").unwrap().all_text(),
-        "output/ — 329 files Git does not track"
-    );
-    assert_eq!(row.find_layer("line").unwrap().all_text(), "/output/");
-    assert!(row.find_layer("btn Add to .gitignore").is_some());
-    let row = check.find_layer(&format!("finding {EVIDENCE}")).unwrap();
-    assert!(row.all_text().contains("13,708 data files (json)"), "{}", row.all_text());
-    assert!(row.all_text().contains("research/papers/*/evidence/** linguist-generated=true"));
-    assert!(row.find_layer("btn Mark as generated").is_some());
-    let nested = check.find_layer("finding homepage/").unwrap();
-    assert_eq!(
-        nested.all_text(),
-        "○ homepage/ is its own repository: 12 changed files there are not part of this Eval"
-    );
-    assert_eq!(style(nested.find_layer("mark").unwrap(), "color"), Some(palette::DIM));
-    assert!(every(nested).iter().all(|e| e.action.is_none()), "no button");
-    assert_eq!(b.find_layer("reads counts").unwrap().all_text(), "52 commits · 14,181 files");
-
-    // Its button writes its line; while it does, the row breathes in its place.
-    let add =
-        SheetAct::SkipAdd { project: weft(), file: ".gitignore".into(), line: "/output/".into() };
-    assert!(b.find_action(&add.clone().into()).is_some());
-    app.dispatch(add.clone());
-    let (id, call) = call_of(&mut wire, |c| matches!(c, Call::SkipAdd { .. }));
-    assert_eq!(call, Call::SkipAdd { file: ".gitignore".into(), line: "/output/".into() });
-    app.dispatch(add);
-    let row = bar(&app).find_layer("finding output/").unwrap().clone();
-    assert!(
-        row.find_layer("writing").is_some() && row.find_layer("btn Add to .gitignore").is_none()
-    );
-
-    // The daemon says the dialog again, under the same id, and answers.
-    let after = vec![output(true), evidence(), homepage()];
-    said_again(&mut wire, "p1", reads(13_852, after, Some(14_181)));
-    wire.answer(id, json!({"findings": [evidence()]}));
-    pumped(&mut app, |a| a.clients[0].skip.len() == 1);
-    assert!(wire.calls().iter().all(|(_, c)| !matches!(c, Call::SkipAdd { .. })), "written once");
-    assert_eq!(app.clients[0].waiting.len(), 1, "the dialog said again replaces itself");
-    let b = bar(&app);
-    let dialogs = every(&app.render())
-        .iter()
-        .filter(|e| e.layer_name.as_deref() == Some("check before"))
-        .count();
-    assert_eq!(dialogs, 1);
-    let added = b.find_layer("finding output/ added").expect("its row, written");
-    assert_eq!(
-        added.find_layer("finding said").unwrap().all_text(),
-        "Added to .gitignore · output/ — 329 files are no longer read"
-    );
-    let mark = added.find_layer("mark").unwrap();
-    assert_eq!((mark.all_text().as_str(), style(mark, "color")), ("✓", Some(palette::TEAL)));
-    assert!(every(added).iter().all(|e| e.action.is_none()), "no button once written");
-    let said = added.find_layer("finding said").unwrap();
-    assert!(said.runs.iter().any(|(r, run)| r.start == 0 && run.color == Some(palette::TEAL)));
-    assert_eq!(b.find_layer("findings left").unwrap().all_text(), "1 of 2 left");
-    let counts = b.find_layer("reads counts").unwrap();
-    assert_eq!(counts.all_text(), "52 commits · 14,181 13,852 files");
-    let struck = &counts.runs[0];
-    assert!(struck.1.strike && &counts.text.as_ref().unwrap()[struck.0.clone()] == "14,181");
-
-    // A line refused says why, under the findings.
-    let mark_it = SheetAct::SkipAdd {
-        project: weft(),
-        file: ".gitattributes".into(),
-        line: "research/papers/*/evidence/** linguist-generated=true".into(),
-    };
-    app.dispatch(mark_it);
-    let (id, _) = call_of(&mut wire, |c| matches!(c, Call::SkipAdd { .. }));
-    wire.refuse_as(id, "refused", ".gitattributes is not writable");
-    pumped(&mut app, |a| a.clients[0].skip_refused.is_some());
-    let refused = bar(&app).find_layer("skip refused").expect("why").all_text();
-    assert_eq!(refused, ".gitattributes is not writable");
-    app.dispatch(BarAct::Resolve { project: weft(), pending: "p1".into(), answer: Answer::No });
-}
-
-/// A dialog that found nothing to skip says nothing of it; any number of
-/// findings scroll in their box, and a long path or line ends in an
-/// ellipsis rather than running past it.
-#[test]
-fn the_eval_dialog_survives_no_findings_and_many_and_long_ones() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let r = json!({"since": "ask", "when": "2026-11-08T09:12:00Z", "commits": 1, "files": 2,
-                   "skipped": {}, "large": false, "findings": []});
-    dialog(&mut app, &mut wire, "p1", r);
-    assert!(bar(&app).find_layer("check before").is_none());
-    app.dispatch(BarAct::Resolve { project: weft(), pending: "p1".into(), answer: Answer::No });
-    wire.event(Event::Resolved { id: "p1".into(), yes: false });
-    pumped(&mut app, |a| a.clients[0].waiting.is_empty());
-
-    let long = format!("{}/", "a-folder-with-a-long-name".repeat(12));
-    let many: Vec<Value> = (0..60)
-        .map(|i| {
-            json!({"kind": "large_text", "path": format!("{long}{i}.csv"), "files": 1,
-                   "bytes": 48_000_000,
-                   "fix": {"file": ".gitattributes",
-                           "line": format!("{long}{i}.csv linguist-generated=true")}})
-        })
-        .collect();
-    let r = json!({"since": "ask", "when": "2026-11-08T09:12:00Z", "commits": 1, "files": 2,
-                   "skipped": {}, "large": false, "findings": many});
-    dialog(&mut app, &mut wire, "p2", r);
-    let b = bar(&app);
-    drawn(&b);
-    let list = b.find_layer("findings").unwrap();
-    assert_eq!(list.children.len(), 60);
-    assert_eq!(style(list, "overflow-y"), Some("auto"));
-    assert!(style(list, "max-height").is_some());
-    let row = &list.children[0];
-    assert!(row.all_text().contains("48 MB of text"), "{}", row.all_text());
-    assert!(cut(row.find_layer("finding said").unwrap()));
-    assert!(cut(row.find_layer("line").unwrap()));
-    assert_eq!(b.find_layer("findings left").unwrap().all_text(), "60 of 60 left");
 }
 
 /// A project's settings list the files an Eval should skip, each with its
@@ -321,7 +152,8 @@ fn a_projects_settings_list_the_files_to_skip_and_check_again() {
 /// says nothing of it.
 #[test]
 fn an_evals_details_say_what_it_did_not_read_by_kind_and_folder() {
-    let (_tmp, mut app) = sample_app(false);
+    let (_tmp, mut app, mut wire) = wired_app();
+    super::tests::open_view(&mut app, &mut wire, &super::tests::an_eval_view());
     let group = |kind: &str, folder: &str, files: usize| NotRead {
         kind: kind.into(),
         folder: folder.into(),
@@ -339,10 +171,9 @@ fn an_evals_details_say_what_it_did_not_read_by_kind_and_folder() {
         group("vendored", "third_party/", 4),
         group("vendored", "vendor/", 2),
     ];
-    app.dispatch(TreeAct::SelectEval { project: weft(), eval: "evl_3".into() });
-    let sheet = app.render().find_layer("sheet EvalDetail").unwrap().clone();
-    drawn(&sheet);
+    let sheet = app.render().find_layer("sheet EvalView").unwrap().clone();
     let section = sheet.find_layer("not read").expect("Not read");
+    drawn(section);
     assert_eq!(
         section.find_layer("not read head").unwrap().all_text(),
         "Not read · 13,735 files counted"
@@ -367,7 +198,7 @@ fn an_evals_details_say_what_it_did_not_read_by_kind_and_folder() {
     // One file.
     let e = app.clients[0].work.record.evals.iter_mut().find(|e| e.id == "evl_3").unwrap();
     e.not_read = vec![group("lock", "Cargo.lock", 1)];
-    let sheet = app.render().find_layer("sheet EvalDetail").unwrap().clone();
+    let sheet = app.render().find_layer("sheet EvalView").unwrap().clone();
     let head = sheet.find_layer("not read head").unwrap().all_text();
     assert_eq!(
         head,

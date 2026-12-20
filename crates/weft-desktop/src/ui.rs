@@ -6,6 +6,7 @@ use weft_core::words;
 
 use crate::action::{Action, SheetAct};
 use crate::gpui::{Element, div, palette};
+use crate::icons::{Icon, icon};
 
 /// What a button is for, which says how it looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +57,21 @@ pub fn button(
         .font_size(font)
         .color(text)
         .text(label)
+}
+
+/// A sign alone, 34 px square, with nothing around it: ✕, the pencil. `says`
+/// is what it does, for who hears it.
+pub fn icon_only(layer: impl Into<String>, which: Icon, says: &str) -> Element {
+    div()
+        .layer(layer)
+        .aria_label(says)
+        .w(34)
+        .h(34)
+        .shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .child(icon(which, palette::MUTED))
 }
 
 /// A sheet's Close.
@@ -149,6 +165,68 @@ pub fn row_list(rows: Vec<Element>) -> Element {
 /// One row of a list.
 pub fn list_row() -> Element {
     div().self_stretch().flex_row().gap(10).pad(10, 14).items_center()
+}
+
+/// One choice of a list that opens over what it is for.
+#[derive(Debug, Clone)]
+pub struct PickRow {
+    pub name: String,
+    /// What is faint at its right: `this session’s`.
+    pub note: String,
+    pub picked: bool,
+    /// None for one that can't be picked.
+    pub act: Option<Action>,
+}
+
+/// A list of choices, the one picked in view: its head, when it has one.
+pub fn pick_list(head: Option<String>, wide: u32, rows: Vec<PickRow>) -> Element {
+    let at = rows.iter().position(|r| r.picked);
+    let skip = usize::from(head.is_some());
+    let head = head.map(|h| {
+        div()
+            .shrink_0()
+            .pad(8, 12)
+            .font_mono()
+            .font_size(11)
+            .font_weight(600)
+            .color(palette::DIM)
+            .text(h.to_uppercase())
+    });
+    let rows = rows.into_iter().map(|r| {
+        let mut row = div()
+            .layer(format!("pick {}", r.name))
+            .self_stretch()
+            .shrink_0()
+            .flex_row()
+            .items_center()
+            .gap(8)
+            .pad(8, 12)
+            .font_size(14)
+            .child(div().flex_1().text(r.name));
+        if !r.note.is_empty() {
+            row = row.child(div().shrink_0().font_size(12).color(palette::MUTED).text(r.note));
+        }
+        if r.picked {
+            let tick = div().shrink_0().color(palette::BLUE_BORDER).text("✓");
+            row = row.bg(palette::SELECTED_BG).color(palette::BLUE_BORDER).child(tick);
+        }
+        match r.act {
+            Some(act) => row.on_click(act),
+            None => row.style("opacity", "0.45"),
+        }
+    });
+    div()
+        .layer("pick list")
+        .w(wide)
+        .flex_col()
+        .bg(palette::SURFACE)
+        .border(palette::BLUE_BORDER)
+        .panel_corners()
+        .style("max-height", "320px")
+        .style("overflow-y", "auto")
+        .shows(at.map_or(0, |at| at + skip))
+        .children(head)
+        .children(rows)
 }
 
 /// The colour of a mark: ✓ teal, ✗ red, anything else amber.

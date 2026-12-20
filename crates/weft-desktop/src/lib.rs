@@ -6,6 +6,7 @@ pub mod bottom_bar;
 pub mod daemon;
 pub mod decisions_view;
 pub mod earlier;
+pub mod eval_dialog;
 pub mod file_pick;
 pub mod files;
 pub mod fonts;

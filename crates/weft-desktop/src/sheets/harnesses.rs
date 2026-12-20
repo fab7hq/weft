@@ -5,14 +5,12 @@
 //! in place: its version and the one Weft was verified with, where its
 //! program is, how Weft asks it, and its own rules.
 
-use serde_json::Value;
 use weft_core::onboarding::{Next, State};
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
 use super::settings::{group, line_row, link};
 use crate::action::SheetAct;
-use crate::daemon::Then;
 use crate::gpui::{Element, div, palette};
 use crate::ui::{Size, Tone, button};
 
@@ -158,7 +156,7 @@ pub(super) fn render(props: &SheetProps) -> Element {
         }
         body = body.child(row).children(failed(props, &h.name, state.as_ref()));
         if open {
-            body = body.child(detail(props, &h.name, state.as_ref()));
+            body = body.child(detail(&h.name, state.as_ref()));
         }
     }
     body
@@ -227,92 +225,19 @@ fn failed(props: &SheetProps, name: &str, state: Option<&State>) -> Option<Eleme
     }
 }
 
-/// An agent app opened: where its program is, how Weft asks it, and its own
-/// rules.
-fn detail(props: &SheetProps, host: &str, state: Option<&State>) -> Element {
+/// An agent app opened: where its program is.
+fn detail(host: &str, state: Option<&State>) -> Element {
     let found = !matches!(state, Some(State::NotFound));
-    div()
-        .layer("harness detail")
-        .self_stretch()
-        .flex_col()
-        .style("padding-left", "22px")
-        .child(
-            line_row(
-                "harness program",
-                word("desktop.harness.program"),
-                Some(word(if found {
-                    "desktop.harness.found"
-                } else {
-                    "desktop.harness.not_found"
-                })),
-            )
-            .child(link(
-                "harness find",
-                SheetAct::Locate(host.to_string()),
-                word("desktop.updates.locate"),
-            )),
+    div().layer("harness detail").self_stretch().flex_col().style("padding-left", "22px").child(
+        line_row(
+            "harness program",
+            word("desktop.harness.program"),
+            Some(word(if found { "desktop.harness.found" } else { "desktop.harness.not_found" })),
         )
-        .child(group(word("settings.apps.asks"), true, None))
-        .child(asks(props, host))
-        .child(group(word("settings.apps.rules"), true, None))
-        .child(its_rules(props, host))
-}
-
-/// How Weft asks it, as its profile says: each mode, what it does in a line
-/// for people, and its limit when it has one.
-fn asks(props: &SheetProps, host: &str) -> Element {
-    let then = Then::Profile { host: host.to_string() };
-    let profile = props.links().find_map(|c| c.read.get(&then));
-    let Some(p) = profile else {
-        let refused = props.links().find_map(|c| c.refused.get(&then));
-        return super::ringframe::unanswered(refused, then.clone());
-    };
-    let mut rows = div().self_stretch().flex_col();
-    for cap in p["capabilities"].as_array().into_iter().flatten() {
-        let id = cap["id"].as_str().unwrap_or_default();
-        let limit = cap["max_prompt_chars"]
-            .as_u64()
-            .map(|n| fill("desktop.harness.limit", &[("n", &n.to_string())]));
-        let said = [cap["purpose"].as_str().map(str::to_string), limit]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let name = weft_core::words::WORDS
-            .iter()
-            .find(|(k, _)| *k == format!("desktop.harness.{id}"))
-            .map_or(id, |(_, w)| *w);
-        rows = rows.child(
-            div()
-                .layer(format!("sends {id}"))
-                .self_stretch()
-                .flex_row()
-                .gap(12)
-                .pad(9, 0)
-                .items_center()
-                .border_bottom(palette::LINE)
-                .child(div().w(110).font_size(14).text(name.to_string()))
-                .child(div().flex_1().font_size(12).color(palette::MUTED).text(said)),
-        );
-    }
-    rows
-}
-
-/// Its own rules, from RingFrame's catalog for it, each as Rules shows one.
-fn its_rules(props: &SheetProps, host: &str) -> Element {
-    let then = Then::Rules { project: false };
-    let Some(rules) = props.links().find_map(|c| c.read.get(&then)) else {
-        let refused = props.links().find_map(|c| c.refused.get(&then));
-        return super::ringframe::unanswered(refused, then.clone());
-    };
-    let catalog = rules["catalogs"]
-        .as_array()
-        .and_then(|cs| cs.iter().find(|c| c["catalog"] == host))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let mut rows = div().self_stretch().flex_col();
-    for e in catalog["entries"].as_array().into_iter().flatten() {
-        rows = rows.child(super::ringframe::rule(props, host, e));
-    }
-    rows
+        .child(link(
+            "harness find",
+            SheetAct::Locate(host.to_string()),
+            word("desktop.updates.locate"),
+        )),
+    )
 }

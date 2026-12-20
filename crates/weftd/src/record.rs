@@ -27,6 +27,26 @@ fn json_at(path: &Path) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
+/// How many things a completed Eval has to look at, and how many no reading
+/// could tell, as its page lists them.
+pub fn listed(rf: &Path, eval_id: &str) -> Option<(usize, usize)> {
+    if !plain(eval_id) {
+        return None;
+    }
+    let record = json_at(&rf.join("evals").join(eval_id).join("record.json"))?;
+    let view = weft_core::eval_view::EvalView::of_record(eval_id, &record);
+    Some((view.to_look_at(), view.unchecked()))
+}
+
+/// The commit the work an Eval read started on.
+pub fn started_on(project_root: &Path, eval_id: &str) -> Option<String> {
+    if !plain(eval_id) {
+        return None;
+    }
+    let brief = project_root.join(".fab7/rf/evals").join(eval_id).join("brief.json");
+    json_at(&brief)?["unit"]["start"]["commit"].as_str().map(String::from)
+}
+
 /// The Eval view of one Eval, from RingFrame's files as they are now: its
 /// record once it has closed, else what its readers have handed in so far.
 pub fn eval_view(project_root: &Path, eval_id: &str) -> Option<weft_core::eval_view::EvalView> {

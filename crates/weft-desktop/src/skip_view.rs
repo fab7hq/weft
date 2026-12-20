@@ -1,24 +1,15 @@
-//! Files an Eval should skip, as the Eval dialog and a project's settings
-//! show them, each with the line that keeps it out; and what an Eval
-//! counted and did not read, in its Details.
+//! Files an Eval should skip, as a project's settings show them, each with
+//! the line that keeps it out; and what an Eval counted and did not read, on
+//! its page.
 
 use std::path::Path;
 
-use serde_json::Value;
 use weft_core::skip::{Finding, NotRead};
 use weft_core::words::{count, fill, word};
 
 use crate::action::SheetAct;
 use crate::daemon::{ProjectClient, Then};
 use crate::gpui::{Element, Run, div, palette, rich};
-
-/// Where findings are shown: in the Eval dialog's box, or in a project's
-/// settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Place {
-    Dialog,
-    Settings,
-}
 
 /// The file of a line that keeps a folder out of Git altogether.
 const IGNORE: &str = ".gitignore";
@@ -67,48 +58,20 @@ pub fn button_said(file: &str) -> &'static str {
     word(if file == IGNORE { "skip.add_ignore" } else { "skip.mark_generated" })
 }
 
-/// What its row says once its line is written.
-pub fn added_said(file: &str) -> &'static str {
-    word(if file == IGNORE { "skip.added_ignore" } else { "skip.added_generated" })
-}
-
 /// One finding: its mark, its path and what it holds, the line that keeps
-/// it out, and the button that writes it; once written, said in teal. A
+/// it out, and the button that writes it. A
 /// nested repository is a muted line with no button.
-fn finding_row(project: &Path, f: &Finding, place: Place, writing: bool) -> Element {
-    let (font, line_height, pad) = match place {
-        Place::Dialog => (13, "19px", (9, 14)),
-        Place::Settings => (14, "20px", (11, 0)),
-    };
+fn finding_row(project: &Path, f: &Finding, writing: bool) -> Element {
     let nested = f.kind == "sub_repo";
     let mark = div().layer("mark").w(14).shrink_0().style("text-align", "center").font_mono();
-    let mark = if f.added {
-        mark.font_size(14).font_weight(700).color(palette::TEAL).text("✓")
-    } else if nested {
+    let mark = if nested {
         mark.font_size(11).color(palette::DIM).text("○")
     } else {
         mark.font_size(11).color(palette::AMBER).text("■")
     };
     let mono = |colour| Run { mono: true, color: Some(colour), ..Run::default() };
     let muted = Run { color: Some(palette::MUTED), ..Run::default() };
-    let (text, runs) = if f.added {
-        let label = added_said(f.fix.as_ref().map_or("", |x| x.file.as_str()));
-        let gone = match f.files {
-            1 => word("skip.no_longer_read_one").to_string(),
-            n => fill("skip.no_longer_read", &[("n", &count(n))]),
-        };
-        let at = label.len() + 3;
-        let text = format!("{label} · {} — {gone}", f.path);
-        let teal = Run { bold: true, color: Some(palette::TEAL), ..Run::default() };
-        let path = at..at + f.path.len();
-        let runs = vec![
-            (0..label.len(), teal),
-            (label.len()..at, muted.clone()),
-            (path.clone(), mono(palette::MUTED)),
-            (path.end..text.len(), muted),
-        ];
-        (text, runs)
-    } else if nested {
+    let (text, runs) = if nested {
         let text = format!("{} {}", f.path, what(f));
         let dim = Run { color: Some(palette::DIM), ..Run::default() };
         (text.clone(), vec![(0..f.path.len(), mono(palette::DIM)), (f.path.len()..text.len(), dim)])
@@ -140,9 +103,8 @@ fn finding_row(project: &Path, f: &Finding, place: Place, writing: bool) -> Elem
                     .text(fix.line.clone()),
             ))
     });
-    let gap = if place == Place::Dialog { 3 } else { 4 };
-    let body = div().flex_1().flex_col().gap(gap).child(said).children(line);
-    let act = f.fix.as_ref().filter(|_| !f.added && !nested).map(|fix| {
+    let body = div().flex_1().flex_col().gap(4).child(said).children(line);
+    let act = f.fix.as_ref().filter(|_| !nested).map(|fix| {
         if writing {
             return div()
                 .layer("writing")
@@ -174,18 +136,14 @@ fn finding_row(project: &Path, f: &Finding, place: Place, writing: bool) -> Elem
             .text(said)
     });
     div()
-        .layer(if f.added {
-            format!("finding {} added", f.path)
-        } else {
-            format!("finding {}", f.path)
-        })
+        .layer(format!("finding {}", f.path))
         .self_stretch()
         .flex_row()
         .gap(12)
         .items_center()
-        .pad(pad.0, pad.1)
-        .font_size(font)
-        .style("line-height", line_height)
+        .pad(11, 0)
+        .font_size(14)
+        .style("line-height", "20px")
         .child(mark)
         .child(body)
         .children(act)
@@ -201,52 +159,6 @@ fn writing(client: Option<&ProjectClient>, f: &Finding) -> bool {
 fn refused(client: Option<&ProjectClient>) -> Option<Element> {
     let why = client?.skip_refused.clone()?;
     Some(div().layer("skip refused").self_stretch().font_size(13).color(palette::AMBER).text(why))
-}
-
-/// The Eval dialog's "Check before it reads": the findings in its work's
-/// range, those added first and said in teal, and how many of those a line
-/// fixes are left. None when it found nothing.
-pub fn dialog(client: &ProjectClient, reads: &Value) -> Option<Element> {
-    let findings: Vec<Finding> =
-        serde_json::from_value(reads.get("findings")?.clone()).unwrap_or_default();
-    if findings.is_empty() {
-        return None;
-    }
-    let fixable = findings.iter().filter(|f| f.fix.is_some() && f.kind != "sub_repo");
-    let (all, left) = fixable.fold((0, 0), |(a, l), f| (a + 1, l + usize::from(!f.added)));
-    let head = div()
-        .flex_row()
-        .gap(8)
-        .items_center()
-        .child(div().font_size(13).font_weight(600).text(word("skip.check_before")))
-        .children((all > 0).then(|| {
-            let said = fill("skip.left", &[("left", &count(left)), ("n", &count(all))]);
-            div().layer("findings left").font_size(12).color(palette::DIM).text(said)
-        }));
-    let n = findings.len();
-    let mut list = div()
-        .layer("findings")
-        .self_stretch()
-        .flex_col()
-        .bg(palette::CANVAS)
-        .border(palette::LINE)
-        .style("max-height", "240px")
-        .style("overflow-y", "auto");
-    for (i, f) in findings.iter().enumerate() {
-        let row = finding_row(&client.root, f, Place::Dialog, writing(Some(client), f));
-        list = list.child(if i + 1 < n { row.border_bottom(palette::LINE) } else { row });
-    }
-    Some(
-        div()
-            .layer("check before")
-            .self_stretch()
-            .flex_col()
-            .gap(6)
-            .style("padding", "2px 0 0 0")
-            .child(head)
-            .child(list)
-            .children(refused(Some(client))),
-    )
 }
 
 /// A project's "FILES AN EVAL SHOULD SKIP", with Check again: each finding
@@ -307,7 +219,7 @@ pub fn settings(project: &Path, client: Option<&ProjectClient>) -> Element {
         );
     }
     for f in findings {
-        let row = finding_row(project, f, Place::Settings, writing(client, f));
+        let row = finding_row(project, f, writing(client, f));
         section = section.child(row.border_bottom(palette::LINE));
     }
     section.children(refused(client))

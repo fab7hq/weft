@@ -2,11 +2,11 @@
 //! and every team's card and staged step, each a click from where it is.
 //! Unread first, then read, each newest first.
 
-use weft_core::sessions::{clock, day_time};
-use weft_core::words::{self, word};
+use weft_core::sessions::when;
+use weft_core::words::word;
 
 use crate::action::{Notified, WindowAct};
-use crate::gpui::{Element, div, palette, svg_el};
+use crate::gpui::{Element, div, palette};
 
 /// One notification.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,9 +26,7 @@ pub fn said_at(at: i64, now: i64, zone: i64) -> String {
     if at <= 0 {
         return String::new();
     }
-    let time = clock(at + zone);
-    let said = day_time(at, now, zone);
-    if said == words::fill("time.today", &[("time", &time)]) { time } else { said }
+    when(at, now, zone)
 }
 
 /// Unread first, then read, each newest first.
@@ -41,30 +39,9 @@ pub fn unread(notices: &[Notice]) -> usize {
     notices.iter().filter(|n| !n.read).count()
 }
 
-/// Mark all as read's two ticks.
-const READ_ALL: &str = concat!(
-    r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" "##,
-    r##"fill="none" stroke="#58a6ff" stroke-width="1.5" stroke-linecap="round" "##,
-    r##"stroke-linejoin="round"><path d="M1.5 8.5l3 3 6-7"/><path d="M8 11.5l6-7"/></svg>"##
-);
-
-/// Notifications, open under the bell: its head with Mark all as read, and
-/// the list, which scrolls.
+/// Notifications, open under the bell: its head and the list,
+/// which scrolls.
 pub fn render(notices: &[Notice]) -> Element {
-    let read_all = div()
-        .layer("btn Mark all as read")
-        .on_click(WindowAct::ReadAllNotices)
-        .shrink_0()
-        .flex_row()
-        .gap(6)
-        .h(32)
-        .pad(0, 10)
-        .items_center()
-        .font_size(13)
-        .font_weight(600)
-        .color(palette::BLUE_BORDER)
-        .child(svg_el(READ_ALL.to_string()).w(16).h(16))
-        .child(div().text(word("notice.read_all")));
     let head = div()
         .self_stretch()
         .flex_row()
@@ -72,8 +49,7 @@ pub fn render(notices: &[Notice]) -> Element {
         .items_center()
         .style("padding", "8px 8px 8px 14px")
         .border_bottom(palette::LINE)
-        .child(div().flex_1().font_size(15).font_weight(600).text(word("notice.title")))
-        .child(read_all);
+        .child(div().flex_1().font_size(15).font_weight(600).text(word("notice.title")));
     let mut list = div()
         .layer("notices list")
         .self_stretch()
@@ -219,6 +195,5 @@ mod tests {
             row("weft · claude").action,
             Some(WindowAct::OpenNotice(all[0].about.clone()).into())
         );
-        assert!(el.find_action(&WindowAct::ReadAllNotices.into()).is_some(), "Mark all as read");
     }
 }

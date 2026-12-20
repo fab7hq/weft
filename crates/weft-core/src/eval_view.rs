@@ -31,8 +31,10 @@ pub enum Kind {
     /// one of the person's decisions: ■ amber.
     #[default]
     Look,
-    /// The readings could not settle it: ◆ blue.
+    /// The readings differ on it: ◆ blue.
     Unsettled,
+    /// No reading could tell: ? in the text's colour.
+    Unchecked,
     /// ● grey.
     Settled,
 }
@@ -43,6 +45,7 @@ impl Kind {
             Kind::Before => "↺",
             Kind::Look => "■",
             Kind::Unsettled => "◆",
+            Kind::Unchecked => "?",
             Kind::Settled => "●",
         }
     }
@@ -53,13 +56,14 @@ impl Kind {
             Kind::Before => "eval_view.kind.before",
             Kind::Look => "eval_view.kind.look",
             Kind::Unsettled => "eval_view.kind.unsettled",
+            Kind::Unchecked => "eval_view.kind.unchecked",
             Kind::Settled => "eval_view.kind.settled",
         })
     }
 
     /// Listed under "To look at".
     pub fn to_look_at(self) -> bool {
-        self != Kind::Settled
+        !matches!(self, Kind::Unchecked | Kind::Settled)
     }
 }
 
@@ -194,6 +198,9 @@ pub struct EvalView {
     /// The work it is of, by its first Ask's title.
     #[serde(default)]
     pub title: String,
+    /// The harness whose work it is, when that is known.
+    #[serde(default)]
+    pub agent: String,
     /// The record is written: every item below is final.
     pub closed: bool,
     /// "To look at" first, then "Settled".
@@ -424,8 +431,7 @@ impl Read1 {
             _ => "eval_view.times.3",
         });
         if self.result == "unsettled" {
-            let told: BTreeSet<&str> = said.iter().flatten().copied().collect();
-            let key = if told.len() > 1 { "eval_view.sure.differ" } else { "eval_view.sure.cant" };
+            let key = if self.agree() { "eval_view.sure.cant" } else { "eval_view.sure.differ" };
             return fill(key, &[("times", times)]);
         }
         let agreed = self.dots().iter().filter(|d| **d).count();
@@ -441,6 +447,11 @@ impl Read1 {
                 ],
             ),
         }
+    }
+
+    /// No two readings say different things of it.
+    fn agree(&self) -> bool {
+        self.said().iter().flatten().collect::<BTreeSet<_>>().len() < 2
     }
 
     /// What each reading said, in plain words.
@@ -522,6 +533,8 @@ struct Report<'a> {
     checks: BTreeMap<String, String>,
     questions: &'a [Value],
     carried: Vec<Carried>,
+    /// What an earlier Eval of its unit found, that is open still.
+    earlier: Vec<&'a Value>,
     again: BTreeSet<String>,
     failed_checks: Vec<String>,
     /// Changes an earlier Eval of this work said a rule explained, whose rule
@@ -566,10 +579,43 @@ fn items_of(reads: &[Read1], rep: &Report<'_>) -> (Vec<Item>, Vec<(String, Strin
         });
         quoted.extend(c.windows.iter().map(|w| (w.clone(), String::new())));
     }
+    // What an earlier Eval of this unit found, and this one found open still.
+    for f in &rep.earlier {
+        // It is kept as a finding is named in a record: a requirement's id and
+        // its words, or a change's file and its id.
+        let (text, reason) = (s(f, "text"), s(f, "reason"));
+        let unit = s(f, "item").starts_with("w|");
+        let big = match unit {
+            true if reason.is_empty() => text.rsplit_once(' ').map_or(text.as_str(), |t| t.0),
+            true => reason.as_str(),
+            false => text.split_once(": ").map_or(text.as_str(), |t| t.1),
+        };
+        let big = first_sentence(big);
+        let why = [if unit { String::new() } else { reason.clone() }, s(f, "why")];
+        let mut windows: Vec<String> = Vec::new();
+        for c in list(f, "citations") {
+            quoted.push((s(c, "window"), s(c, "quote")));
+            if !windows.contains(&s(c, "window")) {
+                windows.push(s(c, "window"));
+            }
+        }
+        items.push(Item {
+            key: format!("e|{}", s(f, "id")),
+            kind: Kind::Before,
+            text: fill("eval_view.earlier_line", &[("what", &big)]),
+            count: 1,
+            head: word("eval_view.head.earlier").into(),
+            big,
+            why: why.into_iter().filter(|w| !w.is_empty()).collect(),
+            windows,
+            ..Item::default()
+        });
+    }
     let against =
         |id: &str| rep.against.iter().find(|a| strs(a, "windows").iter().any(|w| w == id)).copied();
     let mut look: Vec<Item> = Vec::new();
     let mut unsettled: Vec<Item> = Vec::new();
+    let mut unchecked: Vec<Item> = Vec::new();
     let mut settled: Vec<Item> = Vec::new();
     let (mut explained, mut elsewhere) = (0usize, 0usize);
     // Units before requirements, as the readings take them.
@@ -582,6 +628,7 @@ fn items_of(reads: &[Read1], rep: &Report<'_>) -> (Vec<Item>, Vec<(String, Strin
         let against = if r.unit { against(r.id()) } else { None };
         let kind = match (r.result.as_str(), against) {
             (_, Some(_)) | ("unexplained" | "not_met", _) => Kind::Look,
+            ("unsettled", _) if r.agree() => Kind::Unchecked,
             ("unsettled", _) => Kind::Unsettled,
             ("explained" | "mechanical", _) if ruled(r).is_some() => continue,
             ("explained" | "mechanical", _) => {
@@ -648,7 +695,7 @@ fn items_of(reads: &[Read1], rep: &Report<'_>) -> (Vec<Item>, Vec<(String, Strin
             _ => None,
         };
         let big = match kind {
-            Kind::Unsettled if !r.unit => own.clone(),
+            Kind::Unsettled | Kind::Unchecked if !r.unit => own.clone(),
             _ => behaviour.unwrap_or(own),
         };
         let mut windows: Vec<String> = Vec::new();
@@ -685,6 +732,7 @@ fn items_of(reads: &[Read1], rep: &Report<'_>) -> (Vec<Item>, Vec<(String, Strin
         match kind {
             Kind::Look => look.push(item),
             Kind::Unsettled => unsettled.push(item),
+            Kind::Unchecked => unchecked.push(item),
             _ => settled.push(item),
         }
     }
@@ -733,8 +781,11 @@ fn items_of(reads: &[Read1], rep: &Report<'_>) -> (Vec<Item>, Vec<(String, Strin
             ..Item::default()
         });
     }
-    let others =
-        !items.is_empty() || !look.is_empty() || !unsettled.is_empty() || !settled.is_empty();
+    items.extend(look);
+    items.extend(unsettled);
+    items.extend(unchecked);
+    items.extend(settled);
+    let others = !items.is_empty();
     let gathered = |n: usize, key: &str, one: &str, many: &str, why: &str| Item {
         key: format!("settled|{key}"),
         kind: Kind::Settled,
@@ -751,10 +802,10 @@ fn items_of(reads: &[Read1], rep: &Report<'_>) -> (Vec<Item>, Vec<(String, Strin
         } else {
             ("eval_view.explained_only_one", "eval_view.explained_only_n")
         };
-        settled.push(gathered(explained, "explained", one, many, "eval_view.explained_why"));
+        items.push(gathered(explained, "explained", one, many, "eval_view.explained_why"));
     }
     if elsewhere > 0 {
-        settled.push(gathered(
+        items.push(gathered(
             elsewhere,
             "elsewhere",
             "eval_view.elsewhere_one",
@@ -762,9 +813,6 @@ fn items_of(reads: &[Read1], rep: &Report<'_>) -> (Vec<Item>, Vec<(String, Strin
             "eval_view.elsewhere_why",
         ));
     }
-    items.extend(look);
-    items.extend(unsettled);
-    items.extend(settled);
     (items, quoted)
 }
 
@@ -876,6 +924,7 @@ impl EvalView {
                 .collect(),
             questions,
             carried,
+            earlier: list(report, "earlier").iter().filter(|f| s(f, "now") != "settled").collect(),
             again: BTreeSet::new(),
             failed_checks,
             changed: list(report, "rule_changed").iter().collect(),
@@ -906,6 +955,7 @@ impl EvalView {
         EvalView {
             eval_id: eval_id.to_string(),
             title: String::new(),
+            agent: String::new(),
             closed: true,
             items,
             windows: windows_of(quoted, |id| paths.get(id).cloned().unwrap_or_default()),
@@ -1025,6 +1075,7 @@ impl EvalView {
         EvalView {
             eval_id: src.eval_id.to_string(),
             title,
+            agent: String::new(),
             closed: false,
             items,
             windows: windows_of(quoted, |id| paths.get(id).cloned().unwrap_or_default()),
@@ -1045,9 +1096,14 @@ impl EvalView {
         self.items.iter().filter(|i| i.kind.to_look_at()).count()
     }
 
+    /// How many no reading could tell.
+    pub fn unchecked(&self) -> usize {
+        self.items.iter().filter(|i| i.kind == Kind::Unchecked).count()
+    }
+
     /// How many things are settled: each requirement, and each change gathered.
     pub fn settled(&self) -> usize {
-        self.items.iter().filter(|i| !i.kind.to_look_at()).map(|i| i.count.max(1)).sum()
+        self.items.iter().filter(|i| i.kind == Kind::Settled).map(|i| i.count.max(1)).sum()
     }
 
     /// One sentence: `5 things to look at · 12 settled`.
@@ -1337,6 +1393,46 @@ mod tests {
         assert_eq!(gathered.count, 1, "the change shown alone is not counted again");
     }
 
+    /// What every reading could not tell is not checked, apart from what they
+    /// differ on; what an earlier Eval found stays until it is settled.
+    #[test]
+    fn what_no_reading_could_tell_is_apart_and_an_earlier_finding_stays_until_settled() {
+        let read = |vote: &str| json!({"answer": {"vote": vote, "reason": ""}});
+        let requirement = |id: &str, text: &str, votes: [&str; 2]| {
+            let readings: Vec<Value> = votes.iter().map(|v| read(v)).collect();
+            json!({"id": id, "text": text, "result": "unsettled", "readings": readings})
+        };
+        let record = json!({
+            "requirements": [
+                requirement("r1", "Show an error.", ["met", "not_met"]),
+                requirement("r2", "What people see when signed out.", ["unknown", "unknown"]),
+            ],
+            "report": {"earlier": [
+                {"id": "evl_1/w|w1", "item": "w|w1", "text": "src/log.rs w1", "now": "still_open",
+                 "reason": "The typed email is logged. Twice.", "why": "It is there still.",
+                 "citations": [{"window": "w7", "quote": "log(email)"}]},
+                {"id": "evl_1/r|r9", "item": "r|r9", "text": "r9: Keep people signed in.",
+                 "now": "cant_tell", "reason": "No test covers it."},
+                {"id": "evl_1/w|w2", "item": "w|w2", "text": "src/a.rs w2", "now": "settled"},
+            ]},
+        });
+        let v = EvalView::of_record("evl_2", &record);
+        assert_eq!(
+            listed(&v),
+            [
+                (Kind::Before, "Found before · The typed email is logged.".to_string()),
+                (Kind::Before, "Found before · Keep people signed in.".into()),
+                (Kind::Unsettled, "Show an error.".into()),
+                (Kind::Unchecked, "What people see when signed out.".into()),
+            ]
+        );
+        assert_eq!((v.to_look_at(), v.unchecked(), v.settled()), (3, 1, 0));
+        assert_eq!(v.items[0].why, ["It is there still."]);
+        assert_eq!(v.items[0].windows, ["w7"], "its lines are this change's");
+        assert_eq!(v.items[1].why, ["No test covers it."]);
+        assert_eq!(v.items[3].head, "Not checked");
+    }
+
     #[test]
     fn a_closed_eval_lists_what_to_look_at_first_the_question_from_an_earlier_seal_on_top() {
         let v = closed();
@@ -1430,7 +1526,7 @@ mod tests {
         assert_eq!((stay.dots.as_slice(), stay.sure.as_str()), (&[true][..], "read once"));
 
         let error = v.item("r|ask_1/f0").unwrap();
-        assert_eq!(error.head, "Could not settle");
+        assert_eq!(error.head, "The reads differ");
         assert_eq!(error.big, "A wrong password shows an error.");
         assert_eq!(error.dots, [false, false, false], "none agree on an unsettled item");
         assert_eq!(error.sure, "read three times, the reads differ");
@@ -1596,7 +1692,7 @@ mod tests {
             [
                 (Kind::Before, "Asked before · Remembers the last email.".to_string()),
                 (Kind::Look, "Sessions end after an hour.".into()),
-                (Kind::Unsettled, "A wrong password shows an error.".into()),
+                (Kind::Unchecked, "A wrong password shows an error.".into()),
                 (Kind::Settled, "The button is off while it sends.".into()),
                 (Kind::Settled, "2 other changes your Ask explains".into()),
             ]

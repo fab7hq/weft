@@ -9,7 +9,8 @@ use weft_proto::{Call, Event, SessionVerb};
 
 use super::tests::{Wire, pumped, wired_app};
 use super::*;
-use crate::action::{FootMenu, PaneAct, SessionAct};
+use crate::action::{BarAct, Focus, FootMenu, PaneAct, SessionAct};
+use crate::eval_dialog::EvalMenu;
 use crate::gpui::Element;
 
 fn weft() -> PathBuf {
@@ -119,7 +120,7 @@ fn the_eval_line_says_and_opens_what_the_card_does() {
     for (line, said, starts, opens) in [
         (json!({"is": "check", "files": 3}), "3 files to check", true, false),
         (
-            json!({"is": "found", "eval": "evl_2", "faults": 5, "unchecked": 1}),
+            json!({"is": "found", "eval": "evl_2", "found": "5 to look at, 1 not checked"}),
             "5 to look at, 1 not checked",
             false,
             true,
@@ -363,7 +364,7 @@ fn a_message_shows_from_the_moment_it_is_sent_and_once() {
 fn a_model_is_picked_from_the_apps_own_list() {
     let (_tmp, mut app, mut wire) = talking(at_rest());
     does(&mut app, SessionAct::Menu(FootMenu::Models));
-    assert_eq!(text(&app.render(), "pick list"), "CLAUDE’S MODELS Opus 5.5 Haiku 5.5");
+    assert_eq!(text(&app.render(), "pick list"), "CLAUDE’S MODELS Opus 5.5 ✓ Haiku 5.5");
     does(&mut app, SessionAct::Model("haiku".into()));
     let pick = |model: Option<&str>, effort: Option<&str>| SessionVerb::Pick {
         model: model.map(Into::into),
@@ -372,7 +373,7 @@ fn a_model_is_picked_from_the_apps_own_list() {
     assert_eq!(asked(&mut wire), vec![pick(Some("haiku"), None)]);
     assert!(app.render().find_layer("pick list").is_none(), "picked, the list goes");
     does(&mut app, SessionAct::Menu(FootMenu::Efforts));
-    assert_eq!(text(&app.render(), "pick list"), "OPUS 5.5’S EFFORT low high");
+    assert_eq!(text(&app.render(), "pick list"), "OPUS 5.5’S EFFORT low high ✓");
     does(&mut app, SessionAct::Effort("low".into()));
     assert_eq!(asked(&mut wire), vec![pick(None, Some("low"))]);
 
@@ -392,4 +393,167 @@ fn while_the_machine_is_not_heard_from_the_draft_stays_and_nothing_goes() {
     assert_eq!(text(&tree, "eval line state"), "not known yet");
     assert!(off(&tree, "Eval") && off(&tree, "Send") && off(&tree, "terminal button"));
     assert!(tree.find_layer("composer").unwrap().all_text().contains("a draft"));
+}
+
+/// What an Eval of this session would read, as weftd answers it.
+fn review() -> Value {
+    json!({"unit": "session:s7", "agent": "claude", "works": false, "review": {
+        "open": null, "completed": null, "unit": "session:s7", "revision": "r1",
+        "start": {"from": "unit", "eval_id": null, "at": "2026-10-08T09:00:00Z"},
+        "cutoff": "2026-10-08T11:24:00Z", "files": {}, "unattributed": ["notes.md"],
+        "gaps": ["No test covers the sign-in page."],
+        "to_read": {"files": 3, "not_read": 1}, "messages": 2, "decisions": 2}})
+}
+
+fn eval_calls(wire: &mut Wire) -> Vec<Call> {
+    let calls = wire.calls().into_iter().map(|(_, c)| c);
+    calls.filter(|c| matches!(c, Call::EvalOpen { .. })).collect()
+}
+
+/// Eval pressed on the line, and its read answered with `read`.
+fn eval_asked(app: &mut WeftDesktopApp, wire: &mut Wire, read: Result<Value, &str>) {
+    does(app, SessionAct::Eval);
+    let (id, _) = super::waiting_tests::call_of(
+        wire,
+        |c| matches!(c, Call::Read { what, unit, .. } if what == "review" && unit == "session:s7"),
+    );
+    match read {
+        Ok(v) => wire.answer(id, v),
+        Err(why) => wire.refuse(id, why),
+    }
+    pumped(app, |a| matches!(&a.bottom_bar, BottomBarState::EvalAsk(ask) if ask.reads.is_some()));
+}
+
+#[test]
+fn the_eval_dialog_says_what_is_read_and_proceed_sends_what_it_showed() {
+    let ready = with(json!({"eval": {"is": "check", "files": 3}}));
+    let (_tmp, mut app, mut wire) = talking(ready);
+    app.message_field().set_text("a draft");
+    does(&mut app, SessionAct::Eval);
+    let dialog = app.render().find_layer("Eval dialog").unwrap().clone();
+    assert!(off(&dialog, "btn Proceed"), "nothing to send until it is read");
+    assert!(dialog.all_text().contains(words::word("wait.opening_eval_line")));
+    app.dispatch(BarAct::Cancel);
+
+    eval_asked(&mut app, &mut wire, Ok(review()));
+    let dialog = app.render().find_layer("Eval dialog").unwrap().clone();
+    let said = dialog.all_text();
+    for line in [
+        "Eval this session?",
+        "claude’s work to",
+        "3 files",
+        "changed since the session began",
+        "1 more is generated or binary",
+        "your 2 messages here",
+        "and 2 earlier decisions in weft",
+        "No test covers the sign-in page.",
+        "notes.md",
+        "Opus 5.5 high",
+    ] {
+        assert!(said.contains(line), "{line} in {said}");
+    }
+    assert!(eval_calls(&mut wire).is_empty(), "nothing starts before Proceed");
+
+    // Another reader has its own model; this one's can be picked.
+    app.dispatch(BarAct::EvalMenu(EvalMenu::Readers));
+    let list = text(&app.render(), "pick list");
+    assert!(list.contains("this session’s"), "{list}");
+    app.dispatch(BarAct::EvalMenu(EvalMenu::Models));
+    app.dispatch(BarAct::EvalModel("haiku".into()));
+    let dialog = app.render().find_layer("Eval dialog").unwrap().clone();
+    assert!(dialog.all_text().contains("Haiku 5.5"));
+    assert!(dialog.find_layer("eval effort").is_none(), "the levels of haiku are not known");
+    app.dispatch(BarAct::EvalProceed);
+    let sent = eval_calls(&mut wire);
+    let [Call::EvalOpen { unit, harness, model, effort, .. }] = &sent[..] else {
+        panic!("one Eval: {sent:?}")
+    };
+    assert_eq!(
+        (unit.as_str(), harness.as_deref(), model.as_deref(), effort.as_deref()),
+        ("session:s7", Some("claude"), Some("haiku"), None)
+    );
+    let tree = app.render();
+    assert!(tree.find_layer("Eval dialog").is_none());
+    assert_eq!(text(&tree, "eval line state"), words::word("wait.opening_eval"));
+    assert!(off(&tree, "Eval"), "one at a time");
+    assert_eq!(app.message_field().text(), "a draft");
+}
+
+#[test]
+fn an_eval_that_cannot_be_read_or_has_nothing_to_read_does_not_start() {
+    let (_tmp, mut app, mut wire) = talking(with(json!({"eval": {"is": "check", "files": 3}})));
+    eval_asked(&mut app, &mut wire, Err("Git answered nothing"));
+    let dialog = app.render().find_layer("Eval dialog").unwrap().clone();
+    assert!(dialog.find_layer("failed").unwrap().all_text().contains("Git answered nothing"));
+    assert!(off(&dialog, "btn Proceed"));
+    app.dispatch(BarAct::EvalProceed);
+    assert!(eval_calls(&mut wire).is_empty(), "nothing read, nothing opened");
+
+    let mut none = review();
+    none["review"]["to_read"]["files"] = json!(0);
+    app.dispatch(BarAct::Cancel);
+    eval_asked(&mut app, &mut wire, Ok(none));
+    assert!(off(&app.render(), "btn Proceed"));
+    app.dispatch(BarAct::Cancel);
+    assert!(app.render().find_layer("Eval dialog").is_none());
+    assert!(eval_calls(&mut wire).is_empty(), "Close starts nothing");
+}
+
+/// The page of evl_3, an Eval of this session, its Seal as given.
+fn eval_page(sealed: Option<&str>) -> (tempfile::TempDir, WeftDesktopApp, Wire) {
+    let found = json!({"is": "found", "eval": "evl_3", "found": "5 to look at"});
+    let (tmp, mut app, mut wire) = talking(with(json!({"eval": found})));
+    let record = &mut app.clients[0].work.record;
+    let e = record.evals.iter_mut().find(|e| e.id == "evl_3").unwrap();
+    e.of = Some(serde_json::from_value(json!({"unit": "session:s7", "revision": "r"})).unwrap());
+    if let Some(d) = sealed {
+        let mut seal = super::tests::seal("sel_9", 9, Some("evl_3"));
+        seal.disposition = d.into();
+        record.seals.push(seal);
+    }
+    does(&mut app, SessionAct::OpenEval("evl_3".into()));
+    let mut view = super::tests::an_eval_view();
+    view.agent = "claude".into();
+    super::tests::answer_view(&mut app, &mut wire, &view);
+    (tmp, app, wire)
+}
+
+#[test]
+fn an_evals_page_keeps_the_agents_foot_and_quotes_into_its_field() {
+    let (_tmp, mut app, mut wire) = eval_page(None);
+    let tree = app.render();
+    let page = tree.find_layer("sheet EvalView").unwrap();
+    assert!(text(page, "eval scope").starts_with("claude’s work to"));
+    assert_eq!(text(page, "fact eval.seal"), "SEAL none yet");
+    assert!(page.find_layer("btn Undo").is_none());
+    assert!(page.find_layer("composer").is_some(), "its session's field is under it");
+    assert!(off(page, "eval line said"), "its page is open already");
+
+    app.message_field().set_text("Look at this");
+    let quote = page.find_layer("link quote").unwrap().action.clone().unwrap();
+    app.dispatch(quote);
+    let field = app.message_field().text().to_string();
+    assert!(field.starts_with("Look at this\n\n> "), "{field}");
+    assert_eq!(app.focus, Focus::Message);
+    assert!(asked(&mut wire).is_empty(), "quoted, not sent");
+
+    let seal = app.render().find_layer("btn Seal").unwrap().action.clone().unwrap();
+    app.dispatch(seal);
+    assert!(matches!(app.bottom_bar, BottomBarState::SealDisposition { .. }));
+}
+
+#[test]
+fn only_rejected_work_offers_to_be_put_back() {
+    let (_tmp, app, wire) = eval_page(Some("accepted"));
+    let page = app.render().find_layer("sheet EvalView").unwrap().clone();
+    assert!(page.find_layer("btn Seal").is_none() && page.find_layer("btn Undo").is_none());
+    drop((app, wire));
+
+    let (_tmp, mut app, mut wire) = eval_page(Some("rejected"));
+    let undo = app.render().find_layer("btn Undo").unwrap().action.clone().unwrap();
+    app.dispatch(undo);
+    super::waiting_tests::call_of(
+        &mut wire,
+        |c| matches!(c, Call::Read { what, unit, .. } if what == "commits" && unit == "evl_3"),
+    );
 }

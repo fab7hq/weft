@@ -3,6 +3,7 @@
 //! and the element tree drawn from it.
 
 mod acts;
+mod eval;
 mod notices;
 #[cfg(test)]
 pub(crate) mod seal_tests;
@@ -30,10 +31,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use weft_core::board::Act;
 use weft_core::conversation::Item;
 use weft_core::harness::Harnesses;
-use weft_core::sessions::State as SessionState;
 use weft_core::state::{PaneViewMode, SavedPaneTab, SavedTabGroup, WeftState, WindowBounds};
 use weft_core::tree::{self, Facts, Fold};
 use weft_core::words;
@@ -44,7 +43,6 @@ use crate::daemon::{Answered, Doing, PaneView, ProjectClient, Then};
 use crate::gpui::{Element, div, palette};
 use crate::header::{HeaderProps, render_header};
 use crate::panes_view::{DropTarget, PanesProps, drag_tab, render_panes_workspace};
-use crate::sheets::send_to::{SendTo, pane_key};
 use crate::sheets::{MenuProps, SheetProps, render_menu_popover, render_sheet};
 use crate::text_field::{Shape, TextField};
 use crate::tree_view::{Listed, TreeProps, TreeSelection, render_plus_popover, render_tree};
@@ -91,16 +89,10 @@ pub struct Notice {
     pub title: String,
 }
 
-/// How long a why-not is said before it goes by itself.
-const WHY_NOT_FOR: std::time::Duration = std::time::Duration::from_secs(6);
-
 /// The jobs of the machine, not of a project: Updates' and Remote's.
 const MACHINE_JOBS: [&str; 2] = ["update", "remote"];
 /// How often a shown conversation reads what its file added.
 pub(crate) const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
-/// How long the Ask's words rest before they are read: Sense waits for the
-/// person to stop typing.
-pub(crate) const ASK_PAUSE: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// Right-pane sheet overlay or modal view.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,11 +105,6 @@ pub enum ActiveSheet {
     ProjectSettings {
         project: PathBuf,
     },
-    Ask {
-        project: PathBuf,
-        send_to: Option<String>,
-        follow_up_unit: Option<String>,
-    },
     /// A unit of work's Details, by its root Ask.
     Unit {
         project: PathBuf,
@@ -127,10 +114,6 @@ pub enum ActiveSheet {
     WorkDetail {
         project: PathBuf,
         unit: String,
-    },
-    EvalDetail {
-        project: PathBuf,
-        eval: String,
     },
     /// The Eval view: the item picked, then `lines` or `reads` when one of
     /// them is open.
@@ -172,38 +155,10 @@ pub enum ActiveSheet {
     },
 }
 
-/// Who reads an Eval, picked in its dialog. Picking another stages the
-/// dialog again for it; nothing runs until the person presses Eval.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EvalPick {
-    pub project: PathBuf,
-    /// The work, by any of its Asks.
-    pub unit: String,
-    /// The harness picked; none, the one the Eval starts on.
-    pub picked: Option<String>,
-    /// What was picked for the dialog shown, should the daemon refuse a new pick.
-    pub was: Option<String>,
-    /// The Read by list is open.
-    pub open: bool,
-    /// A large change is read all: its work's agent marks nothing first.
-    pub read_all: bool,
-    /// The dialog shown for this pick, once the daemon has staged it.
-    pub pending: Option<String>,
-    /// The dialog a new pick replaces, until the new one is staged: then it
-    /// is answered no, so the person is never left without one.
-    pub replacing: Option<String>,
-    /// The person answered the dialog a new pick replaces before the new
-    /// one came: the new one is answered no as it comes.
-    pub dropped: bool,
-}
-
 /// What the bar along the window's foot asks.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BottomBarState {
     None,
-    WhyNot {
-        sentence: String,
-    },
     QuitConfirm,
     AllowDevice {
         device_id: String,
@@ -230,11 +185,13 @@ pub enum BottomBarState {
         /// The Seal it was asked from, waiting behind it.
         back: Option<Box<BottomBarState>>,
     },
+    /// An Eval about to start: what it would read, and who would.
+    EvalAsk(Box<crate::eval_dialog::EvalAsk>),
     /// Undo's one dialog: the commits from where the work started, newest
     /// first, and the one picked.
     Undo {
         project: PathBuf,
-        unit: String,
+        eval: String,
         commits: Vec<weft_core::after_seal::Commit>,
         picked: usize,
     },
@@ -290,20 +247,11 @@ pub struct WeftDesktopApp {
     pub(crate) choice: Option<String>,
     /// The project whose row's ⋯ is open.
     pub(crate) project_menu: Option<PathBuf>,
-    /// The RingFrame preview's host (empty: the first harness), route and task.
-    pub(crate) preview: [String; 3],
-    /// The preview's text shown, not only what it keeps.
-    pub(crate) preview_shown: bool,
     /// Keep finished sessions shows Custom, once picked, whatever the days.
     pub(crate) keep_custom: bool,
     /// The agent app open in Settings › Agent apps, with Advanced settings
     /// on (empty: none).
     pub(crate) harness_shown: String,
-    /// The practice whose rules Settings › Rules shows, by catalog.
-    pub(crate) practice_shown: Option<String>,
-    /// The practices whose every rule Settings › Rules shows, not the
-    /// first few, by catalog.
-    pub(crate) all_rules: HashSet<String>,
     pub plus_popover_project: Option<PathBuf>,
     pub menu_open: bool,
     /// The bell's Notifications are open.
@@ -319,8 +267,6 @@ pub struct WeftDesktopApp {
     /// The Details a stage was opened from, the nearest last, each with its
     /// name: what `‹` goes back to.
     pub sheet_back: Vec<(ActiveSheet, String)>,
-    /// When the bar's why-not was first shown.
-    why_not_since: Option<std::time::Instant>,
     /// When the shown conversations were last read for what their files added.
     followed_at: Option<std::time::Instant>,
     pub conversations: HashMap<(PathBuf, u32), Vec<Item>>,
@@ -337,23 +283,6 @@ pub struct WeftDesktopApp {
     pub(crate) foot_menu: Option<crate::action::FootMenu>,
     /// The message field's file list.
     pub file_pick: FilePick,
-    pub ask: TextField,
-    /// What the open Ask's sheet offers, as the daemon last said it.
-    pub ask_sheet: Option<serde_json::Value>,
-    /// What the person picked of it.
-    pub ask_choices: crate::sheets::ask::AskChoices,
-    /// The words the shown sheet was made for: while they differ from the
-    /// field's, the words are being read.
-    pub ask_sheet_for: Option<String>,
-    /// Why RingFrame would not read the open Ask's sheet, when it would not.
-    pub ask_refused: Option<String>,
-    /// The Ask's words as last seen, and when they last changed.
-    ask_typed: Option<(String, std::time::Instant)>,
-    /// How long the words rest before they are read.
-    pub(crate) ask_pause: std::time::Duration,
-    /// What Weft reads of the setup of the harness an Eval or a Seal goes
-    /// to, said in its dialog: a warning, never a stop.
-    pub act_warning: Option<String>,
     /// The person's own words for the Seal's question that takes them.
     pub seal_words: TextField,
     /// Where the keyboard goes.
@@ -370,12 +299,8 @@ pub struct WeftDesktopApp {
     pub remote_pick: Option<String>,
     /// What the bar showed before a device asked to be allowed.
     before_allow: Option<BottomBarState>,
-    /// SEND TO is open.
-    pub send_to_open: bool,
     /// The files open in the viewer, and what the windows are to do for them.
     pub files: crate::files::Files,
-    /// Who reads the Eval whose dialog is open, as picked there.
-    pub(crate) eval_pick: Option<EvalPick>,
     /// Updates opened by itself once: it does not again.
     updates_offered: bool,
     /// The device last answered: the bar does not ask again while
@@ -404,9 +329,6 @@ pub struct WeftDesktopApp {
     /// An act for `weft remote` asked, and how many times it had said where
     /// it is then: until it says again, the sheet says it is asked.
     pub(crate) remote_asked: Option<u64>,
-    /// An Eval this window said yes to, by its project and work: its view
-    /// opens by itself once its readers start.
-    eval_view_wanted: Option<(PathBuf, String)>,
     /// What the team's screens hold besides the daemon's view of the team.
     pub team: crate::team_edit::TeamUi,
 }
@@ -429,12 +351,8 @@ impl WeftDesktopApp {
             choice: None,
             project_menu: None,
             // No host picked yet: the first harness Weft has.
-            preview: [String::new(), "native_plan".into(), "implement".into()],
-            preview_shown: false,
             keep_custom: false,
             harness_shown: String::new(),
-            practice_shown: Some(crate::sheets::BASE_PRACTICE.into()),
-            all_rules: HashSet::new(),
             plus_popover_project: None,
             menu_open: false,
             notices_open: false,
@@ -444,7 +362,6 @@ impl WeftDesktopApp {
             done_of: None,
             unfolded_earlier: HashSet::new(),
             sheet_back: Vec::new(),
-            why_not_since: None,
             followed_at: None,
             conversations: HashMap::new(),
             conversation_cursors: HashMap::new(),
@@ -453,14 +370,6 @@ impl WeftDesktopApp {
             talks: HashMap::new(),
             foot_menu: None,
             file_pick: FilePick::default(),
-            ask: TextField::new(Shape::Area),
-            ask_sheet: None,
-            ask_choices: Default::default(),
-            ask_sheet_for: None,
-            ask_refused: None,
-            ask_typed: None,
-            ask_pause: ASK_PAUSE,
-            act_warning: None,
             focus: Focus::Terminal,
             active_sheet: None,
             bottom_bar: BottomBarState::None,
@@ -469,9 +378,7 @@ impl WeftDesktopApp {
             waiting: HashSet::new(),
             remote_pick: None,
             updates_offered: false,
-            send_to_open: false,
             files: Default::default(),
-            eval_pick: None,
             before_allow: None,
             allow_answered: None,
             notices: Vec::new(),
@@ -483,7 +390,6 @@ impl WeftDesktopApp {
             ticked_at: None,
             running_since: HashMap::new(),
             remote_asked: None,
-            eval_view_wanted: None,
             team: Default::default(),
         };
         for p in app.state.open_projects.clone() {
@@ -548,10 +454,9 @@ impl WeftDesktopApp {
     }
 
     /// A setting set, or taken out: every project's through the first daemon
-    /// that answers, or `project`'s own through its. A RingFrame rule's field
-    /// (`ringframe.deltas.<catalog>.entries.<id>[.<field>]`) and a line of
-    /// what judges must not do (`ringframe.eval.deny.<n | +>`) are written as
-    /// the list that holds them.
+    /// that answers, or `project`'s own through its. A line of
+    /// what judges must not do (`ringframe.eval.deny.<n | +>`) is written as
+    /// the list that holds it.
     pub(crate) fn set_setting(
         &mut self,
         project: Option<&Path>,
@@ -579,65 +484,16 @@ impl WeftDesktopApp {
         key: &[String],
         value: Option<serde_json::Value>,
     ) -> (Vec<String>, Option<serde_json::Value>) {
-        use serde_json::{Value, json};
+        use serde_json::Value;
         let k: Vec<&str> = key.iter().map(String::as_str).collect();
         match k[..] {
-            ["ringframe", "deltas", catalog, "entries", id, ref field @ ..] => {
-                let list_key: Vec<String> =
-                    ["ringframe", "deltas", catalog, "entries"].map(String::from).to_vec();
-                let mut list =
-                    self.setting_now(project, &list_key).as_array().cloned().unwrap_or_default();
-                let at = list.iter().position(|e| e["id"] == id);
-                match (field.first(), value) {
-                    (None, None) => {
-                        if let Some(i) = at {
-                            list.remove(i);
-                        }
-                    }
-                    // Several fields at once: the entry's own, with these on top.
-                    (None, Some(Value::Object(fields))) => {
-                        let i = at.unwrap_or_else(|| {
-                            list.push(json!({"id": id}));
-                            list.len() - 1
-                        });
-                        if let Some(entry) = list[i].as_object_mut() {
-                            entry.extend(fields);
-                        }
-                    }
-                    (None, Some(_)) => {}
-                    (Some(f), v) => {
-                        let i = at.unwrap_or_else(|| {
-                            list.push(json!({"id": id}));
-                            list.len() - 1
-                        });
-                        let entry = list[i].as_object_mut().expect("an entry is a table");
-                        match v {
-                            Some(v) => {
-                                entry.insert(f.to_string(), v);
-                            }
-                            None => {
-                                entry.remove(*f);
-                            }
-                        }
-                        // A rule of the person's own: what RingFrame needs of one.
-                        if id.starts_with("own.") {
-                            entry.entry("applies_to").or_insert(json!(["implement"]));
-                            entry.entry("tier").or_insert(json!("situational"));
-                        }
-                        if entry.len() == 1 {
-                            list.remove(i);
-                        }
-                    }
-                }
-                (list_key, (!list.is_empty()).then_some(Value::Array(list)))
-            }
             ["ringframe", "eval", "deny", which] => {
                 let list_key: Vec<String> =
                     ["ringframe", "eval", "deny"].map(String::from).to_vec();
                 // Nothing set here yet: the list that applies now, as RingFrame said it.
                 let mut list =
                     self.setting_now(project, &list_key).as_array().cloned().unwrap_or_else(|| {
-                        let then = crate::daemon::Then::Rules { project: project.is_some() };
+                        let then = crate::daemon::Then::Rules;
                         self.links()
                             .find_map(|c| c.read.get(&then))
                             .and_then(|r| r["judges"]["deny"].as_array().cloned())
@@ -666,20 +522,6 @@ impl WeftDesktopApp {
     pub(crate) fn field_now(&self, project: Option<&Path>, key: &[String]) -> String {
         let k: Vec<&str> = key.iter().map(String::as_str).collect();
         let v = match k[..] {
-            ["ringframe", "deltas", catalog, "entries", id, field] => {
-                let then = crate::daemon::Then::Rules { project: project.is_some() };
-                self.links()
-                    .find_map(|c| c.read.get(&then))
-                    .and_then(|r| r["catalogs"].as_array().cloned())
-                    .into_iter()
-                    .flatten()
-                    .find(|c| c["catalog"] == catalog)
-                    .and_then(|c| c["entries"].as_array().cloned())
-                    .into_iter()
-                    .flatten()
-                    .find(|e| e["id"] == id)
-                    .map_or(serde_json::Value::Null, |e| e[field].clone())
-            }
             // The name starts as what the machine is called now.
             ["name"] if project.is_none() => serde_json::json!(self.machine_name()),
             // The days as they apply now, set or not.
@@ -713,72 +555,28 @@ impl WeftDesktopApp {
         Some((root.clone(), rows))
     }
 
-    pub(crate) fn preview_unit(&self) -> String {
-        let mut picked = self.preview.clone();
-        if picked[0].is_empty() {
-            picked[0] = self
-                .links()
-                .find_map(|c| c.harnesses.iter().next().map(|h| h.name.clone()))
-                .unwrap_or_default();
-        }
-        picked.join("|")
-    }
-
-    /// RingFrame's rules, asked of the daemon while a sheet shows them; on
-    /// Harnesses, the shown harness's profile too.
-    pub(crate) fn want_rules(&mut self) {
+    /// What an open settings page asks of the daemon: what judges must not do
+    /// as RingFrame says it, or a project's decisions.
+    pub(crate) fn want_settings(&mut self) {
         use crate::action::SettingsTab;
-        if let Some(ActiveSheet::Settings { tab: SettingsTab::Apps }) = &self.active_sheet {
-            let host = if self.state.settings.advanced {
-                self.harness_shown.clone()
-            } else {
-                String::new()
-            };
-            if let Some(c) = self.machine_link_mut() {
-                let then = crate::daemon::Then::Profile { host: host.clone() };
-                if !c.read.contains_key(&then) && !c.refused.contains_key(&then) && !host.is_empty()
-                {
-                    let _ = c.read("profile", &host, None, then);
-                }
-            }
-        }
-        let project = match &self.active_sheet {
-            Some(ActiveSheet::Settings {
-                tab: SettingsTab::Eval | SettingsTab::Rules | SettingsTab::Apps,
-            }) => None,
-            Some(ActiveSheet::ProjectSettings { project }) => Some(project.clone()),
-            _ => return,
-        };
-        let client = match &project {
-            Some(root) => self.clients.iter_mut().find(|c| &c.root == root),
-            None => self.machine_link_mut(),
-        };
-        let Some(c) = client else { return };
-        // A project's own settings say every project's beside them.
-        let wanted = if project.is_some() { &[true, false][..] } else { &[false][..] };
-        for &mine in wanted {
-            let then = crate::daemon::Then::Rules { project: mine };
-            if !c.read.contains_key(&then) && !c.refused.contains_key(&then) {
-                let _ = c.read("rules", if mine { "project" } else { "machine" }, None, then);
-            }
-        }
-        // A project's own settings list the person's decisions in it.
-        let then = crate::daemon::Then::Decisions;
-        if project.is_some() && !c.read.contains_key(&then) && !c.refused.contains_key(&then) {
-            let _ = c.decisions();
-        }
-        // On Rules, with Advanced settings on, what the preview keeps, said
-        // beside Show.
-        let rules =
-            matches!(&self.active_sheet, Some(ActiveSheet::Settings { tab: SettingsTab::Rules }));
-        if rules && self.state.settings.advanced {
-            let unit = self.preview_unit();
-            if let Some(c) = self.machine_link_mut() {
-                let then = crate::daemon::Then::Preview { unit: unit.clone() };
+        match &self.active_sheet {
+            Some(ActiveSheet::Settings { tab: SettingsTab::Eval }) => {
+                let Some(c) = self.machine_link_mut() else { return };
+                let then = Then::Rules;
                 if !c.read.contains_key(&then) && !c.refused.contains_key(&then) {
-                    let _ = c.read("preview", &unit, None, then);
+                    let _ = c.read("rules", "machine", None, then);
                 }
             }
+            Some(ActiveSheet::ProjectSettings { project }) => {
+                let project = project.clone();
+                let Some(c) = self.client_mut(&project) else { return };
+                if !c.read.contains_key(&Then::Decisions)
+                    && !c.refused.contains_key(&Then::Decisions)
+                {
+                    let _ = c.decisions();
+                }
+            }
+            _ => {}
         }
     }
 
@@ -835,7 +633,7 @@ impl WeftDesktopApp {
         if self.to_prepare.remove(&p)
             && let Err(e) = client.prepare()
         {
-            self.why_not(e.to_string());
+            self.fail(e.to_string());
         }
         // What is installed is asked once no link knows it: a daemon already
         // running told it only to the projects open when it last looked.
@@ -934,7 +732,6 @@ impl WeftDesktopApp {
     /// Take what every project's daemon link brought since; what the window
     /// redraws for it: all of it, or only the terminals that had output.
     pub fn pump(&mut self) -> crate::daemon::Redraw {
-        self.want_ask_sheet_at(std::time::Instant::now());
         // The search reaches every earlier session through the daemon.
         let q = self.search.text().to_string();
         for c in &mut self.clients {
@@ -982,14 +779,12 @@ impl WeftDesktopApp {
             self.refresh_eval_view();
         }
         if changed {
-            self.drop_answered_eval_pick();
-            self.want_rules();
+            self.want_settings();
             self.offer_allow();
             self.offer_updates();
             self.drop_gone_tabs();
             self.settle();
             self.note_running();
-            self.open_wanted_eval_view();
             self.coach_in_front();
             let remotes: u64 = self.clients.iter().map(|c| c.remotes).sum();
             if self.remote_asked.is_some_and(|was| was != remotes) {
@@ -999,7 +794,7 @@ impl WeftDesktopApp {
         let now = std::time::Instant::now();
         self.follow_conversations(now);
         let ticked = self.tick(now);
-        crate::daemon::Redraw { window: self.expire_why_not(now) || changed || ticked, terminals }
+        crate::daemon::Redraw { window: changed || ticked, terminals }
     }
 
     /// While something works, the window is drawn again each second, so
@@ -1025,15 +820,12 @@ impl WeftDesktopApp {
     /// What the machine would not do, said in the bar until the person acts.
     pub(crate) fn fail(&mut self, sentence: impl Into<String>) {
         self.failed = Some(sentence.into());
-        if matches!(self.bottom_bar, BottomBarState::WhyNot { .. }) {
-            self.bottom_bar = BottomBarState::None;
-        }
     }
 
     /// Whether the bar shows the tree's acts, and so what failed: no dialog
     /// is in front.
     pub(crate) fn bar_is_free(&self) -> bool {
-        matches!(self.bottom_bar, BottomBarState::None | BottomBarState::WhyNot { .. })
+        matches!(self.bottom_bar, BottomBarState::None)
             && self.clients.iter().all(|c| c.waiting.is_empty())
     }
 
@@ -1115,55 +907,6 @@ impl WeftDesktopApp {
         }
     }
 
-    /// The Eval this window said yes to opens by itself once its readers
-    /// start, unless the person has gone to something else.
-    fn open_wanted_eval_view(&mut self) {
-        let Some((project, root)) = self.eval_view_wanted.clone() else { return };
-        let free = match &self.active_sheet {
-            None => true,
-            Some(ActiveSheet::Unit { project: p, unit }) => *p == project && *unit == root,
-            _ => false,
-        };
-        if !free {
-            self.eval_view_wanted = None;
-            return;
-        }
-        let running = self.client(&project).and_then(|c| {
-            let eval = c.work.of_ask(&root)?.evals.last()?.clone();
-            let opened = c.work.record.evals.iter().find(|e| e.id == eval)?;
-            (!opened.completed()).then_some(eval)
-        });
-        if let Some(eval) = running {
-            self.eval_view_wanted = None;
-            if let Some(c) = self.client_mut(&project) {
-                let _ = c.read("eval", &eval, None, Then::EvalView { eval: eval.clone() });
-            }
-            self.active_sheet = Some(ActiveSheet::EvalView { project, eval, at: Vec::new() });
-        }
-    }
-
-    /// The work `unit` names in `root`, as its row says it while its Eval
-    /// opens: its title, its Asks and who reads it.
-    pub(crate) fn opening_about(&self, root: &Path, unit: &str, harness: Option<&str>) -> String {
-        let Some(c) = self.client(root) else { return String::new() };
-        let Some(w) = c.work.of_ask(unit) else { return String::new() };
-        let title = c.units.iter().find(|u| u.ask_id == w.root).map(|u| u.title.clone());
-        let asks = match w.asks.len() {
-            1 => words::word("unit.one_ask").to_string(),
-            n => words::fill("unit.asks", &[("n", &n.to_string())]),
-        };
-        let harness = harness
-            .map(str::to_string)
-            .or_else(|| self.eval_reader(root, &w.root).map(|(h, _)| h))
-            .unwrap_or_default();
-        let harness =
-            c.harnesses.0.iter().find(|h| h.name == harness).map_or(harness, |h| h.title.clone());
-        words::fill(
-            "wait.opening_eval_about",
-            &[("title", &title.unwrap_or_default()), ("asks", &asks), ("harness", &harness)],
-        )
-    }
-
     /// A work's title, by any of its Asks.
     pub(crate) fn work_title(&self, root: &Path, unit: &str) -> String {
         self.client(root)
@@ -1174,57 +917,29 @@ impl WeftDesktopApp {
             .unwrap_or_default()
     }
 
-    /// An Eval held while its work's agent marks data and output says so,
-    /// the work and agent beside it, and can be cancelled.
-    fn marking(&self, root: &Path, mut w: crate::waiting::Working) -> crate::waiting::Working {
-        let Some(p) = w.progress.as_ref().filter(|p| p.marking()) else { return w };
-        let Some(work) = p.job.on.work.clone() else { return w };
-        let agent = p.job.steps.first().and_then(|s| s.args.get("agent")).cloned();
-        let title = self.work_title(root, &work);
-        w.said = words::word("wait.marking").to_string();
-        w.about = words::fill(
-            "wait.marking_about",
-            &[("title", &title), ("agent", agent.as_deref().unwrap_or_default())],
-        );
-        w.cancel =
-            Some(crate::action::BarAct::CancelEval { project: root.to_path_buf(), work }.into());
-        w
-    }
-
     /// What the bar says while the machine works on a yes: the newest of
-    /// what is still to come, an Eval opening anywhere among them.
+    /// what is still to come.
     pub fn working(&self) -> Option<crate::waiting::Working> {
         use crate::waiting::Working;
         let mut all = Vec::new();
         for c in &self.clients {
             let mut shown = HashSet::new();
             for (id, then, since) in c.owed_calls() {
-                let (said, about, opening) = match then {
-                    Then::Working(w) => {
-                        (w.doing.said().to_string(), w.about.clone(), w.doing == Doing::Opening)
+                // An Eval that opens is said on its session's own line.
+                if matches!(then, Then::Working(w) if w.doing == Doing::Opening) {
+                    continue;
+                }
+                let (said, about) = match then {
+                    Then::Working(w) => (w.doing.said().to_string(), w.about.clone()),
+                    Then::Started { harness, session: None } => {
+                        (words::fill("wait.starting", &[("harness", harness)]), String::new())
                     }
-                    Then::Started { harness, session: None } => (
-                        words::fill("wait.starting", &[("harness", harness)]),
-                        String::new(),
-                        false,
-                    ),
                     Then::Started { harness, session: Some(_) } => {
-                        (words::word("wait.resuming").to_string(), harness.clone(), false)
+                        (words::word("wait.resuming").to_string(), harness.clone())
                     }
-                    Then::Eval => {
-                        let about = self
-                            .eval_pick
-                            .as_ref()
-                            .filter(|p| p.project == c.root)
-                            .map(|p| self.work_title(&c.root, &p.unit))
-                            .unwrap_or_default();
-                        (words::word("wait.preparing").to_string(), about, false)
+                    Then::Commits { .. } => {
+                        (words::word("wait.preparing").to_string(), String::new())
                     }
-                    Then::Remedy { unit } | Then::Commits { unit } => (
-                        words::word("wait.preparing").to_string(),
-                        self.work_title(&c.root, unit),
-                        false,
-                    ),
                     _ => continue,
                 };
                 // Its job: the one its call began, else the one on its work.
@@ -1239,25 +954,7 @@ impl WeftDesktopApp {
                 if let Some(p) = &progress {
                     shown.insert(p.job.id.clone());
                 }
-                let w = Working { said, about, since, opening, progress, cancel: None };
-                all.push(self.marking(&c.root, w));
-            }
-            // An Eval opened from another window or device shows here too.
-            let elsewhere = c
-                .jobs
-                .iter()
-                .filter(|p| p.running() && p.job.kind == "eval_open" && !shown.contains(&p.job.id));
-            for p in elsewhere {
-                let Some(root) = p.job.on.work.as_deref() else { continue };
-                let w = Working {
-                    said: Doing::Opening.said().to_string(),
-                    about: self.opening_about(&c.root, root, p.job.on.harness.as_deref()),
-                    since: p.since,
-                    opening: true,
-                    progress: Some(p.clone()),
-                    cancel: None,
-                };
-                all.push(self.marking(&c.root, w));
+                all.push(Working { said, about, since, progress });
             }
             // A folder with no Git being made ready, however it was opened.
             if let Some(p) = c.preparing() {
@@ -1265,8 +962,6 @@ impl WeftDesktopApp {
                     said: words::fill("prepare.title", &[("project", &c.name)]),
                     about: words::word("prepare.for").to_string(),
                     since: p.since,
-                    cancel: None,
-                    opening: false,
                     progress: Some(p.clone()),
                 });
             }
@@ -1289,22 +984,6 @@ impl WeftDesktopApp {
                 self.read_conversation(&root, pane);
             }
         }
-    }
-
-    /// A why-not is said for a while, then goes: what it was about may have
-    /// changed since. Whether the bar changed.
-    pub fn expire_why_not(&mut self, now: std::time::Instant) -> bool {
-        if !matches!(self.bottom_bar, BottomBarState::WhyNot { .. }) {
-            self.why_not_since = None;
-            return false;
-        }
-        let since = *self.why_not_since.get_or_insert(now);
-        if now - since < WHY_NOT_FOR {
-            return false;
-        }
-        self.bottom_bar = BottomBarState::None;
-        self.why_not_since = None;
-        true
     }
 
     /// A tab of a pane its project's daemon does not have, once it has said
@@ -1343,24 +1022,6 @@ impl WeftDesktopApp {
         self.talks.retain(|k, _| here(k));
     }
 
-    /// The Eval's dialog answered anywhere: its pick goes with it. Answered
-    /// while a new pick is staged, the new dialog goes too as it comes.
-    fn drop_answered_eval_pick(&mut self) {
-        let Some(p) = &self.eval_pick else { return };
-        let waiting = |id: &String| {
-            self.client(&p.project).is_some_and(|c| c.waiting.iter().any(|w| &w.id == id))
-        };
-        match (&p.pending, &p.replacing) {
-            (Some(id), _) if !waiting(id) => self.eval_pick = None,
-            (None, Some(id)) if !waiting(id) => {
-                if let Some(p) = self.eval_pick.as_mut() {
-                    (p.replacing, p.dropped) = (None, true);
-                }
-            }
-            _ => {}
-        }
-    }
-
     /// No agent app is set up and one could be: Settings › Agent apps opens
     /// by itself, once, when nothing else is open.
     fn offer_updates(&mut self) {
@@ -1370,168 +1031,6 @@ impl WeftDesktopApp {
             self.active_sheet =
                 Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
         }
-    }
-
-    /// SEND TO for `project`, `picked` ticked: its running agents, then a new
-    /// agent of each harness.
-    /// Ask the daemon what the open Ask's sheet offers for its harness, words
-    /// and route; keep its answer once it comes, and only the newest. One is
-    /// asked at a time: the words are read for each, so the next waits. New
-    /// words are read only once they have rested `ask_pause`, so Sense never
-    /// runs while the person types.
-    pub(crate) fn want_ask_sheet_at(&mut self, now: std::time::Instant) {
-        let Some(ActiveSheet::Ask { project, send_to, .. }) = &self.active_sheet else { return };
-        let words = self.ask.text();
-        if self.ask_typed.as_ref().is_none_or(|(seen, _)| seen != words) {
-            self.ask_typed = Some((words.to_string(), now));
-        }
-        let rested = self.ask_typed.as_ref().is_some_and(|(_, at)| now - *at >= self.ask_pause);
-        let rested = rested || words.trim().is_empty();
-        let (project, send_to) = (project.clone(), send_to.clone().unwrap_or_default());
-        let Some(c) = self.clients.iter_mut().find(|c| c.root == project) else { return };
-        let pane = crate::sheets::send_to::pane_in(&send_to);
-        let harness = match (send_to.strip_prefix("start:"), pane) {
-            (Some(h), _) => h.to_string(),
-            (None, Some(pane)) => match c.view(pane) {
-                Some(p) => p.harness.clone(),
-                None => return,
-            },
-            (None, None) => return,
-        };
-        // Sense's heads first, shown at once; then the full sheet, its plan
-        // and rules. An answer for other words is never shown.
-        let query =
-            |stage| crate::sheets::ask::query(&harness, self.ask.text(), &self.ask_choices, stage);
-        let (heads, full) = (query("heads"), query("full"));
-        let then = |query: &String| crate::daemon::Then::AskSheet { query: query.clone(), pane };
-        let (heads_then, full_then) = (then(&heads), then(&full));
-        let asking = |t: &crate::daemon::Then| matches!(t, crate::daemon::Then::AskSheet { .. });
-        let shown = c.read.get(&full_then).or_else(|| c.read.get(&heads_then));
-        if let Some(sheet) = shown {
-            self.ask_sheet = Some(sheet.clone());
-            self.ask_sheet_for = Some(self.ask.text().to_string());
-            self.ask_refused = None;
-            c.read.retain(|t, _| !asking(t) || *t == heads_then || *t == full_then);
-        }
-        let refused = c.refused.get(&full_then).or_else(|| c.refused.get(&heads_then));
-        if let Some(why) = refused {
-            (self.ask_sheet, self.ask_refused) = (None, Some(why.clone()));
-        } else if !c.read.contains_key(&full_then) {
-            // A read still running for other words is not waited for: its
-            // answer is never shown.
-            let next = match c.read.contains_key(&heads_then) {
-                true => Some((full, full_then)),
-                false => rested.then_some((heads, heads_then)),
-            };
-            if let Some((query, then)) = next {
-                let _ = c.read("ask", &query, pane, then);
-            }
-        }
-    }
-
-    pub fn send_to_view(&self, project: &Path, picked: Option<&str>) -> SendTo {
-        let listed = self.tree_projects().into_iter().find(|l| l.root == project);
-        let agents = listed
-            .map(|l| {
-                let name = l.project.name.clone();
-                l.project
-                    .agents
-                    .rows
-                    .into_iter()
-                    .filter(|a| a.state == SessionState::Running)
-                    .filter_map(|a| Some((pane_key(a.pane?), format!("{name} · {}", a.harness))))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let starts = self.harnesses().0.iter().map(|h| h.name.clone()).collect();
-        SendTo {
-            agents,
-            starts,
-            picked: picked.unwrap_or_default().to_string(),
-            open: self.send_to_open,
-        }
-    }
-
-    /// Who reads the work's Eval unless the person picks another, and
-    /// whether a setting said so rather than the work's latest agent.
-    pub(crate) fn eval_reader(&self, project: &Path, unit: &str) -> Option<(String, bool)> {
-        let c = self.client(project)?;
-        let w = c.work.of_ask(unit)?;
-        let latest = w.route.as_deref().unwrap_or(&w.root);
-        let ask = |id: &str| c.units.iter().find(|u| u.ask_id == id);
-        let harness = ask(latest).or_else(|| ask(&w.root))?.harness.clone();
-        let (stages, eval) = (c.routing.eval_stages.as_ref(), c.routing.get("eval"));
-        Some(weft_core::eval_stages::reader(stages, eval, &harness))
-    }
-
-    /// The daemon staged the Eval's dialog for the pick, or would not. The
-    /// dialog it replaces goes once the new one is there; refused, the one
-    /// shown stays with its pick, and says why.
-    fn eval_staged(&mut self, root: &Path, answer: std::result::Result<serde_json::Value, String>) {
-        let Some(pick) = self.eval_pick.as_mut().filter(|p| p.project == root) else { return };
-        match answer {
-            Ok(v) => {
-                let Some(id) = v["pending"].as_str().map(str::to_string) else { return };
-                let mut no = pick.replacing.take();
-                if pick.dropped {
-                    no = Some(id);
-                    self.eval_pick = None;
-                } else {
-                    pick.pending = Some(id);
-                }
-                if let (Some(old), Some(c)) = (no, self.client_mut(root)) {
-                    let _ = c.resolve(&old, false, false);
-                }
-            }
-            Err(why) if pick.replacing.is_some() => {
-                pick.pending = pick.replacing.take();
-                pick.picked = pick.was.take();
-                self.act_warning = Some(why);
-            }
-            Err(why) => {
-                self.eval_pick = None;
-                self.fail(why);
-            }
-        }
-    }
-
-    /// The Eval dialog's Read by, when the dialog in front is the one picked
-    /// for: every harness set up in the project, the one picked, and why
-    /// the one it started on.
-    pub(crate) fn read_by_view(&self) -> Option<crate::bottom_bar::ReadBy> {
-        let pick = self.eval_pick.as_ref()?;
-        let c = self.clients.iter().find(|c| !c.waiting.is_empty())?;
-        let shown = &c.waiting.last()?.id;
-        let ours = [&pick.pending, &pick.replacing].into_iter().flatten().any(|id| id == shown);
-        if c.root != pick.project || !ours {
-            return None;
-        }
-        let (default, set) = self.eval_reader(&pick.project, &pick.unit)?;
-        let picked = pick.picked.clone().unwrap_or_else(|| default.clone());
-        let mut harnesses: Vec<(String, String)> =
-            c.harnesses.0.iter().map(|h| (h.name.clone(), h.title.clone())).collect();
-        if !harnesses.iter().any(|(n, _)| *n == picked) {
-            harnesses.insert(0, (picked.clone(), picked.clone()));
-        }
-        let why = if set { "dialog.eval.from_settings" } else { "dialog.eval.from_work" };
-        let note = (picked == default).then_some(why);
-        let not_ready =
-            harnesses.iter().filter_map(|(n, _)| Some((n.clone(), self.not_ready(n)?))).collect();
-        Some(crate::bottom_bar::ReadBy {
-            harnesses,
-            not_ready,
-            picked,
-            note,
-            open: pick.open,
-            staging: pick.replacing.is_some(),
-            read_all: pick.read_all,
-        })
-    }
-
-    /// The pane of `session` in `root`, as the tree has it.
-    pub(crate) fn pane_of(&self, root: &Path, session: &str) -> Option<u32> {
-        let listed = self.tree_projects().into_iter().find(|l| l.root == root)?;
-        listed.project.agents.rows.into_iter().find(|a| a.session == session).and_then(|a| a.pane)
     }
 
     /// `weft remote`'s view, from whichever project heard it.
@@ -1601,27 +1100,19 @@ impl WeftDesktopApp {
             (Then::Weave { name, verb, pane }, answer) => {
                 self.weave_answered(root, &name, verb, pane, answer)
             }
-            // A follow-up on rejected work starts from what its Eval found.
-            (Then::Remedy { unit }, Ok(v)) => {
-                self.open_follow_up(
-                    root.to_path_buf(),
-                    unit,
-                    v["words"].as_str().unwrap_or_default(),
-                );
-            }
             // Undo opens on what it read: where the work started is picked.
-            (Then::Commits { unit }, Ok(v)) => {
+            (Then::Commits { eval }, Ok(v)) => {
                 let commits: Vec<weft_core::after_seal::Commit> =
                     serde_json::from_value(v["commits"].clone()).unwrap_or_default();
                 let picked = commits.iter().position(|c| c.start).unwrap_or(commits.len());
                 if picked < commits.len() {
                     let project = root.to_path_buf();
-                    self.bottom_bar = BottomBarState::Undo { project, unit, commits, picked };
+                    self.bottom_bar = BottomBarState::Undo { project, eval, commits, picked };
                 } else {
                     self.fail(words::word("wait.no_start"));
                 }
             }
-            (Then::Remedy { .. } | Then::Commits { .. }, Err(why)) => self.fail(why),
+            (Then::Commits { .. }, Err(why)) => self.fail(why),
             // The Seal asks what its Eval left, one at a time; with none, or
             // none that could be read, it goes as it always has.
             (Then::Questions { eval }, answer) => {
@@ -1656,15 +1147,7 @@ impl WeftDesktopApp {
             (Then::Older { pane }, Ok(v)) => {
                 self.take_conversation(root, pane, true, &v["conversation"]);
             }
-            (Then::Eval, answer) => self.eval_staged(root, answer),
-            // The Eval this window said yes to is open: its view opens by
-            // itself once its readers start.
-            (Then::Working(w), Ok(_)) if w.doing == Doing::Opening => {
-                if let Some(work) = w.work {
-                    self.eval_view_wanted = Some((root.to_path_buf(), work));
-                    self.open_wanted_eval_view();
-                }
-            }
+            (Then::Review { unit }, answer) => self.read_for_eval_answered(root, &unit, answer),
             // A rejected Seal opens its work, where what can follow is offered.
             (Then::Working(w), Ok(v)) if w.doing == Doing::Sealing => {
                 if v["receipt"]["disposition"] == "rejected"
@@ -1697,18 +1180,6 @@ impl WeftDesktopApp {
             (Then::Started { .. } | Then::Refusal | Then::Setup { .. }, Err(why)) => self.fail(why),
             _ => {}
         }
-    }
-
-    /// The act the bar puts forward for the agent in front's latest work,
-    /// once its turn has really ended.
-    pub fn suggested_act(&self) -> Option<Act> {
-        let t = self.active_tab()?;
-        let client = self.client(&t.project)?;
-        let row = client.sessions.iter().find(|r| r.pane == Some(t.pane))?;
-        let turn = client.view(t.pane).and_then(|v| v.turn).or(row.turn);
-        // A turn that ended asking its person waits on them, not on an Eval.
-        let turn = turn.filter(|_| !row.asked);
-        weft_core::board::suggested_for(&client.units, &row.id, turn)
     }
 
     /// Read again the conversation of each pane showing one.
@@ -2077,15 +1548,10 @@ impl WeftDesktopApp {
     /// Drag a tab and persist the resulting split layout.
     pub fn drag_pane_tab(&mut self, from_group: usize, from_tab: usize, target: DropTarget) {
         if let Err(why_key) = drag_tab(&mut self.state.panes, from_group, from_tab, target) {
-            self.bottom_bar = BottomBarState::WhyNot { sentence: words::word(why_key).to_string() };
+            self.fail(words::word(why_key));
         } else {
             let _ = self.save_state();
         }
-    }
-
-    /// The open Ask's field.
-    pub fn ask_draft_mut(&mut self) -> Option<&mut TextField> {
-        matches!(self.active_sheet, Some(ActiveSheet::Ask { .. })).then_some(&mut self.ask)
     }
 
     pub fn send_active_pane_input(&mut self, bytes: &[u8]) {
@@ -2178,6 +1644,12 @@ impl WeftDesktopApp {
         }
 
         // The Seal's questions and its review take the window's body.
+        let sealed = match &self.bottom_bar {
+            BottomBarState::SealDisposition { project, eval, .. } => {
+                Some(self.sealed(project, eval))
+            }
+            _ => None,
+        };
         let seal = match &self.bottom_bar {
             BottomBarState::SealDisposition {
                 project,
@@ -2186,6 +1658,7 @@ impl WeftDesktopApp {
                 reason,
                 questions: SealQuestions::Asking(asking),
             } => Some(crate::seal_dialog::render(&crate::seal_dialog::SealProps {
+                of: &sealed.clone().unwrap_or_default(),
                 client: self.clients.iter().find(|c| &c.root == project),
                 project,
                 eval,
@@ -2194,7 +1667,6 @@ impl WeftDesktopApp {
                 words: self.seal_words.text(),
                 words_open: self.focus == Focus::SealWords
                     || !self.seal_words.text().trim().is_empty(),
-                warning: self.act_warning.as_deref(),
             })),
             _ => None,
         };
@@ -2219,35 +1691,12 @@ impl WeftDesktopApp {
             }));
         }
 
-        let ask_send_to = match &self.active_sheet {
-            Some(ActiveSheet::Ask { project, send_to, .. }) => {
-                Some(self.send_to_view(project, send_to.as_deref()))
-            }
-            _ => None,
-        };
-        // What Weft reads of the setup of the harness SEND TO picks.
-        let ask_warning = match (&self.active_sheet, &ask_send_to) {
-            (Some(ActiveSheet::Ask { project, .. }), Some(to)) => {
-                let harness = to.picked_harness();
-                let client = self.clients.iter().find(|c| &c.root == project);
-                client
-                    .and_then(|c| {
-                        weft_core::tree::Why::not_ready(c.readiness_of(&harness), &harness)
-                    })
-                    .filter(|w| w.is_setup())
-                    .map(|w| w.warning())
-            }
-            _ => None,
-        };
-        let preview = self.preview_unit();
         let harness = self.harness_shown.clone();
-        let ask_reading = match &self.active_sheet {
-            Some(ActiveSheet::Ask { project, .. }) => self
-                .client(project)
-                .is_some_and(|c| c.owes_any(|t| matches!(t, Then::AskSheet { .. }))),
-            _ => false,
-        };
         let not_ready = |h: &str| self.not_ready(h);
+        let eval_head = match &self.active_sheet {
+            Some(ActiveSheet::EvalView { project, eval, .. }) => self.eval_head(project, eval),
+            _ => None,
+        };
         let sheet = self.active_sheet.as_ref().map(|sheet| {
             render_sheet(&SheetProps {
                 sheet,
@@ -2258,25 +1707,13 @@ impl WeftDesktopApp {
                 not_ready: &not_ready,
                 harnesses: &harnesses,
                 bottom_bar: &self.bottom_bar,
-                ask_draft: self.ask.text(),
-                ask_sheet: self.ask_sheet.as_ref(),
-                ask_choices: &self.ask_choices,
-                ask_sheet_for: self.ask_sheet_for.as_deref(),
-                ask_refused: self.ask_refused.as_deref(),
-                ask_reading,
-                ask_warning: ask_warning.as_deref(),
                 remote_pick: self.remote_pick.as_deref(),
-                send_to: ask_send_to.as_ref(),
                 back: self.sheet_back.last().map(|(_, name)| name.as_str()),
                 choice: self.choice.as_deref(),
                 setting_editing: self.setting_editing.as_ref(),
                 setting_text: self.setting_field.text(),
-                preview: &preview,
                 harness: &harness,
-                all_rules: &self.all_rules,
-                preview_shown: self.preview_shown,
                 keep_custom: self.keep_custom,
-                practice_shown: self.practice_shown.as_deref(),
                 advanced: self.state.settings.advanced,
                 machine: &machine,
                 updating: self.updating(),
@@ -2284,15 +1721,14 @@ impl WeftDesktopApp {
                 remote_asked: self.remote_asked.is_some(),
                 machine_jobs: self.machine_jobs(),
                 team: &self.team,
+                eval_head: eval_head.as_ref(),
+                foot: self.eval_in_front().and_then(|_| self.foot()),
             })
         });
-        // Ask docks under the panes it is about; every other sheet takes the
-        // workspace's place.
-        let docked = matches!(self.active_sheet, Some(ActiveSheet::Ask { .. }));
         match (seal, sheet) {
             (Some(seal), _) => body = body.child(seal),
-            (None, Some(sheet)) if !docked => body = body.child(sheet),
-            (None, dock) => {
+            (None, Some(sheet)) => body = body.child(sheet),
+            (None, None) => {
                 body = body.child(render_panes_workspace(&PanesProps {
                     panes: &self.state.panes,
                     clients: &self.clients,
@@ -2300,12 +1736,8 @@ impl WeftDesktopApp {
                     conversations: &self.conversations,
                     unfolded_steps: &self.unfolded_steps,
                     talks: &self.talks,
-                    foot_menu: self.foot_menu,
                     focus: self.focus,
-                    message_draft: self.message_text(),
-                    typing: self.focus == Focus::Message,
-                    file_matches: self.file_matches(),
-                    dock,
+                    foot: self.foot(),
                     files: &self.files,
                     making: &self.making_panes(),
                     width: self.panes_width(),
@@ -2335,7 +1767,6 @@ impl WeftDesktopApp {
             }));
         }
 
-        let read_by = self.read_by_view();
         let working = self.working();
         // A tab's right-click menu, at the pointer, over everything.
         let tab_menu = self.tab_menu.as_ref().and_then(|m| {
@@ -2359,20 +1790,10 @@ impl WeftDesktopApp {
                 machine: &machine,
                 state: &self.bottom_bar,
                 clients: &self.clients,
-                selection: self.selection.as_ref(),
-                suggested: self.suggested_act(),
-                warning: self.act_warning.as_deref(),
-                read_by: read_by.as_ref(),
                 working: working.as_ref(),
                 failed: self.failed.as_deref(),
-                team_page: matches!(
-                    self.active_sheet,
-                    Some(
-                        ActiveSheet::Team { .. }
-                            | ActiveSheet::TeamSettings { .. }
-                            | ActiveSheet::Coach { .. }
-                    )
-                ),
+                eval: self.eval_dialog(),
+                sealed: sealed.as_ref(),
             }))
             .children(tab_menu)
     }

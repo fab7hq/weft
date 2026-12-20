@@ -3,19 +3,17 @@
 
 use std::path::{Path, PathBuf};
 
-use weft_core::board::Act;
 use weft_core::state::{PaneViewMode, SavedPaneTab};
-use weft_core::tree;
 use weft_core::words;
 
-use super::{ActiveSheet, BottomBarState, EvalPick, SealQuestions, WeftDesktopApp};
+use super::{ActiveSheet, BottomBarState, SealQuestions, WeftDesktopApp};
 use crate::action::{
     Action, Answer, BarAct, Focus, PaneAct, SessionAct, SheetAct, TreeAct, WindowAct,
 };
 use crate::daemon::{Doing, Then, Working};
+use crate::eval_dialog::EvalMenu;
 use crate::panes_view::{join_all_panes, move_tab_to_next_pane, split_pane_down, split_pane_right};
-use crate::sheets::send_to::{pane_in, pane_key};
-use crate::text_field::{Shape, TextField};
+use crate::text_field::TextField;
 use crate::tree_view::TreeSelection;
 
 impl WeftDesktopApp {
@@ -30,10 +28,6 @@ impl WeftDesktopApp {
         if self.bar_is_free() {
             self.failed = None;
         }
-        // Why the last act did not run goes with the next one.
-        if matches!(self.bottom_bar, BottomBarState::WhyNot { .. }) {
-            self.bottom_bar = BottomBarState::None;
-        }
         // A popover closes on anything but its own toggles.
         if !matches!(
             action,
@@ -42,7 +36,6 @@ impl WeftDesktopApp {
                     | WindowAct::ToggleTurbo
                     | WindowAct::ToggleStartAtLogin
                     | WindowAct::ToggleNotices
-                    | WindowAct::ReadAllNotices
             ) | Action::Tree(TreeAct::TogglePlus(_) | TreeAct::ToggleProjectMenu(_))
                 | Action::Pane(
                     PaneAct::ToggleLayoutMenu(_)
@@ -70,7 +63,6 @@ impl WeftDesktopApp {
             self.select_front();
         }
         self.settle();
-        self.want_ask_sheet_at(std::time::Instant::now());
     }
 
     /// The agent in front: the focused pane's tab in front.
@@ -109,10 +101,6 @@ impl WeftDesktopApp {
         self.foot_menu = None;
     }
 
-    pub(super) fn why_not(&mut self, sentence: impl Into<String>) {
-        self.bottom_bar = BottomBarState::WhyNot { sentence: sentence.into() };
-    }
-
     fn window_act(&mut self, a: WindowAct) {
         match a {
             WindowAct::ToggleSidebar => {
@@ -136,8 +124,6 @@ impl WeftDesktopApp {
                     .iter_mut()
                     .chain(self.own_link.iter_mut())
                     .for_each(|c| c.refused.retain(|t, _| !t.is_settings()));
-                self.all_rules.clear();
-                self.preview_shown = false;
                 self.keep_custom = false;
             }
             WindowAct::ToggleStartAtLogin => {
@@ -174,7 +160,6 @@ impl WeftDesktopApp {
                 self.layout_menu_pane = None;
                 self.project_menu = None;
             }
-            WindowAct::ReadAllNotices => self.read_all_notices(),
             WindowAct::OpenNotice(about) => self.open_notice_of(about),
             WindowAct::OpenRemote => {
                 self.remote_pick = None;
@@ -218,7 +203,7 @@ impl WeftDesktopApp {
                     } else {
                         "desktop.why.looks_asking"
                     };
-                    self.why_not(words::fill(key, &[("harness", &r.harness)]));
+                    self.fail(words::fill(key, &[("harness", &r.harness)]));
                 }
             }
             TreeAct::ToggleProjectMenu(p) => {
@@ -237,7 +222,7 @@ impl WeftDesktopApp {
                 if let Some(c) = self.clients.iter_mut().find(|c| c.root == p) {
                     let _ = c.decisions();
                 }
-                self.want_rules();
+                self.want_settings();
             }
             TreeAct::TogglePlus(p) => {
                 if self.plus_popover_project.as_ref() == Some(&p) {
@@ -254,7 +239,7 @@ impl WeftDesktopApp {
                     let harnesses = self.harnesses();
                     let title = harnesses.find(&harness).map_or(harness, |h| h.title.clone());
                     let why = words::word(why).to_lowercase();
-                    self.why_not(words::fill(
+                    self.fail(words::fill(
                         "desktop.plus.not_ready",
                         &[("harness", &title), ("why", &why)],
                     ));
@@ -293,14 +278,6 @@ impl WeftDesktopApp {
                 }
             }
             TreeAct::SelectWork { project, unit } => {
-                let evals = self
-                    .client(&project)
-                    .and_then(|c| c.work.of_ask(&unit))
-                    .map(|u| u.evals.clone())
-                    .unwrap_or_default();
-                for e in evals {
-                    self.read_judges(&project, &e);
-                }
                 self.selection =
                     Some(TreeSelection::Work { project: project.clone(), unit: unit.clone() });
                 self.sheet_back.clear();
@@ -320,9 +297,7 @@ impl WeftDesktopApp {
                 self.open_from_sheet(ActiveSheet::WorkDetail { project, unit });
             }
             TreeAct::SelectEval { project, eval } => {
-                self.read_judges(&project, &eval);
-                self.select_work_of(&project, |w| w.of_eval(&eval));
-                self.open_from_sheet(ActiveSheet::EvalDetail { project, eval });
+                self.show_eval(project, eval, Vec::new());
             }
             TreeAct::OpenDone(p) => {
                 self.search.set_text("");
@@ -349,21 +324,13 @@ impl WeftDesktopApp {
     }
 
     /// The Eval view of `eval`, read again from the daemon, with `at` picked.
-    fn eval_view(&mut self, project: PathBuf, eval: String, at: Vec<String>) {
-        if let Some(c) = self.client_mut(&project) {
-            let _ = c.read("eval", &eval, None, Then::EvalView { eval: eval.clone() });
-        }
-        self.open_from_sheet(ActiveSheet::EvalView { project, eval, at });
-    }
-
     /// Open `next` over the Details shown, which `‹` then goes back to.
-    fn open_from_sheet(&mut self, next: ActiveSheet) {
+    pub(super) fn open_from_sheet(&mut self, next: ActiveSheet) {
         if let Some(shown) = self.active_sheet.take() {
             let details = matches!(
                 shown,
                 ActiveSheet::Unit { .. }
                     | ActiveSheet::WorkDetail { .. }
-                    | ActiveSheet::EvalDetail { .. }
                     | ActiveSheet::SealDetail { .. }
                     | ActiveSheet::SessionDetail { .. }
             );
@@ -387,9 +354,6 @@ impl WeftDesktopApp {
             ActiveSheet::Unit { project, unit } | ActiveSheet::WorkDetail { project, unit } => {
                 title(project, unit)
             }
-            ActiveSheet::EvalDetail { project, eval } => record(project)
-                .and_then(|r| r.evals.iter().find(|e| &e.id == eval))
-                .map(|e| words::fill("tree.eval", &[("n", &e.n.to_string())])),
             ActiveSheet::SealDetail { project, seal } => record(project)
                 .and_then(|r| r.seals.iter().find(|s| &s.id == seal))
                 .map(|s| words::fill("tree.seal", &[("n", &s.n.to_string())])),
@@ -408,108 +372,6 @@ impl WeftDesktopApp {
         let unit = self.client(project).and_then(|c| find(&c.work)).map(|u| u.root.clone());
         if let Some(unit) = unit {
             self.selection = Some(TreeSelection::Work { project: project.to_path_buf(), unit });
-        }
-    }
-
-    /// A unit of work's row in the tree.
-    fn work_row(&self, project: &Path, unit: &str) -> Option<tree::WorkRow> {
-        let listed = self.tree_projects().into_iter().find(|l| l.root == project)?;
-        listed.work_row(unit).cloned()
-    }
-
-    /// Eval the unit of work, unless its row says why not. What Weft reads
-    /// of the harness's setup only warns, in the dialog.
-    fn eval_work(&mut self, project: PathBuf, unit: String) {
-        let why = self.work_row(&project, &unit).and_then(|w| w.eval);
-        if let Some(why) = why.as_ref().filter(|w| !w.is_setup()) {
-            return self.why_not(why.say());
-        }
-        self.act_warning = why.map(|w| w.warning());
-        let Some(c) = self.client_mut(&project) else { return };
-        let pane = c.panes.iter().find(|p| p.running).map(|p| p.id);
-        match c.eval(&unit, pane, None) {
-            Err(e) => self.why_not(e.to_string()),
-            Ok(_) => {
-                self.eval_pick = Some(EvalPick {
-                    project,
-                    unit,
-                    picked: None,
-                    was: None,
-                    open: false,
-                    read_all: false,
-                    pending: None,
-                    replacing: None,
-                    dropped: false,
-                })
-            }
-        }
-    }
-
-    /// Another harness picked to read the Eval: its dialog is staged again
-    /// for it, and the one shown goes once the new one is there. Nothing
-    /// runs until Eval. A pick still being staged takes no other.
-    fn read_by(&mut self, harness: String) {
-        let Some(pick) = self.eval_pick.as_mut() else { return };
-        pick.open = false;
-        let pick = pick.clone();
-        let shown = pick
-            .picked
-            .clone()
-            .or_else(|| self.eval_reader(&pick.project, &pick.unit).map(|(h, _)| h));
-        if pick.pending.is_none() || shown.as_deref() == Some(harness.as_str()) {
-            return;
-        }
-        let Some(c) = self.client_mut(&pick.project) else { return };
-        let pane = c.panes.iter().find(|p| p.running).map(|p| p.id);
-        let warning = weft_core::tree::Why::not_ready(c.readiness_of(&harness), &harness)
-            .map(|w| w.warning());
-        match c.eval(&pick.unit, pane, Some(&harness)) {
-            Err(e) => self.why_not(e.to_string()),
-            Ok(_) => {
-                self.act_warning = warning;
-                self.eval_pick = Some(EvalPick {
-                    was: pick.picked.clone(),
-                    picked: Some(harness),
-                    replacing: pick.pending.clone(),
-                    pending: None,
-                    ..pick
-                });
-            }
-        }
-    }
-
-    /// The Seal's disposition bar for the unit of work, unless its row says
-    /// why not. What Weft reads of the harness's setup only warns, in the bar.
-    fn seal_work(&mut self, project: PathBuf, unit: String) {
-        let why = self.work_row(&project, &unit).and_then(|w| w.seal);
-        if let Some(why) = why.as_ref().filter(|w| !w.is_setup()) {
-            return self.why_not(why.say());
-        }
-        self.act_warning = why.map(|w| w.warning());
-        let eval = self.client(&project).and_then(|c| {
-            let u = c.work.of_ask(&unit)?;
-            c.work.to_seal(u).map(|e| e.id.clone())
-        });
-        match eval {
-            Some(eval) => {
-                // Its Eval's questions come first; until they are read the
-                // Seal waits.
-                let then = Then::Questions { eval: eval.clone() };
-                let read =
-                    self.client_mut(&project).map(|c| c.read("questions", &eval, None, then));
-                let questions = match read {
-                    Some(Ok(())) => SealQuestions::Reading,
-                    _ => SealQuestions::Unasked,
-                };
-                self.bottom_bar = BottomBarState::SealDisposition {
-                    project,
-                    eval,
-                    selected: "accepted".into(),
-                    reason: None,
-                    questions,
-                }
-            }
-            None => self.why_not(words::word("why.no_eval")),
         }
     }
 
@@ -554,58 +416,8 @@ impl WeftDesktopApp {
         }
     }
 
-    /// Read an Eval's record through the daemon, when the board's records lack it.
-    fn read_judges(&mut self, project: &Path, eval: &str) {
-        if let Some(c) = self.client_mut(project)
-            && c.records.get(eval).is_none()
-        {
-            let _ = c.read("judges", eval, None, Then::Judges { eval: eval.to_string() });
-        }
-    }
-
     fn bar_act(&mut self, a: BarAct) {
         match a {
-            BarAct::Ask => match self.selection.clone() {
-                Some(TreeSelection::Agent { project, session }) => {
-                    let projects = self.tree_projects();
-                    let why = projects
-                        .iter()
-                        .find(|l| l.root == project)
-                        .and_then(|l| l.project.agents.rows.iter().find(|r| r.session == session))
-                        .and_then(|r| r.ask.clone());
-                    // What Weft reads of the harness's setup is said in the sheet.
-                    match why {
-                        Some(why) if !why.is_setup() => self.why_not(why.say()),
-                        _ => self.open_ask(project, Some(session), None),
-                    }
-                }
-                // A project's: SEND TO chooses among its running agents.
-                Some(TreeSelection::Project { project }) => {
-                    if self.client(&project).is_some_and(|c| c.panes.iter().any(|p| p.running)) {
-                        self.open_ask(project, None, None);
-                    } else {
-                        self.why_not(words::word("why.start_an_agent"));
-                    }
-                }
-                _ => self.why_not_for(Act::Ask),
-            },
-            BarAct::Eval => match self.selection.clone() {
-                Some(TreeSelection::Work { project, unit }) => {
-                    // Eval pressed again: an open that failed is said no more.
-                    if let Some(c) = self.client_mut(&project) {
-                        let root = c.work.of_ask(&unit).map_or(unit.clone(), |w| w.root.clone());
-                        c.forget_failed(|j| {
-                            j.kind == "eval_open" && j.on.work.as_deref() == Some(root.as_str())
-                        });
-                    }
-                    self.eval_work(project, unit)
-                }
-                _ => self.why_not_for(Act::Eval),
-            },
-            BarAct::Seal => match self.selection.clone() {
-                Some(TreeSelection::Work { project, unit }) => self.seal_work(project, unit),
-                _ => self.why_not_for(Act::Seal),
-            },
             BarAct::Cancel => {
                 let bar = std::mem::replace(&mut self.bottom_bar, BottomBarState::None);
                 // The Seal the Git note was asked from comes back as it was.
@@ -613,7 +425,6 @@ impl WeftDesktopApp {
                     self.bottom_bar = *seal;
                     return;
                 }
-                self.act_warning = None;
                 if self.focus == Focus::SealWords {
                     self.focus = self.rest();
                 }
@@ -693,19 +504,7 @@ impl WeftDesktopApp {
                     *picked = at;
                 }
             }
-            BarAct::Undo => {
-                if let BottomBarState::Undo { project, unit, commits, picked, .. } =
-                    std::mem::replace(&mut self.bottom_bar, BottomBarState::None)
-                {
-                    let working = self.working_on(&project, Doing::Undoing, &unit);
-                    if let Some(c) = self.client_mut(&project) {
-                        let id = commits[picked].id.clone();
-                        if let Ok(call) = c.act("undo", Some(&unit), None, Some(&id), None, None) {
-                            c.owed_for(call, Then::Working(working));
-                        }
-                    }
-                }
-            }
+            BarAct::Undo => self.undo(),
             BarAct::TurnOnGitNote => {
                 let bar = std::mem::replace(&mut self.bottom_bar, BottomBarState::None);
                 if let BottomBarState::GitNoteConfirm { project, back } = bar {
@@ -714,56 +513,29 @@ impl WeftDesktopApp {
                 }
             }
             BarAct::Resolve { project, pending, answer } => {
-                self.act_warning = None;
-                // The Eval's dialog says yes for the work picked, read by whom.
-                let eval_work = self
-                    .eval_pick
-                    .as_ref()
-                    .filter(|p| p.project == project && p.pending.as_ref() == Some(&pending))
-                    .map(|p| {
-                        let picked = p.picked.clone();
-                        let reader = picked
-                            .or_else(|| self.eval_reader(&p.project, &p.unit).map(|(h, _)| h));
-                        (p.unit.clone(), reader, p.read_all)
-                    });
-                // The Eval's dialog answered: its pick goes with it, and a
-                // dialog still being staged for a new pick goes when it comes.
-                if let Some(p) = self.eval_pick.as_mut().filter(|p| p.project == project) {
-                    if p.replacing.as_ref() == Some(&pending) {
-                        (p.replacing, p.dropped) = (None, true);
-                    } else if p.pending.as_ref() == Some(&pending) {
-                        self.eval_pick = None;
-                    }
-                }
                 let yes = answer != Answer::No;
                 let staged = self
                     .client(&project)
                     .and_then(|c| c.waiting.iter().find(|s| s.id == pending))
                     .cloned();
                 // A yes waits on the machine, and says what for until it is done.
-                let working = staged.as_ref().filter(|_| yes).map(|s| {
-                    let work = eval_work.as_ref().map(|(u, r, _)| (u.clone(), r.clone()));
-                    self.resolving(&project, s, work.as_ref())
-                });
-                let staged_large = staged
-                    .as_ref()
-                    .and_then(|s| s.data())
-                    .is_some_and(|d| d["reads"]["large"] == true);
-                // A large change handled with the Eval: its work's agent marks
-                // data and output first.
-                let mark =
-                    eval_work.as_ref().is_some_and(|(.., read_all)| !read_all) && staged_large;
+                let working = staged.as_ref().filter(|_| yes).map(|s| self.resolving(&project, s));
                 let resolved = self.client_mut(&project).map(|c| {
-                    let call = c.resolve(&pending, yes, mark);
+                    let call = c.resolve(&pending, yes);
                     if let (Ok(id), Some(w)) = (&call, working) {
                         c.owed_for(*id, Then::Working(w));
                     }
                     call
                 });
                 if let Some(Err(e)) = resolved {
-                    self.why_not(e.to_string());
+                    self.fail(e.to_string());
                 }
             }
+            BarAct::EvalMenu(menu) => self.eval_menu(menu),
+            BarAct::EvalReader(id) => self.pick_reader(EvalMenu::Readers, id),
+            BarAct::EvalModel(id) => self.pick_reader(EvalMenu::Models, id),
+            BarAct::EvalEffort(id) => self.pick_reader(EvalMenu::Efforts, id),
+            BarAct::EvalProceed => self.open_eval(),
             BarAct::PickDisposition { project, eval, disposition } => {
                 if let BottomBarState::SealDisposition {
                     project: p, eval: e, selected, reason, ..
@@ -802,7 +574,6 @@ impl WeftDesktopApp {
                     },
                     _ => None,
                 };
-                self.act_warning = None;
                 let root = self
                     .client(&project)
                     .and_then(|c| c.work.of_eval(&eval))
@@ -839,67 +610,10 @@ impl WeftDesktopApp {
                 self.bottom_bar = BottomBarState::None;
                 self.close_project(&p);
             }
-            BarAct::ToggleReadBy => {
-                if let Some(pick) = self.eval_pick.as_mut() {
-                    pick.open = !pick.open;
-                }
-            }
-            BarAct::ReadBy(harness) if self.not_ready(&harness).is_none() => self.read_by(harness),
-            BarAct::ReadBy(_) => {}
-            BarAct::ReadAll(all) => {
-                if let Some(pick) = self.eval_pick.as_mut() {
-                    pick.read_all = all;
-                }
-            }
-            BarAct::CancelEval { project, work } => {
-                let call = self.client_mut(&project).map(|c| c.eval_cancel(&work));
-                if let Some(Err(e)) = call {
-                    self.why_not(e.to_string());
-                }
-            }
             BarAct::AllowDevice { device, yes } => {
                 self.remote_act(serde_json::json!({"act": "allow", "device": device, "yes": yes}));
                 self.allow_answered = Some(device);
                 self.bottom_bar = self.before_allow.take().unwrap_or(BottomBarState::None);
-            }
-        }
-    }
-
-    /// Why the bar's `act` does nothing for what is selected.
-    fn why_not_for(&mut self, act: Act) {
-        if let Some(key) = tree::select(act) {
-            self.why_not(words::word(key));
-        }
-    }
-
-    /// Seal from an Eval's Details: its unit of work, unless that Eval is
-    /// sealed already.
-    fn offer_seal(&mut self, project: PathBuf, eval: String) {
-        let (why, unit) = match self.client(&project) {
-            Some(c) => (
-                weft_core::work::sealed_already(&c.work.record, &eval).map(|w| w.say()),
-                c.work.of_eval(&eval).map(|u| u.root.clone()),
-            ),
-            None => (None, None),
-        };
-        match (why, unit) {
-            (Some(why), _) => self.why_not(why),
-            (None, Some(unit)) => self.seal_work(project, unit),
-            (None, None) => self.why_not(words::word("why.no_eval")),
-        }
-    }
-
-    /// What sealed work offers. Follow up reads what its Eval found first;
-    /// Undo reads the commits its dialog offers.
-    fn offer(&mut self, project: PathBuf, unit: String, offer: weft_core::after_seal::Offer) {
-        use weft_core::after_seal::Offer;
-        let Some(c) = self.client_mut(&project) else { return };
-        match offer {
-            Offer::FollowUp => {
-                let _ = c.read("remedy", &unit, None, Then::Remedy { unit: unit.clone() });
-            }
-            Offer::Undo => {
-                let _ = c.read("commits", &unit, None, Then::Commits { unit: unit.clone() });
             }
         }
     }
@@ -909,61 +623,6 @@ impl WeftDesktopApp {
         if let Some(c) = self.client_mut(project) {
             let _ = c.set_config("project", &["export", "git_note"], value);
         }
-    }
-
-    /// A follow-up's Ask, its words already written.
-    pub(crate) fn open_follow_up(&mut self, project: PathBuf, unit: String, words: &str) {
-        self.open_ask(project, None, Some(unit));
-        self.ask.set_text(words);
-    }
-
-    /// The pane of the agent an Ask's work is with: where it arrived, else a
-    /// running agent of its harness.
-    fn work_pane(&self, project: &Path, ask: &str) -> Option<u32> {
-        let u = self.client(project)?.units.iter().find(|u| u.ask_id == ask)?;
-        let session =
-            u.arrived.as_ref().map(|a| a.session.clone()).or_else(|| u.session_ref.clone());
-        if let Some(pane) = session.and_then(|s| self.pane_of(project, &s)) {
-            return Some(pane);
-        }
-        let listed = self.tree_projects().into_iter().find(|l| l.root == project)?;
-        listed
-            .project
-            .agents
-            .rows
-            .into_iter()
-            .filter(|a| a.state == weft_core::sessions::State::Running && a.harness == u.harness)
-            .find_map(|a| a.pane)
-    }
-
-    fn open_ask(&mut self, project: PathBuf, session: Option<String>, unit: Option<String>) {
-        self.send_to_open = false;
-        // The agent named, else the one in front when it is this project's,
-        // else its first running one: picked here, so the sheet shows where
-        // it goes. An agent is picked by its pane.
-        let named = session.and_then(|s| self.pane_of(&project, &s));
-        // A follow-up goes to the work's own agent: its session's pane, else
-        // a running agent of its harness.
-        let work = unit.as_deref().and_then(|u| self.work_pane(&project, u));
-        let pane = named.or(work).or_else(|| {
-            let front = self.active_tab().filter(|t| t.project == project).map(|t| t.pane);
-            let listed = self.tree_projects().into_iter().find(|l| l.root == project)?;
-            let running: Vec<u32> = listed
-                .project
-                .agents
-                .rows
-                .into_iter()
-                .filter(|a| a.state == weft_core::sessions::State::Running)
-                .filter_map(|a| a.pane)
-                .collect();
-            running.iter().copied().find(|&p| Some(p) == front).or(running.first().copied())
-        });
-        self.ask = TextField::new(Shape::Area);
-        (self.ask_sheet, self.ask_choices, self.ask_sheet_for) = (None, Default::default(), None);
-        (self.ask_refused, self.ask_typed) = (None, None);
-        self.active_sheet =
-            Some(ActiveSheet::Ask { project, send_to: pane.map(pane_key), follow_up_unit: unit });
-        self.focus = Focus::Ask;
     }
 
     pub(super) fn sheet_act(&mut self, a: SheetAct) {
@@ -984,23 +643,13 @@ impl WeftDesktopApp {
                 {
                     let _ = c.setup("look", "", "");
                 }
-                self.want_rules();
-            }
-            SheetAct::PreviewPick(i, value) => {
-                self.choice = None;
-                if let Some(slot) = self.preview.get_mut(i) {
-                    *slot = value;
-                }
-                self.want_rules();
-            }
-            SheetAct::AllRules(catalog) => {
-                self.all_rules.insert(catalog);
+                self.want_settings();
             }
             SheetAct::Advanced => {
                 self.state.settings.advanced = !self.state.settings.advanced;
                 let _ = self.save_state();
                 self.choice = None;
-                self.want_rules();
+                self.want_settings();
             }
             SheetAct::KeepCustom => {
                 self.keep_custom = true;
@@ -1011,17 +660,8 @@ impl WeftDesktopApp {
             SheetAct::ShowHarness(name) => {
                 self.harness_shown = if self.harness_shown == name { String::new() } else { name };
                 self.choice = None;
-                self.want_rules();
+                self.want_settings();
             }
-            SheetAct::ShowPractice(catalog) => {
-                self.practice_shown = if self.practice_shown.as_deref() == Some(&catalog) {
-                    None
-                } else {
-                    Some(catalog)
-                };
-                self.all_rules.clear();
-            }
-            SheetAct::ShowPreview => self.preview_shown = !self.preview_shown,
             SheetAct::HowHard(how) => {
                 let effort = match how.as_str() {
                     "quick" => Some(serde_json::json!("low")),
@@ -1054,9 +694,6 @@ impl WeftDesktopApp {
             SheetAct::CommitSetting => {
                 if let Some((project, key)) = self.setting_editing.take() {
                     let text = self.setting_field.text().trim().to_string();
-                    // A rule's tasks and concerns are lists, typed with commas.
-                    let listed =
-                        matches!(key.last().map(String::as_str), Some("applies_to" | "concerns"));
                     // A number of days is a number, or nothing: the default.
                     if key == ["sessions", "keep_days"] {
                         if let Ok(days) = text.parse::<u64>() {
@@ -1067,18 +704,7 @@ impl WeftDesktopApp {
                         self.focus = self.rest();
                         return;
                     }
-                    let value = (!text.is_empty()).then(|| {
-                        if listed {
-                            serde_json::json!(
-                                text.split(',')
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .collect::<Vec<_>>()
-                            )
-                        } else {
-                            serde_json::json!(text)
-                        }
-                    });
+                    let value = (!text.is_empty()).then(|| serde_json::json!(text));
                     self.set_setting(project.as_deref(), &key, value);
                 }
                 self.focus = self.rest();
@@ -1096,13 +722,11 @@ impl WeftDesktopApp {
             // Close is the screen it was opened from: the team's page it
             // came from, else the pane.
             SheetAct::Close => {
-                self.send_to_open = false;
                 let details = matches!(
                     self.active_sheet,
                     Some(
                         ActiveSheet::Unit { .. }
                             | ActiveSheet::WorkDetail { .. }
-                            | ActiveSheet::EvalDetail { .. }
                             | ActiveSheet::EvalView { .. }
                             | ActiveSheet::SealDetail { .. }
                             | ActiveSheet::SessionDetail { .. }
@@ -1117,57 +741,7 @@ impl WeftDesktopApp {
                 }
                 self.active_sheet = team;
             }
-            SheetAct::ToggleSendTo => self.send_to_open = !self.send_to_open,
-            SheetAct::AskTo(key) => {
-                if let Some(ActiveSheet::Ask { send_to, .. }) = &mut self.active_sheet {
-                    *send_to = Some(key);
-                }
-                self.send_to_open = false;
-            }
-            SheetAct::SubmitAsk => {
-                if let Some(ActiveSheet::Ask { project, send_to, follow_up_unit }) =
-                    self.active_sheet.clone()
-                {
-                    let draft = self.ask.text().to_string();
-                    // Ask waits for the rules Sense is still reading.
-                    if crate::sheets::ask::rules_pending(self.ask_sheet.as_ref()) {
-                        return;
-                    }
-                    if self.ask_sheet.as_ref().is_some_and(|s| s["route"].is_null()) {
-                        self.why_not(weft_core::words::word("ask.pick_to_ask"));
-                        return;
-                    }
-                    // Not asked, the Ask stays open with what was written.
-                    if self.submit_ask(
-                        &project,
-                        send_to.as_deref(),
-                        follow_up_unit.as_deref(),
-                        &draft,
-                    ) {
-                        self.active_sheet = None;
-                        self.focus = self.rest();
-                    }
-                }
-            }
-            SheetAct::AskOpen(which) => {
-                let c = &mut self.ask_choices;
-                c.open = (c.open.as_deref() != Some(which.as_str())).then_some(which);
-            }
-            SheetAct::AskRoute(route) => {
-                (self.ask_choices.route, self.ask_choices.open) = (Some(route), None);
-            }
-            SheetAct::AskPlan(plan) => {
-                (self.ask_choices.plan, self.ask_choices.open) = (Some(plan), None);
-            }
-            SheetAct::AskRuleOut(id) => {
-                self.ask_choices.picked.insert(id, false);
-            }
-            SheetAct::AskRuleBack(id) => {
-                self.ask_choices.picked.insert(id, true);
-            }
-            SheetAct::AskMore | SheetAct::AskAddRule => self.ask_choices.all = true,
-            SheetAct::FollowUp { project, unit } => self.open_ask(project, None, Some(unit)),
-            SheetAct::Offer { project, unit, offer } => self.offer(project, unit, offer),
+            SheetAct::Undo { project, eval } => self.offer_undo(&project, eval),
             SheetAct::GitNote { project, on: true } => {
                 // Asked from the Seal's review, the Seal waits behind it.
                 let back =
@@ -1177,25 +751,9 @@ impl WeftDesktopApp {
                 self.bottom_bar = BottomBarState::GitNoteConfirm { project, back }
             }
             SheetAct::GitNote { project, on: false } => self.git_note(&project, None),
-            SheetAct::Proceed { project, unit } => {
-                let working = Working {
-                    doing: Doing::Preparing,
-                    about: self.work_title(&project, &unit),
-                    work: None,
-                };
-                if let Some(c) = self.client_mut(&project) {
-                    let pane = c.panes.iter().find(|p| p.running).map(|p| p.id);
-                    if let Ok(id) = c.act("proceed", Some(&unit), pane, None, None, None) {
-                        c.owed_for(id, Then::Working(working));
-                    }
-                }
-                self.active_sheet = None;
-            }
             SheetAct::Seal { project, eval } => self.offer_seal(project, eval),
-            SheetAct::EvalWork { project, unit } => self.eval_work(project, unit),
-            SheetAct::SealWork { project, unit } => self.seal_work(project, unit),
-            SheetAct::EvalView { project, eval } => self.eval_view(project, eval, Vec::new()),
-            SheetAct::EvalItem { project, eval, item } => self.eval_view(project, eval, vec![item]),
+            SheetAct::EvalView { project, eval } => self.show_eval(project, eval, Vec::new()),
+            SheetAct::EvalItem { project, eval, item } => self.show_eval(project, eval, vec![item]),
             SheetAct::EvalOpen(key) => {
                 let Some(ActiveSheet::EvalView { project, eval, at }) = &mut self.active_sheet
                 else {
@@ -1226,6 +784,7 @@ impl WeftDesktopApp {
                     }
                 }
             }
+            SheetAct::Quote { project, words } => self.quote(&project, &words),
             SheetAct::EvalBack => match &mut self.active_sheet {
                 Some(ActiveSheet::EvalView { at, .. }) if at.len() > 1 => {
                     at.truncate(1);
@@ -1234,9 +793,9 @@ impl WeftDesktopApp {
                 Some(ActiveSheet::EvalView { .. }) if !self.sheet_back.is_empty() => {
                     self.sheet_act(SheetAct::Back);
                 }
-                Some(ActiveSheet::EvalView { project, eval, .. }) => {
-                    let (project, eval) = (project.clone(), eval.clone());
-                    self.tree_act(TreeAct::SelectEval { project, eval });
+                Some(ActiveSheet::EvalView { .. }) => {
+                    self.active_sheet = None;
+                    self.settle();
                 }
                 _ => {}
             },
@@ -1245,17 +804,12 @@ impl WeftDesktopApp {
                 self.bring_to_front(project, pane);
             }
             SheetAct::StopEval { project, eval } => {
-                let about = self
-                    .client(&project)
-                    .and_then(|c| c.work.of_eval(&eval))
-                    .map(|u| u.root.clone())
-                    .map(|root| self.work_title(&project, &root))
-                    .unwrap_or_default();
+                let about = String::new();
                 let working = Working { doing: Doing::Preparing, about, work: None };
                 if let Some(c) = self.client_mut(&project) {
                     match c.act("stop", None, None, None, Some(&eval), None) {
                         Ok(id) => c.owed_for(id, Then::Working(working)),
-                        Err(e) => self.why_not(e.to_string()),
+                        Err(e) => self.fail(e.to_string()),
                     }
                 }
             }
@@ -1332,20 +886,9 @@ impl WeftDesktopApp {
         }
     }
 
-    /// What a yes on `unit`'s work waits for, said with its title.
-    fn working_on(&self, project: &Path, doing: Doing, unit: &str) -> Working {
-        let root = self.client(project).and_then(|c| c.work.of_ask(unit)).map(|u| u.root.clone());
-        Working { doing, about: self.work_title(project, unit), work: root }
-    }
-
     /// What a dialog's yes waits for: an Eval opening, an Eval stopping, or
     /// a send, with what it is about.
-    fn resolving(
-        &self,
-        project: &Path,
-        staged: &crate::daemon::Staged,
-        eval_work: Option<&(String, Option<String>)>,
-    ) -> Working {
+    fn resolving(&self, project: &Path, staged: &crate::daemon::Staged) -> Working {
         // A dialog that types nothing names its work on its first line.
         let named = staged
             .why
@@ -1354,25 +897,19 @@ impl WeftDesktopApp {
             .find(|l| !l.is_empty())
             .filter(|l| !l.ends_with(['.', '?', '!', ':']))
             .map(str::to_string);
-        match staged.go.as_ref().map(|g| g.word.as_str()) {
-            Some("act.eval") => match eval_work {
-                Some((unit, reader)) => {
-                    let mut w = self.working_on(project, Doing::Opening, unit);
-                    w.about = self.opening_about(project, unit, reader.as_deref());
-                    w
-                }
-                None => {
-                    Working { doing: Doing::Opening, about: named.unwrap_or_default(), work: None }
-                }
-            },
-            Some("dialog.stop_eval.go") => {
-                Working { doing: Doing::Stopping, about: named.unwrap_or_default(), work: None }
-            }
-            _ => {
-                let about = self.send_to_view(project, Some(&pane_key(staged.pane))).picked_label();
-                Working { doing: Doing::Sending, about, work: None }
-            }
+        if staged.go.as_ref().is_some_and(|g| g.word == "dialog.stop_eval.go") {
+            return Working {
+                doing: Doing::Stopping,
+                about: named.unwrap_or_default(),
+                work: None,
+            };
         }
+        let about = self
+            .client(project)
+            .and_then(|c| c.view(staged.pane))
+            .map(|v| v.harness.clone())
+            .unwrap_or_default();
+        Working { doing: Doing::Sending, about, work: None }
     }
 
     /// A read that failed, sent again.
@@ -1389,6 +926,7 @@ impl WeftDesktopApp {
                 }
                 ("questions", eval.clone())
             }
+            Then::Review { unit } => return self.read_for_eval(project, unit),
             Then::Seal { seal } => ("seal", seal.clone()),
             Then::Source { unit } => ("source", unit.clone()),
             Then::Wording { unit } => ("wording", unit.clone()),
@@ -1396,11 +934,11 @@ impl WeftDesktopApp {
             Then::EvalView { eval } => ("eval", eval.clone()),
             Then::Window { eval, window } => ("window", format!("{eval}/{window}")),
             // What Settings asks is asked again as it is shown.
-            Then::Rules { .. } | Then::Preview { .. } | Then::Profile { .. } => {
+            Then::Rules => {
                 for c in self.clients.iter_mut().chain(self.own_link.iter_mut()) {
                     c.refused.remove(&then);
                 }
-                return self.want_rules();
+                return self.want_settings();
             }
             _ => return,
         };
@@ -1413,7 +951,7 @@ impl WeftDesktopApp {
     fn setup_machine(&mut self, act: &str, harness: &str) {
         let asked = self.setup_link_mut().map(|c| c.setup(act, harness, ""));
         if let Some(Err(e)) = asked {
-            self.why_not(e.to_string());
+            self.fail(e.to_string());
         }
     }
 
@@ -1430,7 +968,7 @@ impl WeftDesktopApp {
             Ok(()) => {
                 let _ = app.save_state();
             }
-            Err(key) => app.why_not(words::word(key)),
+            Err(key) => app.fail(words::word(key)),
         };
         match a {
             PaneAct::ToggleLayoutMenu(g) => {
@@ -1542,7 +1080,7 @@ impl WeftDesktopApp {
                 let sent = self.client_mut(&tab.project).map(|c| c.say(tab.pane, &text));
                 match sent {
                     // Kept in the field until it is sent.
-                    Some(Err(e)) => self.why_not(e.to_string()),
+                    Some(Err(e)) => self.fail(e.to_string()),
                     _ => self.message_field().set_text(""),
                 }
                 self.message_changed();
@@ -1566,37 +1104,6 @@ impl WeftDesktopApp {
         let _ = self.save_state();
     }
 
-    fn submit_ask(
-        &mut self,
-        project: &Path,
-        send_to: Option<&str>,
-        follow_up_unit: Option<&str>,
-        draft: &str,
-    ) -> bool {
-        // The agent the sheet showed, by its pane; or a new one of a harness.
-        let start = send_to.and_then(|k| k.strip_prefix("start:")).map(str::to_string);
-        let pane = send_to.and_then(pane_in);
-        let chosen = self.ask_sheet.as_ref().map(|s| self.ask_choices.draft(s));
-        // Where it goes, as SEND TO says it.
-        let about = send_to
-            .map(|k| self.send_to_view(project, Some(k)))
-            .map(|v| v.picked_label())
-            .unwrap_or_default();
-        let working = Working { doing: Doing::Asking, about, work: None };
-        let Some(client) = self.client_mut(project) else { return false };
-        let act = if follow_up_unit.is_some() { "follow_up" } else { "ask" };
-        match client.ask(act, follow_up_unit, (pane, start.as_deref()), draft, chosen) {
-            Ok(id) => {
-                client.owed_for(id, Then::Working(working));
-                true
-            }
-            Err(e) => {
-                self.why_not(e.to_string());
-                false
-            }
-        }
-    }
-
     /// Open a folder as a project: listed at once, connected by the window's thread.
     /// The folder the person picked: opened, and made ready once connected
     /// if it has no Git; at once when it is connected already.
@@ -1605,7 +1112,7 @@ impl WeftDesktopApp {
         match self.client_mut(&root).filter(|c| c.is_connected()) {
             Some(client) => {
                 if let Err(e) = client.prepare() {
-                    self.why_not(e.to_string());
+                    self.fail(e.to_string());
                 }
             }
             None => _ = self.to_prepare.insert(root),
@@ -1665,7 +1172,7 @@ impl WeftDesktopApp {
                 return true;
             }
             if !row.resumable && row.state != weft_core::sessions::State::Running {
-                self.why_not(words::word("resume.nothing"));
+                self.fail(words::word("resume.nothing"));
                 return false;
             }
         }
@@ -1674,14 +1181,14 @@ impl WeftDesktopApp {
             None => h.spec(),
         });
         let Some(spec) = spec else {
-            self.why_not(words::fill("desktop.no_harness", &[("harness", harness)]));
+            self.fail(words::fill("desktop.no_harness", &[("harness", harness)]));
             return false;
         };
         let asked = self.client_mut(project).map(|c| c.spawn(harness, &spec, session));
         match asked {
             Some(Ok(_)) => true,
             Some(Err(e)) => {
-                self.why_not(e.to_string());
+                self.fail(e.to_string());
                 false
             }
             None => false,

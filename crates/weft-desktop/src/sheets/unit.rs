@@ -5,15 +5,13 @@ use std::path::Path;
 
 use weft_core::offers::Step;
 use weft_core::words::{fill, word};
-use weft_core::work::Status;
 
 use super::SheetProps;
 use crate::action::{SheetAct, TreeAct};
 use crate::gpui::{Element, div, palette};
 use crate::tree_view::status_colour;
 use crate::ui::{
-    Size, Tone, button, close_button, note, row_list, section_label, sheet, sheet_body, sheet_foot,
-    sheet_head,
+    close_button, note, row_list, section_label, sheet, sheet_body, sheet_foot, sheet_head,
 };
 
 pub(super) fn render(props: &SheetProps, project: &Path, unit: &str) -> Element {
@@ -159,65 +157,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, unit: &str) -> Element 
         .child(section_label(word("unit.workflow")))
         .child(row_list(steps));
 
-    // The act its status puts forward is the sheet's primary one.
-    let primary = match d.status {
-        Status::Asking | Status::Asked | Status::Judging => "eval",
-        Status::Evaluated { .. } => "seal",
-        Status::Sealed { .. } => "follow_up",
-    };
-    let tone = |act: &str| if act == primary { Tone::Primary } else { Tone::Plain };
-    let ids = || (project.to_path_buf(), d.unit.clone());
-    let left = vec![
-        button(
-            "btn Follow up",
-            word("act.follow_up"),
-            SheetAct::FollowUp { project: ids().0, unit: ids().1 },
-            tone("follow_up"),
-            Size::Sheet,
-        ),
-        button(
-            "btn Eval",
-            word("act.eval"),
-            SheetAct::EvalWork { project: ids().0, unit: ids().1 },
-            tone("eval"),
-            Size::Sheet,
-        ),
-        button(
-            "btn Seal",
-            word("act.seal"),
-            SheetAct::SealWork { project: ids().0, unit: ids().1 },
-            tone("seal"),
-            Size::Sheet,
-        ),
-    ];
-    // Sealed, it offers only what its decision allows: accepted work nothing (17.11, 17.12).
-    let left = match d.status {
-        Status::Sealed { .. } if d.offers.is_empty() => Vec::new(),
-        Status::Sealed { .. } => offers(project, &d.unit, &d.offers),
-        _ => left,
-    };
-    sheet("sheet Unit", head, body, sheet_foot(left, vec![close_button()]))
-}
-
-/// What sealed work offers: the first put forward.
-fn offers(project: &Path, unit: &str, offers: &[weft_core::after_seal::Offer]) -> Vec<Element> {
-    let label = div()
-        .font_mono()
-        .font_weight(600)
-        .font_size(10)
-        .color(palette::DIM)
-        .text(word("offer.after_seal"));
-    let said = |o: &weft_core::after_seal::Offer| {
-        let key = serde_json::to_value(o).ok().and_then(|v| v.as_str().map(str::to_string));
-        word(&format!("offer.{}", key.unwrap_or_default())).to_string()
-    };
-    let buttons = offers.iter().enumerate().map(|(i, o)| {
-        let act =
-            SheetAct::Offer { project: project.to_path_buf(), unit: unit.to_string(), offer: *o };
-        let tone = if i == 0 { Tone::Primary } else { Tone::Plain };
-        button(format!("btn {}", said(o)), said(o), act, tone, Size::Sheet)
-    });
-    std::iter::once(label).chain(buttons).collect()
+    sheet("sheet Unit", head, body, sheet_foot(Vec::new(), vec![close_button()]))
 }
 
 fn chevron() -> Element {

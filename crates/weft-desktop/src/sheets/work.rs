@@ -10,9 +10,7 @@ use super::SheetProps;
 use crate::action::{SheetAct, TreeAct};
 use crate::daemon::Then;
 use crate::gpui::{Element, div, palette};
-use crate::ui::{
-    Size, Tone, button, close_button, note, sheet, sheet_body, sheet_foot, sheet_head,
-};
+use crate::ui::{close_button, note, sheet, sheet_body, sheet_foot, sheet_head};
 
 /// A text read for an Ask through the daemon, once it has been.
 fn read_text(props: &SheetProps, project: &Path, then: Then) -> Option<String> {
@@ -156,27 +154,10 @@ pub(super) fn render(props: &SheetProps, project: &Path, unit_id: &str) -> Eleme
         }
     }
 
-    let mut left = Vec::new();
-    if d.proceed {
-        left.push(button(
-            "btn Proceed",
-            word("act.proceed"),
-            SheetAct::Proceed { project: project.to_path_buf(), unit: unit_id.to_string() },
-            Tone::Primary,
-            Size::Sheet,
-        ));
-    }
-    left.push(button(
-        "btn Follow up",
-        word("act.follow_up"),
-        SheetAct::FollowUp { project: project.to_path_buf(), unit: unit_id.to_string() },
-        Tone::Plain,
-        Size::Sheet,
-    ));
     sheet(
         "sheet WorkDetail",
         sheet_head(d.title.clone(), Some((Word::of(unit).say().to_string(), palette::MUTED))),
         body,
-        sheet_foot(left, vec![close_button()]),
+        sheet_foot(Vec::new(), vec![close_button()]),
     )
 }

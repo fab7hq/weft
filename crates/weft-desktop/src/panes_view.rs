@@ -16,7 +16,7 @@ use crate::action::{Focus, PaneAct};
 use crate::daemon::ProjectClient;
 use crate::gpui::{Element, div, edge_bar, img_el, input_el, palette, span, svg_el, terminal_el};
 use crate::icons::{Icon, icon};
-use crate::session_view::{Foot, render_foot, render_request, render_stopped, terminal_button};
+use crate::session_view::{render_request, render_stopped, terminal_button};
 
 /// Where a dragged tab is dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,15 +237,9 @@ pub struct PanesProps<'a> {
     pub unfolded_steps: &'a HashSet<(PathBuf, u32, usize)>,
     /// What the window holds of each agent that runs with no terminal.
     pub talks: &'a HashMap<(PathBuf, u32), crate::app::session::Talk>,
-    pub foot_menu: Option<crate::action::FootMenu>,
     pub focus: Focus,
-    pub message_draft: &'a str,
-    /// The message field has the keyboard.
-    pub typing: bool,
-    /// The files its `@` word lists, and the one picked.
-    pub file_matches: Option<(Vec<&'a str>, usize)>,
-    /// What sits under the panes: the docked Ask in place of the message row.
-    pub dock: Option<Element>,
+    /// What sits under the panes, for the agent in front.
+    pub foot: Option<Element>,
     /// The file open in each agent's pane.
     pub files: &'a crate::files::Files,
     /// What each pane making or changing a team shows beside it.
@@ -296,39 +290,34 @@ pub fn render_panes_workspace(props: &PanesProps) -> Element {
     let mut container =
         div().layer("workspace").flex_1().self_stretch().flex_col().style("min-height", "0");
 
-    // With no pane open, the docked Ask still shows: it can start the agent
-    // it goes to.
     if props.panes.groups.is_empty() {
-        let dock = props.dock.clone();
-        return container
-            .child(
-                div()
-                    .layer("empty panes")
-                    .flex_1()
-                    .self_stretch()
-                    .style("position", "relative")
-                    .bg(palette::TERMINAL_BG)
-                    .child(hairline_grid())
-                    .child(
-                        div()
-                            .style("position", "absolute")
-                            .style("inset", "0")
-                            .flex_col()
-                            .gap(16)
-                            .items_center()
-                            .justify_center()
-                            // Weft's banner, as the web draws it.
-                            .child(img_el("weft-banner").layer("woven mark").w(189).h(60))
-                            .child(
-                                div()
-                                    .layer("woven said")
-                                    .font_size(13)
-                                    .color(palette::MUTED)
-                                    .text(words::word("workspace.empty")),
-                            ),
-                    ),
-            )
-            .children(dock);
+        return container.child(
+            div()
+                .layer("empty panes")
+                .flex_1()
+                .self_stretch()
+                .style("position", "relative")
+                .bg(palette::TERMINAL_BG)
+                .child(hairline_grid())
+                .child(
+                    div()
+                        .style("position", "absolute")
+                        .style("inset", "0")
+                        .flex_col()
+                        .gap(16)
+                        .items_center()
+                        .justify_center()
+                        // Weft's banner, as the web draws it.
+                        .child(img_el("weft-banner").layer("woven mark").w(189).h(60))
+                        .child(
+                            div()
+                                .layer("woven said")
+                                .font_size(13)
+                                .color(palette::MUTED)
+                                .text(words::word("workspace.empty")),
+                        ),
+                ),
+        );
     }
 
     let split = props.panes.groups.len() > 1;
@@ -398,40 +387,7 @@ pub fn render_panes_workspace(props: &PanesProps) -> Element {
 
     container = container.child(grid);
 
-    // The docked Ask, or the focused pane's message row while its agent runs.
-    if let Some(dock) = &props.dock {
-        container = container.child(dock.clone());
-    } else if let Some((client, s)) = focused_agent(props, focused_idx) {
-        let files = props.file_matches.as_ref().map(|(found, chosen)| file_list(found, *chosen));
-        container = container.children(render_foot(Foot {
-            project: &client.root,
-            name: &client.name,
-            session: s,
-            connected: client.is_connected(),
-            draft: props.message_draft,
-            typing: props.typing,
-            files,
-            menu: props.foot_menu,
-            width: props.width,
-            split,
-            now: crate::tree_view::now_millis(),
-            zone: client.zone,
-        }));
-    } else if let Some(group) = props.panes.groups.get(focused_idx)
-        && let Some(active_tab) =
-            group.tabs.get(group.active_tab.min(group.tabs.len().saturating_sub(1)))
-        && let Some(info) = resolve_tab_info(props.clients, active_tab).filter(|i| i.running)
-    {
-        container = container.child(render_message_row(
-            &info.project,
-            &info.harness,
-            props.message_draft,
-            props.typing,
-            props.file_matches.as_ref().map(|(found, chosen)| file_list(found, *chosen)),
-        ));
-    }
-
-    container
+    container.children(props.foot.clone())
 }
 
 /// The session of a tab's agent, when it runs with no terminal.
@@ -441,14 +397,6 @@ fn agent_of<'a>(
 ) -> Option<(&'a ProjectClient, &'a Session)> {
     let client = props.clients.iter().find(|c| c.root == tab.project)?;
     Some((client, client.agent(tab.pane)?))
-}
-
-fn focused_agent<'a>(
-    props: &PanesProps<'a>,
-    group: usize,
-) -> Option<(&'a ProjectClient, &'a Session)> {
-    let group = props.panes.groups.get(group)?;
-    agent_of(props, group.tabs.get(group.active_tab.min(group.tabs.len().saturating_sub(1)))?)
 }
 
 /// What a tab shows: the agent's status shape when it is not plainly
@@ -1000,11 +948,7 @@ fn kept_of(props: &PanesProps, client: &ProjectClient, s: &Session) -> Vec<(i64,
             e.of.as_ref().is_some_and(|of| s.unit.as_deref() == Some(of.unit.as_str()))
         });
     let evals = evals.enumerate().filter_map(|(n, e)| {
-        let (at, r) = (turns::millis(e.completed_at.as_deref()?)?, e.report?);
-        let found = weft_core::eval_line::found(
-            r.faults + r.against_decisions + r.earlier_open,
-            r.cannot_settle,
-        );
+        let (at, found) = (turns::millis(e.completed_at.as_deref()?)?, e.found()?);
         let clock = crate::tree_view::clock(at, client.zone);
         let said = format!("{} {} · {clock} · {found} ›", words::word("evline.eval"), n + 1);
         let open =
@@ -1399,7 +1343,7 @@ const PAPERCLIP: &str = concat!(
 
 /// The message row: the paperclip for any file, the field with the files its
 /// `@` word lists over it, and send.
-fn render_message_row(
+pub(crate) fn render_message_row(
     project: &str,
     harness: &str,
     draft: &str,
@@ -1465,7 +1409,7 @@ fn render_message_row(
 
 /// The files the message field's `@` word lists, over the field and as wide
 /// as it: each its name and its folder, the picked one marked.
-fn file_list(found: &[&str], chosen: usize) -> Element {
+pub(crate) fn file_list(found: &[&str], chosen: usize) -> Element {
     let list = div()
         .layer("file list")
         .flex_col()

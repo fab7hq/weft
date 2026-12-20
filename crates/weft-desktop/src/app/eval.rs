@@ -1,0 +1,326 @@
+//! An Eval of a session's or an item's work: its dialog, its page, and the
+//! Seal that the person may put on what it found.
+
+use std::path::{Path, PathBuf};
+
+use weft_core::eval_line::EvalLine;
+use weft_core::eval_page::{Agent, Head, head};
+use weft_core::eval_stages;
+use weft_core::eval_view::EvalView;
+use weft_core::session::{Named, Runs, Session};
+use weft_core::words::word;
+
+use super::{ActiveSheet, BottomBarState, SealQuestions, WeftDesktopApp};
+use crate::action::Focus;
+use crate::daemon::{Doing, Then, Working};
+use crate::eval_dialog::{Choice, EvalAsk, EvalMenu, Props, Reader};
+use crate::gpui::Element;
+use crate::seal_dialog::Sealed;
+use crate::tree_view::now_millis;
+
+impl WeftDesktopApp {
+    /// The session an Eval's unit is of, while a pane has it.
+    fn session_of(&self, project: &Path, unit: &str) -> Option<&Session> {
+        let sessions = self.client(project)?.panes.iter().filter_map(|p| p.session.as_ref());
+        sessions.filter(|s| s.judge.is_none()).find(|s| s.unit.as_deref() == Some(unit))
+    }
+
+    /// Eval's dialog on `unit`: nothing starts until Proceed.
+    pub(super) fn ask_eval(&mut self, project: PathBuf, unit: String) {
+        let ask = EvalAsk {
+            project: project.clone(),
+            unit: unit.clone(),
+            request: format!("{}-{}", std::process::id(), now_millis()),
+            reads: None,
+            harness: None,
+            model: None,
+            effort: None,
+            menu: None,
+        };
+        self.bottom_bar = BottomBarState::EvalAsk(Box::new(ask));
+        self.read_for_eval(&project, &unit);
+    }
+
+    /// What an Eval of `unit` would read, read now.
+    pub(super) fn read_for_eval(&mut self, project: &Path, unit: &str) {
+        if let Some(ask) = self.eval_ask_mut() {
+            ask.reads = None;
+        }
+        let then = Then::Review { unit: unit.to_string() };
+        let sent = self.client_mut(project).map(|c| c.read("review", unit, None, then));
+        if let Some(Err(e)) = sent {
+            self.read_for_eval_answered(project, unit, Err(e.to_string()));
+        }
+    }
+
+    pub(super) fn read_for_eval_answered(
+        &mut self,
+        project: &Path,
+        unit: &str,
+        answer: Result<serde_json::Value, String>,
+    ) {
+        if let Some(ask) = self.eval_ask_mut().filter(|a| a.project == project && a.unit == unit) {
+            ask.reads = Some(answer);
+        }
+    }
+
+    fn eval_ask_mut(&mut self) -> Option<&mut EvalAsk> {
+        match &mut self.bottom_bar {
+            BottomBarState::EvalAsk(ask) => Some(ask),
+            _ => None,
+        }
+    }
+
+    pub(super) fn eval_menu(&mut self, menu: EvalMenu) {
+        if let Some(ask) = self.eval_ask_mut() {
+            ask.menu = (ask.menu != Some(menu)).then_some(menu);
+        }
+    }
+
+    /// Who reads it, on what: a model is its harness's, and an effort its
+    /// model's.
+    pub(super) fn pick_reader(&mut self, menu: EvalMenu, id: String) {
+        let Some(ask) = self.eval_ask_mut() else { return };
+        ask.menu = None;
+        match menu {
+            EvalMenu::Readers => (ask.harness, ask.model, ask.effort) = (Some(id), None, None),
+            EvalMenu::Models => (ask.model, ask.effort) = (Some(id), None),
+            EvalMenu::Efforts => ask.effort = Some(id),
+        }
+    }
+
+    /// Whose work the dialog is about, by its harness's name.
+    fn agent_asked(&self, ask: &EvalAsk) -> String {
+        let read = ask.reads.as_ref().and_then(|r| r.as_ref().ok());
+        let session = self.session_of(&ask.project, &ask.unit).map(|s| s.harness.clone());
+        session.or_else(|| read?["agent"].as_str().map(String::from)).unwrap_or_default()
+    }
+
+    /// Who would read it, and on what, as the dialog says and as it is sent.
+    fn reader(&self, ask: &EvalAsk) -> Option<Reader> {
+        let c = self.client(&ask.project)?;
+        let own = self.agent_asked(ask);
+        let (stages, eval) = (c.routing.eval_stages.as_ref(), c.routing.get("eval"));
+        let stage = eval_stages::resolve(stages, eval, &own);
+        let stage = eval_stages::picked(stage, ask.harness.as_deref());
+        let harness = stage.harness_of("read").to_string();
+        let title = c.harnesses.0.iter().find(|h| h.name == harness);
+        let title = title.map_or_else(|| harness.clone(), |h| h.title.clone());
+        let named = |id: &str, all: &[Named]| {
+            let known = all.iter().find(|n| n.id == id).cloned();
+            known.unwrap_or_else(|| Named { id: id.into(), name: id.into() })
+        };
+        // What an app offers is what a session of it has said.
+        let of = |s: &&Session| s.harness == harness && !s.models.is_empty();
+        let all = || self.clients.iter().flat_map(|c| &c.panes).filter_map(|p| p.session.as_ref());
+        let said = self.session_of(&ask.project, &ask.unit).filter(of).or_else(|| all().find(of));
+        let models = said.map(|s| s.models.clone()).unwrap_or_default();
+        let role = stage.roles.iter().find(|(r, ..)| r == "read");
+        let set = role.is_some();
+        let (model, effort) = match role {
+            Some((_, model, effort)) => (model.clone(), effort.clone()),
+            None => (said.map(|s| s.model.clone()), said.and_then(|s| s.effort.clone())),
+        };
+        let model = ask.model.clone().or(model).filter(|m| !m.is_empty());
+        // The efforts said are of the model that session is on.
+        let efforts = said.filter(|s| model.as_deref() == Some(s.model.as_str()));
+        let efforts = efforts.map(|s| s.efforts.clone()).unwrap_or_default();
+        let effort = ask.effort.clone().or(effort.filter(|_| set || !efforts.is_empty()));
+        Some(Reader {
+            harness,
+            title,
+            model: model.map(|m| named(&m, &models)),
+            effort: effort.map(|e| named(&e, &efforts)),
+            models,
+            efforts,
+            set: set && ask.model.is_none() && ask.effort.is_none(),
+        })
+    }
+
+    pub(super) fn eval_dialog(&self) -> Option<Element> {
+        let BottomBarState::EvalAsk(ask) = &self.bottom_bar else { return None };
+        let c = self.client(&ask.project)?;
+        let own = self.agent_asked(ask);
+        let choices = c.harnesses.0.iter().map(|h| Choice {
+            harness: h.name.clone(),
+            title: h.title.clone(),
+            ready: self.not_ready(&h.name).is_none(),
+            own: h.name == own,
+        });
+        Some(crate::eval_dialog::render(&Props {
+            ask,
+            project: &c.name,
+            agent: &own,
+            reader: self.reader(ask)?,
+            choices: choices.collect(),
+            now: now_millis(),
+            zone: c.zone,
+        }))
+    }
+
+    /// Proceed: the Eval opens, as its dialog said.
+    pub(super) fn open_eval(&mut self) {
+        let BottomBarState::EvalAsk(ask) = &self.bottom_bar else { return };
+        if !ask.ready() {
+            return;
+        }
+        let Some(reader) = self.reader(ask) else { return };
+        let ask = ask.clone();
+        self.bottom_bar = BottomBarState::None;
+        let sent = |n: Option<Named>| n.map(|n| n.id).filter(|_| !reader.set);
+        let call = weft_proto::Call::EvalOpen {
+            unit: ask.unit.clone(),
+            request: ask.request,
+            harness: Some(reader.harness),
+            model: sent(reader.model),
+            effort: sent(reader.effort),
+        };
+        let working = Working { doing: Doing::Opening, about: String::new(), work: Some(ask.unit) };
+        let sent = self.client_mut(&ask.project).map(|c| c.tell(call, Then::Working(working)));
+        if let Some(Err(e)) = sent {
+            self.fail(e.to_string());
+        }
+    }
+
+    /// An Eval's page, over the panes: its session is the one in front, so
+    /// what is said under it goes there.
+    pub(super) fn show_eval(&mut self, project: PathBuf, eval: String, at: Vec<String>) {
+        let unit = self.client(&project).and_then(|c| {
+            c.work.record.evals.iter().find(|e| e.id == eval)?.of.as_ref().map(|of| of.unit.clone())
+        });
+        let pane = unit.and_then(|u| self.session_of(&project, &u)).map(|s| s.pane);
+        if let Some(pane) = pane {
+            self.bring_to_front(project.clone(), pane);
+        }
+        if let Some(c) = self.client_mut(&project) {
+            let _ = c.read("eval", &eval, None, Then::EvalView { eval: eval.clone() });
+        }
+        self.open_from_sheet(ActiveSheet::EvalView { project, eval, at });
+        self.settle();
+    }
+
+    /// The Eval whose page shows, when it is of the agent in front.
+    pub(super) fn eval_in_front(&self) -> Option<&str> {
+        let Some(ActiveSheet::EvalView { project, eval, .. }) = &self.active_sheet else {
+            return None;
+        };
+        let (root, s) = self.front_agent()?;
+        let e = self.client(project)?.work.record.evals.iter().find(|e| e.id == *eval)?;
+        let of = e.of.as_ref()?;
+        (root == *project && s.unit.as_deref() == Some(of.unit.as_str())).then_some(eval.as_str())
+    }
+
+    /// What stands over an Eval's page.
+    pub(super) fn eval_head(&self, project: &Path, eval: &str) -> Option<Head> {
+        let c = self.client(project)?;
+        let record = &c.work.record;
+        let e = record.evals.iter().find(|e| e.id == eval)?;
+        let unit = e.of.as_ref().map(|of| of.unit.as_str()).unwrap_or_default();
+        let s = self.session_of(project, unit);
+        let agent = s.and_then(|s| match (s.runs, s.turn) {
+            (Runs::Ended | Runs::Closed, _) => Some(Agent::Ended),
+            (_, Some(true)) => Some(Agent::Works),
+            (_, Some(false)) => {
+                let row = c.sessions.iter().find(|r| Some(&r.id) == s.session.as_ref())?;
+                Some(Agent::Finished(row.last))
+            }
+            _ => None,
+        });
+        let harness = self.eval_view(project, eval).map(|v| v.agent).filter(|a| !a.is_empty());
+        let harness = harness.or_else(|| s.map(|s| s.harness.clone())).unwrap_or_default();
+        let line: Option<&EvalLine> = s.and_then(|s| s.eval.as_ref());
+        Some(head(e, record, (&harness, agent), line, (now_millis(), c.zone)))
+    }
+
+    /// The work an Eval read, as its page and its Seal name it.
+    pub(super) fn sealed(&self, project: &Path, eval: &str) -> Sealed {
+        let view = self.eval_view(project, eval);
+        let unit = self.client(project).and_then(|c| {
+            let of = c.work.record.evals.iter().find(|e| e.id == eval)?.of.as_ref();
+            of.map(|of| of.unit.clone())
+        });
+        let session = unit.and_then(|u| self.session_of(project, &u));
+        let told = |say: fn(&EvalView) -> &String| view.as_ref().map(say).cloned();
+        Sealed {
+            title: told(|v| &v.title)
+                .or_else(|| self.session_title(project, session?))
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| {
+                    let root = self.client(project).and_then(|c| c.work.of_eval(eval));
+                    root.map(|u| self.work_title(project, &u.root)).unwrap_or_default()
+                }),
+            scope: self.eval_head(project, eval).map(|h| h.scope).unwrap_or_default(),
+            agent: told(|v| &v.agent)
+                .or_else(|| session.map(|s| s.harness.clone()))
+                .unwrap_or_default(),
+        }
+    }
+
+    /// A session's title, as the list of sessions has it.
+    fn session_title(&self, project: &Path, s: &Session) -> Option<String> {
+        let rows = &self.client(project)?.sessions;
+        rows.iter().find(|r| Some(&r.id) == s.session.as_ref())?.title.clone()
+    }
+
+    fn eval_view(&self, project: &Path, eval: &str) -> Option<EvalView> {
+        let read = &self.client(project)?.read;
+        let view = read.get(&Then::EvalView { eval: eval.to_string() })?;
+        serde_json::from_value(view.clone()).ok()
+    }
+
+    /// Put what an Eval found in the message field of its session, quoted.
+    pub(super) fn quote(&mut self, project: &Path, words: &str) {
+        let Some((root, s)) = self.front_agent().filter(|(root, _)| root == project) else {
+            return;
+        };
+        let pane = s.pane;
+        let quoted: Vec<String> = words.lines().map(|l| format!("> {l}")).collect();
+        let field = self.field_of(&root, pane);
+        let held = field.text().trim_end().to_string();
+        let before = if held.is_empty() { String::new() } else { format!("{held}\n\n") };
+        field.set_text(&format!("{before}{}\n", quoted.join("\n")));
+        self.focus = Focus::Message;
+    }
+
+    /// Undo reads where the work started, then asks.
+    pub(super) fn offer_undo(&mut self, project: &Path, eval: String) {
+        if let Some(c) = self.client_mut(project) {
+            let _ = c.read("commits", &eval, None, Then::Commits { eval: eval.clone() });
+        }
+    }
+
+    /// The commit picked: its session is asked to put the code back.
+    pub(super) fn undo(&mut self) {
+        let bar = std::mem::replace(&mut self.bottom_bar, BottomBarState::None);
+        let BottomBarState::Undo { project, eval, commits, picked } = bar else { return };
+        let Some(c) = self.client_mut(&project) else { return };
+        let sent = c.act("undo", None, None, Some(&commits[picked].id), Some(&eval), None);
+        if let Err(e) = sent {
+            self.fail(e.to_string());
+        }
+    }
+
+    /// The Seal of an Eval: what it asks first, then the decision.
+    pub(super) fn offer_seal(&mut self, project: PathBuf, eval: String) {
+        let Some(c) = self.client_mut(&project) else { return };
+        if let Some(why) = weft_core::work::sealed_already(&c.work.record, &eval) {
+            return self.fail(why.say());
+        }
+        let completed = |e: &&weft_core::work::Eval| e.id == eval && e.completed() && !e.voided;
+        if !c.work.record.evals.iter().any(|e| completed(&e)) {
+            return self.fail(word("why.no_eval"));
+        }
+        let then = Then::Questions { eval: eval.clone() };
+        let questions = match c.read("questions", &eval, None, then) {
+            Ok(()) => SealQuestions::Reading,
+            Err(_) => SealQuestions::Unasked,
+        };
+        self.bottom_bar = BottomBarState::SealDisposition {
+            project,
+            eval,
+            selected: "accepted".into(),
+            reason: None,
+            questions,
+        };
+    }
+}

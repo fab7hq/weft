@@ -490,6 +490,7 @@ mod tests {
             not_read: Vec::new(),
             files: 0,
             voided_at: None,
+            listed: None,
         }
     }
 

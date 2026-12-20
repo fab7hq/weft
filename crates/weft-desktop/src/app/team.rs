@@ -92,14 +92,14 @@ impl WeftDesktopApp {
     fn weave_verb(&mut self, root: &Path, name: &str, verb: WeaveVerb) {
         let asked = self.client_mut(root).map(|c| c.weave(verb, name));
         if let Some(Err(e)) = asked {
-            self.why_not(e.to_string());
+            self.fail(e.to_string());
         }
     }
 
     fn weave_act(&mut self, root: &Path, act: &str, id: &str, text: Option<&str>) {
         let asked = self.client_mut(root).map(|c| c.act(act, Some(id), None, text, None, None));
         if let Some(Err(e)) = asked {
-            self.why_not(e.to_string());
+            self.fail(e.to_string());
         }
     }
 

@@ -49,7 +49,6 @@ type Agents = (Vec<Option<Turn>>, Vec<weft_core::sessions::Row>);
 
 /// What an act is on: a work, its words, an Eval.
 struct On<'a> {
-    unit: Option<&'a str>,
     text: Option<&'a str>,
     eval: Option<&'a str>,
     /// What the person chose in a Seal's dialog.
@@ -1335,11 +1334,11 @@ impl Session {
 
     /// An act on recorded work, by name.
     fn act(&mut self, (client, call_id): (u64, u64), at: usize, act: &str, on: On) -> Answer {
-        let On { unit, text, eval, draft } = on;
+        let On { text, eval, draft } = on;
         match act {
             "stop" => self.stage_stop(at, eval),
             "seal" => self.seal((client, call_id), at, eval, (text, draft)),
-            "undo" => self.offer((client, call_id), at, unit, text),
+            "undo" => self.undo(at, eval.unwrap_or_default(), text),
             "ask" | "follow_up" | "send" | "proceed" | "eval" => Answer::unsupported(),
             _ => Answer::No("unknown_act", format!("there is no act {act}")),
         }
@@ -1409,10 +1408,7 @@ impl Session {
             },
             // What the person asked, as RingFrame recorded it: for an Ask whose
             // prompt is not composed yet, it is all there is to show.
-            // `unit` is an Ask of rejected work: a follow-up's words, from
-            // what its Eval found.
-            "remedy" => self.remedy(at, unit),
-            // `unit` is an Ask of rejected work: the commits Undo offers.
+            // `unit` is an Eval sealed as rejected: the commits Undo offers.
             "commits" => self.commits(at, unit),
             // Done: every sealed unit, parked first, in the words a person reads.
             "done" => {
@@ -1458,7 +1454,13 @@ impl Session {
             // `unit` is an eval id: the Eval view, from RingFrame's files as
             // they are now, so it can be read while the Eval runs.
             "eval" => match crate::record::eval_view(&root, unit) {
-                Some(v) => Answer::Ok(serde_json::to_value(&v).unwrap_or(serde_json::Value::Null)),
+                Some(mut v) => {
+                    // Called as its agent is, wherever it is named.
+                    if let Ok((_, of)) = self.eval_of(at, Some(unit)) {
+                        (v.title, v.agent) = self.unit_named(at, &of.unit);
+                    }
+                    Answer::Ok(serde_json::to_value(&v).unwrap_or(serde_json::Value::Null))
+                }
                 None if root.join(".fab7/rf/evals").join(unit).join("record.json").exists() => {
                     Answer::No(
                         "no_view",
@@ -2412,12 +2414,7 @@ impl Session {
                 if act.starts_with("notice.") {
                     return Ok(self.notice_act(at, &act, pane));
                 }
-                let on = On {
-                    unit: unit.as_deref(),
-                    text: text.as_deref(),
-                    eval: eval.as_deref(),
-                    draft: draft.as_ref(),
-                };
+                let on = On { text: text.as_deref(), eval: eval.as_deref(), draft: draft.as_ref() };
                 return Ok(self.act((client, call_id), at, &act, on));
             }
             Call::Read { what, unit, pane, lines, before, after, q } => {

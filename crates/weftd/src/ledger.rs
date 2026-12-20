@@ -4,8 +4,9 @@
 //! re-exports: the rules are testable without a filesystem, and reading one is
 //! all that happens here.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::Value;
 
@@ -22,6 +23,8 @@ pub struct Ledger {
     /// run loop asks many times a second, and the ledger seldom moves.
     units: OnceLock<Arc<Vec<Unit>>>,
     record: OnceLock<Arc<weft_core::work::Record>>,
+    /// What each completed Eval lists on its page: its record never changes.
+    listed: Mutex<HashMap<String, Option<(usize, usize)>>>,
 }
 
 impl Ledger {
@@ -34,6 +37,7 @@ impl Ledger {
             moves: 0,
             units: OnceLock::new(),
             record: OnceLock::new(),
+            listed: Mutex::default(),
         }
     }
 
@@ -49,7 +53,17 @@ impl Ledger {
 
     /// Its Evals and Seals, numbered in ledger order.
     pub fn record(&self) -> Arc<weft_core::work::Record> {
-        Arc::clone(self.record.get_or_init(|| Arc::new(weft_core::work::record(&self.events))))
+        Arc::clone(self.record.get_or_init(|| {
+            let mut record = weft_core::work::record(&self.events);
+            let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+            let completed = record.evals.iter_mut().filter(|e| e.of.is_some() && e.completed());
+            for e in completed {
+                e.listed = *listed.entry(e.id.clone()).or_insert_with(|| {
+                    self.path.parent().and_then(|rf| crate::record::listed(rf, &e.id))
+                });
+            }
+            Arc::new(record)
+        }))
     }
 
     /// Returns true when anything new was folded in.

@@ -27,8 +27,6 @@ pub enum Focus {
     Message,
     /// The person's own words for one part of what the agent in front asks.
     Request(usize),
-    /// The open Ask's field.
-    Ask,
     /// A setting typed in Settings (a role's model).
     Setting,
     /// The Seal's question that takes the person's own words.
@@ -52,8 +50,6 @@ pub enum WindowAct {
     OpenSettings,
     /// The bell: its Notifications opened or closed.
     ToggleNotices,
-    /// Notifications' Mark all as read, in every open project.
-    ReadAllNotices,
     /// A notification opened: marked read, and what it is about in front.
     OpenNotice(Notified),
     RequestQuit,
@@ -74,7 +70,6 @@ pub enum Notified {
 pub enum SettingsTab {
     General,
     Eval,
-    Rules,
     Apps,
 }
 
@@ -152,9 +147,6 @@ pub enum Answer {
 /// The bar along the window's foot, and what it asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BarAct {
-    Ask,
-    Eval,
-    Seal,
     Cancel,
     /// The Git note dialog's Turn on.
     TurnOnGitNote,
@@ -167,6 +159,14 @@ pub enum BarAct {
         pending: String,
         answer: Answer,
     },
+    /// A list of the Eval dialog, opened or closed.
+    EvalMenu(crate::eval_dialog::EvalMenu),
+    /// Who reads it; on which of its app's models; how hard.
+    EvalReader(String),
+    EvalModel(String),
+    EvalEffort(String),
+    /// Start the Eval, as its dialog says.
+    EvalProceed,
     PickDisposition {
         project: PathBuf,
         eval: String,
@@ -200,18 +200,6 @@ pub enum BarAct {
         yes: bool,
     },
     ConfirmCloseProject(PathBuf),
-    /// The Eval dialog's Read by list opened or closed.
-    ToggleReadBy,
-    /// The harness that reads the Eval, picked in its dialog.
-    ReadBy(String),
-    /// A large change's choice in the Eval dialog: read it all, or not
-    /// (its work's agent marks data and output first).
-    ReadAll(bool),
-    /// Drop the Eval held while its work's agent marks data and output.
-    CancelEval {
-        project: PathBuf,
-        work: String,
-    },
 }
 
 /// The sheets that take the workspace's place, and the docked Ask.
@@ -222,11 +210,10 @@ pub enum SheetAct {
         project: PathBuf,
         on: bool,
     },
-    /// What sealed work offers, on its unit.
-    Offer {
+    /// Put the rejected work this Eval read back as it was: its dialog.
+    Undo {
         project: PathBuf,
-        unit: String,
-        offer: weft_core::after_seal::Offer,
+        eval: String,
     },
     Close,
     /// Settings shows another of its sections.
@@ -257,61 +244,16 @@ pub enum SheetAct {
     CommitSetting,
     /// "+ Change a setting here": what a project can set for itself.
     AddProjectSetting,
-    /// The preview's host, route or task picked (`0`, `1`, `2`).
-    PreviewPick(usize, String),
-    /// The preview shown, as RingFrame writes it.
-    ShowPreview,
     /// How hard Eval's judges look: `quick`, `balanced` or `thorough`, which
     /// sets all three judges' efforts.
     HowHard(String),
     /// An agent app opened in Settings › Agent apps, by its name, or closed
     /// again.
     ShowHarness(String),
-    /// A practice's rules opened in Settings › Rules, by its catalog, or
-    /// closed again.
-    ShowPractice(String),
-    /// Settings › Rules shows every rule of this practice's catalog, not the
-    /// first few.
-    AllRules(String),
-    /// SEND TO opened or closed.
-    ToggleSendTo,
-    /// Where the open Ask goes: an agent's session, or a new agent's key.
-    AskTo(String),
-    /// Open or close the Ask's ROUTE or PLAN list.
-    AskOpen(String),
-    AskRoute(String),
-    /// The plan picked, or none.
-    AskPlan(Option<String>),
-    /// A practice taken out of the Ask, or put in.
-    AskRuleOut(String),
-    AskRuleBack(String),
-    /// Show every practice: the kept ones past the first few, and the rest to put in.
-    AskMore,
-    /// Show the practices not kept, to put one in.
-    AskAddRule,
-    SubmitAsk,
-    FollowUp {
-        project: PathBuf,
-        unit: String,
-    },
-    Proceed {
-        project: PathBuf,
-        unit: String,
-    },
     /// Seal this Eval: the disposition bar opens.
     Seal {
         project: PathBuf,
         eval: String,
-    },
-    /// Eval this unit of work.
-    EvalWork {
-        project: PathBuf,
-        unit: String,
-    },
-    /// Seal this unit of work: the disposition bar opens.
-    SealWork {
-        project: PathBuf,
-        unit: String,
     },
     EvalView {
         project: PathBuf,
@@ -326,6 +268,11 @@ pub enum SheetAct {
     /// Pick an item of the Eval view by its key, or open the picked one's
     /// `lines` or `reads`.
     EvalOpen(String),
+    /// Put these words in the message field of the agent in front, quoted.
+    Quote {
+        project: PathBuf,
+        words: String,
+    },
     /// Back from an item's lines or reads; else, to the Eval's Details.
     EvalBack,
     /// A judge of a running Eval, in front to be watched.

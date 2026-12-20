@@ -99,7 +99,7 @@ pub fn notice(view: &EvalView) -> Option<Notice> {
     if !view.closed {
         return None;
     }
-    let ready = view.to_look_at() == 0 && view.checks_passed;
+    let ready = view.to_look_at() + view.unchecked() == 0 && view.checks_passed;
     Some(if ready { Notice::ReadyToSeal } else { Notice::NeedsYou })
 }
 
@@ -636,6 +636,7 @@ mod tests {
         let needs = [
             with(Kind::Look),
             with(Kind::Unsettled),
+            with(Kind::Unchecked),
             with(Kind::Before),
             EvalView { checks_passed: false, ..ready_eval() },
         ];

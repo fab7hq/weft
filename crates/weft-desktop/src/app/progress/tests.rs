@@ -9,11 +9,10 @@ use weft_core::onboarding::{Row as SetupRow, State as SetupState, View as SetupV
 use weft_core::turns::Turn;
 use weft_proto::{Call, Event, Job};
 
-use super::tests::{Wire, answer_view, pumped, start, wired_app};
-use super::waiting_tests::{act_call, call_of, fails_until_acted, resolve_call, weft, working_bar};
+use super::tests::{answer_view, pumped, start, wired_app};
+use super::waiting_tests::{act_call, call_of, fails_until_acted, weft, working_bar};
 use super::*;
-use crate::action::{Answer, BarAct, SheetAct, TreeAct};
-use crate::gpui::Element;
+use crate::action::{BarAct, SheetAct, TreeAct};
 
 /// A job as the daemon sends it.
 fn job(v: serde_json::Value) -> Job {
@@ -24,47 +23,37 @@ fn step(key: &str, state: &str) -> serde_json::Value {
     json!({"key": key, "state": state})
 }
 
-/// The Eval dialog's yes, waiting on the machine: the call it made.
-fn eval_said_yes(app: &mut WeftDesktopApp, wire: &mut Wire) -> u64 {
-    app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_1".into() });
-    app.dispatch(BarAct::Eval);
-    super::tests::eval_staged(app, wire, "p1", None);
-    app.dispatch(BarAct::Resolve { project: weft(), pending: "p1".into(), answer: Answer::Yes });
-    let id = resolve_call(wire);
-    wire.event(Event::Resolved { id: "p1".into(), yes: true });
-    pumped(app, |a| a.clients[0].waiting.is_empty());
-    id
-}
-
-/// An Eval opening: reading the change, 38 of 103 files, 9 new.
-fn opening(call: Option<u64>, work: &str) -> Job {
+/// A Seal under way: reading the change, 38 of 103 files, 9 new.
+fn sealing(call: Option<u64>, work: &str) -> Job {
     let mut reading = step("step.reading_change", "now");
     reading["ms"] = json!(18_000);
     reading["done"] = json!(38);
     reading["total"] = json!(103);
     reading["unit"] = json!("files");
     reading["args"] = json!({"new": "9"});
-    let mut starting = step("step.starting_readers", "next");
-    starting["args"] = json!({"harness": "Antigravity"});
     job(json!({
-        "id": "job_1", "kind": "eval_open", "on": {"work": work}, "call": call,
-        "steps": [reading, step("step.dividing", "next"),
-                  step("step.preparing_readers", "next"), starting],
+        "id": "job_1", "kind": "seal", "on": {"work": work}, "call": call,
+        "steps": [reading, step("step.writing_decision", "next"), step("step.noting_git", "next")],
         "share": 0.2, "age_ms": 18_000,
     }))
 }
 
 /// A yes's job, by the call that began it: the bar lists its steps, the one
-/// under way with its count, and fills by the share done; the line it said
-/// before its steps came goes.
+/// under way with its count, and fills by the share done.
 #[test]
 fn a_yes_shows_the_steps_of_the_job_its_call_began() {
     let (_tmp, mut app, mut wire) = wired_app();
-    let id = eval_said_yes(&mut app, &mut wire);
-    // Before its job comes: as before, the line and no steps.
+    super::seal_tests::no_questions(&mut app, &mut wire);
+    app.dispatch(BarAct::ConfirmSeal {
+        project: weft(),
+        eval: "evl_3".into(),
+        disposition: "accepted".into(),
+        reason: None,
+    });
+    let id = act_call(&mut wire, "seal");
+    // Before its job comes: no steps.
     let bar = app.render().find_layer("working bar").unwrap().clone();
     assert!(bar.find_layer("steps").is_none());
-    assert!(bar.all_text().contains(words::word("wait.opening_eval_line")));
 
     // Another call's job is not this wait's.
     let other = job(json!({"id": "job_9", "kind": "send", "on": {"pane": 4}, "call": id + 99,
@@ -74,36 +63,27 @@ fn a_yes_shows_the_steps_of_the_job_its_call_began() {
     assert!(app.working().unwrap().progress.is_none(), "not this wait's job");
 
     // Its own, by its call, though it names another work.
-    wire.event(Event::Progress { job: opening(Some(id), "ask_9") });
+    wire.event(Event::Progress { job: sealing(Some(id), "ask_9") });
     pumped(&mut app, |a| a.working().is_some_and(|w| w.progress.is_some()));
     assert_eq!(app.working().unwrap().progress.unwrap().job.id, "job_1");
     let bar = app.render().find_layer("working bar").unwrap().clone();
-    let text = bar.all_text();
-    for said in [words::word("wait.opening_eval"), "fix login · 1 Ask · read by Antigravity"] {
-        assert!(text.contains(said), "{said} in {text}");
-    }
-    assert!(!text.contains(words::word("wait.opening_eval_line")), "its steps say it now");
     let now = bar.find_layer("step now").expect("the step under way").all_text();
-    assert!(now.contains("Reading the change"), "{now}");
-    assert!(now.contains("38 of 103 files"), "{now}");
-    assert!(now.contains("· 9 of them new"), "{now}");
-    assert!(now.contains("0:18"), "its own time: {now}");
-    let next: Vec<String> = bar
+    for said in ["Reading the change", "38 of 103 files", "· 9 of them new", "0:18"] {
+        assert!(now.contains(said), "{said} in {now}");
+    }
+    let next = bar
         .find_layer("steps")
         .unwrap()
         .children
         .iter()
-        .filter(|c| c.layer_name.as_deref() == Some("step next"))
-        .map(Element::all_text)
-        .collect();
-    assert_eq!(next.len(), 3, "{next:?}");
-    assert!(next[2].contains("Starting Antigravity to read it"), "{next:?}");
+        .filter(|c| c.layer_name.as_deref() == Some("step next"));
+    assert_eq!(next.count(), 2);
     let filled = bar.find_layer("filled").expect("the bar fills by the share done");
     assert!(filled.attrs.contains(&("data-share".into(), "0.20".into())), "{:?}", filled.attrs);
     assert!(bar.find_layer("moving bar").is_none());
 
     // It moves on: the step read is ticked, with its time.
-    let mut moved = opening(Some(id), "ask_9");
+    let mut moved = sealing(Some(id), "ask_9");
     moved.steps[0].state = weft_proto::StepState::Done;
     moved.steps[1].state = weft_proto::StepState::Now;
     wire.event(Event::Progress { job: moved });
@@ -114,7 +94,7 @@ fn a_yes_shows_the_steps_of_the_job_its_call_began() {
     let done = bar.find_layer("step done").unwrap().all_text();
     assert!(done.contains("✓") && done.contains("Reading the change") && done.contains("0:18"));
     assert!(!done.contains("38 of 103"), "a count shows only while it counts: {done}");
-    assert!(bar.find_layer("step now").unwrap().all_text().contains("Dividing it among"));
+    assert!(bar.find_layer("step now").unwrap().all_text().contains("Writing your decision"));
 }
 
 /// Sealing: its steps with their times, the files read counted.
@@ -179,18 +159,16 @@ fn a_jobs_work_says_so_on_its_row() {
 }
 
 /// An open that failed, begun elsewhere, says why in amber until the
-/// person acts; pressing that work's Eval again forgets it.
+/// person acts.
 #[test]
 fn a_failed_job_says_why_until_the_person_acts() {
     let (_tmp, mut app, mut wire) = wired_app();
-    let mut failed = opening(None, "ask_1");
+    let mut failed = sealing(None, "session:s1");
+    failed.kind = "eval_open".into();
     failed.end = Some(weft_proto::JobEnd { ok: false, why: Some("git exited 128".into()) });
     wire.event(Event::Progress { job: failed });
     fails_until_acted(&mut app, "RingFrame could not open the Eval: git exited 128");
     assert!(app.clients[0].job_failed(|j| j.kind == "eval_open").is_some(), "kept");
-    app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_1".into() });
-    app.dispatch(BarAct::Eval);
-    assert!(app.clients[0].jobs.is_empty(), "Eval pressed again");
 }
 
 /// The jobs a project's opening carries restore what runs and what failed.
@@ -201,17 +179,16 @@ fn the_jobs_a_project_opens_with_restore_its_waits() {
                                 "steps": [], "age_ms": 4_000}));
     failed.end = Some(weft_proto::JobEnd { ok: false, why: Some("the record moved".into()) });
     let c = &app.clients[0];
-    let open = json!({"units": c.units, "work": c.work, "jobs": [opening(None, "ask_3"), failed]});
+    let mut opening = sealing(None, "session:s1");
+    opening.kind = "eval_open".into();
+    let open = json!({"units": c.units, "work": c.work, "jobs": [opening, failed]});
     app.clients[0].take_opened(&open);
     app.pump();
     assert_eq!(app.failed.as_deref(), Some("the record moved"));
-    let w = app.working().expect("the open still runs");
-    assert!(w.opening && w.since <= Instant::now() - Duration::from_secs(18), "timed by its age");
-    let bar = working_bar(&app).unwrap();
-    assert!(bar.contains("38 of 103 files"), "{bar}");
-    assert!(bar.contains("health endpoint · 1 Ask · read by"), "{bar}");
-    let row = app.render().find_layer("row unit health endpoint").unwrap().all_text();
-    assert!(row.contains(words::word("wait.row_opening_eval")), "{row}");
+    let c = &app.clients[0];
+    assert!(c.opens_eval(Some("session:s1")) && !c.opens_eval(Some("session:s2")));
+    assert!(c.jobs[0].since <= Instant::now() - Duration::from_secs(18), "timed by its age");
+    assert!(working_bar(&app).is_none(), "said on its session's own line");
     assert!(app.tick(Instant::now() + Duration::from_secs(2)), "redrawn each second while it runs");
 }
 
@@ -475,167 +452,6 @@ fn a_send_breathes_on_its_agents_tab() {
     });
     pumped(&mut app, |a| !a.clients[0].jobs.is_empty());
     assert!(tab(&app));
-}
-
-/// The Eval dialog says what it will read; a large change says so in amber,
-/// and offers its choice: handled with the Eval, its work's agent marking
-/// data and output first (picked), or read all. Its yes is Eval either way.
-#[test]
-fn the_eval_dialog_says_what_it_reads_and_warns_of_a_large_change() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let staged = |app: &mut WeftDesktopApp, wire: &mut Wire, id: &str, reads: serde_json::Value| {
-        app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_1".into() });
-        app.dispatch(BarAct::Eval);
-        let call = act_call(wire, "eval");
-        wire.event(Event::Pending {
-            id: id.into(),
-            pane: u32::MAX,
-            what: words::word("dialog.eval.title").into(),
-            why: "fix login · 1 Ask\ncodex reads the whole change.".into(),
-            payload: serde_json::to_vec(&json!({ "reads": reads })).unwrap(),
-            go: Some(weft_proto::Go { word: "act.eval".into(), warn: false }),
-        });
-        wire.answer(call, json!({"pending": id}));
-        let id = id.to_string();
-        pumped(app, |a| a.clients[0].waiting.iter().any(|w| w.id == id));
-        app.render().find_layer("Cancel / Send bar").unwrap().clone()
-    };
-    let small = json!({"since": "ask", "when": "2026-11-08T09:12:00Z", "commits": 3, "files": 14,
-                       "skipped": {"generated": 1, "vendored": 0, "binary": 1, "lock": 0},
-                       "large": false});
-    let bar = staged(&mut app, &mut wire, "p1", small);
-    let reads = bar.find_layer("reads").expect("Reads").all_text();
-    assert!(reads.starts_with(words::word("reads.label")), "{reads}");
-    assert!(reads.contains("3 commits · 14 files"), "{reads}");
-    assert!(reads.contains("since its first Ask, Nov 8"), "{reads}");
-    assert!(reads.contains("· 2 counted, not read: 1 generated, 1 binary"), "{reads}");
-    assert!(bar.find_layer("reads large").is_none());
-    assert!(bar.find_layer("payload").is_none(), "it types nothing");
-    assert!(bar.find_layer("btn Eval").is_some());
-    app.dispatch(BarAct::Resolve { project: weft(), pending: "p1".into(), answer: Answer::No });
-    wire.event(Event::Resolved { id: "p1".into(), yes: false });
-    pumped(&mut app, |a| a.clients[0].waiting.is_empty());
-
-    let large = json!({"since": "seal", "when": "2026-11-08T09:12:00Z", "commits": 52,
-                       "files": 13_852, "skipped": {},
-                       "folder": "research/papers/to-err-is-agentic/evidence/",
-                       "folder_files": 13_708, "large": true});
-    let bar = staged(&mut app, &mut wire, "p2", large);
-    let reads = bar.find_layer("reads").unwrap().all_text();
-    assert!(reads.contains("52 commits · 13,852 files"), "{reads}");
-    assert!(reads.contains("since its last Seal, Nov 8"), "{reads}");
-    assert!(!reads.contains("counted, not read"), "{reads}");
-    let note = bar.find_layer("reads large").expect("the amber note").all_text();
-    assert!(note.contains(words::word("reads.large_title")), "{note}");
-    assert!(note.contains("research/papers/to-err-is-agentic/evidence/ (13,708 files)"), "{note}");
-    let how = bar.find_layer("how to read it").expect("the choice").all_text();
-    assert!(how.contains(words::word("reads.mark")), "{how}");
-    assert!(how.contains("all 13,852 files, as they are"), "{how}");
-    assert!(bar.find_layer("how reads.mark").is_some() && bar.find_layer("btn Eval").is_some());
-    // Its folder is set in mono, as paths are.
-    let large = bar.find_layer("reads large").unwrap();
-    let mono: Vec<String> = large
-        .children
-        .iter()
-        .filter_map(|c| {
-            let t = c.text.as_ref()?;
-            let (r, _) = c.runs.iter().find(|(_, run)| run.mono)?;
-            Some(t[r.clone()].to_string())
-        })
-        .collect();
-    assert_eq!(mono, ["research/papers/to-err-is-agentic/evidence/"]);
-    // Handled with the Eval: weftd is told to have the work's agent mark first.
-    let marks = |wire: &mut Wire| {
-        wire.calls().into_iter().rev().find_map(|(_, c)| match c {
-            Call::Resolve { yes: true, mark, .. } => Some(mark),
-            _ => None,
-        })
-    };
-    app.dispatch(BarAct::Resolve { project: weft(), pending: "p2".into(), answer: Answer::Yes });
-    assert_eq!(marks(&mut wire), Some(true));
-    wire.event(Event::Resolved { id: "p2".into(), yes: true });
-    pumped(&mut app, |a| a.clients[0].waiting.is_empty());
-    // Read it all, picked: the Eval reads as it is.
-    let large = json!({"since": "ask", "when": "2026-11-08T09:12:00Z", "commits": 52,
-                       "files": 13_852, "skipped": {}, "large": true});
-    staged(&mut app, &mut wire, "p3", large);
-    app.dispatch(BarAct::ReadAll(true));
-    let bar = app.render().find_layer("Cancel / Send bar").unwrap().clone();
-    assert!(bar.find_layer("how reads.read_all").is_some());
-    app.dispatch(BarAct::Resolve { project: weft(), pending: "p3".into(), answer: Answer::Yes });
-    assert_eq!(marks(&mut wire), Some(false));
-}
-
-/// An Eval of work with later work on top of its commits reads only its own
-/// change: Reads says until where, naming the later work, and the sentence
-/// says it reads this work's own change. Without
-/// it, the dialog is as it was.
-#[test]
-fn the_eval_dialog_says_until_where_a_work_with_later_work_reads() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let staged = |app: &mut WeftDesktopApp, wire: &mut Wire, id: &str, reads: serde_json::Value| {
-        app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_1".into() });
-        app.dispatch(BarAct::Eval);
-        let call = act_call(wire, "eval");
-        let asking = weft_core::offers::evaluating("fix login", 2, "claude");
-        wire.event(Event::Pending {
-            id: id.into(),
-            pane: u32::MAX,
-            what: asking.what,
-            why: asking.why.join("\n"),
-            payload: serde_json::to_vec(&json!({ "reads": reads })).unwrap(),
-            go: Some(weft_proto::Go { word: "act.eval".into(), warn: false }),
-        });
-        wire.answer(call, json!({"pending": id}));
-        let id = id.to_string();
-        pumped(app, |a| a.clients[0].waiting.iter().any(|w| w.id == id));
-        app.render().find_layer("Cancel / Send bar").unwrap().clone()
-    };
-    let now =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()
-            as i64;
-    let midnight = now - now.rem_euclid(86_400_000);
-    let began = weft_core::turns::stamp(midnight + 9 * 3_600_000 + 12 * 60_000);
-    let later = weft_core::turns::stamp(midnight + 10 * 3_600_000 + 40 * 60_000);
-    let reads = json!({"since": "ask", "when": began, "commits": 2, "files": 6,
-                       "skipped": {}, "large": false,
-                       "until": {"ask": "ask_2", "title": "health endpoint", "time": later}});
-    let bar = staged(&mut app, &mut wire, "p1", reads);
-    let said = bar.find_layer("reads").expect("Reads").all_text();
-    assert_eq!(
-        said,
-        "Reads 2 commits · 6 files from its first Ask, today 09:12, until health endpoint began, 10:40"
-    );
-    let all = bar.all_text();
-    assert!(
-        all.contains(&words::fill("dialog.eval.judges_own", &[("harness", "claude")])),
-        "{all}"
-    );
-    assert!(!all.contains(&words::fill("dialog.eval.judges", &[("harness", "claude")])), "{all}");
-    app.dispatch(BarAct::Resolve { project: weft(), pending: "p1".into(), answer: Answer::No });
-    wire.event(Event::Resolved { id: "p1".into(), yes: false });
-    pumped(&mut app, |a| a.clients[0].waiting.is_empty());
-
-    // Another day: each says its own day. Reading to now: as it always was.
-    let reads = json!({"since": "seal", "when": "2026-11-08T09:12:00Z", "commits": 2,
-                       "files": 6, "skipped": {}, "large": false,
-                       "until": {"ask": "ask_2", "title": "health endpoint",
-                                 "time": "2026-11-09T10:40:00Z"}});
-    let bar = staged(&mut app, &mut wire, "p2", reads);
-    let said = bar.find_layer("reads since").unwrap().all_text();
-    assert_eq!(said, "from its last Seal, Nov 8, until health endpoint began, Nov 9");
-    app.dispatch(BarAct::Resolve { project: weft(), pending: "p2".into(), answer: Answer::No });
-    wire.event(Event::Resolved { id: "p2".into(), yes: false });
-    pumped(&mut app, |a| a.clients[0].waiting.is_empty());
-
-    let reads = json!({"since": "ask", "when": "2026-11-08T09:12:00Z", "commits": 2,
-                       "files": 6, "skipped": {}, "large": false, "until": null});
-    let bar = staged(&mut app, &mut wire, "p3", reads);
-    let since = bar.find_layer("reads since").unwrap();
-    assert_eq!(since.all_text(), "since its first Ask, Nov 8");
-    let all = bar.all_text();
-    assert!(all.contains(&words::fill("dialog.eval.judges", &[("harness", "claude")])), "{all}");
-    assert!(!all.contains("this work’s own change"), "{all}");
 }
 
 /// A folder with no Git being prepared: two steps done, `.gitignore` under

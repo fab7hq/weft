@@ -165,7 +165,7 @@ impl Session {
     }
 
     /// The Eval of a unit that this id names, as the record has it.
-    fn eval_of(&mut self, at: usize, id: Option<&str>) -> Result<(Eval, Of), Answer> {
+    pub(super) fn eval_of(&mut self, at: usize, id: Option<&str>) -> Result<(Eval, Of), Answer> {
         self.projects[at].ledger.refresh();
         let record = self.projects[at].ledger.record();
         let Some(e) = id.and_then(|id| record.evals.iter().find(|e| e.id == id)) else {
@@ -191,7 +191,7 @@ impl Session {
 
     /// What a unit is called: an item by what was last decided of it, a
     /// session by its first prompt, else by the agent it is of.
-    fn unit_title(&self, at: usize, unit: &str) -> String {
+    pub(super) fn unit_title(&self, at: usize, unit: &str) -> String {
         let id = unit.split_once(':').map_or(unit, |(_, id)| id);
         let p = &self.projects[at];
         let decided = p.weaves.iter().flat_map(|w| &w.items).find(|i| i.id == id);
@@ -201,6 +201,12 @@ impl Session {
         titled.unwrap_or_else(|| {
             self.own.harness_of(id).map_or_else(|| unit.to_string(), |h| self.harness_title(at, &h))
         })
+    }
+
+    /// What a unit is called, and the harness whose work it is.
+    pub(super) fn unit_named(&self, at: usize, unit: &str) -> (String, String) {
+        let id = unit.split_once(':').map_or(unit, |(_, id)| id);
+        (self.unit_title(at, unit), self.own.harness_of(id).unwrap_or_default())
     }
 
     /// The person said Stop: the Eval is cancelled, off the run loop, and

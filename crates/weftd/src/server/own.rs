@@ -326,6 +326,7 @@ impl Session {
             return Answer::Ok(json!({"unit": null, "works": false, "review": null}));
         };
         let works = self.own.runs(&id);
+        let agent = self.own.harness_of(&id);
         let (root, transcripts) = (self.projects[at].root.clone(), self.transcripts(at));
         let (watch, tx) = (self.own.watch.clone(), self.tx.clone());
         std::thread::spawn(move || {
@@ -336,9 +337,9 @@ impl Session {
             let (child, unit) = read.unwrap_or_default();
             let review = unit.map(|unit| crate::ringframe::review_status(&root, &unit));
             let answer = match review.transpose() {
-                Ok(review) => {
-                    Answer::Ok(json!({"unit": id, "works": works || child, "review": review}))
-                }
+                Ok(review) => Answer::Ok(json!({
+                    "unit": id, "agent": agent, "works": works || child, "review": review,
+                })),
                 Err(e) => super::ringframe_error(e),
             };
             let _ = tx.send(super::Wake::Answer { client, call_id, answer });

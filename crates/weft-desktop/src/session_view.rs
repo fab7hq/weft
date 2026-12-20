@@ -13,7 +13,7 @@ use crate::action::{Focus, FootMenu, PaneAct, SessionAct};
 use crate::gpui::{Element, div, input_el, palette, span, terminal_el, textarea_el};
 use crate::icons::{Icon, icon};
 use crate::request::{Answering, Need, chooses};
-use crate::ui::{Size, Tone, button};
+use crate::ui::{PickRow, Size, Tone, button, pick_list};
 
 /// The width a conversation and what is under it keep to.
 pub const COLUMN: f32 = 740.0;
@@ -32,6 +32,10 @@ pub struct Foot<'a> {
     pub menu: Option<FootMenu>,
     pub width: f32,
     pub split: bool,
+    /// The Eval whose page this is under.
+    pub on: Option<&'a str>,
+    /// Its Eval was asked for and has not opened yet.
+    pub opening: bool,
     pub now: i64,
     pub zone: i64,
 }
@@ -210,8 +214,12 @@ fn terminal(f: &Foot) -> Element {
 fn eval_line(f: &Foot) -> Element {
     let s = f.session;
     let line = s.eval.as_ref().filter(|_| f.connected);
-    let said = line
-        .map_or_else(|| word("evline.unknown").to_string(), |l| l.said(&s.harness, f.now, f.zone));
+    let said = match (line, f.on) {
+        _ if f.opening => word("wait.opening_eval").to_string(),
+        (None, _) => word("evline.unknown").to_string(),
+        (Some(l), Some(on)) => l.said_on(on, &s.harness, f.now, f.zone),
+        (Some(l), None) => l.said(&s.harness, f.now, f.zone),
+    };
     let mut text = div()
         .layer("eval line said")
         .flex_1()
@@ -229,7 +237,8 @@ fn eval_line(f: &Foot) -> Element {
                 .style("overflow", "hidden")
                 .style("text-overflow", "ellipsis"),
         );
-    if let Some(eval) = line.and_then(EvalLine::eval) {
+    let opens = line.and_then(EvalLine::eval).filter(|e| !f.opening && f.on != Some(e));
+    if let Some(eval) = opens {
         text = text
             .child(span("›").shrink_0().color(palette::BLUE_BORDER))
             .on_click(f.does(SessionAct::OpenEval(eval.to_string())));
@@ -239,7 +248,7 @@ fn eval_line(f: &Foot) -> Element {
             running(word("evline.stop"), f.does(SessionAct::StopEval(eval.clone())))
         }
         _ => {
-            let act = line.filter(|l| l.ready()).map(|_| f.does(SessionAct::Eval));
+            let act = line.filter(|l| l.ready() && !f.opening).map(|_| f.does(SessionAct::Eval));
             let ink = (palette::BLUE_BORDER, palette::SURFACE_ALT, palette::LINE);
             off_unless(key(Icon::Play, word("evline.eval"), ink), act)
         }
@@ -425,43 +434,19 @@ fn picking(f: &Foot, menu: FootMenu, model: &str) -> Element {
         }
         _ => (say("composer.models", &s.harness), &s.models, Some(s.model.as_str()), 260),
     };
-    let at = list.iter().position(|n| Some(n.id.as_str()) == now);
-    let rows = list.iter().enumerate().map(|(i, n)| {
-        let act = match menu {
-            FootMenu::Efforts => SessionAct::Effort(n.id.clone()),
-            _ => SessionAct::Model(n.id.clone()),
-        };
-        let row = div()
-            .layer(format!("pick {}", n.name))
-            .on_click(f.does(act))
-            .self_stretch()
-            .shrink_0()
-            .pad(8, 12)
-            .font_size(14)
-            .text(n.name.clone());
-        if at == Some(i) { row.bg(palette::SELECTED_BG).color(palette::BLUE_BORDER) } else { row }
+    let rows = list.iter().map(|n| PickRow {
+        name: n.name.clone(),
+        note: String::new(),
+        picked: Some(n.id.as_str()) == now,
+        act: Some(
+            f.does(match menu {
+                FootMenu::Efforts => SessionAct::Effort(n.id.clone()),
+                _ => SessionAct::Model(n.id.clone()),
+            })
+            .into(),
+        ),
     });
-    let list = div()
-        .layer("pick list")
-        .w(wide)
-        .flex_col()
-        .bg(palette::SURFACE)
-        .border(palette::BLUE_BORDER)
-        .panel_corners()
-        .style("max-height", "320px")
-        .style("overflow-y", "auto")
-        .shows(at.map_or(0, |at| at + 1))
-        .child(
-            div()
-                .shrink_0()
-                .pad(8, 12)
-                .font_mono()
-                .font_size(11)
-                .font_weight(600)
-                .color(palette::DIM)
-                .text(head.to_uppercase()),
-        )
-        .children(rows);
+    let list = pick_list(Some(head), wide, rows.collect());
     div()
         .style("position", "absolute")
         .style("bottom", "100%")

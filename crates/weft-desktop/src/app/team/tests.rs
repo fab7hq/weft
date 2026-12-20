@@ -183,7 +183,6 @@ fn a_teams_view_is_kept_as_the_daemon_tells_it() {
 #[test]
 fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
     let (_tmp, mut app, _wire) = with_teams(vec![delivery()]);
-    assert!(layer(&app.render(), "tree bar").is_some());
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
     let el = app.render();
     let head = layer(&el, "team head").unwrap();
@@ -805,10 +804,6 @@ fn the_bell_lists_a_teams_cards_and_steps_and_opening_one_reads_it_on_the_teams_
     assert_eq!(team_notices(&app)[2], s("delivery · builder", "No news for 10 min", true));
     app.dispatch(WindowAct::OpenNotice(open));
     assert!(!wire.calls().iter().any(|(_, c)| matches!(c, Call::Act { .. })));
-
-    // Mark all as read reads every team's too, in one call a project.
-    app.dispatch(WindowAct::ReadAllNotices);
-    assert_eq!(act_call(&mut wire), ("notice.read_all".into(), None, None));
 
     // A test round puts nothing in the bell.
     let mut trial = delivery();

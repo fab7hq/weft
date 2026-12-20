@@ -18,8 +18,7 @@ use weft_proto::{Call, Event, Line, Lines};
 
 use super::*;
 use crate::action::{
-    Action, Answer, BarAct, Focus, Notified, PaneAct, Setting, SettingsTab, SheetAct, TreeAct,
-    WindowAct,
+    Action, BarAct, Focus, Notified, PaneAct, Setting, SettingsTab, SheetAct, TreeAct, WindowAct,
 };
 use crate::gpui::{Element, palette};
 
@@ -278,13 +277,11 @@ pub(crate) fn sample_app(turbo: bool) -> (tempfile::TempDir, WeftDesktopApp) {
 /// The sample app, linked to a wire the test answers on.
 pub(crate) fn wired_app() -> (tempfile::TempDir, WeftDesktopApp, Wire) {
     let (tmp, mut app) = sample_app(false);
-    // Typing pauses are the one test's to wait out.
-    app.ask_pause = Duration::from_millis(20);
     let wire = Wire::on(&mut app.clients[0]);
     (tmp, app, wire)
 }
 
-fn seal(id: &str, n: usize, eval: Option<&str>) -> weft_core::work::Seal {
+pub(crate) fn seal(id: &str, n: usize, eval: Option<&str>) -> weft_core::work::Seal {
     weft_core::work::Seal {
         id: id.into(),
         n,
@@ -456,9 +453,7 @@ fn a_harness_not_ready_is_greyed_in_the_plus_and_starts_nothing() {
     // Asked for anyway, it says why and asks the daemon nothing.
     app.dispatch(TreeAct::StartAgent { project: weft(), harness: "antigravity".into() });
     assert!(wire.calls().is_empty(), "no StartAgent");
-    let BottomBarState::WhyNot { sentence } = &app.bottom_bar else {
-        panic!("why not: {:?}", app.bottom_bar)
-    };
+    let sentence = app.failed.clone().expect("why not");
     assert!(sentence.contains("Antigravity is not ready to start: not installed"), "{sentence}");
 }
 
@@ -508,10 +503,7 @@ fn splits_up_to_four_panes_and_restores_layout_across_restarts() {
     assert_eq!(app.state.panes.layout, SplitLayout::FourGrid);
     app.dispatch(PaneAct::SplitRight(0));
     assert_eq!(app.state.panes.groups.len(), 4);
-    assert_eq!(
-        app.bottom_bar,
-        BottomBarState::WhyNot { sentence: words::word("web.why.four_panes").to_string() }
-    );
+    assert_eq!(app.failed.as_deref(), Some(words::word("web.why.four_panes")));
 
     saved(&mut app);
     let restarted = WeftDesktopApp::new(tmp.path().to_path_buf(), "studio");
@@ -635,578 +627,11 @@ fn four_panes_each_tell_the_daemon_their_own_size_once() {
     assert_eq!(told, sizes, "one each, and never twice for the same size");
 }
 
-#[test]
-fn an_ask_goes_to_the_daemon_and_its_staged_send_is_answered() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let pane = start(&mut app, &mut wire, "claude");
-    app.clients[0].view_mut(pane).unwrap().turn = Some(Turn::Ready);
-    app.clients[0].sessions[2].pane = Some(pane);
-
-    app.selection = Some(TreeSelection::Agent { project: weft(), session: "s3".into() });
-    app.dispatch(BarAct::Ask);
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::Ask { .. })));
-    assert_eq!(app.focus, Focus::Ask);
-    app.ask.set_text("refresh token 60s before expiry");
-    app.dispatch(SheetAct::SubmitAsk);
-    let call = wire
-        .calls()
-        .into_iter()
-        .map(|(_, c)| c)
-        .find(|c| matches!(c, Call::Act { .. }))
-        .expect("the Ask");
-    assert_eq!(
-        call,
-        Call::Act {
-            act: "ask".into(),
-            unit: None,
-            pane: Some(pane),
-            text: Some("refresh token 60s before expiry".into()),
-            eval: None,
-            start: None,
-            draft: None,
-        }
-    );
-    // Nothing waits on the person until the daemon stages it.
-    assert!(app.render().find_layer("Cancel / Send bar").is_none());
-    wire.event(Event::Pending {
-        id: "p1".into(),
-        pane,
-        what: "Ask Codex?".into(),
-        why: "This is the exact prompt Codex will receive.".into(),
-        payload: b"Refresh the token.\n\nRules:\n- KISS: keep it plain".to_vec(),
-        go: None,
-    });
-    pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
-    let bar = app.render();
-    assert!(bar.find_layer("btn Send").is_some());
-    // The dialog shows its title, why and the exact payload, never a
-    // "Weft will type <title>".
-    let said = bar.find_layer("Cancel / Send bar").unwrap().all_text();
-    for line in [
-        "Ask Codex?",
-        "the exact prompt Codex will receive",
-        "Refresh the token.",
-        "- KISS: keep it plain",
-    ] {
-        assert!(said.contains(line), "{line} in {said}");
-    }
-    assert!(!said.contains("Weft will type"), "{said}");
-    app.dispatch(BarAct::Resolve { project: weft(), pending: "p1".into(), answer: Answer::Yes });
-    let (_, call) = wire.call();
-    assert_eq!(call, Call::Resolve { pending: "p1".into(), yes: true, mark: false });
-
-    // The agent is working: the dialog is the same, and its Send just sends.
-    app.clients[0].view_mut(pane).unwrap().turn = Some(Turn::Working);
-    let bar = app.render();
-    let bar = bar.find_layer("Cancel / Send bar").expect("still waiting until resolved");
-    assert!(bar.find_layer("btn Send").is_some(), "{}", bar.all_text());
-    assert!(!bar.all_text().contains("Weft did not type it"), "{}", bar.all_text());
-    wire.event(Event::Resolved { id: "p1".into(), yes: true });
-    pumped(&mut app, |a| a.clients[0].waiting.is_empty());
-
-    // A refusal is said in the bar, and stays until the person acts.
-    app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_1".into() });
-    app.dispatch(BarAct::Eval);
-    let (id, call) = wire.call();
-    assert!(matches!(call, Call::Act { ref act, .. } if act == "eval"));
-    wire.refuse(id, "no agent can run it");
-    pumped(&mut app, |a| a.failed.as_deref() == Some("no agent can run it"));
-    assert!(!app.expire_why_not(Instant::now() + Duration::from_secs(60)));
-    let bar = app.render();
-    assert_eq!(bar.find_layer("failed sentence").unwrap().all_text(), "no agent can run it");
-}
-
-/// With Sense (17.22, 17.23): while the words are read the sheet shows one
-/// panel; when no route was picked for them, the person picks one before Ask
-/// sends, and only the proposed practice is kept.
-#[test]
-fn the_ask_sheet_shows_the_words_read_and_waits_for_a_route_sense_left_open() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let pane = start(&mut app, &mut wire, "claude");
-    app.clients[0].view_mut(pane).unwrap().turn = Some(Turn::Ready);
-    app.clients[0].sessions[2].pane = Some(pane);
-    app.selection = Some(TreeSelection::Agent { project: weft(), session: "s3".into() });
-    app.dispatch(BarAct::Ask);
-    let rule =
-        |id: &str| json!({"id": id, "label": id, "text": "", "family": null, "layer": "shipped"});
-    let sheet = json!({
-        "routes": ["native_plan", "native_goal"], "route": null, "tasks": ["plan"], "task": "plan",
-        "plan": null, "plans": [], "route_rules": [rule("route.step_loop")],
-        "practices": [rule("practice.kiss"), rule("practice.yagni"), rule("practice.gall"), rule("practice.knuth")],
-        "proposed": ["practice.gall"], "senses": true,
-    });
-    // Each read is answered as it comes; the words change once one is shown.
-    let answer_reads = |app: &mut WeftDesktopApp,
-                        wire: &mut Wire,
-                        until: &dyn Fn(&WeftDesktopApp) -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let mut seen = Vec::new();
-        while !until(app) {
-            assert!(Instant::now() < deadline, "the sheet never came");
-            app.pump();
-            for (id, c) in wire.calls() {
-                if matches!(c, Call::Read { ref what, .. } if what == "ask") && !seen.contains(&id)
-                {
-                    wire.answer(id, sheet.clone());
-                    seen.push(id);
-                }
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    };
-    answer_reads(&mut app, &mut wire, &|a| a.ask_sheet.is_some());
-    app.ask.set_text("the health check says the build is unknown");
-    let drawn = app.render().find_layer("sheet Ask").unwrap().all_text();
-    assert!(drawn.contains("Sensing your best fit…"), "{drawn}");
-    for hidden in ["SEND TO", "ROUTE", "PRACTICES", "Pick a route yourself"] {
-        assert!(!drawn.contains(hidden), "one panel while the words are read: {drawn}");
-    }
-    answer_reads(&mut app, &mut wire, &|a| {
-        a.ask_sheet_for.as_deref() == Some("the health check says the build is unknown")
-    });
-    let drawn = app.render().find_layer("sheet Ask").unwrap().all_text();
-    for said in [
-        "Pick a route",
-        "They show once you pick a route.",
-        "PRACTICES · 1",
-        "practice.gall",
-        "+ 3 more",
-        "Pick a route to ask.",
-    ] {
-        assert!(drawn.contains(said), "{said} in {drawn}");
-    }
-    app.dispatch(SheetAct::SubmitAsk);
-    assert_eq!(app.bottom_bar, BottomBarState::WhyNot { sentence: "Pick a route to ask.".into() });
-    assert!(
-        !wire
-            .calls()
-            .into_iter()
-            .any(|(_, c)| matches!(c, Call::Act { ref act, .. } if act == "ask")),
-        "nothing asked"
-    );
-}
-
-/// The words are read once the person stops typing: until then the reading
-/// panel stands where SEND TO, the route and the rules will be, and nothing
-/// is asked of Sense.
-#[test]
-fn the_words_are_read_once_the_person_stops_typing() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let pane = start(&mut app, &mut wire, "claude");
-    app.clients[0].view_mut(pane).unwrap().turn = Some(Turn::Ready);
-    app.clients[0].sessions[2].pane = Some(pane);
-    app.selection = Some(TreeSelection::Agent { project: weft(), session: "s3".into() });
-    app.dispatch(BarAct::Ask);
-    let sheet = json!({
-        "routes": ["native_direct"], "route": "native_direct", "tasks": ["implement"],
-        "task": "implement", "plan": null, "plans": [], "route_rules": [], "practices": [],
-        "proposed": [], "senses": true,
-    });
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while app.ask_sheet.is_none() {
-        assert!(Instant::now() < deadline, "the sheet never came");
-        app.pump();
-        for (id, c) in wire.calls() {
-            if matches!(c, Call::Read { ref what, .. } if what == "ask") {
-                wire.answer(id, sheet.clone());
-            }
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    app.ask_pause = ASK_PAUSE;
-    let reads = |wire: &mut Wire| {
-        std::thread::sleep(Duration::from_millis(50));
-        let calls = wire.calls().into_iter();
-        calls
-            .filter_map(|(_, c)| match c {
-                Call::Read { what, unit, .. } if what == "ask" => Some(unit),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    let t0 = Instant::now();
-    app.ask.set_text("fix the");
-    app.want_ask_sheet_at(t0);
-    app.ask.set_text("fix the login");
-    app.want_ask_sheet_at(t0 + Duration::from_millis(1000));
-    app.want_ask_sheet_at(t0 + Duration::from_millis(2000));
-    assert_eq!(reads(&mut wire), Vec::<String>::new(), "nothing is read while the person types");
-    let drawn = app.render().find_layer("sheet Ask").unwrap().all_text();
-    assert!(drawn.contains("Sensing your best fit…"), "{drawn}");
-    assert!(!drawn.contains("SEND TO") && !drawn.contains("ROUTE"), "{drawn}");
-    app.want_ask_sheet_at(t0 + Duration::from_millis(2600));
-    let read = reads(&mut wire);
-    assert!(read.len() == 1 && read[0].contains("fix the login"), "{read:?}");
-}
-
-/// Sense's heads come first (17.1 with 17.23 where the rules go): SEND TO,
-/// the route and its rules show while the plan and the practices are read,
-/// and Ask waits for them. An answer for words the person changed is never
-/// shown.
-#[test]
-fn the_sheet_shows_the_route_at_senses_heads_and_the_rules_once_read() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let pane = start(&mut app, &mut wire, "claude");
-    app.clients[0].view_mut(pane).unwrap().turn = Some(Turn::Ready);
-    app.clients[0].sessions[2].pane = Some(pane);
-    app.selection = Some(TreeSelection::Agent { project: weft(), session: "s3".into() });
-    app.dispatch(BarAct::Ask);
-    let rule =
-        |id: &str| json!({"id": id, "label": id, "text": "", "family": null, "layer": "shipped"});
-    let sheet = |stage: &str, route: &str| {
-        json!({
-            "routes": ["native_plan", "native_goal"], "route": route, "tasks": ["plan"],
-            "task": "plan", "plan": null, "plans": [], "route_rules": [rule("route.step_loop")],
-            "practices": [rule("practice.kiss")], "proposed": if stage == "full" { json!(["practice.kiss"]) } else { json!(null) },
-            "senses": true, "stage": stage,
-        })
-    };
-    app.ask_pause = Duration::ZERO;
-    // The read of `stage` for `words`, once the desktop asks for it.
-    let read = |app: &mut WeftDesktopApp, wire: &mut Wire, words: &str, stage: &str| {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            assert!(Instant::now() < deadline, "no {stage} read of {words:?}");
-            app.want_ask_sheet_at(Instant::now());
-            app.pump();
-            let found = wire.calls().into_iter().find_map(|(id, c)| match c {
-                Call::Read { what, unit, pane: to, .. } if what == "ask" => {
-                    let q: Value = serde_json::from_str(&unit).unwrap();
-                    // For the agent it goes to: the plans of its folder.
-                    assert_eq!(to, Some(pane), "the read names the agent's pane");
-                    (q["words"] == words && q["stage"] == stage).then_some(id)
-                }
-                _ => None,
-            });
-            if let Some(id) = found {
-                return id;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    };
-    app.ask.set_text("plan the export");
-    let heads = read(&mut app, &mut wire, "plan the export", "heads");
-    wire.answer(heads, sheet("heads", "native_plan"));
-    let full = read(&mut app, &mut wire, "plan the export", "full");
-    assert!(app.ask_sheet.as_ref().is_some_and(|s| s["stage"] == "heads"));
-    let drawn = app.render().find_layer("sheet Ask").unwrap().all_text();
-    for said in
-        ["SEND TO", "ROUTE", "Plan", "ROUTE RULES", "route.step_loop", "Sensing your best fit…"]
-    {
-        assert!(drawn.contains(said), "{said} in {drawn}");
-    }
-    for later in ["PLAN", "PRACTICES"] {
-        assert!(!drawn.contains(later), "{later} waits for the rules: {drawn}");
-    }
-    app.dispatch(SheetAct::SubmitAsk);
-    let asked = |wire: &mut Wire| {
-        wire.calls()
-            .into_iter()
-            .any(|(_, c)| matches!(c, Call::Act { ref act, .. } if act == "ask"))
-    };
-    assert!(!asked(&mut wire), "Ask waits for the rules");
-
-    // The words change while the full read runs: its answer is never shown.
-    app.ask.set_text("plan the import");
-    let _ = read(&mut app, &mut wire, "plan the import", "heads");
-    wire.answer(full, sheet("full", "native_goal"));
-    for _ in 0..20 {
-        app.want_ask_sheet_at(Instant::now());
-        app.pump();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_ne!(app.ask_sheet.as_ref().unwrap()["route"], "native_goal", "the old words' answer");
-    let drawn = app.render().find_layer("sheet Ask").unwrap().all_text();
-    assert!(drawn.contains("Sensing your best fit…"), "{drawn}");
-}
-
-/// 7.1 and 17.24 are one warning: a harness Weft reads as not set up for
-/// RingFrame stops no act. The Ask sheet opens and says so in amber; Eval
-/// goes, and its dialog says so too. The reading may be wrong.
-#[test]
-fn a_harness_read_as_not_set_up_warns_in_the_dialog_and_never_stops_the_act() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let pane = start(&mut app, &mut wire, "claude");
-    app.clients[0].view_mut(pane).unwrap().turn = Some(Turn::Ready);
-    app.clients[0].sessions[2].pane = Some(pane);
-    let gap = "no_plugin";
-    app.clients[0].readiness = json!({"claude": gap, "codex": gap, "antigravity": gap});
-    app.selection = Some(TreeSelection::Agent { project: weft(), session: "s3".into() });
-    app.dispatch(BarAct::Ask);
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::Ask { .. })), "{:?}", app.bottom_bar);
-    let warning = "antigravity is not set up for RingFrame. Settings › Agent apps sets it up.";
-    let drawn = app.render().find_layer("sheet Ask").unwrap().all_text();
-    assert!(drawn.contains(warning), "{drawn}");
-    app.dispatch(SheetAct::Close);
-
-    app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_1".into() });
-    app.dispatch(BarAct::Eval);
-    let eval = wire
-        .calls()
-        .into_iter()
-        .any(|(_, c)| matches!(c, Call::Act { ref act, .. } if act == "eval"));
-    assert!(eval, "Eval goes: {:?}", app.bottom_bar);
-    wire.event(Event::Pending {
-        id: "p1".into(),
-        pane,
-        what: "Eval this work?".into(),
-        why: String::new(),
-        payload: Vec::new(),
-        go: Some(weft_proto::Go { word: "act.eval".into(), warn: false }),
-    });
-    pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
-    let said = app.render().find_layer("Cancel / Send bar").unwrap().all_text();
-    assert!(
-        said.contains("is not set up for RingFrame. Settings › Agent apps sets it up."),
-        "{said}"
-    );
-}
-
-/// The Eval dialog's staged for `harness`: the daemon's dialog `id`, named
-/// in its answer to the act.
-pub(crate) fn eval_staged(
-    app: &mut WeftDesktopApp,
-    wire: &mut Wire,
-    id: &str,
-    start: Option<&str>,
-) {
-    let call = loop {
-        match wire.call() {
-            (call, Call::Act { act, start: s, .. }) if act == "eval" => break (call, s),
-            _ => continue,
-        }
-    };
-    assert_eq!(call.1.as_deref(), start, "read by");
-    wire.event(Event::Pending {
-        id: id.into(),
-        pane: u32::MAX,
-        what: words::word("dialog.eval.title").into(),
-        why: format!(
-            "fix login · 1 Ask\n{} reads the whole change.",
-            start.unwrap_or("Antigravity")
-        ),
-        payload: Vec::new(),
-        go: Some(weft_proto::Go { word: "act.eval".into(), warn: false }),
-    });
-    wire.answer(call.0, json!({"pending": id}));
-    let id = id.to_string();
-    pumped(app, |a| a.eval_pick.as_ref().and_then(|p| p.pending.as_ref()) == Some(&id));
-}
-
-/// The Eval dialog's Read by starts on who would read it, saying why; picking
-/// another stages the dialog again for it, the one shown going once the new
-/// one is there, and nothing runs until Eval.
-#[test]
-fn the_eval_dialog_picks_who_reads_it_and_runs_only_on_eval() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_1".into() });
-    app.dispatch(BarAct::Eval);
-    eval_staged(&mut app, &mut wire, "p1", None);
-    let dom = app.render();
-    let row = dom.find_layer("read by").expect("Read by");
-    assert_eq!(row.find_layer("read by choice").unwrap().all_text(), "Antigravity ▾");
-    assert!(row.all_text().contains("the work’s latest agent"), "{}", row.all_text());
-
-    app.dispatch(BarAct::ToggleReadBy);
-    let dom = app.render();
-    let list = dom.find_layer("read by list").expect("every harness set up here");
-    for h in ["antigravity", "claude", "codex", "grok"] {
-        assert!(list.find_layer(&format!("read by {h}")).is_some(), "{h}");
-    }
-    assert!(list.find_layer("read by antigravity").unwrap().all_text().contains('✓'));
-
-    app.dispatch(BarAct::ReadBy("codex".into()));
-    let dom = app.render();
-    let row = dom.find_layer("read by").expect("still the dialog shown");
-    assert_eq!(row.find_layer("read by choice").unwrap().all_text(), "Codex ▾", "kept");
-    assert!(!row.all_text().contains("latest agent"), "not the one it started on");
-    eval_staged(&mut app, &mut wire, "p2", Some("codex"));
-    // The dialog it replaced is answered no, once the new one is there.
-    let no = wire.calls().into_iter().any(
-        |(_, c)| matches!(c, Call::Resolve { ref pending, yes: false, .. } if pending == "p1"),
-    );
-    assert!(no, "the first dialog goes");
-    wire.event(Event::Resolved { id: "p1".into(), yes: false });
-    pumped(&mut app, |a| a.clients[0].waiting.len() == 1);
-    let dom = app.render();
-    assert_eq!(dom.find_layer("read by choice").unwrap().all_text(), "Codex ▾");
-    let said = dom.find_layer("Cancel / Send bar").unwrap().all_text();
-    assert!(said.contains("codex reads the whole change."), "the daemon's sentence: {said}");
-    let ran = wire.calls().into_iter().any(|(_, c)| matches!(c, Call::Resolve { yes: true, .. }));
-    assert!(!ran, "nothing runs on a pick");
-
-    app.dispatch(BarAct::Resolve { project: weft(), pending: "p2".into(), answer: Answer::Yes });
-    let (_, call) = wire.call();
-    assert!(matches!(call, Call::Resolve { ref pending, yes: true, .. } if pending == "p2"));
-    assert!(app.eval_pick.is_none(), "its pick goes with it");
-}
-
-/// Read by set in Settings says so; a pick the daemon refuses leaves the
-/// dialog shown and its pick, and says why.
-#[test]
-fn the_eval_dialog_says_a_reader_set_in_settings_and_keeps_its_pick_when_refused() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    app.clients[0].routing = weft_core::routing::Routing::of(
-        json!({"eval": "claude"}),
-        Value::Null,
-        Value::Null,
-        Value::Null,
-        Value::Null,
-    );
-    app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_1".into() });
-    app.dispatch(BarAct::Eval);
-    eval_staged(&mut app, &mut wire, "p1", None);
-    let row = app.render().find_layer("read by").unwrap().clone();
-    assert_eq!(row.find_layer("read by choice").unwrap().all_text(), "Claude Code ▾");
-    assert!(row.all_text().contains("set in Settings"), "{}", row.all_text());
-
-    app.dispatch(BarAct::ReadBy("grok".into()));
-    let (id, call) = wire.call();
-    assert!(matches!(call, Call::Act { ref start, .. } if start.as_deref() == Some("grok")));
-    wire.refuse(id, "grok is not set up here");
-    pumped(&mut app, |a| a.eval_pick.as_ref().is_some_and(|p| p.pending.is_some()));
-    let dom = app.render();
-    assert_eq!(dom.find_layer("read by choice").unwrap().all_text(), "Claude Code ▾");
-    let said = dom.find_layer("Cancel / Send bar").unwrap().all_text();
-    assert!(said.contains("grok is not set up here"), "{said}");
-    let gone = wire.calls().into_iter().any(|(_, c)| matches!(c, Call::Resolve { .. }));
-    assert!(!gone, "the dialog shown stays");
-}
-
-/// 17.24: RingFrame refuses the sheet's read for the agent in SEND TO. The
-/// sheet warns with RingFrame's reason, and Ask stays on: a wrong reading
-/// never holds the person up.
-#[test]
-fn a_refused_ask_sheet_warns_with_the_reason_and_ask_still_sends() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let pane = start(&mut app, &mut wire, "claude");
-    app.clients[0].view_mut(pane).unwrap().turn = Some(Turn::Ready);
-    app.clients[0].sessions[2].pane = Some(pane);
-    app.selection = Some(TreeSelection::Agent { project: weft(), session: "s3".into() });
-    app.dispatch(BarAct::Ask);
-    app.ask.set_text("show the build number");
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut refused = Vec::new();
-    while app.ask_refused.is_none() {
-        assert!(Instant::now() < deadline, "the refusal is never kept");
-        app.pump();
-        for (id, c) in wire.calls() {
-            if matches!(c, Call::Read { ref what, .. } if what == "ask") && !refused.contains(&id) {
-                wire.refuse(id, "Codex is not set up for RingFrame.");
-                refused.push(id);
-            }
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let drawn = app.render().find_layer("sheet Ask").unwrap().all_text();
-    let said = "This agent may not take an Ask: Codex is not set up for RingFrame.";
-    assert!(drawn.contains(said), "{said} in {drawn}");
-    app.dispatch(SheetAct::SubmitAsk);
-    assert!(
-        wire.calls()
-            .into_iter()
-            .any(|(_, c)| matches!(c, Call::Act { ref act, .. } if act == "ask")),
-        "asked anyway"
-    );
-}
-
-/// The Ask's draft (17.1): the daemon offers the route, plan and rules for the
-/// harness and the words; the person picks a route, takes a practice out, and
-/// Ask sends what they kept.
-#[test]
-fn the_ask_sheet_offers_a_route_a_plan_and_rules_and_sends_what_was_kept() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let pane = start(&mut app, &mut wire, "claude");
-    app.clients[0].view_mut(pane).unwrap().turn = Some(Turn::Ready);
-    app.clients[0].sessions[2].pane = Some(pane);
-    app.selection = Some(TreeSelection::Agent { project: weft(), session: "s3".into() });
-    app.dispatch(BarAct::Ask);
-    app.ask.set_text("show the build number");
-    let rule = |id: &str, label: &str| json!({"id": id, "label": label, "text": format!("{label} text"), "family": null, "layer": "shipped"});
-    let sheet = |route: &str| {
-        json!({
-            "routes": ["native_plan", "native_goal"], "route": route, "tasks": ["plan", "implement"],
-            "task": if route == "native_plan" { "plan" } else { "implement" },
-            "plan": {"slug": "build", "path": "plans/build/plan.md", "title": "Build"},
-            "plans": [{"slug": "build", "path": "plans/build/plan.md", "title": "Build"}],
-            "practices": [rule("practice.kiss", "KISS"), rule("practice.yagni", "YAGNI"), rule("practice.gall", "Gall"), rule("practice.knuth", "Knuth")],
-            "proposed": ["practice.kiss", "practice.yagni", "practice.gall", "practice.knuth"],
-            "route_rules": [rule("route.step_loop", "Step Loop")],
-        })
-    };
-    // The sheet is read for the harness and the words, and drawn when it
-    // comes: a read for the words before is answered, and never drawn.
-    let answered = |app: &mut WeftDesktopApp, wire: &mut Wire, route: &str| {
-        let mut answered_before = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let (id, query) = loop {
-            assert!(Instant::now() < deadline, "the sheet for the words is never read");
-            app.pump();
-            let read = wire.calls().into_iter().rev().find_map(|(id, c)| match c {
-                Call::Read { what, unit, .. } if what == "ask" => Some((id, unit)),
-                _ => None,
-            });
-            let Some((id, query)) = read.filter(|(id, _)| !answered_before.contains(id)) else {
-                std::thread::sleep(Duration::from_millis(5));
-                continue;
-            };
-            let query: Value = serde_json::from_str(&query).unwrap();
-            if query["words"] == "show the build number" {
-                break (id, query);
-            }
-            wire.answer(id, sheet(route));
-            answered_before.push(id);
-        };
-        assert_eq!(query["words"], "show the build number");
-        wire.answer(id, sheet(route));
-        pumped(app, |a| a.ask_sheet.as_ref().is_some_and(|s| s["route"] == route));
-    };
-    answered(&mut app, &mut wire, "native_plan");
-    let drawn = app.render().find_layer("sheet Ask").unwrap().all_text();
-    for said in [
-        "ROUTE",
-        "Plan",
-        "PLAN",
-        "plans/build/plan.md",
-        "ROUTE RULES",
-        "Step Loop",
-        "PRACTICES · 4",
-        "KISS",
-        "+ 1 more",
-    ] {
-        assert!(drawn.contains(said), "{said} in {drawn}");
-    }
-    app.dispatch(SheetAct::AskRoute("native_goal".into()));
-    answered(&mut app, &mut wire, "native_goal");
-    app.dispatch(SheetAct::AskRuleOut("practice.yagni".into()));
-    let drawn = app.render().find_layer("sheet Ask").unwrap().all_text();
-    assert!(drawn.contains("PRACTICES · 3") && !drawn.contains("YAGNI"), "{drawn}");
-    app.dispatch(SheetAct::SubmitAsk);
-    let draft = wire.calls().into_iter().find_map(|(_, c)| match c {
-        Call::Act { act, draft, .. } if act == "ask" => draft,
-        _ => None,
-    });
-    assert_eq!(
-        draft,
-        Some(weft_core::ask::Draft {
-            route: Some("native_goal".into()),
-            task: Some("implement".into()),
-            plan: Some("plans/build/plan.md".into()),
-            rules: Some(vec![
-                "practice.kiss".into(),
-                "practice.gall".into(),
-                "practice.knuth".into()
-            ]),
-            ..Default::default()
-        })
-    );
-}
-
 /// WORK is a row per unit of work with one status; a unit opens as its
 /// workflow, and its Eval and Seal name it.
 #[test]
-fn a_unit_of_work_opens_as_its_workflow_and_its_acts_name_it() {
-    let (_tmp, mut app, mut wire) = wired_app();
+fn work_from_before_opens_as_its_workflow_and_offers_nothing() {
+    let (_tmp, mut app, _wire) = wired_app();
     let tree = app.render().find_layer("tree").unwrap().all_text();
     for said in ["asked", "asking", "evaluated", "1 Ask since your last Seal", "sealed · accepted"]
     {
@@ -1223,28 +648,19 @@ fn a_unit_of_work_opens_as_its_workflow_and_its_acts_name_it() {
         assert!(text.contains(said), "{said} in {text}");
     }
     assert!(sheet.find_layer("step 3").is_some(), "Ask, Eval, not sealed");
-    assert!(dom.find_layer("tree bar").unwrap().all_text().contains("selected: health endpoint"));
+    for act in ["btn Ask", "btn Follow up", "btn Eval", "btn Seal", "btn Undo"] {
+        assert!(sheet.find_layer(act).is_none(), "{act}: it is there to be read");
+    }
+}
 
-    // A follow-up's Ask names the work it follows and the id it carries.
-    app.dispatch(SheetAct::FollowUp { project: weft(), unit: "ask_3".into() });
-    let sheet = app.render().find_layer("sheet Ask").expect("the Ask").all_text();
-    assert!(sheet.contains("FOLLOW UP · HEALTH ENDPOINT · "), "the eyebrow: {sheet}");
-    // It goes to the work's own harness (codex), not the agent in front.
-    let to = app.render().find_layer("send to choice").expect("its SEND TO").all_text();
-    assert!(to.contains("codex"), "to the work's harness: {to}");
-    app.active_sheet = None;
-
-    // Seal decides on the unit's Eval; Eval names the unit.
+#[test]
+fn a_seal_records_the_decision_and_the_reason_picked() {
+    let (_tmp, mut app, mut wire) = wired_app();
     super::seal_tests::no_questions(&mut app, &mut wire);
-    assert!(matches!(
-        &app.bottom_bar,
-        BottomBarState::SealDisposition { eval, .. } if eval == "evl_3"
-    ));
     let dialog = app.render().find_layer("Seal disposition bar").expect("the Seal").all_text();
-    for said in ["Seal this work?", "health endpoint", "DECISION", "Nothing is typed."] {
+    for said in ["Seal this work?", "DECISION", "Nothing is sent to its agent."] {
         assert!(dialog.contains(said), "{said} in {dialog}");
     }
-    // Its one dialog sends the disposition and the reason picked there.
     let (project, eval) = (weft(), "evl_3".to_string());
     app.dispatch(BarAct::PickDisposition {
         project: project.clone(),
@@ -1252,55 +668,24 @@ fn a_unit_of_work_opens_as_its_workflow_and_its_acts_name_it() {
         disposition: "rejected".into(),
     });
     assert!(app.render().find_layer("reason not_what_i_asked").is_some(), "a reject's reasons");
-    app.dispatch(BarAct::PickReason {
-        project: project.clone(),
-        eval: eval.clone(),
-        disposition: "rejected".into(),
-        reason: Some("not_what_i_asked".into()),
-    });
-    app.dispatch(BarAct::ConfirmSeal {
-        project,
-        eval,
-        disposition: "rejected".into(),
-        reason: Some("not_what_i_asked".into()),
-    });
-    let sealed = wire.calls().into_iter().rev().find_map(|(id, c)| match c {
-        Call::Act { act, text, draft, .. } if act == "seal" => Some((id, text, draft)),
+    let (disposition, reason) = ("rejected".to_string(), Some("not_what_i_asked".to_string()));
+    app.dispatch(BarAct::ConfirmSeal { project, eval, disposition, reason });
+    let sealed = wire.calls().into_iter().rev().find_map(|(_, c)| match c {
+        Call::Act { act, text, draft, .. } if act == "seal" => Some((text, draft)),
         _ => None,
     });
-    let (id, text, draft) = sealed.expect("a Seal");
+    let (text, draft) = sealed.expect("a Seal");
     assert_eq!(text.as_deref(), Some("rejected"));
     assert_eq!(draft.and_then(|d| d.reason).as_deref(), Some("not_what_i_asked"));
-    // Rejected, it opens its work, where what can follow is offered.
-    app.active_sheet = None;
-    wire.answer(id, json!({"receipt": {"disposition": "rejected"}}));
-    pumped(
-        &mut app,
-        |a| matches!(&a.active_sheet, Some(ActiveSheet::Unit { unit, .. }) if unit == "ask_3"),
-    );
-    app.bottom_bar = BottomBarState::None;
-    app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_1".into() });
-    app.dispatch(BarAct::Eval);
-    let (_, call) =
-        wire.calls().into_iter().find(|(_, c)| matches!(c, Call::Act { .. })).expect("an act");
-    assert!(matches!(call, Call::Act { ref act, ref unit, .. }
-        if act == "eval" && unit.as_deref() == Some("ask_1")));
-    // A sealed unit says why it cannot be sealed again.
-    app.dispatch(BarAct::Cancel);
-    app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_4".into() });
-    app.dispatch(BarAct::Seal);
-    assert_eq!(
-        app.bottom_bar,
-        BottomBarState::WhyNot { sentence: "build number is closed. Follow up asks again.".into() }
-    );
-    // Folded away, it says so all the same.
-    app.dispatch(TreeAct::ToggleProject(weft()));
-    app.bottom_bar = BottomBarState::None;
-    app.dispatch(SheetAct::SealWork { project: weft(), unit: "ask_4".into() });
-    assert_eq!(
-        app.bottom_bar,
-        BottomBarState::WhyNot { sentence: "build number is closed. Follow up asks again.".into() }
-    );
+}
+
+#[test]
+fn a_sealed_eval_says_why_it_cannot_be_sealed_again() {
+    let (_tmp, mut app, _wire) = wired_app();
+    let sealed = app.clients[0].work.record.seals.iter().find_map(|s| s.eval.clone()).unwrap();
+    app.dispatch(SheetAct::Seal { project: weft(), eval: sealed });
+    assert!(app.failed.is_some());
+    assert_eq!(app.bottom_bar, BottomBarState::None);
 }
 
 /// The last act the desktop asked of the daemon, past any reads.
@@ -1339,12 +724,11 @@ fn accepted_work_offers_nothing() {
 /// later one, and Undo sends the one picked.
 #[test]
 fn undo_puts_the_work_back_to_the_commit_picked() {
-    use weft_core::after_seal::Offer;
     let (_tmp, mut app, mut wire) = wired_app();
-    app.dispatch(SheetAct::Offer { project: weft(), unit: "ask_4".into(), offer: Offer::Undo });
+    app.dispatch(SheetAct::Undo { project: weft(), eval: "evl_4".into() });
     let (id, call) = wire.call();
     assert!(
-        matches!(&call, Call::Read { what, unit, .. } if what == "commits" && unit == "ask_4"),
+        matches!(&call, Call::Read { what, unit, .. } if what == "commits" && unit == "evl_4"),
         "{call:?}"
     );
     let commit = |id: &str, subject: &str, start: bool| json!({"id": format!("{id}ffff"), "short": id, "subject": subject, "when": "11:02", "start": start});
@@ -1380,8 +764,8 @@ fn undo_puts_the_work_back_to_the_commit_picked() {
     app.dispatch(BarAct::Undo);
     let call = acted(&mut wire);
     assert!(
-        matches!(&call, Call::Act { act, unit, text, .. }
-            if act == "undo" && unit.as_deref() == Some("ask_4") && text.as_deref() == Some("7ab3d10ffff")),
+        matches!(&call, Call::Act { act, eval, text, .. }
+            if act == "undo" && eval.as_deref() == Some("evl_4") && text.as_deref() == Some("7ab3d10ffff")),
         "{call:?}"
     );
     assert_eq!(app.bottom_bar, BottomBarState::None, "Undo closes it");
@@ -1522,43 +906,6 @@ fn resume_is_in_a_sessions_details_not_on_its_row() {
     assert!(sheet.find_layer("btn Resume").is_some());
 }
 
-/// Why an act did not run is said for a while: the person's next act takes
-/// it away, and so does time, so a line about how things were never stays.
-#[test]
-fn a_why_not_goes_with_the_next_act_or_after_a_while() {
-    let (_tmp, mut app) = sample_app(false);
-    app.state.panes.groups.clear();
-    app.dispatch(PaneAct::SplitRight(0));
-    let said = BottomBarState::WhyNot { sentence: words::word("why.split_needs_two").into() };
-    assert_eq!(app.bottom_bar, said);
-    let shown = std::time::Instant::now();
-    app.expire_why_not(shown);
-    app.expire_why_not(shown + std::time::Duration::from_secs(3));
-    assert_eq!(app.bottom_bar, said, "still there a moment later");
-    app.expire_why_not(shown + std::time::Duration::from_secs(7));
-    assert_eq!(app.bottom_bar, BottomBarState::None, "gone after a while");
-
-    app.dispatch(PaneAct::SplitRight(0));
-    assert_eq!(app.bottom_bar, said);
-    app.dispatch(WindowAct::ToggleSidebar);
-    assert_eq!(app.bottom_bar, BottomBarState::None, "the next act takes it away");
-}
-
-#[test]
-fn proceed_shows_only_where_ringframe_says_a_prompt_waits() {
-    let (_tmp, mut app) = sample_app(false);
-    // ask_2 is not confirmed, and is only requested: nothing is ready to send.
-    app.dispatch(TreeAct::SelectAsk { project: weft(), unit: "ask_2".into() });
-    let dom = app.render();
-    assert!(dom.find_layer("sheet WorkDetail").is_some());
-    assert!(dom.find_layer("btn Proceed").is_none());
-    assert!(dom.find_layer("btn Follow up").is_some());
-    // One whose prompt waits on the person's yes.
-    app.clients[0].units[1].requested_only = false;
-    app.clients[0].units[1].sent = Sent::ReadyToSend;
-    assert!(app.render().find_layer("btn Proceed").is_some());
-}
-
 #[test]
 fn what_was_asked_is_read_through_the_daemon_and_nothing_is_shown_until_it_is() {
     let (_tmp, mut app, mut wire) = wired_app();
@@ -1601,27 +948,6 @@ fn a_seals_receipt_is_checked_through_the_daemon_and_not_claimed_before() {
     let sheet = app.render().find_layer("sheet SealDetail").unwrap().all_text();
     assert!(sheet.contains(words::word("web.seal.broken")), "{sheet}");
     assert!(!sheet.contains(words::word("web.seal.holds")));
-}
-
-#[test]
-fn an_eval_shows_no_report_the_record_does_not_give() {
-    let (_tmp, mut app) = sample_app(false);
-    let e = app.clients[0].work.record.evals.iter_mut().find(|e| e.id == "evl_3").unwrap();
-    e.report = None;
-    app.dispatch(TreeAct::SelectEval { project: weft(), eval: "evl_3".into() });
-    let sheet = app.render().find_layer("sheet EvalDetail").unwrap().all_text();
-    assert!(!sheet.contains("nothing found") && !sheet.contains("aligned"), "{sheet}");
-    assert!(!sheet.contains("1.0"), "{sheet}");
-    // An Eval the record does not hold says so, with no number made up.
-    app.dispatch(TreeAct::SelectEval { project: weft(), eval: "evl_9".into() });
-    let sheet = app.render().find_layer("sheet EvalDetail").unwrap().all_text();
-    assert!(sheet.contains("evl_9") && !sheet.contains("Eval 1"), "{sheet}");
-    // The Seal of an Eval the record does not name opens no made-up Eval view.
-    app.clients[0].work.record.seals = vec![seal("sel_9", 9, None)];
-    app.dispatch(TreeAct::SelectSeal { project: weft(), seal: "sel_9".into() });
-    let dom = app.render();
-    assert!(dom.find_layer("btn Eval view").is_none());
-    assert!(!dom.all_text().contains("evl_1"));
 }
 
 #[test]
@@ -1728,9 +1054,6 @@ fn settings_work_with_no_project_open_through_weft_s_own_link() {
     assert!(app.clients.is_empty());
 
     app.dispatch(WindowAct::OpenSettings);
-    app.dispatch(SheetAct::SettingsTab(SettingsTab::Rules));
-    let (_, call) = wire.call();
-    assert!(matches!(call, Call::Read { what, unit, .. } if what == "rules" && unit == "machine"));
     app.dispatch(SheetAct::SettingsTab(SettingsTab::Apps));
     let apps = app.render().find_layer("sheet Settings").unwrap().all_text();
     for h in weft_core::harness::fixture::harnesses().iter() {
@@ -1970,14 +1293,8 @@ fn a_picked_folder_is_asked_to_be_made_ready_and_one_opened_otherwise_is_not() {
 fn nothing_is_asked_of_a_daemon_not_connected_and_the_bar_says_so() {
     let (_tmp, mut app) = sample_app(false);
     app.dispatch(TreeAct::StartAgent { project: weft(), harness: "claude".into() });
-    assert_eq!(
-        app.bottom_bar,
-        BottomBarState::WhyNot { sentence: words::word("desktop.not_connected").into() }
-    );
+    assert_eq!(app.failed.as_deref(), Some(words::word("desktop.not_connected")));
     assert!(app.clients[0].panes.is_empty(), "no pane made up");
-    app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_1".into() });
-    app.dispatch(BarAct::Eval);
-    assert!(app.clients[0].waiting.is_empty(), "no send staged without the daemon");
 }
 
 #[test]
@@ -2069,8 +1386,6 @@ fn every_sheet_closes_with_the_same_button() {
     let mut closes = Vec::new();
     for a in [
         Action::from(TreeAct::SelectAsk { project: weft(), unit: "ask_1".into() }),
-        TreeAct::SelectEval { project: weft(), eval: "evl_3".into() }.into(),
-        SheetAct::EvalView { project: weft(), eval: "evl_3".into() }.into(),
         TreeAct::SelectSeal { project: weft(), seal: "sel_4".into() }.into(),
         TreeAct::SelectAgent { project: weft(), session: "s4".into(), pane: None }.into(),
         WindowAct::OpenUpdates.into(),
@@ -2110,39 +1425,6 @@ fn the_agent_rows_are_the_name_then_harness_state_and_time() {
     assert!(!tree.find_layer("row agent claude readme fix").unwrap().all_text().contains('⚡'));
     assert_eq!(tree.find_layer("section AGENTS").unwrap().all_text(), "AGENTS");
     assert_eq!(tree.find_layer("section WORK").unwrap().all_text(), "WORK");
-}
-
-#[test]
-fn once_the_turn_has_ended_the_bar_outlines_the_next_act_for_the_agent_in_fronts_work() {
-    let (_tmp, mut app) = sample_app(false);
-    app.state.panes.groups.clear();
-    app.ensure_tab_in_active_pane(SavedPaneTab {
-        project: weft(),
-        pane: 2,
-        view: Default::default(),
-    });
-    let outlined = |app: &WeftDesktopApp| {
-        let dom = app.render();
-        let bar = dom.find_layer("tree bar").expect("the bar").clone();
-        ["btn Ask", "btn Eval", "btn Seal"]
-            .into_iter()
-            .filter(|b| {
-                bar.find_layer(b)
-                    .and_then(|e| style(e, "border"))
-                    .is_some_and(|v| v.contains(palette::TEAL) || v.contains(palette::AMBER))
-            })
-            .map(str::to_string)
-            .collect::<Vec<_>>()
-    };
-    app.clients[0].units[0].session_ref = Some("s3".into());
-    app.clients[0].sessions[2].turn = Some(Turn::TurnEnded);
-    assert_eq!(app.suggested_act(), Some(Act::Eval));
-    assert_eq!(outlined(&app), ["btn Eval"]);
-    app.clients[0].units[0].check =
-        Some(Check { eval_id: "evl_9".into(), report: Report::default(), judged_by: None });
-    assert_eq!(outlined(&app), ["btn Seal"]);
-    app.clients[0].sessions[2].turn = Some(Turn::Working);
-    assert!(outlined(&app).is_empty());
 }
 
 fn tab_panes(app: &WeftDesktopApp) -> Vec<u32> {
@@ -2325,13 +1607,6 @@ fn the_workspace_is_edge_to_edge_panes_or_the_blueprint_grid() {
         every(&two).into_iter().filter(|e| e.layer_name.as_deref() == Some("view switch")).count();
     assert_eq!(switches, 1, "the view switch once, not per pane");
     assert_eq!(style(two.find_layer("pane").unwrap(), "border"), Some("2px solid #58a6ff"));
-
-    app.selection = Some(TreeSelection::Agent { project: weft(), session: "s2".into() });
-    app.dispatch(BarAct::Ask);
-    let asking = app.render();
-    let workspace = asking.find_layer("workspace").expect("the panes stay");
-    assert!(workspace.find_layer("sheet Ask").is_some(), "docked in the workspace");
-    assert!(workspace.find_layer("the message row").is_none());
 }
 
 /// Every screen the sample app shows, one after another.
@@ -2359,15 +1634,12 @@ fn screens(app: &mut WeftDesktopApp) -> Vec<Element> {
         WindowAct::OpenRemote.into(),
         SheetAct::Close.into(),
         PaneAct::SetView { group: 0, tab: 0, view: PaneViewMode::Conversation }.into(),
-        BarAct::Seal.into(),
+        SheetAct::Seal { project: weft(), eval: "evl_3".into() }.into(),
         WindowAct::RequestQuit.into(),
     ] {
         app.dispatch(a);
         out.push(app.render());
     }
-    app.selection = Some(TreeSelection::Agent { project: weft(), session: "s1".into() });
-    app.dispatch(BarAct::Ask);
-    out.push(app.render());
     out
 }
 
@@ -2486,9 +1758,7 @@ fn a_read_refused_leaves_the_bar_and_a_refusal_never_covers_a_question() {
     wire.refuse(id, "what was asked is not on disk");
     pumped(&mut app, |a| !a.clients[0].owes(&Then::Source { unit: "ask_2".into() }));
     assert_eq!(app.bottom_bar, BottomBarState::None);
-    app.clients[0].panes.push(PaneView::new(0, "claude".into(), "claude".into()));
-    app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_1".into() });
-    app.dispatch(BarAct::Eval);
+    app.dispatch(SheetAct::StopEval { project: weft(), eval: "evl_3".into() });
     app.bottom_bar = BottomBarState::QuitConfirm;
     let (id, _) = wire.calls().into_iter().find(|(_, c)| matches!(c, Call::Act { .. })).unwrap();
     wire.refuse(id, "no agent can run it");
@@ -2510,26 +1780,6 @@ fn a_seal_opened_again_claims_nothing_until_checked_again() {
     let text = app.render().all_text();
     assert!(!text.contains(words::word("web.seal.holds")), "the old check is not shown");
     assert!(text.contains(words::word("wait.checking_receipt")));
-}
-
-#[test]
-fn nothing_written_is_lost_while_the_daemon_is_not_connected() {
-    let (_tmp, mut app) = sample_app(false);
-    app.ensure_tab_in_active_pane(SavedPaneTab {
-        project: weft(),
-        pane: 0,
-        view: Default::default(),
-    });
-    app.message_field().type_text("run the tests");
-    app.dispatch(PaneAct::SendMessage);
-    assert_eq!(app.message_field().text(), "run the tests", "kept until sent");
-    assert!(matches!(app.bottom_bar, BottomBarState::WhyNot { .. }));
-    app.selection = Some(TreeSelection::Agent { project: weft(), session: "s1".into() });
-    app.dispatch(BarAct::Ask);
-    app.ask.set_text("fix the login");
-    app.dispatch(SheetAct::SubmitAsk);
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::Ask { .. })), "the Ask stays open");
-    assert_eq!(app.ask.text(), "fix the login");
 }
 
 /// The machine goes by what the daemon calls it: its settings' name once
@@ -2862,6 +2112,8 @@ pub(crate) fn answer_view(
 fn a_sealed_evals_view_offers_no_seal() {
     let (_tmp, mut app, mut wire) = wired_app();
     open_view(&mut app, &mut wire, &an_eval_view());
+    let e = app.clients[0].work.record.evals.iter_mut().find(|e| e.id == "evl_3").unwrap();
+    e.of = Some(serde_json::from_value(json!({"unit": "session:a", "revision": "r"})).unwrap());
     assert!(app.render().find_layer("sheet EvalView").unwrap().find_layer("btn Seal").is_some());
     app.clients[0].work.record.seals = vec![seal("sel_4", 4, Some("evl_3"))];
     let sheet = app.render().find_layer("sheet EvalView").unwrap().clone();
@@ -2879,9 +2131,13 @@ fn the_eval_view_lists_its_items_and_shows_the_one_picked_in_plain_prose() {
 
     let sheet = app.render().find_layer("sheet EvalView").unwrap().clone();
     let text = sheet.all_text();
-    for said in
-        ["‹ fix login", "To look at", "Settled", "3 other changes your Ask explains", "Seal…"]
-    {
+    for said in [
+        "‹ fix login",
+        "To look at",
+        "Settled",
+        "3 other changes your Ask explains",
+        "the reads differ",
+    ] {
         assert!(text.contains(said), "{said} in {text}");
     }
     for gone in ["By file", "By step", "verdict", "aligned", "%"] {
@@ -2891,7 +2147,7 @@ fn the_eval_view_lists_its_items_and_shows_the_one_picked_in_plain_prose() {
     // Each kind has its colour, on its shape only.
     assert_eq!(mark_colour_of(&sheet, "c|sel_1/d2"), palette::TEAL, "asked before");
     assert_eq!(mark_colour_of(&sheet, "w|w_sess"), palette::AMBER_BORDER, "to look at");
-    assert_eq!(mark_colour_of(&sheet, "r|ask_1/f0"), palette::BLUE_BORDER, "could not settle");
+    assert_eq!(mark_colour_of(&sheet, "r|ask_1/f0"), palette::BLUE_BORDER, "the reads differ");
     assert_eq!(mark_colour_of(&sheet, "r|ask_1/f1"), palette::MUTED, "settled");
     // The question from an earlier Seal is on top, and picked first.
     let list = sheet.find_layer("eval items").unwrap();
@@ -2959,48 +2215,15 @@ fn the_eval_view_lists_its_items_and_shows_the_one_picked_in_plain_prose() {
     let failed = lines.find_layer("failed").expect("why").all_text();
     assert!(failed.contains("This could not be read: the diff is gone"), "{failed}");
     assert!(failed.contains(words::word("wait.try_again")));
-    // Back to the item, then to Details.
+    // Back to the item, then to where it was opened from.
     app.dispatch(SheetAct::EvalBack);
     assert!(app.render().find_layer("eval detail").is_some());
     app.dispatch(SheetAct::EvalBack);
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::EvalDetail { .. })));
-}
-
-/// An Eval's Details (11.3): its headline, its items each opening the Eval
-/// view on itself, and what the Seal will ask.
-#[test]
-fn an_eval_s_details_say_its_headline_and_each_item_opens_the_view_on_itself() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let record: serde_json::Value =
-        serde_json::from_str(include_str!("../../../weft-core/tests/fixtures/eval-v4/record.json"))
-            .unwrap();
-    app.clients[0].records["evl_3"] = record;
-    app.dispatch(TreeAct::SelectEval { project: weft(), eval: "evl_3".into() });
-    let sheet = app.render().find_layer("sheet EvalDetail").unwrap().clone();
-    let text = sheet.all_text();
-    assert!(
-        sheet.find_layer("headline").unwrap().all_text().contains("5 things to look at"),
-        "{text}"
-    );
-    assert!(text.contains("read by claude"), "{text}");
-    assert!(text.contains("Seal asks you 5 questions, then records your decision."), "{text}");
-    for gone in ["verdict", "aligned", "met ·", "%", "By file"] {
-        assert!(!text.contains(gone), "{gone} in {text}");
-    }
-    let row = sheet.find_layer("item w|w_log").expect("an item");
-    assert_eq!(row.find_layer("mark").and_then(|m| style(m, "color")), Some(palette::AMBER_BORDER));
-    app.dispatch(SheetAct::EvalItem {
-        project: weft(),
-        eval: "evl_3".into(),
-        item: "w|w_log".into(),
-    });
-    answer_view(&mut app, &mut wire, &an_eval_view());
-    let view = app.render().find_layer("sheet EvalView").unwrap().clone();
-    assert!(view.find_layer("eval item w|w_log picked").is_some(), "opened on the item");
+    assert_eq!(app.active_sheet, None);
 }
 
 #[test]
-fn a_running_eval_is_one_ring_an_arc_per_reading_its_steps_and_a_plain_stop() {
+fn a_running_eval_is_one_ring_an_arc_per_reading_and_its_steps() {
     use weft_core::eval_view::{EvalView, Sources};
     let (_tmp, mut app, mut wire) = wired_app();
     let rd1 = json!({"kind": "read", "task_id": "evl_3~rd1",
@@ -3049,10 +2272,6 @@ fn a_running_eval_is_one_ring_an_arc_per_reading_its_steps_and_a_plain_stop() {
     app.dispatch(SheetAct::WatchJudge { project: weft(), pane: 9 });
     assert_eq!(app.active_tab().map(|t| t.pane), Some(9), "the reader opens to be watched");
 
-    open_view(&mut app, &mut wire, &running);
-    let stop = app.render().find_layer("btn Stop Eval").expect("Stop Eval").clone();
-    assert_eq!(stop.all_text(), "Stop Eval");
-    assert_ne!(style(&stop, "color"), Some(palette::AMBER), "a plain button");
     app.dispatch(SheetAct::StopEval { project: weft(), eval: "evl_3".into() });
     let asked = wire.calls().into_iter().any(|(_, c)| {
         matches!(c, Call::Act { ref act, ref eval, .. } if act == "stop" && eval.as_deref() == Some("evl_3"))
@@ -3270,32 +2489,6 @@ fn a_tab_dragged_onto_a_pane_moves_or_splits_there() {
     assert_eq!(app.state.panes.groups[0].tabs.len(), 3);
 }
 
-#[test]
-fn ask_on_a_project_row_opens_on_its_agents() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    app.dispatch(TreeAct::SelectProject(weft()));
-    app.dispatch(BarAct::Ask);
-    assert!(app.active_sheet.is_none(), "no agent to ask yet");
-    assert_eq!(
-        app.bottom_bar,
-        BottomBarState::WhyNot { sentence: words::word("why.start_an_agent").to_string() }
-    );
-    start(&mut app, &mut wire, "claude");
-    let codex = start(&mut app, &mut wire, "codex");
-    app.dispatch(TreeAct::SelectProject(weft()));
-    app.dispatch(BarAct::Ask);
-    // It starts on the agent in front, named, and goes where it shows.
-    let Some(ActiveSheet::Ask { project, send_to: Some(to), .. }) = &app.active_sheet else {
-        panic!("{:?}", app.active_sheet)
-    };
-    assert_eq!(*project, weft());
-    assert_eq!(*to, format!("pane:{codex}"), "the agent in front");
-    app.ask.set_text("add a health endpoint");
-    app.dispatch(SheetAct::SubmitAsk);
-    let call = wire.calls().into_iter().map(|(_, c)| c).find(|c| matches!(c, Call::Act { .. }));
-    assert!(matches!(call, Some(Call::Act { pane: Some(p), .. }) if p == codex), "{call:?}");
-}
-
 /// Remote's sheet, in the state `view` says, with what it says.
 fn remote_sheet(app: &mut WeftDesktopApp, view: Option<Value>) -> Element {
     app.clients[0].remote = view;
@@ -3438,7 +2631,7 @@ fn remote_says_every_state_weft_remote_can_be_in_and_acts_on_it() {
 #[test]
 fn a_device_asking_opens_the_allow_bar_and_it_goes_with_the_request() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.bottom_bar = BottomBarState::WhyNot { sentence: "before".into() };
+    app.bottom_bar = BottomBarState::QuitConfirm;
     let asking = json!({"state": "on", "devices": [],
         "asking": {"device": "d_9", "name": "iPad", "login": "octo"}});
     wire.event(Event::Remote { view: asking });
@@ -3454,7 +2647,7 @@ fn a_device_asking_opens_the_allow_bar_and_it_goes_with_the_request() {
     // Answered elsewhere: the bar goes, and what was there comes back.
     wire.event(Event::Remote { view: json!({"state": "on", "devices": []}) });
     pumped(&mut app, |a| !matches!(a.bottom_bar, BottomBarState::AllowDevice { .. }));
-    assert_eq!(app.bottom_bar, BottomBarState::WhyNot { sentence: "before".into() });
+    assert_eq!(app.bottom_bar, BottomBarState::QuitConfirm);
 }
 
 #[test]
@@ -3555,19 +2748,10 @@ fn the_square_on_a_waiting_agent_says_plainly_why() {
     let (_tmp, mut app, mut wire) = wired_app();
     two_waiting(&mut app, &mut wire);
     app.dispatch(TreeAct::WhyWaiting { project: weft(), session: "s-a".into() });
-    assert_eq!(
-        app.bottom_bar,
-        BottomBarState::WhyNot {
-            sentence: words::fill("desktop.why.asking", &[("harness", "claude")])
-        }
-    );
+    let why = |key: &str, harness: &str| Some(words::fill(key, &[("harness", harness)]));
+    assert_eq!(app.failed, why("desktop.why.asking", "claude"));
     app.dispatch(TreeAct::WhyWaiting { project: weft(), session: "s-b".into() });
-    assert_eq!(
-        app.bottom_bar,
-        BottomBarState::WhyNot {
-            sentence: words::fill("desktop.why.looks_asking", &[("harness", "codex")])
-        }
-    );
+    assert_eq!(app.failed, why("desktop.why.looks_asking", "codex"));
     let rows = app.render();
     assert!(rows.find_layer("why waiting s-b").is_some(), "its ■ says why");
 }
@@ -3649,32 +2833,6 @@ fn the_bell_lists_each_waiting_agent_and_opening_one_reads_it_and_shows_its_pane
     // Opened again, it is only shown: there is nothing to read.
     app.dispatch(WindowAct::OpenNotice(Notified::Agent { project: weft(), pane: a }));
     assert!(!wire.calls().iter().any(|(_, c)| matches!(c, Call::Act { .. })), "read already");
-}
-
-#[test]
-fn mark_all_as_read_asks_every_project_and_the_bell_goes_grey() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let (a, b) = two_waiting(&mut app, &mut wire);
-    app.dispatch(WindowAct::ToggleNotices);
-    let read_all = WindowAct::ReadAllNotices.into();
-    assert!(app.render().find_action(&read_all).is_some(), "in the list's head");
-    app.dispatch(read_all);
-    let Call::Act { act, pane, unit, .. } = act_call(&mut wire) else { unreachable!() };
-    assert_eq!((act.as_str(), pane, unit), ("notice.read_all", None, None));
-    assert!(app.notices_open, "every row stays, the list open");
-    wire.event(Event::Agents {
-        read: vec![true, true],
-        panes: vec![Some(Turn::Waiting), Some(Turn::Waiting)],
-        changed: Vec::new(),
-        gone: Vec::new(),
-        earlier: 0,
-        zone: 0,
-    });
-    pumped(&mut app, |app| [a, b].iter().all(|p| app.clients[0].view(*p).is_some_and(|v| v.read)));
-    let el = app.render();
-    assert!(el.find_layer("bell count").is_none(), "nothing unread: no count");
-    assert!(el.find_layer("bell").is_some(), "the bell is always there");
-    assert!(listed(&app).iter().all(|(_, read)| *read));
 }
 
 #[test]
@@ -3828,28 +2986,6 @@ fn a_dialog_that_types_nothing_names_its_work_in_its_head() {
     );
 }
 
-/// The Seal's setup warning takes the acts' left, as the Ask's does; what
-/// the Seal records moves to its own line above them.
-#[test]
-fn a_seal_with_a_setup_warning_has_it_beside_its_acts() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    super::seal_tests::no_questions(&mut app, &mut wire);
-    let records = "Nothing is typed.";
-    let acts = app.render().find_layer("seal acts").expect("its acts").clone();
-    assert!(acts.all_text().contains(records), "no warning: the note beside the acts");
-    assert!(acts.find_layer("setup warning").is_none());
-
-    app.act_warning = Some("codex is not set up for RingFrame.".into());
-    let dom = app.render();
-    let acts = dom.find_layer("seal acts").expect("its acts");
-    let row: Vec<_> = acts.children.iter().map(|c| c.layer_name.clone()).collect();
-    assert_eq!(row.first().cloned().flatten().as_deref(), Some("setup warning"), "{row:?}");
-    assert!(acts.find_layer("btn Seal").is_some());
-    assert!(!acts.all_text().contains(records), "{}", acts.all_text());
-    let bar = dom.find_layer("Seal disposition bar").unwrap().all_text();
-    assert!(bar.contains(records), "{bar}");
-}
-
 /// The exact prompt reads from its first line, each line wrapped in the box,
 /// the route's command marked: one run of text, not words laid side by side.
 #[test]
@@ -3910,45 +3046,6 @@ fn remote_says_nothing_of_its_own_before_the_daemon_has_spoken() {
     assert!(!sheet.contains(words::word("desktop.remote.turn_on")), "{sheet}");
 }
 
-#[test]
-fn send_to_is_a_list_of_its_agents_then_a_new_one_of_each_harness() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let (_, codex) = two_waiting(&mut app, &mut wire);
-    app.dispatch(TreeAct::SelectProject(weft()));
-    app.dispatch(BarAct::Ask);
-    // Closed: the one it goes to, and ▾.
-    let choice = app.render().find_layer("send to choice").expect("closed").all_text();
-    assert_eq!(choice, "weft · codex ▾");
-    app.dispatch(SheetAct::ToggleSendTo);
-    let list = app.render().find_layer("send to list").expect("open").clone();
-    let text = list.all_text();
-    assert!(text.contains("weft · claude") && text.contains("weft · codex ✓"), "{text}");
-    assert!(text.contains(&words::word("start.title").to_uppercase()), "{text}");
-    assert!(list.find_layer("send to start:grok").is_some(), "{text}");
-    // Open, it scrolls with what is between the words and the acts: the
-    // acts stay in view.
-    let dom = app.render();
-    let sheet = dom.find_layer("sheet Ask").unwrap();
-    let body = sheet.find_layer("ask body").expect("what scrolls");
-    assert!(body.styles.iter().any(|(k, v)| k == "overflow-y" && v == "auto"), "{body:?}");
-    assert!(body.find_layer("send to list").is_some());
-    assert!(body.find_layer("btn Ask").is_none() && sheet.find_layer("btn Ask").is_some());
-    // Picking is a choice: it closes the list, and sends nothing.
-    app.dispatch(SheetAct::AskTo("start:grok".into()));
-    // Only the new harness's sheet is read.
-    let acts = wire.calls().into_iter().filter(|(_, c)| !matches!(c, Call::Read { .. })).count();
-    assert_eq!(acts, 0);
-    assert_eq!(app.render().find_layer("send to choice").unwrap().all_text(), "grok ▾");
-    app.ask.set_text("add a health endpoint");
-    app.dispatch(SheetAct::SubmitAsk);
-    let (_, call) = wire.call();
-    assert!(
-        matches!(&call, Call::Act { pane: None, start: Some(h), .. } if h == "grok"),
-        "{call:?}"
-    );
-    let _ = codex;
-}
-
 /// ☰ › Turbo turns the machine's turbo in `config.toml`, through the daemon;
 /// the switch shows what the daemon then says, not what the window kept.
 #[test]
@@ -3982,7 +3079,7 @@ fn settings_opens_on_general_and_its_switches_set_the_machine_s_settings() {
     assert!(matches!(app.active_sheet, Some(ActiveSheet::Settings { tab: SettingsTab::General })));
     let dom = app.render();
     let sheet = dom.find_layer("sheet Settings").expect("the Settings sheet");
-    for tab in ["General", "Eval", "Rules", "Agent apps"] {
+    for tab in ["General", "Eval", "Agent apps"] {
         assert!(sheet.find_layer(&format!("settings tab {tab}")).is_some(), "{tab}");
     }
     let on = |row: &str| switched(sheet.find_layer(row).unwrap_or_else(|| panic!("{row}")));
@@ -4175,30 +3272,15 @@ fn eval_s_judges_look_as_hard_as_chosen_and_show_their_defaults() {
 #[test]
 fn a_project_s_own_settings_list_what_differs_and_reset_it() {
     let (_tmp, mut app, mut wire) = wired_app();
-    let base = "practices/software-development";
     app.clients[0].config = Some(json!({
         "machine": {"routing": {"eval": "claude"}},
-        "project": {"routing": {"eval": "codex"},
-                    "ringframe": {"deltas": {base: {"entries": [{"id": "practice.kiss", "tier": "situational"}]}}}}}));
+        "project": {"routing": {"eval": "codex"}}}));
     app.dispatch(TreeAct::ToggleProjectMenu(weft()));
     assert!(app.render().find_layer("project menu Settings").is_some());
     app.dispatch(TreeAct::OpenProjectSettings(weft()));
     assert!(
         matches!(&app.active_sheet, Some(ActiveSheet::ProjectSettings { project }) if *project == weft())
     );
-    // Its rules as this project has them, and every project's beside them.
-    let rules = |tier: &str| {
-        json!({"domains": [], "catalogs": [{"catalog": base, "entries": [
-        {"id": "practice.kiss", "label": "KISS", "tier": tier, "source": "weft-project"},
-        {"id": "practice.yagni", "label": "YAGNI", "tier": "core", "source": "shipped"}]}]})
-    };
-    for _ in 0..2 {
-        let (id, call) =
-            super::waiting_tests::call_of(&mut wire, |c| matches!(c, Call::Read { .. }));
-        let Call::Read { unit, .. } = call else { panic!("a read: {call:?}") };
-        wire.answer(id, rules(if unit == "project" { "situational" } else { "core" }));
-    }
-    pumped(&mut app, |a| a.clients[0].read.len() >= 2);
     let dom = app.render();
     let sheet = dom.find_layer("sheet Project settings").expect("the project's settings");
     let row = sheet.find_layer("project setting routing.eval").expect("Eval differs here");
@@ -4208,360 +3290,16 @@ fn a_project_s_own_settings_list_what_differs_and_reset_it() {
         "every project's value beside it: {}",
         row.all_text()
     );
-    assert!(sheet.find_layer("project setting routing.ask").is_none(), "only what differs");
-    let kiss =
-        sheet.find_layer("project setting ringframe.practice.kiss").expect("KISS differs here");
-    assert_eq!(kiss.find_layer("setting value").unwrap().all_text(), "situational, on ▾");
-    assert!(kiss.all_text().contains("core, on"), "every project's beside it: {}", kiss.all_text());
-    assert!(sheet.find_layer("project setting ringframe.practice.yagni").is_none());
-
     let key = vec!["routing".to_string(), "eval".to_string()];
     app.dispatch(SheetAct::Choose { project: Some(weft()), key: key.clone(), value: None });
-    let (_, call) = wire.call();
+    let (_, call) =
+        super::waiting_tests::call_of(&mut wire, |c| matches!(c, Call::ConfigSet { .. }));
     assert_eq!(call, Call::ConfigSet { scope: "project".into(), key, value: None });
-    let kiss_key: Vec<String> =
-        ["ringframe", "deltas", base, "entries", "practice.kiss"].map(String::from).to_vec();
-    app.dispatch(SheetAct::Choose { project: Some(weft()), key: kiss_key, value: None });
-    let (_, call) = wire.call();
-    let entries: Vec<String> = ["ringframe", "deltas", base, "entries"].map(String::from).to_vec();
-    assert_eq!(call, Call::ConfigSet { scope: "project".into(), key: entries, value: None });
-
     app.dispatch(SheetAct::AddProjectSetting);
     let dom = app.render();
     let list = dom.find_layer("choices add").expect("what can be set here");
-    assert!(list.find_layer("choice Ask").is_some() && list.find_layer("choice Seal").is_some());
-    assert!(list.find_layer("choice RingFrame · YAGNI").is_some(), "a rule not set here");
+    assert!(list.find_layer("choice Seal").is_some());
     assert!(list.find_layer("choice Turbo").is_none(), "Turbo is every project's only");
-}
-
-/// Many rules: the first five, then how many more; asked, every one.
-#[test]
-fn rules_fold_after_five() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    app.dispatch(WindowAct::OpenSettings);
-    app.dispatch(SheetAct::SettingsTab(SettingsTab::Rules));
-    let (id, _) = wire.call();
-    let entries: Vec<Value> = (0..8)
-        .map(|i| json!({"id": format!("r{i}"), "text": "A rule.", "source": "shipped"}))
-        .collect();
-    wire.answer(
-        id,
-        json!({"domains": [], "catalogs": [
-        {"catalog": "practices/software-development", "entries": entries}]}),
-    );
-    pumped(&mut app, |a| {
-        a.clients[0].read.contains_key(&crate::daemon::Then::Rules { project: false })
-    });
-    let dom = app.render();
-    assert!(dom.find_layer("rule r4").is_some() && dom.find_layer("rule r5").is_none());
-    assert_eq!(dom.find_layer("more rules").unwrap().all_text(), "3 more ›");
-    app.dispatch(SheetAct::AllRules("practices/software-development".into()));
-    let dom = app.render();
-    assert!(dom.find_layer("rule r7").is_some() && dom.find_layer("more rules").is_none());
-}
-
-/// Each practice turned on is listed under the base practice, with how many
-/// of its rules are on, and opens its rules with the same controls, each
-/// change written to that practice's catalog; one turned off is not listed.
-#[test]
-fn rules_list_each_practice_turned_on() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let trading = "practices/autonomous-trading";
-    app.clients[0].config = Some(json!({"machine": {"ringframe": {"deltas": {
-        trading: {"domain": "autonomous-trading"}}}}, "project": null}));
-    app.dispatch(WindowAct::OpenSettings);
-    app.dispatch(SheetAct::SettingsTab(SettingsTab::Rules));
-    let (id, _) = wire.call();
-    let many: Vec<Value> = (0..8)
-        .map(|i| json!({"id": format!("trading.r{i}"), "label": format!("R{i}"), "source": "shipped"}))
-        .collect();
-    wire.answer(
-        id,
-        json!({
-        "domains": [{"domain": "software-development", "base": true},
-                    {"domain": "autonomous-trading", "base": false},
-                    {"domain": "machine-learning", "base": false}],
-        "catalogs": [
-            {"catalog": "practices/software-development", "entries": [
-                {"id": "practice.kiss", "label": "KISS", "source": "shipped"},
-                {"id": "own.1", "label": "Mine", "source": "weft", "enabled": false}]},
-            {"catalog": trading, "entries": many},
-            {"catalog": "practices/machine-learning", "entries": [
-                {"id": "ml.baseline", "label": "Baseline", "source": "shipped"}]}]}),
-    );
-    pumped(&mut app, |a| {
-        a.clients[0].read.contains_key(&crate::daemon::Then::Rules { project: false })
-    });
-    let dom = app.render();
-    let base = dom.find_layer("rules head practices/software-development").expect("the base");
-    assert!(base.all_text().contains("1 of 2 on"), "{}", base.all_text());
-    assert!(dom.find_layer("rules practices/software-development").is_some(), "open at first");
-    let head = dom.find_layer(&format!("rules head {trading}")).expect("its head");
-    assert!(head.all_text().contains("Autonomous trading"), "{}", head.all_text());
-    assert!(dom.find_layer(&format!("rules {trading}")).is_none(), "closed until opened");
-    assert!(dom.find_layer("rules head practices/machine-learning").is_none(), "turned off");
-
-    app.dispatch(SheetAct::ShowPractice(trading.into()));
-    let dom = app.render();
-    assert!(dom.find_layer("rules practices/software-development").is_none(), "one open");
-    let listed = dom.find_layer(&format!("rules {trading}")).expect("its rules");
-    assert!(listed.find_layer("rule trading.r4").is_some());
-    assert!(listed.find_layer("rule trading.r5").is_none(), "folded after five");
-    app.dispatch(SheetAct::AllRules(trading.into()));
-    let dom = app.render();
-    let listed = dom.find_layer(&format!("rules {trading}")).unwrap();
-    assert!(
-        listed.find_layer("rule trading.r7").is_some() && listed.find_layer("more rules").is_none()
-    );
-    assert!(listed.find_layer("rule trading.r0").unwrap().find_layer("edit").is_none(), "advanced");
-
-    // Its switch writes its own catalog.
-    let switch = listed.find_layer("rule trading.r0").unwrap().find_layer("rule switch").unwrap();
-    app.dispatch(switch.action.clone().expect("a switch"));
-    let call = loop {
-        match wire.call() {
-            (_, Call::Read { .. }) => continue,
-            (_, call) => break call,
-        }
-    };
-    let k = |parts: &[&str]| parts.iter().map(|p| p.to_string()).collect::<Vec<_>>();
-    assert_eq!(
-        call,
-        Call::ConfigSet {
-            scope: "machine".into(),
-            key: k(&["ringframe", "deltas", trading, "entries"]),
-            value: Some(json!([{"id": "trading.r0", "enabled": false}])),
-        }
-    );
-    // A rule of the person's own goes into the practice open, its id one no
-    // practice holds.
-    let add = dom.find_layer("rules head").unwrap().find_layer("add rule").unwrap();
-    app.dispatch(add.action.clone().expect("+ Add your own rule"));
-    let editing = app.setting_editing.clone().map(|(_, k)| k);
-    assert_eq!(editing, Some(k(&["ringframe", "deltas", trading, "entries", "own.2", "text"])));
-    assert!(app.render().find_layer("new rule").unwrap().find_layer("setting value").is_some());
-}
-
-/// RingFrame would not say its rules: the sheet says why, asks nothing more
-/// while it stays open, and asks again when Settings opens again.
-#[test]
-fn a_refused_settings_read_says_why_and_is_asked_again_on_opening() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let rules = crate::daemon::Then::Rules { project: false };
-    app.dispatch(WindowAct::OpenSettings);
-    app.dispatch(SheetAct::SettingsTab(SettingsTab::Rules));
-    let (id, _) = wire.call();
-    wire.refuse(id, "config.absent: no configuration");
-    pumped(&mut app, |a| a.clients[0].refused.contains_key(&rules));
-    assert!(app.render().all_text().contains("RingFrame did not answer: config.absent"));
-
-    wire.event(Event::Turbo { on: true });
-    pumped(&mut app, |a| a.clients[0].turbo);
-    assert!(!app.clients[0].owes(&rules), "not asked again while the sheet stays open");
-
-    app.dispatch(WindowAct::OpenSettings);
-    app.dispatch(SheetAct::SettingsTab(SettingsTab::Rules));
-    let (_, call) = wire.call();
-    assert!(matches!(call, Call::Read { what, .. } if what == "rules"));
-}
-
-/// Rules, with Advanced settings: the practices, the cap, each rule, and a
-/// preview; Eval's lines it never does; each change written as RingFrame
-/// reads it, a rule as the list that holds it.
-#[test]
-fn rules_show_and_write_each_change_as_ringframe_reads_it() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let base = "practices/software-development";
-    app.clients[0].config = Some(json!({"machine": {"ringframe": {"deltas": {base: {
-        "entries": [{"id": "practice.kiss", "enabled": false}]}}}}, "project": null}));
-    app.dispatch(WindowAct::OpenSettings);
-    app.dispatch(SheetAct::Advanced);
-    app.dispatch(SheetAct::SettingsTab(SettingsTab::Rules));
-    let (id, call) = wire.call();
-    assert_eq!(
-        call,
-        Call::Read {
-            what: "rules".into(),
-            unit: "machine".into(),
-            pane: None,
-            lines: None,
-            before: None,
-            after: None,
-            q: None,
-        }
-    );
-    wire.answer(id, json!({
-        "domains": [{"domain": "software-development", "base": true}, {"domain": "autonomous-trading", "base": false, "description": "Trading"}],
-        "catalogs": [{"catalog": base, "entries": [
-            {"id": "practice.kiss", "label": "KISS", "text": "Keep it simple.", "tier": "core", "enabled": false, "source": "weft", "applies_to": ["implement"]},
-            {"id": "practice.yagni", "label": "YAGNI", "text": "Only what is needed.", "tier": "core", "source": "shipped"}]}],
-        "judges": {"deny": ["Push to any remote."], "from": "default"}}));
-    let (id, call) = wire.call();
-    assert!(matches!(call, Call::Read { ref what, ref unit, .. }
-        if what == "preview" && unit == "antigravity|native_plan|implement"));
-    wire.answer(id, json!({"text": "Rules:\n- KISS: Keep it simple.\n", "kept": 5}));
-    pumped(&mut app, |a| a.clients[0].read.len() == 2);
-    let dom = app.render();
-    assert_eq!(dom.find_layer("preview kept").unwrap().all_text(), "5 rules");
-    assert!(dom.find_layer("preview text").is_none(), "the text waits for Show");
-    assert!(dom.find_layer("deny 0").is_none(), "in Eval");
-    let kiss = dom.find_layer("rule practice.kiss").expect("KISS");
-    assert!(
-        kiss.all_text().contains(words::word("desktop.settings.changed")),
-        "{}",
-        kiss.all_text()
-    );
-    assert!(!switched(kiss));
-    assert!(dom.find_layer("rule practice.yagni").unwrap().find_layer("edit").is_some());
-
-    let k = |parts: &[&str]| parts.iter().map(|p| p.to_string()).collect::<Vec<_>>();
-    let set = |w: &mut Wire, key: Vec<String>, value: Option<Value>| {
-        let (_, call) = w.call();
-        assert_eq!(call, Call::ConfigSet { scope: "machine".into(), key, value });
-    };
-    app.dispatch(SheetAct::Choose {
-        project: None,
-        key: k(&["ringframe", "deltas", base, "entries", "practice.kiss", "enabled"]),
-        value: Some(json!(true)),
-    });
-    set(
-        &mut wire,
-        k(&["ringframe", "deltas", base, "entries"]),
-        Some(json!([{"id": "practice.kiss", "enabled": true}])),
-    );
-    app.dispatch(SheetAct::Choose {
-        project: None,
-        key: k(&["ringframe", "deltas", base, "entries", "practice.kiss"]),
-        value: None,
-    });
-    set(&mut wire, k(&["ringframe", "deltas", base, "entries"]), None);
-    app.dispatch(SheetAct::Choose {
-        project: None,
-        key: k(&["ringframe", "deltas", "practices/autonomous-trading"]),
-        value: Some(json!({"domain": "autonomous-trading"})),
-    });
-    set(
-        &mut wire,
-        k(&["ringframe", "deltas", "practices/autonomous-trading"]),
-        Some(json!({"domain": "autonomous-trading"})),
-    );
-
-    app.dispatch(SheetAct::EditSetting {
-        project: None,
-        key: k(&["ringframe", "deltas", base, "entries", "own.1", "text"]),
-    });
-    app.setting_field.paste("Say it plainly.");
-    app.dispatch(SheetAct::CommitSetting);
-    set(
-        &mut wire,
-        k(&["ringframe", "deltas", base, "entries"]),
-        Some(json!([
-        {"id": "practice.kiss", "enabled": false},
-        {"id": "own.1", "text": "Say it plainly.", "applies_to": ["implement"], "tier": "situational"}])),
-    );
-
-    app.dispatch(SheetAct::EditSetting {
-        project: None,
-        key: k(&["ringframe", "eval", "deny", "+"]),
-    });
-    app.setting_field.paste("Delete files.");
-    app.dispatch(SheetAct::CommitSetting);
-    set(
-        &mut wire,
-        k(&["ringframe", "eval", "deny"]),
-        Some(json!(["Push to any remote.", "Delete files."])),
-    );
-
-    app.dispatch(SheetAct::ShowPreview);
-    assert!(app.render().find_layer("preview text").unwrap().all_text().contains("KISS"));
-
-    app.dispatch(SheetAct::SettingsTab(SettingsTab::Eval));
-    let own = app.render().find_layer("deny 0").expect("RingFrame's own list, listed").clone();
-    assert!(own.all_text().contains(words::word("settings.eval.built_in")), "{}", own.all_text());
-}
-
-/// Agent apps: inspect and tune, never add. Each says how it stands; with
-/// Advanced settings, one opens with how Weft asks it, never who sends, and
-/// its rules; a rule's status is switched, written as the list RingFrame
-/// reads.
-#[test]
-fn agent_apps_say_how_each_stands_and_open_with_advanced_settings() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    app.clients[0].config = Some(json!({"machine": {}, "project": null}));
-    app.dispatch(WindowAct::OpenSettings);
-    app.dispatch(SheetAct::SettingsTab(SettingsTab::Apps));
-    let dom = app.render();
-    for layer in
-        ["harness Antigravity", "harness Claude Code", "harness Codex", "harness Grok Build"]
-    {
-        assert!(dom.find_layer(layer).is_some(), "{layer}");
-    }
-    assert!(
-        dom.find_layer("harness Antigravity").unwrap().action.is_none(),
-        "opens only with Advanced settings"
-    );
-    app.dispatch(SheetAct::Advanced);
-    app.dispatch(SheetAct::ShowHarness("antigravity".into()));
-    let mut asked = Vec::new();
-    while asked.len() < 2 {
-        let (id, call) = wire.call();
-        match call {
-            Call::Read { what, unit, .. } if what == "profile" => {
-                assert_eq!(unit, "antigravity");
-                wire.answer(id, json!({"capabilities": [
-                    {"id": "native_plan", "delivery_mode": "native_dispatch",
-                     "selection": "A plan or analysis before implementation.", "purpose": "Plans first"},
-                    {"id": "native_goal", "delivery_mode": "human_handoff", "max_prompt_chars": 4000,
-                     "purpose": "Works on its own until it marks the goal done"}],
-                    "paste_fold_chars": 512}));
-                asked.push("profile");
-            }
-            Call::Read { what, .. } if what == "rules" => {
-                wire.answer(id, json!({"domains": [], "catalogs": [{"catalog": "antigravity", "entries": [
-                    {"id": "agy.plan_as_files", "label": "Plan As Files", "text": "Draft the plan.", "status": "qualified", "source": "shipped"}]}]}));
-                asked.push("rules");
-            }
-            _ => {}
-        }
-    }
-    pumped(&mut app, |a| a.clients[0].read.len() >= 2);
-    let dom = app.render();
-    let goal = dom.find_layer("sends native_goal").expect("Goal").all_text();
-    assert!(!goal.contains(words::word("desktop.harness.you_send")), "never who sends: {goal}");
-    assert!(goal.contains("4000"), "{goal}");
-    assert!(goal.contains("Works on its own until it marks the goal done"), "its purpose");
-    let plan = dom.find_layer("sends native_plan").unwrap().all_text();
-    assert!(
-        plan.contains("Plans first") && !plan.contains("before implementation"),
-        "for people, not the model: {plan}"
-    );
-    let rule = dom.find_layer("rule agy.plan_as_files").expect("its rule");
-    assert!(rule.find_layer("status desktop.harness.candidate").is_some());
-
-    app.dispatch(SheetAct::Choose {
-        project: None,
-        key: ["ringframe", "deltas", "antigravity", "entries", "agy.plan_as_files", "status"]
-            .map(String::from)
-            .to_vec(),
-        value: Some(json!("candidate")),
-    });
-    let (_, call) = wire.call();
-    assert_eq!(
-        call,
-        Call::ConfigSet {
-            scope: "machine".into(),
-            key: ["ringframe", "deltas", "antigravity", "entries"].map(String::from).to_vec(),
-            value: Some(json!([{"id": "agy.plan_as_files", "status": "candidate"}])),
-        }
-    );
-    app.dispatch(SheetAct::ShowHarness("codex".into()));
-    loop {
-        let (_, call) = wire.call();
-        if let Call::Read { what, unit, .. } = call {
-            assert_eq!((what.as_str(), unit.as_str()), ("profile", "codex"));
-            break;
-        }
-    }
 }
 
 #[test]

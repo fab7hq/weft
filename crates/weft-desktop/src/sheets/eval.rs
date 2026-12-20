@@ -1,26 +1,19 @@
-//! An Eval's Details, and the Eval view: its items in a list on the left,
-//! the one picked in plain prose on the right.
+//! An Eval's page: what it read and how that work stands, its items in a
+//! list on the left, the one picked in plain prose on the right, and under
+//! them its session's own foot.
 
 use std::path::Path;
 
+use weft_core::eval_page::Head;
 use weft_core::eval_view::{self, EvalView, Item, Kind, Light, Progress};
-use weft_core::record::Record;
 use weft_core::words::{fill, word};
+use weft_core::work::Eval;
 
 use super::SheetProps;
 use crate::action::{SheetAct, TreeAct};
 use crate::daemon::{PaneView, Then};
 use crate::gpui::{Element, div, edge_bar, palette, rich, span, svg_el};
-use crate::ui::{Size, Tone, button, note, row_list, sheet_foot};
-
-/// The Eval's record: from the board's records, or as read through the
-/// daemon. None until one of them has it.
-fn judges(props: &SheetProps, project: &Path, eval: &str) -> Option<Record> {
-    let c = props.client(project)?;
-    let held = c.records.get(eval).map(|v| v.get("record").unwrap_or(v));
-    let read = c.read.get(&Then::Judges { eval: eval.to_string() });
-    held.into_iter().chain(read).find_map(Record::parse)
-}
+use crate::ui::{Size, Tone, button, note, row_list};
 
 /// Asks in a box, each opening its Details.
 pub(super) fn ask_rows(project: &Path, asks: &[weft_core::tree::Ask]) -> Element {
@@ -46,6 +39,7 @@ fn colour(kind: Kind) -> &'static str {
         Kind::Before => palette::TEAL,
         Kind::Look => palette::AMBER_BORDER,
         Kind::Unsettled => palette::BLUE_BORDER,
+        Kind::Unchecked => palette::TEXT,
         Kind::Settled => palette::MUTED,
     }
 }
@@ -68,175 +62,6 @@ fn mark(kind: Kind) -> Element {
         .style("text-align", "center")
         .color(colour(kind))
         .text(kind.mark())
-}
-
-/// The text a Seal… button says.
-fn seal_said() -> String {
-    format!("{}…", word("act.seal"))
-}
-
-pub(super) fn render_detail(props: &SheetProps, project: &Path, eval_id: &str) -> Element {
-    let client = props.client(project);
-    let record = judges(props, project, eval_id);
-    let detail = client.and_then(|c| {
-        let ev = c.work.record.evals.iter().find(|e| e.id == eval_id)?;
-        // Seal from here seals its unit of work: that unit's row says why not.
-        let seal = weft_core::work::sealed_already(&c.work.record, eval_id).or_else(|| {
-            let unit = c.work.of_eval(eval_id)?;
-            props.listed(project)?.work_row(&unit.root)?.seal.clone()
-        });
-        Some(weft_core::offers::eval_detail(ev, record.as_ref(), &c.units, &c.work.record, seal))
-    });
-    let ids = || (project.to_path_buf(), eval_id.to_string());
-    let mut body = div()
-        .layer("eval detail body")
-        .self_stretch()
-        .flex_1()
-        .flex_col()
-        .style("overflow-y", "auto")
-        .pad(28, 48);
-    let Some(d) = &detail else {
-        body = body
-            .child(div().color(palette::MUTED).text(eval_id.to_string()))
-            .child(note(word("desktop.eval.gone"), palette::MUTED));
-        return div()
-            .layer("sheet EvalDetail")
-            .flex_1()
-            .self_stretch()
-            .flex_col()
-            .child(body)
-            .child(sheet_foot(Vec::new(), vec![crate::ui::close_button()]));
-    };
-    let title = d.title.clone();
-    let mut first = vec![fill("tree.eval", &[("n", &d.n.to_string())])];
-    if !title.is_empty() {
-        first.push(title);
-    }
-    let mut top = div().self_stretch().flex_row().gap(8).items_center();
-    top = match &d.sealed {
-        Some(sl) => top.child(span(first.join(" · ")).color(palette::MUTED)).child(
-            div()
-                .on_click(TreeAct::SelectSeal {
-                    project: project.to_path_buf(),
-                    seal: sl.seal.clone(),
-                })
-                .color(palette::TEAL)
-                .text(format!("· {} ›", fill("web.eval.sealed_in", &[("n", &sl.n.to_string())]))),
-        ),
-        None if d.judging => {
-            first.push(word("tree.judging").into());
-            top.child(span(first.join(" · ")).color(palette::MUTED))
-        }
-        None => {
-            first.push(word("tree.not_sealed").into());
-            top.child(span(first.join(" · ")).color(palette::MUTED))
-        }
-    };
-    top = top.child(div().flex_1());
-    if let Some(by) = &d.judged_by {
-        let when = d.at.and_then(|t| client.map(|c| weft_core::offers::stamp(t, c.zone)));
-        let said = match when {
-            Some(ts) => fill("details.read_by", &[("who", by), ("time", &ts)]),
-            None => fill("details.read_by_untimed", &[("who", by)]),
-        };
-        top = top.child(span(said).color(palette::DIM));
-    }
-    body = body.child(top);
-    // Its record still read through the daemon: lines that breathe where its
-    // findings will be, or why it could not be read.
-    if record.is_none()
-        && let Some(c) = client
-    {
-        let then = Then::Judges { eval: eval_id.to_string() };
-        if c.owes(&then) {
-            body = body.child(div().pad(16, 0).child(crate::waiting::loading(&[500, 590, 380])));
-        } else if let Some(why) = c.refused.get(&then) {
-            let again = SheetAct::TryAgain { project: ids().0, then };
-            body = body.child(div().pad(16, 0).child(crate::waiting::failed(
-                crate::waiting::could_not_read(why),
-                Some(again.into()),
-            )));
-        }
-    }
-    if let Some(h) = &d.headline {
-        let (look, rest) = h.split_once(" · ").map_or((h.as_str(), None), |(a, b)| (a, Some(b)));
-        body = body.child(
-            div()
-                .layer("headline")
-                .flex_row()
-                .gap(6)
-                .items_baseline()
-                .style("padding-top", "16px")
-                .pad(16, 0)
-                .child(span(look.to_string()).font_size(20).font_weight(600))
-                .children(rest.map(|r| span(format!("· {r}")).color(palette::MUTED))),
-        );
-    }
-    if !d.items.is_empty() {
-        let mut list = div().layer("items").self_stretch().flex_col().border_top(palette::LINE);
-        let n = d.items.len();
-        for (i, it) in d.items.iter().enumerate() {
-            let act = SheetAct::EvalItem { project: ids().0, eval: ids().1, item: it.key.clone() };
-            let mut row = div()
-                .layer(format!("item {}", it.key))
-                .on_click(act)
-                .self_stretch()
-                .flex_row()
-                .gap(12)
-                .items_center()
-                .style("min-height", "44px")
-                .pad(10, 0)
-                .child(mark(it.kind))
-                .child(div().flex_1().style("min-width", "0").text(it.text.clone()));
-            if !it.dots.is_empty() {
-                row = row.child(dots(it));
-            }
-            row = row.child(div().w(10).color(palette::DIM).text("›"));
-            list = list.child(if i + 1 < n { row.border_bottom(palette::LINE) } else { row });
-        }
-        body = body.child(list);
-    }
-    if !d.asks.is_empty() {
-        let titles: Vec<&str> = d.asks.iter().map(|a| a.title.as_str()).collect();
-        let covers = match titles.len() {
-            1 => fill("details.covers_one", &[("asks", titles[0])]),
-            n => fill("details.covers", &[("n", &n.to_string()), ("asks", &titles.join(" · "))]),
-        };
-        body = body.child(div().pad(22, 0).child(note(covers, palette::MUTED)));
-    }
-    body = body.children(crate::skip_view::not_read(&d.not_read));
-    let seal_what = match (d.questions, d.asks.len()) {
-        (0, 1) => word("web.eval.seal_what_one").to_string(),
-        (0, n) => fill("web.eval.seal_what", &[("n", &n.to_string())]),
-        (1, _) => word("details.seal_asks_one").to_string(),
-        (n, _) => fill("details.seal_asks", &[("n", &n.to_string())]),
-    };
-    let left = vec![button(
-        "btn Eval view",
-        word("act.eval_view"),
-        SheetAct::EvalView { project: ids().0, eval: ids().1 },
-        Tone::Quiet,
-        Size::Sheet,
-    )];
-    let mut right = Vec::new();
-    if d.sealed.is_none() {
-        right.push(div().font_size(13).color(palette::DIM).text(seal_what));
-        right.push(button(
-            "btn Seal",
-            seal_said(),
-            SheetAct::Seal { project: ids().0, eval: ids().1 },
-            Tone::Primary,
-            Size::Sheet,
-        ));
-    }
-    right.push(crate::ui::close_button());
-    div()
-        .layer("sheet EvalDetail")
-        .flex_1()
-        .self_stretch()
-        .flex_col()
-        .child(body)
-        .child(sheet_foot(left, right))
 }
 
 // ---- the Eval view ----------------------------------------------------------------
@@ -286,8 +111,9 @@ fn list_row(it: &Item, picked: bool) -> Element {
     row
 }
 
-/// The list: "To look at", a line, then "Settled".
-fn list_pane(v: &EvalView, crumb: &str, n: Option<usize>, picked: Option<&str>) -> Element {
+/// The list: "To look at", "Not checked" and "Settled", a line between.
+fn list_pane(v: &EvalView, crumb: &str, e: Option<&Eval>, picked: Option<&str>) -> Element {
+    let n = e.map(|e| e.n);
     let mut pane = div()
         .layer("eval items")
         .w(340)
@@ -323,8 +149,8 @@ fn list_pane(v: &EvalView, crumb: &str, n: Option<usize>, picked: Option<&str>) 
                         .text(fill("tree.eval", &[("n", &n.to_string())]))
                 })),
         );
-    let (look, settled): (Vec<&Item>, Vec<&Item>) =
-        v.items.iter().partition(|i| i.kind.to_look_at());
+    let of = |f: fn(Kind) -> bool| v.items.iter().filter(|i| f(i.kind)).collect::<Vec<_>>();
+    let look = of(Kind::to_look_at);
     if !look.is_empty() || v.waiting {
         pane = pane.child(section(word("eval_view.to_look_at")));
         for it in &look {
@@ -339,8 +165,13 @@ fn list_pane(v: &EvalView, crumb: &str, n: Option<usize>, picked: Option<&str>) 
                 .text(word("eval_view.rest_later")),
         );
     }
-    if !settled.is_empty() {
-        if !look.is_empty() {
+    let parts = [
+        ("eval_view.not_checked", of(|k| k == Kind::Unchecked)),
+        ("eval_view.settled", of(|k| k == Kind::Settled)),
+    ];
+    let mut first = look.is_empty();
+    for (name, items) in parts.iter().filter(|(_, items)| !items.is_empty()) {
+        if !first {
             pane = pane.child(
                 div()
                     .self_stretch()
@@ -348,16 +179,18 @@ fn list_pane(v: &EvalView, crumb: &str, n: Option<usize>, picked: Option<&str>) 
                     .child(div().layer("divider").self_stretch().h(1).bg(palette::LINE)),
             );
         }
-        pane = pane.child(section(word("eval_view.settled")));
-        for it in &settled {
+        first = false;
+        pane = pane.child(section(word(name)));
+        for it in items {
             pane = pane.child(list_row(it, picked == Some(it.key.as_str())));
         }
     }
-    pane
+    let not_read = e.and_then(|e| crate::skip_view::not_read(&e.not_read));
+    pane.children(not_read.map(|n| n.style("padding", "16px 20px")))
 }
 
 /// The picked item, in plain prose.
-fn detail_pane(it: &Item, reads_open: bool) -> Element {
+fn detail_pane(project: &Path, it: &Item, reads_open: bool, quotes: bool) -> Element {
     let c = colour(it.kind);
     let mut pane = div()
         .layer("eval detail")
@@ -412,12 +245,22 @@ fn detail_pane(it: &Item, reads_open: bool) -> Element {
         pane = pane.child(note(check.clone(), palette::MUTED).font_size(14));
     }
     let mut links = div().flex_row().gap(24);
+    if quotes {
+        let quote = SheetAct::Quote { project: project.to_path_buf(), words: it.big.clone() };
+        links = links.child(
+            div()
+                .layer("link quote")
+                .on_click(quote)
+                .color(palette::BLUE_BORDER)
+                .text(word("eval.quote")),
+        );
+    }
     if !it.windows.is_empty() {
         links = links.child(
             div()
                 .layer("link lines")
                 .on_click(SheetAct::EvalOpen("lines".into()))
-                .color(palette::MUTED)
+                .color(palette::BLUE_BORDER)
                 .text(format!("{} ›", word("eval_view.lines"))),
         );
     }
@@ -431,7 +274,7 @@ fn detail_pane(it: &Item, reads_open: bool) -> Element {
                 } else {
                     SheetAct::EvalOpen("reads".into())
                 })
-                .color(palette::MUTED)
+                .color(palette::BLUE_BORDER)
                 .text(format!("{} {arrow}", word("eval_view.reads"))),
         );
     }
@@ -676,7 +519,7 @@ pub(super) fn render_view(
     let view: Option<EvalView> = client
         .and_then(|c| c.read.get(&Then::EvalView { eval: eval_id.to_string() }))
         .and_then(|v| serde_json::from_value(v.clone()).ok());
-    let n = client.and_then(|c| c.work.record.evals.iter().find(|e| e.id == eval_id)).map(|e| e.n);
+    let eval = client.and_then(|c| c.work.record.evals.iter().find(|e| e.id == eval_id));
     let crumb = view
         .as_ref()
         .map(|v| v.title.clone())
@@ -734,7 +577,9 @@ pub(super) fn render_view(
                     };
                     lines_pane(project, eval_id, v, it, &texts)
                 }
-                (Some(it), more) => detail_pane(it, more == Some("reads")),
+                (Some(it), more) => {
+                    detail_pane(project, it, more == Some("reads"), props.foot.is_some())
+                }
                 (None, _) => match v.running() {
                     Some(p) => {
                         let judges = client.map(|c| c.judges(eval_id)).unwrap_or_default();
@@ -751,33 +596,87 @@ pub(super) fn render_view(
                 .flex_1()
                 .style("min-height", "0")
                 .flex_row()
-                .child(list_pane(v, &crumb, n, picked.map(|i| i.key.as_str())))
+                .child(list_pane(v, &crumb, eval, picked.map(|i| i.key.as_str())))
                 .child(right)
         }
     };
-    let close = crate::ui::close_button();
-    // Sealed work is not sealed again: no Seal… under it.
-    let sealed =
-        client.and_then(|c| weft_core::work::sealed_already(&c.work.record, eval_id)).is_some();
-    let act = if runs {
-        let stop = SheetAct::StopEval { project: project.to_path_buf(), eval: eval_id.to_string() };
-        let said = word("dialog.stop_eval.go");
-        Some(button(format!("btn {said}"), said, stop, Tone::Plain, Size::Sheet))
-    } else if sealed {
-        None
-    } else {
-        let seal = SheetAct::Seal { project: project.to_path_buf(), eval: eval_id.to_string() };
-        Some(button("btn Seal", seal_said(), seal, Tone::Primary, Size::Sheet))
-    };
-    let foot = div()
+    let title = view.as_ref().map(|v| v.title.clone()).filter(|t| !t.is_empty());
+    div()
+        .layer("sheet EvalView")
+        .flex_1()
+        .self_stretch()
+        .flex_col()
+        .children(props.eval_head.map(|h| page_head(project, eval_id, title, h)))
+        .child(panes)
+        .children(props.foot.clone())
+}
+
+/// What stands over the page: the work it read, and how its agent, the Eval
+/// and the person's decision stand, each apart.
+fn page_head(project: &Path, eval: &str, title: Option<String>, h: &Head) -> Element {
+    let title = div()
         .self_stretch()
         .flex_row()
-        .gap(16)
+        .items_baseline()
+        .gap(8)
+        .children(title.map(|t| {
+            div()
+                .layer("eval title")
+                .style("min-width", "0")
+                .style("white-space", "nowrap")
+                .style("overflow", "hidden")
+                .style("text-overflow", "ellipsis")
+                .font_size(16)
+                .font_weight(600)
+                .text(t)
+        }))
+        .child(
+            span(h.scope.clone())
+                .layer("eval scope")
+                .shrink_0()
+                .font_size(12)
+                .color(palette::MUTED),
+        );
+    let fact = |name: &str, said: Element| {
+        div()
+            .layer(format!("fact {name}"))
+            .flex_row()
+            .items_baseline()
+            .gap(8)
+            .font_size(12)
+            .child(span(word(name)).font_mono().font_size(10).font_weight(600).color(palette::DIM))
+            .child(said)
+    };
+    let eval_said = if h.reading {
+        span(format!("● {}", h.eval)).color(palette::TEAL)
+    } else {
+        span(h.eval.clone())
+    };
+    let facts = div()
+        .layer("eval facts")
+        .flex_row()
+        .gap(28)
+        .children(h.agent.clone().map(|a| fact("eval.agent", span(a))))
+        .child(fact("eval.eval", eval_said))
+        .child(fact("eval.seal", span(h.seal.clone())));
+    let seal = h.may_seal.then(|| {
+        let act = SheetAct::Seal { project: project.to_path_buf(), eval: eval.to_string() };
+        button("btn Seal", word("act.seal"), act, Tone::Plain, Size::Row)
+    });
+    let undo = h.may_undo.then(|| {
+        let act = SheetAct::Undo { project: project.to_path_buf(), eval: eval.to_string() };
+        button("btn Undo", format!("{}…", word("offer.undo")), act, Tone::Plain, Size::Row)
+    });
+    div()
+        .layer("eval head")
+        .self_stretch()
+        .shrink_0()
+        .flex_row()
         .items_center()
-        .style("padding", "16px 48px 20px 48px")
-        .border_top(palette::LINE)
-        .child(close)
-        .child(div().flex_1())
-        .children(act);
-    div().layer("sheet EvalView").flex_1().self_stretch().flex_col().child(panes).child(foot)
+        .gap(16)
+        .pad(14, 20)
+        .border_bottom(palette::LINE)
+        .child(div().flex_1().style("min-width", "0").flex_col().gap(4).child(title).child(facts))
+        .children(seal)
+        .children(undo)
 }

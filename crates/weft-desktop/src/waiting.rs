@@ -154,15 +154,6 @@ impl Progress {
         self.job.steps.iter().find(|s| s.state == StepState::Now)
     }
 
-    /// An Eval held while its work's agent marks data and output.
-    pub fn marking(&self) -> bool {
-        self.running()
-            && matches!(
-                self.now_step().map(|s| s.key.as_str()),
-                Some("step.asked_agent" | "step.marking")
-            )
-    }
-
     /// How long a step took, or, for the one under way, has taken so far.
     pub fn step_time(&self, step: &JobStep, now: Instant) -> Option<Duration> {
         let ms = Duration::from_millis(step.ms?);
@@ -378,13 +369,8 @@ pub struct Working {
     /// What it is about, beside them.
     pub about: String,
     pub since: Instant,
-    /// An Eval being opened: its note too, and its line until its steps come.
-    pub opening: bool,
     /// What the machine said of it: its steps, its count, how far.
     pub progress: Option<Progress>,
-    /// What stops it, when it can be: an Eval held while its work's agent
-    /// marks data and output.
-    pub cancel: Option<Action>,
 }
 
 /// The working bar: the dot, the words and what they are about; past a few
@@ -392,9 +378,7 @@ pub struct Working {
 /// steps, they are listed under it and the bar fills by the share done.
 pub fn working_bar(w: &Working, now: Instant) -> Element {
     let stepped = w.progress.as_ref().filter(|p| !p.job.steps.is_empty());
-    let long = now.saturating_duration_since(w.since) >= SHOW_TIME_AFTER
-        || w.opening
-        || w.progress.is_some();
+    let long = now.saturating_duration_since(w.since) >= SHOW_TIME_AFTER || w.progress.is_some();
     let head = div()
         .layer("working head")
         .self_stretch()
@@ -432,14 +416,6 @@ pub fn working_bar(w: &Working, now: Instant) -> Element {
         .child(head)
         .children(bar)
         .children(stepped.map(|p| steps(p, now, false)))
-        .children((w.opening && stepped.is_none()).then(|| {
-            div().font_size(13).color(palette::MUTED).text(word("wait.opening_eval_line"))
-        }))
-        .children(w.cancel.clone().map(|act| {
-            let said = word("wait.cancel_eval");
-            let cancel = button(format!("btn {said}"), said, act, Tone::Plain, Size::Sheet);
-            div().self_stretch().flex_row().child(div().flex_1()).child(cancel)
-        }))
 }
 
 /// A read's failure in words: `wait.could_not_read` with its reason.

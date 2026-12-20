@@ -17,6 +17,7 @@ pub mod conversation;
 pub mod decisions;
 pub mod done;
 pub mod eval_line;
+pub mod eval_page;
 pub mod eval_stages;
 pub mod eval_view;
 pub mod export;

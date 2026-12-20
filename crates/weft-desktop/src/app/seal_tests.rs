@@ -32,7 +32,7 @@ fn two_questions() -> Value {
 /// Open the Seal on health endpoint's work and answer its read of the
 /// questions with `questions`.
 fn open_seal(app: &mut WeftDesktopApp, wire: &mut Wire, questions: Value) {
-    app.dispatch(SheetAct::SealWork { project: weft(), unit: "ask_3".into() });
+    app.dispatch(SheetAct::Seal { project: weft(), eval: "evl_3".into() });
     // What was asked before it, the test's own, is passed over.
     let id = loop {
         match wire.call() {
@@ -139,7 +139,7 @@ fn confirm(disposition: &str, reason: Option<&str>) -> BarAct {
 #[test]
 fn the_seal_reads_its_evals_questions_once_and_waits_for_them() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.dispatch(SheetAct::SealWork { project: weft(), unit: "ask_3".into() });
+    app.dispatch(SheetAct::Seal { project: weft(), eval: "evl_3".into() });
     let (id, call) = wire.call();
     assert!(
         matches!(&call, Call::Read { what, unit, .. } if what == "questions" && unit == "evl_3")
@@ -243,7 +243,7 @@ fn the_review_shows_every_answer_in_its_colour_and_seal_sends_them_all() {
         "Your answers",
         "All 2 answered",
         "Asked before · not sure on 10 Nov",
-        "Records your decision and these answers. Nothing is typed.",
+        "Records your decision and these answers. Nothing is sent to its agent.",
         "Decision",
     ] {
         assert!(text.contains(said), "{said} in {text}");
@@ -334,7 +334,7 @@ fn a_seal_whose_eval_asked_nothing_goes_as_it_always_has() {
     let dom = app.render();
     assert!(dom.find_layer("Seal dialog").is_none());
     let bar = dom.find_layer("Seal disposition bar").expect("today's dialog").all_text();
-    for said in ["Seal this work?", "DECISION", "Nothing is typed."] {
+    for said in ["Seal this work?", "DECISION", "Nothing is sent to its agent."] {
         assert!(bar.contains(said), "{said} in {bar}");
     }
     assert!(!bar.contains("VERDICT"), "no verdict line: {bar}");
@@ -349,7 +349,7 @@ fn a_seal_whose_eval_asked_nothing_goes_as_it_always_has() {
 #[test]
 fn a_question_read_refused_leaves_the_seal_as_it_always_was_and_says_why() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.dispatch(SheetAct::SealWork { project: weft(), unit: "ask_3".into() });
+    app.dispatch(SheetAct::Seal { project: weft(), eval: "evl_3".into() });
     let (id, _) = wire.call();
     // While they are read, the Seal says so.
     let reading = app.render().find_layer("Seal disposition bar").unwrap().clone();

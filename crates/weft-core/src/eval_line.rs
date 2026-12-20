@@ -21,7 +21,7 @@ pub enum EvalLine {
     /// An Eval reads, since this time.
     Reading { eval: String, files: usize, since: i64 },
     /// What the last Eval found; nothing changed since.
-    Found { eval: String, faults: usize, unchecked: usize },
+    Found { eval: String, found: String },
     /// Files changed since the last Eval.
     More { eval: String, files: usize },
     /// The person stopped the last one at this time.
@@ -42,16 +42,12 @@ pub fn line(record: &Record, unit: &str, files: usize) -> EvalLine {
     if let Some(at) = at.filter(|_| files > 0) {
         return EvalLine::Stopped { at, files };
     }
-    let last = evals.find(|e| !e.voided).and_then(|e| Some((e.id.clone(), e.report?)));
+    let last = evals.find(|e| !e.voided).and_then(|e| Some((e.id.clone(), e.found()?)));
     match last {
         None if files > 0 => EvalLine::Check { files },
         None => EvalLine::Nothing,
         Some((eval, _)) if files > 0 => EvalLine::More { eval, files },
-        Some((eval, r)) => EvalLine::Found {
-            eval,
-            faults: r.faults + r.against_decisions + r.earlier_open,
-            unchecked: r.cannot_settle,
-        },
+        Some((eval, found)) => EvalLine::Found { eval, found },
     }
 }
 
@@ -92,7 +88,7 @@ impl EvalLine {
             EvalLine::Reading { files, since, .. } => {
                 format!("{} · {}", n("evline.reading", *files), clock(now - since))
             }
-            EvalLine::Found { faults, unchecked, .. } => found(*faults, *unchecked),
+            EvalLine::Found { found, .. } => found.clone(),
             EvalLine::More { files, .. } => n("evline.more", *files),
             EvalLine::Stopped { at, files } => {
                 let at = crate::turns::stamp(at + zone);
@@ -110,14 +106,6 @@ impl EvalLine {
             _ => self.said(agent, now, zone),
         }
     }
-}
-
-/// What an Eval found, in words: `5 to look at, 1 not checked`.
-pub fn found(faults: usize, unchecked: usize) -> String {
-    let say = |key: &str, n: usize| (n > 0).then(|| fill(key, &[("n", &n.to_string())]));
-    let parts = [say("evline.look", faults), say("evline.unchecked", unchecked)];
-    let parts: Vec<String> = parts.into_iter().flatten().collect();
-    if parts.is_empty() { word("report.nothing_found").into() } else { parts.join(", ") }
 }
 
 #[cfg(test)]
@@ -163,6 +151,10 @@ mod tests {
                             "cannot_settle": 1});
         events.push(completed("evl_1", 29, report));
         assert_eq!(said(&events, 0), "5 to look at, 1 not checked");
+        let mut listed = record(&events);
+        listed.evals[0].listed = Some((2, 0));
+        let now = line(&listed, "session:a", 0).said("claude", 0, 0);
+        assert_eq!(now, "2 to look at", "as its page lists it, once its record is read");
         assert_eq!(said(&events, 2), "2 files changed since the last");
         let now = line(&record(&events), "session:a", 2);
         assert_eq!((now.eval(), now.ready()), (Some("evl_1"), true));

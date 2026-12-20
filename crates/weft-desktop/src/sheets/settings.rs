@@ -98,7 +98,6 @@ pub(super) fn render(props: &SheetProps, tab: SettingsTab) -> Element {
     let body = match tab {
         SettingsTab::General => general(props),
         SettingsTab::Eval => eval(props),
-        SettingsTab::Rules => super::ringframe::render(props),
         SettingsTab::Apps => super::harnesses::render(props),
     };
     let title = SECTIONS.iter().find(|(t, ..)| *t == tab).map_or("", |(_, _, key)| word(key));
@@ -144,10 +143,9 @@ pub(super) fn render(props: &SheetProps, tab: SettingsTab) -> Element {
 }
 
 /// The sections, in their order: each by its name in a layer, and its word.
-const SECTIONS: [(SettingsTab, &str, &str); 4] = [
+const SECTIONS: [(SettingsTab, &str, &str); 3] = [
     (SettingsTab::General, "General", "settings.general"),
     (SettingsTab::Eval, "Eval", "settings.eval"),
-    (SettingsTab::Rules, "Rules", "settings.rules"),
     (SettingsTab::Apps, "Agent apps", "settings.apps"),
 ];
 

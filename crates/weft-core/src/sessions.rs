@@ -371,18 +371,12 @@ pub fn short(id: &str) -> &str {
     id.char_indices().nth(8).map_or(id, |(i, _)| &id[..i])
 }
 
-/// A time as the Mac reads it: `11:29`, or with its weekday in the week
-/// before yesterday, `Tue 17:48`, or its date before that, `2026-09-30`.
+/// A time as short as it can be: its time of day when it is of today, else
+/// with its day.
 pub fn when(at: i64, now: i64, offset: i64) -> String {
-    let local = at + offset;
-    let time = clock(local);
     match Group::of(at, now, offset) {
-        Group::Today | Group::Yesterday => time,
-        Group::Week => {
-            const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-            format!("{} {time}", DAYS[local_day(at, offset).rem_euclid(7) as usize])
-        }
-        Group::Earlier => crate::turns::stamp(local)[..10].to_string(),
+        Group::Today => clock(at + offset),
+        _ => day_time(at, now, offset),
     }
 }
 
@@ -761,9 +755,8 @@ mod tests {
         assert_eq!(Group::of(NOON + DAY, NOON, 0), Group::Today, "a clock that moved back");
         assert_eq!(when(NOON + 31 * MIN, NOON + 40 * MIN, 0), "12:31");
         assert_eq!(when(NOON + 31 * MIN, NOON + 40 * MIN, seven), "19:31");
-        assert_eq!(when(NOON - DAY, NOON, 0), "12:00");
-        assert_eq!(when(NOON - 2 * DAY, NOON, 0), "Tue 12:00");
-        assert_eq!(when(NOON - 9 * DAY, NOON, 0), "2026-09-29");
+        assert_eq!(when(NOON - DAY, NOON, 0), "Yesterday 12:00");
+        assert_eq!(when(NOON - 2 * DAY, NOON, 0), "Oct 6 12:00");
     }
 
     #[test]

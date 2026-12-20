@@ -39,7 +39,6 @@ fn field(app: &mut WeftDesktopApp, which: Focus) -> Option<&mut TextField> {
         Focus::Search => Some(&mut app.search),
         Focus::Message => Some(app.message_field()),
         Focus::Request(part) => app.request_field(part),
-        Focus::Ask => app.ask_draft_mut(),
         Focus::Setting => app.setting_field_mut(),
         Focus::SealWords => app.seal_words_mut(),
         Focus::TeamRow => Some(&mut app.team.row),
@@ -886,7 +885,6 @@ impl GpuiDesktopView {
             }
             Outcome::Send => match which {
                 Focus::Message => guard.app.dispatch(crate::action::PaneAct::SendMessage),
-                Focus::Ask => guard.app.dispatch(SheetAct::SubmitAsk),
                 Focus::Setting => guard.app.dispatch(SheetAct::CommitSetting),
                 Focus::SealWords => guard.app.dispatch(crate::action::BarAct::SealNext),
                 Focus::TeamRow => guard.app.dispatch(TeamAct::SendRow),
@@ -2536,7 +2534,7 @@ mod tests {
     #[test]
     fn typing_goes_into_the_message_row_shift_enter_adds_a_line_and_enter_sends() {
         windowed(|cx| {
-            let (_tmp, shared, cx) = opened(cx);
+            let (_tmp, shared, _view, _wire, cx) = opened_view(cx);
             cx.simulate_input("fix 日本");
             cx.simulate_keystrokes("shift-enter");
             cx.simulate_input("then test it");
@@ -2888,13 +2886,10 @@ mod tests {
             let sheets = vec![
                 ActiveSheet::Settings { tab: SettingsTab::General },
                 ActiveSheet::Settings { tab: SettingsTab::Eval },
-                ActiveSheet::Settings { tab: SettingsTab::Rules },
                 ActiveSheet::Settings { tab: SettingsTab::Apps },
                 ActiveSheet::ProjectSettings { project: p() },
-                ActiveSheet::Ask { project: p(), send_to: None, follow_up_unit: None },
                 ActiveSheet::Unit { project: p(), unit: "ask_4".into() },
                 ActiveSheet::WorkDetail { project: p(), unit: "ask_4".into() },
-                ActiveSheet::EvalDetail { project: p(), eval: "evl_2".into() },
                 ActiveSheet::EvalView { project: p(), eval: "evl_3".into(), at: Vec::new() },
                 ActiveSheet::SealDetail { project: p(), seal: "sel_4".into() },
                 ActiveSheet::SessionDetail { project: p(), session: "s1".into() },
@@ -2930,7 +2925,7 @@ mod tests {
     /// Settings take the pane's whole width, and the Rules preview keeps
     /// its picks, its count and Show inside its box.
     #[test]
-    fn settings_fill_the_pane_and_the_rules_preview_stays_in_its_box() {
+    fn settings_fill_the_pane() {
         use crate::action::SettingsTab;
         use crate::app::ActiveSheet;
         windowed(|cx| {
@@ -2938,18 +2933,7 @@ mod tests {
             {
                 let mut g = shared.lock().unwrap();
                 g.app.state.settings.advanced = true;
-                g.app.preview = ["agy".into(), "native_plan".into(), "implement".into()];
-                g.app.clients[0].read.insert(
-                    crate::daemon::Then::Preview { unit: "agy|native_plan|implement".into() },
-                    serde_json::json!({"text": "Rules:\n- a rule", "kept": 63}),
-                );
-                g.app.clients[0].read.insert(
-                    crate::daemon::Then::Rules { project: false },
-                    serde_json::json!({"domains": [], "catalogs": [
-                        {"catalog": "practices/software-development",
-                         "entries": [{"id": "r1", "text": "A rule.", "source": "shipped"}]}]}),
-                );
-                g.app.active_sheet = Some(ActiveSheet::Settings { tab: SettingsTab::Rules });
+                g.app.active_sheet = Some(ActiveSheet::Settings { tab: SettingsTab::Eval });
                 g.dirty = true;
             }
             // A wide window: the section takes the whole pane, less its padding.
@@ -2961,16 +2945,11 @@ mod tests {
             let at = |cx: &mut VisualTestContext, name: &'static str| {
                 cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} was not drawn"))
             };
-            let (body, section) = (at(cx, "sheet body"), at(cx, "settings section Rules"));
+            let (body, section) = (at(cx, "sheet body"), at(cx, "settings section Eval"));
             assert!(
                 section.size.width >= body.size.width - px(49.0),
                 "{section:?} takes {body:?}'s width"
             );
-            let preview = laid_out(cx, "preview");
-            for inside in ["preview kept", "show preview", "preview pick 2"] {
-                let b = laid_out(cx, inside);
-                assert!(b.right() <= preview.right(), "{inside} {b:?} inside {preview:?}");
-            }
         });
     }
 
@@ -2982,20 +2961,6 @@ mod tests {
     fn every_dialogs_scrolls_end_inside_a_short_window() {
         windowed(|cx| {
             let (_tmp, shared, _view, mut wire, cx) = opened_view(cx);
-            let findings: Vec<_> = (0..40)
-                .map(|n| {
-                    serde_json::json!({
-                        "kind": "data_bulk", "path": format!("data/set-{n}/"), "files": 900,
-                        "kinds_of_files": [["json", 900]],
-                        "fix": {"file": ".gitattributes",
-                                "line": format!("data/set-{n}/** linguist-generated=true")},
-                    })
-                })
-                .collect();
-            let reads = serde_json::json!({"reads": {
-                "since": "ask", "when": "2026-11-08T09:12:00Z", "commits": 52,
-                "files": 13_852, "skipped": {}, "large": false, "findings": findings,
-            }});
             let staged = |id: &str, what: &str, payload: Vec<u8>| crate::daemon::Staged {
                 id: id.into(),
                 pane: u32::MAX,
@@ -3009,16 +2974,6 @@ mod tests {
             type Open = Box<dyn Fn(&mut crate::app::WeftDesktopApp, &mut crate::app::tests::Wire)>;
             let dialogs: Vec<(&str, Open)> = vec![
                 ("Seal dialog", Box::new(crate::app::seal_tests::many_questions)),
-                (
-                    "findings",
-                    Box::new(move |app, _| {
-                        app.clients[0].waiting = vec![staged(
-                            "p1",
-                            "Eval this work?",
-                            serde_json::to_vec(&reads).unwrap(),
-                        )]
-                    }),
-                ),
                 (
                     "payload",
                     Box::new(move |app, _| {
@@ -3065,53 +3020,6 @@ mod tests {
         for c in &el.children {
             scrolls_in(c, names);
         }
-    }
-
-    /// A finding with a very long path and line, in the Eval dialog of a
-    /// 960-px window: its words and its line end inside its box, and its
-    /// button stays whole within it.
-    #[test]
-    fn a_long_finding_stays_inside_the_eval_dialog() {
-        windowed(|cx| {
-            let (_tmp, shared, cx) = opened(cx);
-            let long = format!("{}/", "a-folder-with-a-long-name".repeat(20));
-            {
-                let mut g = shared.lock().unwrap();
-                let finding = serde_json::json!({
-                    "kind": "data_bulk", "path": long, "files": 13_708,
-                    "kinds_of_files": [["json", 13_708]],
-                    "fix": {"file": ".gitattributes",
-                            "line": format!("{long}** linguist-generated=true")},
-                });
-                let reads = serde_json::json!({"reads": {
-                    "since": "ask", "when": "2026-11-08T09:12:00Z", "commits": 52,
-                    "files": 13_852, "skipped": {}, "large": false, "findings": [finding],
-                }});
-                g.app.clients[0].waiting.push(crate::daemon::Staged {
-                    id: "p1".into(),
-                    pane: u32::MAX,
-                    what: "Eval this work?".into(),
-                    why: String::new(),
-                    payload: serde_json::to_vec(&reads).unwrap(),
-                    go: None,
-                });
-                g.dirty = true;
-            }
-            cx.simulate_resize(size(px(960.0), px(640.0)));
-            for _ in 0..2 {
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
-            }
-            let mut at = |name: &'static str| {
-                cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} was not drawn"))
-            };
-            let (list, said, button) =
-                (at("findings"), at("finding said"), at("btn Mark as generated"));
-            assert!(list.right() <= px(960.0), "{list:?} inside the window");
-            assert!(said.right() <= button.left(), "{said:?} ends before {button:?}");
-            assert!(button.right() <= list.right(), "{button:?} inside {list:?}");
-            assert!(button.size.width > px(100.0), "the button whole: {button:?}");
-        });
     }
 
     /// The Seal's review with answers longer than their column: each wraps

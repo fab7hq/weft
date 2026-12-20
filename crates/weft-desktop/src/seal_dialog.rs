@@ -13,8 +13,31 @@ use crate::action::{BarAct, Focus};
 use crate::app::SealAsking;
 use crate::daemon::ProjectClient;
 use crate::gpui::{Element, div, input_el, palette, rich, span};
+use crate::icons::Icon;
+
+/// The work an Eval read, as its Seal names it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Sealed {
+    pub title: String,
+    /// `claude’s work to 11:24 · 3 files`.
+    pub scope: String,
+    pub agent: String,
+}
+
+impl Sealed {
+    /// The title and how far it was read, in one line.
+    pub fn line(&self) -> String {
+        let parts = [self.title.as_str(), self.scope.as_str()];
+        parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
+    }
+
+    pub fn agent(&self) -> &str {
+        if self.agent.is_empty() { word("dialog.seal.agent") } else { &self.agent }
+    }
+}
 
 pub struct SealProps<'a> {
+    pub of: &'a Sealed,
     pub client: Option<&'a ProjectClient>,
     pub project: &'a Path,
     pub eval: &'a str,
@@ -25,8 +48,6 @@ pub struct SealProps<'a> {
     pub words: &'a str,
     /// The own-words field is open: picked, or with words in it.
     pub words_open: bool,
-    /// What Weft reads of the setup of the harness the Seal goes to.
-    pub warning: Option<&'a str>,
 }
 
 /// A tone's colours: its fill, its text on a tinted ground, and that ground.
@@ -74,15 +95,8 @@ pub fn render(props: &SealProps) -> Element {
         .child(div().self_stretch().flex_row().justify_center().pad(0, 16).child(col))
 }
 
-/// `Seal fix login`, what it counts, Cancel, and the thin line of progress.
+/// `Seal fix login`, what it counts, its close, and the thin line of progress.
 fn head(props: &SealProps, counted: String, done: u32, width: u32) -> Vec<Element> {
-    let client = props.client;
-    let title = client
-        .and_then(|c| {
-            let unit = c.work.of_eval(props.eval)?;
-            c.units.iter().find(|u| u.ask_id == unit.root).map(|u| u.title.clone())
-        })
-        .unwrap_or_default();
     vec![
         div()
             .layer("seal head")
@@ -99,12 +113,15 @@ fn head(props: &SealProps, counted: String, done: u32, width: u32) -> Vec<Elemen
                     .style("white-space", "nowrap")
                     .style("overflow", "hidden")
                     .style("text-overflow", "ellipsis")
-                    .text(fill("seal.q.title", &[("title", &title)])),
+                    .text(fill("seal.q.title", &[("title", &props.of.line())])),
             )
             .child(div().w(24).shrink_0())
             .child(span(counted).shrink_0())
             .child(div().w(24).shrink_0())
-            .child(span(word("act.cancel")).layer("btn Cancel").on_click(BarAct::Cancel)),
+            .child(
+                crate::ui::icon_only("btn Cancel", Icon::Close, word("seal.q.close"))
+                    .on_click(BarAct::Cancel),
+            ),
         gap(12),
         div()
             .layer("progress")
@@ -359,13 +376,12 @@ fn review(props: &SealProps, a: &Answering) -> Element {
                     .gap(12)
                     .child(pill)
                     .child(
-                        span(word("seal.q.change"))
-                            .shrink_0()
-                            .layer(format!("btn Change {i}"))
-                            .on_click(BarAct::SealChange(i))
-                            .font_size(14)
-                            .color(palette::MUTED)
-                            .pad(2, 0),
+                        crate::ui::icon_only(
+                            format!("btn Change {i}"),
+                            Icon::Edit,
+                            word("seal.q.change"),
+                        )
+                        .on_click(BarAct::SealChange(i)),
                     ),
             )
     });
@@ -374,7 +390,7 @@ fn review(props: &SealProps, a: &Answering) -> Element {
     let label =
         |key: &str| div().w(72).shrink_0().font_size(14).color(palette::MUTED).text(word(key));
     let reasons = reason_chips(props.project, props.eval, selected, reason);
-    let records = word("seal.q.records").to_string();
+    let records = fill("seal.q.records", &[("agent", props.of.agent())]);
     let seal = div()
         .layer("btn Seal")
         .shrink_0()
@@ -459,12 +475,6 @@ fn review(props: &SealProps, a: &Answering) -> Element {
                         .color(palette::DIM),
                 )
         }))
-        .children(
-            props
-                .warning
-                .is_some()
-                .then(|| div().pad(10, 0).font_size(14).color(palette::DIM).text(records.clone())),
-        )
         .child(gap(28))
         .child(
             div()
@@ -481,10 +491,7 @@ fn review(props: &SealProps, a: &Answering) -> Element {
                         .color(palette::MUTED),
                 )
                 .child(div().flex_1())
-                .child(match props.warning {
-                    Some(w) => crate::bottom_bar::warned(w),
-                    None => span(records).font_size(14).color(palette::DIM),
-                })
+                .child(span(records).font_size(14).color(palette::DIM))
                 .children(seal),
         )
 }

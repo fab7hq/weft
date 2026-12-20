@@ -76,24 +76,6 @@ pub fn asking(harness: &str, how: &Handoff, trimmed: &[String]) -> Asking {
     Asking { what: crate::words::fill("dialog.ask.title", &named), why }
 }
 
-/// Evaluating a unit of work: the dialog names the work, by its first Ask's
-/// title and how many Asks it holds, and the harness that checks it.
-pub fn evaluating(title: &str, asks: usize, judges: &str) -> Asking {
-    use crate::words::{fill, word};
-    let work = match asks {
-        1 => fill("dialog.eval.work_one", &[("title", title)]),
-        n => fill("dialog.eval.work", &[("title", title), ("n", &n.to_string())]),
-    };
-    Asking {
-        what: word("dialog.eval.title").into(),
-        why: vec![
-            work,
-            fill("dialog.eval.judges", &[("harness", judges)]),
-            word("dialog.eval.nothing_typed").into(),
-        ],
-    }
-}
-
 /// Stopping a running Eval: its judges stop, and it is voided.
 pub fn stopping(title: &str) -> Asking {
     use crate::words::{fill, word};
@@ -363,8 +345,6 @@ pub struct UnitDetail {
     pub eval: Option<Why>,
     /// `None` when Seal can run on it, else why not.
     pub seal: Option<Why>,
-    /// What it offers now it is sealed, each with its own dialog.
-    pub offers: Vec<crate::after_seal::Offer>,
 }
 
 /// A unit's Details. `judges` reads an Eval's record, when there is one;
@@ -456,14 +436,6 @@ pub fn unit_detail(
         follows: u.follows.clone(),
         eval: why.0,
         seal: why.1,
-        offers: match &u.status {
-            crate::work::Status::Sealed { decision } => {
-                let base = root.and_then(|r| r.base_commit.as_deref());
-                let base = base.is_some_and(crate::after_seal::is_commit_id);
-                crate::after_seal::offers(decision, base).to_vec()
-            }
-            _ => Vec::new(),
-        },
     }
 }
 
@@ -922,7 +894,6 @@ mod tests {
             ]
         );
         assert_eq!(d.follows, "evl_3");
-        assert!(d.offers.is_empty(), "open work offers nothing");
         let readme = work.of_ask("ask_r").unwrap();
         let d = unit_detail(readme, &units, &work.record, &|_| None, (None, None), 0);
         assert_eq!(d.aside, "1 Ask · claude · since 11:01");
@@ -936,7 +907,6 @@ mod tests {
                 aside: "11:40 · by you".into()
             })
         );
-        assert!(d.offers.is_empty(), "accepted work offers nothing");
         let v = serde_json::to_value(&d).unwrap();
         assert_eq!(v["steps"][1]["step"], "eval");
         assert_eq!(v["status"], json!({"state": "sealed", "decision": "accepted"}));

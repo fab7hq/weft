@@ -43,6 +43,10 @@ pub struct Eval {
     /// When it was withdrawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voided_at: Option<String>,
+    /// How many things its page has to look at, and how many it has that no
+    /// reading could tell, once its record has been read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -69,6 +73,27 @@ impl Of {
 impl Eval {
     pub fn completed(&self) -> bool {
         self.report.is_some()
+    }
+
+    /// What it found, in words, once completed: `5 to look at, 1 not checked`.
+    /// As its page lists it, else as its report counts it.
+    pub fn found(&self) -> Option<String> {
+        let r = self.report?;
+        let (look, unchecked) = self
+            .listed
+            .unwrap_or((r.faults + r.against_decisions + r.earlier_open, r.cannot_settle));
+        let say = |key: &str, n: usize| {
+            (n > 0).then(|| crate::words::fill(key, &[("n", &n.to_string())]))
+        };
+        let parts: Vec<String> = [say("evline.look", look), say("evline.unchecked", unchecked)]
+            .into_iter()
+            .flatten()
+            .collect();
+        Some(if parts.is_empty() {
+            crate::words::word("report.nothing_found").into()
+        } else {
+            parts.join(", ")
+        })
     }
 }
 
@@ -140,6 +165,7 @@ pub fn record(events: &[Value]) -> Record {
                 of: Of::read(data),
                 files: data["files"].as_u64().unwrap_or(0) as usize,
                 voided_at: None,
+                listed: None,
                 id,
             }),
             "eval.completed" => {
@@ -159,6 +185,7 @@ pub fn record(events: &[Value]) -> Record {
                         of: Of::read(data),
                         files: 0,
                         voided_at: None,
+                        listed: None,
                     });
                 }
                 let Some(v) = out.evals.iter_mut().find(|v| v.id == id) else { continue };

@@ -1083,7 +1083,7 @@ impl Session {
 
     /// Queue a message and hand it over, also during a turn. One for a session
     /// that takes none now is in its inbox; one that does not run has none.
-    fn prompt(&mut self, at: usize, pane: u32, text: String, team: bool) -> Answer {
+    pub(super) fn prompt(&mut self, at: usize, pane: u32, text: String, team: bool) -> Answer {
         let Some(id) = new_id() else {
             return no("failed", "the system gave no randomness for the message's id");
         };
@@ -1563,6 +1563,21 @@ echo "headless ends" >> log
             self.until("headless", Some(false));
         }
 
+        /// A session that was asked for a file, as its app keeps it, and made
+        /// it: its unit.
+        fn asked_and_made(&mut self) -> String {
+            let kept = self.dir.path().join("sessions/p/s1");
+            std::fs::create_dir_all(&kept).unwrap();
+            let said = json!({"timestamp": "2026-01-01T00:00:00Z", "params": {"update":
+                {"sessionUpdate": "user_message_chunk",
+                 "content": {"text": "Add made.txt, please."}}}});
+            std::fs::write(kept.join("updates.jsonl"), format!("{said}\n")).unwrap();
+            self.start(None);
+            self.until("headless", Some(false));
+            self.edit();
+            format!("session:{}", self.review()["unit"].as_str().unwrap())
+        }
+
         /// Its Eval line, once it is as `is` says.
         fn line(&mut self, is: impl Fn(&Value) -> bool) -> Value {
             while !is(&self.state["eval"]) {
@@ -1585,8 +1600,17 @@ echo "headless ends" >> log
         }
 
         fn on_eval(&mut self, act: &str, eval: &str) -> Result<Value, String> {
-            let (act, eval) = (act.into(), Some(eval.into()));
-            let (unit, pane, text, start, draft) = (None, None, None, None, None);
+            self.on_eval_with(act, eval, None)
+        }
+
+        fn on_eval_with(
+            &mut self,
+            act: &str,
+            eval: &str,
+            text: Option<&str>,
+        ) -> Result<Value, String> {
+            let (act, eval, text) = (act.into(), Some(eval.into()), text.map(String::from));
+            let (unit, pane, start, draft) = (None, None, None, None);
             self.call(Call::Act { act, unit, pane, text, eval, start, draft })
         }
 
@@ -1619,16 +1643,7 @@ echo "headless ends" >> log
         crate::ringframe::tests::fixture_home();
         let mut b = Bench::new(true);
         b.git();
-        // What the app keeps of the session.
-        let kept = b.dir.path().join("sessions/p/s1");
-        std::fs::create_dir_all(&kept).unwrap();
-        let said = json!({"timestamp": "2026-01-01T00:00:00Z", "params": {"update":
-            {"sessionUpdate": "user_message_chunk", "content": {"text": "Add made.txt, please."}}}});
-        std::fs::write(kept.join("updates.jsonl"), format!("{said}\n")).unwrap();
-        b.start(None);
-        b.until("headless", Some(false));
-        b.edit();
-        let unit = format!("session:{}", b.review()["unit"].as_str().unwrap());
+        let unit = b.asked_and_made();
         assert_eq!(b.eval("session:other", "q1"), Err("no_unit".into()));
         assert_eq!(b.line(|l| l["is"] == "check"), json!({"is": "check", "files": 1}));
         assert_eq!(b.state["unit"], json!(unit));
@@ -1664,6 +1679,34 @@ echo "headless ends" >> log
         assert_eq!(stopped["review"]["completed"]["eval_id"], json!(eval), "it moved no start");
         assert_eq!(b.on_eval("stop", &again), Err("not_running".into()));
         assert_eq!(b.line(|l| l["is"] == "stopped")["files"], json!(1));
+    }
+
+    #[test]
+    fn rejected_work_can_be_put_back_by_the_session_that_did_it() {
+        crate::ringframe::tests::fixture_home();
+        let mut b = Bench::new(true);
+        b.git();
+        let unit = b.asked_and_made();
+        let eval = b.eval(&unit, "q1").unwrap();
+        b.readers_answer();
+        let commits = |b: &mut Bench| {
+            let (what, unit) = ("commits".into(), eval.clone());
+            let (pane, lines, before, after, q) = (None, None, None, None, None);
+            b.call(Call::Read { what, unit, pane, lines, before, after, q })
+        };
+        assert_eq!(commits(&mut b), Err("not_offered".into()), "nothing is decided yet");
+        assert_eq!(b.on_eval("undo", &eval), Err("not_offered".into()));
+        b.on_eval_with("seal", &eval, Some("rejected")).unwrap();
+
+        let offered = commits(&mut b).unwrap();
+        let start = offered["commits"][0].clone();
+        assert_eq!((&start["start"], offered["commits"][1].is_null()), (&json!(true), true));
+        assert_eq!(b.on_eval_with("undo", &eval, Some("HEAD")), Err("no_commit".into()));
+        b.on_eval("undo", &eval).unwrap();
+        let asked = format!("at commit {}.", start["id"].as_str().unwrap());
+        while !b.said.iter().any(|s| s["prompt"].as_str().is_some_and(|p| p.contains(&asked))) {
+            b.next();
+        }
     }
 
     #[test]

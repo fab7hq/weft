@@ -31,22 +31,10 @@ pub(super) fn render(props: &SheetProps, project: &Path) -> Element {
     let mut rows: Vec<Element> = shown_here.iter().map(|e| row(props, project, e)).collect();
     rows.extend(ringframe_rows(props, project));
     let mut body = sheet_body();
-    // RingFrame's rows still read: they breathe, or say why they could not be.
     let client = props.client(project);
-    let rules = [true, false].map(|mine| crate::daemon::Then::Rules { project: mine });
-    let mut loading = false;
-    if let Some(c) = client.filter(|c| rules.iter().any(|t| !c.read.contains_key(t))) {
-        if rules.iter().any(|t| c.owes(t)) {
-            loading = true;
-            body = body.child(crate::waiting::loading(&[460, 540, 380]));
-        } else if let Some((t, why)) = rules.iter().find_map(|t| Some((t, c.refused.get(t)?))) {
-            body = body.child(super::ringframe::unanswered(Some(why), t.clone()));
-        }
-    }
-    // Still read, it may yet differ: it says nothing differs only once it knows.
     if !rows.is_empty() {
         body = body.child(row_list(rows));
-    } else if !loading {
+    } else {
         body =
             body.child(note(fill("desktop.project.none", &[("project", &name)]), palette::MUTED));
     }
@@ -60,13 +48,9 @@ pub(super) fn render(props: &SheetProps, project: &Path) -> Element {
     );
     if adding {
         let mut list = div().layer("choices add").self_stretch().flex_col().border(palette::LINE);
-        let addable = all
-            .iter()
-            .filter(|e| now(props, Some(project), e.key).is_null())
-            .map(|e| {
-                (e.name.clone(), e.label.clone(), e.key.iter().map(|k| k.to_string()).collect())
-            })
-            .chain(ringframe_addable(props, project).into_iter().map(|(l, k)| (l.clone(), l, k)));
+        let addable = all.iter().filter(|e| now(props, Some(project), e.key).is_null()).map(|e| {
+            (e.name.clone(), e.label.clone(), e.key.iter().map(|k| k.to_string()).collect())
+        });
         for (name, label, key) in addable {
             list = list.child(
                 div()
@@ -158,73 +142,12 @@ fn row(props: &SheetProps, project: &Path, e: &Entry) -> Element {
         .children(choices(props, Some(project), e))
 }
 
-/// RingFrame as this project changes it: the core rules per phase, each rule,
-/// what judges must not do; each beside every project's, with Reset. A rule or
-/// the cap whose choices were opened to add it is shown too.
-pub(super) fn ringframe_rows(props: &SheetProps, project: &Path) -> Vec<Element> {
-    use crate::daemon::Then;
-    use serde_json::json;
-    const BASE: &str = "practices/software-development";
-    let read =
-        |mine: bool| props.client(project).and_then(|c| c.read.get(&Then::Rules { project: mine }));
-    let base_of = |v: Option<&Value>| {
-        v.and_then(|r| r["catalogs"].as_array())
-            .and_then(|cs| cs.iter().find(|c| c["catalog"] == BASE))
-            .cloned()
-            .unwrap_or(Value::Null)
-    };
-    let (here, every) = (base_of(read(true)), base_of(read(false)));
+/// What judges must not do, as this project sets it, beside every project's,
+/// with Reset.
+fn ringframe_rows(props: &SheetProps, project: &Path) -> Vec<Element> {
     let mine = now(props, Some(project), &["ringframe"]);
     let key = |parts: &[&str]| parts.iter().map(|p| p.to_string()).collect::<Vec<_>>();
     let mut rows = Vec::new();
-
-    let set_here: Vec<String> = mine["deltas"][BASE]["entries"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e["id"].as_str().map(str::to_string))
-        .collect();
-    for e in here["entries"].as_array().into_iter().flatten() {
-        let id = e["id"].as_str().unwrap_or_default();
-        let entry_key = key(&["ringframe", "deltas", BASE, "entries", id]);
-        if !set_here.iter().any(|s| s == id) && props.choice != Some(entry_key.join(".").as_str()) {
-            continue;
-        }
-        let said = |e: &Value| {
-            let on = if e["enabled"] == false { "off" } else { "on" };
-            format!("{}, {on}", e["tier"].as_str().unwrap_or("core"))
-        };
-        let theirs = every["entries"]
-            .as_array()
-            .and_then(|es| es.iter().find(|x| x["id"] == id))
-            .map_or_else(|| said(e), said);
-        let options =
-            [("core", true), ("core", false), ("situational", true), ("situational", false)]
-                .iter()
-                .map(|(tier, on)| {
-                    let title = format!("{tier}, {}", if *on { "on" } else { "off" });
-                    let value = Some(json!({"tier": tier, "enabled": on}));
-                    (
-                        title,
-                        SheetAct::Choose {
-                            project: Some(project.to_path_buf()),
-                            key: entry_key.clone(),
-                            value,
-                        },
-                    )
-                })
-                .collect();
-        let label = format!("RingFrame · {}", e["label"].as_str().unwrap_or(id));
-        rows.push(ring_row(
-            props,
-            &format!("ringframe.{id}"),
-            label,
-            theirs,
-            said(e),
-            (entry_key, project),
-            options,
-        ));
-    }
     if let Some(deny) = mine["eval"]["deny"].as_array() {
         let n = deny.len().to_string();
         rows.push(ring_row(
@@ -238,39 +161,6 @@ pub(super) fn ringframe_rows(props: &SheetProps, project: &Path) -> Vec<Element>
         ));
     }
     rows
-}
-
-/// What can be added here from RingFrame: each rule not set.
-pub(super) fn ringframe_addable(props: &SheetProps, project: &Path) -> Vec<(String, Vec<String>)> {
-    use crate::daemon::Then;
-    const BASE: &str = "practices/software-development";
-    let mine = now(props, Some(project), &["ringframe"]);
-    let mut out = Vec::new();
-    let rules = props.client(project).and_then(|c| c.read.get(&Then::Rules { project: true }));
-    let set: Vec<&str> = mine["deltas"][BASE]["entries"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e["id"].as_str())
-        .collect();
-    for c in rules
-        .and_then(|r| r["catalogs"].as_array())
-        .into_iter()
-        .flatten()
-        .filter(|c| c["catalog"] == BASE)
-    {
-        for e in c["entries"].as_array().into_iter().flatten() {
-            let id = e["id"].as_str().unwrap_or_default();
-            if !set.contains(&id) {
-                let label = format!("RingFrame · {}", e["label"].as_str().unwrap_or(id));
-                out.push((
-                    label,
-                    ["ringframe", "deltas", BASE, "entries", id].map(String::from).to_vec(),
-                ));
-            }
-        }
-    }
-    out
 }
 
 /// A RingFrame row of the project's: its value, every project's beside it,

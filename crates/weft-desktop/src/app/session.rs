@@ -10,7 +10,10 @@ use weft_proto::SessionVerb;
 use super::WeftDesktopApp;
 use crate::action::{Focus, FootMenu, SessionAct, SheetAct};
 use crate::daemon::Then;
+use crate::gpui::Element;
+use crate::panes_view::{file_list, render_message_row};
 use crate::request::{Answering, Need};
+use crate::session_view::{Foot, render_foot};
 use crate::text_field::TextField;
 use crate::tree_view::now_millis;
 
@@ -34,7 +37,7 @@ impl WeftDesktopApp {
     /// Where the keyboard rests: the message field of the agent in front, or
     /// its terminal where that is what shows.
     pub(super) fn rest(&self) -> Focus {
-        let shown = self.active_sheet.is_none();
+        let shown = self.active_sheet.is_none() || self.eval_in_front().is_some();
         match self.front_agent() {
             Some((_, s)) if shown && matches!(s.runs, Runs::Starting | Runs::Headless) => {
                 if s.signed_out { Focus::Terminal } else { Focus::Message }
@@ -67,6 +70,37 @@ impl WeftDesktopApp {
         if resting {
             self.focus = self.rest();
         }
+    }
+
+    /// What sits under the agent in front: its Eval line and message field,
+    /// its own terminal, or Resume.
+    pub(super) fn foot(&self) -> Option<Element> {
+        let tab = self.active_tab()?;
+        let c = self.client(&tab.project)?;
+        let view = c.view(tab.pane)?;
+        let typing = self.focus == Focus::Message;
+        let files = self.file_matches().map(|(found, chosen)| file_list(&found, chosen));
+        let Some(session) = &view.session else {
+            let row =
+                || render_message_row(&c.name, &view.harness, self.message_text(), typing, files);
+            return view.running.then(row);
+        };
+        render_foot(Foot {
+            project: &c.root,
+            name: &c.name,
+            session,
+            connected: c.is_connected(),
+            draft: self.message_text(),
+            typing,
+            files,
+            menu: self.foot_menu,
+            width: self.panes_width(),
+            split: self.state.panes.groups.len() > 1,
+            on: self.eval_in_front(),
+            opening: c.opens_eval(session.unit.as_deref()),
+            now: now_millis(),
+            zone: c.zone,
+        })
     }
 
     fn front_talk(&mut self) -> Option<&mut Talk> {
@@ -151,7 +185,12 @@ impl WeftDesktopApp {
             },
             SessionAct::Resume => SessionVerb::Resume,
             SessionAct::End => SessionVerb::End,
-            SessionAct::Eval => return,
+            SessionAct::Eval => {
+                if let Some(unit) = s.unit {
+                    self.ask_eval(project, unit);
+                }
+                return;
+            }
             SessionAct::StopEval(eval) => {
                 return self.sheet_act(SheetAct::StopEval { project, eval });
             }
@@ -175,14 +214,14 @@ impl WeftDesktopApp {
     fn session_verb(&mut self, project: &Path, pane: u32, verb: SessionVerb) {
         let sent = self.client_mut(project).map(|c| c.session_act(pane, verb));
         if let Some(Err(e)) = sent {
-            self.why_not(e.to_string());
+            self.fail(e.to_string());
         }
     }
 
     fn ask_of(&mut self, project: &Path, call: weft_proto::Call, then: Then) {
         let sent = self.client_mut(project).map(|c| c.tell(call, then));
         if let Some(Err(e)) = sent {
-            self.why_not(e.to_string());
+            self.fail(e.to_string());
         }
     }
 
@@ -221,7 +260,7 @@ impl WeftDesktopApp {
         let sent =
             self.client_mut(project).map(|c| c.tell(call, Then::Said { pane, text: text.clone() }));
         if let Some(Err(e)) = sent {
-            self.why_not(e.to_string());
+            self.fail(e.to_string());
             self.back_in_field(project, pane, &text);
         }
     }

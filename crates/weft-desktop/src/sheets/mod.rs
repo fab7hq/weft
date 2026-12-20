@@ -4,7 +4,6 @@
 //! one; the Ask docked under the panes; the panel beside a pane making a
 //! team; and the `☰` menu.
 
-pub(crate) mod ask;
 mod coach;
 mod eval;
 mod harnesses;
@@ -15,7 +14,6 @@ mod project;
 mod remote;
 mod ringframe;
 mod seal;
-pub mod send_to;
 mod session;
 mod settings;
 mod team;
@@ -34,7 +32,6 @@ use crate::tree_view::Listed;
 
 pub use making::render_making;
 pub use menu::{MenuProps, render_menu_popover};
-pub use ringframe::BASE as BASE_PRACTICE;
 pub use updates::behind;
 
 pub struct SheetProps<'a> {
@@ -50,23 +47,8 @@ pub struct SheetProps<'a> {
     pub not_ready: &'a dyn Fn(&str) -> Option<&'static str>,
     pub harnesses: &'a Harnesses,
     pub bottom_bar: &'a BottomBarState,
-    /// What the open Ask's field holds.
-    pub ask_draft: &'a str,
-    /// What the open Ask's sheet offers, and what the person picked of it.
-    pub ask_sheet: Option<&'a serde_json::Value>,
-    pub ask_choices: &'a ask::AskChoices,
-    /// The words the open Ask's sheet was made for.
-    pub ask_sheet_for: Option<&'a str>,
-    /// Why RingFrame would not read the open Ask's sheet.
-    pub ask_refused: Option<&'a str>,
-    /// What the open Ask's sheet offers is still being read.
-    pub ask_reading: bool,
-    /// What Weft reads of the setup of the harness SEND TO picks.
-    pub ask_warning: Option<&'a str>,
     /// The tunnel picked in Remote, not yet used.
     pub remote_pick: Option<&'a str>,
-    /// The open Ask's SEND TO.
-    pub send_to: Option<&'a send_to::SendTo>,
     /// The Details this one was opened from, by name.
     pub back: Option<&'a str>,
     /// The setting whose choices are open, by its dotted key, or `add`.
@@ -74,21 +56,12 @@ pub struct SheetProps<'a> {
     /// The setting being typed, and its text.
     pub setting_editing: Option<&'a (Option<std::path::PathBuf>, Vec<String>)>,
     pub setting_text: &'a str,
-    /// The RingFrame preview's `<host>|<route>|<task>`.
-    pub preview: &'a str,
     /// The agent app open in Settings › Agent apps (empty: none).
     pub harness: &'a str,
-    /// The practice whose rules Settings › Rules shows, by catalog.
-    pub practice_shown: Option<&'a str>,
     /// Keep finished sessions shows Custom, whatever the days.
     pub keep_custom: bool,
     /// Advanced settings is on: every section shows its expert controls.
     pub advanced: bool,
-    /// The practices whose every rule Settings › Rules shows, not the
-    /// first few, by catalog.
-    pub all_rules: &'a std::collections::HashSet<String>,
-    /// The preview's text shown, not only what it keeps.
-    pub preview_shown: bool,
     /// What Weft and the person's devices call this machine.
     pub machine: &'a str,
     /// What Updates is running, by its row, and since when.
@@ -101,6 +74,9 @@ pub struct SheetProps<'a> {
     pub machine_jobs: Vec<&'a crate::waiting::Progress>,
     /// What a team's screens hold besides the daemon's view.
     pub team: &'a crate::team_edit::TeamUi,
+    /// What stands over an Eval's page, and the foot of its session under it.
+    pub eval_head: Option<&'a weft_core::eval_page::Head>,
+    pub foot: Option<Element>,
 }
 
 impl SheetProps<'_> {
@@ -132,7 +108,6 @@ pub fn render_sheet(props: &SheetProps) -> Element {
     let leads_back = matches!(
         props.sheet,
         ActiveSheet::WorkDetail { .. }
-            | ActiveSheet::EvalDetail { .. }
             | ActiveSheet::SealDetail { .. }
             | ActiveSheet::SessionDetail { .. }
     );
@@ -159,10 +134,8 @@ pub fn render_sheet(props: &SheetProps) -> Element {
 
 fn sheet_of(props: &SheetProps) -> Element {
     match props.sheet {
-        ActiveSheet::Ask { follow_up_unit, .. } => ask::render(props, follow_up_unit.as_deref()),
         ActiveSheet::Unit { project, unit } => unit::render(props, project, unit),
         ActiveSheet::WorkDetail { project, unit } => work::render(props, project, unit),
-        ActiveSheet::EvalDetail { project, eval } => eval::render_detail(props, project, eval),
         ActiveSheet::EvalView { project, eval, at } => eval::render_view(props, project, eval, at),
         ActiveSheet::SealDetail { project, seal } => seal::render(props, project, seal),
         ActiveSheet::SessionDetail { project, session } => session::render(props, project, session),

@@ -89,15 +89,6 @@ impl WeftDesktopApp {
         out
     }
 
-    /// Mark all as read: every open project's waits and team notices.
-    pub(super) fn read_all_notices(&mut self) {
-        for c in &mut self.clients {
-            if let Err(e) = c.act("notice.read_all", None, None, None, None, None) {
-                self.bottom_bar = super::BottomBarState::WhyNot { sentence: e.to_string() };
-            }
-        }
-    }
-
     /// A notification opened: read, if it was not, and what it is about in
     /// front: an agent's pane, or its team's page at the notice.
     pub(super) fn open_notice_of(&mut self, about: Notified) {
