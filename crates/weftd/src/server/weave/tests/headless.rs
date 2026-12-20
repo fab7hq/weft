@@ -314,12 +314,16 @@ fn a_step_kept_from_an_earlier_weft_still_waits_on_its_team() {
     std::fs::write(&kept, state.to_string()).unwrap();
     let inboxes = d.dir.path().join("weft/inboxes");
     std::fs::create_dir_all(&inboxes).unwrap();
-    let message = json!({"id": step, "text": "Reply OK.", "at": 1, "state": "handed"});
-    let kept = json!({"project": d.root, "harness": "grok", "folder": d.root, "session": "s9",
-        "messages": [message]});
-    std::fs::write(inboxes.join("a.json"), kept.to_string()).unwrap();
+    for (id, session) in [(step, "s9"), ("6f1c2b7e-0000-4000-8000-000000000002", "s8")] {
+        let message =
+            json!({"id": id, "text": "Reply OK.", "at": 1, "state": "handed", "team": true});
+        let kept = json!({"project": d.root, "harness": "grok", "folder": d.root,
+            "session": session, "messages": [message]});
+        std::fs::write(inboxes.join(format!("{session}.json")), kept.to_string()).unwrap();
+    }
 
-    d.open();
+    // The other was its last lead's mail, which the next lead is told again.
+    assert_eq!(d.open()["sessions"].as_array().unwrap().len(), 1);
     d.start_demo();
     let held = d.step_is("unconfirmed");
     assert_eq!(d.cards("unconfirmed").len(), 1);

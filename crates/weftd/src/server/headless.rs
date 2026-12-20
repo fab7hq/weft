@@ -420,10 +420,17 @@ impl Session {
     pub(super) fn read_inboxes(&mut self, at: usize) {
         let dir = Self::inboxes(&self.config);
         let project = &mut self.projects[at];
+        let steps = super::weave::kept_steps(&project.root);
         for file in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
             let text = std::fs::read_to_string(&file).unwrap_or_default();
-            let Ok(kept) = serde_json::from_str::<Kept>(&text) else { continue };
+            let Ok(mut kept) = serde_json::from_str::<Kept>(&text) else { continue };
             if kept.project != project.root || project.harnesses.find(&kept.harness).is_none() {
+                continue;
+            }
+            // A team's next lead is told its mail again: only steps wait here.
+            kept.messages.0.retain(|m| !m.team || steps.contains(&m.id));
+            if kept.messages.0.is_empty() {
+                let _ = std::fs::remove_file(&file);
                 continue;
             }
             let pane = project.next_pane;

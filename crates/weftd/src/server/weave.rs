@@ -5037,6 +5037,18 @@ fn kept_wakes(root: &Path, name: &str) -> Vec<Timed> {
         .collect()
 }
 
+/// The steps of every team of the project, as each team keeps them.
+pub(super) fn kept_steps(root: &Path) -> std::collections::HashSet<String> {
+    let teams = std::fs::read_dir(root.join(".fab7/weft/weave")).into_iter().flatten().flatten();
+    let states = teams.filter_map(|t| Some(kept_state(root, t.file_name().to_str()?)));
+    let ids = |state: serde_json::Value| -> Vec<String> {
+        let items = state["items"].as_object().into_iter().flat_map(|m| m.values());
+        let steps = items.flat_map(|i| i["steps"].as_array().into_iter().flatten());
+        steps.filter_map(|s| s["id"].as_str().map(str::to_string)).collect()
+    };
+    states.flat_map(ids).collect()
+}
+
 /// What a weave kept. A step of a run from before steps had an id of their own
 /// is known by its Ask's.
 fn kept_state(root: &Path, name: &str) -> serde_json::Value {
