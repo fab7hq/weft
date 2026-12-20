@@ -21,7 +21,7 @@ use weft_core::turns::Turn;
 
 /// What this daemon speaks. A client that asks for another is refused with a
 /// number rather than left to guess.
-pub const PROTOCOL: u64 = 12;
+pub const PROTOCOL: u64 = 13;
 
 /// Refuse anything absurd rather than allocating on a corrupt length.
 pub const MAX_LINE: usize = 16 * 1024 * 1024;
@@ -90,10 +90,9 @@ pub enum Call {
         what: String,
         why: String,
     },
-    /// One of RingFrame's three acts, by name. The daemon works out what to
-    /// type, where it goes, and how it has to be typed; a client that
-    /// assembled bytes would be re-deriving all of that. Answers with a
-    /// pending.
+    /// An act by name: `eval`, `stop`, `seal`, `undo`, or one of a team's
+    /// (`weave.…`). One that made or sent an Ask (`ask`, `follow_up`, `send`,
+    /// `proceed`) is refused with `unsupported`.
     Act {
         act: String,
         unit: Option<String>,
@@ -101,10 +100,9 @@ pub enum Call {
         text: Option<String>,
         /// The Eval a Seal seals (`decide`): its round, and only its Asks.
         eval: Option<String>,
-        /// An Ask or follow-up into a new agent of this harness, started for
-        /// it, rather than into `pane`; for an Eval, the harness that reads.
+        /// For an Eval, the harness that reads.
         start: Option<String>,
-        /// What the person chose in the sheet or dialog before Send.
+        /// What the person chose in a Seal's dialog.
         draft: Option<weft_core::ask::Draft>,
     },
     /// The exact wording, or the judgements, as RingFrame recorded them; or
@@ -175,10 +173,6 @@ pub enum Call {
     Resolve {
         pending: String,
         yes: bool,
-        /// A send of an Ask typed into this pane instead of the one it was
-        /// staged for, or into a new agent of this harness, started for it.
-        to: Option<u32>,
-        start: Option<String>,
         /// An Eval's yes, its work's agent first marking data and output in
         /// `.gitattributes` and `.gitignore`: the Eval opens when that
         /// agent's turn ends.
@@ -686,9 +680,6 @@ pub enum Event {
         what: String,
         why: String,
         payload: Vec<u8>,
-        /// The Ask whose prompt this sends, when it sends one: it can go to
-        /// another agent, or a new one (`pending.resolve`'s `to`, `start`).
-        sends: Option<String>,
         /// Its yes button, when not Send.
         go: Option<Go>,
     },
@@ -946,8 +937,8 @@ impl Call {
             Call::StartAtLogin { on, program, path } => {
                 ("service.login", json!({"on": on, "program": program, "path": path}))
             }
-            Call::Resolve { pending, yes, to, start, mark } => {
-                let mut p = json!({"pending": pending, "yes": yes, "to": to, "start": start});
+            Call::Resolve { pending, yes, mark } => {
+                let mut p = json!({"pending": pending, "yes": yes});
                 if *mark {
                     p["mark"] = json!(true);
                 }
@@ -1074,8 +1065,6 @@ impl Call {
             "pending.resolve" => Call::Resolve {
                 pending: s("pending")?,
                 yes: p.get("yes")?.as_bool()?,
-                to: n("to").map(|n| n as u32),
-                start: s("start"),
                 mark: p.get("mark").and_then(Value::as_bool).unwrap_or(false),
             },
             "eval.cancel" => Call::EvalCancel { work: s("work")? },
@@ -1118,10 +1107,9 @@ impl Event {
             Event::Units { units, records, work } => {
                 ("units", json!({"units": units, "records": records, "work": work}))
             }
-            Event::Pending { id, pane, what, why, payload, sends, go } => (
-                "pending.added",
-                pending_json(id, *pane, what, why, payload, sends.as_deref(), go.as_ref()),
-            ),
+            Event::Pending { id, pane, what, why, payload, go } => {
+                ("pending.added", pending_json(id, *pane, what, why, payload, go.as_ref()))
+            }
             Event::Progress { job } => ("progress", json!({"job": job})),
             Event::Skip { findings } => ("skip", json!({"findings": findings})),
             Event::Resolved { id, yes } => ("pending.resolved", json!({"id": id, "yes": yes})),
@@ -1189,7 +1177,6 @@ impl Event {
                 what: s("what")?,
                 why: s("why")?,
                 payload: un_b64(p.get("payload")?.as_str()?)?,
-                sends: s("sends"),
                 go: p.get("go").filter(|g| !g.is_null()).and_then(|g| {
                     Some(Go {
                         word: g.get("word")?.as_str()?.to_string(),
@@ -1286,12 +1273,11 @@ pub fn pending_json(
     what: &str,
     why: &str,
     payload: &[u8],
-    sends: Option<&str>,
     go: Option<&Go>,
 ) -> Value {
     let go = go.map(|g| json!({"word": g.word, "warn": g.warn}));
     json!({"id": id, "pane": pane, "what": what, "why": why, "payload": b64(payload),
-           "sends": sends, "go": go})
+           "go": go})
 }
 
 /// Reads one back, as the event it would have been.
@@ -1587,28 +1573,8 @@ mod tests {
             Call::Resize { pane: 1, rows: 24, cols: 80 },
             Call::Attach { pane: 1, form: "screen".into() },
             Call::Attach { pane: 1, form: "none".into() },
-            Call::Resolve {
-                pending: "pnd_1".into(),
-                yes: false,
-                to: None,
-                start: None,
-                mark: false,
-            },
-            Call::Resolve {
-                pending: "pnd_1".into(),
-                yes: true,
-                to: Some(3),
-                start: None,
-                mark: false,
-            },
-            Call::Resolve {
-                pending: "pnd_1".into(),
-                yes: true,
-                to: None,
-                start: Some("codex".into()),
-                mark: false,
-            },
-            Call::Resolve { pending: "pnd_1".into(), yes: true, to: None, start: None, mark: true },
+            Call::Resolve { pending: "pnd_1".into(), yes: false, mark: false },
+            Call::Resolve { pending: "pnd_1".into(), yes: true, mark: true },
             Call::EvalCancel { work: "ask_1".into() },
             Call::Act {
                 act: "send".into(),
@@ -2008,7 +1974,6 @@ mod tests {
                 what: "Ready to send".into(),
                 why: "the exact wording".into(),
                 payload: b"/plan ship it".to_vec(),
-                sends: Some("ask_1".into()),
                 go: None,
             },
             Event::Pending {
@@ -2017,7 +1982,6 @@ mod tests {
                 what: "Stop this Eval?".into(),
                 why: "The judges stop.".into(),
                 payload: Vec::new(),
-                sends: None,
                 go: Some(Go { word: "dialog.stop_eval.go".into(), warn: true }),
             },
             Event::Resolved { id: "pnd_1".into(), yes: true },
@@ -2130,15 +2094,13 @@ mod tests {
     #[test]
     fn a_pending_listed_on_opening_reads_as_the_event_it_was() {
         let go = Go { word: "act.eval".into(), warn: false };
-        let listed =
-            pending_json("pnd_3", 1, "Ready to send", "why", b"/plan \x1b", None, Some(&go));
+        let listed = pending_json("pnd_3", 1, "Ready to send", "why", b"/plan \x1b", Some(&go));
         let event = Event::Pending {
             id: "pnd_3".into(),
             pane: 1,
             what: "Ready to send".into(),
             why: "why".into(),
             payload: b"/plan \x1b".to_vec(),
-            sends: None,
             go: Some(go),
         };
         assert_eq!(pending_of(&listed), Some(event));

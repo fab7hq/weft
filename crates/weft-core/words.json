@@ -1025,6 +1025,7 @@
   "why.eval_again": "{title} has an Ask no Eval has read: Eval it again.",
   "why.git_identity": "Git needs your name and email to commit: git config --global user.name \"…\" and git config --global user.email …",
   "why.judging": "{title} is not read yet: Eval goes on with it.",
+  "why.no_asks": "Weft makes no Asks any more. Send the agent a message instead.",
   "why.no_eval": "No Eval of this work yet: Eval starts one.",
   "why.no_pane": "No {harness} pane is open, so there is nowhere to send this.",
   "why.no_room": "No room for another pane here.",

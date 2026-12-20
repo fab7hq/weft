@@ -282,8 +282,6 @@ pub fn install_sense_bundle(
     std::fs::rename(&current_tmp, &current_path)?;
 
     prune(&versions_dir, std::slice::from_ref(&final_dir));
-    // Its convention may decide other rules: the counts are counted again.
-    crate::memory::forget(&crate::memory::dir(weft_dir));
     Ok((current, model))
 }
 
@@ -704,9 +702,6 @@ pub(crate) mod tests {
 
         let rules = slot.read().unwrap().as_ref().map(|m| m.convention().to_vec()).unwrap();
         assert!(rules.contains(&"practice.kiss".to_string()), "its convention's rules: {rules:?}");
-        let counts = crate::memory::dir(&weft_dir).join("counts.json");
-        std::fs::create_dir_all(counts.parent().unwrap()).unwrap();
-        std::fs::write(&counts, "{}").unwrap();
 
         // 2. Tamper with a candidate bundle and verify SHA-256 rejection leaves 0.1.0 active
         let bad_src = tmp.path().join("src_bad");
@@ -714,7 +709,6 @@ pub(crate) mod tests {
         std::fs::write(bad_src.join("tokenizer.json"), b"{}").unwrap();
         assert!(hot_reload_sense(&weft_dir, &bad_src, &slot).is_err());
         assert_eq!(sense_version(&weft_dir).as_deref(), Some("0.1.0"));
-        assert!(counts.exists(), "a refused bundle keeps the counts");
         assert_eq!(slot.read().unwrap().as_ref().map(|m| m.version()), Some("0.1.0"));
 
         // 3. Hot-reload 0.2.0 in place and verify 0.1.0 is pruned while 0.2.0 is active
@@ -724,6 +718,5 @@ pub(crate) mod tests {
         assert_eq!(slot.read().unwrap().as_ref().map(|m| m.version()), Some("0.2.0"));
         assert!(weft_dir.join("sense/versions/0.2.0/manifest.json").is_file());
         assert!(!weft_dir.join("sense/versions/0.1.0").exists(), "old Sense version pruned");
-        assert!(!counts.exists(), "a new bundle has the counts counted again");
     }
 }

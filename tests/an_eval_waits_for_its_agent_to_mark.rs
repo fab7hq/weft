@@ -157,7 +157,7 @@ fn a_marked_eval_opens_when_its_agent_s_turn_ends() {
     call(&mut stream, check());
     let (pnd, is_large) = large(&mut frames, &stream);
     assert!(is_large, "the work's change is large");
-    call(&mut stream, Call::Resolve { pending: pnd, yes: true, to: None, start: None, mark: true });
+    call(&mut stream, Call::Resolve { pending: pnd, yes: true, mark: true });
     let marker = added(&mut frames, &stream);
     says(marker, "m1", "ready");
     let prompt = typed(&judges, marker, "What Weft found");
@@ -178,7 +178,7 @@ fn a_marked_eval_opens_when_its_agent_s_turn_ends() {
     // judge a pane of its own.
     call(&mut stream, check());
     let (pnd, _) = large(&mut frames, &stream);
-    call(&mut stream, Call::Resolve { pending: pnd, yes: true, to: None, start: None, mark: true });
+    call(&mut stream, Call::Resolve { pending: pnd, yes: true, mark: true });
     let marker = added(&mut frames, &stream);
     says(marker, "m2", "ready");
     let prompt = typed(&judges, marker, "What Weft found");

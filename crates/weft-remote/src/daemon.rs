@@ -424,13 +424,7 @@ mod tests {
                 after: None,
                 q: None,
             },
-            Call::Resolve {
-                pending: "pnd_1".into(),
-                yes: true,
-                to: None,
-                start: None,
-                mark: false,
-            },
+            Call::Resolve { pending: "pnd_1".into(), yes: true, mark: false },
             Call::StartAgent {
                 harness: "sh".into(),
                 spec: "sh resume s".into(),

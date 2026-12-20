@@ -117,7 +117,7 @@ impl Client {
             Event::Pending { id, what, why, .. } => Some((id.clone(), what.clone(), why.clone())),
             _ => None,
         });
-        self.call(Call::Resolve { pending, yes: true, to: None, start: None, mark: false });
+        self.call(Call::Resolve { pending, yes: true, mark: false });
         (what, why)
     }
 }

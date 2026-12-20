@@ -1087,11 +1087,9 @@ impl Session {
         {
             (sent.forward, sent.prompt) = (None, None);
         }
-        let answered = at.and_then(|at| {
-            self.native_spawned(at, &sent).or_else(|| self.answers_a_send(at, &sent))
-        });
+        let answered = at.is_some_and(|at| self.answers_a_send(at, &sent));
         // A turn that ended with nothing received: the send's wait is over.
-        if answered.is_none()
+        if !answered
             && let (Some(at), Some(pane)) = (at, sent.pane)
             && matches!(sent.state.as_deref(), Some("turn_ended" | "ended"))
         {
@@ -1104,7 +1102,7 @@ impl Session {
         {
             self.mark_turn_ended(at, pane);
         }
-        self.forwarders.send(&root, sent, answered);
+        self.forwarders.send(&root, sent);
     }
 }
 
@@ -1325,16 +1323,6 @@ impl Session {
             }
         }
         found
-    }
-}
-
-impl Session {
-    /// The project whose plans `pane`'s agent reads: the folder it last said
-    /// it works in, under this project's root ([`crate::ringframe::plan_scope`]).
-    pub(super) fn plan_scope(&self, at: usize, pane: u32) -> Option<String> {
-        let p = &self.projects[at];
-        let slot = p.panes.iter().find(|s| s.map.pane == pane)?;
-        crate::ringframe::plan_scope(&p.root, slot.folder.as_deref()?)
     }
 }
 
@@ -1809,9 +1797,54 @@ mod index_tests {
     #[test]
     fn a_client_of_another_protocol_is_refused() {
         let mut d = Daemon::start();
+        // A client that has said no hello yet.
+        d.writer = UnixStream::connect(d.dir.path().join("weft/weft.sock")).unwrap();
+        d.writer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        d.reader = Lines::new(d.writer.try_clone().unwrap());
         let refused = d.call(Call::Hello { client: "old".into(), protocol: PROTOCOL - 1 });
         assert_eq!(refused, Err("protocol".into()));
-        assert_eq!(PROTOCOL, 12);
+        assert_eq!(PROTOCOL, 13);
+        // Refused, it opens nothing and says nothing to an agent.
+        let path = d.root.display().to_string();
+        let opened = d.call(Call::Open { path, rows: 24, cols: 80, raw: true });
+        assert_eq!(opened, Err("protocol".into()));
+        let said = d.call(Call::Say { pane: 1, text: "hi".into() });
+        assert_eq!(said, Err("protocol".into()));
+        d.call(Call::Hello { client: "new".into(), protocol: PROTOCOL }).unwrap();
+        let path = d.root.display().to_string();
+        assert!(d.call(Call::Open { path, rows: 24, cols: 80, raw: true }).is_ok());
+    }
+
+    /// What made or sent an Ask is refused by name: never a plain send, and
+    /// nothing is recorded.
+    #[test]
+    fn an_act_that_made_an_ask_is_unsupported_and_records_nothing() {
+        let mut d = Daemon::start();
+        d.open();
+        for act in ["ask", "follow_up", "send", "proceed"] {
+            let asked = d.call(Call::Act {
+                act: act.into(),
+                unit: Some("ask_1".into()),
+                pane: Some(1),
+                text: Some("Fix it.".into()),
+                eval: None,
+                start: Some("claude-code".into()),
+                draft: None,
+            });
+            assert_eq!(asked, Err("unsupported".into()), "{act}");
+        }
+        let sheet = d.call(Call::Read {
+            what: "ask".into(),
+            unit: r#"{"harness":"claude-code","words":"Fix it."}"#.into(),
+            pane: None,
+            lines: None,
+            before: None,
+            after: None,
+            q: None,
+        });
+        assert_eq!(sheet, Err("unsupported".into()));
+        let ledger = d.root.join(".fab7/rf/ledger.jsonl");
+        assert!(!std::fs::read_to_string(ledger).unwrap_or_default().contains("ask."));
     }
 
     /// Opening carries the running and the newest ended; the earlier ones come

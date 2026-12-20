@@ -564,10 +564,10 @@ pub enum Wait {
 }
 
 /// Whether a step to `agent` may go on an item whose steps so far are
-/// `done`, each `(agent, reported)`; `in_flight`, a step is still being
-/// recorded. Every copy of a step it comes after must have reported. A
-/// step the team does not list, or a team with no steps, goes.
-pub fn waits(team: &Team, agent: &str, done: &[(&str, bool)], in_flight: bool) -> Wait {
+/// `done`, each `(agent, reported)`. Every copy of a step it comes after must
+/// have reported. A step the team does not list, or a team with no steps,
+/// goes.
+pub fn waits(team: &Team, agent: &str, done: &[(&str, bool)]) -> Wait {
     let steps = team.steps();
     let Some(step) = steps.iter().find(|s| s.agent == agent) else { return Wait::Go };
     let (mut held, mut never) = (Vec::new(), Vec::new());
@@ -581,8 +581,6 @@ pub fn waits(team: &Team, agent: &str, done: &[(&str, bool)], in_flight: bool) -
         }
     }
     match (never.is_empty(), held.is_empty()) {
-        // One being recorded may be the missing one: wait for it.
-        (false, _) if in_flight => Wait::Held(never.into_iter().chain(held).collect()),
         (false, _) => Wait::Never(never),
         (true, false) => Wait::Held(held),
         (true, true) => Wait::Go,
@@ -1466,19 +1464,15 @@ mod tests {
             "steps:\n  - scout\n  - agent: analyst\n    for_each: rival\n  - pricer\n  \
                       - agent: designer\n    after: [analyst, pricer]\n",
         );
-        assert_eq!(waits(&t, "scout", &[], false), Wait::Go);
-        assert_eq!(
-            waits(&t, "analyst", &[("scout", false)], false),
-            Wait::Held(vec!["scout".into()])
-        );
+        assert_eq!(waits(&t, "scout", &[]), Wait::Go);
+        assert_eq!(waits(&t, "analyst", &[("scout", false)]), Wait::Held(vec!["scout".into()]));
         let round = [("scout", true), ("analyst", true), ("analyst", false), ("pricer", true)];
-        assert_eq!(waits(&t, "designer", &round, false), Wait::Held(vec!["analyst".into()]));
+        assert_eq!(waits(&t, "designer", &round), Wait::Held(vec!["analyst".into()]));
         let round = [("scout", true), ("analyst", true), ("analyst", true), ("pricer", true)];
-        assert_eq!(waits(&t, "designer", &round, false), Wait::Go);
+        assert_eq!(waits(&t, "designer", &round), Wait::Go);
         let round = [("scout", true), ("analyst", true)];
-        assert_eq!(waits(&t, "designer", &round, false), Wait::Never(vec!["pricer".into()]));
-        assert_eq!(waits(&t, "designer", &round, true), Wait::Held(vec!["pricer".into()]));
-        assert_eq!(waits(&team(""), "anyone", &[], false), Wait::Go);
+        assert_eq!(waits(&t, "designer", &round), Wait::Never(vec!["pricer".into()]));
+        assert_eq!(waits(&team(""), "anyone", &[]), Wait::Go);
     }
 
     #[test]

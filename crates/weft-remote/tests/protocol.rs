@@ -505,7 +505,6 @@ fn the_device_that_asked_is_told_its_job_and_an_eval_that_could_not_open_is_kept
         what: "Eval".into(),
         why: String::new(),
         payload: json!({ "reads": reads }).to_string().into_bytes(),
-        sends: None,
         go: Some(weft_proto::Go { word: "act.eval".into(), warn: false }),
     };
     h.said.event(eval);
@@ -596,7 +595,6 @@ fn a_device_is_told_what_to_skip_and_takes_only_a_proposed_line() {
             what: "Eval".into(),
             why: String::new(),
             payload: json!({ "reads": reads }).to_string().into_bytes(),
-            sends: None,
             go: Some(weft_proto::Go { word: "act.eval".into(), warn: false }),
         }
     };

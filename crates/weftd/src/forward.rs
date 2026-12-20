@@ -2,8 +2,7 @@
 //! one call at a time in the order the hooks fired, so the ledger keeps their
 //! order. In memory only: a forwarded prompt is in weftd between its signal
 //! and its call, and nowhere after. A failed call is logged, without its
-//! prompt, and dropped; it is never retried. A prompt that answers Weft's own
-//! send hands RingFrame's answer back.
+//! prompt, and dropped; it is never retried.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,47 +11,38 @@ use std::sync::mpsc::{Sender, channel};
 use serde_json::Value;
 use weft_core::signal::Sent;
 
-/// What RingFrame answered a forwarded prompt, for the send it answers: its
-/// answer, or why there is none.
-pub type Answered = Box<dyn FnOnce(Result<Value, String>) + Send>;
-
 /// One queue per project, each drained by its own thread.
 #[derive(Default)]
 pub struct Forwarders {
-    queues: HashMap<PathBuf, Sender<(Sent, Option<Answered>)>>,
+    queues: HashMap<PathBuf, Sender<Sent>>,
 }
 
 impl Forwarders {
-    /// Queue a signal whose row forwards something; `answered`, when given,
-    /// is told what RingFrame made of it.
-    pub fn send(&mut self, root: &Path, sent: Sent, answered: Option<Answered>) {
+    /// Queue a signal whose row forwards something.
+    pub fn send(&mut self, root: &Path, sent: Sent) {
         if sent.forward.is_none() {
             return;
         }
         let tx = self.queues.entry(root.to_path_buf()).or_insert_with(|| {
-            let (tx, rx) = channel::<(Sent, Option<Answered>)>();
+            let (tx, rx) = channel::<Sent>();
             let root = root.to_path_buf();
             std::thread::spawn(move || {
                 let mut tools: HashMap<String, Value> = HashMap::new();
-                for (sent, answered) in rx {
-                    let answer = drain(&root, &sent, &mut tools);
-                    if let Some(answered) = answered {
-                        answered(answer);
-                    }
+                for sent in rx {
+                    drain(&root, &sent, &mut tools);
                 }
             });
             tx
         });
-        let _ = tx.send((sent, answered));
+        let _ = tx.send(sent);
     }
 }
 
 /// One forwarded signal: nothing without a record here, a tool only when its
-/// harness's profile names it, read once per harness. RingFrame's answer, or
-/// why there is none.
-fn drain(root: &Path, sent: &Sent, tools: &mut HashMap<String, Value>) -> Result<Value, String> {
+/// harness's profile names it, read once per harness.
+fn drain(root: &Path, sent: &Sent, tools: &mut HashMap<String, Value>) {
     if !root.join(".fab7").join("rf").is_dir() {
-        return Err("no record here".into());
+        return;
     }
     let observe = if sent.forward.as_deref() == Some("tool") {
         if !tools.contains_key(&sent.harness)
@@ -64,15 +54,10 @@ fn drain(root: &Path, sent: &Sent, tools: &mut HashMap<String, Value>) -> Result
     } else {
         Value::Null
     };
-    let Some(call) = weft_core::signal::forward(sent, &observe) else {
-        return Err("nothing to forward".into());
-    };
-    crate::ringframe::observe(root, (&sent.harness, &sent.session), &call).map_err(|e| {
-        let crate::ringframe::Error::Refused { code, .. } = e;
-        eprintln!(
-            "weft: ringframe observe {}: refused {code}",
-            sent.forward.as_deref().unwrap_or("")
-        );
-        format!("ringframe refused {code}")
-    })
+    let Some(call) = weft_core::signal::forward(sent, &observe) else { return };
+    let observed = crate::ringframe::observe(root, (&sent.harness, &sent.session), &call);
+    if let Err(crate::ringframe::Error::Refused { code, .. }) = observed {
+        let what = sent.forward.as_deref().unwrap_or("");
+        eprintln!("weft: ringframe observe {what}: refused {code}");
+    }
 }

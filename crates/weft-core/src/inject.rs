@@ -121,6 +121,15 @@ pub enum Handoff {
 }
 
 impl Handoff {
+    /// How text goes into a composer: a command it opens with is typed, so
+    /// the harness reads it as one.
+    pub fn of(text: &str) -> Self {
+        let Some(command) = leading_command(text.as_bytes()) else { return Handoff::Whole };
+        let start = text.len() - text.trim_start().len() + command.len();
+        let at = start + usize::from(text.as_bytes().get(start) == Some(&b' '));
+        Handoff::TypeCommand { command, at }
+    }
+
     /// The one place the choice is made, from what the record says.
     ///
     /// A prompt that opens with a command is never pasted whole, whatever its

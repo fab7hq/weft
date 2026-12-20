@@ -214,7 +214,6 @@ fn every_yes_that_waits_says_what_it_does_until_answered() {
         what: "Ask Claude?".into(),
         why: String::new(),
         payload: b"Refresh the token.".to_vec(),
-        sends: None,
         go: None,
     });
     pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
@@ -247,7 +246,6 @@ fn every_yes_that_waits_says_what_it_does_until_answered() {
         what: words::word("dialog.stop_eval.title").into(),
         why: "health endpoint\nThe judges stop.".into(),
         payload: Vec::new(),
-        sends: None,
         go: Some(weft_proto::Go { word: "dialog.stop_eval.go".into(), warn: true }),
     });
     wire.answer(id, json!({}));

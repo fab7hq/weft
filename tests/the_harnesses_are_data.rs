@@ -114,10 +114,13 @@ fn files(roots: &[&str]) -> Vec<(PathBuf, String)> {
     paths
         .into_iter()
         // The CLI's shared test fixtures are a test module of their own, and
-        // so is any `tests.rs`, declared under `#[cfg(test)]`; a snapshot is
-        // a test's expected screen.
+        // so is any `tests.rs` and what is in a `src/…/tests/`, declared under
+        // `#[cfg(test)]`; a snapshot is a test's expected screen.
         .filter(|p| !p.ends_with("ringframe/src/testing.rs") && !p.ends_with("tests.rs"))
         .filter(|p| !p.components().any(|c| c.as_os_str() == "snapshots"))
+        .filter(|p| {
+            !p.to_string_lossy().split_once("/src/").is_some_and(|(_, p)| p.contains("/tests/"))
+        })
         .filter_map(|p| std::fs::read_to_string(&p).ok().map(|text| (p, text)))
         .collect()
 }

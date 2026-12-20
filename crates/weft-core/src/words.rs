@@ -560,6 +560,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("why.no_eval", "No Eval of this work yet: Eval starts one."),
     ("why.eval_again", "{title} has an Ask no Eval has read: Eval it again."),
     // An act on a round: `{title}` is the round, "Eval 2".
+    ("why.no_asks", "Weft makes no Asks any more. Send the agent a message instead."),
     ("why.sealed_already", "{title} is sealed already."),
     ("why.ended", "{harness} has ended: resume this session to Ask it."),
     ("why.elsewhere", "{harness} runs in another program: Weft can't show it or type into it."),

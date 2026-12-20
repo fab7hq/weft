@@ -91,7 +91,6 @@ impl Session {
                         what: w.what.clone(),
                         why: w.why.clone(),
                         payload: w.payload.clone(),
-                        sends: w.sends.clone(),
                         go: w.go.clone(),
                     });
                 }

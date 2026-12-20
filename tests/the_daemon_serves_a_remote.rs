@@ -167,20 +167,11 @@ fn a_client_attaching_after_a_stage_sees_it_and_can_answer_it() {
             what: "Ready to send".into(),
             why: "the exact wording".into(),
             payload: b"echo staged-earlier".to_vec(),
-            sends: None,
             go: None,
         })
     );
 
-    remote
-        .answer(Call::Resolve {
-            pending: id.clone(),
-            yes: false,
-            to: None,
-            start: None,
-            mark: false,
-        })
-        .unwrap();
+    remote.answer(Call::Resolve { pending: id.clone(), yes: false, mark: false }).unwrap();
     app.wait_for(|e| {
         matches!(e, Event::Resolved { id: got, yes: false } if *got == id).then_some(())
     });

@@ -1,8 +1,7 @@
 //! What sealed work offers types what its dialog shows, into the work's own
 //! agent, and nothing before Send: Undo on rejected work offers the commits
-//! from the one its first Ask was sent on, and types the one picked; Follow
-//! up on rejected work starts from what its Eval found and remediates that
-//! Eval. An offer for the other decision is
+//! from the one its first Ask was sent on, and types the one picked; what its
+//! Eval found is read as words for the agent. An offer for the other decision is
 //! refused, and there is no Commit.
 //!
 //! Its own test binary because it sets `HOME` for RingFrame's configuration.
@@ -292,8 +291,7 @@ fn each_offer_types_what_its_dialog_shows() {
     let said = typed(&dir, pane, &format!("commit {later}."));
     assert!(said.contains("ask me before you discard any change"), "{said}");
 
-    // Follow up: the sheet's words are what the Eval found, and the Ask
-    // remediates that Eval.
+    // What the Eval found and the person decided, as words for its agent.
     let remedy = c
         .answer(Call::Read {
             what: "remedy".into(),
@@ -316,15 +314,5 @@ fn each_offer_types_what_its_dialog_shows() {
     );
     assert!(!words.contains("theme"), "a question left not sure decides nothing: {words}");
     assert_eq!((remedy["eval"].as_str(), remedy["n"].as_u64()), (Some("evl_1"), Some(1)));
-    c.call(offer("follow_up", &rejected, Some(pane), Some(&words)));
-    let prompt = c.wait(|l| match l {
-        Line::Event(Event::Pending { payload, .. }) => {
-            Some(String::from_utf8_lossy(payload).into_owned())
-        }
-        Line::Error { code, message, .. } => panic!("refused: {code} {message}"),
-        _ => None,
-    });
-    assert!(prompt.contains("Read .fab7/rf/evals/evl_1/eval.md first"), "{prompt}");
-    assert!(prompt.contains("src/db/pool.rs rewrites the retry loop"), "{prompt}");
     let _ = std::fs::remove_dir_all(&tmp);
 }

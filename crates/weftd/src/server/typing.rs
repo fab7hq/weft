@@ -227,7 +227,9 @@ pub(super) const AGAIN_AFTER: std::time::Duration = std::time::Duration::from_se
 /// it received. Only that report, judged by RingFrame, makes it delivered.
 pub(super) struct Due {
     pane: u32,
-    ask: String,
+    /// The send's id, and what was typed.
+    id: String,
+    words: Vec<u8>,
     until: std::time::Instant,
     job: Option<jobs::Handle>,
     /// What Weft typed on its own, to type once more if it never arrived.
@@ -297,71 +299,18 @@ fn only_one(waiting: &[u32], fresh: &dyn Fn(u32) -> bool) -> Option<u32> {
     found.next().is_none().then_some(one)
 }
 
-/// Whether RingFrame's answer to a received prompt says it is this Ask's
-/// submission: the one comparison is RingFrame's (`observe prompt`), with
-/// its allowances; Weft compares no bytes.
-/// The prompt received is the Ask's: its submission, or, typed again after a
-/// failed turn, its prompt again.
-fn is_the_ask(answer: &serde_json::Value, ask: &str) -> bool {
-    answer["submission"]["ask_id"].as_str() == Some(ask) || answer["again"].as_str() == Some(ask)
-}
-
-/// Where a send goes instead of the agent it was staged for.
-pub(super) enum Into {
-    /// Another agent here, by pane.
-    Pane(u32),
-    /// A new agent of this harness, started once the person says yes.
-    Start(String),
-}
-
-/// A send's other agent, and the prompt as that agent's harness takes it.
-pub(super) struct Elsewhere {
-    pub(super) to: Into,
-    pub(super) built: crate::acts::Built,
+/// Whether the prompt an agent's hook gave holds the words of this send
+/// whole, its command aside: an app may report a command's words without
+/// it, and wrap a long paste in marks of its own.
+pub(super) fn received_whole(sent: &weft_core::signal::Sent, typed: &[u8]) -> bool {
+    let typed = String::from_utf8_lossy(typed);
+    let command = weft_core::inject::leading_command(typed.as_bytes()).unwrap_or_default();
+    let words = typed.trim().strip_prefix(&command).unwrap_or(&typed).trim();
+    let said = sent.prompt.iter().chain(sent.also.iter().map(|r| &r.text));
+    said.into_iter().any(|p| p.contains(words))
 }
 
 impl Session {
-    /// Check a send can go to another agent, or a new one, and build the
-    /// prompt that harness takes, before anything is started or typed.
-    pub(super) fn send_elsewhere(
-        &mut self,
-        at: usize,
-        waiting: usize,
-        to: Into,
-    ) -> Result<Elsewhere, (&'static str, String)> {
-        let Some(ask) = self.projects[at].waiting[waiting].sends.clone() else {
-            return Err(("not_a_send", "only an Ask's prompt can go to another agent".into()));
-        };
-        let p = &mut self.projects[at];
-        let harness = match &to {
-            Into::Pane(pane) => match p.slot(*pane) {
-                Some(slot) => {
-                    if !slot.pane.running() {
-                        return Err(("no_pane", format!("agent {pane} is not running")));
-                    }
-                    slot.map.harness.clone()
-                }
-                None => return Err(("no_pane", format!("there is no agent {pane} here"))),
-            },
-            Into::Start(harness) if p.harnesses.find(harness).is_some() => harness.clone(),
-            Into::Start(harness) => {
-                return Err(("no_harness", format!("{harness} is not set up here")));
-            }
-        };
-        if let Some(why) = self.cannot_prove_in(at, &harness) {
-            return Err(("no_receipt", why));
-        }
-        let units = self.projects[at].ledger.units();
-        let Some(unit) = units.iter().find(|u| u.ask_id == ask) else {
-            return Err(("no_unit", "that Ask is not on the board".into()));
-        };
-        let root = self.projects[at].root.clone();
-        match crate::acts::send(&root, unit, &harness) {
-            Ok(built) => Ok(Elsewhere { to, built }),
-            Err(why) => Err(("refused", why)),
-        }
-    }
-
     /// Whether something Weft types into this pane waits for its agent to be
     /// ready.
     pub(super) fn typing_into(&self, project: usize, pane: u32) -> bool {
@@ -465,6 +414,7 @@ impl Session {
             screen: None,
             changed: false,
         });
+        let words = w.payload.clone();
         let refusal = match self.projects[project].slot(w.pane) {
             Some(slot) => {
                 if let Some(job) = &w.job {
@@ -491,11 +441,11 @@ impl Session {
             // Typed and submitted is not delivered: what the pane reports it
             // received says whether this was the Ask. A report that comes
             // while the worker is still typing answers it too.
-            (None, Some(ask)) => {
+            (None, Some(id)) => {
                 let until = std::time::Instant::now() + RECEIPT_CAP;
                 let job = w.job;
                 let pane = w.pane;
-                self.projects[project].due.push(Due { pane, ask, until, job, again });
+                self.projects[project].due.push(Due { pane, id, words, until, job, again });
             }
             (None, None) => {}
             (refusal, _) => {
@@ -515,14 +465,7 @@ impl Session {
     /// sits unsent. A message that opens with a command has it typed, so the
     /// harness reads it as one.
     pub(super) fn say(&mut self, project: usize, pane: u32, text: String) -> Answer {
-        let how = match weft_core::inject::leading_command(text.as_bytes()) {
-            Some(command) => {
-                let start = text.len() - text.trim_start().len() + command.len();
-                let at = start + usize::from(text.as_bytes().get(start) == Some(&b' '));
-                weft_core::inject::Handoff::TypeCommand { command, at }
-            }
-            None => weft_core::inject::Handoff::Whole,
-        };
+        let how = weft_core::inject::Handoff::of(&text);
         let tx = self.tx.clone();
         let Some(slot) = self.projects[project].slot(pane) else {
             return Answer::No("no_pane", "there is no such pane here".into());
@@ -567,10 +510,10 @@ impl Session {
         }
         // The screen once typed: what a dialog that took the send still shows.
         if refusal.is_none()
-            && let Some(ask) = &sends
+            && let Some(id) = &sends
             && let Some(p) = self.projects.get_mut(project)
             && let Some(slot) = p.panes.iter().find(|s| s.map.pane == pane)
-            && let Some(d) = p.due.iter_mut().find(|d| d.pane == pane && &d.ask == ask)
+            && let Some(d) = p.due.iter_mut().find(|d| d.pane == pane && &d.id == id)
             && let Some(again) = &mut d.again
         {
             let mut screen = (std::time::Instant::now(), String::new());
@@ -604,9 +547,9 @@ impl Session {
             slot.untaken = Some(std::time::Instant::now());
         }
         if refusal.is_some()
-            && let Some(ask) = sends
+            && let Some(id) = sends
             && let Some(p) = self.projects.get_mut(project)
-            && let Some(i) = p.due.iter().position(|d| d.pane == pane && d.ask == ask)
+            && let Some(i) = p.due.iter().position(|d| d.pane == pane && d.id == id)
         {
             p.due.remove(i);
         }
@@ -614,18 +557,16 @@ impl Session {
     }
 
     /// When this signal is the next prompt a pane received since Weft sent
-    /// it an Ask, what to do with RingFrame's verdict on it.
-    pub(super) fn answers_a_send(
-        &mut self,
-        at: usize,
-        sent: &weft_core::signal::Sent,
-    ) -> Option<crate::forward::Answered> {
+    /// it one, whether it is that one. Weft presses no key to stop the agent
+    /// at another, and never sends again on its own. True when a send waited
+    /// for it.
+    pub(super) fn answers_a_send(&mut self, at: usize, sent: &weft_core::signal::Sent) -> bool {
         if sent.forward.as_deref() != Some("prompt") || sent.prompt.is_none() {
-            return None;
+            return false;
         }
         // A hook from the harness's shared server names no pane: it answers
         // the send of the one pane of that harness that waits on one and is
-        // tied to no session yet, and, if it is the Ask, ties that pane.
+        // tied to no session yet, and, if it is that send, ties that pane.
         let (pane, tie) = match sent.pane {
             Some(pane) => (pane, None),
             None if sent.shared => {
@@ -639,56 +580,27 @@ impl Session {
                     })
                 };
                 let waiting: Vec<u32> = p.due.iter().map(|d| d.pane).collect();
-                (only_one(&waiting, &fresh)?, Some(sent.session.clone()))
+                let Some(pane) = only_one(&waiting, &fresh) else { return false };
+                (pane, Some(sent.session.clone()))
             }
-            None => return None,
+            None => return false,
         };
         let due = &mut self.projects[at].due;
-        let Due { ask, job, .. } = due.remove(due.iter().position(|d| d.pane == pane)?);
-        let tx = self.tx.clone();
-        Some(Box::new(move |answer| {
-            if let Some(job) = &job {
-                let theirs = matches!(&answer, Ok(v) if !is_the_ask(v, &ask));
-                job.end(if theirs { Err("NotTheAsk".into()) } else { Ok(()) });
-            }
-            let _ = tx.send(Wake::Received { project: at, pane, ask, answer, tie });
-        }))
-    }
-
-    /// RingFrame's verdict on the prompt a pane received after Weft's send.
-    /// The Ask's prompt is its observed submission, already on record, and
-    /// there is nothing to say. Anything else is not the Ask, and the person
-    /// is told; Weft presses no key to stop the agent and never retries.
-    pub(super) fn received(
-        &mut self,
-        project: usize,
-        pane: u32,
-        ask: &str,
-        answer: Result<serde_json::Value, String>,
-        tie: Option<String>,
-    ) {
-        let verdict = match &answer {
-            Ok(v) => Ok(is_the_ask(v, ask)),
-            Err(why) => Err(format!("RingFrame could not judge the prompt it received: {why}")),
-        };
-        self.weave_step_received(project, ask, verdict);
-        // A native agent's spawn: no pane of its own to tell.
-        if pane == super::weave::NATIVE {
-            return;
+        let Some(i) = due.iter().position(|d| d.pane == pane) else { return false };
+        let Due { id, words, job, .. } = due.remove(i);
+        let ours = received_whole(sent, &words);
+        if let Some(job) = &job {
+            self.end_job(job, if ours { Ok(()) } else { Err("NotTheSend".into()) });
         }
-        let said = match answer {
-            Ok(v) if is_the_ask(&v, ask) => {
-                if let Some(session) = tie {
-                    self.tie(project, pane, &session);
-                    self.tell_agents(project);
-                }
-                return;
-            }
-            Ok(_) => Out::Injected { pane, refusal: Some("NotTheAsk".into()), unrecorded: None },
-            // RingFrame did not say: the prompt went, unjudged.
-            Err(why) => Out::Injected { pane, refusal: None, unrecorded: Some(why) },
-        };
-        self.clients.broadcast(project, &said);
+        self.weave_step_received(at, &id, Ok(ours));
+        if !ours {
+            let refusal = Some("NotTheSend".into());
+            self.clients.broadcast(at, &Out::Injected { pane, refusal, unrecorded: None });
+        } else if let Some(session) = tie {
+            self.tie(at, pane, &session);
+            self.tell_agents(at);
+        }
+        true
     }
 
     /// A pane whose turn ended with no prompt received since Weft's send:
@@ -727,7 +639,7 @@ impl Session {
         for i in retype.into_iter().rev() {
             let p = &mut self.projects[project];
             let Some(again) = p.due[i].again.take() else { continue };
-            let (pane, ask, job) = (p.due[i].pane, p.due[i].ask.clone(), p.due[i].job.clone());
+            let (pane, id, job) = (p.due[i].pane, p.due[i].id.clone(), p.due[i].job.clone());
             let Some(slot) = p.panes.iter_mut().find(|s| s.map.pane == pane) else { continue };
             p.due[i].until = std::time::Instant::now() + RECEIPT_CAP;
             let typed = Job {
@@ -736,7 +648,7 @@ impl Session {
                 how: again.how,
                 project,
                 pane,
-                sends: Some(ask),
+                sends: Some(id),
                 job,
             };
             let tx = self.tx.clone();
@@ -770,7 +682,7 @@ impl Session {
                 "no prompt reached Weft from the agent's hooks within {} minutes",
                 RECEIPT_CAP.as_secs() / 60
             );
-            self.weave_step_received(project, &d.ask, Err(why));
+            self.weave_step_received(project, &d.id, Err(why));
             let said =
                 Out::Injected { pane: d.pane, refusal: Some("NoReceipt".into()), unrecorded: None };
             self.clients.broadcast(project, &said);
@@ -800,138 +712,6 @@ impl Session {
         Some(weft_core::words::fill("send.no_prompt", &[("harness", title)]))
     }
 
-    /// A send said yes to, as a job: recording its Ask when it is one not
-    /// yet recorded, starting its agent when it is a new one, waiting for
-    /// the agent, typing, and, for an Ask, waiting for the agent to say it
-    /// got it.
-    pub(super) fn send_job(
-        &mut self,
-        client: u64,
-        call_id: u64,
-        at: usize,
-        w: &Waiting,
-        into: Option<&Elsewhere>,
-        pane: Option<u32>,
-    ) -> jobs::Handle {
-        let start = match into.map(|e| &e.to) {
-            Some(Into::Start(harness)) => Some(harness.clone()),
-            _ => None,
-        };
-        let agent = start
-            .clone()
-            .or_else(|| pane.and_then(|p| self.projects[at].slot(p)).map(|s| s.map.harness.clone()))
-            .unwrap_or_default();
-        let ask = w.compile.is_some() || w.sends.is_some();
-        let units = self.projects[at].ledger.units();
-        let work = weft_core::work::work(&units, &self.projects[at].ledger.record());
-        let on = weft_proto::JobOn {
-            work: w.sends.as_deref().and_then(|a| work.of_ask(a)).map(|u| u.root.clone()),
-            ask: w.sends.clone(),
-            pane,
-            harness: Some(agent.clone()),
-            ..Default::default()
-        };
-        let (title, started) =
-            (self.harness_title(at, &agent), start.as_deref().map(|h| self.harness_title(at, h)));
-        let agent = [("agent", title.as_str())];
-        let steps = vec![
-            jobs::step("step.recording_ask", &[], None),
-            jobs::step(
-                "step.starting",
-                &[("harness", started.as_deref().unwrap_or_default())],
-                None,
-            ),
-            jobs::step("step.waiting_ready", &agent, None),
-            jobs::step("step.typing_prompt", &[], None),
-            jobs::step("step.waiting_received", &agent, None),
-        ];
-        let job = self.jobs.begin("send", on, Some(at), Some((client, call_id)), steps);
-        if w.compile.is_none() {
-            job.skip(0);
-        }
-        if start.is_none() {
-            // The person's own agent is typed into at once.
-            job.skip(1);
-            job.skip(2);
-        }
-        if !ask {
-            job.skip(4);
-        }
-        job.now(match (w.compile.is_some(), start.is_some()) {
-            (true, _) => 0,
-            (false, true) => 1,
-            (false, false) => 3,
-        });
-        job
-    }
-
-    /// A Send's Ask is recorded, or would not be: what it types goes now,
-    /// into a new agent once it has started.
-    pub(super) fn compiled(
-        &mut self,
-        (client, _): (u64, u64),
-        at: usize,
-        send: Compiling,
-        compiled: Result<Option<String>, String>,
-    ) -> Answer {
-        let Compiling { mut w, into } = send;
-        let job = w.job.clone();
-        let fail = |s: &mut Self, code: &'static str, why: String| {
-            if let Some(job) = &job {
-                s.end_job(job, Err(why.clone()));
-            }
-            Answer::No(code, why)
-        };
-        if self.projects[at].closed {
-            return fail(self, "no_project", "the project closed".into());
-        }
-        match compiled {
-            Ok(Some(ask_id)) => {
-                w.sends = Some(ask_id);
-                // Counted off the send: what the person kept teaches Sense.
-                let (model, root) = (Arc::clone(&self.sense), self.projects[at].root.clone());
-                let weft_dir = self.weft_dir();
-                std::thread::spawn(move || crate::memory::after_compile(&model, &weft_dir, &root));
-            }
-            Ok(None) => {}
-            Err(message) => {
-                let why = format!("RingFrame would not record it: {message}. Nothing was typed.");
-                return fail(self, "not_recorded", why);
-            }
-        }
-        let mut started = false;
-        if let Some(into) = into {
-            let pane = match into.to {
-                Into::Pane(pane) => pane,
-                Into::Start(harness) => {
-                    if let Some(job) = &job {
-                        job.to("step.starting");
-                    }
-                    started = true;
-                    match self.start_for(client, at, &harness) {
-                        Some(pane) => pane,
-                        None => {
-                            return fail(
-                                self,
-                                "no_pane",
-                                format!("Weft could not start {harness}"),
-                            );
-                        }
-                    }
-                }
-            };
-            (w.pane, w.payload, w.how) = (pane, into.built.payload, into.built.how);
-        }
-        // The Ask it sends and the agent it goes to are known now.
-        if let Some(job) = &job {
-            let harness = self.projects[at].slot(w.pane).map(|s| s.map.harness.clone());
-            let ask = w.sends.clone();
-            job.on(weft_proto::JobOn { ask, pane: Some(w.pane), harness, ..Default::default() });
-        }
-        self.type_it(at, w, if started { Typing::Started } else { Typing::Now });
-        Answer::nothing()
-    }
-
     /// Put a built prompt in front of everyone watching, and answer with its id.
     pub(super) fn stage(&mut self, at: usize, pane: u32, built: crate::acts::Built) -> Answer {
         let id = format!("pnd_{}", self.next_pending);
@@ -944,7 +724,6 @@ impl Session {
             what: what.clone(),
             why: why.clone(),
             payload: shown,
-            sends: built.ask_id.clone(),
             go: built.go.clone(),
         };
         self.projects[at].waiting.push(Waiting {
@@ -954,8 +733,7 @@ impl Session {
             why,
             payload: built.payload,
             how: built.how,
-            sends: built.ask_id.clone(),
-            compile: built.compile,
+            sends: None,
             eval: built.eval,
             stop: built.stop,
             go: built.go,
@@ -972,14 +750,21 @@ impl Session {
 mod tests {
     use super::*;
 
-    /// A step typed again after its turn failed is received as that step.
+    /// A send arrived when the words the agent's app reports hold it whole:
+    /// with its command, without it, or inside a paste's marks.
     #[test]
-    fn an_asks_prompt_again_is_the_ask() {
-        let again = serde_json::json!({"recorded": true, "submission": null, "again": "ask_1"});
-        assert!(is_the_ask(&again, "ask_1"));
-        assert!(!is_the_ask(&again, "ask_2"));
-        let first = serde_json::json!({"submission": {"ask_id": "ask_1"}});
-        assert!(is_the_ask(&first, "ask_1"));
+    fn a_prompt_is_the_send_when_it_holds_its_words_whole() {
+        let sent = |prompt: &str| weft_core::signal::Sent {
+            prompt: Some(prompt.into()),
+            ..Default::default()
+        };
+        let words = b"/goal Fix it.\n\nHand back: OK\n";
+        assert!(received_whole(&sent("/goal Fix it.\n\nHand back: OK"), words));
+        assert!(received_whole(&sent("Fix it.\n\nHand back: OK"), words));
+        assert!(received_whole(&sent("<pasted>\nFix it.\n\nHand back: OK\n</pasted>"), words));
+        assert!(!received_whole(&sent("Fix it."), words), "cut short");
+        assert!(!received_whole(&sent("trust"), words));
+        assert!(!received_whole(&weft_core::signal::Sent::default(), words));
     }
 
     /// A prompt an agent took shows on its screen, wrapped or not; one a

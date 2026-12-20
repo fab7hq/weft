@@ -766,8 +766,8 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ringframe::tests::{fixture_home, folder};
-    use crate::ringframe::{AskDraft, compile, eval_open, set_up};
+    use crate::ringframe::tests::{asked, fixture_home, folder};
+    use crate::ringframe::{eval_open, set_up};
     use serde_json::{Value, json};
 
     /// A judge's answer, written where its task says: the map calls the
@@ -869,19 +869,8 @@ mod tests {
         fixture_home();
         let repo = folder("judges-read", true);
         assert_eq!(set_up(&repo), None);
-        let draft = AskDraft {
-            words: "Add the uptime export to src/uptime.js with a test.".into(),
-            harness: "claude-code".into(),
-            route: "native_direct".into(),
-            task: "implement".into(),
-            effects: vec!["read".into(), "write".into()],
-            plan: None,
-            rules: Vec::new(),
-            link: None,
-            sense: None,
-            session: None,
-        };
-        let ask = compile(&repo, &draft, None).unwrap();
+        let words = "Add the uptime export to src/uptime.js with a test.";
+        let ask = asked(&repo, words);
         std::fs::create_dir_all(repo.join("src")).unwrap();
         for (path, text) in [
             ("src/uptime.js", "export const uptime = () => process.uptime();\n"),

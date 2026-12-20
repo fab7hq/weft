@@ -18,8 +18,6 @@ pub struct BottomBarProps<'a> {
     pub selection: Option<&'a TreeSelection>,
     /// The act put forward once the agent in front's turn has ended: outlined, never pressed.
     pub suggested: Option<weft_core::board::Act>,
-    /// The staged send's SEND TO.
-    pub staged_to: Option<&'a crate::sheets::send_to::SendTo>,
     /// What Weft reads of the setup of the harness the dialog's act goes to.
     pub warning: Option<&'a str>,
     /// The Eval dialog's Read by, when the dialog in front is an Eval's.
@@ -59,7 +57,7 @@ pub fn render_bottom_bar(props: &BottomBarProps) -> Element {
     if let Some((client, staged)) =
         props.clients.iter().find_map(|c| c.waiting.last().map(|s| (c, s)))
     {
-        return render_staged_bar(client, staged, props.staged_to, props.warning, props.read_by);
+        return render_staged_bar(client, staged, props.warning, props.read_by);
     }
     match props.state {
         BottomBarState::QuitConfirm => render_quit_bar(),
@@ -144,7 +142,6 @@ pub(crate) fn warned(said: &str) -> Element {
 fn render_staged_bar(
     client: &ProjectClient,
     staged: &Staged,
-    send_to: Option<&crate::sheets::send_to::SendTo>,
     warning: Option<&str>,
     read_by: Option<&ReadBy>,
 ) -> Element {
@@ -157,24 +154,6 @@ fn render_staged_bar(
     let cancel =
         button("btn Cancel", word("act.cancel"), resolve(Answer::No), Tone::Plain, Size::Sheet);
 
-    // It keeps SEND TO: where it was staged, another agent, or a new one. A
-    // dialog that types nothing names no agent.
-    let choice = send_to.filter(|_| !staged.typed().is_empty()).map(|v| {
-        let pick = |to: String| BarAct::SendTo { pending: staged.id.clone(), to }.into();
-        div()
-            .flex_row()
-            .gap(10)
-            .items_center()
-            .child(
-                div()
-                    .font_mono()
-                    .font_weight(600)
-                    .font_size(11)
-                    .color(palette::MUTED)
-                    .text(word("ask.send_to")),
-            )
-            .child(crate::sheets::send_to::render(v, pick))
-    });
     // Its title, why, and the exact bytes Send types, when it types any, the
     // route's command marked.
     let typed = String::from_utf8_lossy(staged.typed()).into_owned();
@@ -274,7 +253,6 @@ fn render_staged_bar(
         .children(reads.and_then(|r| crate::skip_view::dialog(client, r)))
         .children(said.into_iter().map(|l| note(l, palette::MUTED)))
         .children(payload)
-        .children(choice)
         .child(
             div()
                 .self_stretch()

@@ -493,7 +493,6 @@ fn the_eval_dialog_says_what_it_reads_and_warns_of_a_large_change() {
             what: words::word("dialog.eval.title").into(),
             why: "fix login · 1 Ask\ncodex reads the whole change.".into(),
             payload: serde_json::to_vec(&json!({ "reads": reads })).unwrap(),
-            sends: None,
             go: Some(weft_proto::Go { word: "act.eval".into(), warn: false }),
         });
         wire.answer(call, json!({"pending": id}));
@@ -585,7 +584,6 @@ fn the_eval_dialog_says_until_where_a_work_with_later_work_reads() {
             what: asking.what,
             why: asking.why.join("\n"),
             payload: serde_json::to_vec(&json!({ "reads": reads })).unwrap(),
-            sends: None,
             go: Some(weft_proto::Go { word: "act.eval".into(), warn: false }),
         });
         wire.answer(call, json!({"pending": id}));

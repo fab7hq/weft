@@ -18,7 +18,6 @@ pub mod ledger;
 pub mod listen;
 pub mod login_path;
 pub mod machine;
-pub mod memory;
 pub mod onboarding;
 pub mod outside;
 pub mod pane;

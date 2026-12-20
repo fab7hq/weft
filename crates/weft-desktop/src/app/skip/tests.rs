@@ -83,7 +83,6 @@ fn said_again(wire: &mut Wire, id: &str, reads: Value) {
         what: words::word("dialog.eval.title").into(),
         why: "weft 0.7 updates · 3 Asks\nantigravity reads the whole change.".into(),
         payload: serde_json::to_vec(&json!({ "reads": reads })).unwrap(),
-        sends: None,
         go: Some(weft_proto::Go { word: "act.eval".into(), warn: false }),
     });
 }

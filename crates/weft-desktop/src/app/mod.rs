@@ -367,9 +367,6 @@ pub struct WeftDesktopApp {
     pub send_to_open: bool,
     /// The files open in the viewer, and what the windows are to do for them.
     pub files: crate::files::Files,
-    /// Where each staged send goes, when the person picked other than where
-    /// it was staged.
-    staged_to: HashMap<String, String>,
     /// Who reads the Eval whose dialog is open, as picked there.
     pub(crate) eval_pick: Option<EvalPick>,
     /// Updates opened by itself once: it does not again.
@@ -465,7 +462,6 @@ impl WeftDesktopApp {
             updates_offered: false,
             send_to_open: false,
             files: Default::default(),
-            staged_to: HashMap::new(),
             eval_pick: None,
             before_allow: None,
             allow_answered: None,
@@ -1334,10 +1330,6 @@ impl WeftDesktopApp {
         self.conversations.retain(|k, _| here(k));
         self.conversation_cursors.retain(|k, _| here(k));
         self.messages.retain(|k, _| here(k));
-        let staged = |id: &String| {
-            clients.iter().any(|c| !c.opened || c.waiting.iter().any(|w| &w.id == id))
-        };
-        self.staged_to.retain(|id, _| staged(id));
     }
 
     /// The Eval's dialog answered anywhere: its pick goes with it. Answered
@@ -1477,7 +1469,7 @@ impl WeftDesktopApp {
                     pick.pending = Some(id);
                 }
                 if let (Some(old), Some(c)) = (no, self.client_mut(root)) {
-                    let _ = c.resolve(&old, false, None, None, false);
+                    let _ = c.resolve(&old, false, false);
                 }
             }
             Err(why) if pick.replacing.is_some() => {
@@ -1523,12 +1515,6 @@ impl WeftDesktopApp {
             staging: pick.replacing.is_some(),
             read_all: pick.read_all,
         })
-    }
-
-    /// Where a staged send goes: what the person picked, else where it was
-    /// staged.
-    pub fn staged_send_to(&self, staged: &crate::daemon::Staged) -> String {
-        self.staged_to.get(&staged.id).cloned().unwrap_or_else(|| pane_key(staged.pane))
     }
 
     /// The pane of `session` in `root`, as the tree has it.
@@ -2317,11 +2303,6 @@ impl WeftDesktopApp {
 
         let read_by = self.read_by_view();
         let working = self.working();
-        // A staged send's SEND TO: where it goes now.
-        let staged_to = self.clients.iter().find_map(|c| {
-            let staged = c.waiting.last()?;
-            Some(self.send_to_view(&c.root, Some(&self.staged_send_to(staged))))
-        });
         // A tab's right-click menu, at the pointer, over everything.
         let tab_menu = self.tab_menu.as_ref().and_then(|m| {
             let tabs = self.state.panes.groups.get(m.group)?.tabs.len();
@@ -2341,7 +2322,6 @@ impl WeftDesktopApp {
             .child(header)
             .child(body)
             .child(render_bottom_bar(&BottomBarProps {
-                staged_to: staged_to.as_ref(),
                 machine: &machine,
                 state: &self.bottom_bar,
                 clients: &self.clients,

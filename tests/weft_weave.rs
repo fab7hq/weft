@@ -76,8 +76,8 @@ fn ask_is_refused_from_a_plain_shell_and_answered_from_the_leads_pane() {
     env.push(("WEFT_PANE_TOKEN", support::token_of(&agents, lead)));
     let (code, said) = weft(&root, &["ask", "helper", "--from", "board:1", "Reply OK."], &env);
     assert_eq!(code, 0, "{said}");
-    assert!(said["item"].as_str().is_some_and(|i| i.starts_with("ask_")), "{said}");
-    assert_eq!((&said["step"], &said["state"]), (&said["item"], &"sent".into()));
+    assert!(said["item"].is_string() && said["step"].is_string(), "{said}");
+    assert_eq!(said["state"], "sent", "{said}");
 
     let (code, said) = weft(&root, &["weave"], &env);
     assert_eq!(code, 0, "{said}");

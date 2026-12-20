@@ -198,11 +198,6 @@ pub enum BarAct {
         yes: bool,
     },
     ConfirmCloseProject(PathBuf),
-    /// Where a staged send goes instead of where it was staged.
-    SendTo {
-        pending: String,
-        to: String,
-    },
     /// The Eval dialog's Read by list opened or closed.
     ToggleReadBy,
     /// The harness that reads the Eval, picked in its dialog.

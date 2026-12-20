@@ -673,7 +673,6 @@ fn an_ask_goes_to_the_daemon_and_its_staged_send_is_answered() {
         what: "Ask Codex?".into(),
         why: "This is the exact prompt Codex will receive.".into(),
         payload: b"Refresh the token.\n\nRules:\n- KISS: keep it plain".to_vec(),
-        sends: None,
         go: None,
     });
     pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
@@ -693,10 +692,7 @@ fn an_ask_goes_to_the_daemon_and_its_staged_send_is_answered() {
     assert!(!said.contains("Weft will type"), "{said}");
     app.dispatch(BarAct::Resolve { project: weft(), pending: "p1".into(), answer: Answer::Yes });
     let (_, call) = wire.call();
-    assert_eq!(
-        call,
-        Call::Resolve { pending: "p1".into(), yes: true, to: None, start: None, mark: false }
-    );
+    assert_eq!(call, Call::Resolve { pending: "p1".into(), yes: true, mark: false });
 
     // The agent is working: the dialog is the same, and its Send just sends.
     app.clients[0].view_mut(pane).unwrap().turn = Some(Turn::Working);
@@ -955,7 +951,6 @@ fn a_harness_read_as_not_set_up_warns_in_the_dialog_and_never_stops_the_act() {
         what: "Eval this work?".into(),
         why: String::new(),
         payload: Vec::new(),
-        sends: None,
         go: Some(weft_proto::Go { word: "act.eval".into(), warn: false }),
     });
     pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
@@ -990,7 +985,6 @@ pub(crate) fn eval_staged(
             start.unwrap_or("Antigravity")
         ),
         payload: Vec::new(),
-        sends: None,
         go: Some(weft_proto::Go { word: "act.eval".into(), warn: false }),
     });
     wire.answer(call.0, json!({"pending": id}));
@@ -1494,38 +1488,24 @@ fn a_tab_of_a_pane_the_daemon_does_not_have_goes() {
     assert_eq!(panes, [1]);
 }
 
-/// What the app keeps per agent, its conversation and draft, and
-/// the pick of where a staged send goes, leave with the agent or its project.
+/// What the app keeps per agent, its conversation and draft, leaves with the
+/// agent or its project.
 #[test]
 fn what_is_kept_for_a_gone_agent_or_a_closed_project_goes() {
     let (_tmp, mut app) = sample_app(false);
     app.clients[0].panes = vec![PaneView::new(1, "claude".into(), "claude".into())];
     app.clients[0].opened = true;
-    let staged = |id: &str| crate::daemon::Staged {
-        id: id.into(),
-        pane: 1,
-        what: String::new(),
-        why: String::new(),
-        payload: Vec::new(),
-        sends: None,
-        go: None,
-    };
-    app.clients[0].waiting = vec![staged("pending_1")];
     let elsewhere = PathBuf::from("/work/closed");
     for key in [(weft(), 1), (weft(), 7), (elsewhere.clone(), 1)] {
         app.conversations.insert(key.clone(), Vec::new());
         app.messages.insert(key, TextField::new(Shape::Line));
     }
-    app.staged_to.insert("pending_1".into(), "2".into());
-    app.staged_to.insert("pending_gone".into(), "2".into());
     app.drop_gone_tabs();
     let kept = [(weft(), 1)];
     assert_eq!(app.conversations.keys().cloned().collect::<Vec<_>>(), kept);
     assert_eq!(app.messages.keys().cloned().collect::<Vec<_>>(), kept);
-    assert_eq!(app.staged_to.keys().collect::<Vec<_>>(), ["pending_1"]);
     app.close_project(&weft());
     assert!(app.conversations.is_empty() && app.messages.is_empty());
-    assert!(app.staged_to.is_empty());
 }
 
 /// Resume is in a session's Details only: an ended row selected opens them,
@@ -3797,7 +3777,6 @@ fn a_dialog_that_stops_an_eval_says_stop_eval_in_amber() {
         what: words::word("dialog.stop_eval.title").into(),
         why: "The judges of Build account erasure stop, and the Eval is voided.".into(),
         payload: Vec::new(),
-        sends: None,
         go: Some(weft_proto::Go { word: "dialog.stop_eval.go".into(), warn: true }),
     });
     pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
@@ -3831,7 +3810,6 @@ fn a_dialog_that_types_nothing_names_its_work_in_its_head() {
         what: words::word("dialog.eval.title").into(),
         why: why.into(),
         payload: Vec::new(),
-        sends: None,
         go: Some(weft_proto::Go { word: "act.eval".into(), warn: false }),
     });
     pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
@@ -3885,7 +3863,6 @@ fn the_exact_prompt_reads_from_its_first_line_and_wraps() {
         what: "Ask Claude Code?".into(),
         why: String::new(),
         payload: typed.as_bytes().to_vec(),
-        sends: None,
         go: None,
     });
     pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
@@ -3911,7 +3888,6 @@ fn a_device_asking_shows_over_a_staged_send() {
         what: "/rf:ask".into(),
         why: String::new(),
         payload: b"x".to_vec(),
-        sends: None,
         go: None,
     });
     pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
@@ -3970,44 +3946,6 @@ fn send_to_is_a_list_of_its_agents_then_a_new_one_of_each_harness() {
         "{call:?}"
     );
     let _ = codex;
-}
-
-#[test]
-fn a_staged_send_goes_where_staged_or_where_sent_to() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let (claude, codex) = two_waiting(&mut app, &mut wire);
-    let stage = |wire: &mut Wire, id: &str| {
-        wire.event(Event::Pending {
-            id: id.into(),
-            pane: codex,
-            what: "/rf:ask".into(),
-            why: String::new(),
-            payload: b"x".to_vec(),
-            sends: None,
-            go: None,
-        })
-    };
-    stage(&mut wire, "p1");
-    pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
-    assert_eq!(app.render().find_layer("send to choice").unwrap().all_text(), "weft · codex ▾");
-    // Into another agent.
-    app.dispatch(BarAct::SendTo { pending: "p1".into(), to: format!("pane:{claude}") });
-    app.dispatch(BarAct::Resolve { project: weft(), pending: "p1".into(), answer: Answer::Yes });
-    let (_, call) = wire.call();
-    assert!(
-        matches!(call, Call::Resolve { to: Some(p), start: None, .. } if p == claude),
-        "{call:?}"
-    );
-    // Into a new one.
-    stage(&mut wire, "p2");
-    pumped(&mut app, |a| a.clients[0].waiting.iter().any(|s| s.id == "p2"));
-    app.dispatch(BarAct::SendTo { pending: "p2".into(), to: "start:grok".into() });
-    app.dispatch(BarAct::Resolve { project: weft(), pending: "p2".into(), answer: Answer::Yes });
-    let (_, call) = wire.call();
-    assert!(
-        matches!(&call, Call::Resolve { to: None, start: Some(h), .. } if h == "grok"),
-        "{call:?}"
-    );
 }
 
 /// ☰ › Turbo turns the machine's turbo in `config.toml`, through the daemon;

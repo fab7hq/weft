@@ -17,7 +17,7 @@ echo starts >> "log-$me"
 say() { echo "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s$me\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"$1\"}}}}"; }
 ends() { echo "{\"id\":$1,\"result\":{\"stopReason\":\"$2\"}}"; }
 signs() {
-  text=$(printf '%s\n' "$line" | sed 's/.*"text":"\(.*\)","type".*/\1/')
+  text=$(printf '%s\n' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/')
   printf '%s\n' "{\"method\":\"_x.ai/queue/changed\",\"params\":{\"sessionId\":\"s$me\",\"entries\":[],\"runningText\":\"$text\"}}"
 }
 once() { [ ! -e "$1-$me" ] && : > "$1-$me"; }

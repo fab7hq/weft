@@ -207,7 +207,6 @@ pub struct Staged {
     pub what: String,
     pub why: String,
     pub payload: Vec<u8>,
-    pub sends: Option<String>,
     /// Its yes button, when not Send.
     pub go: Option<weft_proto::Go>,
 }
@@ -867,10 +866,10 @@ impl ProjectClient {
             self.take_skip(serde_json::from_value(skip.clone()).unwrap_or_default());
         }
         for p in opened.get("pendings").and_then(|v| v.as_array()).into_iter().flatten() {
-            if let Some(Event::Pending { id, pane, what, why, payload, sends, go }) =
+            if let Some(Event::Pending { id, pane, what, why, payload, go }) =
                 weft_proto::pending_of(p)
             {
-                self.stage(Staged { id, pane, what, why, payload, sends, go });
+                self.stage(Staged { id, pane, what, why, payload, go });
             }
         }
         for screen in opened.get("screens").and_then(|v| v.as_array()).into_iter().flatten() {
@@ -1401,8 +1400,8 @@ impl ProjectClient {
                 self.work = work;
                 self.boards += 1;
             }
-            Event::Pending { id, pane, what, why, payload, sends, go } => {
-                self.stage(Staged { id, pane, what, why, payload, sends, go });
+            Event::Pending { id, pane, what, why, payload, go } => {
+                self.stage(Staged { id, pane, what, why, payload, go });
             }
             Event::Skip { findings } => self.take_skip(findings),
             Event::Progress { job } => self.take_job(job),
@@ -1700,21 +1699,8 @@ impl ProjectClient {
         self.tell(call, then).map(|_| ())
     }
 
-    pub fn resolve(
-        &mut self,
-        pending: &str,
-        yes: bool,
-        to: Option<u32>,
-        start: Option<&str>,
-        mark: bool,
-    ) -> Result<u64> {
-        let call = Call::Resolve {
-            pending: pending.to_string(),
-            yes,
-            to,
-            start: start.map(str::to_string),
-            mark,
-        };
+    pub fn resolve(&mut self, pending: &str, yes: bool, mark: bool) -> Result<u64> {
+        let call = Call::Resolve { pending: pending.to_string(), yes, mark };
         self.tell(call, Then::Refusal)
     }
 
@@ -1941,7 +1927,6 @@ mod tests {
             what: String::new(),
             why: String::new(),
             payload: payload.to_vec(),
-            sends: None,
             go: None,
         };
         let eval = staged(br#"{"reads": {"commits": 3, "files": 14}}"#);
@@ -1964,7 +1949,6 @@ mod tests {
                 why: String::new(),
                 payload: serde_json::to_vec(&serde_json::json!({"reads": {"files": files}}))
                     .unwrap(),
-                sends: None,
                 go: None,
             })
         };
@@ -1976,7 +1960,7 @@ mod tests {
         assert_eq!(ids, ["p1", "p2"], "once each, in its place");
         assert_eq!(c.waiting[0].data().unwrap()["reads"]["files"], 13_852, "as said again");
         // Said again as a project opens: the same.
-        let again = weft_proto::pending_json("p2", u32::MAX, "Eval", "", b"x", None, None);
+        let again = weft_proto::pending_json("p2", u32::MAX, "Eval", "", b"x", None);
         c.take_opened(&serde_json::json!({ "pendings": [again] }));
         assert_eq!(c.waiting.len(), 2);
         assert_eq!(c.waiting[1].payload, b"x");

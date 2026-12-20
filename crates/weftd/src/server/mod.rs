@@ -48,12 +48,11 @@ type Agents = (Vec<Option<Turn>>, Vec<weft_core::sessions::Row>);
 /// What an act is on: a work, a pane, the words of an Ask, an Eval's round.
 struct On<'a> {
     unit: Option<&'a str>,
-    pane: Option<u32>,
     text: Option<&'a str>,
     eval: Option<&'a str>,
-    /// A harness to start a new agent of, to ask in instead of `pane`.
+    /// For an Eval, the harness that reads.
     start: Option<&'a str>,
-    /// What the person chose in the sheet before Send.
+    /// What the person chose in a Seal's dialog.
     draft: Option<&'a weft_core::ask::Draft>,
 }
 use weft_proto::{self, Call, Event as Out, Line, Lines, PROTOCOL, PaneInfo};
@@ -189,11 +188,8 @@ struct Waiting {
     why: String,
     payload: Vec<u8>,
     how: weft_core::inject::Handoff,
-    /// The Ask whose prompt this sends: delivered only when its pane reports
-    /// receiving it.
+    /// The send's id, when its pane is to report receiving it.
     sends: Option<String>,
-    /// The Ask Send compiles first, when this shows one not yet recorded.
-    compile: Option<crate::ringframe::AskDraft>,
     /// The Eval Send opens, then hands to judges.
     eval: Option<crate::acts::Debate>,
     /// The Eval Stop voids.
@@ -438,8 +434,6 @@ enum Viewer {
 
 enum Wake {
     Client(UnixStream),
-    /// A lead's step, compiled by RingFrame or refused, ready to type.
-    Stepped(Box<weave::Stepped>),
     /// A weave's watch ran: what it printed, or why it failed.
     Watched {
         project: usize,
@@ -615,26 +609,6 @@ enum Wake {
         built: Result<Box<crate::acts::Built>, String>,
         job: Option<jobs::Handle>,
     },
-    /// RingFrame recorded the Ask a Send confirmed, or would not: it is
-    /// typed now, and the call answered.
-    Compiled {
-        client: u64,
-        call_id: u64,
-        project: usize,
-        send: Box<Compiling>,
-        compiled: Result<Option<String>, String>,
-    },
-    /// What RingFrame made of the prompt a pane received after Weft's send of
-    /// `ask`.
-    Received {
-        project: usize,
-        pane: u32,
-        ask: String,
-        answer: Result<serde_json::Value, String>,
-        /// The session to tie the pane to, when it is the Ask: a shared
-        /// server's hook named no pane.
-        tie: Option<String>,
-    },
 }
 
 pub struct Session {
@@ -684,21 +658,12 @@ pub struct Session {
     update: Option<Newer>,
     /// Active `weft-sense` model bundle, hot-reloaded in place (`ADR-0003`).
     sense: Arc<std::sync::RwLock<Option<weft_sense::SenseModel>>>,
-    /// Sense's last answers on the Ask sheet, for their harness and words:
-    /// what a Send of those words was shown.
-    sensed: LastSensed,
     /// This daemon's own version, held while it runs so it is never removed
     /// from under it.
     _held: Option<crate::versions::Held>,
     /// What takes a while, told as it goes: made here, kept on the board.
     jobs: jobs::Jobs,
     board: jobs::Board,
-}
-
-/// A Send said yes to, while RingFrame records its Ask off the run loop.
-struct Compiling {
-    w: Waiting,
-    into: Option<Elsewhere>,
 }
 
 /// What a call answers with. Everything gets one, so a client is never left
@@ -716,6 +681,12 @@ enum Answer {
 impl Answer {
     fn nothing() -> Self {
         Answer::Ok(serde_json::json!({}))
+    }
+
+    /// What an earlier Weft did with an Ask, and no Weft does now: never
+    /// taken for a plain message.
+    fn unsupported() -> Self {
+        Answer::No("unsupported", weft_core::words::word("why.no_asks").into())
     }
 
     fn no_project() -> Self {
@@ -773,159 +744,7 @@ fn routing_json(routing: &weft_core::routing::Routing) -> serde_json::Value {
     })
 }
 
-/// Sense's last answers on the Ask sheet, each with the harness and words it
-/// was for: the last few, as a reading for words since changed may finish
-/// after the newest.
-type LastSensed = Arc<std::sync::Mutex<Vec<((String, String), weft_sense::AskAnswer)>>>;
-
-/// How many of Sense's last answers on the sheet are kept.
-const SENSED_KEPT: usize = 8;
-
-/// How long the Ask sheet waits for Sense before the person picks.
-const SENSE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
-
 type SenseModelCell = Arc<std::sync::RwLock<Option<weft_sense::SenseModel>>>;
-
-/// `read` on the loaded model, on a thread of its own: `None` when it gives
-/// nothing or takes past [`SENSE_DEADLINE`].
-fn in_time<T: Send + 'static>(
-    model: &SenseModelCell,
-    read: impl FnOnce(&weft_sense::SenseModel) -> Option<T> + Send + 'static,
-) -> Option<T> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let model = Arc::clone(model);
-    std::thread::spawn(move || {
-        let guard = model.read().ok();
-        let _ = tx.send(guard.as_ref().and_then(|m| read(m.as_ref()?)));
-    });
-    rx.recv_timeout(SENSE_DEADLINE).ok().flatten()
-}
-
-/// Sense on a reading of the sheet's words. Off without words or a bundle
-/// that answers an Ask; failed when it errs or takes past [`SENSE_DEADLINE`].
-fn sense_ask(
-    model: &SenseModelCell,
-    weft_dir: &Path,
-    r: &crate::ringframe::Reading,
-) -> crate::ringframe::Sensed {
-    use crate::ringframe::Sensed;
-    let answers = model.read().ok().is_some_and(|m| m.is_some());
-    if r.words.trim().is_empty() || !answers {
-        return Sensed::Off;
-    }
-    let (words, route, plan) =
-        (r.words.to_string(), r.route.map(str::to_string), r.plan.map(str::to_string));
-    let routes: Vec<String> = r.routes.iter().map(|c| c.to_string()).collect();
-    // The counts are read, or counted again, before Sense's deadline starts.
-    let rules = crate::memory::with_counts(model, weft_dir, r.rules);
-    let answer = in_time(model, move |m| {
-        let text = m.chosen_text(&words, route.as_deref(), plan.as_deref());
-        m.ask(&text, &routes.iter().map(String::as_str).collect::<Vec<_>>(), &rules).ok()
-    });
-    answer.map_or(Sensed::Failed, |a| Sensed::Answered(Box::new(a)))
-}
-
-/// The plan Sense's plan head defaults to among the candidates, or none.
-fn sense_plan(
-    model: &SenseModelCell,
-    words: &str,
-    candidates: &[(String, String)],
-) -> Option<String> {
-    let (words, candidates) = (words.to_string(), candidates.to_vec());
-    in_time(model, move |m| m.plan(&words, &candidates).ok().flatten())
-}
-
-/// Sense's answer for `key` as the newest, or none; the oldest go past
-/// [`SENSED_KEPT`].
-fn remember(last: &LastSensed, key: (String, String), shown: Option<weft_sense::AskAnswer>) {
-    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
-    last.retain(|(k, _)| *k != key);
-    last.extend(shown.map(|a| (key, a)));
-    let over = last.len().saturating_sub(SENSED_KEPT);
-    last.drain(..over);
-}
-
-/// The answer Sense gave these words on the sheet, if it is one of the last.
-fn sensed_for(last: &LastSensed, (harness, words): (&str, &str)) -> Option<weft_sense::AskAnswer> {
-    let last = last.lock().unwrap_or_else(|e| e.into_inner());
-    let found = last.iter().rev().find(|((h, w), _)| h == harness && w == words);
-    found.map(|(_, answer)| answer.clone())
-}
-
-/// The Ask the person drafted, with what they left unchosen at its default:
-/// Sense's, as the sheet showed it, or else the direct route, the task that
-/// route is for and every practice rule offered; and the plan their words
-/// are most about. A draft that was sent says its plan, or that there is
-/// none.
-fn ask_draft(
-    root: &Path,
-    over: Option<&str>,
-    (harness, words, scope): (String, String, Option<String>),
-    (draft, sensed): (Option<&weft_core::ask::Draft>, Option<weft_sense::AskAnswer>),
-    link: Option<(String, String)>,
-    pick_plan: crate::ringframe::PlanPicking,
-) -> Result<crate::ringframe::AskDraft, String> {
-    let chosen = draft.cloned().unwrap_or_default();
-    // A draft says its plan, or that there is none.
-    let plan = draft.map(|_| chosen.plan.as_deref());
-    let picked = (chosen.route.as_deref(), chosen.task.as_deref(), plan);
-    // The answer the sheet showed, for each of its reads.
-    let sense = |_: &crate::ringframe::Reading| match &sensed {
-        Some(answer) => crate::ringframe::Sensed::Answered(Box::new(answer.clone())),
-        None => crate::ringframe::Sensed::Off,
-    };
-    let asked = (harness.as_str(), words.as_str());
-    let scope = scope.as_deref();
-    let sheet = crate::ringframe::sheet_scoped(root, over, asked, picked, &sense, pick_plan, scope)
-        .map_err(|crate::ringframe::Error::Refused { message, .. }| message)?;
-    let text = |key: &str| sheet[key].as_str().unwrap_or_default().to_string();
-    let plan = match draft {
-        Some(_) => chosen.plan,
-        None => sheet["plan"]["path"].as_str().map(str::to_string),
-    };
-    let ids = |key: &str| -> Option<Vec<String>> {
-        let list = sheet[key].as_array()?.iter();
-        Some(list.filter_map(|r| r.as_str().or(r["id"].as_str()).map(str::to_string)).collect())
-    };
-    // What the sheet showed chosen: Sense's proposals, none without them.
-    let offered = ids("proposed").unwrap_or_default();
-    let rules = chosen.rules.unwrap_or_else(|| offered.clone());
-    let (route, task) = (text("route"), text("task"));
-    if route.is_empty() {
-        return Err(format!("Pick a route: {harness} offers none."));
-    }
-    let effects = ids("effects").unwrap_or_default();
-    // The route Sense picked, never the direct one the sheet fell back to.
-    let sense = sensed.map(|answer| crate::ringframe::SenseShown {
-        route: answer.route.pick.as_ref().map(|pick| format!("native_{pick}")),
-        task: sheet["task"].as_str().map(str::to_string),
-        rules: offered.clone(),
-        answer,
-    });
-    Ok(crate::ringframe::AskDraft {
-        words,
-        harness,
-        route,
-        task,
-        effects,
-        plan,
-        rules,
-        link,
-        sense,
-        session: None,
-    })
-}
-
-/// The running agent a send types into, by pane: another one the person
-/// picked, else the one it was staged for; none for a new agent, or for a
-/// dialog that types nothing.
-fn typed_into(into: Option<&Elsewhere>, w: &Waiting) -> Option<u32> {
-    match into.map(|e| &e.to) {
-        Some(Into::Start(_)) => None,
-        Some(Into::Pane(pane)) => Some(*pane),
-        None => (!w.payload.is_empty()).then_some(w.pane),
-    }
-}
 
 /// RingFrame set up here, as `ringframe init` would, the folder prepared
 /// first when it has no Git and `prepare` says so, or what it still needs;
@@ -1296,7 +1115,6 @@ impl Session {
             dismissed: None,
             update: None,
             sense,
-            sensed: LastSensed::default(),
             _held: crate::versions::hold_own(),
             jobs: session_jobs,
             board: jobs::Board::default(),
@@ -1392,15 +1210,6 @@ impl Session {
                     if !self.projects[project].closed {
                         self.watch_ran(project, &weave, trigger, output);
                     }
-                }
-                Wake::Stepped(stepped) => {
-                    let (client, call_id) = (stepped.client, stepped.call_id);
-                    let answer = self.stepped(*stepped);
-                    self.clients.send_to(client, &answer.line(call_id));
-                }
-                Wake::Compiled { client, call_id, project, send, compiled } => {
-                    let answer = self.compiled((client, call_id), project, *send, compiled);
-                    self.clients.send_to(client, &answer.line(call_id));
                 }
                 Wake::Exited { project, pane } => {
                     self.clients.broadcast(project, &Out::Exited { pane });
@@ -1536,9 +1345,6 @@ impl Session {
                 Wake::Typed { project, pane, typed, sends, job } => {
                     self.typed(project, pane, typed, sends, job)
                 }
-                Wake::Received { project, pane, ask, answer, tie } => {
-                    self.received(project, pane, &ask, answer, tie)
-                }
             }
         }
         Ok(())
@@ -1585,12 +1391,18 @@ impl Session {
             "proceed" => "send",
             other => other,
         };
-        let On { unit: unit_id, pane, text, eval, start, draft } = on;
+        let On { unit: unit_id, text, eval, start, draft } = on;
         if act == "stop" {
             return self.stage_stop(at, eval);
         }
         if act == "undo" {
             return self.offer((client, call_id), at, unit_id, text);
+        }
+        if matches!(act, "ask" | "follow_up" | "send" | "proceed") {
+            return Answer::unsupported();
+        }
+        if !matches!(act, "check" | "decide") {
+            return Answer::No("unknown_act", format!("there is no act {act}"));
         }
         let root = self.projects[at].root.clone();
         let units = self.projects[at].ledger.units();
@@ -1636,236 +1448,115 @@ impl Session {
             }
             _ => unit_id,
         };
-        // A follow-up carries the unit's newest Eval, else its newest composed
-        // Ask, so RingFrame links it into that unit; on rejected work, it
-        // remediates that Eval.
-        let follows = mine.map(|u| {
-            let (rel, to) = weft_core::after_seal::follow_up_link(u);
-            (rel.to_string(), to.to_string())
-        });
         let unit = unit_id.and_then(|id| units.iter().find(|u| u.ask_id == id).cloned());
-        let built = match act {
-            "ask" | "follow_up" => {
-                // A new agent, when the person picked one: started now, on
-                // their Enter, and asked once it is ready.
-                let pane = match start {
-                    Some(harness) => match self.start_for(client, at, harness) {
-                        Some(pane) => Some(pane),
-                        None => {
-                            return Answer::No(
-                                "no_pane",
-                                format!("Weft could not start {harness}"),
-                            );
-                        }
-                    },
-                    None => pane,
-                };
-                let Some(pane) = pane else {
-                    return Answer::No("no_pane", "an Ask needs a pane to go into".into());
-                };
-                let Some(harness) = self.projects[at].slot(pane).map(|s| s.map.harness.clone())
-                else {
-                    return Answer::No("no_pane", format!("there is no pane {pane} here"));
-                };
-                // Sent only where what arrives can be proven.
-                if let Some(why) = self.cannot_prove(at, pane) {
-                    return Answer::No("no_receipt", why);
-                }
-                // A follow-up is an Ask about this work: RingFrame links it to
-                // the work's newest Eval, else its newest composed Ask.
-                let link = if act == "follow_up" {
-                    let Some(unit) = &unit else {
-                        return Answer::No("no_unit", "that Ask is not on the board".into());
-                    };
-                    let of_unit =
-                        || ("follows".into(), weft_core::board::follow_up_of(unit).into());
-                    Some(follows.unwrap_or_else(of_unit))
-                } else {
-                    None
-                };
-                let project = &self.projects[at];
-                let over = project.ringframe.clone();
-                let title = project.harnesses.find(&harness).map_or(&harness, |h| &h.title).clone();
-                let words = text.unwrap_or_default().to_string();
-                let sensed = sensed_for(&self.sensed, (&harness, &words));
-                let draft = draft.cloned();
-                let model = Arc::clone(&self.sense);
-                let on = weft_proto::JobOn {
-                    work: mine.map(|u| u.root.clone()),
-                    pane: Some(pane),
-                    harness: Some(harness.clone()),
-                    ..Default::default()
-                };
-                let steps = ["step.reading_words", "step.choosing_plan", "step.writing_prompt"];
-                let steps = steps.iter().map(|k| jobs::step(k, &[], None)).collect();
-                let job = self.jobs.begin("ask", on, Some(at), Some((client, call_id)), steps);
-                job.now(0);
-                let asked = (harness, words, self.plan_scope(at, pane));
-                let tx = self.tx.clone();
-                // Sense and RingFrame read the words off the run loop: the
-                // Ask sheet's Send answers once its dialog is staged.
-                std::thread::spawn(move || {
-                    let pick_plan = |w: &str, c: &[(String, String)]| {
-                        job.now(1);
-                        sense_plan(&model, w, c)
-                    };
-                    let drafted = (draft.as_ref(), sensed);
-                    let built = ask_draft(&root, over.as_deref(), asked, drafted, link, &pick_plan)
-                        .and_then(|draft| {
-                            job.now(2);
-                            crate::acts::ask(&root, draft, over.as_deref(), &title).map(Box::new)
-                        });
-                    let (project, job) = (at, Some(job));
-                    let _ = tx.send(Wake::Built { client, call_id, project, pane, built, job });
-                });
-                return Answer::Later;
-            }
-            "send" => {
-                let Some(unit) = unit else {
-                    return Answer::No("no_unit", "that Ask is not on the board".into());
-                };
-                // The pane that owns the Ask: the one running its session.
-                let map: Vec<_> = self.projects[at]
-                    .panes
-                    .iter_mut()
-                    .map(|s| {
-                        s.map.running = s.pane.running();
-                        s.map.clone()
-                    })
-                    .collect();
-                let Some(pane) = crate::turns::owning_pane(&map, &unit) else {
-                    return Answer::No("no_pane", format!("no {} pane is open here", unit.harness));
-                };
-                // A send is proven by what the harness reports it received, so
-                // Weft sends only to one whose file says where that is.
-                if let Some(why) = self.cannot_prove(at, pane) {
-                    return Answer::No("no_receipt", why);
-                }
-                match crate::acts::send(&root, &unit, &unit.harness) {
-                    Ok(built) => (built, pane),
-                    Err(why) => return Answer::No("refused", why),
-                }
-            }
-            "check" | "decide" => {
-                let Some(unit) = unit else {
-                    return Answer::No("no_unit", "that Ask is not on the board".into());
-                };
-                // Where it goes is the project's to say. An Eval also says
-                // which of its stages runs next, and on what.
-                let project = &self.projects[at];
-                if act == "decide" {
-                    // The Seal's dialog is the client's: its Seal sends the
-                    // disposition and reason picked there, accepted unless
-                    // another was. RingFrame records it; nothing is typed.
-                    let disposition = match text {
-                        None => "accepted",
-                        Some(d @ ("accepted" | "rejected" | "deferred" | "abandoned")) => d,
-                        Some(other) => {
-                            return Answer::No(
-                                "no_disposition",
-                                format!(
-                                    "a Seal is accepted, rejected, deferred or abandoned, not {other}"
-                                ),
-                            );
-                        }
-                    };
-                    let reason = draft.and_then(|d| d.reason.clone());
-                    let answers = draft.and_then(|d| d.answers.clone());
-                    let (tx, disposition) = (self.tx.clone(), disposition.to_string());
-                    // What the project records of it in Git, when it says.
-                    let export =
-                        crate::routing::read_at(&self.config, &project.harnesses).export(&root);
-                    let judged_by = eval.as_deref().and_then(|e| {
-                        record.evals.iter().find(|v| v.id == e).and_then(|v| v.judged_by.clone())
-                    });
-                    let on = weft_proto::JobOn {
-                        work: mine.map(|u| u.root.clone()),
-                        eval: eval.clone(),
-                        ..Default::default()
-                    };
-                    let steps = vec![
-                        jobs::step("step.checking_work", &[], None),
-                        jobs::step("step.reading_files_now", &[], Some("files")),
-                        jobs::step("step.writing_decision", &[], None),
-                        jobs::step("step.noting_git", &[], None),
-                    ];
-                    let job = self.jobs.begin("seal", on, Some(at), Some((client, call_id)), steps);
-                    if !export.git_note {
-                        job.skip(3);
-                    }
-                    job.now(0);
-                    std::thread::spawn(move || {
-                        let sealed = crate::ringframe::seal(
-                            &root,
-                            &disposition,
-                            (eval.as_deref(), reason.as_deref(), answers.as_deref()),
-                            &|p| seal_told(&job, p),
-                        );
-                        let answer = match sealed {
-                            Ok(receipt) => {
-                                let by = judged_by.as_deref();
-                                if export.git_note {
-                                    job.now(3);
-                                }
-                                if let Err(e) = crate::export::seal(&root, &receipt, export, by) {
-                                    eprintln!(
-                                        "weft: the Seal's record was not written to Git: {e}"
-                                    );
-                                }
-                                job.end(Ok(()));
-                                Answer::Ok(serde_json::json!({"receipt": receipt}))
-                            }
-                            Err(e) => {
-                                let crate::ringframe::Error::Refused { message, .. } = &e;
-                                job.end(Err(message.clone()));
-                                ringframe_error(e)
-                            }
-                        };
-                        let _ = tx.send(Wake::Answer { client, call_id, answer });
-                    });
-                    return Answer::Later;
-                }
-                // The harness the person picked in the Eval dialog, when one.
-                if let Some(h) = start.filter(|h| project.harnesses.find(h).is_none()) {
-                    return Answer::No("no_harness", format!("{h} is not set up here"));
-                }
-                let debate = weft_core::eval_stages::picked(
-                    weft_core::eval_stages::resolve(
-                        project.routing.eval_stages.as_ref(),
-                        project.routing.get("eval"),
-                        &unit.harness,
-                    ),
-                    start,
-                );
-                // The unit's own open Eval is debated again; one opened over
-                // other work too is left, and RingFrame opens the unit's.
-                let open = unit
-                    .gathered
-                    .as_ref()
-                    .filter(|g| mine.is_some_and(|u| work.goes_on_with(u, &g.eval_id)))
-                    .map(|g| g.eval_id.clone());
-                let (title, asks) =
-                    mine.map_or((unit.title.clone(), 1), |u| (root_of(u).title, u.asks.len()));
-                // Pressed again: an earlier Eval of it that could not open
-                // is said no more.
-                if let Some(u) = mine {
-                    self.board.forget_failed_open(at, &u.root);
-                }
-                let debate = crate::acts::Debate { unit, stage: debate, open };
-                return self.stage_eval((client, call_id), at, debate, (&title, asks));
-            }
-            other => return Answer::No("unknown_act", format!("there is no act {other}")),
+        let Some(unit) = unit else {
+            return Answer::No("no_unit", "that Ask is not on the board".into());
         };
-        let (built, pane) = built;
-        self.stage(at, pane, built)
+        // Where it goes is the project's to say. An Eval also says
+        // which of its stages runs next, and on what.
+        let project = &self.projects[at];
+        if act == "decide" {
+            // The Seal's dialog is the client's: its Seal sends the
+            // disposition and reason picked there, accepted unless
+            // another was. RingFrame records it; nothing is typed.
+            let disposition = match text {
+                None => "accepted",
+                Some(d @ ("accepted" | "rejected" | "deferred" | "abandoned")) => d,
+                Some(other) => {
+                    return Answer::No(
+                        "no_disposition",
+                        format!("a Seal is accepted, rejected, deferred or abandoned, not {other}"),
+                    );
+                }
+            };
+            let reason = draft.and_then(|d| d.reason.clone());
+            let answers = draft.and_then(|d| d.answers.clone());
+            let (tx, disposition) = (self.tx.clone(), disposition.to_string());
+            // What the project records of it in Git, when it says.
+            let export = crate::routing::read_at(&self.config, &project.harnesses).export(&root);
+            let judged_by = eval.as_deref().and_then(|e| {
+                record.evals.iter().find(|v| v.id == e).and_then(|v| v.judged_by.clone())
+            });
+            let on = weft_proto::JobOn {
+                work: mine.map(|u| u.root.clone()),
+                eval: eval.clone(),
+                ..Default::default()
+            };
+            let steps = vec![
+                jobs::step("step.checking_work", &[], None),
+                jobs::step("step.reading_files_now", &[], Some("files")),
+                jobs::step("step.writing_decision", &[], None),
+                jobs::step("step.noting_git", &[], None),
+            ];
+            let job = self.jobs.begin("seal", on, Some(at), Some((client, call_id)), steps);
+            if !export.git_note {
+                job.skip(3);
+            }
+            job.now(0);
+            std::thread::spawn(move || {
+                let sealed = crate::ringframe::seal(
+                    &root,
+                    &disposition,
+                    (eval.as_deref(), reason.as_deref(), answers.as_deref()),
+                    &|p| seal_told(&job, p),
+                );
+                let answer = match sealed {
+                    Ok(receipt) => {
+                        let by = judged_by.as_deref();
+                        if export.git_note {
+                            job.now(3);
+                        }
+                        if let Err(e) = crate::export::seal(&root, &receipt, export, by) {
+                            eprintln!("weft: the Seal's record was not written to Git: {e}");
+                        }
+                        job.end(Ok(()));
+                        Answer::Ok(serde_json::json!({"receipt": receipt}))
+                    }
+                    Err(e) => {
+                        let crate::ringframe::Error::Refused { message, .. } = &e;
+                        job.end(Err(message.clone()));
+                        ringframe_error(e)
+                    }
+                };
+                let _ = tx.send(Wake::Answer { client, call_id, answer });
+            });
+            return Answer::Later;
+        }
+        // The harness the person picked in the Eval dialog, when one.
+        if let Some(h) = start.filter(|h| project.harnesses.find(h).is_none()) {
+            return Answer::No("no_harness", format!("{h} is not set up here"));
+        }
+        let debate = weft_core::eval_stages::picked(
+            weft_core::eval_stages::resolve(
+                project.routing.eval_stages.as_ref(),
+                project.routing.get("eval"),
+                &unit.harness,
+            ),
+            start,
+        );
+        // The unit's own open Eval is debated again; one opened over
+        // other work too is left, and RingFrame opens the unit's.
+        let open = unit
+            .gathered
+            .as_ref()
+            .filter(|g| mine.is_some_and(|u| work.goes_on_with(u, &g.eval_id)))
+            .map(|g| g.eval_id.clone());
+        let (title, asks) =
+            mine.map_or((unit.title.clone(), 1), |u| (root_of(u).title, u.asks.len()));
+        // Pressed again: an earlier Eval of it that could not open
+        // is said no more.
+        if let Some(u) = mine {
+            self.board.forget_failed_open(at, &u.root);
+        }
+        let debate = crate::acts::Debate { unit, stage: debate, open };
+        self.stage_eval((client, call_id), at, debate, (&title, asks))
     }
 
     /// A run's Eval with no one's yes, as a team's `auto_eval` says: staged as
     /// the person's would be, then said yes to by Weft. False when it cannot
     /// start; the person is then asked as before.
     pub(super) fn eval_on_its_own(&mut self, at: usize, unit: &str) -> bool {
-        let on =
-            On { unit: Some(unit), pane: None, text: None, eval: None, start: None, draft: None };
+        let on = On { unit: Some(unit), text: None, eval: None, start: None, draft: None };
         !matches!(self.act(weave::ON_ITS_OWN, at, "eval", on), Answer::No(..))
     }
 
@@ -2140,84 +1831,14 @@ impl Session {
         Answer::Later
     }
 
-    fn read(
-        &mut self,
-        client: u64,
-        call_id: u64,
-        (at, pane): (usize, Option<u32>),
-        what: &str,
-        unit: &str,
-    ) -> Answer {
+    fn read(&mut self, client: u64, call_id: u64, at: usize, what: &str, unit: &str) -> Answer {
         let root = self.projects[at].root.clone();
         match what {
             "rules" | "preview" | "profile" => {
                 self.ringframe_read((client, call_id), Some(at), what, unit)
             }
-            // What the Ask sheet offers: `unit` is `{"harness", "words"}`, and
-            // the `route`, `task` and `plan` picked so far, when any (a plan
-            // of "" is none). A `"stage": "heads"` read is Sense's heads alone,
-            // at once; the full read that follows adds the plan and the rules.
-            "ask" => {
-                let asked: serde_json::Value = serde_json::from_str(unit).unwrap_or_default();
-                let text = |key: &str| asked[key].as_str().map(str::to_string);
-                let Some(harness) = text("harness") else {
-                    return Answer::No("bad_request", "the Ask sheet names a harness".into());
-                };
-                let over = self.projects[at].ringframe.clone();
-                let tx = self.tx.clone();
-                let (words, picked) = (
-                    text("words").unwrap_or_default(),
-                    (text("route"), text("task"), text("plan")),
-                );
-                let heads = asked["stage"] == "heads";
-                // The agent it goes to: the plans of the folder it works in.
-                let scope = pane.and_then(|p| self.plan_scope(at, p));
-                let (model, sensed) = (Arc::clone(&self.sense), Arc::clone(&self.sensed));
-                let weft_dir = self.weft_dir();
-                std::thread::spawn(move || {
-                    let sense = |r: &crate::ringframe::Reading| sense_ask(&model, &weft_dir, r);
-                    let pick_plan = |w: &str, c: &[(String, String)]| sense_plan(&model, w, c);
-                    let plan = picked.2.as_deref().map(|p| Some(p).filter(|p| !p.is_empty()));
-                    // Whether Sense reads the words at all: the sheet shows it
-                    // working only then.
-                    let senses = model.read().ok().is_some_and(|m| m.is_some());
-                    let (asked, picked) = (
-                        (harness.as_str(), words.as_str()),
-                        (picked.0.as_deref(), picked.1.as_deref(), plan),
-                    );
-                    let answer = match heads {
-                        true => crate::ringframe::heads_sheet(
-                            &root,
-                            over.as_deref(),
-                            asked,
-                            picked,
-                            &sense,
-                        ),
-                        false => crate::ringframe::sheet_scoped(
-                            &root,
-                            over.as_deref(),
-                            asked,
-                            picked,
-                            &sense,
-                            &pick_plan,
-                            scope.as_deref(),
-                        ),
-                    };
-                    let answer = answer
-                        .map(|mut sheet| {
-                            sheet["senses"] = serde_json::json!(senses);
-                            // What the full sheet showed, for the Send that follows.
-                            if !heads {
-                                let shown = serde_json::from_value(sheet["sense"].clone()).ok();
-                                remember(&sensed, (harness.clone(), words.clone()), shown);
-                            }
-                            sheet
-                        })
-                        .map_or_else(ringframe_error, Answer::Ok);
-                    let _ = tx.send(Wake::Answer { client, call_id, answer });
-                });
-                Answer::Later
-            }
+            // The Ask sheet's: no Ask is made any more.
+            "ask" => Answer::unsupported(),
             "wording" => match crate::ringframe::ask_copy(&root, unit) {
                 Ok(bytes) => Answer::Ok(serde_json::json!({
                     "text": String::from_utf8_lossy(&bytes)
@@ -3019,7 +2640,6 @@ impl Session {
                         &w.what,
                         &w.why,
                         if w.hidden { &[] } else { &w.payload },
-                        w.sends.as_deref(),
                         w.go.as_ref(),
                     )
                 })
@@ -3058,10 +2678,17 @@ impl Session {
     /// Answers every call, or hands it to a worker that will
     /// (`Answer::Later`). `Answer::Done` ends the session.
     fn request(&mut self, client: u64, call_id: u64, call: Call) -> Result<Answer> {
+        // Nothing is opened or sent for a client of another protocol, or of
+        // none it named. Any version's window may end or update this one.
+        let any = matches!(call, Call::Hello { .. } | Call::Update { .. } | Call::Shutdown);
+        if !any && !self.clients.names.contains_key(&client) {
+            let why = format!("say hello first: this daemon speaks protocol {PROTOCOL}");
+            return Ok(Answer::No("protocol", why));
+        }
         match call {
             Call::Hello { client: name, protocol } => {
-                self.clients.names.insert(client, name);
                 return Ok(if protocol == PROTOCOL {
+                    self.clients.names.insert(client, name);
                     Answer::Ok(serde_json::json!({
                         "protocol": PROTOCOL,
                         "name": self.machine_name(),
@@ -3205,7 +2832,6 @@ impl Session {
                     what: what.clone(),
                     why: why.clone(),
                     payload: bytes.clone(),
-                    sends: None,
                     go: None,
                 };
                 self.projects[at].waiting.push(Waiting {
@@ -3216,7 +2842,6 @@ impl Session {
                     payload: bytes,
                     how,
                     sends: None,
-                    compile: None,
                     eval: None,
                     stop: None,
                     go: None,
@@ -3239,7 +2864,6 @@ impl Session {
                 let unit = unit.map(|u| self.recorded_as(at, &u));
                 let on = On {
                     unit: unit.as_deref(),
-                    pane,
                     text: text.as_deref(),
                     eval: eval.as_deref(),
                     start: start.as_deref(),
@@ -3283,7 +2907,7 @@ impl Session {
                     });
                     return Ok(Answer::Later);
                 }
-                return Ok(self.read(client, call_id, (at, pane), &what, &unit));
+                return Ok(self.read(client, call_id, at, &what, &unit));
             }
             Call::Setup { act, harness, path } => {
                 // What is installed is the machine's: no project is needed.
@@ -3393,40 +3017,18 @@ impl Session {
                     }
                 }
             }
-            Call::Resolve { pending, yes, to, start, mark } => {
+            Call::Resolve { pending, yes, mark } => {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
                 // Taken, not read: whoever answers first answers for everyone,
                 // and a second answer finds nothing to answer.
                 let Some(i) = self.projects[at].waiting.iter().position(|w| w.id == pending) else {
                     return Ok(Answer::No("gone", "that was already answered".into()));
                 };
-                // Another agent, or a new one: the person's pick beside a send.
-                let into = match (yes, to, start) {
-                    (true, Some(pane), _)
-                        if Some(pane) != Some(self.projects[at].waiting[i].pane) =>
-                    {
-                        match self.send_elsewhere(at, i, Into::Pane(pane)) {
-                            Ok(into) => Some(into),
-                            Err((code, why)) => return Ok(Answer::No(code, why)),
-                        }
-                    }
-                    (true, None, Some(harness)) => {
-                        match self.send_elsewhere(at, i, Into::Start(harness)) {
-                            Ok(into) => Some(into),
-                            Err((code, why)) => return Ok(Answer::No(code, why)),
-                        }
-                    }
-                    _ => None,
-                };
-                // A Send is typed at once, whatever the agent's state; only
-                // an agent Weft starts for it is waited for (`type_it`).
-                let typed_into = typed_into(into.as_ref(), &self.projects[at].waiting[i]);
                 let mut w = self.projects[at].waiting.remove(i);
                 self.clients.broadcast(at, &Out::Resolved { id: pending, yes });
                 if !yes {
                     return Ok(Answer::nothing());
                 }
-                let root = self.projects[at].root.clone();
                 if let Some(debate) = w.eval.take() {
                     if mark {
                         let reads = w.reads.take();
@@ -3437,30 +3039,15 @@ impl Session {
                 if let Some(eval_id) = w.stop.take() {
                     return Ok(self.stop_eval((client, call_id), at, eval_id));
                 }
-                w.job = Some(self.send_job(client, call_id, at, &w, into.as_ref(), typed_into));
-                // Send is the confirmation: the Ask is compiled as it was
-                // shown, off the run loop, and its prompt is what is typed.
-                if let Some(mut draft) = w.compile.take() {
-                    // The session it is typed into, so the agent's own act on
-                    // it is matched to it; a new agent has none yet.
-                    let slot = typed_into.and_then(|pane| self.projects[at].slot(pane));
-                    draft.session =
-                        slot.and_then(|s| s.map.session.as_ref()).map(|b| b.session.clone());
-                    let over = self.projects[at].ringframe.clone();
-                    let tx = self.tx.clone();
-                    let send = Box::new(Compiling { w, into });
-                    std::thread::spawn(move || {
-                        let compiled = crate::ringframe::compile(&root, &draft, over.as_deref())
-                            .map(Some)
-                            .map_err(|crate::ringframe::Error::Refused { message, .. }| message);
-                        let project = at;
-                        let _ =
-                            tx.send(Wake::Compiled { client, call_id, project, send, compiled });
-                    });
-                    return Ok(Answer::Later);
-                }
-                let send = Compiling { w, into };
-                return Ok(self.compiled((client, call_id), at, send, Ok(None)));
+                // Yes is the confirmation: typed at once, whatever the
+                // agent's state.
+                let on = weft_proto::JobOn { pane: Some(w.pane), ..Default::default() };
+                let steps = vec![jobs::step("step.typing_prompt", &[], None)];
+                let job = self.jobs.begin("send", on, Some(at), Some((client, call_id)), steps);
+                job.now(0);
+                w.job = Some(job);
+                self.type_it(at, w, typing::Typing::Now);
+                return Ok(Answer::nothing());
             }
             // A client leaving is not the session ending. That is the point.
             // What it is done with is when its connection ends (`left`).
@@ -3520,29 +3107,6 @@ mod tests {
     use super::*;
 
     use crate::versions::tests::stage_sense_bundle as stage_sense_bundle_at;
-
-    /// A route Sense did not pick is sent direct, and the record says the
-    /// person chose it, not Sense.
-    #[test]
-    fn a_route_sense_did_not_pick_is_direct_and_the_person_s() {
-        crate::ringframe::tests::fixture_home();
-        let repo = crate::ringframe::tests::folder("draft-unsure", true);
-        let unsure: weft_sense::AskAnswer = serde_json::from_value(serde_json::json!({
-            "sense": "0.3.0",
-            "route": {"pick": null, "p": {"direct": 0.3, "plan": 0.3, "goal": 0.2, "review": 0.2}},
-            "task": {"on": ["implement"], "p": {"implement": 0.9}},
-            "effects": {"on": ["read", "write"], "p": {"read": 0.9, "write": 0.9}},
-            "result": "workspace_change",
-            "rules": [],
-        }))
-        .unwrap();
-        let words = ("claude-code".to_string(), "fix the typo".to_string(), None);
-        let draft =
-            ask_draft(&repo, None, words, (None, Some(unsure)), None, &|_, _| None).unwrap();
-        assert_eq!(draft.route, "native_direct");
-        assert_eq!(draft.sense.map(|s| s.route), Some(None), "Sense picked no route");
-        let _ = std::fs::remove_dir_all(repo);
-    }
 
     /// RingFrame's update installs a fab7 release's harness files: a harness
     /// set up after it runs the new files' commands, not those the project
@@ -4491,209 +4055,6 @@ mod tests {
         weft_proto::send(&mut writer, &Line::Call { id: 99, call: Call::Shutdown }.encode())
             .unwrap();
         let _ = srv.join();
-    }
-    /// A reading for words since changed may finish after the newest: the
-    /// answer each Send was shown is still found by its words.
-    #[test]
-    fn sense_s_answer_for_the_newest_words_survives_a_later_one_for_older_words() {
-        let last = LastSensed::default();
-        let answer = |v: &str| weft_sense::AskAnswer {
-            sense: v.into(),
-            route: weft_sense::ask::RouteAnswer { pick: None, p: Default::default() },
-            task: weft_sense::ask::ClassesOn { on: vec![], p: Default::default() },
-            effects: weft_sense::ask::ClassesOn { on: vec![], p: Default::default() },
-            result: String::new(),
-            rules: vec![],
-            unticked: vec![],
-        };
-        let key = |w: &str| ("codex".to_string(), w.to_string());
-        remember(&last, key("fix the login"), Some(answer("new")));
-        remember(&last, key("fix the"), Some(answer("old")));
-        let found = |w| sensed_for(&last, ("codex", w)).map(|a| a.sense);
-        assert_eq!(found("fix the login").as_deref(), Some("new"));
-        assert_eq!(found("fix the").as_deref(), Some("old"));
-        remember(&last, key("fix the"), None);
-        assert_eq!(found("fix the"), None, "no answer for those words now");
-        for i in 0..SENSED_KEPT {
-            remember(&last, key(&i.to_string()), Some(answer("more")));
-        }
-        assert_eq!(found("fix the login"), None, "the oldest go");
-    }
-
-    /// On the pinned bundle the sheet reads in two stages: Sense's heads at
-    /// once, with no rule proposed, then the plan and the rules.
-    #[test]
-    fn the_ask_sheet_reads_sense_heads_first_then_the_rules() {
-        let dir = tempfile::tempdir().unwrap();
-        let weft_dir = dir.path().join(".fab7/weft");
-        std::fs::create_dir_all(&weft_dir).unwrap();
-        let (socket, config) = (weft_dir.join("weft.sock"), weft_dir.join("config.toml"));
-        std::fs::write(&config, "").unwrap();
-        crate::ringframe::tests::fixture_home();
-        let project = crate::ringframe::tests::folder("sheet-stages", true);
-        let bundle = dir.path().join("bundle");
-        stage_sense_bundle_at(&bundle, crate::versions::tests::TESTED);
-        crate::versions::install_sense_bundle(&weft_dir, &bundle).unwrap();
-        let harnesses = weft_core::harness::fixture::harnesses();
-        let (srv_sock, srv_cfg) = (socket.clone(), config.clone());
-        std::thread::spawn(move || {
-            let _ = Session::serve_with(&srv_sock, &srv_cfg, Some(harnesses));
-        });
-        while !weft_proto::is_live(&socket) {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let stream = UnixStream::connect(&socket).unwrap();
-        stream.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
-        let mut reader = Lines::new(stream.try_clone().unwrap());
-        let mut writer = stream;
-        let mut id = 0;
-        let mut call = |c: Call| {
-            id += 1;
-            weft_proto::send(&mut writer, &Line::Call { id, call: c }.encode()).unwrap();
-            while let Ok(Some(line)) = reader.next() {
-                match line {
-                    Line::Result { id: r, result } if r == id => return Ok(result),
-                    Line::Error { id: r, message, .. } if r == id => return Err(message),
-                    _ => {}
-                }
-            }
-            panic!("no answer to call {id}");
-        };
-        call(Call::Hello { client: "weft-desktop".into(), protocol: PROTOCOL }).unwrap();
-        let path = project.display().to_string();
-        call(Call::Open { path, rows: 40, cols: 120, raw: true }).unwrap();
-        let read = |stage: &str| Call::Read {
-            what: "ask".into(),
-            unit: serde_json::json!({"harness": "claude-code", "words": "Fix the login bug.",
-                                     "stage": stage})
-            .to_string(),
-            pane: None,
-            lines: None,
-            before: None,
-            after: None,
-            q: None,
-        };
-        // Sense loads in the background once weftd starts.
-        let started = std::time::Instant::now();
-        let heads = loop {
-            let heads = call(read("heads")).unwrap();
-            if heads["senses"] == true || started.elapsed().as_secs() > 20 {
-                break heads;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        };
-        assert_eq!((&heads["stage"], &heads["senses"]), (&"heads".into(), &true.into()));
-        assert!(heads["route"].is_string() && heads["sense"]["route"].is_object(), "{heads}");
-        assert_eq!(heads["proposed"], serde_json::Value::Null, "no rule proposed yet");
-        let full = call(read("full")).unwrap();
-        assert_eq!(full["stage"], "full");
-        assert!(full["proposed"].is_array(), "{full}");
-        assert_eq!(full["sense"]["route"], heads["sense"]["route"], "the same heads");
-        let _ = std::fs::remove_dir_all(project);
-    }
-
-    /// An agent whose hooks say it works in a project's folder: the Ask
-    /// sheet for its pane reads that project's plans.
-    #[test]
-    fn an_agent_working_in_a_projects_folder_scopes_its_ask_sheets_plans() {
-        let dir = tempfile::tempdir().unwrap();
-        let weft_dir = dir.path().join(".fab7/weft");
-        std::fs::create_dir_all(&weft_dir).unwrap();
-        let (socket, config) = (weft_dir.join("weft.sock"), weft_dir.join("config.toml"));
-        std::fs::write(&config, "").unwrap();
-        crate::ringframe::tests::fixture_home();
-        let project = crate::ringframe::tests::folder("sheet-scope", true);
-        std::fs::create_dir_all(project.join("plans/app/sync")).unwrap();
-        std::fs::write(project.join("plans/app/sync/plan.md"), "# Sync\n").unwrap();
-        std::fs::create_dir_all(project.join("app/src")).unwrap();
-        let harnesses = weft_core::harness::fixture::harnesses();
-        let (srv_sock, srv_cfg) = (socket.clone(), config.clone());
-        std::thread::spawn(move || {
-            let _ = Session::serve_with(&srv_sock, &srv_cfg, Some(harnesses));
-        });
-        while !weft_proto::is_live(&socket) {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let stream = UnixStream::connect(&socket).unwrap();
-        stream.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
-        let mut reader = Lines::new(stream.try_clone().unwrap());
-        let mut writer = stream;
-        let mut id = 0;
-        let mut send = |line: Line| weft_proto::send(&mut writer, &line.encode()).unwrap();
-        let mut call = |c: Call| {
-            id += 1;
-            send(Line::Call { id, call: c });
-            while let Ok(Some(line)) = reader.next() {
-                if let Line::Result { id: r, result } = line
-                    && r == id
-                {
-                    return result;
-                }
-            }
-            panic!("no answer to call {id}");
-        };
-        call(Call::Hello { client: "weft-desktop".into(), protocol: PROTOCOL });
-        let path = project.display().to_string();
-        call(Call::Open { path, rows: 40, cols: 120, raw: true });
-        let token_file = dir.path().join("token");
-        let script = dir.path().join("agent.sh");
-        let body = format!(
-            "#!/bin/sh\nprintf '%s' \"$WEFT_PANE_TOKEN\" > '{}'\nexec /bin/cat\n",
-            token_file.display()
-        );
-        std::fs::write(&script, body).unwrap();
-        let spec = format!("/bin/sh {}", script.display());
-        let started = call(Call::StartAgent { harness: "claude-code".into(), spec, session: None });
-        let pane = started["pane"].as_u64().unwrap() as u32;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !token_file.exists() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let read = |pane: u32| Call::Read {
-            what: "ask".into(),
-            unit: serde_json::json!({"harness": "claude-code", "words": "Sync it.",
-                                     "stage": "full"})
-            .to_string(),
-            pane: Some(pane),
-            lines: None,
-            before: None,
-            after: None,
-            q: None,
-        };
-        assert_eq!(call(read(pane))["scope"], serde_json::Value::Null, "at the root");
-        let sent = weft_core::signal::Sent {
-            pane: Some(pane),
-            token: Some(std::fs::read_to_string(&token_file).unwrap()),
-            harness: "claude-code".into(),
-            session: "s-scope".into(),
-            workspace: Some(project.join("app/src").display().to_string()),
-            state: Some("working".into()),
-            ..Default::default()
-        };
-        weft_proto::send(
-            &mut UnixStream::connect(&socket).unwrap(),
-            &Line::Event(Out::Signal(Box::new(sent))).encode(),
-        )
-        .unwrap();
-        let mut call = |c: Call| {
-            id += 1;
-            weft_proto::send(&mut writer, &Line::Call { id, call: c }.encode()).unwrap();
-            while let Ok(Some(line)) = reader.next() {
-                if let Line::Result { id: r, result } = line
-                    && r == id
-                {
-                    return result;
-                }
-            }
-            panic!("no answer to call {id}");
-        };
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut scope = serde_json::Value::Null;
-        while scope.is_null() && std::time::Instant::now() < until {
-            scope = call(read(pane))["scope"].clone();
-        }
-        assert_eq!(scope, "app", "its hooks say it works in app/");
-        let _ = std::fs::remove_dir_all(project);
     }
 
     /// Four panes whose spinner turns and whose seconds count, which Sense

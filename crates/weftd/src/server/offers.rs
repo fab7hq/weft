@@ -84,7 +84,6 @@ impl Session {
             payload: request.into_bytes(),
             how: weft_core::inject::Handoff::Whole,
             sends: None,
-            compile: None,
             eval: None,
             stop: None,
             go: None,

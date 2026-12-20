@@ -3001,7 +3001,6 @@ mod tests {
                 what: what.into(),
                 why: String::new(),
                 payload,
-                sends: None,
                 go: None,
             };
             let long_prompt: String =
@@ -3093,7 +3092,6 @@ mod tests {
                     what: "Eval this work?".into(),
                     why: String::new(),
                     payload: serde_json::to_vec(&reads).unwrap(),
-                    sends: None,
                     go: None,
                 });
                 g.dirty = true;

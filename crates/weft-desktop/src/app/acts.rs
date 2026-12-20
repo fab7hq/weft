@@ -726,7 +726,6 @@ impl WeftDesktopApp {
                     }
                 }
                 let yes = answer != Answer::No;
-                // Where the person sent it, when not where it was staged.
                 let staged = self
                     .client(&project)
                     .and_then(|c| c.waiting.iter().find(|s| s.id == pending))
@@ -740,21 +739,12 @@ impl WeftDesktopApp {
                     .as_ref()
                     .and_then(|s| s.data())
                     .is_some_and(|d| d["reads"]["large"] == true);
-                let picked = self.staged_to.remove(&pending);
-                let (to, start) = match (picked.as_deref(), staged) {
-                    (Some(key), Some(staged)) => match key.strip_prefix("start:") {
-                        Some(h) => (None, Some(h.to_string())),
-                        None => (pane_in(key).filter(|&p| p != staged.pane), None),
-                    },
-                    _ => (None, None),
-                };
-                self.send_to_open = false;
                 // A large change handled with the Eval: its work's agent marks
                 // data and output first.
                 let mark =
                     eval_work.as_ref().is_some_and(|(.., read_all)| !read_all) && staged_large;
                 let resolved = self.client_mut(&project).map(|c| {
-                    let call = c.resolve(&pending, yes, to, start.as_deref(), mark);
+                    let call = c.resolve(&pending, yes, mark);
                     if let (Ok(id), Some(w)) = (&call, working) {
                         c.owed_for(*id, Then::Working(w));
                     }
@@ -856,10 +846,6 @@ impl WeftDesktopApp {
                 if let Some(Err(e)) = call {
                     self.why_not(e.to_string());
                 }
-            }
-            BarAct::SendTo { pending, to } => {
-                self.staged_to.insert(pending, to);
-                self.send_to_open = false;
             }
             BarAct::AllowDevice { device, yes } => {
                 self.remote_act(serde_json::json!({"act": "allow", "device": device, "yes": yes}));
@@ -1373,8 +1359,7 @@ impl WeftDesktopApp {
                 Working { doing: Doing::Stopping, about: named.unwrap_or_default(), work: None }
             }
             _ => {
-                let about =
-                    self.send_to_view(project, Some(&self.staged_send_to(staged))).picked_label();
+                let about = self.send_to_view(project, Some(&pane_key(staged.pane))).picked_label();
                 Working { doing: Doing::Sending, about, work: None }
             }
         }

@@ -1,7 +1,7 @@
 //! A slow RingFrame holds up only what waits on it: while the crate's set-up,
-//! preflight, Eval open, Seal check, Ask draft and Send compile wait on a slow
-//! Git, the daemon goes on answering every other call. What waits is told as
-//! a job once it has run a moment, with its call to the window that asked.
+//! preflight, Eval open and Seal check wait on a slow Git, the daemon goes on
+//! answering every other call. What waits is told as a job once it has run a
+//! moment, with its call to the window that asked.
 //!
 //! Its own test binary because it puts a stand-in first on PATH and sets
 //! `HOME`, which are global: one test, one process.
@@ -245,8 +245,6 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
     let yes = |pending: &serde_json::Value| Call::Resolve {
         pending: pending.as_str().unwrap().to_string(),
         yes: true,
-        to: None,
-        start: None,
         mark: false,
     };
     //
@@ -305,46 +303,6 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
     let opened = b.wait(|e| job_of("eval_open")(e).filter(starting));
     assert_eq!(opened.steps[3].key, "step.starting_readers", "RingFrame's part is done");
     slow(&bin, SLOW);
-
-    // An Ask: Sense and RingFrame draft it off the run loop, and its Send
-    // records it off the run loop too. The window that asked is told the
-    // job with its call; the other, without.
-    let draft = weft_core::ask::Draft {
-        route: Some("human_handoff".into()),
-        task: Some("implement".into()),
-        rules: Some(Vec::new()),
-        ..Default::default()
-    };
-    let asked = a.call(Call::Act {
-        act: "ask".into(),
-        unit: None,
-        pane: Some(0),
-        text: Some("Ship more.".into()),
-        eval: None,
-        start: None,
-        draft: Some(draft),
-    });
-    std::thread::sleep(Duration::from_millis(300));
-    let took = probe(&socket);
-    assert!(took < quick, "a hello waited {took:?} on the Ask's draft");
-    a.seen.clear();
-    let drafted = a.answer(asked, Duration::from_secs(10));
-    assert!(drafted["pending"].is_string(), "the Ask staged: {drafted}");
-    let own = a.seen.iter().find_map(|e| match e {
-        Event::Progress { job } if job.kind == "ask" => Some(job.clone()),
-        _ => None,
-    });
-    let own = own.expect("the draft ran past a moment: its job was told");
-    assert_eq!(own.call, Some(asked));
-    assert_eq!(own.steps[0].key, "step.reading_words");
-    let sent = a.call(yes(&drafted["pending"]));
-    std::thread::sleep(Duration::from_millis(300));
-    let took = probe(&socket);
-    assert!(took < quick, "a hello waited {took:?} on the Send's record");
-    let theirs = b.wait(job_of("send"));
-    assert_eq!(theirs.call, None, "only the asker's copy carries its call");
-    assert_eq!(theirs.steps[0].key, "step.recording_ask");
-    a.answer(sent, Duration::from_secs(10));
 
     // A receipt's check.
     let ws = ringframe::api::workspace(&root).expect("workspace");

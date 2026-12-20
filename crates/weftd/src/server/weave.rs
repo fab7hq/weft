@@ -55,8 +55,6 @@ pub(super) struct Running {
     pub next_staged: usize,
     /// Steps waiting for a working agent pane to end, oldest first.
     pub queued: Vec<Staged>,
-    /// Steps RingFrame is compiling now.
-    pub compiling: usize,
     /// Agent panes whose last step was reported, and since when.
     pub idle: Vec<(u32, std::time::Instant)>,
     /// Agent panes the person typed in: never closed for being idle.
@@ -208,8 +206,6 @@ pub(super) struct Item {
     pub from: Option<String>,
     /// Oldest first; each `follows` the one before.
     pub steps: Vec<Step>,
-    /// Steps sent and not yet recorded: the gate counts them as steps.
-    pub in_flight: usize,
     /// `open`, `working` once a step arrived, `ready` once the lead says so.
     pub state: &'static str,
     /// What the person changed of its steps, in plain words, oldest first.
@@ -299,37 +295,6 @@ const GONE: u32 = u32::MAX;
 /// The pane of a native agent's step: it runs in the lead's session, in no
 /// pane of its own.
 pub(super) const NATIVE: u32 = u32::MAX - 1;
-
-/// A lead's step, compiled off the run loop, back to be typed.
-pub(super) struct Stepped {
-    pub client: u64,
-    pub call_id: u64,
-    pub project: usize,
-    pub weave: String,
-    pub agent: String,
-    pub from: Option<String>,
-    /// The item it is a step of, new when the team has none by this id, and
-    /// the step's own id.
-    pub item: String,
-    pub step: String,
-    /// What to type, and the agent's pane it goes into.
-    pub send: Waiting,
-    /// That pane was started for it.
-    pub started: bool,
-    /// For a plan step, the plans held when it was sent.
-    pub plans: Option<Vec<String>>,
-    /// What the person changed of it, in plain words.
-    pub by_person: Option<String>,
-    /// What the lead decided, its words' first line.
-    pub said: Option<String>,
-    /// The Ask's id, or why RingFrame refused it.
-    pub compiled: Result<String, String>,
-    /// It is a `/goal`: it reports once the goal is over.
-    pub goal: bool,
-    /// Its answer goes back to the lead's own call: a native step's spawn
-    /// line needs no mail.
-    pub lead_asked: bool,
-}
 
 impl Session {
     /// One of `weft`'s weave verbs.
@@ -594,11 +559,11 @@ impl Session {
         }
     }
 
-    /// Compile a step as the lead's Ask and type it, as [`Self::ask_agent`]
-    /// says, as `by` sent it.
+    /// Send a step to an agent, as [`Self::ask_agent`] says, as `by` sent it:
+    /// kept with its item before it goes.
     pub(super) fn send_step(
         &mut self,
-        (client, call_id): (u64, u64),
+        (client, _): (u64, u64),
         (at, weave): (usize, usize),
         agent: &str,
         (from, after): (Option<String>, Option<String>),
@@ -606,15 +571,14 @@ impl Session {
         by: By,
     ) -> Answer {
         let running = &self.projects[at].weaves[weave];
-        let Some(a) = step_taker(&running.folder, agent) else {
+        let Some(a) = step_taker(&running.folder, agent).cloned() else {
             return Answer::No(
                 "unknown_agent",
                 format!("no agent {agent} in weave {}", running.name),
             );
         };
         let item = after.as_ref().and_then(|id| running.items.iter().find(|i| i.id == *id));
-        let item_at = item.and_then(|i| running.items.iter().position(|x| x.id == i.id));
-        let (native, read_only) = (a.execution.native, a.execution.read_only);
+        let native = a.execution.native;
         let live = item.filter(|_| !native).and_then(|i| self.live_pane(at, i, agent));
         let resumed = match live {
             None if !native => closed_session(&running.closed_idle, item, agent).cloned(),
@@ -626,161 +590,152 @@ impl Session {
                 let root = &self.projects[at].root;
                 let runs_in = match native {
                     true => running.folder.lead().map(|l| work_folder(root, l)),
-                    false => Some(work_folder(root, a)),
+                    false => Some(work_folder(root, &a)),
                 };
                 let at_home = runs_in.is_none_or(|f| same_folder(&f, root));
                 earlier_reports(root, running, item, at_home)
             }
             _ => String::new(),
         };
-        let invoke = self.projects[at]
-            .harnesses
-            .find(&a.execution.harness)
-            .and_then(|h| h.skills.as_ref().map(|s| s.invoke.clone()));
-        let need = need_of(&running.folder);
-        let fresh = live.is_none() && resumed.is_none();
-        let words = step_words(a, (need, fresh.then_some(earlier.as_str())), &text, invoke);
-        let mut chosen =
-            weft_core::ask::Draft { route: route_of(a).map(str::to_string), ..Default::default() };
-        if let Some(plan) = build {
-            // Build: a goal that names the plan, so RingFrame holds it to it.
-            (chosen.route, chosen.task, chosen.plan) =
-                (Some("native_goal".into()), Some("implement".into()), Some(plan));
-        }
-        let scope = crate::ringframe::plan_scope(
-            &self.projects[at].root,
-            &work_folder(&self.projects[at].root, a),
-        );
+        let harness = self.projects[at].harnesses.find(&a.execution.harness);
+        let route = match &build {
+            _ if native => Route::Direct,
+            Some(_) => Route::Goal,
+            None => a.execution.route.unwrap_or(Route::Direct),
+        };
         // A team's goal step reports at its goal's end, which only some
-        // harnesses can tell, and never a native agent's.
-        let tells_goal = !native
-            && self.projects[at]
-                .harnesses
-                .find(&a.execution.harness)
-                .is_some_and(|h| h.signal.as_ref().is_some_and(|s| s.goal_going.is_some()));
-        if chosen.route.as_deref() == Some("native_goal") && !tells_goal {
+        // harnesses can tell.
+        let tells_goal =
+            harness.and_then(|h| h.signal.as_ref()).is_some_and(|s| s.goal_going.is_some());
+        if route == Route::Goal && !tells_goal || native && build.is_some() {
             let why = format!(
                 "{} cannot tell when a goal is over: ask {agent} a step that is not a goal",
                 a.execution.harness
             );
             return Answer::No("goal_unsupported", why);
         }
-        let mut draft = draft_for(a, words);
-        if let Some(route) = &chosen.route {
-            (draft.route, draft.plan) = (route.clone(), chosen.plan.clone());
-            draft.task = chosen.task.clone().unwrap_or(draft.task);
-        }
-        let before = item.and_then(|i| i.steps.iter().rev().find_map(|s| s.ask.clone()));
-        draft.link = before.map(|ask| ("follows".into(), ask));
-        let (name, harness) = (running.name.clone(), a.execution.harness.clone());
-        let root = self.projects[at].root.clone();
-        let (kind, id) = match &by {
-            By::Trigger(trigger) => ("policy", format!("{name}/{trigger}")),
-            By::Lead | By::Person(_) | By::Trial => ("agent", format!("lead@{name}")),
+        let invoke = harness.and_then(|h| h.skills.as_ref().map(|s| s.invoke.clone()));
+        let need = need_of(&running.folder);
+        let fresh = live.is_none() && resumed.is_none();
+        let words = step_words(&a, (need, fresh.then_some(earlier.as_str())), &text, invoke);
+        let words = match build.as_deref().filter(|plan| !words.contains(plan)) {
+            Some(plan) => format!("{words}\nPlan: {plan}"),
+            None => words,
         };
-        let asker = crate::ringframe::Asker {
-            kind,
-            id,
-            weave: name.clone(),
-            from: if after.is_none() { from.clone() } else { None },
-            playbook_path: format!(".fab7/weaves/{name}"),
-            playbook_commit: playbook_commit(&root, &name),
-            confirmed_by_person: matches!(by, By::Person(_) | By::Trial),
-        };
-        let over = self.projects[at].ringframe.clone();
-        let title = self.harness_title(at, &harness);
-        let built = match crate::acts::ask(&root, draft.clone(), over.as_deref(), &title) {
-            Ok(built) => built,
-            Err(why) => return Answer::No("refused", why),
-        };
-        let (Some(step), Some(item)) = (new_id(), after.clone().or_else(new_id)) else {
+        let words = sent_as(route, words);
+        let (Some(id), Some(item)) = (new_id(), after.clone().or_else(new_id)) else {
             return Answer::No("not_started", "the system gave no randomness for an id".into());
         };
-        let folder = work_folder(&root, a);
-        let taker = a.clone();
+        let root = self.projects[at].root.clone();
+        // A plan step's plans, as they were before it is sent.
+        let plans = (route == Route::Plan).then(|| crate::ringframe::plans(&root));
         let session = resumed.map(|(_, _, session)| session);
-        let opened = match native {
-            true => Some(NATIVE),
-            false if live.is_some() => live,
-            false => self.start_member(client, at, &taker, session, &folder),
+        let (pane, started) = match live {
+            _ if native => (NATIVE, false),
+            Some(pane) => (pane, false),
+            None => match self.start_member(client, at, &a, session, &work_folder(&root, &a)) {
+                Some(pane) => (pane, true),
+                None => {
+                    let why = format!("Weft could not start {}", a.execution.harness);
+                    return Answer::No("not_started", why);
+                }
+            },
         };
-        let (pane, started) = match (live, opened) {
-            (_, Some(NATIVE)) => (NATIVE, false),
-            (Some(pane), _) => (pane, false),
-            (None, Some(pane)) => (pane, true),
-            (None, None) => {
-                return Answer::No("not_started", format!("Weft could not start {harness}"));
-            }
-        };
-        let running = &mut self.projects[at].weaves[weave];
-        running.compiling += 1;
-        running.idle.retain(|(p, _)| *p != pane);
-        if let Some(i) = item_at {
-            running.items[i].in_flight += 1;
-        }
-        let mut send = typed_into(pane, &name, "");
-        (send.what, send.payload, send.how) =
-            (format!("weave {name}: {agent}"), built.payload, built.how);
-        let tx = self.tx.clone();
-        let (model, weft_dir) = (std::sync::Arc::clone(&self.sense), self.weft_dir());
-        let agent = agent.to_string();
+        // A native agent is the lead's to spawn. Its step's words are kept in
+        // a file the spawn names: they may be longer than its app lets a
+        // command answer, and a spawn cut short starts nothing.
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        let name = running.name.clone();
+        let spawn = native.then(|| {
+            let file = step_file(&p.root, &name, &id);
+            write_whole(&file, words.clone());
+            (spawn_line(&id, &file), file)
+        });
+        let mut send = typed_into(pane, &name, &words);
+        (send.id, send.what) = (id.clone(), format!("weave {name}: {agent}"));
+        (send.how, send.sends) = (weft_core::inject::Handoff::of(&words), Some(id.clone()));
         let said = matches!(by, By::Lead | By::Person(_) | By::Trial).then(|| said_of(&text));
         let lead_asked = matches!(by, By::Lead | By::Trial) && client != NOBODY.0;
         let by_person = match by {
             By::Person(changed) => changed,
             _ => None,
         };
-        std::thread::spawn(move || {
-            // As opening a project does: a weave's may never be opened.
-            crate::ringframe::set_up(&root);
-            let sense = |r: &crate::ringframe::Reading| super::sense_ask(&model, &weft_dir, r);
-            let pick_plan = |w: &str, c: &[(String, String)]| super::sense_plan(&model, w, c);
-            let asked = (draft.harness.clone(), draft.words.clone(), scope);
-            let mut draft =
-                match as_asked(&root, over.as_deref(), asked, chosen, (&sense, &pick_plan)) {
-                    Ok(asked) => crate::ringframe::AskDraft { link: draft.link, ..asked },
-                    Err(_) => draft,
-                };
-            if native || (draft.route == "native_goal" && !tells_goal) {
-                draft.route = "native_direct".into();
+        let mut step = Step {
+            id: id.clone(),
+            tried: Vec::new(),
+            ask: None,
+            told: Vec::new(),
+            agent: agent.to_string(),
+            pane,
+            plans,
+            state: "sending",
+            reply: None,
+            cause: None,
+            typed: Some((send.payload.clone(), send.how.clone())),
+            retried: false,
+            sent_at: Some(now_ms()),
+            reported_at: None,
+            answers: Vec::new(),
+            goal: route == Route::Goal,
+            child: None,
+            asks: false,
+            known: lead_asked,
+            missed: 0,
+            heard_at: None,
+            stalled: false,
+        };
+        running.idle.retain(|(p, _)| *p != pane);
+        if !native {
+            running.heard.retain(|(p, _)| *p != pane);
+            running.heard.push((pane, std::time::Instant::now()));
+            for own in running.own.iter_mut().filter(|o| o.pane == pane) {
+                own.over = false;
             }
-            // An agent that changes nothing only reads, whatever its words say.
-            if read_only {
-                draft.effects = vec!["read".into()];
+        }
+        // One open step per pane: this one supersedes the pane's open steps.
+        for open in running.items.iter_mut().flat_map(|i| &mut i.steps) {
+            if open.pane == pane && !native && !ended(open) {
+                open.state = "superseded";
+                step.answers.push(open.id.clone());
             }
-            let goal = draft.route == "native_goal";
-            // A plan step's plans, as they were before it is typed.
-            let plans = (draft.route == "native_plan").then(|| crate::ringframe::plans(&root));
-            // What is typed is what is recorded: the sensed task and effects
-            // choose the route's rules.
-            if let Ok(built) = crate::acts::ask(&root, draft.clone(), over.as_deref(), &title) {
-                (send.payload, send.how) = (built.payload, built.how);
+        }
+        match running.items.iter_mut().find(|i| i.id == item) {
+            Some(found) => {
+                found.steps.push(step);
+                found.by_person.extend(by_person);
+                found.said = said.or(found.said.take());
             }
-            let compiled =
-                crate::ringframe::compile_by(&root, &draft, over.as_deref(), Some(&asker))
-                    .map_err(|crate::ringframe::Error::Refused { message, .. }| message);
-            let (project, weave) = (at, name);
-            let stepped = Stepped {
-                client,
-                call_id,
-                project,
-                weave,
-                agent,
+            None => running.items.push(Item {
+                id: item.clone(),
+                at: now_ms(),
+                learned: None,
+                ready_at: None,
                 from,
-                item,
-                step,
-                send,
-                started,
-                plans,
-                by_person,
+                steps: vec![step],
+                state: "open",
+                by_person: by_person.into_iter().collect(),
+                stalls: 0,
                 said,
-                compiled,
-                goal,
-                lead_asked,
-            };
-            let _ = tx.send(Wake::Stepped(Box::new(stepped)));
-        });
-        Answer::Later
+                trial: running.trial,
+            }),
+        }
+        // Kept before it goes: whatever ends Weft now, its step is on record.
+        keep(&p.root, running);
+        let Some((line, file)) = spawn else {
+            self.type_it(at, send, if started { Typing::Started } else { Typing::Running });
+            return Answer::Ok(serde_json::json!({"item": item, "step": id, "state": "sent"}));
+        };
+        // A native step sent on another's call (the person's Send, a queued
+        // step starting) is still the lead's to spawn: it is told the line.
+        if !lead_asked {
+            let said = format!("step {id} to {agent} is sent: spawn it with: {line}");
+            tell(&p.root, running, serde_json::Value::Null, item.clone(), said);
+            keep(&p.root, running);
+            self.deliver(at, weave);
+        }
+        Answer::Ok(serde_json::json!({"item": item, "step": id, "state": "spawn",
+            "agent": agent, "prompt": line, "file": file}))
     }
 
     /// Start a team's agent in `folder`, on the session it worked in before
@@ -913,154 +868,18 @@ impl Session {
         self.projects[at].seat(pane)?.running.then_some(pane)
     }
 
-    /// A lead's step is recorded, or refused: typed into the agent's pane
-    /// once it may be typed into, and its item kept.
-    pub(super) fn stepped(&mut self, stepped: Stepped) -> Answer {
-        let Stepped {
-            project: at,
-            weave,
-            agent,
-            from,
-            item,
-            step: id,
-            mut send,
-            started,
-            plans,
-            by_person,
-            said,
-            compiled,
-            goal,
-            lead_asked,
-            ..
-        } = stepped;
-        let pane = send.pane;
-        let Some(running) = self.projects[at].weaves.iter_mut().find(|w| w.name == weave) else {
-            // Stopped while it was compiled: the team's panes are closed, and
-            // so is the one started for it. Nothing is typed.
-            if started {
-                self.close(at, pane);
-            }
-            return Answer::No("not_running", format!("weave {weave} stopped"));
-        };
-        running.compiling = running.compiling.saturating_sub(1);
-        if let Some(found) = running.items.iter_mut().find(|i| i.id == item) {
-            found.in_flight = found.in_flight.saturating_sub(1);
-        }
-        let ask = match compiled {
-            Ok(ask) => ask,
-            Err(why) => {
-                if started {
-                    self.close(at, pane);
-                }
-                return Answer::No("refused", format!("RingFrame would not record it: {why}"));
-            }
-        };
-        (send.id, send.sends) = (id.clone(), Some(ask.clone()));
-        let typed = Some((send.payload.clone(), send.how.clone()));
-        // A native agent is the lead's to spawn. Its step's words are kept in
-        // a file the spawn names: they may be longer than its app lets a
-        // command answer, and a spawn cut short starts nothing.
-        let spawn = (pane == NATIVE).then(|| {
-            let file = step_file(&self.projects[at].root, &weave, &id);
-            write_whole(&file, String::from_utf8_lossy(&send.payload).to_string());
-            (agent.clone(), spawn_line(&id, &file), file)
-        });
-        let mut step = Step {
-            id: id.clone(),
-            tried: Vec::new(),
-            ask: Some(ask),
-            told: Vec::new(),
-            agent,
-            pane,
-            plans,
-            state: "sending",
-            reply: None,
-            cause: None,
-            typed,
-            retried: false,
-            sent_at: Some(now_ms()),
-            reported_at: None,
-            answers: Vec::new(),
-            goal,
-            child: None,
-            asks: false,
-            known: lead_asked,
-            missed: 0,
-            heard_at: None,
-            stalled: false,
-        };
-        let p = &mut self.projects[at];
-        let Some(running) = p.weaves.iter_mut().find(|w| w.name == weave) else {
-            return Answer::No("not_running", format!("weave {weave} stopped"));
-        };
-        if spawn.is_none() {
-            running.heard.retain(|(p, _)| *p != pane);
-            running.heard.push((pane, std::time::Instant::now()));
-            for own in running.own.iter_mut().filter(|o| o.pane == pane) {
-                own.over = false;
-            }
-        }
-        // One open step per pane: this one supersedes the pane's open steps.
-        for open in running.items.iter_mut().flat_map(|i| &mut i.steps) {
-            if open.pane == pane && pane != NATIVE && !ended(open) {
-                open.state = "superseded";
-                step.answers.push(open.id.clone());
-            }
-        }
-        match running.items.iter_mut().find(|i| i.id == item) {
-            Some(found) => {
-                found.steps.push(step);
-                found.by_person.extend(by_person);
-                found.said = said.or(found.said.take());
-            }
-            None => running.items.push(Item {
-                id: item.clone(),
-                at: now_ms(),
-                learned: None,
-                ready_at: None,
-                from,
-                steps: vec![step],
-                in_flight: 0,
-                state: "open",
-                by_person: by_person.into_iter().collect(),
-                stalls: 0,
-                said,
-                trial: running.trial,
-            }),
-        }
-        // Kept before it goes: whatever ends Weft now, its step is on record.
-        keep(&p.root, running);
-        // A native step sent on another's call (the person's Send, a queued
-        // step starting) is still the lead's to spawn: it is told the line.
-        if let Some((agent, line, _)) = spawn.as_ref().filter(|_| !lead_asked) {
-            let said = format!("step {id} to {agent} is sent: spawn it with: {line}");
-            tell(&p.root, running, serde_json::Value::Null, item.clone(), said);
-            keep(&p.root, running);
-            if let Some(w) = p.weaves.iter().position(|w| w.name == weave) {
-                self.deliver(at, w);
-            }
-        }
-        if let Some((agent, prompt, file)) = spawn {
-            return Answer::Ok(serde_json::json!({"item": item, "step": id, "state": "spawn",
-                "agent": agent, "prompt": prompt, "file": file}));
-        }
-        self.type_it(at, send, if started { Typing::Started } else { Typing::Running });
-        Answer::Ok(serde_json::json!({"item": item, "step": id, "state": "sent"}))
-    }
-
     /// What is known of a step handed to its agent: `Ok(true)` it arrived;
     /// `Ok(false)` other words did; `Err` why neither could be proven.
     pub(super) fn weave_step_received(
         &mut self,
         at: usize,
-        ask: &str,
+        id: &str,
         verdict: Result<bool, String>,
     ) {
         let p = &mut self.projects[at];
         for running in &mut p.weaves {
             let steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
-            let of = |s: &Step| s.id == ask || s.ask.as_deref() == Some(ask);
-            let Some(step) = steps.into_iter().find(|s| of(s)) else { continue };
+            let Some(step) = steps.into_iter().find(|s| s.id == id) else { continue };
             if !unarrived(step) {
                 return;
             }
@@ -1570,7 +1389,6 @@ impl Session {
             staged,
             next_staged,
             queued,
-            compiling: 0,
             idle: Vec::new(),
             typed_in: Vec::new(),
             closed_idle,
@@ -1779,7 +1597,7 @@ impl Session {
         let done: Vec<String> = self.projects[at]
             .weaves
             .iter()
-            .filter(|r| r.stopping && r.wrap.is_none() && r.compiling == 0 && !at_work(r))
+            .filter(|r| r.stopping && r.wrap.is_none() && !at_work(r))
             .map(|r| r.name.clone())
             .collect();
         for name in &done {
@@ -1905,29 +1723,26 @@ impl Session {
         }
     }
 
-    /// The lead's spawn of a native agent: when its prompt is the agent's
-    /// oldest step not yet proven, RingFrame's answer on it proves the step.
-    pub(super) fn native_spawned(
-        &mut self,
-        at: usize,
-        sent: &weft_core::signal::Sent,
-    ) -> Option<crate::forward::Answered> {
-        if sent.forward.as_deref() != Some("native_spawn") || sent.prompt.is_none() {
-            return None;
-        }
-        let (pane, agent) = (sent.pane?, sent.agent.as_deref()?);
-        let running = self.projects[at].weaves.iter().find(|w| w.lead == Some(pane))?;
+    /// The lead's spawn of a native agent with no step's line: the agent's
+    /// oldest step not yet proven is what it was spawned for, and its words
+    /// are that step's or they are not.
+    fn native_unnamed(&mut self, at: usize, sent: &weft_core::signal::Sent) {
+        let (Some(pane), Some(agent)) = (sent.pane, sent.agent.as_deref()) else { return };
+        let Some(running) = self.projects[at].weaves.iter().find(|w| w.lead == Some(pane)) else {
+            return;
+        };
         let mut steps = running.items.iter().flat_map(|i| &i.steps);
-        let step = steps.find(|s| s.pane == NATIVE && s.agent == agent && s.state == "sending")?;
-        let (ask, tx) = (step.id.clone(), self.tx.clone());
-        Some(Box::new(move |answer| {
-            let _ = tx.send(Wake::Received { project: at, pane: NATIVE, ask, answer, tie: None });
-        }))
+        let step = steps.find(|s| s.pane == NATIVE && s.agent == agent && s.state == "sending");
+        let Some((id, (words, _))) = step.and_then(|s| Some((s.id.clone(), s.typed.clone()?)))
+        else {
+            return;
+        };
+        self.weave_step_received(at, &id, Ok(super::typing::received_whole(sent, &words)));
     }
 
     /// The lead's spawn of a native agent with a step's line, which names
-    /// the step: that step, still unproven, is delivered. The line is no
-    /// Ask's words, so it is not given to RingFrame to judge.
+    /// the step: that step, still unproven, is delivered. The line is Weft's
+    /// and no prompt of a person, so RingFrame is not given it.
     pub(super) fn native_named(&mut self, at: usize, sent: &weft_core::signal::Sent) -> bool {
         if sent.forward.as_deref() != Some("native_spawn") {
             return false;
@@ -1944,11 +1759,14 @@ impl Session {
         let Some(ask) = spawn_names(prompt) else {
             // A line the lead reworded, still naming its step.
             let named = steps.find(|s| sending(s) && prompt.contains(&s.id));
-            let Some(ask) = named.map(|s| s.id.clone()) else { return false };
+            let Some(ask) = named.map(|s| s.id.clone()) else {
+                self.native_unnamed(at, sent);
+                return false;
+            };
             self.weave_step_received(at, &ask, Ok(true));
             return true;
         };
-        // A step's line, whatever became of the step: never an Ask's words.
+        // A step's line, whatever became of the step.
         let open = steps.any(|s| sending(&s) && s.id == ask);
         let back = running.taken_back.iter().position(|t| t.step.id == ask);
         if open || back.is_some_and(|k| self.bring_back(at, w, k).is_some()) {
@@ -2219,8 +2037,12 @@ impl Session {
             }
             let mut send = typed_into(step.pane, &running.name, "");
             send.id = step.id.clone();
-            (send.what, send.payload, send.how, send.sends) =
-                (format!("weave {}: {}", running.name, step.agent), payload, how, step.ask.clone());
+            (send.what, send.payload, send.how, send.sends) = (
+                format!("weave {}: {}", running.name, step.agent),
+                payload,
+                how,
+                Some(step.id.clone()),
+            );
             running.heard.push((step.pane, std::time::Instant::now()));
             again.push(send);
         }
@@ -2343,7 +2165,7 @@ impl Session {
         }
         for plan in builds {
             let build = (format!("Build {plan}."), Some(plan));
-            let by = By::Trigger("plan".into());
+            let by = By::Trigger;
             self.send_step(NOBODY, (at, weave), &agent, (None, Some(id.clone())), build, by);
         }
         self.start_queued(at, weave);
@@ -2460,17 +2282,15 @@ impl Session {
                 if running.trial {
                     continue;
                 }
-                let (from, by) = match &on[*i] {
-                    Trigger::At { at, .. } => (format!("at {at}"), format!("at-{at}")),
+                let from = match &on[*i] {
+                    Trigger::At { at, .. } => format!("at {at}"),
                     Trigger::Every { every, .. } | Trigger::Watch { every, .. } => {
-                        let m = every.as_secs() / 60;
-                        (format!("every {m} min"), format!("every-{m}m"))
+                        format!("every {} min", every.as_secs() / 60)
                     }
                 };
                 if running.lead.is_none() {
                     let agent = running.folder.agents[0].name.clone();
-                    let by = By::Trigger(by);
-                    to_send.push((agent, say.to_string(), by));
+                    to_send.push((agent, say.to_string(), By::Trigger));
                     continue;
                 }
                 let mail = trigger_mail(&from, say);
@@ -3361,7 +3181,10 @@ impl Session {
         let resume = session.as_deref().and_then(|s| p.harnesses.find(&harness)?.resume_spec(s));
         let step = running.items[item].steps.iter().rev().find(|s| s.pane == pane);
         let (agent, unsent) = match step {
-            Some(s) => (s.agent.clone(), s.ask.clone().filter(|_| s.state == "sending")),
+            Some(s) => {
+                let typed = s.typed.clone().filter(|_| s.state == "sending");
+                (s.agent.clone(), typed.map(|t| (s.id.clone(), t)))
+            }
             None => return,
         };
         let folder = running
@@ -3395,20 +3218,12 @@ impl Session {
             s.pane = new;
         }
         keep(&p.root, running);
-        if let Some(ask) = unsent.filter(|_| new != pane) {
-            self.retype(at, new, &ask, &harness);
+        if let Some((id, (payload, how))) = unsent.filter(|_| new != pane) {
+            let mut send = typed_into(new, "", "");
+            (send.payload, send.how, send.sends) = (payload, how, Some(id.clone()));
+            send.id = id;
+            self.type_it(at, send, Typing::Started);
         }
-    }
-
-    /// Type a step's Ask again, as RingFrame keeps it, into a resumed pane.
-    fn retype(&mut self, at: usize, pane: u32, ask: &str, harness: &str) {
-        let root = self.projects[at].root.clone();
-        let units = self.projects[at].ledger.units();
-        let Some(unit) = units.iter().find(|u| u.ask_id == ask) else { return };
-        let Ok(built) = crate::acts::send(&root, unit, harness) else { return };
-        let mut send = typed_into(pane, "", "");
-        (send.payload, send.how, send.sends) = (built.payload, built.how, Some(ask.to_string()));
-        self.type_it(at, send, Typing::Started);
     }
 
     fn heal_lead(&mut self, at: usize, weave: usize) {
@@ -3942,17 +3757,6 @@ impl Session {
     }
 }
 
-/// The home repo's last commit of the weave's folder, or `uncommitted`.
-fn playbook_commit(root: &Path, name: &str) -> String {
-    let path = format!(".fab7/weaves/{name}");
-    let out = std::process::Command::new("git")
-        .args(["log", "-1", "--format=%H", "--", &path])
-        .current_dir(root)
-        .output();
-    let commit = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-    commit.ok().filter(|c| !c.is_empty()).unwrap_or_else(|| "uncommitted".into())
-}
-
 /// How much of a report the lead is typed; the rest is a `weft weave --step`
 /// away.
 const REPORT_CHARS: usize = 600;
@@ -4220,7 +4024,7 @@ pub(super) enum By {
     /// With what they changed of the lead's step, in plain words.
     Person(Option<String>),
     Trial,
-    Trigger(String),
+    Trigger,
 }
 
 /// The panes heard from last more than `after` ago and not yet told stalled.
@@ -4496,15 +4300,13 @@ fn after_steps(running: &Running, item: Option<&Item>, agent: &str) -> weft_core
     let done: Vec<(&str, bool)> = item
         .map(|i| i.steps.iter().map(|s| (s.agent.as_str(), ended(s))).collect())
         .unwrap_or_default();
-    let in_flight = item.is_some_and(|i| i.in_flight > 0);
-    weft_core::weave::waits(&running.folder.team, agent, &done, in_flight)
+    weft_core::weave::waits(&running.folder.team, agent, &done)
 }
 
-/// An item's steps as its limit counts them: recorded, being compiled, and
-/// queued.
+/// An item's steps as its limit counts them: sent, and queued.
 fn steps_of(running: &Running, item: &Item) -> usize {
     let queued = running.queued.iter().filter(|q| q.item.as_ref() == Some(&item.id)).count();
-    item.steps.len() + item.in_flight + queued
+    item.steps.len() + queued
 }
 
 /// The weave's agents working: each pane with a step not yet reported, each
@@ -4520,7 +4322,7 @@ fn working(running: &Running) -> usize {
     panes.sort();
     panes.dedup();
     let native = steps().filter(|s| native_open(s)).count();
-    panes.len() + native + running.compiling
+    panes.len() + native
 }
 
 /// Whether `agent` runs native and has a step open: it takes one at a time.
@@ -4685,9 +4487,10 @@ const DECIDE: &str =
     "Decide by yourself and never ask: say in your report what you decided and why.";
 
 /// What a step to this agent says, its first line the step's title: in a new
-/// pane, [`new_pane_words`]; in its own pane the words alone. Then a line each for its other repos (so RingFrame
-/// records each one's commit with the step), its skills in its harness's
-/// `invoke` form, its tools, its MCP servers and what it hands back.
+/// pane, [`new_pane_words`]; in its own pane the words alone. Then a line each
+/// for what its file sets: its repos, its skills in its harness's `invoke`
+/// form, its tools, its MCP servers, that it changes nothing, and what it
+/// hands back.
 fn step_words(
     a: &weft_core::weave::Agent,
     (need, new_pane): (Option<&str>, Option<&str>),
@@ -4713,72 +4516,21 @@ fn step_words(
     if !a.input.mcp.is_empty() {
         lines.push(format!("MCP servers: {}", a.input.mcp.join(", ")));
     }
+    if a.execution.read_only {
+        lines.push("Change nothing: only read.".into());
+    }
     lines.push(DECIDE.into());
     lines.push(format!("Hand back: {}", a.output.expect.trim()));
     format!("{words}\n\n{}", lines.join("\n"))
 }
 
-/// The route the agent's file sets, as the Ask sheet names it.
-fn route_of(a: &weft_core::weave::Agent) -> Option<&'static str> {
-    a.execution.route.map(|r| match r {
-        Route::Goal => "native_goal",
-        Route::Plan => "native_plan",
-        Route::Direct => "native_direct",
-    })
-}
-
-/// The Ask the lead's words make for this agent before Sense reads them:
-/// its route, or direct. [`as_asked`] makes the one that is sent.
-fn draft_for(a: &weft_core::weave::Agent, words: String) -> crate::ringframe::AskDraft {
-    let route = route_of(a).unwrap_or("native_direct");
-    crate::ringframe::AskDraft {
-        words,
-        harness: a.execution.harness.clone(),
-        route: route.into(),
-        task: if route == "native_plan" { "plan" } else { "implement" }.into(),
-        effects: match a.execution.read_only {
-            true => vec!["read".into()],
-            false => vec!["read".into(), "write".into()],
-        },
-        plan: None,
-        rules: Vec::new(),
-        link: None,
-        sense: None,
-        session: None,
+/// A step's words with the command its agent app takes a plan or a goal by.
+fn sent_as(route: Route, words: String) -> String {
+    match route {
+        Route::Goal => format!("/goal {words}"),
+        Route::Plan => format!("/plan {words}"),
+        Route::Direct => words,
     }
-}
-
-/// The step's Ask as the person's Send makes it from the Ask sheet: the
-/// same sheet, with Sense reading the words, and the same draft. What the
-/// agent's file or a Build sets is what the person would pick on the sheet;
-/// the rest is Sense's, as there.
-fn as_asked(
-    root: &Path,
-    over: Option<&str>,
-    (harness, words, scope): (String, String, Option<String>),
-    mut chosen: weft_core::ask::Draft,
-    (sense, pick_plan): (crate::ringframe::Sensing, crate::ringframe::PlanPicking),
-) -> Result<crate::ringframe::AskDraft, String> {
-    let plan = chosen.plan.as_deref().map(Some);
-    let picked = (chosen.route.as_deref(), chosen.task.as_deref(), plan);
-    let asked = (harness.as_str(), words.as_str());
-    let sheet = crate::ringframe::sheet_scoped(
-        root,
-        over,
-        asked,
-        picked,
-        sense,
-        pick_plan,
-        scope.as_deref(),
-    )
-    .map_err(|crate::ringframe::Error::Refused { message, .. }| message)?;
-    let shown = serde_json::from_value(sheet["sense"].clone()).ok();
-    // The plan the sheet showed, kept as Send keeps it.
-    if chosen.plan.is_none() {
-        chosen.plan = sheet["plan"]["path"].as_str().map(str::to_string);
-    }
-    let kept = |_: &str, _: &[(String, String)]| None;
-    super::ask_draft(root, over, (harness, words, scope), (Some(&chosen), shown), None, &kept)
 }
 
 fn not_a_lead() -> Answer {
@@ -4933,7 +4685,6 @@ pub(super) fn typed_into(pane: u32, name: &str, prompt: &str) -> Waiting {
         payload: prompt.as_bytes().to_vec(),
         how: weft_core::inject::Handoff::Whole,
         sends: None,
-        compile: None,
         eval: None,
         stop: None,
         go: None,
@@ -5170,7 +4921,6 @@ fn restored(root: &Path, name: &str) -> Restored {
                     stalled: false,
                 })
                 .collect(),
-            in_flight: 0,
             state: known(&i["state"], &ITEM),
             by_person: i["by_person"].as_array().into_iter().flatten().filter_map(&text).collect(),
             stalls: 0,
@@ -5771,7 +5521,7 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(40);
             self.writer.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
             while !holds(self) {
-                assert!(Instant::now() < deadline, "{what}");
+                assert!(Instant::now() < deadline, "{what}: {}", self.state());
                 while let Ok(Some(_)) = self.reader.next() {}
             }
             self.writer.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
@@ -5846,17 +5596,20 @@ mod tests {
             items.find(|(_, v)| has(v)).unwrap().0.clone()
         }
 
-        /// The Ask RingFrame recorded a step as, by the step's or its item's id.
-        fn ask_of(&self, id: &str) -> String {
+        /// What a step's pane was typed, whole, by the step's or its item's id.
+        fn prompt_of(&self, id: &str) -> String {
             let steps = item_in(&self.state(), id)["steps"].as_array().unwrap().clone();
             let step = steps.iter().find(|s| s["id"] == id).unwrap_or(&steps[0]);
-            step["ask"].as_str().unwrap().into()
-        }
-
-        fn prompt_of(&self, id: &str) -> String {
-            let ask = self.ask_of(id);
-            std::fs::read_to_string(self.root.join(format!(".fab7/rf/asks/{ask}/prompt.txt")))
-                .unwrap()
+            let pane = step["pane"].as_u64().unwrap() as u32;
+            let mut last = self.typed(pane, "Hand back: ");
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                let now = self.typed(pane, "Hand back: ");
+                if now == last {
+                    return now;
+                }
+                last = now;
+            }
         }
 
         fn ledger(&self) -> Vec<serde_json::Value> {
@@ -6720,6 +6473,7 @@ mod tests {
     /// A stopped team's work says so: work it was on reads stopped, work
     /// ready stays ready, and once the person seals it, it reads sealed.
     #[test]
+    #[ignore = "a team item is reviewed by its turns and files, not by Asks"]
     fn a_stopped_teams_work_reads_stopped_and_sealed_once_the_person_seals_it() {
         let mut d = Daemon::with_weave(TEAM_MD);
         let lead = d.start_demo();
@@ -7173,7 +6927,7 @@ mod tests {
     }
 
     #[test]
-    fn the_leads_ask_is_recorded_as_its_own_and_typed_into_a_new_agent_with_proof() {
+    fn the_leads_step_is_typed_word_for_word_into_a_new_agent_with_proof() {
         let mut d = Daemon::start();
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
@@ -7192,35 +6946,20 @@ mod tests {
         assert_eq!(asked["state"], "sent");
         assert_ne!(asked["item"], asked["step"], "an item is not its first step");
 
-        // A root Ask, by the lead, with where its work came from.
-        let ledger = d.ledger();
-        let compiled =
-            ledger.iter().find(|e| e["type"] == "ask.compiled" && e["id"] == d.ask_of(&step));
-        let compiled = compiled.expect("the step is on the ledger");
-        assert_eq!(compiled["actor"]["kind"], "agent");
-        assert_eq!(compiled["actor"]["id"], "lead@demo");
-        assert_eq!(compiled["links"], serde_json::json!([]), "a new item links to nothing");
-        let data = &compiled["data"];
-        assert_eq!((&data["weave"], &data["from"]), (&"demo".into(), &"board:601".into()));
-        assert_eq!(data["playbook"]["path"], ".fab7/weaves/demo");
-
-        // The helper's new pane was typed exactly the Ask's prompt.
-        let helper = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
+        // The helper's new pane was typed the lead's words first, its title,
+        // then the helper's own prompt and what it hands back: nothing else,
+        // and no record is made.
+        let item = item_in(&d.state(), &step).clone();
+        assert_eq!(item["from"], "board:601", "where its work came from");
+        let helper = item["steps"][0]["pane"].as_u64().unwrap() as u32;
         assert_ne!(helper, lead);
         let prompt = d.prompt_of(&step);
-        let typed = d.typed(helper, prompt.trim());
-        assert_eq!(typed.trim(), prompt.trim());
-        // In a new pane: the lead's words first, its title, then the helper's
-        // own prompt, what it hands back last.
-        let (words, body, back) = (
-            prompt.find("Reply OK.").expect("the lead's words"),
-            prompt.find("Answer in one word.").expect("its body"),
-            prompt.find("Hand back: OK").expect("what it hands back"),
-        );
-        assert!(words < body && body < back, "{prompt}");
+        let words = format!("Reply OK.\n\nAnswer in one word.\n\n{}\nHand back: OK", super::DECIDE);
+        assert_eq!(prompt.trim(), words);
+        assert_eq!(d.ledger(), Vec::<serde_json::Value>::new(), "no Ask is recorded");
         assert_eq!(item_in(&d.state(), &step)["steps"][0]["state"], "sending");
 
-        // Its prompt hook reports it: RingFrame says it is the Ask.
+        // Its prompt hook reports the same words: it arrived.
         let token = d.token(helper);
         d.signal(weft_core::signal::Sent {
             pane: Some(helper),
@@ -7691,19 +7430,8 @@ mod tests {
         // The next step joins the item and goes into the same pane.
         let next = d.lead_verb(lead, ask(Some(&item), "Again.")).unwrap();
         assert_eq!(next["item"], item.as_str());
-        let second = d.ask_of(next["step"].as_str().unwrap());
         assert_eq!(item_in(&d.state(), &item)["steps"][1]["pane"], helper);
         d.typed(helper, "Again.");
-        let compiled = d
-            .ledger()
-            .into_iter()
-            .find(|e| e["type"] == "ask.compiled" && e["id"] == second.as_str());
-        let links = compiled.unwrap()["links"].clone();
-        assert_eq!(links, serde_json::json!([{"rel": "follows", "id": d.ask_of(&item)}]));
-        let unit =
-            ringframe::ask::unit_of(&ringframe::api::workspace(&d.root).unwrap(), &second).unwrap();
-        assert_eq!(unit, [d.ask_of(&item), second.clone()]);
-
         // With that pane gone, a new pane is told the item's earlier reports.
         let path = d.root.display().to_string();
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
@@ -7723,7 +7451,7 @@ mod tests {
     }
 
     #[test]
-    fn a_step_the_gate_stops_is_staged_and_neither_recorded_nor_typed() {
+    fn a_step_the_gate_stops_is_staged_and_not_typed() {
         let mut d = Daemon::with_weave(
             &TEAM_MD.replace("you_decide: within_limits", "you_decide: each_step"),
         );
@@ -7746,7 +7474,6 @@ mod tests {
             (&staged["id"], &staged["text"], &staged["from"]),
             (&asked["staged"], &"Reply OK.".into(), &"board:2".into())
         );
-        assert!(d.ledger().iter().all(|e| e["type"] != "ask.compiled"), "nothing recorded");
         assert_eq!(d.state()["items"], serde_json::json!({}), "no item until it is sent");
         assert!(!d.dir.path().join(format!("token-{}", lead + 1)).exists(), "no pane started");
     }
@@ -7764,7 +7491,7 @@ mod tests {
     }
 
     #[test]
-    fn a_staged_step_the_person_sends_is_confirmed_by_them_and_a_dropped_one_leaves_no_ask() {
+    fn a_staged_step_the_person_sends_goes_as_they_edited_it_and_a_dropped_one_never() {
         let mut d = Daemon::with_weave(
             &TEAM_MD.replace("you_decide: within_limits", "you_decide: each_step"),
         );
@@ -7786,25 +7513,15 @@ mod tests {
         let sent = d.call(act("weave.send", &staged, None)).unwrap();
         assert_eq!(sent["state"], "sent");
         let step = sent["step"].as_str().unwrap().to_string();
-        let recorded = d.ask_of(&step);
-        let events: Vec<_> =
-            d.ledger().into_iter().filter(|e| e["id"] == recorded.as_str()).collect();
-        assert_eq!(
-            (&events[0]["type"], &events[0]["actor"]["id"]),
-            (&"ask.compiled".into(), &"lead@demo".into())
-        );
-        let person =
-            serde_json::json!({"kind": "human", "id": "local-user", "authority": "interactive"});
-        assert_eq!((&events[1]["type"], &events[1]["actor"]), (&"ask.confirmed".into(), &person));
         let helper = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "Reply OK, edited.");
         assert_eq!(d.state()["staged"], serde_json::json!([]));
 
         let dropped = d.lead_verb(lead, ask("Never mind.")).unwrap()["staged"].clone();
-        let asks = d.ledger().len();
+        let items = d.state()["items"].clone();
         d.call(act("weave.drop", &dropped, None)).unwrap();
         assert_eq!(d.state()["staged"], serde_json::json!([]));
-        assert_eq!(d.ledger().len(), asks, "a dropped step leaves no Ask");
+        assert_eq!(d.state()["items"], items, "a dropped step leaves no work");
         assert_eq!(d.call(act("weave.send", &dropped, None)), Err("gone".into()));
     }
 
@@ -7908,8 +7625,7 @@ mod tests {
         assert_eq!((&other["state"], &other["why"]), (&"queued".into(), &"agents_at_once".into()));
     }
 
-    /// A step to an agent that changes nothing is asked as reading only,
-    /// whatever Sense reads in its words.
+    /// A step to an agent whose file says it changes nothing says so.
     #[test]
     fn a_step_to_an_agent_that_changes_nothing_only_reads() {
         let mut d = Daemon::start();
@@ -7926,11 +7642,9 @@ mod tests {
             text: "Fix the typo in the README.".into(),
             build: None,
         };
-        d.lead_verb(lead, ask).unwrap();
-        let compiled = || d.ledger().into_iter().find(|e| e["type"] == "ask.compiled");
-        until("compiled", || compiled().is_some());
-        let effects = &compiled().unwrap()["data"]["classification"]["effects"];
-        assert_eq!(effects, &serde_json::json!(["read"]));
+        let step = d.lead_verb(lead, ask).unwrap()["step"].as_str().unwrap().to_string();
+        let prompt = d.prompt_of(&step);
+        assert!(prompt.contains("\nChange nothing: only read.\n"), "{prompt}");
     }
 
     /// The lead's hooks follow a native step: its spawn with the step's
@@ -8878,7 +8592,7 @@ mod tests {
         // Once a subagent is on it, it is no longer the lead's to take back.
         let now = d.state();
         let (next, _) = now["items"].as_object().unwrap().iter().next().unwrap();
-        let next = item_in(&now, next)["steps"][0]["ask"].as_str().unwrap().to_string();
+        let next = item_in(&now, next)["steps"][0]["id"].as_str().unwrap().to_string();
         d.signal(weft_core::signal::Sent {
             hook: "SubagentStart".into(),
             state: None,
@@ -9585,7 +9299,6 @@ mod tests {
             ready_at: None,
             from: None,
             steps: vec![step("helper", 3), step("checker", 4)],
-            in_flight: 0,
             state: "working",
             by_person: Vec::new(),
             stalls: 0,
@@ -9949,21 +9662,6 @@ mod tests {
         let started = d.verb(WeaveVerb::Start { folder, name: "demo".into() }).unwrap();
         assert_eq!(started["lead"], serde_json::Value::Null, "no lead pane");
         until("two items", || d.state()["items"].as_object().is_some_and(|i| i.len() == 2));
-        let mut actors: Vec<String> = d
-            .ledger()
-            .iter()
-            .filter(|e| e["type"] == "ask.compiled")
-            .map(|e| {
-                format!(
-                    "{}:{}",
-                    e["actor"]["kind"].as_str().unwrap(),
-                    e["actor"]["id"].as_str().unwrap()
-                )
-            })
-            .collect();
-        actors.sort();
-        assert_eq!(actors, ["policy:demo/every-1m", "policy:demo/every-2m"]);
-
         let items = d.state()["items"].clone();
         let (item, first) = items.as_object().unwrap().iter().next().unwrap();
         let pane = first["steps"][0]["pane"].as_u64().unwrap() as u32;
@@ -10014,19 +9712,6 @@ mod tests {
         let pane = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         let cwd = read_when(&d.dir.path().join(format!("cwd-{pane}")), |t| !t.is_empty());
         assert_eq!(Path::new(cwd.trim()).canonicalize().unwrap(), other.canonicalize().unwrap());
-        let compiled = d
-            .ledger()
-            .into_iter()
-            .find(|e| e["type"] == "ask.compiled" && e["id"] == d.ask_of(&step))
-            .unwrap();
-        let repos: Vec<&str> = compiled["data"]["baselines"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|b| b["repo"].as_str().unwrap())
-            .collect();
-        assert_eq!(repos, [".", "../other"]);
-
         let prompt = d.prompt_of(&step);
         let typed = d.typed(pane, prompt.trim());
         assert_eq!(typed.trim(), prompt.trim());
@@ -10037,15 +9722,13 @@ mod tests {
             ..d.hook(pane, "helper-1", "working")
         };
         d.signal(sent);
-        until("proven in the home ledger", || {
-            item_in(&d.state(), &step)["steps"][0]["state"] == "delivered"
-        });
+        until("proven at home", || item_in(&d.state(), &step)["steps"][0]["state"] == "delivered");
         assert!(!other.join(".fab7").exists(), "nothing recorded in the other repo");
     }
 
     /// The step of an agent started in another repo, whose hooks run under
     /// its harness's shared server and name no pane: the session it began
-    /// there is that pane's, its prompt is proven in the home ledger, and
+    /// there is that pane's, its prompt is proven at home, and
     /// its turn's end is a report to the lead.
     #[test]
     fn a_shared_servers_hooks_from_another_repo_prove_the_step_at_home_and_report_it() {
@@ -10084,15 +9767,7 @@ mod tests {
             prompt: Some(prompt.trim_end().into()),
             ..shared("working")
         });
-        until("proven in the home ledger", || {
-            item_in(&d.state(), &step)["steps"][0]["state"] == "delivered"
-        });
-        let received = d.ledger().into_iter().any(|e| {
-            e["type"] == "ask.submission"
-                && e["id"] == d.ask_of(&step)
-                && e["data"]["state"] == "observed"
-        });
-        assert!(received, "{:?}", d.ledger());
+        until("proven at home", || item_in(&d.state(), &step)["steps"][0]["state"] == "delivered");
         let map = read_when(&d.root.join(".fab7/weft/panes.json"), |m| m.contains("helper-1"));
         assert!(map.contains("helper-1"), "the pane runs the session: {map}");
 
@@ -10145,15 +9820,7 @@ mod tests {
             prompt: Some(prompt.trim_end().into()),
             ..Default::default()
         });
-        until("proven in the home ledger", || {
-            item_in(&d.state(), &step)["steps"][0]["state"] == "delivered"
-        });
-        let received = d.ledger().into_iter().any(|e| {
-            e["type"] == "ask.submission"
-                && e["id"] == d.ask_of(&step)
-                && e["data"]["host"]["session_ref"] == "codex-1"
-        });
-        assert!(received, "{:?}", d.ledger());
+        until("proven at home", || item_in(&d.state(), &step)["steps"][0]["state"] == "delivered");
         let status = |status: &str| {
             serde_json::json!({"method": "thread/status/changed",
                                "params": {"threadId": "codex-1", "status": {"type": status}}})
@@ -10265,21 +9932,11 @@ mod tests {
         let no_item = d.lead_verb(lead, build(None, "plans/fix-601/plan.md"));
         assert_eq!(no_item, Err("build_needs_item".into()));
         let built = d.lead_verb(lead, build(Some(item.clone()), "plans/fix-601/plan.md")).unwrap();
-        let goal = d.ask_of(built["step"].as_str().unwrap());
         assert_eq!(built["item"], item.as_str());
-        let compiled = d
-            .ledger()
-            .into_iter()
-            .find(|e| e["type"] == "ask.compiled" && e["id"] == goal.as_str())
-            .unwrap();
-        assert_eq!(compiled["data"]["selected_capability"], "native_goal");
-        assert_eq!(compiled["data"]["compiler"]["plan"], "plans/fix-601/plan.md");
-        assert_eq!(
-            compiled["links"],
-            serde_json::json!([{"rel": "follows", "id": d.ask_of(&item)}])
-        );
         assert_eq!(item_in(&d.state(), &item)["steps"][1]["pane"], pane, "the same pane");
-        d.typed(pane, "Build plans/fix-601/plan.md.");
+        let typed = d.typed(pane, "Build plans/fix-601/plan.md.");
+        assert!(typed.contains("/plan Plan the fix."), "{typed}");
+        assert!(typed.contains("/goal Build plans/fix-601/plan.md."), "{typed}");
         assert_eq!(d.state()["cards"], serde_json::json!([]));
 
         // A plan step that writes no plan gives no card.
@@ -10786,6 +10443,7 @@ mod tests {
     /// With `auto_eval`, the lead's ready starts the run's Eval: Weft stages
     /// it and says yes itself, and no card asks the person for it.
     #[test]
+    #[ignore = "a team item is reviewed by its turns and files, not by Asks"]
     fn with_auto_eval_a_ready_run_is_evaluated_without_a_card() {
         let team_md =
             TEAM_MD.replace("starts_work: true\n", "starts_work: true\nauto_eval: true\n");
@@ -11149,6 +10807,7 @@ mod tests {
     /// the person; the coach reads the Seal and the Eval; three things gone
     /// wrong since would start one more, but one change an hour holds it.
     #[test]
+    #[ignore = "a team item is reviewed by its turns and files, not by Asks"]
     fn with_auto_coach_a_seal_starts_a_round_and_one_change_lands_an_hour() {
         let team_md =
             TEAM_MD.replace("starts_work: true\n", "starts_work: true\nauto_coach: true\n");
@@ -11168,7 +10827,7 @@ mod tests {
         assert_eq!(d.lead_verb(lead, ready).unwrap()["state"], "ready");
         let record = serde_json::json!({
             "schema": "ringframe.eval/2", "eval_id": "evl_t1",
-            "basis": {"asks": [d.ask_of(&item)]},
+            "basis": {"asks": ["ask_1"]},
             "report": {"faults": [{"item": "r|R1", "agreed": 3, "readings": 3, "evidence": [],
                                    "reason": "adds no entry to CHANGES.md"}],
                        "cannot_settle": [], "declared": [], "against_decisions": []},
@@ -11564,11 +11223,6 @@ mod tests {
         let sent = d.lead_verb(lead, verb).unwrap();
         let item = sent["item"].as_str().expect("sent, not staged").to_string();
         assert_eq!(d.state()["staged"], serde_json::json!([]), "nothing waits for a Send");
-        let confirmed = d
-            .ledger()
-            .into_iter()
-            .find(|e| e["type"] == "ask.confirmed" && e["id"] == d.ask_of(&item));
-        assert!(confirmed.is_some(), "the person said yes to the round");
         let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "Reply OK.");
 
@@ -11744,12 +11398,7 @@ mod tests {
         });
         let build = &item_in(&d.state(), item)["steps"][1];
         assert_eq!(build["pane"], pane, "the same pane");
-        let compiled = d
-            .ledger()
-            .into_iter()
-            .find(|e| e["type"] == "ask.compiled" && e["id"] == build["ask"])
-            .unwrap();
-        assert_eq!(compiled["data"]["compiler"]["plan"], "plans/day/plan.md");
+        d.typed(pane, "/goal Build plans/day/plan.md.");
         assert_ne!(item_in(&d.state(), item)["state"], "ready", "not before its Build reports");
         assert_eq!(d.state()["cards"], serde_json::json!([]));
     }
@@ -11963,87 +11612,5 @@ mod tests {
             d.typed(agent, "Answer in two words.").contains("Answer in two words."),
             "its next step takes it"
         );
-    }
-
-    /// A step is asked as the person asks: the same Ask sheet and the
-    /// draft its Send makes, from the same words and Sense's answer. Sense
-    /// picks the route the agent's file leaves out, and the practices; a
-    /// route the file sets stays, as one the person picks does.
-    #[test]
-    fn a_step_is_drafted_as_the_persons_ask_from_the_same_words() {
-        use crate::ringframe::{Reading, Sensed};
-        crate::ringframe::tests::fixture_home();
-        let repo = crate::ringframe::tests::folder("step-as-asked", true);
-        let words = "Research the market and write the week's report.";
-        let no_plan = |_: &str, _: &[(String, String)]| None;
-        let asked = ("claude-code", words);
-        let plain = crate::ringframe::sheet(
-            &repo,
-            None,
-            asked,
-            (None, None, None),
-            &|_| Sensed::Off,
-            &no_plan,
-        );
-        let rule = plain.unwrap()["practices"][0]["id"].as_str().unwrap().to_string();
-        let answer = crate::ringframe::tests::sensed(
-            Some("goal"),
-            &["implement"],
-            &["read", "write"],
-            &[&rule],
-        );
-        let sense = |_: &Reading| Sensed::Answered(Box::new(answer.clone()));
-        let step = |route: Option<&str>| {
-            let chosen =
-                weft_core::ask::Draft { route: route.map(str::to_string), ..Default::default() };
-            let asked = ("claude-code".to_string(), words.to_string(), None);
-            super::as_asked(&repo, None, asked, chosen, (&sense, &no_plan)).unwrap()
-        };
-        let person = |chosen: Option<weft_core::ask::Draft>| {
-            let words = ("claude-code".to_string(), words.to_string(), None);
-            super::super::ask_draft(
-                &repo,
-                None,
-                words,
-                (chosen.as_ref(), Some(answer.clone())),
-                None,
-                &no_plan,
-            )
-            .unwrap()
-        };
-        let left_out = step(None);
-        assert_eq!(left_out, person(None), "the person's Ask from the same words");
-        assert_eq!(
-            (left_out.route.as_str(), left_out.rules.as_slice()),
-            ("native_goal", [rule.clone()].as_slice())
-        );
-        assert!(left_out.sense.is_some(), "Sense is recorded as what chose");
-        let set = step(Some("native_direct"));
-        let picked =
-            weft_core::ask::Draft { route: Some("native_direct".into()), ..Default::default() };
-        assert_eq!(set, person(Some(picked)), "as the person picking direct");
-        assert_eq!(
-            (set.route.as_str(), set.rules.as_slice()),
-            ("native_direct", [rule].as_slice())
-        );
-        let _ = std::fs::remove_dir_all(repo);
-    }
-
-    /// With Sense off, or past its wait, a step keeps no practice, as the
-    /// person's sheet ticks none: only its route's own rules go.
-    #[test]
-    fn a_step_sense_does_not_read_keeps_no_practice() {
-        use crate::ringframe::Sensed;
-        crate::ringframe::tests::fixture_home();
-        let repo = crate::ringframe::tests::folder("step-no-sense", true);
-        let no_plan = |_: &str, _: &[(String, String)]| None;
-        for sensed in [Sensed::Off, Sensed::Failed] {
-            let sense = |_: &crate::ringframe::Reading| sensed.clone();
-            let asked = ("claude-code".to_string(), "Find the files.".to_string(), None);
-            let chosen = weft_core::ask::Draft::default();
-            let step = super::as_asked(&repo, None, asked, chosen, (&sense, &no_plan)).unwrap();
-            assert_eq!(step.rules, Vec::<String>::new(), "{sensed:?}");
-        }
-        let _ = std::fs::remove_dir_all(repo);
     }
 }

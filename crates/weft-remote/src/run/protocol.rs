@@ -647,27 +647,10 @@ impl Remote {
             .get(id)
             .map(|(at, _)| *at)
             .ok_or(("gone", "that was already answered".to_string()))?;
-        // A send can go to another agent here, or a new one (remote.md §6).
-        let to = match m["to"].as_str() {
-            Some(agent) => match self.find(agent) {
-                Some((there, pane)) if there == at => Some(pane),
-                _ => return Err(("no_agent", format!("there is no agent {agent} here"))),
-            },
-            None => None,
-        };
-        let start = m["start"].as_str().map(str::to_string);
-        if let Some(harness) = &start {
-            self.projects[at].as_ref().expect("an open project").agents.start(harness)?;
-        }
-        if (to.is_some() || start.is_some())
-            && self.pendings.get(id).is_some_and(|(_, p)| p["sends"].is_null())
-        {
-            return Err(("not_a_send", "only an Ask's prompt can go to another agent".into()));
-        }
         let opens =
             yes && self.pendings.get(id).is_some_and(|(_, p)| p["go"]["word"] == "act.eval");
         let mark = m["mark"].as_bool().unwrap_or(false);
-        let call = Call::Resolve { pending: id.into(), yes, to, start, mark };
+        let call = Call::Resolve { pending: id.into(), yes, mark };
         self.ask(at, call, conn, req, Carries::Resolve(id.into(), opens))
     }
 
@@ -930,8 +913,7 @@ impl Remote {
     /// A pending, as devices are sent it: `text` is exactly what will be
     /// typed.
     pub(super) fn pending_added(&mut self, at: usize, event: Event) {
-        let Event::Pending { id, pane, what, why, payload, sends, go } = event else { return };
-        // `sends`: the Ask whose prompt this is, which can go to another agent;
+        let Event::Pending { id, pane, what, why, payload, go } = event else { return };
         // `go`: its yes button's words key, and whether it stops something.
         // An Eval's dialog carries what it would read, never text to type.
         let reads = serde_json::from_slice::<Value>(&payload).ok().and_then(|p| {
@@ -943,7 +925,7 @@ impl Remote {
             if reads.is_some() { String::new() } else { String::from_utf8_lossy(&payload).into() };
         let mut message = json!({"type": "pending", "id": id, "agent": self.agent_id(at, pane),
                                  "what": what, "why": why,
-                                 "text": text, "sends": sends, "go": go});
+                                 "text": text, "go": go});
         if let Some(reads) = reads {
             message["reads"] = reads;
         }
