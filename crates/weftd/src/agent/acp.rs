@@ -65,10 +65,14 @@ impl Acp {
         let call = message["id"].as_u64().unwrap_or_default();
         if let Some(at) = self.prompts.iter().position(|p| p.call == call) {
             self.prompts.remove(at);
-            return self.ended(end(message)).into();
+            let mut events = signed_out(message);
+            events.extend(self.ended(end(message)));
+            return Heard { events, send: Vec::new() };
         }
         if let Some(error) = message.get("error") {
-            return Event::Refused(refusal(error)).into();
+            let mut events = signed_out(message);
+            events.push(Event::Refused(refusal(error)));
+            return Heard { events, send: Vec::new() };
         }
         let result = &message["result"];
         match call {
@@ -210,6 +214,14 @@ fn end(message: &Value) -> End {
         "cancelled" => End::Cancelled,
         why => End::Failed(why.replace('_', " ")),
     }
+}
+
+/// The protocol's own error for it, or the provider's status beside another.
+fn signed_out(message: &Value) -> Vec<Event> {
+    const AUTH_REQUIRED: i64 = -32000;
+    let error = &message["error"];
+    let out = error["code"] == AUTH_REQUIRED || error["data"]["http_status"] == 401;
+    out.then_some(Event::SignedOut).into_iter().collect()
 }
 
 fn refusal(error: &Value) -> String {

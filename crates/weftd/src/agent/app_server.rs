@@ -24,7 +24,10 @@ pub struct AppServer {
 
 const INITIALIZE: u64 = 1;
 const THREAD: u64 = 2;
+/// What is asked about the app itself, once the thread is open.
 const MODELS: &str = "models";
+const ACCOUNT: &str = "account";
+const HOOKS: &str = "hooks";
 
 impl AppServer {
     pub fn new(start: Start) -> Self {
@@ -48,9 +51,22 @@ impl AppServer {
         if let Some(error) = message.get("error") {
             return Event::Refused(text(&error["message"])).into();
         }
-        if message["id"] == MODELS {
-            self.models = message["result"]["data"].clone();
-            return self.in_effect().into();
+        let result = &message["result"];
+        match message["id"].as_str() {
+            Some(MODELS) => {
+                self.models = result["data"].clone();
+                return self.in_effect().into();
+            }
+            // With a provider of the person's own, no account is needed.
+            Some(ACCOUNT) => {
+                let out = result["account"].is_null() && result["requiresOpenaiAuth"] == true;
+                return out.then_some(Event::SignedOut).into();
+            }
+            Some(HOOKS) => {
+                let waiting = to_review(result);
+                return (waiting > 0).then_some(Event::HooksToReview(waiting)).into();
+            }
+            _ => {}
         }
         match message["id"].as_u64() {
             Some(INITIALIZE) => {
@@ -66,7 +82,12 @@ impl AppServer {
                 let id = text(&message["result"]["thread"]["id"]);
                 self.thread = Some(id.clone());
                 self.runs = runs(&message["result"], "reasoningEffort");
-                let send = vec![json!({"id": MODELS, "method": "model/list", "params": {}})];
+                let folder = json!({"cwds": [self.start.folder]});
+                let send = vec![
+                    json!({"id": MODELS, "method": "model/list", "params": {}}),
+                    json!({"id": ACCOUNT, "method": "account/read", "params": {}}),
+                    json!({"id": HOOKS, "method": "hooks/list", "params": folder}),
+                ];
                 Heard { events: vec![Event::Session(id), Event::Ready], send }
             }
             _ => Heard::default(),
@@ -149,6 +170,21 @@ impl AppServer {
     }
 }
 
+/// How many hooks wait for the person's yes: new ones, and those that changed
+/// since it.
+fn to_review(listed: &Value) -> usize {
+    let hooks = list(&listed["data"]).iter().flat_map(|folder| list(&folder["hooks"]));
+    let waits = |h: &&Value| h["trustStatus"] == "untrusted" || h["trustStatus"] == "modified";
+    hooks.filter(|h| h["enabled"] != false).filter(waits).count()
+}
+
+/// Whether a turn failed for want of a sign-in: the provider's status is kept
+/// under the kind of failure it was.
+fn unauthorized(error: &Value) -> bool {
+    let kinds = error["codexErrorInfo"].as_object();
+    kinds.into_iter().flatten().any(|(_, kind)| kind["httpStatusCode"] == 401)
+}
+
 /// The model and the effort that a thread's settings name.
 fn runs(settings: &Value, effort: &str) -> (String, Option<String>) {
     (text(&settings["model"]), settings[effort].as_str().map(str::to_string))
@@ -202,7 +238,14 @@ impl Protocol for AppServer {
     fn hear(&mut self, message: &Value) -> Heard {
         match (message["method"].as_str(), message.get("id")) {
             (Some(_), Some(_)) => self.asks(message),
-            (Some(method), None) => self.told(method, &message["params"]).into(),
+            (Some(method), None) => {
+                let params = &message["params"];
+                let mut heard = Heard::from(self.told(method, params));
+                if method == "turn/completed" && unauthorized(&params["turn"]["error"]) {
+                    heard.events.insert(0, Event::SignedOut);
+                }
+                heard
+            }
             (None, _) => self.answered(message),
         }
     }

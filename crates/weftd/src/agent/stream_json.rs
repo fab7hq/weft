@@ -189,7 +189,12 @@ impl Protocol for StreamJson {
             }
             // Our own prompt, said back.
             "user" if message["isReplay"] == true => {}
-            "user" | "assistant" => events.extend(Self::said(message, child)),
+            "user" | "assistant" => {
+                if message["error"] == "authentication_failed" {
+                    events.push(Event::SignedOut);
+                }
+                events.extend(Self::said(message, child));
+            }
             "stream_event" => {
                 if let Some(said) = message["event"]["delta"]["text"].as_str() {
                     events.push(Event::Words { text: said.into(), child });

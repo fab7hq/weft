@@ -57,6 +57,12 @@ pub enum Event {
     /// The model and effort in effect, and those there are: once known, and
     /// after each change.
     Models(Models),
+    /// The person is not signed in to the harness, or no longer: no model
+    /// answers until they are.
+    SignedOut,
+    /// So many of the harness's hooks wait for the person's review, in its own
+    /// terminal, and do not run.
+    HooksToReview(usize),
     /// The harness refused something Weft asked of it, in its own words, or
     /// asked for something Weft cannot show.
     Refused(String),

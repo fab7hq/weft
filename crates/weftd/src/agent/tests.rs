@@ -13,8 +13,9 @@ const FOUR: [&str; 4] = ["claude-code", "codex", "grok", "antigravity"];
 /// The harness's protocol, as its own harness file declares it.
 fn speaking(harness: &str, folder: PathBuf) -> Box<dyn Protocol> {
     let how = &weft_core::harness::fixture::file(harness)["headless"];
-    let own_model = Some("Two (High)".into());
-    protocol(&Headless::of(how).expect("its [headless]"), Start { folder, resume: None }, own_model)
+    let how = Headless::of(how).expect("its [headless]");
+    let own_model = how.own_model.as_ref().map(|_| "Two (High)".into());
+    protocol(&how, Start { folder, resume: None }, own_model)
 }
 
 fn recording(harness: &str, op: &str) -> Vec<Value> {
@@ -34,9 +35,10 @@ fn sent(mut v: Value) -> Value {
     v
 }
 
-/// Asks what the session runs on: the recordings are from before Weft did.
-fn asks_models(v: &Value) -> bool {
-    v["id"] == "models" || v["request_id"] == "settings"
+/// Asks about the harness, not the session: the recordings are from before
+/// Weft did.
+fn asks_about(v: &Value) -> bool {
+    v["id"].is_string() || v["request_id"] == "settings"
 }
 
 /// Plays a recording: what the harness said goes in, and what was sent to it
@@ -56,7 +58,7 @@ fn play(harness: &str, op: &str, answers: Vec<Answer>) -> Vec<Event> {
         let v = &line["v"];
         if line["way"] == "in" {
             let heard = p.hear(v);
-            out.extend(heard.send.into_iter().filter(|v| !asks_models(v)));
+            out.extend(heard.send.into_iter().filter(|v| !asks_about(v)));
             for e in &heard.events {
                 if let Event::Asks(ask) = e {
                     open.push_back(ask.clone());
@@ -111,6 +113,8 @@ fn told(events: &[Event]) -> Vec<String> {
             Event::Ended(how) => format!("ended {how:?}"),
             Event::Refused(why) => format!("refused {why}"),
             Event::Models(_) => continue,
+            Event::SignedOut => "signed out".into(),
+            Event::HooksToReview(n) => format!("{n} hooks to review"),
             Event::Gone(_) => "gone".into(),
         };
         talking = matches!(e, Event::Words { .. });
@@ -378,9 +382,9 @@ fn a_session_says_what_it_runs_on_and_changes_for_itself() {
         assert!(change[0].to_string().contains("\"two\""), "{harness}");
         // What is in effect is asked for once the change is: before, the
         // answer is the old model.
-        assert!(!change.iter().any(asks_models), "{harness}");
+        assert!(!change.iter().any(asks_about), "{harness}");
         let (on, sent) = runs_on(&mut p, &model);
-        assert_eq!(sent.iter().any(asks_models), harness == "claude-code", "{harness}");
+        assert_eq!(sent.iter().any(asks_about), harness == "claude-code", "{harness}");
         let on = on.unwrap();
         assert_eq!(on.model, "two", "{harness}");
         assert_eq!(ids(&on.efforts), ["low", "high"], "{harness}");
@@ -411,4 +415,95 @@ fn a_refused_model_leaves_the_one_in_effect() {
         "data": "unknown model id"}});
     let heard = p.hear(&refused);
     assert_eq!(heard.events, [Event::Refused("unknown model id".into())]);
+}
+
+/// What each harness answers to a prompt while the person is signed out, and
+/// to one that failed for another reason, its session open.
+fn failed(harness: &str, signed_out: bool) -> Vec<Value> {
+    match harness {
+        "claude-code" => {
+            let error = if signed_out { "authentication_failed" } else { "server_error" };
+            vec![
+                json!({"type": "assistant", "error": error, "message": {"content": []}}),
+                json!({"type": "result", "is_error": true, "terminal_reason": "api_error",
+                    "result": "OAuth session expired"}),
+            ]
+        }
+        "codex" => {
+            let status = if signed_out { 401 } else { 500 };
+            vec![json!({"method": "turn/completed", "params": {"threadId": "t", "turn": {
+                "status": "failed", "error": {"message": "unexpected status", "codexErrorInfo":
+                    {"httpConnectionFailed": {"httpStatusCode": status}}}}}})]
+        }
+        "grok" => {
+            let status = if signed_out { 401 } else { 500 };
+            vec![json!({"id": 3, "error": {"code": -32603, "message": "Internal error",
+                "data": {"message": "unexpected status", "http_status": status}}})]
+        }
+        _ => {
+            let code = if signed_out { -32000 } else { -32603 };
+            vec![json!({"id": 3, "error": {"code": code, "message": "not now"}})]
+        }
+    }
+}
+
+#[test]
+fn a_prompt_that_fails_as_signed_out_is_told_from_any_other_failure() {
+    for harness in FOUR {
+        for signed_out in [true, false] {
+            let mut p = speaking(harness, "/w".into());
+            p.open();
+            runs_on(&mut p, &models_of(harness)[0]);
+            let prompt = p.prompt("p1", "hello");
+            let mut messages = failed(harness, signed_out);
+            if messages[0].get("id").is_some() {
+                messages[0]["id"] = prompt["id"].clone();
+            }
+            let events: Vec<Event> = messages.iter().flat_map(|m| p.hear(m).events).collect();
+            assert_eq!(events.contains(&Event::SignedOut), signed_out, "{harness}: {events:?}");
+            let failed = |e: &Event| matches!(e, Event::Ended(End::Failed(_)));
+            assert_eq!(events.iter().filter(|e| failed(e)).count(), 1, "{harness}: {events:?}");
+        }
+    }
+}
+
+#[test]
+fn a_session_that_does_not_open_says_that_the_person_is_signed_out() {
+    let mut p = speaking("grok", "/w".into());
+    p.open();
+    p.hear(&json!({"id": 1, "result": {}}));
+    let heard = p.hear(&json!({"id": 2, "error": {"code": -32000, "message":
+        "Authentication required", "data": "no auth method id provided"}}));
+    assert_eq!(
+        heard.events,
+        [Event::SignedOut, Event::Refused("no auth method id provided".into())]
+    );
+
+    for (account, signed_out) in [(json!(null), true), (json!({"type": "chatgpt"}), false)] {
+        let mut p = speaking("codex", "/w".into());
+        runs_on(&mut p, &models_of("codex")[0]);
+        let answer = json!({"id": "account",
+            "result": {"account": account, "requiresOpenaiAuth": true}});
+        assert_eq!(p.hear(&answer).events.contains(&Event::SignedOut), signed_out);
+    }
+    // A provider of the person's own needs no account.
+    let mut p = speaking("codex", "/w".into());
+    let own = json!({"id": "account", "result": {"account": null, "requiresOpenaiAuth": false}});
+    assert_eq!(p.hear(&own), Heard::default());
+}
+
+#[test]
+fn hooks_that_wait_for_the_persons_review_are_counted() {
+    let hook = |trust: &str, enabled: bool| json!({"trustStatus": trust, "enabled": enabled});
+    let listed = |hooks: Vec<Value>| json!({"id": "hooks", "result": {"data": [{"hooks": hooks}]}});
+    let mut p = speaking("codex", "/w".into());
+    let all = [
+        hook("trusted", true),
+        hook("managed", true),
+        hook("untrusted", true),
+        hook("modified", true),
+        hook("untrusted", false),
+    ];
+    assert_eq!(p.hear(&listed(all.to_vec())).events, [Event::HooksToReview(2)]);
+    assert_eq!(p.hear(&listed(all[..2].to_vec())), Heard::default());
 }
