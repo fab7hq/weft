@@ -67,7 +67,7 @@ enum Next {
 
 /// What became of an agent's process, told by its own thread.
 pub(super) enum Did {
-    Said(Event),
+    Said(Box<Event>),
     Printed(u64, Vec<u8>),
     /// The terminal's program ended.
     Left,
@@ -335,7 +335,7 @@ impl Session {
                     let run = a.run;
                     std::thread::spawn(move || {
                         for event in events {
-                            let did = Did::Said(event);
+                            let did = Did::Said(Box::new(event));
                             if tx.send(Wake::Agent { project: at, pane, run, did }).is_err() {
                                 return;
                             }
@@ -418,7 +418,7 @@ impl Session {
         match did {
             Did::Said(event) => {
                 let before = a.state();
-                let said = a.heard(event);
+                let said = a.heard(*event);
                 let changed = a.state() != before;
                 if let Some(said) = said {
                     self.clients.broadcast(at, &Out::Said { pane, said });
