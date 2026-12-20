@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use weft_core::eval_line::EvalLine;
-use weft_core::eval_page::{Agent, Head, head};
+use weft_core::eval_page::{Head, agent, head};
 use weft_core::eval_stages;
 use weft_core::eval_view::EvalView;
 use weft_core::session::{Named, Runs, Session};
@@ -217,14 +217,9 @@ impl WeftDesktopApp {
         let e = record.evals.iter().find(|e| e.id == eval)?;
         let unit = e.of.as_ref().map(|of| of.unit.as_str()).unwrap_or_default();
         let s = self.session_of(project, unit);
-        let agent = s.and_then(|s| match (s.runs, s.turn) {
-            (Runs::Ended | Runs::Closed, _) => Some(Agent::Ended),
-            (_, Some(true)) => Some(Agent::Works),
-            (_, Some(false)) => {
-                let row = c.sessions.iter().find(|r| Some(&r.id) == s.session.as_ref())?;
-                Some(Agent::Finished(row.last))
-            }
-            _ => None,
+        let agent = s.and_then(|s| {
+            let row = c.sessions.iter().find(|r| Some(&r.id) == s.session.as_ref());
+            agent(s, row.map(|r| r.last))
         });
         let harness = self.eval_view(project, eval).map(|v| v.agent).filter(|a| !a.is_empty());
         let harness = harness.or_else(|| s.map(|s| s.harness.clone())).unwrap_or_default();

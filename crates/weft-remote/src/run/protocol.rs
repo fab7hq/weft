@@ -744,7 +744,13 @@ impl Remote {
             (Gather::EvalView, Some(view)) => {
                 ok["eval_view"] =
                     serde_json::to_value(weft_core::eval_view::payload(view, &r.hunks))
-                        .unwrap_or_default()
+                        .unwrap_or_default();
+                if let Some((head, agent)) =
+                    open.agents.eval_head(&view.eval_id, &view.agent, now_millis())
+                {
+                    ok["head"] = serde_json::to_value(head).unwrap_or_default();
+                    ok["agent"] = agent.into();
+                }
             }
             (Gather::Work(unit), _) => {
                 ok["detail"] = open.agents.detail(unit, r.source.as_deref(), r.prompt.as_deref())

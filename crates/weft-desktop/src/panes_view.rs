@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use weft_core::conversation::{Item, Kind};
 use weft_core::session::{Mark, Session};
 use weft_core::state::{SavedPaneTab, SavedPanesLayout, SavedTabGroup, SplitLayout};
-use weft_core::words;
+use weft_core::{eval_page, words};
 
 use crate::action::{Focus, PaneAct};
 use crate::daemon::ProjectClient;
@@ -958,16 +958,11 @@ fn kept_of(props: &PanesProps, client: &ProjectClient, s: &Session) -> Vec<(i64,
             .text(said.clone());
         (*at, note)
     });
-    let evals =
-        client.work.record.evals.iter().filter(|e| {
-            e.of.as_ref().is_some_and(|of| s.unit.as_deref() == Some(of.unit.as_str()))
-        });
-    let evals = evals.enumerate().filter_map(|(n, e)| {
-        let (at, found) = (weft_core::turns::millis(e.completed_at.as_deref()?)?, e.found()?);
-        let clock = crate::tree_view::clock(at, client.zone);
-        let said = format!("{} {} · {clock} · {found} ›", words::word("evline.eval"), n + 1);
-        let open =
-            crate::action::SheetAct::EvalView { project: client.root.clone(), eval: e.id.clone() };
+    let evals = s.unit.as_deref().map(|unit| eval_page::done(&client.work.record, unit));
+    let evals = evals.unwrap_or_default().into_iter().enumerate().map(|(n, e)| {
+        let clock = crate::tree_view::clock(e.at, client.zone);
+        let said = format!("{} {} · {clock} · {} ›", words::word("evline.eval"), n + 1, e.found);
+        let open = crate::action::SheetAct::EvalView { project: client.root.clone(), eval: e.id };
         let link = div()
             .layer(format!("eval {}", n + 1))
             .on_click(open)
@@ -975,7 +970,7 @@ fn kept_of(props: &PanesProps, client: &ProjectClient, s: &Session) -> Vec<(i64,
             .font_size(13)
             .color(palette::BLUE_BORDER)
             .text(said);
-        Some((at, link))
+        (e.at, link)
     });
     let mut all: Vec<_> = answered.chain(evals).collect();
     all.sort_by_key(|(at, _)| *at);

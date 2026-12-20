@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::eval_line::EvalLine;
+use crate::session::{Runs, Session};
 use crate::sessions::when;
 use crate::turns::millis;
 use crate::words::{fill, word};
@@ -32,6 +33,35 @@ pub enum Agent {
     /// Its turn ended then.
     Finished(i64),
     Ended,
+}
+
+/// How the agent of a session stands; `last` is when its session was last
+/// added to.
+pub fn agent(s: &Session, last: Option<i64>) -> Option<Agent> {
+    match (s.runs, s.turn) {
+        (Runs::Ended | Runs::Closed, _) => Some(Agent::Ended),
+        (_, Some(true)) => Some(Agent::Works),
+        (_, Some(false)) => last.map(Agent::Finished),
+        _ => None,
+    }
+}
+
+/// An Eval that read all it had to, as its session's conversation keeps it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Done {
+    pub id: String,
+    /// When it was done, in milliseconds since the epoch.
+    pub at: i64,
+    pub found: String,
+}
+
+/// Each done Eval of a unit, oldest first.
+pub fn done(record: &Record, unit: &str) -> Vec<Done> {
+    let of = |e: &&Eval| e.of.as_ref().is_some_and(|of| of.unit == unit);
+    let done = record.evals.iter().filter(of).filter_map(|e| {
+        Some(Done { id: e.id.clone(), at: millis(e.completed_at.as_deref()?)?, found: e.found()? })
+    });
+    done.collect()
 }
 
 /// How many files, in words: `3 files`.
@@ -96,6 +126,21 @@ mod tests {
         let time = format!("2026-12-20T11:{minute:02}:00.000Z");
         json!({"type": kind, "id": id, "time": time, "data": data, "links": [
             {"rel": "seals", "id": "evl_1"}]})
+    }
+
+    #[test]
+    fn a_units_done_evals_are_kept_in_its_conversation() {
+        let basis = |unit: &str| json!({"basis": {"unit": unit, "revision": "r"}, "files": 1});
+        let events = [
+            event("eval.opened", "evl_1", 24, basis("session:a")),
+            event("eval.completed", "evl_1", 26, json!({"report": {"faults": 2}})),
+            event("eval.opened", "evl_2", 30, basis("session:b")),
+            event("eval.completed", "evl_2", 31, json!({"report": {"faults": 0}})),
+            event("eval.opened", "evl_3", 40, basis("session:a")),
+        ];
+        let at = millis("2026-12-20T11:26:00.000Z").unwrap();
+        let one = Done { id: "evl_1".into(), at, found: "2 to look at".into() };
+        assert_eq!(done(&record(&events), "session:a"), [one]);
     }
 
     #[test]

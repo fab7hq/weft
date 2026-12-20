@@ -583,11 +583,17 @@ impl Remote {
                 if matches!(event, Event::Readiness { .. }) {
                     self.look_for_starts(at);
                 }
-                let changed = self
-                    .projects
-                    .get_mut(at)
-                    .and_then(Option::as_mut)
-                    .is_some_and(|o| o.agents.heard(&event));
+                let Some(open) = self.projects.get_mut(at).and_then(Option::as_mut) else {
+                    return true;
+                };
+                // What the record says of a session is told with it.
+                let before = open.agents.sessions_now();
+                let changed = open.agents.heard(&event);
+                let mut told = open.agents.sessions_now();
+                told.retain(|s| !before.contains(s));
+                for session in &told {
+                    self.to_devices(session);
+                }
                 if changed {
                     self.tell_agents();
                 }

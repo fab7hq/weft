@@ -8,12 +8,14 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use weft_core::board::PaneInfo;
+use weft_core::eval_page::{self, Head};
 use weft_core::harness::Harnesses;
 use weft_core::ledger::Unit;
 use weft_core::readiness::Readiness;
 use weft_core::routing::Routing;
 use weft_core::session::{Mark, Runs, Session};
 use weft_core::turns::Turn;
+use weft_core::work::Eval;
 use weft_core::workspace::Needs;
 use weft_proto::{Call, Event};
 
@@ -270,7 +272,7 @@ impl Project {
         self.live.values().map(|s| self.session_message(s)).collect()
     }
 
-    /// Its session whole, and how a list says it stands.
+    /// Its session whole, how a list says it stands, and its done Evals.
     fn session_message(&self, session: &Session) -> Value {
         let (mark, said) = session.stands();
         let mark = match mark {
@@ -280,8 +282,11 @@ impl Project {
             Mark::Ended => "ended",
             Mark::Unknown => "unknown",
         };
+        let unit = session.unit.as_deref().filter(|_| session.judge.is_none());
+        let evals = unit.map(|unit| eval_page::done(&self.work.record, unit)).unwrap_or_default();
         json!({"type": "session", "agent": agent_id(&self.key, session.pane), "session": session,
-               "stands": {"mark": mark, "said": said}, "asks_for": session.asks_for()})
+               "stands": {"mark": mark, "said": said}, "asks_for": session.asks_for(),
+               "evals": evals})
     }
 
     /// Whether the agent in this pane has no terminal, so a message is put to
@@ -301,28 +306,44 @@ impl Project {
         all.into_iter().filter(|(tag, _)| self.told.insert(tag.clone())).collect()
     }
 
-    /// The Evals closed since last asked, each once, with what each asks of
-    /// the person.
+    /// The Evals closed since last asked, each once.
     pub fn finished(&mut self) -> Vec<crate::push::Finished> {
-        let Some(records) = self.records.as_object() else { return Vec::new() };
-        let mut out = Vec::new();
-        for (eval, record) in records {
-            let Ok(notice) = serde_json::from_value(record["notice"].clone()) else { continue };
-            let Some(unit) = self.work.of_eval(eval) else { continue };
-            if !self.told.insert(eval.clone()) {
-                continue;
-            }
-            let root = self.root_of(unit);
-            let harness = self.titles.get(&root.harness).cloned().unwrap_or(root.harness);
-            out.push(crate::push::Finished {
-                notice,
-                unit: unit.root.clone(),
-                eval: eval.clone(),
-                title: root.title,
-                harness,
-            });
+        // Its record read says it is closed, and what it has to look at.
+        let closed = |e: &&Eval| self.records[&e.id]["notice"].is_string();
+        let all = self.work.record.evals.iter().filter(closed).filter_map(|e| {
+            let (title, harness) = self.read_by(e);
+            let harness = self.titles.get(&harness).cloned().unwrap_or(harness);
+            Some(crate::push::Finished { eval: e.id.clone(), found: e.found()?, title, harness })
+        });
+        let all: Vec<_> = all.collect();
+        all.into_iter().filter(|done| self.told.insert(done.eval.clone())).collect()
+    }
+
+    /// What the work an Eval read is called, and the harness whose it is,
+    /// each empty when it is not known.
+    fn read_by(&self, e: &Eval) -> (String, String) {
+        let session = e.of.as_ref().and_then(|of| of.unit.strip_prefix("session:"));
+        if let Some(row) = session.and_then(|id| self.session_row(id)) {
+            return (row.title.clone().unwrap_or_default(), row.harness.clone());
         }
-        out
+        let asked = self.work.of_eval(&e.id).map(|unit| self.root_of(unit));
+        asked.map(|root| (root.title, root.harness)).unwrap_or_default()
+    }
+
+    /// What stands over the page of an Eval of `harness`'s work, and the
+    /// agent whose work it is, while there is one.
+    pub fn eval_head(&self, id: &str, harness: &str, now: i64) -> Option<(Head, Option<String>)> {
+        let record = &self.work.record;
+        let e = record.evals.iter().find(|e| e.id == id)?;
+        let unit = e.of.as_ref().map(|of| of.unit.as_str());
+        let mine = |s: &&Session| s.judge.is_none() && unit.is_some() && s.unit.as_deref() == unit;
+        let s = self.live.values().find(mine);
+        let last = s.and_then(|s| self.session_row(s.session.as_ref()?)).map(|r| r.last);
+        let agent = s.and_then(|s| eval_page::agent(s, last));
+        let harness = if harness.is_empty() { s.map_or("", |s| &s.harness) } else { harness };
+        let line = s.and_then(|s| s.eval.as_ref());
+        let head = eval_page::head(e, record, (harness, agent), line, (now, self.zone));
+        Some((head, s.map(|s| agent_id(&self.key, s.pane))))
     }
 
     /// Whether this project has a pane with this number.
@@ -815,7 +836,6 @@ mod tests {
     #[test]
     fn an_eval_closing_is_told_once_and_one_closed_before_is_not() {
         use crate::push::Finished;
-        use weft_core::board::Notice;
         let units = [unit("ask_1", "fix login"), unit("ask_2", "old work")];
         let before = closing("evl_0", &["ask_2"]);
         let answer = json!({
@@ -836,14 +856,46 @@ mod tests {
         assert_eq!(
             p.finished(),
             [Finished {
-                notice: Notice::ReadyToSeal,
-                unit: "ask_1".into(),
                 eval: "evl_1".into(),
+                found: "nothing found".into(),
                 title: "fix login".into(),
                 harness: "Claude Code".into(),
             }]
         );
         assert_eq!(p.finished(), [], "told once");
+    }
+
+    /// A session's done Evals come with it, and its Eval's page says how its
+    /// agent and its decision stand.
+    #[test]
+    fn a_sessions_evals_come_with_it_and_each_has_its_head() {
+        let mut p = opened();
+        let state = json!({"pane": 7, "harness": "claude", "session": "s_1", "runs": "headless",
+                           "turn": false, "unit": "session:s_1"});
+        assert_eq!(p.session_heard(&state).unwrap()["evals"], json!([]));
+        let basis = json!({"unit": "session:s_1", "revision": "r"});
+        let events = [
+            json!({"type": "eval.opened", "id": "evl_1", "time": "2026-12-20T11:24:00Z",
+                   "data": {"basis": basis, "files": 3}}),
+            json!({"type": "eval.completed", "id": "evl_1", "time": "2026-12-20T11:26:00Z",
+                   "data": {"basis": basis, "report": {"faults": 5}}}),
+        ];
+        p.heard(&Event::Units {
+            units: Vec::new(),
+            records: json!({"evl_1": {"notice": "needs_you"}}),
+            work: work_of(&[], &events),
+        });
+        let evals = p.sessions_now()[0]["evals"].clone();
+        assert_eq!(
+            (&evals[0]["id"], &evals[0]["found"]),
+            (&json!("evl_1"), &json!("5 to look at"))
+        );
+        let now = weft_core::turns::millis("2026-12-20T11:30:00Z").unwrap();
+        let (head, agent) = p.eval_head("evl_1", "claude", now).unwrap();
+        assert!(head.scope.starts_with("claude’s work to ") && head.scope.ends_with("3 files"));
+        assert_eq!((head.eval.as_str(), head.may_seal), ("5 to look at", true));
+        assert_eq!(agent, Some(agent_id(&p.key, 7)));
+        assert_eq!(p.finished()[0].title, "fix login");
     }
 
     /// A step staged and an item made ready are each pushed once, with a tag
