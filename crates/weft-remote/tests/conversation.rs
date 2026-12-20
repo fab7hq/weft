@@ -111,7 +111,7 @@ fn a_device_reads_and_follows_a_conversation() {
     let after = page["after"].as_str().unwrap().to_string();
 
     // Followed: what the file adds comes once, with the next cursor.
-    d.send(json!({"type": "watch", "agent": null}));
+    d.send(json!({"type": "seen", "foreground": true}));
     d.send(json!({"type": "follow", "agent": agent, "after": after}));
     std::fs::write(&transcript, FIXTURE).unwrap();
     let grown = d.next_of("conversation");

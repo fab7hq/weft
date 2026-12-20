@@ -455,7 +455,7 @@ impl Harness {
     pub fn allowed(&mut self, id: &str) -> (Device, Value) {
         let mut d = self.device();
         d.send(
-            json!({"type": "pair", "v": 2, "device": id, "name": "iPhone", "assertion": good(id)}),
+            json!({"type": "pair", "v": weft_remote::run::VERSION, "device": id, "name": "iPhone", "assertion": good(id)}),
         );
         assert_eq!(d.next()["type"], "asking");
         self.app.wait_view(|v| v["asking"]["device"] == id);
@@ -463,7 +463,9 @@ impl Harness {
         let paired = d.next();
         assert_eq!(paired["type"], "paired", "{paired}");
         let token = paired["token"].as_str().unwrap().to_string();
-        d.send(json!({"type": "hello", "v": 2, "device": id, "token": token}));
+        d.send(
+            json!({"type": "hello", "v": weft_remote::run::VERSION, "device": id, "token": token}),
+        );
         let welcome = d.next();
         assert_eq!(welcome["type"], "welcome", "{welcome}");
         d.welcomed = welcome["agents"].as_array().cloned();
@@ -474,7 +476,9 @@ impl Harness {
     /// A device allowed before, connecting again: welcomed.
     pub fn again(&self, id: &str, token: &str) -> (Device, Value) {
         let mut d = self.device();
-        d.send(json!({"type": "hello", "v": 2, "device": id, "token": token}));
+        d.send(
+            json!({"type": "hello", "v": weft_remote::run::VERSION, "device": id, "token": token}),
+        );
         let welcome = d.next();
         assert_eq!(welcome["type"], "welcome", "{welcome}");
         d.welcomed = welcome["agents"].as_array().cloned();
@@ -554,6 +558,46 @@ impl Device {
     }
 }
 
+/// The agent of [`Harness::session`]: it asks before a prompt that says
+/// `ask`, and answers `hi` to any other.
+const SCRIPT: &str = r#"#!/bin/sh
+while read -r line; do
+  id=$(echo "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+  case "$line" in
+    *'"initialize"'*) echo "{\"id\":$id,\"result\":{\"agentCapabilities\":{}}}" ;;
+    *'"session/new"'*) echo "{\"id\":$id,\"result\":{\"sessionId\":\"s1\"}}" ;;
+    *ask*) prompt=$id
+      echo '{"id":"q1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"title":"rm","rawInput":{"command":"rm it"}},"options":[{"optionId":"y","kind":"allow_once"},{"optionId":"n","kind":"reject_once"}]}}' ;;
+    *'"q1"'*) echo "{\"id\":$prompt,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+    *'"session/prompt"'*) echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+  esac
+done
+"#;
+
+/// The harness file of that agent in this Weft folder, every folder under it
+/// trusted.
+pub fn with_agent(dir: &Path) {
+    let home = dir.join("app-home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(dir.join("harnesses")).unwrap();
+    std::fs::write(home.join("app.sh"), SCRIPT).unwrap();
+    let mut table: toml::Table = weft_core::harness::fixture::text("grok").parse().unwrap();
+    table.insert("program".into(), "/bin/sh".into());
+    let config = table["config"].as_table_mut().unwrap();
+    config.remove("env");
+    config.insert("default".into(), home.to_string_lossy().into_owned().into());
+    let script = home.join("app.sh").to_string_lossy().into_owned();
+    table.insert("args".into(), vec![script].into());
+    let headless = table["headless"].as_table_mut().unwrap();
+    headless.insert("command".into(), vec!["headless".to_string()].into());
+    std::fs::write(dir.join("harnesses/app.toml"), toml::to_string(&table).unwrap()).unwrap();
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let trusted =
+        format!("[folders.\"{}\"]\ntrusted = true\n", work.canonicalize().unwrap().display());
+    std::fs::write(home.join("trusted_folders.toml"), trusted).unwrap();
+}
+
 /// A client (that) opened a project and started a shell in it: its client, and
 /// the project's folder.
 pub struct Shell {
@@ -562,6 +606,20 @@ pub struct Shell {
 }
 
 impl Harness {
+    /// A project with an agent in it that has no terminal: a script that
+    /// speaks its app's protocol.
+    pub fn session(&self, name: &str) -> Shell {
+        let project = self.dir.join(name);
+        std::fs::create_dir_all(&project).unwrap();
+        let mut app = App::connect(&self.socket);
+        let path = project.to_string_lossy().into_owned();
+        app.ask(Call::Open { path, rows: 24, cols: 80, raw: false });
+        let started =
+            app.ask(Call::StartSession { harness: "app".into(), session: None, folder: None });
+        assert!(started["pane"].is_number(), "{started}");
+        Shell { app, project }
+    }
+
     /// A project with a shell running in it, as the app starts one.
     pub fn shell(&self, name: &str) -> Shell {
         self.shell_of(name, "sh")

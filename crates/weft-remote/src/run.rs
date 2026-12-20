@@ -27,8 +27,9 @@ use crate::view::View;
 mod protocol;
 
 /// The remote protocol's version.
-pub const VERSION: u64 = 2;
-/// The most agents a device may watch at once: one to each of its panes.
+pub const VERSION: u64 = 3;
+/// The most conversations a device may follow at once: one to each of its
+/// panes.
 pub const PANES: usize = 4;
 /// How long the person has to answer a device asking to be allowed.
 const ASK_WITHIN: Duration = Duration::from_secs(120);
@@ -103,16 +104,6 @@ struct Conn {
     outbox: Outbox,
     /// The device it is, once it said hello with its token.
     device: Option<String>,
-    /// The agents it has open, a project and a pane each: one, or two side
-    /// by side.
-    watching: Vec<(usize, u32)>,
-    /// The agents whose frames were dropped: nothing but a whole screen of
-    /// each until one comes.
-    needs_full: HashSet<(usize, u32)>,
-    /// The agents it has typed into since the machine last did.
-    driving: HashSet<(usize, u32)>,
-    /// The agents it started or resumed: opening one takes its size.
-    started: HashSet<(usize, u32)>,
     /// What it last said it shows: in the foreground, and which agent.
     seen: Option<(bool, Option<String>)>,
     /// The agents whose Conversation it shows, one to each of its panes, and
@@ -141,8 +132,6 @@ struct Asked {
 enum Carries {
     Nothing,
     Pending,
-    /// A history, with the key its harness keeps the rest behind.
-    History(Option<String>),
     /// The agent `start` made, by its id.
     Agent,
     /// What can be started: the machine's own call, answered to no device.
@@ -161,9 +150,8 @@ enum Carries {
     Skip,
     /// The person's decisions in a project, as its settings list them.
     Decisions,
-    /// A read of sealed work, under its name: a follow-up's words
-    /// (`remedy`) or the commits Undo offers (`commits`).
-    Sealed(String),
+    /// What the daemon answered a read, whole, under the read's name.
+    Read(&'static str),
     /// A yes to a pending, by its id: one the daemon finds its agent not
     /// ready for may then be sent anyway. True when the yes opens an Eval.
     Resolve(String, bool),
@@ -172,8 +160,9 @@ enum Carries {
     /// Whether a Seal's receipt still holds, by the Seal's id, as RingFrame
     /// checked it.
     Receipt(String),
-    /// A weave's answer, whole: a Save's hash, or why it was not written.
-    Weave,
+    /// What the daemon answered, whole: a Save's hash, or a message's words
+    /// taken out of an inbox.
+    Answer,
 }
 
 /// The daemon's reads one device read is gathered from.
@@ -550,7 +539,7 @@ impl Remote {
                     self.to_devices(&json!({"type": "update", "update": update}));
                 }
             }
-            Heard::Event(_, Event::Presence { .. }) => self.presence(),
+            Heard::Event(_, Event::Presence { .. }) => self.last_presence = Some(Instant::now()),
             Heard::Event(CONTROL, _) => {}
             Heard::Event(at, Event::Skip { findings }) => {
                 if let Some(open) = self.projects.get_mut(at).and_then(Option::as_mut) {
@@ -568,7 +557,13 @@ impl Remote {
                 }
             }
             Heard::Answer(at, id, answer) => self.answered(at, id, answer),
-            Heard::Event(at, screen @ Event::Screen { .. }) => self.screen(at, screen),
+            Heard::Event(at, Event::Session { state }) => {
+                let open = self.projects.get_mut(at).and_then(Option::as_mut);
+                if let Some(told) = open.and_then(|o| o.agents.session_heard(&state)) {
+                    self.to_devices(&told);
+                    self.tell_agents();
+                }
+            }
             Heard::Event(at, pending @ Event::Pending { .. }) => self.pending_added(at, pending),
             Heard::Event(at, Event::Progress { job }) => self.progress(at, job),
             Heard::Event(at, Event::Weave { state }) => {
@@ -1005,16 +1000,11 @@ impl Remote {
                 self.conns.insert(id, Conn { outbox, ..Conn::default() });
             }
             Socket::Closed(id) => {
-                if let Some(c) = self.conns.remove(&id) {
-                    for w in c.watching {
-                        self.unwatch(id, w);
-                    }
-                }
+                self.conns.remove(&id);
                 if self.asking.as_ref().is_some_and(|a| a.conn == id) {
                     self.asking = None;
                 }
             }
-            Socket::Drained(id) => self.drained(id),
             Socket::Message(id, text) => self.message(id, &text),
         }
     }
@@ -1078,13 +1068,16 @@ impl Remote {
         }
         let machine = self.machine.as_ref().map(|m| json!({"id": m.id, "name": m.name}));
         let agents = self.agents_message()["agents"].clone();
+        let sessions: Vec<Value> =
+            self.projects.iter().flatten().flat_map(|o| o.agents.sessions_now()).collect();
         let pendings: Vec<Value> = self.pendings.values().map(|(_, p)| p.clone()).collect();
         self.send(
             conn,
             json!({"type": "welcome", "v": VERSION, "epoch": self.epoch, "machine": machine,
-                   "vapid": self.vapid, "agents": agents, "tree": self.tree(),
+                   "vapid": self.vapid, "agents": agents, "sessions": sessions,
+                   "tree": self.tree(),
                    "harnesses": self.harnesses(), "pendings": pendings,
-                   "update": self.update_json(), "panes": PANES, "split": true}),
+                   "update": self.update_json(), "panes": PANES}),
         );
         // Each open project's jobs, so a device that connects while one
         // runs shows it, and one that missed an Eval that could not open

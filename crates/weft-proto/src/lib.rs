@@ -326,7 +326,8 @@ impl SessionVerb {
         }
     }
 
-    fn of(p: &Value) -> Option<Self> {
+    /// The verb of what a client sent.
+    pub fn of(p: &Value) -> Option<Self> {
         let s = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
         let n = |k: &str| p.get(k).and_then(Value::as_u64);
         Some(match s("verb")?.as_str() {

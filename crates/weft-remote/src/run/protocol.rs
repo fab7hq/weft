@@ -2,16 +2,11 @@
 //! §4, §6, §9). Each message becomes only the call §4 allows, or is refused
 //! here; a message with a `req` always gets `ok` or `error`.
 
-use base64ct::{Base64, Encoding};
 use serde_json::{Value, json};
-use weft_proto::{Call, Event};
+use weft_proto::{Call, Event, SessionVerb};
 
 use super::{Asked, Carries, Gather, Gathering, PANES, Part, Remote};
 use crate::agents;
-use crate::socket::Screen;
-
-/// How many lines of history a device is sent.
-const HISTORY: u64 = 2_000;
 
 /// Why a request was refused, for the app.
 use crate::agents::Refusal;
@@ -27,10 +22,9 @@ impl Remote {
     pub(super) fn request(&mut self, conn: u64, m: &Value) {
         let req = m["req"].clone();
         let outcome = match m["type"].as_str() {
-            Some("watch") => self.watch(conn, m),
-            Some("size") => self.size(m),
-            Some("keys") => self.keys(conn, m, &req),
             Some("text") => self.text(conn, m, &req),
+            Some("session") => self.session(conn, m, &req),
+            Some("eval") => self.eval(conn, m, &req),
             Some("act") => self.act_on(conn, m, &req),
             Some("start") => self.start_agent(conn, m, &req),
             Some("resolve") => self.resolve(conn, m, &req),
@@ -137,16 +131,9 @@ impl Remote {
                 match asked.carries {
                     Carries::Nothing => {}
                     Carries::Pending => ok["pending"] = v["pending"].clone(),
-                    Carries::History(key) => {
-                        ok["text"] = v["text"].clone();
-                        ok["transcript"] = key.into();
-                    }
                     Carries::Agent => {
                         let pane = v["pane"].as_u64().unwrap_or_default() as u32;
                         ok["agent"] = self.agent_id(at, pane).into();
-                        if let Some(c) = self.conns.get_mut(&asked.conn) {
-                            c.started.insert((at, pane));
-                        }
                     }
                     Carries::Conversation(agent) => {
                         let (page, rest) = crate::conversation::page(&v["conversation"], &agent);
@@ -158,7 +145,7 @@ impl Remote {
                         return;
                     }
                     Carries::Settings => ok["settings"] = v,
-                    Carries::Weave => ok["answer"] = v,
+                    Carries::Answer => ok["answer"] = v,
                     Carries::Skip => ok["findings"] = v["findings"].clone(),
                     Carries::Decisions => ok["decisions"] = v,
                     Carries::Sessions => {
@@ -167,7 +154,7 @@ impl Remote {
                         };
                         ok["sessions"] = open.agents.sessions(&v, now_millis());
                     }
-                    Carries::Sealed(what) => ok[what.as_str()] = v,
+                    Carries::Read(what) => ok[what] = v,
                     Carries::File => {
                         let f = &v["file"];
                         let device = self.conns.get(&asked.conn).and_then(|c| c.device.clone());
@@ -218,149 +205,63 @@ impl Remote {
         agents::agent_id(&key, pane)
     }
 
-    // --- watching ----------------------------------------------------------
+    // --- an agent ------------------------------------------------------------
 
-    /// At most `PANES` agents per device, one to a pane: one no longer
-    /// watched is let go, and one past the most is ignored.
-    fn watch(&mut self, conn: u64, m: &Value) -> Result<bool, Refusal> {
-        // The agent, and those in the device's other panes: `also` is one, or
-        // a list of them.
-        let also = match &m["also"] {
-            Value::Array(list) => list.iter().collect(),
-            one => vec![one],
-        };
-        let mut next = Vec::new();
-        for w in std::iter::once(m).chain(also).take(PANES) {
-            if w.is_object() && !w["agent"].is_null() {
-                let at = self.agent(w)?;
-                if !next.iter().any(|(n, _)| *n == at) {
-                    next.push((at, w));
-                }
-            }
-        }
-        let now: Vec<(usize, u32)> = next.iter().map(|(at, _)| *at).collect();
-        let was = self
-            .conns
-            .get_mut(&conn)
-            .map(|c| std::mem::replace(&mut c.watching, now.clone()))
-            .unwrap_or_default();
-        for gone in was.into_iter().filter(|w| !now.contains(w)) {
-            self.unwatch(conn, gone);
-        }
-        // Watching changes nothing on the Mac: Weft owns an agent's size, and a
-        // device draws the agent at it (remote.md §9).
-        for ((at, pane), _) in next {
-            if let Some(c) = self.conns.get_mut(&conn) {
-                c.needs_full.insert((at, pane));
-            }
-            // Attached again: the daemon starts this pane's frames over with
-            // a whole screen, which every device watching it can take.
-            self.call(at, Call::Attach { pane, form: "screen".into() });
-        }
-        Ok(false)
-    }
-
-    /// Let a pane go when no device watches it any more.
-    pub(super) fn unwatch(&mut self, conn: u64, (at, pane): (usize, u32)) {
-        let still =
-            self.conns.iter().any(|(id, c)| *id != conn && c.watching.contains(&(at, pane)));
-        if !still {
-            self.call(at, Call::Attach { pane, form: "none".into() });
-        }
-    }
-
-    pub(super) fn screen(&mut self, at: usize, screen: Event) {
-        let Event::Screen { pane, seq, full, rows, cols, bytes } = screen else { return };
-        let agent = self.agent_id(at, pane);
-        for c in self.conns.values_mut().filter(|c| c.watching.contains(&(at, pane))) {
-            if c.needs_full.contains(&(at, pane)) && !full {
-                continue;
-            }
-            let frame =
-                Screen { agent: agent.clone(), seq, full, rows, cols, bytes: bytes.clone() };
-            if c.outbox.frame(frame) {
-                c.needs_full.remove(&(at, pane));
-            }
-        }
-    }
-
-    /// A device read again after its frames were dropped: start its pane
-    /// over with a whole screen.
-    pub(super) fn drained(&mut self, conn: u64) {
-        let Some(c) = self.conns.get_mut(&conn) else { return };
-        let watching = c.watching.clone();
-        c.needs_full.extend(watching.iter().copied());
-        for (at, pane) in watching {
-            self.call(at, Call::Attach { pane, form: "screen".into() });
-        }
-    }
-
-    // --- the keys ----------------------------------------------------------
-
-    /// A device's size, from an app that still sends one before its keys:
-    /// taken and changes nothing, since Weft owns an agent's size (remote.md §9).
-    fn size(&mut self, m: &Value) -> Result<bool, Refusal> {
-        self.agent(m)?;
-        if dimension(m, "rows").is_none() || dimension(m, "cols").is_none() {
-            return Err(("bad_request", "a size is rows and cols".into()));
-        }
-        Ok(false)
-    }
-
-    /// This device has the keys for this agent now.
-    fn drive(&mut self, conn: u64, at: usize, pane: u32) {
-        let agent = self.agent_id(at, pane);
-        if let Some(c) = self.conns.get_mut(&conn)
-            && c.driving.insert((at, pane))
-        {
-            c.outbox.send(json!({"type": "control", "agent": agent, "by": "you"}).to_string());
-        }
-    }
-
-    fn keys(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
-        let (at, pane) = self.agent(m)?;
-        let bytes = m["bytes"]
-            .as_str()
-            .and_then(|b| Base64::decode_vec(b).ok())
-            .filter(|b| !b.is_empty())
-            .ok_or(("bad_request", "keys are base64".to_string()))?;
-        self.drive(conn, at, pane);
-        self.ask(at, Call::Input { pane, bytes }, conn, req, Carries::Nothing)
-    }
-
-    /// A message: the daemon pastes it and presses Enter once the agent has
-    /// taken it, as it does for the machine's own message field.
+    /// A message: put to an agent with no terminal as its prompt. Another's,
+    /// the daemon pastes and presses Enter once the agent has taken it, as it
+    /// does for the machine's own message field.
     fn text(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
         let (at, pane) = self.agent(m)?;
-        let text = m["text"]
-            .as_str()
-            .filter(|t| !t.is_empty())
-            .ok_or(("bad_request", "no text".to_string()))?
-            .to_string();
-        self.drive(conn, at, pane);
-        self.ask(at, Call::Say { pane, text }, conn, req, Carries::Nothing)
+        let text = m["text"].as_str().filter(|t| !t.is_empty());
+        let text = text.ok_or(("bad_request", "no text".to_string()))?.to_string();
+        let headless = self.projects[at].as_ref().is_some_and(|o| o.agents.headless(pane));
+        let call = match headless {
+            true => Call::Session { pane, verb: SessionVerb::Prompt { text } },
+            false => Call::Say { pane, text },
+        };
+        self.ask(at, call, conn, req, Carries::Nothing)
     }
 
-    /// The person typed on the machine: every agent a device was driving is the
-    /// machine's again (remote.md §9).
-    pub(super) fn presence(&mut self) {
-        let mut told = Vec::new();
-        for c in self.conns.values_mut() {
-            for (at, pane) in c.driving.drain() {
-                told.push((c.outbox.clone(), at, pane));
+    /// What the person asks of an agent with no terminal, as the desktop
+    /// sends it: an answer, a pick, its inbox, the end of its turn or of it.
+    fn session(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
+        let (at, pane) = self.agent(m)?;
+        let verb = SessionVerb::of(&m["verb"]);
+        let verb = verb.ok_or(("bad_request", "no such verb, or not whole".to_string()))?;
+        let call = Call::Session { pane, verb };
+        if !crate::daemon::allowed(&call) {
+            return Err(("not_allowed", "its own terminal is for the machine".into()));
+        }
+        self.ask(at, call, conn, req, Carries::Answer)
+    }
+
+    /// An Eval of a session or of a team's item, as its line or its page asks
+    /// for one.
+    fn eval(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
+        let at = self.project_named(m)?;
+        let said = |k: &str| m[k].as_str().map(str::to_string);
+        let (Some(unit), Some(request)) = (said("unit"), said("request")) else {
+            return Err(("bad_request", "an Eval names its unit and its request".into()));
+        };
+        // Asked for again: one of it that could not open is said no more,
+        // here or on any device.
+        if let Some(open) = self.projects.get_mut(at).and_then(Option::as_mut) {
+            let before = open.jobs.all().len();
+            open.jobs.acted_on(&unit);
+            if open.jobs.all().len() != before {
+                let told = open.jobs_message();
+                self.to_devices(&told);
             }
         }
-        for (outbox, at, pane) in told {
-            let agent = self.agent_id(at, pane);
-            outbox.send(json!({"type": "control", "agent": agent, "by": "mac"}).to_string());
-        }
-        self.last_presence = Some(std::time::Instant::now());
+        let (harness, model, effort) = (said("harness"), said("model"), said("effort"));
+        let call = Call::EvalOpen { unit, request, harness, model, effort };
+        self.ask(at, call, conn, req, Carries::Answer)
     }
 
     // --- acts and pendings ---------------------------------------------------
 
-    /// Ask to an agent, or Eval, Seal, Proceed or Follow up on a work: each
-    /// becomes a pending the person answers.
+    /// A project's reopening dismissed, an answer to a weave's card, or an
+    /// act on an Eval.
     fn act_on(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
         // A project reopened after an unclean end, dismissed.
         if m["act"] == "dismiss" {
@@ -385,67 +286,10 @@ impl Remote {
                 start: None,
                 draft: None,
             };
-            return self.ask(at, call, conn, req, Carries::Weave);
+            return self.ask(at, call, conn, req, Carries::Answer);
         }
-        // The bell's Notifications: an agent's wait read, by the agent; or
-        // all of a project's.
-        if let Some(act) = m["act"].as_str().filter(|a| a.starts_with("notice.")) {
-            let (at, pane) = match act {
-                "notice.read" => self.agent(m).map(|(at, pane)| (at, Some(pane)))?,
-                "notice.read_all" => (self.project_named(m)?, None),
-                _ => return Err(("not_allowed", format!("{act} is no act on a notification"))),
-            };
-            let call = Call::Act {
-                act: act.into(),
-                unit: None,
-                pane,
-                text: None,
-                eval: None,
-                start: None,
-                draft: None,
-            };
-            return self.ask(at, call, conn, req, Carries::Nothing);
-        }
-        let (at, pane) = match m["act"].as_str() {
-            // Into a new agent of a harness the project starts (remote.md §6).
-            Some("ask" | "follow_up") if m["start"].is_string() => (self.project_named(m)?, None),
-            Some("ask" | "follow_up") => self.agent(m).map(|(at, pane)| (at, Some(pane)))?,
-            // Eval and Seal act on a unit of work of a project (remote.md §6).
-            Some("eval" | "seal") => (self.project_named(m)?, None),
-            _ => {
-                let id = m["unit"].as_str().ok_or(("bad_request", "no unit".to_string()))?;
-                let at = self
-                    .projects
-                    .iter()
-                    .position(|o| o.as_ref().is_some_and(|o| o.agents.unit(id).is_some()));
-                (at.ok_or(("no_unit", format!("{id} is not on the board")))?, None)
-            }
-        };
-        // Acted on again: an Eval of this work that could not open is said
-        // no more, here or on any device.
-        if let (Some(unit), Some(open)) =
-            (m["unit"].as_str(), self.projects.get_mut(at).and_then(Option::as_mut))
-        {
-            let before = open.jobs.all().len();
-            open.jobs.acted_on(unit);
-            if open.jobs.all().len() != before {
-                let told = open.jobs_message();
-                self.to_devices(&told);
-            }
-        }
-        let agents = &self.projects[at].as_ref().expect("an open project").agents;
-        // No agent of the harness it goes to runs: say so, with the session
-        // that route names, as AGENTS reads it, or none.
-        if let Some((harness, session)) = agents.missing(m) {
-            let message = format!("{harness} is not running.");
-            self.send(
-                conn,
-                json!({"type": "error", "req": req, "code": "not_running", "message": message,
-                                   "harness": harness, "session": session}),
-            );
-            return Ok(true);
-        }
-        let call = agents.act(m, pane)?;
+        let call = agents::act(m)?;
+        let at = self.project_named(m)?;
         self.ask(at, call, conn, req, Carries::Pending)
     }
 
@@ -467,7 +311,7 @@ impl Remote {
             return Err(("not_allowed", format!("{kind} is a lead's verb, never a device's")));
         }
         let call = Call::Weave { pane: None, token: None, session: None, verb };
-        self.ask(at, call, conn, req, Carries::Weave)
+        self.ask(at, call, conn, req, Carries::Answer)
     }
 
     // --- what takes a while ------------------------------------------------
@@ -660,7 +504,15 @@ impl Remote {
             if req.is_null() {
                 return Err(("bad_request", "a read is answered by its req".into()));
             }
-            let (at, pane) = self.agent(m)?;
+            // A running agent's, or that of an ended session of a project, by
+            // its harness and id.
+            let (at, pane, unit, named) = match m["session"].as_str() {
+                Some(key) => (self.project_named(m)?, None, key.to_string(), key.to_string()),
+                None => {
+                    let (at, pane) = self.agent(m)?;
+                    (at, Some(pane), String::new(), self.agent_id(at, pane))
+                }
+            };
             let before = match &m["before"] {
                 Value::Null => None,
                 Value::String(b) => Some(b.clone()),
@@ -668,29 +520,14 @@ impl Remote {
             };
             let call = Call::Read {
                 what: "conversation".into(),
-                unit: String::new(),
-                pane: Some(pane),
+                unit,
+                pane,
                 lines: None,
                 before,
                 after: None,
                 q: None,
             };
-            let agent = self.agent_id(at, pane);
-            return self.ask(at, call, conn, req, Carries::Conversation(agent));
-        }
-        if what == Some("history") {
-            let (at, pane) = self.agent(m)?;
-            let call = Call::Read {
-                what: "history".into(),
-                unit: String::new(),
-                pane: Some(pane),
-                lines: Some(HISTORY),
-                before: None,
-                after: None,
-                q: None,
-            };
-            let key = self.projects[at].as_ref().and_then(|o| o.agents.transcript(pane));
-            return self.ask(at, call, conn, req, Carries::History(key));
+            return self.ask(at, call, conn, req, Carries::Conversation(named));
         }
         if req.is_null() {
             return Err(("bad_request", "a read is answered by its req".into()));
@@ -730,16 +567,13 @@ impl Remote {
         // what this process holds: no read reaches weftd for a page. A Seal's
         // facts come at once; whether its receipt holds is its own read.
         let local = match what {
-            Some("eval" | "work" | "session" | "seal" | "sealed") => {
+            Some("work" | "seal") => {
                 let at = self.project_named(m)?;
                 let agents = &self.projects[at].as_ref().expect("an open project").agents;
                 let id = |k: &str| m[k].as_str().ok_or(("bad_request", format!("no {k}")));
                 Some(match what {
-                    Some("eval") => json!({"eval": agents.eval(id("eval")?)?}),
                     Some("work") => json!({"work": agents.work(id("unit")?, now_millis())?}),
-                    Some("session") => json!({"session": agents.session(id("session")?)?}),
-                    Some("seal") => json!({"seal": agents.seal(id("seal")?, None, after)?}),
-                    _ => json!({"sealed": agents.sealed(after)}),
+                    _ => json!({"seal": agents.seal(id("seal")?, None, after)?}),
                 })
             }
             _ => None,
@@ -781,25 +615,35 @@ impl Remote {
                 };
                 return self.ask(at, call, conn, req, Carries::Receipt(id.into()));
             }
-            // The commits Undo offers for rejected work, or the questions an
-            // Eval left for its Seal (`unit` the Eval); or what History lists
-            // beside the sessions, which names none.
-            Some(what @ ("commits" | "questions" | "past")) => {
-                let at = self.project_named(m)?;
-                let id = match what {
-                    "past" => "",
-                    _ => m["unit"].as_str().ok_or(("bad_request", "no unit".to_string()))?,
+            // What an Eval of a session would read, by its agent, or of a
+            // team's item by its name; the commits Undo offers for rejected
+            // work, or the questions an Eval left for its Seal, by the Eval;
+            // or what History lists beside the sessions.
+            Some(what @ ("review" | "commits" | "questions" | "past")) => {
+                let carries = match what {
+                    "review" => "review",
+                    "commits" => "commits",
+                    "questions" => "questions",
+                    _ => "past",
                 };
+                let (at, pane) = match (what, m["unit"].is_null()) {
+                    ("review", true) => self.agent(m).map(|(at, pane)| (at, Some(pane)))?,
+                    _ => (self.project_named(m)?, None),
+                };
+                let unit = m["unit"].as_str().unwrap_or_default();
+                if unit.is_empty() && matches!(what, "commits" | "questions") {
+                    return Err(("bad_request", "no unit".into()));
+                }
                 let call = Call::Read {
                     what: what.into(),
-                    unit: id.into(),
-                    pane: None,
+                    unit: unit.into(),
+                    pane,
                     lines: None,
                     before: None,
                     after: None,
                     q: None,
                 };
-                return self.ask(at, call, conn, req, Carries::Sealed(what.into()));
+                return self.ask(at, call, conn, req, Carries::Read(carries));
             }
             Some("eval_view") => {
                 let at = self.project_named(m)?;
@@ -809,8 +653,8 @@ impl Remote {
             _ => {
                 return Err((
                     "not_allowed",
-                    "a device reads history, detail, work, eval, seal, receipt, session, sealed, \
-                     sessions, past, commits, questions or eval_view"
+                    "a device reads conversation, review, detail, work, seal, receipt, sessions, \
+                     past, commits, questions, file or eval_view"
                         .into(),
                 ));
             }
@@ -968,11 +812,6 @@ impl Remote {
         }
         Ok(false)
     }
-}
-
-/// A size's rows or cols, as a device sends them.
-fn dimension(m: &Value, key: &str) -> Option<u16> {
-    m[key].as_u64().filter(|n| (2..=1000).contains(n)).map(|n| n as u16)
 }
 
 // --- following a conversation ----------------------------------------------

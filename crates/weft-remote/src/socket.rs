@@ -22,12 +22,12 @@ pub const ORIGIN: &str = "https://weft.getfab7.com";
 pub const MAX_MESSAGE: usize = 64 * 1024;
 /// The most messages a device may send in a second.
 pub const PER_SECOND: u32 = 50;
-/// How many messages may wait for a device before its screen frames are
-/// dropped; twice this, and it is closed.
+/// How many messages may wait for a device before what it follows starts over;
+/// twice this, and it is closed.
 pub const QUEUE: usize = 64;
 /// What the system may hold for a device it has not yet taken. Left to the
 /// system, Linux grows it to megabytes, so a device that stops reading fills
-/// that rather than its queue, and is never given a whole screen again.
+/// that rather than its queue.
 pub const SEND_BUFFER: usize = 64 * 1024;
 
 /// How long a connection has to finish its upgrade. One reaching the tunnel
@@ -39,9 +39,6 @@ pub enum Socket {
     Opened(u64, Outbox),
     Message(u64, String),
     Closed(u64),
-    /// Its queue emptied after frames were dropped: it is ready for a whole
-    /// screen again.
-    Drained(u64),
 }
 
 /// Listen on `127.0.0.1` at a port the system picks; answers the port.
@@ -160,13 +157,9 @@ fn serve<T: From<Socket> + Send + 'static>(id: u64, stream: TcpStream, tx: Sende
     let Ok(raw) = reading.get_ref().try_clone() else { return };
     let writing = WebSocket::from_raw_socket(raw, Role::Server, Some(config()));
     let outbox = Outbox::default();
-    let drained = {
-        let tx = tx.clone();
-        move || tx.send(Socket::Drained(id).into()).is_ok()
-    };
     {
         let outbox = outbox.clone();
-        std::thread::spawn(move || outbox.write(writing, drained));
+        std::thread::spawn(move || outbox.write(writing));
     }
     if tx.send(Socket::Opened(id, outbox.clone()).into()).is_err() {
         return;
@@ -194,50 +187,10 @@ fn serve<T: From<Socket> + Send + 'static>(id: u64, stream: TcpStream, tx: Sende
 
 #[derive(Default)]
 struct Queue {
-    items: VecDeque<Item>,
-    /// Frames were dropped since it last emptied.
-    stale: bool,
+    items: VecDeque<String>,
     /// Close once what is queued is written.
     finishing: bool,
     closed: bool,
-}
-
-enum Item {
-    Message(String),
-    Screen(Screen, usize),
-}
-
-/// An agent's screen frame for a device (remote.md D3): its visible screen
-/// whole, or the change from the frame before. It waits as it is, not yet
-/// written as a message, so that a newer frame can join it.
-pub struct Screen {
-    pub agent: String,
-    pub seq: u64,
-    pub full: bool,
-    pub rows: u16,
-    pub cols: u16,
-    pub bytes: Vec<u8>,
-}
-
-impl Screen {
-    /// A newer frame of the same agent: a whole screen replaces this one, a
-    /// change is drawn after it.
-    fn join(&mut self, newer: Screen) {
-        if newer.full {
-            *self = newer;
-        } else {
-            self.bytes.extend(newer.bytes);
-            self.seq = newer.seq;
-        }
-    }
-
-    fn message(&self) -> String {
-        use base64ct::{Base64, Encoding};
-        serde_json::json!({"type": "screen", "agent": self.agent, "seq": self.seq,
-            "full": self.full, "rows": self.rows, "cols": self.cols,
-            "bytes": Base64::encode_string(&self.bytes)})
-        .to_string()
-    }
 }
 
 /// What waits to be written to one device. Pushing never blocks.
@@ -253,51 +206,14 @@ impl Outbox {
         if q.items.len() >= 2 * QUEUE {
             q.closed = true;
         } else {
-            q.items.push_back(Item::Message(text));
+            q.items.push_back(text);
         }
         ready.notify_one();
-    }
-
-    /// A screen frame. One for an agent whose last frame is still unsent
-    /// joins it, up to `QUEUE` frames; past that, or when the queue is full,
-    /// it is dropped, which marks the device stale until it drains. Whether
-    /// it was taken.
-    pub fn frame(&self, screen: Screen) -> bool {
-        let (lock, ready) = &*self.0;
-        let mut q = lock.lock().expect("outbox");
-        if q.stale {
-            return false;
-        }
-        let room = q.items.len() < QUEUE;
-        let waiting = q.items.iter_mut().find_map(|item| match item {
-            Item::Screen(s, joined) if s.agent == screen.agent => Some((s, joined)),
-            _ => None,
-        });
-        match waiting {
-            Some((s, joined)) if *joined < QUEUE => {
-                s.join(screen);
-                *joined += 1;
-                return true;
-            }
-            Some(_) => {}
-            None if room => {
-                q.items.push_back(Item::Screen(screen, 0));
-                ready.notify_one();
-                return true;
-            }
-            None => {}
-        }
-        q.stale = true;
-        false
     }
 
     /// How many messages wait to be written.
     pub fn queued(&self) -> usize {
         self.0.0.lock().expect("outbox").items.len()
-    }
-
-    pub fn is_stale(&self) -> bool {
-        self.0.0.lock().expect("outbox").stale
     }
 
     /// Close the connection once what is queued has been written: a refusal,
@@ -320,13 +236,13 @@ impl Outbox {
     }
 
     /// The writer thread: one message at a time, until closed.
-    fn write<S>(self, mut ws: WebSocket<S>, drained: impl Fn() -> bool)
+    fn write<S>(self, mut ws: WebSocket<S>)
     where
         S: std::io::Read + Write + AsShutdown,
     {
         let (lock, ready) = &*self.0;
         loop {
-            let (text, emptied) = {
+            let text = {
                 let mut q = lock.lock().expect("outbox");
                 while q.items.is_empty() && !q.closed && !q.finishing {
                     q = ready.wait(q).expect("outbox");
@@ -334,20 +250,9 @@ impl Outbox {
                 if q.closed || (q.finishing && q.items.is_empty()) {
                     break;
                 }
-                let text = match q.items.pop_front().expect("an item") {
-                    Item::Message(text) => text,
-                    Item::Screen(screen, _) => screen.message(),
-                };
-                let emptied = q.items.is_empty() && q.stale;
-                if emptied {
-                    q.stale = false;
-                }
-                (text, emptied)
+                q.items.pop_front().expect("an item")
             };
             if ws.send(Message::text(text)).is_err() {
-                break;
-            }
-            if emptied && !drained() {
                 break;
             }
         }

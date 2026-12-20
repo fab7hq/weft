@@ -150,21 +150,21 @@ fn every_req_gets_ok_or_error() {
     let (mut d, _) = h.allowed("d_1");
     let agent = d.agents(1)[0]["agent"].as_str().unwrap().to_string();
     let requests = [
-        (json!({"type": "keys", "agent": agent, "bytes": "MQ==", "req": 1}), "ok"),
-        (json!({"type": "keys", "agent": agent, "bytes": "not base64!", "req": 2}), "error"),
-        (json!({"type": "keys", "agent": "000000000000-9", "bytes": "MQ==", "req": 3}), "error"),
+        (json!({"type": "weave", "project": "work", "verb": {"verb": "none"}, "req": 1}), "error"),
+        (json!({"type": "session", "agent": agent, "req": 2}), "error"),
+        (json!({"type": "text", "agent": "000000000000-9", "text": "x", "req": 3}), "error"),
         (json!({"type": "text", "agent": agent, "text": "echo hi", "req": 4}), "ok"),
         (json!({"type": "text", "agent": agent, "text": "", "req": 5}), "error"),
         (json!({"type": "act", "agent": agent, "act": "eval", "req": 6}), "error"),
         (json!({"type": "act", "agent": agent, "act": "ask", "req": 7}), "error"),
         (json!({"type": "resolve", "pending": "pnd_404", "yes": false, "req": 8}), "error"),
-        (json!({"type": "read", "agent": agent, "what": "history", "req": 9}), "ok"),
+        (json!({"type": "read", "project": "work", "what": "past", "req": 9}), "ok"),
         (json!({"type": "read", "agent": agent, "what": "eval", "req": 10}), "error"),
         (json!({"type": "nonsense", "req": 11}), "error"),
         (json!({"type": "read", "what": "detail", "unit": "ask_404", "req": 12}), "error"),
         (json!({"type": "read", "what": "eval_view", "req": 13}), "error"),
         (json!({"type": "read", "what": "sessions", "project": "work", "q": "x", "req": 14}), "ok"),
-        (json!({"type": "read", "what": "sealed", "project": "work", "req": 15}), "ok"),
+        (json!({"type": "read", "what": "commits", "project": "work", "req": 15}), "error"),
         (
             json!({"type": "read", "what": "session", "project": "work", "session": "s_9", "req": 16}),
             "error",
@@ -200,107 +200,6 @@ fn every_req_gets_ok_or_error() {
     // Without a req, a message the protocol does not allow ends the socket.
     d.send(json!({"type": "nonsense"}));
     assert!(d.closed_within(Duration::from_secs(1)));
-}
-
-#[test]
-fn watching_sends_the_screen_whole_then_as_it_changes() {
-    let mut h = Harness::start("watch");
-    let _shell = h.shell("work");
-    let (mut d, _) = h.allowed("d_1");
-    let agent = d.agents(1)[0]["agent"].as_str().unwrap().to_string();
-    d.send(json!({"type": "watch", "agent": agent}));
-    let first = d.next_of("screen");
-    assert_eq!(first["full"], true);
-    assert_eq!(first["agent"], agent.as_str());
-    assert_eq!((first["rows"].as_u64(), first["cols"].as_u64()), (Some(24), Some(80)));
-    d.send(json!({"type": "keys", "agent": agent, "bytes": "ZWNobyB3YXRjaGVkLWZyb20tYS1waG9uZQ0=", "req": 1}));
-    let mut seen = String::new();
-    while !seen.contains("watched-from-a-phone") {
-        let frame = d.next_of("screen");
-        assert_eq!(frame["full"], false);
-        use base64ct::Encoding;
-        let bytes = base64ct::Base64::decode_vec(frame["bytes"].as_str().unwrap()).unwrap();
-        seen.push_str(&String::from_utf8_lossy(&bytes));
-    }
-}
-
-/// A device with four panes watches four agents: a whole screen of each, at
-/// the agent's own size, whatever the device's panes are; a fifth is ignored.
-/// `welcome` says `panes`.
-#[test]
-fn a_device_watches_four_agents_each_at_the_agents_size() {
-    let mut h = Harness::start("watch-four");
-    let _shells: Vec<_> = ["a", "b", "c", "d", "e"].iter().map(|n| h.shell(n)).collect();
-    let (mut d, welcome) = h.allowed("d_1");
-    assert_eq!((welcome["panes"].clone(), welcome["split"].clone()), (json!(4), json!(true)));
-    let agents = d.agents(5);
-    let id = |i: usize| agents[i]["agent"].as_str().unwrap().to_string();
-    let also: Vec<Value> =
-        (1..5).map(|i| json!({"agent": id(i), "rows": 20 + i, "cols": 40 + i})).collect();
-    d.send(json!({"type": "watch", "agent": id(0), "rows": 20, "cols": 40, "also": also}));
-    let mut whole = std::collections::HashMap::new();
-    while whole.len() < 4 {
-        let frame = d.next_of("screen");
-        let agent = frame["agent"].as_str().unwrap().to_string();
-        assert_ne!(agent, id(4), "a fifth agent is not watched");
-        if frame["full"] == true {
-            whole.insert(agent, (frame["rows"].clone(), frame["cols"].clone()));
-        }
-    }
-    for i in 0..4 {
-        assert_eq!(whole[&id(i)], (json!(24), json!(80)), "agent {i}");
-    }
-    // The fifth's output never comes; the first's does.
-    d.send(json!({"type": "keys", "agent": id(4), "bytes": "ZWNobyBub3Qtd2F0Y2hlZA0=", "req": 1}));
-    d.send(
-        json!({"type": "keys", "agent": id(0), "bytes": "ZWNobyBzdGlsbC13YXRjaGVkDQ==", "req": 2}),
-    );
-    let mut seen = String::new();
-    while !seen.contains("still-watched") {
-        let frame = d.next_of("screen");
-        assert_ne!(frame["agent"], id(4).as_str(), "a fifth agent is not watched");
-        if frame["agent"] == id(0).as_str() {
-            use base64ct::Encoding;
-            let bytes = base64ct::Base64::decode_vec(frame["bytes"].as_str().unwrap()).unwrap();
-            seen.push_str(&String::from_utf8_lossy(&bytes));
-        }
-    }
-}
-
-/// A device may watch a second agent beside the first, each at the
-/// agent's own size: both screens come, each whole first, and the second is let go when
-/// the device watches one again. A machine says it can, in its welcome.
-#[test]
-fn a_device_watches_two_agents_side_by_side() {
-    let mut h = Harness::start("watch-two");
-    let _work = h.shell("work");
-    let _more = h.shell("more");
-    let (mut d, welcome) = h.allowed("d_1");
-    assert_eq!(welcome["split"], true, "{welcome}");
-    let agents = d.agents(2);
-    let (a, b) = (agents[0]["agent"].as_str().unwrap(), agents[1]["agent"].as_str().unwrap());
-    d.send(json!({"type": "watch", "agent": a, "rows": 30, "cols": 40,
-                  "also": {"agent": b, "rows": 30, "cols": 41}}));
-    let mut whole = std::collections::HashSet::new();
-    while whole.len() < 2 {
-        let frame = d.next_of("screen");
-        if frame["full"] == true {
-            whole.insert(frame["agent"].as_str().unwrap().to_string());
-        }
-    }
-    assert!(whole.contains(a) && whole.contains(b), "{whole:?}");
-    // One again: only the first agent's frames come.
-    d.send(json!({"type": "watch", "agent": a}));
-    d.send(json!({"type": "keys", "agent": b, "bytes": "ZWNobyBub3Qtd2F0Y2hlZA0=", "req": 1}));
-    d.send(json!({"type": "keys", "agent": a, "bytes": "ZWNobyBzdGlsbC13YXRjaGVkDQ==", "req": 2}));
-    let mut seen = String::new();
-    while !seen.contains("still-watched") {
-        let frame = d.next_of("screen");
-        assert_eq!(frame["agent"], a, "the second agent was let go");
-        use base64ct::Encoding;
-        let bytes = base64ct::Base64::decode_vec(frame["bytes"].as_str().unwrap()).unwrap();
-        seen.push_str(&String::from_utf8_lossy(&bytes));
-    }
 }
 
 /// With no project open, a device's Settings go through the machine's own
@@ -538,7 +437,9 @@ fn the_device_that_asked_is_told_its_job_and_an_eval_that_could_not_open_is_kept
     let (mut back, _) = h.again("d_1", &token);
     let kept = back.next_of("jobs");
     assert_eq!(kept["jobs"][0]["end"]["why"], "git exited 128", "{kept}");
-    back.send(json!({"type": "act", "act": "eval", "project": "work", "unit": "ask_1", "req": 2}));
+    back.send(
+        json!({"type": "eval", "project": "work", "unit": "ask_1", "request": "r", "req": 2}),
+    );
     let cleared = other.next_of("jobs");
     assert_eq!(cleared["jobs"], json!([]), "{cleared}");
 }

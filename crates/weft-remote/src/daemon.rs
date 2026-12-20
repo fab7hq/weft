@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 use serde_json::Value;
-use weft_proto::{Call, Event, Line, Lines, PROTOCOL};
+use weft_proto::{Call, Event, Line, Lines, PROTOCOL, SessionVerb};
 
 /// What a project's client hears, for the loop. Each is moved once over a
 /// channel and matched by its event, so it is not boxed.
@@ -138,8 +138,14 @@ pub fn allowed(call: &Call) -> bool {
     match call {
         Call::Hello { .. } | Call::RemoteView { .. } => true,
         Call::Open { raw, .. } => !raw,
-        Call::Attach { form, .. } => form == "screen" || form == "none",
-        Call::Input { .. } | Call::Say { .. } | Call::Resize { .. } => true,
+        // A message to an agent in a terminal: a device types nothing else.
+        Call::Say { .. } => true,
+        // What the person asks of an agent with none, but not its app's own
+        // terminal, which is the machine's.
+        Call::Session { verb, .. } => {
+            !matches!(verb, SessionVerb::Terminal { .. } | SessionVerb::Back)
+        }
+        Call::EvalOpen { .. } => true,
         Call::Available => true,
         // Every setting but which program runs, for a harness or the tunnel:
         // that is set on the machine only (weft-after-desktop ADR-0003 D6).
@@ -147,13 +153,11 @@ pub fn allowed(call: &Call) -> bool {
         Call::ConfigSet { key, .. } => {
             !matches!(key.first().map(String::as_str), Some("harnesses" | "remote"))
         }
-        // A fresh agent, or a work's session resumed, with the command line
-        // the daemon's harness file gives: never one a device sent.
-        Call::StartAgent { .. } => true,
+        // A fresh agent, or a session resumed, as the daemon's harness file
+        // starts it: never a command line or a folder a device sent.
+        Call::StartAgent { .. } | Call::StartSession { folder: None, .. } => true,
         Call::Act { act, .. } => {
-            matches!(act.as_str(), "ask" | "follow_up" | "send" | "check" | "decide" | "undo")
-                || WEAVE_ACTS.contains(&act.as_str())
-                || NOTICE_ACTS.contains(&act.as_str())
+            matches!(act.as_str(), "stop" | "seal" | "undo") || WEAVE_ACTS.contains(&act.as_str())
         }
         // The person's weave verbs, never as a pane: a lead's are its own.
         Call::Weave { pane: None, token: None, session: None, verb } => persons_verb(verb),
@@ -176,8 +180,7 @@ pub fn allowed(call: &Call) -> bool {
         Call::Read { what, .. } => {
             matches!(
                 what.as_str(),
-                "history"
-                    | "wording"
+                "wording"
                     | "source"
                     | "judges"
                     | "seal"
@@ -189,11 +192,10 @@ pub fn allowed(call: &Call) -> bool {
                     | "rules"
                     | "preview"
                     | "profile"
-                    | "ask"
                     | "past"
                     | "commits"
                     | "questions"
-                    | "changes"
+                    | "review"
             )
         }
         _ => false,
@@ -216,9 +218,6 @@ pub const WEAVE_ACTS: [&str; 13] = [
     "weave.dismiss_all",
     "weave.resume",
 ];
-
-/// The person read a notification of the bell, or all of them.
-pub const NOTICE_ACTS: [&str; 2] = ["notice.read", "notice.read_all"];
 
 /// Whether a weave verb is the person's (start, stop, check, test, new and
 /// Save), not a lead's.
@@ -314,6 +313,21 @@ mod tests {
                 start: None,
                 draft: None,
             },
+            Call::Attach { pane: 0, form: "screen".into() },
+            Call::Input { pane: 0, bytes: b"1".to_vec() },
+            Call::Resize { pane: 0, rows: 40, cols: 50 },
+            Call::Session { pane: 0, verb: SessionVerb::Terminal { rows: 24, cols: 80 } },
+            Call::Session { pane: 0, verb: SessionVerb::Back },
+            Call::StartSession { harness: "sh".into(), session: None, folder: Some("/".into()) },
+            Call::Act {
+                act: "ask".into(),
+                unit: None,
+                pane: None,
+                text: None,
+                eval: None,
+                start: None,
+                draft: None,
+            },
         ];
         for call in never {
             assert!(!allowed(&call), "{call:?}");
@@ -340,62 +354,43 @@ mod tests {
                 start: None,
                 draft: None,
             },
-            Call::Attach { pane: 0, form: "screen".into() },
-            Call::Input { pane: 0, bytes: b"1".to_vec() },
-            Call::Resize { pane: 0, rows: 40, cols: 50 },
             Call::Act {
-                act: "ask".into(),
+                act: "stop".into(),
                 unit: None,
-                pane: Some(0),
-                text: Some("hi".into()),
-                eval: None,
-                start: None,
-                draft: None,
-            },
-            Call::Act {
-                act: "check".into(),
-                unit: Some("ask_1".into()),
                 pane: None,
                 text: None,
-                eval: None,
+                eval: Some("evl_1".into()),
                 start: None,
                 draft: None,
             },
             Call::Act {
-                act: "decide".into(),
-                unit: Some("ask_1".into()),
+                act: "seal".into(),
+                unit: None,
                 pane: None,
                 text: None,
-                eval: None,
-                start: None,
-                draft: None,
-            },
-            Call::Act {
-                act: "send".into(),
-                unit: Some("ask_1".into()),
-                pane: None,
-                text: None,
-                eval: None,
-                start: None,
-                draft: None,
-            },
-            Call::Act {
-                act: "follow_up".into(),
-                unit: Some("ask_1".into()),
-                pane: Some(0),
-                text: Some("more".into()),
-                eval: None,
+                eval: Some("evl_1".into()),
                 start: None,
                 draft: None,
             },
             Call::Act {
                 act: "undo".into(),
-                unit: Some("ask_1".into()),
+                unit: None,
                 pane: None,
                 text: None,
-                eval: None,
+                eval: Some("evl_1".into()),
                 start: None,
                 draft: None,
+            },
+            Call::Say { pane: 0, text: "hi".into() },
+            Call::Session { pane: 0, verb: SessionVerb::Prompt { text: "hi".into() } },
+            Call::Session { pane: 0, verb: SessionVerb::Resume },
+            Call::StartSession { harness: "sh".into(), session: None, folder: None },
+            Call::EvalOpen {
+                unit: "session:s".into(),
+                request: "r".into(),
+                harness: None,
+                model: None,
+                effort: None,
             },
             Call::Read {
                 what: "past".into(),
@@ -434,15 +429,6 @@ mod tests {
             Call::Dismiss,
             Call::StartAgent { harness: "sh".into(), spec: "/bin/sh".into(), session: None },
             Call::Read {
-                what: "history".into(),
-                unit: String::new(),
-                pane: Some(0),
-                lines: Some(2000),
-                before: None,
-                after: None,
-                q: None,
-            },
-            Call::Read {
                 what: "eval".into(),
                 unit: "ev_1".into(),
                 pane: None,
@@ -463,15 +449,6 @@ mod tests {
             Call::Read {
                 what: "window".into(),
                 unit: "ev_1/w_1".into(),
-                pane: None,
-                lines: None,
-                before: None,
-                after: None,
-                q: None,
-            },
-            Call::Read {
-                what: "changes".into(),
-                unit: "ask_1".into(),
                 pane: None,
                 lines: None,
                 before: None,
