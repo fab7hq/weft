@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use weft_core::state::{PaneViewMode, SavedPaneTab};
+use weft_core::state::SavedPaneTab;
 use weft_core::words;
 
 use super::{ActiveSheet, BottomBarState, SealQuestions, WeftDesktopApp};
@@ -36,7 +36,7 @@ impl WeftDesktopApp {
                     | WindowAct::ToggleTurbo
                     | WindowAct::ToggleStartAtLogin
                     | WindowAct::ToggleNotices
-            ) | Action::Tree(TreeAct::TogglePlus(_) | TreeAct::ToggleProjectMenu(_))
+            ) | Action::Tree(TreeAct::ToggleProjectMenu(_))
                 | Action::Pane(
                     PaneAct::ToggleLayoutMenu(_)
                         | PaneAct::Session {
@@ -58,6 +58,10 @@ impl WeftDesktopApp {
             Action::Pane(a) => self.pane_act(a),
             Action::Team(a) => self.team_act(a),
             Action::File(_) => {}
+        }
+        // A login goes with the page it is under.
+        if !matches!(self.active_sheet, Some(ActiveSheet::Settings { .. })) {
+            self.end_sign_in();
         }
         if !tree && self.front() != front {
             self.select_front();
@@ -95,7 +99,6 @@ impl WeftDesktopApp {
         self.menu_open = false;
         self.notices_open = false;
         self.project_menu = None;
-        self.plus_popover_project = None;
         self.layout_menu_pane = None;
         self.tab_menu = None;
         self.foot_menu = None;
@@ -110,7 +113,6 @@ impl WeftDesktopApp {
             WindowAct::ToggleMenu => {
                 self.menu_open = !self.menu_open;
                 self.notices_open = false;
-                self.plus_popover_project = None;
                 self.layout_menu_pane = None;
             }
             WindowAct::ClosePopovers => {}
@@ -156,7 +158,6 @@ impl WeftDesktopApp {
             WindowAct::ToggleNotices => {
                 self.notices_open = !self.notices_open;
                 self.menu_open = false;
-                self.plus_popover_project = None;
                 self.layout_menu_pane = None;
                 self.project_menu = None;
             }
@@ -211,14 +212,12 @@ impl WeftDesktopApp {
                 }
                 self.want_settings();
             }
-            TreeAct::TogglePlus(p) => {
-                if self.plus_popover_project.as_ref() == Some(&p) {
-                    self.plus_popover_project = None;
-                } else {
-                    self.plus_popover_project = Some(p);
-                    self.menu_open = false;
-                    self.layout_menu_pane = None;
-                }
+            TreeAct::NewAgent(project) => {
+                let harnesses = self.harnesses();
+                let mut names = harnesses.iter().map(|h| h.name.as_str());
+                let harness = names.find(|h| self.not_ready(h).is_none()).map(String::from);
+                self.sheet_back.clear();
+                self.active_sheet = Some(ActiveSheet::Start { project, harness });
             }
             TreeAct::StartAgent { project, harness } => {
                 // One not ready is offered greyed; were it asked for anyway, it says why.
@@ -231,6 +230,7 @@ impl WeftDesktopApp {
                         &[("harness", &title), ("why", &why)],
                     ));
                 } else {
+                    self.active_sheet = None;
                     self.start_agent_in_project(&project, &harness, None);
                 }
             }
@@ -567,6 +567,10 @@ impl WeftDesktopApp {
                 self.bottom_bar = BottomBarState::None;
                 self.quit_requested = true;
             }
+            BarAct::EndAgent { project, pane } => {
+                self.bottom_bar = BottomBarState::None;
+                self.session_act(project, pane, SessionAct::End);
+            }
             BarAct::ConfirmCloseProject(p) => {
                 self.bottom_bar = BottomBarState::None;
                 self.close_project(&p);
@@ -772,6 +776,13 @@ impl WeftDesktopApp {
                     self.setup_machine("all", "");
                 }
             }
+            SheetAct::PickStart(name) => {
+                if let Some(ActiveSheet::Start { harness, .. }) = &mut self.active_sheet {
+                    *harness = Some(name);
+                }
+            }
+            SheetAct::SignIn(harness) => self.sign_in(&harness),
+            SheetAct::EndSignIn => self.end_sign_in(),
             SheetAct::SetupRun(target) => {
                 if self.updating().is_none() {
                     self.forget_machine_failed(|j| {
@@ -896,6 +907,23 @@ impl WeftDesktopApp {
     }
 
     /// A setup act, asked once of the machine; said when it cannot be.
+    /// An app's own login, in a terminal under Settings.
+    pub(super) fn sign_in(&mut self, harness: &str) {
+        self.active_sheet = Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
+        self.focus = Focus::Terminal;
+        let asked = self.setup_link_mut().map(|c| c.sign_in(harness));
+        if let Some(Err(e)) = asked {
+            self.fail(e.to_string());
+        }
+    }
+
+    fn end_sign_in(&mut self) {
+        let links = self.clients.iter_mut().chain(&mut self.own_link);
+        for c in links.filter(|c| c.sign_in.is_some()) {
+            let _ = c.end_sign_in();
+        }
+    }
+
     fn setup_machine(&mut self, act: &str, harness: &str) {
         let asked = self.setup_link_mut().map(|c| c.setup(act, harness, ""));
         if let Some(Err(e)) = asked {
@@ -925,7 +953,6 @@ impl WeftDesktopApp {
                 } else {
                     self.layout_menu_pane = Some(g);
                     self.menu_open = false;
-                    self.plus_popover_project = None;
                 }
             }
             PaneAct::SplitRight(g) => {
@@ -968,6 +995,20 @@ impl WeftDesktopApp {
             }
             PaneAct::DropTab { group, tab, target } => self.drag_pane_tab(group, tab, target),
             PaneAct::CloseTab { group, tab } => self.close_tab(group, tab),
+            PaneAct::AskEnd { project, pane } => {
+                self.bottom_bar = BottomBarState::EndAgent { project, pane };
+            }
+            // The app's own command in the message field, for the person to
+            // say what it reads, and to send.
+            PaneAct::OwnReview { group, tab, types } => {
+                self.pane_act(PaneAct::SelectTab { group, tab });
+                let field = self.message_field();
+                if field.text().is_empty() {
+                    field.type_text(&format!("{types} "));
+                }
+                self.focus = Focus::Message;
+                self.message_changed();
+            }
             PaneAct::TabMenu { group, tab } => {
                 let (x, y) = self.pointer;
                 self.tab_menu = Some(crate::panes_view::TabMenu { group, tab, x, y });
@@ -984,19 +1025,6 @@ impl WeftDesktopApp {
                 for t in (tab + 1..tabs).rev() {
                     self.close_tab(group, t);
                 }
-            }
-            PaneAct::SetView { group, tab, view } => {
-                let Some(t) =
-                    self.state.panes.groups.get_mut(group).and_then(|g| g.tabs.get_mut(tab))
-                else {
-                    return;
-                };
-                t.view = view;
-                let (proj, pane) = (t.project.clone(), t.pane);
-                if view == PaneViewMode::Conversation {
-                    self.read_conversation(&proj, pane);
-                }
-                let _ = self.save_state();
             }
             PaneAct::Older { project, pane } => self.read_older(&project, pane),
             // The conversation's scroll is the window's; it scrolls that too.
@@ -1110,11 +1138,7 @@ impl WeftDesktopApp {
             if row.state == weft_core::sessions::State::Running
                 && let Some(pane) = row.pane
             {
-                let tab = SavedPaneTab {
-                    project: project.to_path_buf(),
-                    pane,
-                    view: self.state.settings.default_view,
-                };
+                let tab = SavedPaneTab { project: project.to_path_buf(), pane };
                 self.ensure_tab_in_active_pane(tab);
                 let _ = self.save_state();
                 return true;

@@ -9,7 +9,7 @@ use weft_core::onboarding::{Row as SetupRow, State as SetupState, View as SetupV
 use weft_core::turns::Turn;
 use weft_proto::{Call, Event};
 
-use super::tests::{Wire, pumped, start, wired_app};
+use super::tests::{Wire, pumped, start, talk, wired_app};
 use super::*;
 use crate::action::{Answer, BarAct, PaneAct, SheetAct, TreeAct};
 use crate::gpui::Element;
@@ -288,10 +288,7 @@ fn a_conversation_breathes_while_read_and_says_why_it_failed() {
     for h in app.clients[0].harnesses.0.iter_mut() {
         h.conversation = read.clone();
     }
-    let pane = start(&mut app, &mut wire, "claude");
-    let group = app.state.panes.focused_group;
-    let tab = app.state.panes.groups[group].active_tab;
-    app.dispatch(PaneAct::SetView { group, tab, view: PaneViewMode::Conversation });
+    let pane = talk(&mut app, &mut wire, "claude");
     let (id, _) =
         call_of(&mut wire, |c| matches!(c, Call::Read { what, .. } if what == "conversation"));
     let shown = app.render().find_layer("pane conversation").unwrap().clone();

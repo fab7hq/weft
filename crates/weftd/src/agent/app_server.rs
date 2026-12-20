@@ -105,10 +105,8 @@ impl AppServer {
                 self.models = result["data"].clone();
                 return self.in_effect().into();
             }
-            // With a provider of the person's own, no account is needed.
             Some(ACCOUNT) => {
-                let out = result["account"].is_null() && result["requiresOpenaiAuth"] == true;
-                return out.then_some(Event::SignedOut).into();
+                return signed_out(result).then_some(Event::SignedOut).into();
             }
             Some(HOOKS) => {
                 let waiting = to_review(result);
@@ -216,6 +214,20 @@ impl AppServer {
             _ => None,
         }
     }
+}
+
+/// What asks for the account, with no thread opened.
+pub fn asks_account() -> Vec<Value> {
+    vec![
+        json!({"id": 1, "method": "initialize", "params": {"clientInfo": client()}}),
+        json!({"method": "initialized", "params": {}}),
+        json!({"id": 2, "method": "account/read", "params": {"refreshToken": false}}),
+    ]
+}
+
+/// With a provider of the person's own, no account is needed.
+pub fn signed_out(account: &Value) -> bool {
+    account["account"].is_null() && account["requiresOpenaiAuth"] == true
 }
 
 /// How many hooks wait for the person's yes: new ones, and those that changed

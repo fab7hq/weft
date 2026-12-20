@@ -3,8 +3,6 @@
 
 use std::path::PathBuf;
 
-use weft_core::state::PaneViewMode;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Window(WindowAct),
@@ -86,7 +84,8 @@ pub enum TreeAct {
     SelectProject(PathBuf),
     ToggleProject(PathBuf),
     CloseProject(PathBuf),
-    TogglePlus(PathBuf),
+    /// Pick the agent app to start in this project.
+    NewAgent(PathBuf),
     /// A project row's ⋯: its settings, and closing it.
     ToggleProjectMenu(PathBuf),
     OpenProjectSettings(PathBuf),
@@ -192,6 +191,10 @@ pub enum BarAct {
         yes: bool,
     },
     ConfirmCloseProject(PathBuf),
+    EndAgent {
+        project: PathBuf,
+        pane: u32,
+    },
 }
 
 /// The sheets that take the workspace's place, and the docked Ask.
@@ -208,6 +211,11 @@ pub enum SheetAct {
         eval: String,
     },
     Close,
+    /// The agent app to start.
+    PickStart(String),
+    /// Open an app's own login in a terminal, or end the one that runs.
+    SignIn(String),
+    EndSignIn,
     /// Settings shows another of its sections.
     SettingsTab(SettingsTab),
     /// Advanced settings turned on or off: every section shows its expert
@@ -348,6 +356,17 @@ pub enum PaneAct {
         group: usize,
         tab: usize,
     },
+    /// The agent's app's own review: what starts it, in the message field.
+    OwnReview {
+        group: usize,
+        tab: usize,
+        types: String,
+    },
+    /// Whether to end the agent, asked first.
+    AskEnd {
+        project: PathBuf,
+        pane: u32,
+    },
     /// Every tab of the pane but this one hidden.
     CloseOtherTabs {
         group: usize,
@@ -357,11 +376,6 @@ pub enum PaneAct {
     CloseTabsRight {
         group: usize,
         tab: usize,
-    },
-    SetView {
-        group: usize,
-        tab: usize,
-        view: PaneViewMode,
     },
     ToggleSteps {
         project: PathBuf,

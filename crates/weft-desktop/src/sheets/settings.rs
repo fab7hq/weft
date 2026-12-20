@@ -14,7 +14,7 @@ use weft_core::words::{fill, word};
 use super::SheetProps;
 use crate::action::{Action, Focus, Setting, SettingsTab, SheetAct, WindowAct};
 use crate::gpui::{Element, div, input_el, palette};
-use crate::ui::{close_button, section_label, sheet, sheet_foot};
+use crate::ui::section_label;
 
 /// What a setting takes.
 #[derive(Clone, Copy, PartialEq)]
@@ -101,45 +101,45 @@ pub(super) fn render(props: &SheetProps, tab: SettingsTab) -> Element {
         SettingsTab::Apps => super::harnesses::render(props),
     };
     let title = SECTIONS.iter().find(|(t, ..)| *t == tab).map_or("", |(_, _, key)| word(key));
-    // Advanced settings on: the badge beside the title, and a blue line under it.
-    let head = div()
-        .layer("settings head")
-        .self_stretch()
-        .flex_row()
-        .gap(10)
-        .pad(12, 20)
-        .items_center()
-        .border_bottom(if props.advanced { palette::BLUE_BORDER } else { palette::LINE })
-        .child(div().font_weight(600).font_size(16).text(word("web.settings.title")))
-        .children(props.advanced.then(advanced_mark));
     let shown = div()
+        .layer(format!("settings section {title}"))
+        .w(600)
+        .flex_col()
+        .child(
+            div()
+                .self_stretch()
+                .flex_row()
+                .gap(10)
+                .items_center()
+                .child(div().font_weight(600).font_size(18).text(title.to_string()))
+                .children(props.advanced.then(advanced_mark)),
+        )
+        .child(body);
+    let page = div()
         .layer("sheet body")
+        .self_stretch()
+        .flex_1()
+        .flex_row()
+        .justify_center()
+        .gap(48)
+        .pad(32, 20)
+        .style("min-height", "0px")
+        .child(nav(props, tab))
+        .child(
+            div()
+                .layer("settings shown")
+                .self_stretch()
+                .flex_col()
+                .style("overflow-y", "auto")
+                .child(shown),
+        );
+    div()
+        .layer("sheet Settings")
         .flex_1()
         .self_stretch()
         .flex_col()
-        .style("overflow-y", "auto")
-        .style("min-width", "0px")
-        .pad(18, 24)
-        .child(
-            div()
-                .layer(format!("settings section {title}"))
-                .self_stretch()
-                .flex_col()
-                .child(div().font_weight(600).font_size(16).text(title.to_string()))
-                .child(body),
-        );
-    sheet(
-        "sheet Settings",
-        head,
-        div()
-            .self_stretch()
-            .flex_1()
-            .flex_row()
-            .style("min-height", "0px")
-            .child(nav(props, tab))
-            .child(shown),
-        sheet_foot(Vec::new(), vec![close_button()]),
-    )
+        .child(page)
+        .children(super::harnesses::login(props))
 }
 
 /// The sections, in their order: each by its name in a layer, and its word.
@@ -166,13 +166,14 @@ fn advanced_mark() -> Element {
 /// their foot.
 fn nav(props: &SheetProps, shown: SettingsTab) -> Element {
     let needing = super::harnesses::needing(props);
-    let mut list = div()
-        .layer("settings sections")
-        .w(200)
-        .shrink_0()
-        .flex_col()
-        .pad(12, 0)
-        .border_right(palette::LINE);
+    let mut list =
+        div().layer("settings sections").w(210).self_stretch().shrink_0().flex_col().child(
+            div()
+                .style("padding", "0 0 20px 0")
+                .font_weight(600)
+                .font_size(20)
+                .text(word("web.settings.title")),
+        );
     for (tab, name, key) in SECTIONS {
         let on = tab == shown;
         let mut item = div()
@@ -181,8 +182,8 @@ fn nav(props: &SheetProps, shown: SettingsTab) -> Element {
             .self_stretch()
             .flex_row()
             .items_center()
-            .pad(8, 16)
-            .font_size(13)
+            .pad(8, 10)
+            .font_size(14)
             .font_weight(if on { 600 } else { 400 })
             .color(if on { palette::TEXT } else { palette::MUTED })
             .bg(if on { palette::SELECTED_BG } else { "transparent" })
@@ -211,7 +212,7 @@ fn nav(props: &SheetProps, shown: SettingsTab) -> Element {
             .flex_row()
             .items_center()
             .gap(10)
-            .pad(12, 16)
+            .pad(12, 10)
             .border_top(palette::LINE)
             .child(
                 div().flex_1().font_size(13).color(palette::MUTED).text(word("settings.advanced")),

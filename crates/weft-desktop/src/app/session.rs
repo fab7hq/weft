@@ -90,6 +90,7 @@ impl WeftDesktopApp {
             name: &c.name,
             session,
             connected: c.is_connected(),
+            heard: c.lost,
             draft: self.message_text(),
             typing,
             files,
@@ -230,6 +231,9 @@ impl WeftDesktopApp {
         let key = (project.to_path_buf(), s.pane);
         let answering = self.talks.get(&key).and_then(|t| t.answering.clone());
         let Some(a) = answering.filter(|a| !a.closed) else { return };
+        if a.need == Need::SignedOut {
+            return self.sign_in(&s.harness);
+        }
         if !matches!(a.need, Need::Ask(_)) {
             let verb = self.terminal_of(project, s.pane);
             return self.session_verb(project, s.pane, verb);

@@ -5,6 +5,7 @@
 //! in its protocol is in its harness file's `[headless]`. Nothing above this
 //! module knows which protocol runs.
 
+mod account;
 mod acp;
 mod app_server;
 mod left;
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 use weft_core::headless::{Headless, Speaks};
 pub use weft_core::session::{Choice, Named, Question};
 
+pub use account::{sign_in, signed_in};
 pub use left::end_all;
 pub use session::Session;
 pub use terminal::Terminal;

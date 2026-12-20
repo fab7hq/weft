@@ -36,6 +36,7 @@ mod own;
 mod prepare;
 mod remote;
 mod screens;
+mod sign_in;
 mod skip;
 mod typing;
 mod weave;
@@ -498,6 +499,11 @@ enum Wake {
         to: Viewer,
         view: serde_json::Value,
     },
+    /// What the `run`th login of an app did.
+    SignIn {
+        run: u64,
+        did: sign_in::Did,
+    },
     /// A fab7 release was installed: every project reads its harness files again.
     HarnessFiles,
     /// The person said where a harness's program is: every project runs it
@@ -641,6 +647,9 @@ pub struct Session {
     dismissed: Option<usize>,
     /// A newer Weft a window said is installed: started on once no agent runs.
     update: Option<Newer>,
+    /// The app's own login that runs, and how many have run.
+    sign_in: Option<sign_in::SignIn>,
+    sign_ins: u64,
     /// Active `weft-sense` model bundle, hot-reloaded in place (`ADR-0003`).
     sense: Arc<std::sync::RwLock<Option<weft_sense::SenseModel>>>,
     /// This daemon's own version, held while it runs so it is never removed
@@ -1096,6 +1105,8 @@ impl Session {
             supervisor: Default::default(),
             dismissed: None,
             update: None,
+            sign_in: None,
+            sign_ins: 0,
             sense,
             _held: crate::versions::hold_own(),
             jobs: session_jobs,
@@ -1233,6 +1244,7 @@ impl Session {
                 Wake::Setup { to: Viewer::Client(id), view } => {
                     self.clients.send_to(id, &Line::Event(Out::Setup { view }))
                 }
+                Wake::SignIn { run, did } => self.sign_in_did(run, did),
                 Wake::HarnessFiles => {
                     let (harnesses, unread) = self.harness_files_read();
                     for p in &mut self.projects {
@@ -1999,6 +2011,7 @@ impl Session {
     /// ending: its agents keep running. Only what was its own is forgotten,
     /// and a project it leaves with no window and no agent running closes.
     fn left(&mut self, client: u64) {
+        self.sign_in_left(client);
         let had = self.clients.watching.remove(&client);
         self.clients.opening.remove(&client);
         self.clients.sinks.remove(&client);
@@ -2294,6 +2307,12 @@ impl Session {
                 });
                 return Ok(Answer::Later);
             }
+            Call::Input { pane: weft_proto::SIGN_IN, bytes } => {
+                self.type_in_sign_in(client, &bytes)
+            }
+            Call::Resize { pane: weft_proto::SIGN_IN, rows, cols } => {
+                self.resize_sign_in(client, (rows, cols))
+            }
             Call::Input { pane, bytes } => {
                 self.clients.typed(client);
                 if let Some(slot) = self.watched(client).and_then(|(_, p)| p.slot(pane)) {
@@ -2455,6 +2474,10 @@ impl Session {
                 }
                 return Ok(self.read(client, call_id, at, &what, &unit));
             }
+            Call::Setup { act, harness, .. } if act == "sign_in" => {
+                return Ok(self.sign_in(client, call_id, &harness));
+            }
+            Call::Setup { act, .. } if act == "sign_in_close" => self.sign_in_left(client),
             Call::Setup { act, harness, path } => {
                 // What is installed is the machine's: no project is needed.
                 let to = self.project_of(client).map_or(Viewer::Client(client), Viewer::Project);

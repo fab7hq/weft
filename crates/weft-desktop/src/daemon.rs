@@ -20,10 +20,12 @@ use weft_core::ledger::Unit;
 use weft_core::queue::Message;
 use weft_core::readiness::Readiness;
 use weft_core::routing::Routing;
-use weft_core::session::{Runs, Session};
+use weft_core::session::{Mark, Runs, Session};
 use weft_core::turns::Turn;
 use weft_core::work::Work;
-use weft_proto::{Call, Event, Job, Line, Lines, PROTOCOL, clear_dead, is_live, socket_path};
+use weft_proto::{
+    Call, Event, Job, Line, Lines, PROTOCOL, SIGN_IN, clear_dead, is_live, socket_path,
+};
 
 /// The jobs whose failure the bar says when no wait of this window shows
 /// it: a work's, and a folder's preparing. Updates, Remote and a Seal's
@@ -267,6 +269,10 @@ pub enum Then {
     Started {
         harness: String,
         session: Option<String>,
+    },
+    /// An app's own login, until it is over.
+    SignIn {
+        harness: String,
     },
     /// A pane's conversation, read again.
     Conversation {
@@ -529,6 +535,8 @@ pub struct ProjectClient {
     /// How many times the daemon has said what `weft remote` is at.
     pub remotes: u64,
     told: HashMap<u32, (u16, u16)>,
+    /// The app's own login that runs, when this window opened one.
+    pub sign_in: Option<PaneView>,
     pub panes: Vec<PaneView>,
     pub unrecorded: Option<String>,
     pub units: Vec<Unit>,
@@ -576,8 +584,8 @@ pub struct ProjectClient {
     pub reopened_since: Option<i64>,
     pub harnesses: Harnesses,
     pub unread: Vec<String>,
-    /// It was connected and the daemon went.
-    pub lost: bool,
+    /// It was connected and the daemon went: when it was last heard from.
+    pub lost: Option<i64>,
     /// What was read from RingFrame's record through the daemon, by what it
     /// was read for: an Eval's record, a Seal's checked receipt, an Ask's
     /// wording. What was not read, or could not be, is not here.
@@ -631,6 +639,7 @@ impl ProjectClient {
             typing_refused: None,
             remotes: 0,
             told: HashMap::new(),
+            sign_in: None,
             panes: Vec::new(),
             unrecorded: None,
             units: Vec::new(),
@@ -663,7 +672,7 @@ impl ProjectClient {
             reopened_since: None,
             harnesses: Default::default(),
             unread: Vec::new(),
-            lost: false,
+            lost: None,
             read: HashMap::new(),
             refused: HashMap::new(),
             weaves: Vec::new(),
@@ -969,6 +978,30 @@ impl ProjectClient {
         self.link.is_some()
     }
 
+    /// How an agent stands as far as is known now: once the daemon went, only
+    /// one that had ended still stands as it did.
+    pub fn stands(&self, pane: u32) -> Option<(Mark, String)> {
+        let (mark, said) = match (self.agent(pane), self.view(pane)) {
+            (Some(s), _) => s.stands(),
+            (_, Some(p)) => {
+                let asked = self.sessions.iter().any(|s| s.pane == Some(pane) && s.asked);
+                let (mark, key) = match p.running {
+                    false => (Mark::Ended, "state.ended"),
+                    _ if weft_core::turns::needs_you(p.turn, asked) => {
+                        (Mark::Needs, "turn.waiting")
+                    }
+                    _ => (Mark::Works, "state.running"),
+                };
+                (mark, weft_core::words::word(key).to_string())
+            }
+            _ => return None,
+        };
+        Some(match self.lost.is_some() && mark != Mark::Ended {
+            true => (Mark::Unknown, weft_core::words::word("session.unknown").to_string()),
+            false => (mark, said),
+        })
+    }
+
     /// Link this project over `stream` as it is, without opening it: for a
     /// test that plays the daemon on the other end.
     #[cfg(test)]
@@ -1087,11 +1120,11 @@ impl ProjectClient {
     }
 
     pub fn view(&self, id: u32) -> Option<&PaneView> {
-        self.panes.iter().find(|p| p.id == id)
+        self.panes.iter().chain(&self.sign_in).find(|p| p.id == id)
     }
 
     pub fn view_mut(&mut self, id: u32) -> Option<&mut PaneView> {
-        self.panes.iter_mut().find(|p| p.id == id)
+        self.panes.iter_mut().chain(&mut self.sign_in).find(|p| p.id == id)
     }
 
     /// The judge panes of an Eval, listed under it.
@@ -1294,8 +1327,8 @@ impl ProjectClient {
 
     /// The daemon went: nothing it owed will come.
     fn lose(&mut self) {
-        self.lost = true;
-        self.link = None;
+        self.lost = Some(crate::tree_view::now_millis());
+        (self.link, self.sign_in) = (None, None);
         self.owed.clear();
         self.jobs.clear();
         self.told.clear();
@@ -1697,6 +1730,32 @@ impl ProjectClient {
         };
         let then = Then::Setup { act: act.to_string(), target: harness.to_string() };
         self.tell(call, then).map(|_| ())
+    }
+
+    /// Open `harness`'s own login: what it prints, and what the person types,
+    /// go through a pane of its own.
+    pub fn sign_in(&mut self, harness: &str) -> Result<()> {
+        let call = Call::Setup {
+            act: "sign_in".to_string(),
+            harness: harness.to_string(),
+            path: String::new(),
+        };
+        self.told.remove(&SIGN_IN);
+        self.tell(call, Then::SignIn { harness: harness.to_string() })?;
+        self.sign_in = Some(PaneView::new(SIGN_IN, harness.to_string(), String::new()));
+        Ok(())
+    }
+
+    pub fn end_sign_in(&mut self) -> Result<()> {
+        let act = "sign_in_close".to_string();
+        let call = Call::Setup { act, harness: String::new(), path: String::new() };
+        self.sign_in = None;
+        self.tell(call, Then::Refusal).map(|_| ())
+    }
+
+    /// `harness`'s login is over.
+    pub fn signed_in(&mut self, harness: &str) {
+        self.sign_in = self.sign_in.take().filter(|p| p.harness != harness);
     }
 
     pub fn remote_act(&mut self, act: Value) -> Result<()> {

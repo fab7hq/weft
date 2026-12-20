@@ -22,6 +22,8 @@ pub enum State {
     Ready { version: Option<String> },
     /// The plugin is in it and an older version than the latest release's.
     Behind { have: String, latest: String },
+    /// The plugin is in it, and nobody is signed in to it.
+    SignedOut,
     /// Its program is not on `PATH` and not where the person said.
     NotFound,
     /// It runs; the plugin is not in it, and its file says how to put it there.
@@ -44,6 +46,7 @@ impl State {
         match self {
             State::Ready { .. } => "✓",
             State::Behind { .. } => "↑",
+            State::SignedOut => "■",
             State::NotFound | State::NotSetUp | State::CannotInstall => "✗",
             State::Unknown => "?",
             State::Running(_) | State::Checking => "…",
@@ -57,6 +60,7 @@ impl State {
         match self {
             State::Ready { .. } => "Ready",
             State::Behind { .. } => "Plugin behind",
+            State::SignedOut => "Signed out",
             State::NotFound => "Not found",
             State::NotSetUp => "Not set up",
             State::CannotInstall => "Set up by hand",
@@ -72,6 +76,7 @@ impl State {
             State::Ready { version: Some(v) } => format!("ready · plugin {v}"),
             State::Ready { version: None } => "ready".into(),
             State::Behind { have, latest } => format!("plugin {have} → {latest}"),
+            State::SignedOut => "signed out".into(),
             State::NotFound => "not found".into(),
             State::NotSetUp => "not set up".into(),
             State::CannotInstall => "Weft cannot do this one: its setup page says how".into(),
@@ -90,6 +95,7 @@ impl State {
     pub fn not_ready(&self) -> Option<&'static str> {
         match self {
             State::Ready { .. } | State::Behind { .. } => None,
+            State::SignedOut => Some("settings.apps.signed_out"),
             State::NotFound => Some("settings.apps.missing"),
             State::NotSetUp | State::CannotInstall | State::Failed { .. } => {
                 Some("settings.apps.setup")
@@ -106,6 +112,7 @@ impl State {
             State::NotFound => Some(Next::Locate),
             State::NotSetUp | State::Failed { .. } => Some(Next::SetUp),
             State::Behind { .. } => Some(Next::Update),
+            State::SignedOut => Some(Next::SignIn),
             _ => None,
         }
     }
@@ -119,6 +126,8 @@ pub enum Next {
     SetUp,
     /// Run its update commands.
     Update,
+    /// Open its own login.
+    SignIn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +153,15 @@ pub fn program_version(said: &str) -> Option<String> {
 }
 
 impl Row {
+    /// With the app's own word on whether someone is signed in to it: a row
+    /// that could be used otherwise is not while nobody is.
+    pub fn signed_in(mut self, answer: Option<bool>) -> Self {
+        if answer == Some(false) && self.state.not_ready().is_none() {
+            self.state = State::SignedOut;
+        }
+        self
+    }
+
     /// The row as the view prints it: the mark, the name, and what it needs.
     pub fn line(&self) -> String {
         format!("{}  {:<14}{}", self.state.mark(), self.title, self.state.words())

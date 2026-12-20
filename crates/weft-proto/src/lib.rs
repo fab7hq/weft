@@ -19,6 +19,10 @@ use weft_core::inject::Handoff;
 use weft_core::ledger::Unit;
 use weft_core::turns::Turn;
 
+/// The pane an app's own login prints in, and takes the person's typing: the
+/// machine's, and no agent's.
+pub const SIGN_IN: u32 = 1 << 30;
+
 /// What this daemon speaks. A client that asks for another is refused with a
 /// number rather than left to guess.
 pub const PROTOCOL: u64 = 13;

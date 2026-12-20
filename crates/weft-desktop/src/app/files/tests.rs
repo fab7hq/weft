@@ -6,11 +6,10 @@ use std::path::PathBuf;
 use serde_json::json;
 use weft_core::conversation::{Item, Kind};
 use weft_core::files::{FileKind, Ref};
-use weft_core::state::PaneViewMode;
 
 use super::WeftDesktopApp;
-use crate::action::{FileAct, PaneAct};
-use crate::app::tests::{pumped, start, wired_app};
+use crate::action::FileAct;
+use crate::app::tests::{pumped, talk, wired_app};
 use crate::gpui::Element;
 
 fn weft() -> PathBuf {
@@ -58,8 +57,7 @@ fn chip_names(el: &Element) -> Vec<String> {
 fn an_agents_message_shows_a_chip_for_each_file_it_named() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
-    let pane = start(&mut app, &mut wire, "codex");
-    app.dispatch(PaneAct::SetView { group: 0, tab: 0, view: PaneViewMode::Conversation });
+    let pane = talk(&mut app, &mut wire, "codex");
     let (id, _) = wire.call();
     let mut wrote = said("2.0", Kind::Step, None, vec![a_ref("out/revenue.png", FileKind::Image)]);
     wrote.tool = Some("Write".into());
@@ -203,8 +201,7 @@ fn the_file_opens_beside_its_conversation() {
     }
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
-    let pane = start(&mut app, &mut wire, "codex");
-    app.dispatch(PaneAct::SetView { group: 0, tab: 0, view: PaneViewMode::Conversation });
+    let pane = talk(&mut app, &mut wire, "codex");
     let (id, _) = wire.call();
     let items = vec![said(
         "1.0",
@@ -266,8 +263,7 @@ fn the_divider_keeps_each_side_its_least() {
 fn a_message_with_many_files_shows_four_then_the_rest_on_asking() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
-    let pane = start(&mut app, &mut wire, "codex");
-    app.dispatch(PaneAct::SetView { group: 0, tab: 0, view: PaneViewMode::Conversation });
+    let pane = talk(&mut app, &mut wire, "codex");
     let (id, _) = wire.call();
     let refs: Vec<Ref> =
         (0..7).map(|n| a_ref(&format!("out/chart-{n}.png"), FileKind::Image)).collect();

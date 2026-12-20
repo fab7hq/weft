@@ -691,6 +691,23 @@ impl Session {
         }
     }
 
+    /// The agents of `harness` that were signed out start again, to hear
+    /// whether they still are.
+    pub(super) fn signed_in_again(&mut self, harness: &str) {
+        let mut out = Vec::new();
+        for (at, p) in self.projects.iter().enumerate() {
+            let runs = |a: &&Agent| matches!(a.runs, Runs::Headless { .. });
+            let agents = p.agents.iter().filter(|a| a.signed_out && a.harness == harness);
+            out.extend(agents.filter(runs).map(|a| (at, a.pane)));
+        }
+        for (at, pane) in out {
+            if let Some(a) = self.agent(at, pane) {
+                (a.error, a.signed_out) = (None, false);
+            }
+            self.hand_over(at, pane, Next::Headless);
+        }
+    }
+
     /// The same for a team: its agent, if it runs again.
     pub(super) fn resume_agent(&mut self, at: usize, pane: u32) -> Option<u32> {
         self.resume(at, pane);
@@ -1272,6 +1289,10 @@ echo "headless ends" >> log
     impl Bench {
         /// A daemon with one harness, whose record trusts the project or not.
         fn new(trusted: bool) -> Self {
+            Self::made(trusted, |_| {})
+        }
+
+        fn made(trusted: bool, change: impl Fn(&mut Harness)) -> Self {
             let dir = tempfile::Builder::new().prefix("hl").tempdir_in("/tmp").unwrap();
             let root = dir.path().join("proj").canonicalize().unwrap_or_else(|_| {
                 std::fs::create_dir_all(dir.path().join("proj")).unwrap();
@@ -1282,7 +1303,8 @@ echo "headless ends" >> log
             table["program"] = json!("/bin/sh");
             table["args"] = json!([dir.path().join("app.sh")]);
             table["headless"]["command"] = json!(["headless"]);
-            let h = Harness::of("app", &table).unwrap();
+            let mut h = Harness::of("app", &table).unwrap();
+            change(&mut h);
             // SAFETY: nextest runs each test in a process of its own.
             unsafe { std::env::set_var(h.config_env.as_ref().unwrap(), dir.path()) };
             std::fs::create_dir_all(dir.path().join("weft")).unwrap();
@@ -1309,11 +1331,27 @@ echo "headless ends" >> log
             std::fs::write(self.dir.path().join("trusted_folders.toml"), text).unwrap();
         }
 
-        fn call(&mut self, call: Call) -> Result<Value, String> {
+        fn send(&mut self, id: u64, call: Call) {
             use std::io::Write as _;
+            self.writer.write_all(&Line::Call { id, call }.encode()).unwrap();
+        }
+
+        /// What `name` beside the app holds, once it holds something.
+        fn file(&self, name: &str) -> String {
+            let until = Instant::now() + Duration::from_secs(20);
+            loop {
+                match std::fs::read_to_string(self.dir.path().join(name)) {
+                    Ok(text) if !text.is_empty() => return text,
+                    _ => assert!(Instant::now() < until, "no {name}"),
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn call(&mut self, call: Call) -> Result<Value, String> {
             self.calls += 1;
             let id = self.calls;
-            self.writer.write_all(&Line::Call { id, call }.encode()).unwrap();
+            self.send(id, call);
             loop {
                 match self.next() {
                     Line::Result { id: of, result } if of == id => return Ok(result),
@@ -1902,5 +1940,74 @@ echo "headless ends" >> log
         b.act(&id, "delete").unwrap();
         let (_, agent) = b.restart();
         assert_eq!(agent, Value::Null, "nothing of it is kept any more");
+    }
+
+    #[test]
+    fn an_app_s_own_login_runs_in_the_window_that_opened_it_and_is_looked_at_again() {
+        let login = "echo go to https://x; read code; echo took $code > code; exit 0";
+        let mut b = Bench::made(true, |h| {
+            let words = ["-c", login].map(String::from).to_vec();
+            h.sign_in = Some(weft_core::harness::SignIn { command: words, check: Vec::new() });
+        });
+        // SAFETY: nextest runs each test in a process of its own.
+        unsafe { std::env::set_var("HOME", b.dir.path()) };
+        let setup = |act: &str, harness: &str| Call::Setup {
+            act: act.into(),
+            harness: harness.into(),
+            path: String::new(),
+        };
+        assert_eq!(b.call(setup("sign_in", "nobody")), Err("unknown_harness".into()));
+
+        b.calls += 1;
+        let asked = b.calls;
+        b.send(asked, setup("sign_in", "app"));
+        let mut printed = Vec::new();
+        while !String::from_utf8_lossy(&printed).contains("https://x") {
+            if let Line::Event(Out::Output { pane: weft_proto::SIGN_IN, bytes, .. }) = b.next() {
+                printed.extend(bytes);
+            }
+        }
+        b.send(asked + 1, Call::Input { pane: weft_proto::SIGN_IN, bytes: b"1234\n".to_vec() });
+        b.calls += 1;
+        let (mut over, mut looked) = (false, false);
+        while !(over && looked) {
+            match b.next() {
+                Line::Result { id, .. } if id == asked => over = true,
+                Line::Event(Out::Setup { .. }) => looked = true,
+                _ => {}
+            }
+        }
+        let took = std::fs::read_to_string(b.dir.path().join("code")).unwrap();
+        assert_eq!(took, "took 1234\n");
+    }
+
+    #[test]
+    fn closing_a_login_ends_it_and_a_phone_opens_none() {
+        let mut b = Bench::made(true, |h| {
+            let words = ["-c", "echo $$ > login; exec sleep 600"].map(String::from).to_vec();
+            h.sign_in = Some(weft_core::harness::SignIn { command: words, check: Vec::new() });
+        });
+        // SAFETY: nextest runs each test in a process of its own.
+        unsafe { std::env::set_var("HOME", b.dir.path()) };
+        let setup =
+            |act: &str| Call::Setup { act: act.into(), harness: "app".into(), path: String::new() };
+        b.calls += 1;
+        let asked = b.calls;
+        b.send(asked, setup("sign_in"));
+        let pid = b.file("login");
+        b.calls += 1;
+        b.send(asked + 1, setup("sign_in_close"));
+        while !matches!(b.next(), Line::Result { id, .. } if id == asked) {}
+        let until = Instant::now() + Duration::from_secs(20);
+        let runs = || {
+            let ps = std::process::Command::new("ps").args(["-p", pid.trim()]).output().unwrap();
+            ps.status.success()
+        };
+        while runs() {
+            assert!(Instant::now() < until, "the login still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        b.hello("weft-remote");
+        assert_eq!(b.call(setup("sign_in")), Err("not_here".into()));
     }
 }

@@ -25,6 +25,8 @@ pub struct Foot<'a> {
     pub session: &'a Session,
     /// Whether the machine is heard from: what is known is of before else.
     pub connected: bool,
+    /// When it was last heard from, once it went.
+    pub heard: Option<i64>,
     pub draft: &'a str,
     pub typing: bool,
     /// The files the field's `@` word lists.
@@ -133,6 +135,7 @@ pub fn render_foot(f: Foot) -> Option<Element> {
                 .bg(palette::SURFACE_ALT)
                 .border_top(palette::LINE);
             let line = (s.hooks_to_review == 0).then(|| eval_line(&f));
+            let foot = foot.children(f.heard.map(|at| heard(at, f.zone)));
             let foot = foot.children(line).child(composer(&f));
             match f.menu {
                 Some(FootMenu::Inbox) => foot.child(inbox(&f)),
@@ -140,6 +143,21 @@ pub fn render_foot(f: Foot) -> Option<Element> {
             }
         }
     })
+}
+
+/// What is shown is of before, while the machine is not heard from.
+fn heard(at: i64, zone: i64) -> Element {
+    let at = crate::tree_view::clock(at, zone);
+    column(
+        div()
+            .layer("last heard")
+            .flex_col()
+            .pad(8, 0)
+            .font_size(13)
+            .child(div().text(fill("session.heard", &[("at", &at)])))
+            .child(div().font_size(12).color(palette::MUTED).text(word("session.heard_what"))),
+    )
+    .border_bottom(palette::LINE)
 }
 
 /// A session that does not run: Resume, and nothing else.
@@ -162,11 +180,22 @@ pub fn resume_foot(does: impl Into<crate::action::Action>) -> Element {
 
 /// The app's own terminal on the session, in place of the line and the field.
 fn terminal(f: &Foot) -> Element {
-    div()
+    let named = (f.session.harness.clone(), f.name.to_string());
+    docked_terminal(if f.split { 270 } else { 292 }, named, (f.project, f.session.pane))
         .layer("agent terminal")
+}
+
+/// A terminal at the foot of what it belongs to: what runs in it, and where.
+pub(crate) fn docked_terminal(
+    high: u32,
+    (runs, at): (String, String),
+    (project, pane): (&Path, u32),
+) -> Element {
+    div()
+        .layer("docked terminal")
         .self_stretch()
         .shrink_0()
-        .h(if f.split { 270 } else { 292 })
+        .h(high)
         .flex_col()
         .bg(palette::TERMINAL_BG)
         .border_top(palette::LINE_HOVER)
@@ -183,8 +212,8 @@ fn terminal(f: &Foot) -> Element {
                 .bg(palette::SURFACE_ALT)
                 .border_bottom(palette::LINE)
                 .font_size(12)
-                .child(span(f.session.harness.clone()))
-                .child(span(f.name).font_mono().font_size(11).color(palette::DIM)),
+                .child(span(runs).font_weight(600))
+                .child(span(at).font_mono().font_size(11).color(palette::DIM)),
         )
         .child(
             div()
@@ -195,12 +224,7 @@ fn terminal(f: &Foot) -> Element {
                 .pad(10, 14)
                 .style("min-height", "0")
                 .style("overflow", "hidden")
-                .child(
-                    terminal_el(f.project, f.session.pane)
-                        .layer("terminal")
-                        .self_stretch()
-                        .flex_1(),
-                ),
+                .child(terminal_el(project, pane).layer("terminal").self_stretch().flex_1()),
         )
 }
 

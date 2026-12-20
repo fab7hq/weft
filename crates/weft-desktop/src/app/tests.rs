@@ -9,9 +9,7 @@ use weft_core::harness::{Harness, Harnesses};
 use weft_core::ledger::{Check, Report, Sent, Unit};
 use weft_core::onboarding::{Row as SetupRow, State as SetupState, View as SetupView};
 use weft_core::sessions::{Row, State};
-use weft_core::state::{
-    PaneViewMode, SavedPaneTab, SavedTabGroup, SplitLayout, WeftState, WindowBounds,
-};
+use weft_core::state::{SavedPaneTab, SavedTabGroup, SplitLayout, WeftState, WindowBounds};
 use weft_core::turns::Turn;
 use weft_core::words;
 use weft_proto::{Call, Event, Line, Lines};
@@ -112,6 +110,17 @@ pub(crate) fn start(app: &mut WeftDesktopApp, wire: &mut Wire, harness: &str) ->
     pane
 }
 
+/// [`start`], for an agent that runs with no terminal: it is its
+/// conversation, whose first read is asked for.
+pub(crate) fn talk(app: &mut WeftDesktopApp, wire: &mut Wire, harness: &str) -> u32 {
+    let pane = start(app, wire, harness);
+    let state = json!({"pane": pane, "harness": harness, "folder": "/work/weft",
+                       "runs": "headless", "turn": false});
+    wire.event(Event::Session { state });
+    pumped(app, |a| a.clients[0].agent(pane).is_some());
+    pane
+}
+
 fn sample_harnesses() -> Harnesses {
     let mk = |name: &str, title: &str, prog: &str| Harness {
         name: name.to_string(),
@@ -144,6 +153,10 @@ fn sample_harnesses() -> Harnesses {
         window_title: None,
         trust: None,
         headless: None,
+        sign_in: Some(weft_core::harness::SignIn {
+            command: vec!["login".into()],
+            check: Vec::new(),
+        }),
         conversation: None,
         eval: None,
     };
@@ -410,7 +423,7 @@ fn renders_header_and_collapsible_tree() {
 }
 
 #[test]
-fn a_harness_not_ready_is_greyed_in_the_plus_and_starts_nothing() {
+fn a_harness_not_ready_is_greyed_on_the_start_page_and_starts_nothing() {
     let (_tmp, mut app, mut wire) = wired_app();
     let row = |name: &str, state| SetupRow {
         name: name.into(),
@@ -428,26 +441,27 @@ fn a_harness_not_ready_is_greyed_in_the_plus_and_starts_nothing() {
         ],
         ..Default::default()
     });
-    app.dispatch(TreeAct::TogglePlus(weft()));
+    app.dispatch(TreeAct::NewAgent(weft()));
     let root = app.render();
-    let pop = root.find_layer("plus popover").expect("plus popover shown");
-    let agy = pop.find_layer("plus harness antigravity").unwrap();
-    assert!(agy.action.is_none(), "not clickable");
-    assert!(agy.all_text().contains(words::word("settings.apps.missing")), "{}", agy.all_text());
-    let codex = pop.find_layer("plus harness codex").unwrap();
-    assert!(codex.action.is_none());
-    assert!(codex.all_text().contains(words::word("settings.apps.setup")));
+    let page = root.find_layer("sheet Start").expect("its page");
+    let row = |name: &str| page.find_layer(&format!("start {name}")).unwrap();
     // One that would not say is not known to have the plugin: greyed too.
-    let grok = pop.find_layer("plus harness grok").unwrap();
-    assert!(grok.action.is_none());
-    assert!(grok.all_text().contains(words::word("settings.apps.unknown")));
-    // Only the one installed with the plugin in it starts, put forward.
-    let el = pop.find_layer("plus harness claude").unwrap();
-    assert!(el.action.is_some());
-    assert!(el.find_layer("plus harness not ready").is_none());
-    let claude = pop.find_layer("plus harness claude").unwrap();
-    let bg = claude.styles.iter().find(|(k, _)| k == "background").map(|(_, v)| v.as_str());
-    assert_eq!(bg, Some(palette::SELECTED_BG), "the first that can start, put forward");
+    for (name, why) in [
+        ("antigravity", "settings.apps.missing"),
+        ("codex", "settings.apps.setup"),
+        ("grok", "settings.apps.unknown"),
+    ] {
+        assert!(row(name).action.is_none(), "{name} is not picked");
+        let said = row(name).all_text();
+        assert!(said.contains(&words::word(why).to_lowercase()), "{said}");
+    }
+    // Only the one installed with the plugin in it starts, picked already.
+    assert!(row("claude").action.is_some());
+    let bg = row("claude").styles.iter().find(|(k, _)| k == "background").map(|(_, v)| v.as_str());
+    assert_eq!(bg, Some(palette::SELECTED_BG), "the first that can start");
+    let start = page.find_layer("btn Start").unwrap().action.clone().unwrap();
+    let claude = TreeAct::StartAgent { project: weft(), harness: "claude".into() };
+    assert_eq!(start, claude.into());
 
     // Asked for anyway, it says why and asks the daemon nothing.
     app.dispatch(TreeAct::StartAgent { project: weft(), harness: "antigravity".into() });
@@ -460,17 +474,18 @@ fn a_harness_not_ready_is_greyed_in_the_plus_and_starts_nothing() {
 fn an_agent_starts_from_the_plus_and_its_tab_opens_when_the_daemon_gives_its_pane() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
-    app.dispatch(TreeAct::TogglePlus(weft()));
-    assert_eq!(app.plus_popover_project.as_deref(), Some(weft().as_path()));
+    app.dispatch(TreeAct::NewAgent(weft()));
     let root = app.render();
-    let pop = root.find_layer("plus popover").expect("plus popover shown");
-    assert!(pop.all_text().contains("NEW AGENT IN WEFT"));
+    let page = root.find_layer("sheet Start").expect("its page");
+    assert!(page.all_text().contains("Start an agent in weft"));
     for h in ["antigravity", "claude", "codex", "grok"] {
-        assert!(pop.find_layer(&format!("plus harness {h}")).is_some(), "{h}");
+        assert!(page.find_layer(&format!("start {h}")).is_some(), "{h}");
     }
 
-    app.dispatch(TreeAct::StartAgent { project: weft(), harness: "antigravity".into() });
-    assert!(app.plus_popover_project.is_none(), "popover closes on start");
+    app.dispatch(SheetAct::PickStart("antigravity".into()));
+    let start = app.render().find_layer("btn Start").unwrap().action.clone().unwrap();
+    app.dispatch(start);
+    assert!(app.active_sheet.is_none(), "the page closes on start");
     let (id, call) = wire.call();
     assert!(matches!(call, Call::StartAgent { ref harness, .. } if harness == "antigravity"));
     assert!(app.state.panes.groups.is_empty(), "no tab before the daemon says which pane");
@@ -515,13 +530,10 @@ fn splits_up_to_four_panes_and_restores_layout_across_restarts() {
 }
 
 #[test]
-fn the_conversation_is_read_through_the_daemon_and_drawn_with_its_waiting_line() {
+fn the_conversation_is_read_through_the_daemon_and_drawn() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
-    let pane = start(&mut app, &mut wire, "antigravity");
-    app.clients[0].view_mut(pane).unwrap().turn = Some(Turn::Waiting);
-
-    app.dispatch(PaneAct::SetView { group: 0, tab: 0, view: PaneViewMode::Conversation });
+    let pane = talk(&mut app, &mut wire, "antigravity");
     let (id, call) = wire.call();
     assert_eq!(
         call,
@@ -549,24 +561,19 @@ fn the_conversation_is_read_through_the_daemon_and_drawn_with_its_waiting_line()
     pumped(&mut app, |a| a.conversations.contains_key(&(weft(), pane)));
 
     let dom = app.render();
-    assert!(dom.find_layer("seg Conversation selected").is_some());
     assert!(dom.find_layer("msg you").is_some());
     let first = dom.find_layer("msg antigravity").expect("its first reply");
     assert!(first.all_text().contains("I'll update src/login.rs.\nThen run the tests."));
     assert!(!first.all_text().contains("11:20"), "no time where none was given");
     assert!(dom.find_layer("tool steps folded").is_some());
-    let waiting = dom.find_layer("waiting line").expect("waiting line");
-    assert_eq!(waiting.all_text(), "Waiting for you");
 
     app.dispatch(PaneAct::ToggleSteps { project: weft(), pane, block: 0 });
     assert!(app.render().find_layer("step Read").is_some());
-    app.dispatch(PaneAct::SetView { group: 0, tab: 0, view: PaneViewMode::Terminal });
-    assert!(app.render().find_layer("seg Terminal selected").is_some());
 }
 
 #[test]
 fn a_restored_split_keeps_each_agent_in_its_own_pane() {
-    let tab = |pane| SavedPaneTab { project: weft(), pane, view: PaneViewMode::Terminal };
+    let tab = |pane| SavedPaneTab { project: weft(), pane };
     let mut initial = WeftState { open_projects: vec![weft()], ..Default::default() };
     initial.panes.layout = SplitLayout::TwoColumns;
     initial.panes.groups = vec![
@@ -822,11 +829,7 @@ fn a_tab_of_a_pane_the_daemon_does_not_have_goes() {
     app.state.panes.groups.clear();
     app.clients[0].panes = vec![PaneView::new(1, "claude".into(), "claude".into())];
     for pane in [1, 7] {
-        app.ensure_tab_in_active_pane(SavedPaneTab {
-            project: weft(),
-            pane,
-            view: PaneViewMode::Terminal,
-        });
+        app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane });
     }
     app.drop_gone_tabs();
     assert_eq!(app.state.panes.groups[0].tabs.len(), 2, "kept until the daemon has said");
@@ -932,7 +935,7 @@ fn updates_with_no_project_shows_what_weft_s_own_link_was_told() {
     app.active_sheet = Some(ActiveSheet::Settings { tab: SettingsTab::Apps });
     let apps = app.render();
     let row = apps.find_layer("harness Claude Code").unwrap();
-    assert!(row.all_text().contains(words::word("settings.apps.setup")), "{}", row.all_text());
+    assert!(row.all_text().contains("plugin is not in it yet"), "{}", row.all_text());
     assert!(row.find_layer("btn Set up claude").is_some());
     // This one is not connected: it is made again, without starting a daemon
     // the person may have stopped.
@@ -1153,11 +1156,7 @@ fn remote_lists_only_what_weft_remote_said_and_changes_nothing_itself() {
 fn a_popover_is_drawn_over_the_backdrop_that_closes_it() {
     let (_tmp, mut app) = sample_app(false);
     app.clients[0].panes.push(PaneView::new(0, "claude".into(), "claude".into()));
-    app.ensure_tab_in_active_pane(SavedPaneTab {
-        project: weft(),
-        pane: 0,
-        view: PaneViewMode::Terminal,
-    });
+    app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 0 });
     fn order(e: &crate::gpui::Element, out: &mut Vec<String>) {
         if let Some(l) = &e.layer_name {
             out.push(l.clone());
@@ -1170,7 +1169,6 @@ fn a_popover_is_drawn_over_the_backdrop_that_closes_it() {
         (Action::from(PaneAct::ToggleLayoutMenu(0)), "layout menu"),
         (WindowAct::ToggleMenu.into(), "menu popover"),
         (WindowAct::ToggleNotices.into(), "notifications"),
-        (TreeAct::TogglePlus(weft()).into(), "plus popover"),
     ] {
         app.dispatch(open.clone());
         let mut drawn = Vec::new();
@@ -1410,7 +1408,7 @@ fn every_tab_has_a_close_and_it_hides_the_tab_while_its_agent_runs_on() {
 
 #[test]
 fn a_hidden_tab_stays_hidden_when_its_project_connects_again() {
-    let tab = |pane| SavedPaneTab { project: weft(), pane, view: PaneViewMode::Terminal };
+    let tab = |pane| SavedPaneTab { project: weft(), pane };
     let mut initial = WeftState { open_projects: vec![weft()], ..Default::default() };
     initial.panes.groups = vec![SavedTabGroup { active_tab: 0, tabs: vec![tab(0)] }];
     initial.panes.hidden = vec![tab(1), tab(7)];
@@ -1431,11 +1429,7 @@ fn a_hidden_tab_stays_hidden_when_its_project_connects_again() {
 fn a_tab_whose_agent_is_gone_leads_with_the_ended_shape() {
     let (_tmp, mut app) = sample_app(false);
     app.state.panes.groups.clear();
-    app.ensure_tab_in_active_pane(SavedPaneTab {
-        project: weft(),
-        pane: 99,
-        view: Default::default(),
-    });
+    app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 99 });
     let strip = app.render().find_layer("tab strip").expect("tab strip").clone();
     assert!(strip.all_text().starts_with('□'), "{}", strip.all_text());
     assert!(!strip.all_text().contains("agent"), "no harness made up");
@@ -1542,7 +1536,7 @@ fn the_workspace_is_edge_to_edge_panes_or_the_blueprint_grid() {
     let one = app.render();
     let strip = one.find_layer("tab strip").expect("tab strip");
     assert_eq!(style(strip, "height"), Some("38px"));
-    assert!(strip.find_layer("view switch").is_some());
+    assert!(strip.find_layer("layout button").is_some());
     assert!(one.find_layer("split toolbar").is_none());
     let pane = one.find_layer("pane").expect("the pane");
     assert_eq!(style(pane, "border"), None, "alone, no frame");
@@ -1550,10 +1544,10 @@ fn the_workspace_is_edge_to_edge_panes_or_the_blueprint_grid() {
     app.dispatch(PaneAct::SplitRight(0));
     let two = app.render();
     let bar = two.find_layer("split toolbar").expect("one bar for the split");
-    assert!(bar.all_text().contains("2 PANES"));
-    let switches =
-        every(&two).into_iter().filter(|e| e.layer_name.as_deref() == Some("view switch")).count();
-    assert_eq!(switches, 1, "the view switch once, not per pane");
+    assert!(bar.all_text().starts_with("2 PANES · ACTIVE: weft · codex"), "{}", bar.all_text());
+    let buttons = every(&two).into_iter();
+    let buttons = buttons.filter(|e| e.layer_name.as_deref() == Some("layout button")).count();
+    assert_eq!(buttons, 1, "the layout button once, not per pane");
     assert_eq!(style(two.find_layer("pane").unwrap(), "border"), Some("2px solid #58a6ff"));
 }
 
@@ -1561,17 +1555,13 @@ fn the_workspace_is_edge_to_edge_panes_or_the_blueprint_grid() {
 fn screens(app: &mut WeftDesktopApp) -> Vec<Element> {
     let mut out = vec![app.render()];
     app.clients[0].panes.push(PaneView::new(0, "claude".into(), "claude".into()));
-    app.ensure_tab_in_active_pane(SavedPaneTab {
-        project: weft(),
-        pane: 0,
-        view: Default::default(),
-    });
+    app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 0 });
     for a in [
         Action::from(WindowAct::ToggleMenu),
         WindowAct::ClosePopovers.into(),
         WindowAct::ToggleNotices.into(),
         WindowAct::ClosePopovers.into(),
-        TreeAct::TogglePlus(weft()).into(),
+        TreeAct::NewAgent(weft()).into(),
         WindowAct::ClosePopovers.into(),
         TreeAct::SelectAsk { project: weft(), unit: "ask_1".into() }.into(),
         TreeAct::SelectEval { project: weft(), eval: "evl_3".into() }.into(),
@@ -1580,7 +1570,6 @@ fn screens(app: &mut WeftDesktopApp) -> Vec<Element> {
         WindowAct::OpenUpdates.into(),
         WindowAct::OpenRemote.into(),
         SheetAct::Close.into(),
-        PaneAct::SetView { group: 0, tab: 0, view: PaneViewMode::Conversation }.into(),
         SheetAct::Seal { project: weft(), eval: "evl_3".into() }.into(),
         WindowAct::RequestQuit.into(),
     ] {
@@ -1635,8 +1624,7 @@ fn every_style_the_views_use_is_one_the_window_draws() {
 fn a_conversation_is_read_again_when_the_agent_moves_not_when_its_read_is_answered() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
-    let pane = start(&mut app, &mut wire, "claude");
-    app.dispatch(PaneAct::SetView { group: 0, tab: 0, view: PaneViewMode::Conversation });
+    let pane = talk(&mut app, &mut wire, "claude");
     let (id, _) = wire.call();
     wire.answer(id, json!({"conversation": {"items": []}}));
     pumped(&mut app, |a| a.conversations.contains_key(&(weft(), pane)));
@@ -1662,7 +1650,7 @@ fn a_conversation_is_read_again_when_the_agent_moves_not_when_its_read_is_answer
 fn a_conversation_reads_its_older_pages_and_what_comes_after_the_newest() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
-    let pane = start(&mut app, &mut wire, "claude");
+    let pane = talk(&mut app, &mut wire, "claude");
     let key = (weft(), pane);
     let ids =
         |a: &WeftDesktopApp| a.conversations[&key].iter().map(|i| i.id.clone()).collect::<Vec<_>>();
@@ -1671,7 +1659,6 @@ fn a_conversation_reads_its_older_pages_and_what_comes_after_the_newest() {
         (_, call) => panic!("{call:?}"),
     };
 
-    app.dispatch(PaneAct::SetView { group: 0, tab: 0, view: PaneViewMode::Conversation });
     let (id, before, after) = read(&mut wire);
     assert_eq!((before, after), (None, None), "the newest page first");
     let newest = vec![item("50.0", Kind::Person, None, Some("two"))];
@@ -1756,7 +1743,7 @@ fn settings_name_the_machine_and_its_name_is_set_through_the_daemon() {
     app.dispatch(WindowAct::OpenSettings);
     let dom = app.render();
     let sheet = dom.find_layer("sheet Settings").expect("the Settings sheet");
-    assert_eq!(sheet.find_layer("settings head").unwrap().all_text(), "Settings");
+    assert!(sheet.find_layer("settings sections").unwrap().all_text().starts_with("Settings"));
     assert!(sheet.all_text().contains(&long.to_uppercase()), "General's group names it");
     let row = sheet.find_layer("setting Name").expect("the Name row");
     assert_eq!(row.find_layer("setting value").unwrap().all_text(), long);
@@ -3087,9 +3074,8 @@ fn a_project_s_own_settings_list_what_differs_and_reset_it() {
 fn a_shown_conversation_reads_what_its_file_added_each_second_one_read_at_a_time() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
-    let pane = start(&mut app, &mut wire, "claude");
+    let pane = talk(&mut app, &mut wire, "claude");
     let key = (weft(), pane);
-    app.dispatch(PaneAct::SetView { group: 0, tab: 0, view: PaneViewMode::Conversation });
     let (id, _) = wire.call();
     wire.answer(id, json!({"conversation": {"items": [], "after": "1:10"}}));
     pumped(&mut app, |a| a.conversations.contains_key(&key));
@@ -3111,8 +3097,8 @@ fn a_shown_conversation_reads_what_its_file_added_each_second_one_read_at_a_time
     let (_, call) = wire.call();
     assert!(matches!(call, Call::Read { ref after, .. } if after.as_deref() == Some("1:40")));
 
-    // In Terminal, nothing is read.
-    app.dispatch(PaneAct::SetView { group: 0, tab: 0, view: PaneViewMode::Terminal });
+    // Its tab closed, nothing is read.
+    app.dispatch(PaneAct::CloseTab { group: 0, tab: 0 });
     wire.calls();
     app.follow_conversations(later + Duration::from_secs(20));
     assert!(wire.calls().is_empty(), "a conversation not shown is not read");

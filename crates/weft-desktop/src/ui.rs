@@ -18,6 +18,8 @@ pub enum Tone {
     Quiet,
     /// An act that stops or removes something.
     Warn,
+    /// Stopping what the person may not have meant to.
+    Danger,
 }
 
 /// How large a button is: in a sheet's foot, in the 56 px bar, or in a row.
@@ -45,6 +47,7 @@ pub fn button(
         Tone::Plain => (palette::SURFACE, palette::LINE, palette::TEXT),
         Tone::Quiet => (palette::SURFACE, palette::LINE, palette::MUTED),
         Tone::Warn => (palette::SURFACE, palette::AMBER, palette::AMBER),
+        Tone::Danger => (palette::RED_BG, palette::RED, palette::RED),
     };
     div()
         .layer(layer)

@@ -16,6 +16,9 @@ turbo = ["--always-approve"]
 env = "GROK_HOME"
 default = ".grok"
 
+[sign_in]   # its own login, which the person goes through in a terminal
+command = ["login"]
+
 [headless]   # how it runs a session with no terminal, and what it speaks there
 speaks = "acp"
 command = ["agent", "stdio"]
@@ -23,6 +26,8 @@ question = "_x.ai/ask_user_question"
 request = { command = "command", about = ["description"] }   # in a request, the command it asks for, and what is only said of it
 no_ends_turn = true   # and drops a prompt that comes just then
 plan_mode = "plan"   # a typed /plan reaches its model as words here
+signed_in = "/_meta/defaultAuthMethodId"   # in its first answer: null when nobody is
+review = "/review"
 child = "/toolCall/_meta/x.ai~1requestingSessionId"
 queue = { method = "_x.ai/queue/changed", waiting = "entries", running = "runningText" }
 

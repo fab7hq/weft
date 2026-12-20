@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use weft_core::conversation::Item;
 use weft_core::harness::Harnesses;
-use weft_core::state::{PaneViewMode, SavedPaneTab, SavedTabGroup, WeftState, WindowBounds};
+use weft_core::state::{SavedPaneTab, SavedTabGroup, WeftState, WindowBounds};
 use weft_core::tree::{self, Facts, Fold};
 use weft_core::words;
 
@@ -47,7 +47,7 @@ use crate::header::{HeaderProps, render_header};
 use crate::panes_view::{DropTarget, PanesProps, drag_tab, render_panes_workspace};
 use crate::sheets::{MenuProps, SheetProps, render_menu_popover, render_sheet};
 use crate::text_field::{Shape, TextField};
-use crate::tree_view::{Listed, TreeProps, TreeSelection, render_plus_popover, render_tree};
+use crate::tree_view::{Listed, TreeProps, TreeSelection, render_tree};
 
 /// Load `WeftState` from `<home>/.fab7/weft/state.json` (falling back to
 /// `<home>/.fab7/weft/projects.json` when `state.json` is absent).
@@ -99,6 +99,11 @@ pub(crate) const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_s
 /// Right-pane sheet overlay or modal view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveSheet {
+    /// Start an agent in a project, and the agent app picked.
+    Start {
+        project: PathBuf,
+        harness: Option<String>,
+    },
     /// Settings, on one of its sections.
     Settings {
         tab: crate::action::SettingsTab,
@@ -180,6 +185,11 @@ pub enum BottomBarState {
     CloseProjectConfirm {
         project: PathBuf,
     },
+    /// Ending an agent, from its tab's menu.
+    EndAgent {
+        project: PathBuf,
+        pane: u32,
+    },
     SealDisposition {
         project: PathBuf,
         eval: String,
@@ -260,7 +270,6 @@ pub struct WeftDesktopApp {
     /// The agent app open in Settings › Agent apps, with Advanced settings
     /// on (empty: none).
     pub(crate) harness_shown: String,
-    pub plus_popover_project: Option<PathBuf>,
     pub menu_open: bool,
     /// The bell's Notifications are open.
     pub notices_open: bool,
@@ -362,7 +371,6 @@ impl WeftDesktopApp {
             // No host picked yet: the first harness Weft has.
             keep_custom: false,
             harness_shown: String::new(),
-            plus_popover_project: None,
             menu_open: false,
             notices_open: false,
             layout_menu_pane: None,
@@ -421,7 +429,7 @@ impl WeftDesktopApp {
         self.clients
             .iter()
             .filter(|c| !c.is_connected())
-            .map(|c| (c.root.clone(), c.lost))
+            .map(|c| (c.root.clone(), c.lost.is_some()))
             .collect()
     }
 
@@ -699,11 +707,7 @@ impl WeftDesktopApp {
                 .any(|g| g.tabs.iter().any(|t| here(t) && t.pane == pane));
             let hidden = self.state.panes.hidden.iter().any(|t| here(t) && t.pane == pane);
             if !shown && !hidden {
-                self.ensure_tab_in_active_pane(SavedPaneTab {
-                    project: p.clone(),
-                    pane,
-                    view: self.state.settings.default_view,
-                });
+                self.ensure_tab_in_active_pane(SavedPaneTab { project: p.clone(), pane });
             }
         }
         let _ = self.save_state();
@@ -1135,9 +1139,16 @@ impl WeftDesktopApp {
                     self.ensure_tab_in_active_pane(SavedPaneTab {
                         project: root.to_path_buf(),
                         pane: pane as u32,
-                        view: self.state.settings.default_view,
                     });
                     let _ = self.save_state();
+                }
+            }
+            (Then::SignIn { harness }, answer) => {
+                if let Some(c) = self.link_mut(root) {
+                    c.signed_in(&harness);
+                }
+                if let Err(why) = answer {
+                    self.fail(why);
                 }
             }
             (Then::Weave { name, verb, pane }, answer) => {
@@ -1221,7 +1232,7 @@ impl WeftDesktopApp {
         }
     }
 
-    /// The conversations shown: each pane's tab in front, in Conversation.
+    /// The conversations shown: each pane's agent in front.
     fn shown_conversations(&self) -> Vec<(PathBuf, u32)> {
         let groups = &self.state.panes.groups;
         let front = |g: &SavedTabGroup| {
@@ -1230,10 +1241,7 @@ impl WeftDesktopApp {
         groups
             .iter()
             .filter_map(front)
-            .filter(|t| {
-                t.view == PaneViewMode::Conversation
-                    || self.client(&t.project).is_some_and(|c| c.agent(t.pane).is_some())
-            })
+            .filter(|t| self.client(&t.project).is_some_and(|c| c.agent(t.pane).is_some()))
             .map(|t| (t.project, t.pane))
             .collect()
     }
@@ -1352,11 +1360,7 @@ impl WeftDesktopApp {
                 self.state.panes.groups[g].active_tab = t;
                 self.state.panes.focused_group = g;
             }
-            None => self.ensure_tab_in_active_pane(SavedPaneTab {
-                project: root,
-                pane,
-                view: self.state.settings.default_view,
-            }),
+            None => self.ensure_tab_in_active_pane(SavedPaneTab { project: root, pane }),
         }
         self.select_front();
         let _ = self.save_state();
@@ -1559,22 +1563,40 @@ impl WeftDesktopApp {
 
     /// One pane's terminal, by the project it is in.
     pub fn pane_view(&self, project: &Path, pane: u32) -> Option<&PaneView> {
-        self.client(project)?.view(pane)
+        self.links().find(|c| c.root == project)?.view(pane)
     }
 
     pub fn pane_view_mut(&mut self, project: &Path, pane: u32) -> Option<&mut PaneView> {
-        self.client_mut(project)?.view_mut(pane)
+        self.link_mut(project)?.view_mut(pane)
+    }
+
+    fn link_mut(&mut self, project: &Path) -> Option<&mut ProjectClient> {
+        self.clients.iter_mut().chain(&mut self.own_link).find(|c| c.root == project)
+    }
+
+    /// The app's own login that runs, and the link it runs through.
+    pub(crate) fn signing_in(&self) -> Option<(&Path, &PaneView)> {
+        self.links().find_map(|c| Some((c.root.as_path(), c.sign_in.as_ref()?)))
+    }
+
+    /// The terminal that takes the keyboard: a login that shows, else the tab
+    /// in front.
+    fn terminal_in_front(&self) -> Option<(PathBuf, u32)> {
+        match self.signing_in() {
+            Some((root, pane)) => Some((root.to_path_buf(), pane.id)),
+            None => self.active_tab().map(|t| (t.project, t.pane)),
+        }
     }
 
     /// The terminal of the tab in front of the focused pane group.
     pub fn active_pane_view_mut(&mut self) -> Option<&mut PaneView> {
-        let tab = self.active_tab()?;
-        self.pane_view_mut(&tab.project, tab.pane)
+        let (project, pane) = self.terminal_in_front()?;
+        self.pane_view_mut(&project, pane)
     }
 
     /// Give one pane the size its place on screen holds.
     pub fn resize_pane(&mut self, project: &Path, pane: u32, rows: u16, cols: u16) {
-        if let Some(client) = self.client_mut(project) {
+        if let Some(client) = self.link_mut(project) {
             let _ = client.resize(pane, rows, cols);
         }
     }
@@ -1589,12 +1611,12 @@ impl WeftDesktopApp {
     }
 
     pub fn send_active_pane_input(&mut self, bytes: &[u8]) {
-        let Some(tab) = self.active_tab() else { return };
-        self.send_pane_input(&tab.project, tab.pane, bytes);
+        let Some((project, pane)) = self.terminal_in_front() else { return };
+        self.send_pane_input(&project, pane, bytes);
     }
 
     pub fn send_pane_input(&mut self, project: &Path, pane: u32, bytes: &[u8]) {
-        if let Some(client) = self.client_mut(project) {
+        if let Some(client) = self.link_mut(project) {
             let _ = client.input(pane, bytes);
         }
     }
@@ -1649,9 +1671,14 @@ impl WeftDesktopApp {
             unread: notices.len(),
             notices_open: self.notices_open,
             link: self.clients.iter().find(|c| !c.is_connected()).map(|c| {
-                words::word(if c.lost { "web.link.reconnecting" } else { "web.link.connecting" })
+                let key = match c.lost {
+                    Some(_) => "web.link.reconnecting",
+                    None => "web.link.connecting",
+                };
+                words::word(key)
             }),
             menu_open: self.menu_open,
+            settings: matches!(self.active_sheet, Some(ActiveSheet::Settings { .. })),
         });
 
         let mut body = div()
@@ -1665,7 +1692,6 @@ impl WeftDesktopApp {
         // each popover, a pane's layout menu among them, is drawn over it.
         if self.menu_open
             || self.notices_open
-            || self.plus_popover_project.is_some()
             || self.layout_menu_pane.is_some()
             || self.tab_menu.is_some()
             || self.foot_menu.is_some()
@@ -1707,7 +1733,8 @@ impl WeftDesktopApp {
             _ => None,
         };
 
-        if self.state.settings.sidebar_open && seal.is_none() {
+        let settings = matches!(self.active_sheet, Some(ActiveSheet::Settings { .. }));
+        if self.state.settings.sidebar_open && seal.is_none() && !settings {
             // A sheet over the panes is what is shown, not the tab behind it.
             let front = self.active_tab().filter(|_| self.active_sheet.is_none());
             body = body.child(match self.history() {
@@ -1722,7 +1749,6 @@ impl WeftDesktopApp {
                     selection: self.selection.as_ref(),
                     search_query: self.search.text(),
                     searching: self.focus == Focus::Search,
-                    plus_popover_project: self.plus_popover_project.as_deref(),
                     harnesses: &harnesses,
                     turbo: self.turbo(),
                     clients: &self.clients,
@@ -1762,6 +1788,7 @@ impl WeftDesktopApp {
                 running_since: &self.running_since,
                 remote_asked: self.remote_asked.is_some(),
                 machine_jobs: self.machine_jobs(),
+                signing_in: self.signing_in(),
                 team: &self.team,
                 eval_head: eval_head.as_ref(),
                 foot: self.eval_in_front().and_then(|_| self.foot()),
@@ -1786,7 +1813,6 @@ impl WeftDesktopApp {
                     width: self.panes_width(),
                     covered: self.menu_open
                         || self.notices_open
-                        || self.plus_popover_project.is_some()
                         || self.layout_menu_pane.is_some()
                         || self.tab_menu.is_some()
                         || self.project_menu.is_some(),
@@ -1794,9 +1820,6 @@ impl WeftDesktopApp {
             }
         }
 
-        if let Some(root) = &self.plus_popover_project {
-            body = body.child(render_plus_popover(root, &harnesses, self.turbo(), &not_ready));
-        }
         if self.notices_open {
             body = body.child(crate::notices::render(&notices));
         }
@@ -1813,8 +1836,10 @@ impl WeftDesktopApp {
         let working = self.working();
         // A tab's right-click menu, at the pointer, over everything.
         let tab_menu = self.tab_menu.as_ref().and_then(|m| {
-            let tabs = self.state.panes.groups.get(m.group)?.tabs.len();
-            Some(crate::panes_view::render_tab_menu(m, tabs))
+            let tabs = &self.state.panes.groups.get(m.group)?.tabs;
+            let tab = tabs.get(m.tab)?;
+            let client = self.client(&tab.project)?;
+            Some(crate::panes_view::render_tab_menu(m, tabs.len(), client, tab.pane))
         });
         div()
             .layer("window")

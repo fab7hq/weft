@@ -47,6 +47,13 @@ pub struct Headless {
     /// plan: a decision of theirs, whatever they allow without asking.
     #[serde(default)]
     pub plan_ready: Option<String>,
+    /// Where its first answer names who is signed in, for a harness that says
+    /// it there: a JSON pointer, null when nobody is.
+    #[serde(default)]
+    pub signed_in: Option<String>,
+    /// What the person types for its own review, for a harness that has one.
+    #[serde(default)]
+    pub review: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +184,22 @@ mod tests {
         }
         for bad in ["--dangerously-skip-permissions", "", "a b", "../x"] {
             assert_eq!(claude.argv(Some(bad)), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn each_app_names_its_login_and_its_own_review_where_it_has_one() {
+        let login = |name: &str| file(name)["sign_in"]["command"][0].clone();
+        let review = |name: &str| Headless::of(&file(name)["headless"]).unwrap().review;
+        for (name, words) in [
+            ("claude-code", "auth"),
+            ("codex", "login"),
+            ("grok", "login"),
+            ("antigravity", "login"),
+        ] {
+            assert_eq!(login(name), words, "{name}");
+            let own = (name != "antigravity").then(|| "/review".to_string());
+            assert_eq!(review(name), own, "{name}");
         }
     }
 }

@@ -16,6 +16,7 @@ mod ringframe;
 mod seal;
 mod session;
 mod settings;
+mod start;
 mod team;
 mod team_work;
 mod unit;
@@ -44,6 +45,8 @@ pub struct SheetProps<'a> {
     pub own_link: Option<&'a ProjectClient>,
     /// What is installed, as the daemon last said.
     pub setup: Option<&'a weft_core::onboarding::View>,
+    /// The app's own login that runs, and its link's project.
+    pub signing_in: Option<(&'a Path, &'a crate::daemon::PaneView)>,
     /// Why a new agent of a harness is not offered, as a words key.
     pub not_ready: &'a dyn Fn(&str) -> Option<&'static str>,
     pub harnesses: &'a Harnesses,
@@ -144,6 +147,9 @@ fn sheet_of(props: &SheetProps) -> Element {
         ActiveSheet::SessionDetail { project, session } => session::render(props, project, session),
         ActiveSheet::Updates => updates::render(props),
         ActiveSheet::Remote => remote::render(props),
+        ActiveSheet::Start { project, harness } => {
+            start::render(props, project, harness.as_deref())
+        }
         ActiveSheet::Settings { tab } => settings::render(props, *tab),
         ActiveSheet::ProjectSettings { project } => project::render(props, project),
         ActiveSheet::Team { project, weave } => team::render(props, project, weave),

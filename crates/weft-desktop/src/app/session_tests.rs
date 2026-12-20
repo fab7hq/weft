@@ -9,7 +9,7 @@ use weft_proto::{Call, Event, SessionVerb};
 
 use super::tests::{Wire, pumped, wired_app};
 use super::*;
-use crate::action::{BarAct, Focus, FootMenu, PaneAct, SessionAct};
+use crate::action::{Action, BarAct, Focus, FootMenu, PaneAct, SessionAct};
 use crate::eval_dialog::EvalMenu;
 use crate::gpui::Element;
 
@@ -39,11 +39,7 @@ fn talking(state: Value) -> (tempfile::TempDir, WeftDesktopApp, Wire) {
     let (tmp, mut app, mut wire) = wired_app();
     wire.event(Event::Session { state });
     pumped(&mut app, |a| a.clients[0].agent(7).is_some());
-    app.ensure_tab_in_active_pane(SavedPaneTab {
-        project: weft(),
-        pane: 7,
-        view: PaneViewMode::Terminal,
-    });
+    app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 7 });
     app.settle();
     wire.calls();
     (tmp, app, wire)
@@ -72,6 +68,11 @@ fn asked(wire: &mut Wire) -> Vec<SessionVerb> {
 
 fn text(tree: &Element, layer: &str) -> String {
     tree.find_layer(layer).unwrap_or_else(|| panic!("no {layer}")).all_text()
+}
+
+fn act(tree: &Element, layer: &str) -> Action {
+    let el = tree.find_layer(layer).unwrap_or_else(|| panic!("no {layer}"));
+    el.action.clone().unwrap_or_else(|| panic!("{layer} does nothing"))
 }
 
 fn off(tree: &Element, layer: &str) -> bool {
@@ -240,7 +241,6 @@ fn a_request_put_away_still_waits_and_is_back_with_its_agent() {
 fn what_the_app_asks_for_itself_opens_its_terminal() {
     for (state, title, field) in [
         (json!({"runs": "untrusted"}), "claude needs to know you trust this folder", false),
-        (json!({"signed_out": true}), "claude is signed out", false),
         (json!({"hooks_to_review": 2}), "claude has 2 hooks to review", true),
     ] {
         let (_tmp, mut app, mut wire) = talking(with(state));
@@ -556,4 +556,172 @@ fn only_rejected_work_offers_to_be_put_back() {
         &mut wire,
         |c| matches!(c, Call::Read { what, unit, .. } if what == "commits" && unit == "evl_3"),
     );
+}
+
+/// The sample app with that agent in front of codex's, on a wire.
+fn two_tabs(state: Value) -> (tempfile::TempDir, WeftDesktopApp, Wire) {
+    let (tmp, mut app, mut wire) = talking(state);
+    app.state.panes.groups[0].tabs.retain(|t| t.pane == 7);
+    app.state.panes.groups[0].active_tab = 0;
+    let codex = json!({"pane": 8, "harness": "codex", "folder": "/work/weft", "runs": "headless",
+                       "turn": true});
+    wire.event(Event::Session { state: codex });
+    pumped(&mut app, |a| a.clients[0].agent(8).is_some());
+    app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 8 });
+    app.dispatch(PaneAct::SelectTab { group: 0, tab: 0 });
+    wire.calls();
+    (tmp, app, wire)
+}
+
+#[test]
+fn a_tabs_menu_starts_its_apps_review_and_its_end_once_the_person_says_so() {
+    let (_tmp, mut app, mut wire) = two_tabs(at_rest());
+    let claude = app.clients[0].harnesses.0.iter_mut().find(|h| h.name == "claude").unwrap();
+    claude.headless = weft_core::headless::Headless::of(
+        &json!({"speaks": "stream-json", "command": [], "review": "/review"}),
+    );
+    let menu = |app: &mut WeftDesktopApp, tab: usize| {
+        app.dispatch(PaneAct::TabMenu { group: 0, tab });
+        app.render().find_layer("tab menu").unwrap().clone()
+    };
+    let shown = menu(&mut app, 0);
+    let rows: Vec<String> =
+        shown.children.iter().map(Element::all_text).filter(|t| !t.is_empty()).collect();
+    assert_eq!(
+        rows,
+        [
+            "New claude session",
+            "Claude Code’s review…",
+            "Close tab",
+            "Close other tabs",
+            "Close tabs to the right",
+            "End claude…"
+        ]
+    );
+    assert!(menu(&mut app, 1).find_layer("tab menu Review").is_none(), "its file names none");
+
+    app.dispatch(act(&shown, "tab menu Review"));
+    assert_eq!(app.message_field().text(), "/review ", "nothing is sent until the person does");
+    assert_eq!(app.focus, Focus::Message);
+    app.message_field().set_text("half a thought");
+    app.dispatch(act(&shown, "tab menu Review"));
+    assert_eq!(app.message_field().text(), "half a thought", "a draft is the person's");
+
+    app.dispatch(act(&shown, "tab menu End"));
+    let bar = app.render().find_layer("End agent bar").unwrap().clone();
+    assert!(bar.all_text().starts_with("End claude? Its conversation stays here"));
+    assert!(asked(&mut wire).is_empty(), "asked first");
+    app.dispatch(act(&bar, "btn End"));
+    assert_eq!(asked(&mut wire), vec![SessionVerb::End]);
+    assert!(app.render().find_layer("End agent bar").is_none());
+
+    told(&mut app, &mut wire, with(json!({"runs": "ended"})));
+    let ended = menu(&mut app, 0);
+    assert!(ended.find_layer("tab menu End").is_none());
+    assert!(ended.find_layer("tab menu Review").is_none());
+    assert!(ended.find_layer("tab menu New session").is_some());
+}
+
+#[test]
+fn a_tab_has_the_shape_its_agent_stands_by_and_an_agent_at_work_its_name_so() {
+    let (_tmp, mut app, mut wire) = two_tabs(at_rest());
+    let tabs = |app: &WeftDesktopApp| text(&app.render(), "tabs");
+    assert_eq!(tabs(&app), "○ weft · claude ✕ ● weft · codex ✕", "{}", tabs(&app));
+    told(&mut app, &mut wire, with(json!({"signed_out": true})));
+    assert!(tabs(&app).starts_with('■'), "{}", tabs(&app));
+}
+
+#[test]
+fn quitting_names_what_goes_on_and_close_quits_nothing() {
+    let (_tmp, mut app, mut wire) = two_tabs(at_rest());
+    app.dispatch(crate::action::WindowAct::RequestQuit);
+    let bar = app.render().find_layer("Quit Weft bar").unwrap().clone();
+    assert!(bar.all_text().starts_with("Quit Weft? codex is still running"), "{}", bar.all_text());
+    app.dispatch(bar.find_layer("btn Close").unwrap().action.clone().unwrap());
+    assert!(!app.quit_requested && app.bottom_bar == BottomBarState::None);
+
+    told(&mut app, &mut wire, with(json!({"turn": true})));
+    app.dispatch(crate::action::WindowAct::RequestQuit);
+    let bar = text(&app.render(), "Quit Weft bar");
+    assert!(bar.contains("claude and codex are still running"), "{bar}");
+}
+
+#[test]
+fn while_the_machine_is_not_heard_from_nothing_is_said_to_stand_as_it_did() {
+    let (_tmp, mut app, wire) = two_tabs(with(json!({"eval": {"is": "check", "files": 3}})));
+    app.message_field().set_text("now show it on the account page");
+    assert!(app.render().find_layer("last heard").is_none());
+    wire.hang_up();
+    pumped(&mut app, |a| !a.clients[0].is_connected());
+
+    let tree = app.render();
+    let said = text(&tree, "last heard");
+    assert!(said.starts_with("Last heard from at "), "{said}");
+    assert!(said.ends_with("What happened since is not shown yet. Your draft stays here."));
+    assert_eq!(text(&tree, "eval line said"), "Eval not known yet");
+    assert!(off(&tree, "Eval") && off(&tree, "Send") && off(&tree, "terminal button"));
+    assert_eq!(text(&tree, "tabs").matches('?').count(), 2, "{}", text(&tree, "tabs"));
+    app.message_field().type_text(", too");
+    app.dispatch(PaneAct::SendMessage);
+    assert_eq!(app.message_field().text(), "now show it on the account page, too");
+}
+
+/// A login that is asked for, and the number its call goes by.
+fn login_asked(wire: &mut Wire) -> Option<(u64, String)> {
+    wire.calls().into_iter().find_map(|(id, call)| match call {
+        Call::Setup { act, harness, .. } if act == "sign_in" => Some((id, harness)),
+        _ => None,
+    })
+}
+
+#[test]
+fn an_agent_signed_out_is_signed_in_with_its_app_s_login_under_settings() {
+    let (_tmp, mut app, mut wire) = talking(at_rest());
+    app.message_field().set_text("my draft");
+    told(&mut app, &mut wire, with(json!({"signed_out": true})));
+    app.dispatch(act(&app.render(), "btn Proceed"));
+    let (id, harness) = login_asked(&mut wire).expect("its login");
+    assert_eq!(harness, "claude");
+
+    let page = app.render();
+    assert_eq!(
+        text(&page, "harness Claude Code"),
+        "● Claude Code Signing in, in the terminal below Close"
+    );
+    assert_eq!(text(&page, "terminal head"), "claude login sign-in");
+    assert!(page.find_layer("tree").is_none(), "Settings has the window");
+    assert!(page.find_layer("bell").is_none());
+
+    // What it prints is shown, and the keyboard is its.
+    wire.event(Event::Output { pane: weft_proto::SIGN_IN, seq: 1, bytes: b"code?".to_vec() });
+    pumped(&mut app, |a| {
+        a.signing_in().is_some_and(|(_, p)| p.screen()[0].iter().any(|c| c.text.starts_with('?')))
+    });
+    app.send_active_pane_input(b"1234\r");
+    let typed = wire
+        .calls()
+        .into_iter()
+        .any(|(_, c)| c == Call::Input { pane: weft_proto::SIGN_IN, bytes: b"1234\r".to_vec() });
+    assert!(typed);
+
+    // It is over: the terminal goes, and Back is the agent with its draft.
+    wire.answer(id, json!({}));
+    pumped(&mut app, |a| a.signing_in().is_none());
+    assert!(app.render().find_layer("docked terminal").is_none());
+    app.dispatch(act(&app.render(), "settings back"));
+    assert_eq!(app.message_field().text(), "my draft");
+}
+
+#[test]
+fn leaving_settings_or_close_ends_the_login() {
+    for close in ["btn Close sign-in", "settings back"] {
+        let (_tmp, mut app, mut wire) = talking(at_rest());
+        app.dispatch(crate::action::SheetAct::SignIn("codex".into()));
+        assert!(login_asked(&mut wire).is_some());
+        app.dispatch(act(&app.render(), close));
+        let ended = wire.calls().into_iter();
+        let ended =
+            ended.filter(|(_, c)| matches!(c, Call::Setup { act, .. } if act == "sign_in_close"));
+        assert_eq!((ended.count(), app.signing_in().is_none()), (1, true), "{close}");
+    }
 }

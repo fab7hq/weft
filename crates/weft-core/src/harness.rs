@@ -160,6 +160,21 @@ pub struct Harness {
     /// How it runs a session with no terminal (`[headless]`).
     #[serde(default)]
     pub headless: Option<crate::headless::Headless>,
+    /// Its own login, and how it says whether someone is signed in
+    /// (`[sign_in]`).
+    #[serde(default)]
+    pub sign_in: Option<SignIn>,
+}
+
+/// A harness's own login. Weft never sees what is typed there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignIn {
+    /// The words after the program that open it.
+    pub command: Vec<String>,
+    /// The words that exit 0 when someone is signed in, for a harness that
+    /// does not say it in its protocol.
+    #[serde(default)]
+    pub check: Vec<String>,
 }
 
 /// What an Eval judge in a harness takes, for Settings to offer.
@@ -293,6 +308,7 @@ impl Harness {
             window_title: crate::window_title::WindowTitle::of(&p["window_title"]),
             trust: crate::trust::Trust::of(&p["trust"]),
             headless: crate::headless::Headless::of(&p["headless"]),
+            sign_in: serde_json::from_value(p["sign_in"].clone()).ok(),
         })
     }
 

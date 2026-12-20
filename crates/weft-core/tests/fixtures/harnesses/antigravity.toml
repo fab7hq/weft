@@ -15,6 +15,10 @@ turbo = ["--dangerously-skip-permissions"]
 [config]   # no variable moves it (none documented); where it keeps its configuration
 default = ".gemini/antigravity-cli"
 
+[sign_in]   # its own login, which the person goes through in a terminal
+command = ["login"]
+check = ["login", "--status"]   # exits 0 when someone is signed in
+
 [headless]   # how it runs a session with no terminal, and what it speaks there
 speaks = "acp"
 command = ["acp"]

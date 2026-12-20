@@ -2,7 +2,7 @@
 
 use weft_core::words;
 
-use crate::action::WindowAct;
+use crate::action::{SheetAct, WindowAct};
 use crate::gpui::{Element, div, img_el, palette, span, svg_el};
 
 #[derive(Debug, Clone)]
@@ -16,6 +16,8 @@ pub struct HeaderProps {
     /// What the link to Weft on this machine is doing, while it is not up.
     pub link: Option<&'static str>,
     pub menu_open: bool,
+    /// Settings has the window: only the way back is here.
+    pub settings: bool,
 }
 
 /// Render the top bar: the list's toggle, the woven mark, the machine, the
@@ -68,7 +70,7 @@ pub fn render_header(props: &HeaderProps) -> Element {
         .items_center()
         .bg(palette::CANVAS)
         .border_bottom(palette::LINE)
-        .child(toggle)
+        .children((!props.settings).then_some(toggle))
         .child(brand)
         .child(div().flex_1().flex_row().items_center());
 
@@ -88,6 +90,18 @@ pub fn render_header(props: &HeaderProps) -> Element {
                 .color(palette::MUTED)
                 .child(crate::waiting::dot())
                 .child(span(link)),
+        );
+    }
+    if props.settings {
+        return bar.child(
+            div()
+                .layer("settings back")
+                .role("button")
+                .on_click(SheetAct::Close)
+                .pad(4, 0)
+                .font_size(15)
+                .color(palette::BLUE_BORDER)
+                .text(words::word("settings.back")),
         );
     }
     bar = bar.child(bell(props.unread, props.notices_open));

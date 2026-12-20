@@ -42,6 +42,9 @@ fn standing(state: Option<&State>) -> Standing {
         Some(State::Behind { .. }) => {
             s("■", WARN, "settings.apps.update", Some("settings.apps.update_what"), true)
         }
+        Some(State::SignedOut) => {
+            s("■", WARN, "settings.apps.signed_out", Some("settings.apps.signed_out"), true)
+        }
         Some(State::NotFound) => {
             s("□", NO, "settings.apps.missing", Some("settings.apps.missing_what"), false)
         }
@@ -74,23 +77,14 @@ pub(super) fn render(props: &SheetProps) -> Element {
         .layer("harnesses")
         .self_stretch()
         .flex_col()
-        .child(
-            div()
-                .font_size(12)
-                .color(palette::MUTED)
-                .pad(4, 0)
-                .text(fill("settings.apps_what", &machine)),
-        )
-        .child(group(fill("settings.apps.on", &machine), false, None))
-        .child(
-            div()
-                .font_size(12)
-                .color(palette::MUTED)
-                .pad(4, 0)
-                .text(word("desktop.updates.sign_in")),
-        );
+        .child(div().font_size(12).color(palette::MUTED).pad(4, 0).text(word("settings.apps_what")))
+        .child(group(word("settings.apps.on"), false, None));
     for h in props.harnesses.iter() {
         let state = state_of(props, &h.name);
+        if props.signing_in.is_some_and(|(_, p)| p.harness == h.name) {
+            body = body.child(signing_in(&h.title));
+            continue;
+        }
         // Its setup running, or its program being checked: shown as it goes.
         if let Some(working) = working(props, &h.name, &h.title, state.as_ref()) {
             body = body.child(working).children(failed(props, &h.name, state.as_ref()));
@@ -111,7 +105,7 @@ pub(super) fn render(props: &SheetProps) -> Element {
             .flex_row()
             .gap(8)
             .items_baseline()
-            .child(div().font_size(14).text(h.title.clone()));
+            .child(div().font_size(16).text(h.title.clone()));
         if props.advanced && !said.is_empty() {
             title = title.child(
                 div().font_mono().font_size(11).color(palette::MUTED).text(said.join(" · ")),
@@ -120,21 +114,24 @@ pub(super) fn render(props: &SheetProps) -> Element {
         let mut label = div().flex_1().flex_col().gap(2).style("min-width", "0px").child(title);
         if let Some(what) = st.what {
             label =
-                label.child(div().font_size(12).color(palette::MUTED).text(fill(what, &machine)));
+                label.child(div().font_size(13).color(palette::MUTED).text(fill(what, &machine)));
         }
         let (text, line, bg) = st.tone;
+        // What it needs is in its line, and its button says what is done.
+        let act = state.as_ref().and_then(|s| act(props, &h.name, s));
+        let chip = !(st.word.is_empty() || st.needs && act.is_some());
         let mut row = div()
             .layer(format!("harness {}", h.title))
             .self_stretch()
             .flex_row()
-            .gap(10)
-            .pad(10, 8)
+            .gap(14)
+            .pad(12, 0)
             .items_center()
             .border_bottom(palette::LINE)
             .bg(if open { palette::SELECTED_BG } else { "transparent" })
             .child(div().w(14).font_mono().font_size(12).color(text).text(st.mark))
             .child(label)
-            .children((!st.word.is_empty()).then(|| {
+            .children(chip.then(|| {
                 div()
                     .layer("harness standing")
                     .pad(3, 8)
@@ -142,9 +139,10 @@ pub(super) fn render(props: &SheetProps) -> Element {
                     .color(text)
                     .border(line)
                     .bg(bg)
+                    .panel_corners()
                     .text(st.word.clone())
             }))
-            .children(state.as_ref().and_then(|s| act(props, &h.name, s)));
+            .children(act);
         if props.advanced {
             row = row.on_click(SheetAct::ShowHarness(h.name.clone())).child(
                 div().font_mono().font_size(11).color(palette::DIM).text(if open {
@@ -171,12 +169,51 @@ fn act(props: &SheetProps, name: &str, state: &State) -> Option<Element> {
         Next::Locate => ("desktop.updates.locate", SheetAct::Locate(name.to_string())),
         Next::SetUp => ("desktop.updates.set_up", SheetAct::SetupRun(name.to_string())),
         Next::Update => ("desktop.updates.update", SheetAct::SetupRun(name.to_string())),
+        Next::SignIn => ("settings.apps.sign_in", SheetAct::SignIn(name.to_string())),
     };
-    let b = button(format!("btn {} {name}", word(label)), word(label), act, Tone::Plain, Size::Row);
+    let tone = if next == Next::SignIn { Tone::Primary } else { Tone::Plain };
+    let b = button(format!("btn {} {name}", word(label)), word(label), act, tone, Size::Bar);
     Some(match (next, props.setup) {
-        (Next::Locate, _) | (_, None) => b,
+        (Next::Locate | Next::SignIn, _) | (_, None) => b,
         (_, Some(v)) => super::updates::resting_while_updating(props, v, b),
     })
+}
+
+/// Its row while its own login runs in the terminal under the page.
+fn signing_in(title: &str) -> Element {
+    div()
+        .layer(format!("harness {title}"))
+        .self_stretch()
+        .flex_row()
+        .gap(14)
+        .pad(12, 0)
+        .items_center()
+        .border_bottom(palette::LINE)
+        .child(div().w(14).font_mono().font_size(12).color(palette::TEAL).text("●"))
+        .child(div().flex_1().flex_col().gap(2).child(div().font_size(16).text(title)).child(
+            div().font_size(13).color(palette::MUTED).text(word("settings.apps.signing_in")),
+        ))
+        .child(button(
+            "btn Close sign-in",
+            word("act.close"),
+            SheetAct::EndSignIn,
+            Tone::Plain,
+            Size::Bar,
+        ))
+}
+
+/// The app's own login, in a terminal under the page. Weft never reads it.
+pub(super) fn login(props: &SheetProps) -> Option<Element> {
+    let (project, pane) = props.signing_in?;
+    let h = props.harnesses.find(&pane.harness)?;
+    let words = h.sign_in.iter().flat_map(|s| &s.command);
+    let command: Vec<&str> =
+        std::iter::once(h.program.as_str()).chain(words.map(String::as_str)).collect();
+    Some(crate::session_view::docked_terminal(
+        210,
+        (command.join(" "), word("settings.apps.login").to_string()),
+        (project, pane.id),
+    ))
 }
 
 /// Its row while something runs for it: its setup, step by step, as the

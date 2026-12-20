@@ -97,6 +97,7 @@ mod tests {
             transcript: None,
             turbo: Vec::new(),
             pane: Vec::new(),
+            sign_in: None,
             unset_env: Vec::new(),
             manifest: None,
             skills: None,

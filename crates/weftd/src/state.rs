@@ -85,8 +85,7 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use weft_core::state::{
-        PaneViewMode, SavedPaneTab, SavedPanesLayout, SavedTabGroup, SplitLayout, WeftSettings,
-        WindowBounds,
+        SavedPaneTab, SavedPanesLayout, SavedTabGroup, SplitLayout, WeftSettings, WindowBounds,
     };
 
     #[test]
@@ -101,7 +100,6 @@ mod tests {
             settings: WeftSettings {
                 start_at_login: true,
                 sidebar_open: false,
-                default_view: PaneViewMode::Conversation,
                 window_bounds: Some(WindowBounds {
                     x: 100.0,
                     y: 60.0,
@@ -117,11 +115,7 @@ mod tests {
                 focused_group: 2,
                 groups: vec![SavedTabGroup {
                     active_tab: 0,
-                    tabs: vec![SavedPaneTab {
-                        project: PathBuf::from("/work/p1"),
-                        pane: 1,
-                        view: PaneViewMode::Conversation,
-                    }],
+                    tabs: vec![SavedPaneTab { project: PathBuf::from("/work/p1"), pane: 1 }],
                 }],
                 hidden: Vec::new(),
             },

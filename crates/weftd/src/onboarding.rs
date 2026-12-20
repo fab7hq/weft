@@ -240,17 +240,15 @@ pub fn look_as_they_answer(
                     .and_then(|o| {
                         weft_core::onboarding::program_version(&String::from_utf8_lossy(&o.stdout))
                     });
-                let _ = tx.send((at, answer, version));
+                let _ = tx.send((at, answer, version, out.signed_in(h)));
             });
         }
         drop(tx);
-        for (at, answer, version) in rx {
+        for (at, answer, version, signed_in) in rx {
             let h = &harnesses.0[at];
             states.push((h.name.clone(), answer.0));
-            view.rows[at] = weft_core::onboarding::Row {
-                version,
-                ..row(h, Some(answer), view.plugin.as_deref())
-            };
+            let row = row(h, Some(answer), view.plugin.as_deref()).signed_in(signed_in);
+            view.rows[at] = weft_core::onboarding::Row { version, ..row };
             shown(&view);
         }
     });
@@ -553,5 +551,31 @@ mod tests {
         assert!(!waiting.weft_behind);
         assert_eq!(look(Some(now), false).weft, format!("{now} is the latest"));
         assert_eq!(look(None, false).weft, "could not reach the latest release");
+    }
+
+    /// Who is signed in is each app's own answer, beside what is installed: one
+    /// ready but signed out cannot be used, and signs in.
+    #[test]
+    fn an_app_set_up_that_nobody_is_signed_in_to_says_so() {
+        let harnesses = weft_core::harness::fixture::harnesses();
+        let installed = r#"{"installed": [{"id": "rf@fab7", "enabled": true}], "available": []}"#;
+        let out = std::sync::Arc::new(std::sync::Mutex::new(vec!["claude".to_string()]));
+        let world = crate::outside::Fixed::new()
+            .answers("claude", &["plugin", "list"], 0, installed)
+            .with_signed_out(out.clone());
+        let state = || {
+            let (view, _) = look(
+                &world,
+                &harnesses,
+                &Ok(serde_json::json!({})),
+                &WeftCheck { latest: None, waiting: false },
+            );
+            view.rows.into_iter().find(|r| r.name == "claude-code").unwrap().state
+        };
+        assert_eq!(state(), State::SignedOut);
+        assert_eq!(state().next(), Some(weft_core::onboarding::Next::SignIn));
+        assert_eq!(state().not_ready(), Some("settings.apps.signed_out"));
+        out.lock().unwrap().clear();
+        assert!(matches!(state(), State::Ready { .. }), "{:?}", state());
     }
 }

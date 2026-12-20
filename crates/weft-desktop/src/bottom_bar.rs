@@ -1,6 +1,7 @@
 //! The bar along the window's foot, shown while something waits on the person: a staged prompt, a Seal's
 //! disposition, a device asking to connect, a device to remove, quitting.
 
+use weft_core::session::{Mark, Session};
 use weft_core::words::{fill, word};
 
 use crate::action::{Answer, BarAct, SheetAct};
@@ -35,7 +36,7 @@ pub fn render_bottom_bar(props: &BottomBarProps) -> Element {
         return render_staged_bar(client, staged);
     }
     match props.state {
-        BottomBarState::QuitConfirm => render_quit_bar(),
+        BottomBarState::QuitConfirm => render_quit_bar(props.clients),
         BottomBarState::AllowDevice { device_id, device_name, login } => {
             render_allow_device_bar(props.machine, device_id, device_name, login.as_deref())
         }
@@ -43,6 +44,12 @@ pub fn render_bottom_bar(props: &BottomBarProps) -> Element {
             render_remove_device_bar(device_id, device_name)
         }
         BottomBarState::CloseProjectConfirm { project } => render_close_project_bar(project),
+        BottomBarState::EndAgent { project, pane } => {
+            let agent = props.clients.iter().find(|c| c.root == *project);
+            div().children(
+                agent.and_then(|c| c.agent(*pane)).map(|s| render_end_bar(project, *pane, s)),
+            )
+        }
         BottomBarState::SealDisposition { project, eval, selected, reason, questions } => {
             let sealed = props.sealed.cloned().unwrap_or_default();
             let picked = (selected.as_str(), reason.as_deref());
@@ -423,39 +430,103 @@ fn render_seal_disposition_bar(
         )
 }
 
-fn render_quit_bar() -> Element {
+/// What goes on without the window: what works, or else every agent that is
+/// open.
+fn still_running(clients: &[ProjectClient]) -> Vec<String> {
+    let stands = |works: bool| {
+        let agents = clients.iter().flat_map(move |c| {
+            let on = c.panes.iter().filter(move |p| {
+                let mark = c.stands(p.id).map(|(mark, _)| mark);
+                match works {
+                    true => mark == Some(Mark::Works),
+                    false => p.running,
+                }
+            });
+            on.filter(|p| crate::team::pane_of(&c.weaves, p.id).is_none())
+                .map(|p| p.harness.clone())
+        });
+        let mut names: Vec<String> = agents.collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    let now = crate::tree_view::now_millis();
+    let teams = clients.iter().flat_map(|c| c.weaves.iter().map(move |w| (c, w)));
+    let mut names = stands(true);
+    names.extend(
+        teams
+            .filter(|(_, w)| w["running"] == true)
+            .map(|(c, w)| crate::team::shown(c, w, now).title),
+    );
+    if names.is_empty() { stands(false) } else { names }
+}
+
+/// "a, b and c"; past three, "a, b and 4 more".
+fn and_list(names: &[String]) -> String {
+    let (first, last) = match names {
+        [] => return String::new(),
+        [one] => return one.clone(),
+        [first @ .., last] if first.len() < 3 => (first, last.clone()),
+        [first, second, rest @ ..] => {
+            let more = fill("list.more", &[("n", &rest.len().to_string())]);
+            return and_list(&[format!("{first}, {second}"), more]);
+        }
+    };
+    fill("list.and", &[("first", &first.join(", ")), ("last", &last)])
+}
+
+fn render_quit_bar(clients: &[ProjectClient]) -> Element {
+    let names = still_running(clients);
+    let (running, what) = match names.len() {
+        1 => ("desktop.quit.running_one", "desktop.quit.what_one"),
+        _ => ("desktop.quit.running", "desktop.quit.what"),
+    };
+    let running = fill(running, &[("names", &and_list(&names))]);
+    asking_bar("Quit Weft bar", palette::BLUE_BORDER)
+        .child(headed(word("desktop.quit.title"), running))
+        .child(note(word(what), palette::MUTED))
+        .child(bar_acts(vec![
+            button("btn Close", word("act.close"), BarAct::Cancel, Tone::Plain, Size::Sheet),
+            button(
+                "btn Stop agents and quit",
+                word("desktop.quit.stop"),
+                BarAct::StopAgentsAndQuit,
+                Tone::Danger,
+                Size::Sheet,
+            ),
+            button(
+                "btn Leave running and quit",
+                word("desktop.quit.leave"),
+                BarAct::LeaveRunningAndQuit,
+                Tone::Primary,
+                Size::Sheet,
+            ),
+        ]))
+}
+
+/// A bar's title, and what it is about beside it.
+fn headed(said: &str, about: String) -> Element {
     div()
-        .layer("Quit Weft bar")
-        .self_stretch()
+        .layer("dialog head")
         .flex_row()
-        .gap(12)
-        .pad(12, 20)
+        .gap(8)
         .items_center()
-        .bg(palette::SURFACE_ALT)
-        .style("border-top", format!("2px solid {}", palette::BLUE_BORDER))
-        .child(
-            div()
-                .flex_1()
-                .flex_col()
-                .gap(2)
-                .child(div().font_weight(600).font_size(14).text(word("desktop.quit.title")))
-                .child(div().font_size(12).color(palette::MUTED).text(word("desktop.quit.what"))),
-        )
-        .child(button("btn Cancel", word("act.cancel"), BarAct::Cancel, Tone::Quiet, Size::Bar))
-        .child(button(
-            "btn Stop agents and quit",
-            word("desktop.quit.stop"),
-            BarAct::StopAgentsAndQuit,
-            Tone::Warn,
-            Size::Bar,
-        ))
-        .child(button(
-            "btn Leave running and quit",
-            word("desktop.quit.leave"),
-            BarAct::LeaveRunningAndQuit,
-            Tone::Primary,
-            Size::Bar,
-        ))
+        .child(title(said))
+        .child(div().font_size(13).color(palette::MUTED).text(about))
+}
+
+/// Ending an agent: what stays, and what stops with it.
+fn render_end_bar(project: &std::path::Path, pane: u32, s: &Session) -> Element {
+    let works = (s.turn == Some(true)).then(|| note(word("desktop.end.works"), palette::AMBER));
+    let end = BarAct::EndAgent { project: project.to_path_buf(), pane };
+    asking_bar("End agent bar", palette::AMBER)
+        .child(title(fill("desktop.end.title", &[("harness", &s.harness)])))
+        .child(note(word("desktop.end.what"), palette::MUTED))
+        .children(works)
+        .child(bar_acts(vec![
+            button("btn Close", word("act.close"), BarAct::Cancel, Tone::Plain, Size::Sheet),
+            button("btn End", word("desktop.end.yes"), end, Tone::Warn, Size::Sheet),
+        ]))
 }
 
 fn render_allow_device_bar(

@@ -39,6 +39,9 @@ pub trait Outside: Send + Sync {
     ) -> std::io::Result<Output>;
     /// Run a program with `input` on its stdin, to its end.
     fn run_input(&self, program: &str, args: &[&str], input: &[u8]) -> std::io::Result<Output>;
+    /// Whether the person is signed in to it, by its own answer; none when it
+    /// does not say.
+    fn signed_in(&self, h: &crate::harness::Harness) -> Option<bool>;
     /// Whether a harness's program is on this machine: on `PATH`, or where
     /// the person said it is (an absolute path).
     fn on_path(&self, program: &str) -> bool;
@@ -149,6 +152,10 @@ impl Outside for Machine {
         written.map(|_| out)
     }
 
+    fn signed_in(&self, h: &crate::harness::Harness) -> Option<bool> {
+        crate::agent::signed_in(h)
+    }
+
     fn on_path(&self, program: &str) -> bool {
         if program.contains('/') {
             return runnable(Path::new(program));
@@ -239,6 +246,8 @@ pub struct Fixed {
     installs: Vec<(std::path::PathBuf, String)>,
     /// Calls that change what a program answers after them (`becomes`).
     changes: Vec<Change>,
+    /// The programs nobody is signed in to, when this world says it.
+    signed_out: Option<Arc<std::sync::Mutex<Vec<String>>>>,
     /// Every call made in this world, as `program word word…`.
     calls: Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -268,6 +277,7 @@ impl Default for Fixed {
             service: None,
             installs: Vec::new(),
             changes: Vec::new(),
+            signed_out: None,
             calls: Arc::default(),
         }
     }
@@ -322,6 +332,12 @@ impl Fixed {
     /// `program` exists and every call to it fails: installed, and nothing more.
     pub fn exists(mut self, program: &str) -> Self {
         self.programs.entry(program.to_string()).or_default();
+        self
+    }
+
+    /// Nobody is signed in to these, until they are taken out of `out`.
+    pub fn with_signed_out(mut self, out: Arc<std::sync::Mutex<Vec<String>>>) -> Self {
+        self.signed_out = Some(out);
         self
     }
 
@@ -427,6 +443,11 @@ impl Outside for Fixed {
 
     fn run_input(&self, program: &str, args: &[&str], _input: &[u8]) -> std::io::Result<Output> {
         self.run(program, args, None, ANSWERS_WITHIN)
+    }
+
+    fn signed_in(&self, h: &crate::harness::Harness) -> Option<bool> {
+        let out = self.signed_out.as_ref()?.lock().expect("signed out");
+        Some(!out.contains(&h.program))
     }
 
     fn on_path(&self, program: &str) -> bool {

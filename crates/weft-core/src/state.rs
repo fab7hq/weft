@@ -70,8 +70,6 @@ pub struct WeftSettings {
     #[serde(default = "default_true")]
     pub sidebar_open: bool,
     #[serde(default)]
-    pub default_view: PaneViewMode,
-    #[serde(default)]
     pub window_bounds: Option<WindowBounds>,
     /// Settings shows every section's expert controls in place.
     #[serde(default)]
@@ -80,22 +78,8 @@ pub struct WeftSettings {
 
 impl Default for WeftSettings {
     fn default() -> Self {
-        Self {
-            start_at_login: false,
-            sidebar_open: true,
-            default_view: PaneViewMode::Terminal,
-            window_bounds: None,
-            advanced: false,
-        }
+        Self { start_at_login: false, sidebar_open: true, window_bounds: None, advanced: false }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PaneViewMode {
-    #[default]
-    Terminal,
-    Conversation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -149,8 +133,6 @@ pub struct SavedTabGroup {
 pub struct SavedPaneTab {
     pub project: PathBuf,
     pub pane: u32,
-    #[serde(default)]
-    pub view: PaneViewMode,
 }
 
 /// Read `WeftState` from JSON text; empty or unreadable text starts fresh.
@@ -250,7 +232,6 @@ mod tests {
             settings: WeftSettings {
                 start_at_login: true,
                 sidebar_open: false,
-                default_view: PaneViewMode::Conversation,
                 window_bounds: Some(WindowBounds {
                     x: 120.0,
                     y: 80.0,
@@ -267,32 +248,19 @@ mod tests {
                 groups: vec![
                     SavedTabGroup {
                         active_tab: 0,
-                        tabs: vec![SavedPaneTab {
-                            project: PathBuf::from("/work/alpha"),
-                            pane: 1,
-                            view: PaneViewMode::Terminal,
-                        }],
+                        tabs: vec![SavedPaneTab { project: PathBuf::from("/work/alpha"), pane: 1 }],
                     },
                     SavedTabGroup {
                         active_tab: 0,
-                        tabs: vec![SavedPaneTab {
-                            project: PathBuf::from("/work/alpha"),
-                            pane: 2,
-                            view: PaneViewMode::Conversation,
-                        }],
+                        tabs: vec![SavedPaneTab { project: PathBuf::from("/work/alpha"), pane: 2 }],
                     },
                 ],
-                hidden: vec![SavedPaneTab {
-                    project: PathBuf::from("/work/alpha"),
-                    pane: 3,
-                    view: PaneViewMode::Terminal,
-                }],
+                hidden: vec![SavedPaneTab { project: PathBuf::from("/work/alpha"), pane: 3 }],
             },
         };
 
         let encoded = write(&state);
         assert!(encoded.contains("\"two_columns\""), "snake_case layout in state.json");
-        assert!(encoded.contains("\"conversation\""), "snake_case view mode in state.json");
         let decoded = read(&encoded);
         assert_eq!(decoded, state);
     }

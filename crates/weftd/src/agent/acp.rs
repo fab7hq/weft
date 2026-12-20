@@ -239,6 +239,12 @@ fn end(message: &Value) -> End {
     }
 }
 
+/// Its first answer says who is signed in, with no session opened.
+pub fn asks_account() -> Vec<Value> {
+    let params = json!({"protocolVersion": 1, "clientCapabilities": {}});
+    vec![json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params})]
+}
+
 /// The protocol's own error for it, or the provider's status beside another.
 fn signed_out(message: &Value) -> Vec<Event> {
     const AUTH_REQUIRED: i64 = -32000;

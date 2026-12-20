@@ -6,10 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use weft_core::conversation::{Item, Kind};
-use weft_core::session::Session;
-use weft_core::sessions::State;
-use weft_core::state::{PaneViewMode, SavedPaneTab, SavedPanesLayout, SavedTabGroup, SplitLayout};
-use weft_core::turns::{self, Turn};
+use weft_core::session::{Mark, Session};
+use weft_core::state::{SavedPaneTab, SavedPanesLayout, SavedTabGroup, SplitLayout};
 use weft_core::words;
 
 use crate::action::{Focus, PaneAct};
@@ -410,8 +408,8 @@ fn tab_label(
     let team = client.and_then(|c| crate::team::pane_of(&c.weaves, tab.pane));
     match resolve_tab_info(props.clients, tab) {
         Some(i) => {
-            let state = if i.running { State::Running } else { State::Ended };
-            let shape = crate::tree_view::status_shape(state, turns::needs_you(i.turn, i.asked));
+            let stands = client.and_then(|c| c.stands(tab.pane));
+            let shape = crate::tree_view::shape(stands.map_or(Mark::Ended, |(mark, _)| mark));
             let name = match team {
                 Some((team, agent)) => format!("{team} · {agent}"),
                 None => format!("{} · {}", i.project, i.harness),
@@ -421,18 +419,16 @@ fn tab_label(
         // An agent no longer known here has ended, as far as Weft can tell.
         None => {
             let proj = ProjectClient::name_of(&tab.project);
-            let shape = crate::tree_view::status_shape(State::Ended, false);
+            let shape = crate::tree_view::shape(Mark::Ended);
             (proj, Some(shape), false)
         }
     }
 }
 
-/// The focused pane's own controls: its agent's terminal, or for one in a
-/// terminal of its own the view switch, then the layout button.
+/// The active pane's own controls: its agent's terminal, then the layout button.
 fn render_view_controls(
     props: &PanesProps,
     g_idx: usize,
-    active_idx: usize,
     tab: Option<&SavedPaneTab>,
 ) -> Vec<Element> {
     let layout_btn = div()
@@ -452,38 +448,10 @@ fn render_view_controls(
     if let Some((client, s)) = tab.and_then(|t| agent_of(props, t)) {
         return vec![terminal_button(&client.root, s, client.is_connected()), layout_btn];
     }
-    let view = tab.map(|t| t.view).unwrap_or(PaneViewMode::Terminal);
-    let seg = |selected: bool, layer: &str, mode: PaneViewMode, word: &str| {
-        let mut el = div()
-            .layer(if selected { format!("{layer} selected") } else { layer.to_string() })
-            .on_click(PaneAct::SetView { group: g_idx, tab: active_idx, view: mode })
-            .pad(4, 12)
-            .font_size(12)
-            .text(word.to_string());
-        if selected {
-            el = el.bg(palette::SELECTED_BG).color(palette::BLUE_BORDER).font_weight(600)
-        } else {
-            el = el.bg(palette::SURFACE).color(palette::MUTED)
-        }
-        el
-    };
-    let term = view == PaneViewMode::Terminal;
-    let mut first =
-        seg(term, "seg Terminal", PaneViewMode::Terminal, words::word("web.view.terminal"));
-    let second = seg(
-        !term,
-        "seg Conversation",
-        PaneViewMode::Conversation,
-        words::word("web.view.conversation"),
-    );
-    first = first.border_right(if term { palette::BLUE_BORDER } else { palette::LINE });
-    let switch =
-        div().layer("view switch").flex_row().border(palette::LINE).child(first).child(second);
-    vec![switch, layout_btn]
+    vec![layout_btn]
 }
 
-/// Split, one bar above the panes carries the view switch and the layout
-/// button once, for the focused pane.
+/// Split, one bar above the panes names the active one and has its controls.
 fn render_split_toolbar(props: &PanesProps, g_idx: usize, group: &SavedTabGroup) -> Element {
     let active_idx = group.active_tab.min(group.tabs.len().saturating_sub(1));
     let tab = group.tabs.get(active_idx);
@@ -499,7 +467,7 @@ fn render_split_toolbar(props: &PanesProps, g_idx: usize, group: &SavedTabGroup)
         .child(span(words::fill("panes.n", &[("n", &props.panes.groups.len().to_string())])));
     if let Some(f) = focused {
         info = info
-            .child(span(words::word("panes.focused")))
+            .child(span(words::word("panes.active")))
             .child(span(f).color(palette::BLUE_BORDER).font_weight(600));
     }
     div()
@@ -519,7 +487,7 @@ fn render_split_toolbar(props: &PanesProps, g_idx: usize, group: &SavedTabGroup)
                 .flex_row()
                 .gap(8)
                 .items_center()
-                .children(render_view_controls(props, g_idx, active_idx, tab)),
+                .children(render_view_controls(props, g_idx, tab)),
         )
 }
 
@@ -620,18 +588,17 @@ fn render_pane_group(
                 .pad(0, 12)
                 .items_center()
                 .border_left(palette::LINE)
-                .children(render_view_controls(props, g_idx, active_idx, active_tab)),
+                .children(render_view_controls(props, g_idx, active_tab)),
         );
     }
 
     let body = if let Some(tab) = active_tab {
-        match tab.view {
-            PaneViewMode::Terminal if agent_of(props, tab).is_none() => {
-                render_terminal_viewport(props, g_idx, tab, split)
-            }
-            _ => {
+        match agent_of(props, tab) {
+            None => render_terminal_viewport(props, g_idx, tab, split),
+            Some(agent) => {
                 let width = pane_width(props, props.panes.groups.len());
-                with_file(props, tab, render_conversation_viewport(props, g_idx, tab), width)
+                let said = render_conversation_viewport(props, g_idx, tab, agent);
+                with_file(props, tab, said, width)
             }
         }
     } else {
@@ -776,39 +743,87 @@ pub struct TabMenu {
     pub y: f32,
 }
 
-/// A tab's right-click menu, as a browser's: close it, the others, or those
-/// after it; one that would close nothing is left out. Each hides; the
-/// agents run on.
-pub fn render_tab_menu(m: &TabMenu, tabs: usize) -> Element {
+/// A tab's right-click menu: a new session of its app, the app's own review,
+/// its tabs, and its end. What would do nothing is left out. A tab closed
+/// hides; its agent runs on.
+pub fn render_tab_menu(m: &TabMenu, tabs: usize, client: &ProjectClient, pane: u32) -> Element {
     let (group, tab) = (m.group, m.tab);
-    let item = |layer: &str, word: &str, act: Option<PaneAct>| {
-        act.map(|act| {
-            div().layer(layer).on_click(act).self_stretch().pad(7, 14).text(words::word(word))
-        })
+    let agent = client.agent(pane);
+    let name = match (agent, client.view(pane)) {
+        (Some(s), _) => s.harness.clone(),
+        (_, Some(p)) => p.harness.clone(),
+        _ => String::new(),
     };
-    div()
+    let app = client.harnesses.find(&name);
+    let item = |layer: &str, said: String, act: Option<crate::action::Action>| {
+        act.map(|act| div().layer(layer).on_click(act).self_stretch().pad(7, 14).text(said))
+    };
+    let called = |key: &str, name: &str| words::fill(key, &[("harness", name)]);
+    let project = || client.root.clone();
+
+    let new = crate::action::TreeAct::StartAgent { project: project(), harness: name.clone() };
+    let runs = agent.filter(|s| s.here() && client.is_connected());
+    let review = runs
+        .filter(|s| s.runs == weft_core::session::Runs::Headless)
+        .and(app)
+        .and_then(|h| Some((h.title.clone(), h.headless.as_ref()?.review.clone()?)));
+    let title = review.as_ref().map(|(title, _)| called("tab.review", title)).unwrap_or_default();
+    let first = [
+        item("tab menu New session", called("tab.new_session", &name), app.map(|_| new.into())),
+        item(
+            "tab menu Review",
+            title,
+            review.map(|(_, types)| PaneAct::OwnReview { group, tab, types }.into()),
+        ),
+    ];
+    let word = |key: &str| words::word(key).to_string();
+    let layout = [
+        item("tab menu Close", word("tab.close"), Some(PaneAct::CloseTab { group, tab }.into())),
+        item(
+            "tab menu Close other tabs",
+            word("tab.close_others"),
+            (tabs > 1).then(|| PaneAct::CloseOtherTabs { group, tab }.into()),
+        ),
+        item(
+            "tab menu Close tabs to the right",
+            word("tab.close_right"),
+            (tab + 1 < tabs).then(|| PaneAct::CloseTabsRight { group, tab }.into()),
+        ),
+    ];
+    let end = item(
+        "tab menu End",
+        called("tab.end", &name),
+        runs.map(|_| PaneAct::AskEnd { project: project(), pane }.into()),
+    );
+    let mut menu = div()
         .layer("tab menu")
         .style("position", "absolute")
         .style("left", format!("{:.0}px", m.x))
         .style("top", format!("{:.0}px", m.y))
-        .w(220)
+        .w(240)
         .pad(6, 0)
         .flex_col()
         .bg(palette::SURFACE)
         .border(palette::LINE)
         .panel_corners()
-        .font_size(13)
-        .children(item("tab menu Close", "tab.close", Some(PaneAct::CloseTab { group, tab })))
-        .children(item(
-            "tab menu Close other tabs",
-            "tab.close_others",
-            (tabs > 1).then_some(PaneAct::CloseOtherTabs { group, tab }),
-        ))
-        .children(item(
-            "tab menu Close tabs to the right",
-            "tab.close_right",
-            (tab + 1 < tabs).then_some(PaneAct::CloseTabsRight { group, tab }),
-        ))
+        .font_size(13);
+    let groups = [first.into_iter().flatten().collect(), layout.into_iter().flatten().collect()];
+    for rows in groups.into_iter().chain([end.into_iter().collect::<Vec<_>>()]) {
+        if rows.is_empty() {
+            continue;
+        }
+        if !menu.children.is_empty() {
+            menu = menu.child(
+                div()
+                    .self_stretch()
+                    .h(9)
+                    .pad(4, 4)
+                    .child(div().self_stretch().flex_1().bg(palette::LINE)),
+            );
+        }
+        menu = menu.children(rows);
+    }
+    menu
 }
 
 /// How wide a pane is: the panes side by side share the width evenly.
@@ -948,7 +963,7 @@ fn kept_of(props: &PanesProps, client: &ProjectClient, s: &Session) -> Vec<(i64,
             e.of.as_ref().is_some_and(|of| s.unit.as_deref() == Some(of.unit.as_str()))
         });
     let evals = evals.enumerate().filter_map(|(n, e)| {
-        let (at, found) = (turns::millis(e.completed_at.as_deref()?)?, e.found()?);
+        let (at, found) = (weft_core::turns::millis(e.completed_at.as_deref()?)?, e.found()?);
         let clock = crate::tree_view::clock(at, client.zone);
         let said = format!("{} {} · {clock} · {found} ›", words::word("evline.eval"), n + 1);
         let open =
@@ -992,25 +1007,17 @@ fn person(text: &str, beside: &str) -> Element {
         .child(div().font_size(14).style("line-height", "21px").text(text))
 }
 
-fn render_conversation_viewport(props: &PanesProps, g_idx: usize, tab: &SavedPaneTab) -> Element {
-    let info = resolve_tab_info(props.clients, tab);
-    let harness = info.as_ref().map(|i| i.harness.clone()).unwrap_or_default();
-    let agent = agent_of(props, tab);
-    // An agent with no terminal asks in its conversation, not in a line of it.
-    let needs_you =
-        agent.is_none() && info.as_ref().is_some_and(|i| turns::needs_you(i.turn, i.asked));
-    let client = props.clients.iter().find(|c| c.root == tab.project);
-    let zone = client.map_or(0, |c| c.zone);
-
+fn render_conversation_viewport(
+    props: &PanesProps,
+    g_idx: usize,
+    tab: &SavedPaneTab,
+    (client, s): (&ProjectClient, &Session),
+) -> Element {
+    let zone = client.zone;
+    let harness = &s.harness;
     let has_items = props.conversations.contains_key(&(tab.project.clone(), tab.pane));
-    let supports_conversation = has_items
-        || props
-            .clients
-            .iter()
-            .find(|c| c.root == tab.project)
-            .and_then(|c| c.harnesses.find(&harness))
-            .map(|h| h.conversation.is_some())
-            .unwrap_or(true);
+    let supports_conversation =
+        has_items || client.harnesses.find(harness).is_none_or(|h| h.conversation.is_some());
 
     // The blocks are the scroll's own children, so one that was at the top
     // stays there when an older page goes in above it.
@@ -1023,56 +1030,38 @@ fn render_conversation_viewport(props: &PanesProps, g_idx: usize, tab: &SavedPan
                 .self_stretch()
                 .font_size(14)
                 .color(palette::MUTED)
-                .text(words::say("web.conversation.unreadable", &harness)),
+                .text(words::say("web.conversation.unreadable", harness)),
         );
     } else if let Some(items) = props.conversations.get(&(tab.project.clone(), tab.pane)) {
         // The page before, while it is read or when it could not be.
         let older = crate::daemon::Then::Older { pane: tab.pane };
-        chat_col.extend(client.and_then(|c| reading(c, older)));
+        chat_col.extend(reading(client, older));
         chat_col.extend(conversation_blocks(
             items,
-            &harness,
+            harness,
             (&tab.project, tab.pane),
             props.files,
             props.unfolded_steps,
-            (needs_you, zone),
-            agent.map(|(client, s)| kept_of(props, client, s)).unwrap_or_default(),
+            (s.turn == Some(true) && client.lost.is_none(), zone),
+            kept_of(props, client, s),
         ));
     }
-    if let Some((client, s)) = agent {
-        let view = client.view(tab.pane);
-        let landed = view.into_iter().flat_map(|v| &v.landed);
-        chat_col.extend(landed.map(|m| person(&m.text, &crate::tree_view::clock(m.at, zone))));
-        let sending = words::word("session.sending");
-        chat_col.extend(s.sending.iter().map(|m| person(&m.text, sending)));
-        chat_col.extend(render_stopped(s, zone));
-        let answering =
-            props.talks.get(&(tab.project.clone(), tab.pane)).and_then(|t| t.answering.as_ref());
-        chat_col.extend(answering.and_then(|a| {
-            let focus =
-                if props.panes.focused_group == g_idx { props.focus } else { Focus::Terminal };
-            render_request(&tab.project, &client.name, s, a, focus)
-        }));
-    }
+    let landed = client.view(tab.pane).into_iter().flat_map(|v| &v.landed);
+    chat_col.extend(landed.map(|m| person(&m.text, &crate::tree_view::clock(m.at, zone))));
+    let sending = words::word("session.sending");
+    chat_col.extend(s.sending.iter().map(|m| person(&m.text, sending)));
+    chat_col.extend(render_stopped(s, zone));
+    let answering =
+        props.talks.get(&(tab.project.clone(), tab.pane)).and_then(|t| t.answering.as_ref());
+    chat_col.extend(answering.and_then(|a| {
+        let focus = if props.panes.focused_group == g_idx { props.focus } else { Focus::Terminal };
+        render_request(&tab.project, &client.name, s, a, focus)
+    }));
 
     // Nothing read yet: lines that breathe while it comes, or why it could not be.
     if supports_conversation && !has_items {
         let then = crate::daemon::Then::Conversation { pane: tab.pane };
-        chat_col.extend(client.and_then(|c| reading(c, then)));
-    }
-
-    if needs_you {
-        chat_col.push(
-            div()
-                .layer("waiting line")
-                .self_stretch()
-                .pad(8, 14)
-                .bg(palette::AMBER_BG)
-                .border(palette::AMBER_BORDER)
-                .font_size(12)
-                .color(palette::AMBER)
-                .text(words::word("web.waiting.for_you")),
-        );
+        chat_col.extend(reading(client, then));
     }
 
     scrolls(&tab.project, tab.pane, chat_col)
@@ -1148,12 +1137,11 @@ fn conversation_blocks(
     (project, pane): (&std::path::Path, u32),
     files: &crate::files::Files,
     unfolded_steps: &HashSet<(PathBuf, u32, usize)>,
-    (waiting, zone): (bool, i64),
+    (works, zone): (bool, i64),
     kept: Vec<(i64, Element)>,
 ) -> Vec<Element> {
     let mut kept = kept.into_iter().peekable();
-    // The last thing the agent said leads with its state: the square while it
-    // waits for you, the circle otherwise.
+    // The last thing an agent that works said has the circle that says so.
     let mut chat_col = Vec::new();
     let last_agent = items.iter().rposition(|it| it.kind == Kind::Agent);
     // Map call IDs to settled outcomes
@@ -1195,10 +1183,9 @@ fn conversation_blocks(
                 let text = items[i].text.as_deref().unwrap_or("");
                 let clock =
                     items[i].at.map_or_else(String::new, |at| crate::tree_view::clock(at, zone));
-                let (shape, colour) = if waiting && last_agent == Some(i) {
-                    ("■", palette::AMBER)
-                } else {
-                    ("●", palette::TEAL)
+                let (name, colour) = match works && last_agent == Some(i) {
+                    true => (format!("● {harness}"), palette::TEAL),
+                    false => (harness.to_string(), palette::TEXT),
                 };
                 chat_col.push(
                     div()
@@ -1217,11 +1204,7 @@ fn conversation_blocks(
                                 .items_baseline()
                                 .font_mono()
                                 .font_size(11)
-                                .child(
-                                    span(format!("{shape} {harness}"))
-                                        .font_weight(600)
-                                        .color(colour),
-                                )
+                                .child(span(name).font_weight(600).color(colour))
                                 .child(span(clock).color(palette::DIM)),
                         )
                         .child(crate::markdown_view::message(text))
@@ -1488,22 +1471,16 @@ pub(crate) fn file_list(found: &[&str], chosen: usize) -> Element {
 struct TabInfo {
     project: String,
     harness: String,
-    turn: Option<Turn>,
-    /// Its turn ended with a reply asking the person.
-    asked: bool,
     turbo: bool,
     running: bool,
 }
 
 fn resolve_tab_info(clients: &[ProjectClient], tab: &SavedPaneTab) -> Option<TabInfo> {
     let client = clients.iter().find(|c| c.root == tab.project)?;
-    let asked = client.sessions.iter().any(|s| s.pane == Some(tab.pane) && s.asked);
     if let Some(p) = client.view(tab.pane) {
         return Some(TabInfo {
             project: client.name.clone(),
             harness: p.harness.clone(),
-            turn: p.turn,
-            asked,
             turbo: p.turbo,
             running: p.running,
         });
@@ -1512,8 +1489,6 @@ fn resolve_tab_info(clients: &[ProjectClient], tab: &SavedPaneTab) -> Option<Tab
     Some(TabInfo {
         project: client.name.clone(),
         harness: s.harness.clone(),
-        turn: s.turn,
-        asked,
         turbo: client.turbo,
         running: s.state == weft_core::sessions::State::Running,
     })

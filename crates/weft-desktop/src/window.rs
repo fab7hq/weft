@@ -2656,12 +2656,14 @@ mod tests {
                 let mut panes = Vec::new();
                 for n in 0..2u32 {
                     let pane = 200 + n;
-                    app.clients[0].panes.push(PaneView::new(pane, "claude".into(), "sh".into()));
-                    app.ensure_tab_in_active_pane(SavedPaneTab {
-                        project: root.clone(),
+                    let mut shown = PaneView::new(pane, "claude".into(), "sh".into());
+                    shown.session = Some(weft_core::session::Session {
                         pane,
-                        view: weft_core::state::PaneViewMode::Conversation,
+                        harness: "claude".into(),
+                        ..Default::default()
                     });
+                    app.clients[0].panes.push(shown);
+                    app.ensure_tab_in_active_pane(SavedPaneTab { project: root.clone(), pane });
                     let items = (0..40)
                         .map(|i| weft_core::conversation::Item {
                             command: None,
@@ -2763,11 +2765,7 @@ mod tests {
                     let pane = 100 + n;
                     let harness = format!("agent-{n:02}");
                     app.clients[0].panes.push(PaneView::new(pane, harness, "sh".into()));
-                    app.ensure_tab_in_active_pane(SavedPaneTab {
-                        project: root.clone(),
-                        pane,
-                        view: Default::default(),
-                    });
+                    app.ensure_tab_in_active_pane(SavedPaneTab { project: root.clone(), pane });
                 }
                 g.dirty = true;
                 let strip = g.app.render().find_layer("tabs").expect("the tabs").clone();
@@ -2922,10 +2920,10 @@ mod tests {
         });
     }
 
-    /// Settings take the pane's whole width, and the Rules preview keeps
-    /// its picks, its count and Show inside its box.
+    /// Settings has the window: its sections and the one shown stand in the
+    /// middle of it, and both fit a small one.
     #[test]
-    fn settings_fill_the_pane() {
+    fn settings_stand_in_the_middle_of_the_window() {
         use crate::action::SettingsTab;
         use crate::app::ActiveSheet;
         windowed(|cx| {
@@ -2936,20 +2934,21 @@ mod tests {
                 g.app.active_sheet = Some(ActiveSheet::Settings { tab: SettingsTab::Eval });
                 g.dirty = true;
             }
-            // A wide window: the section takes the whole pane, less its padding.
-            cx.simulate_resize(size(px(1600.0), px(900.0)));
-            for _ in 0..2 {
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
+            for wide in [1600.0, 960.0] {
+                cx.simulate_resize(size(px(wide), px(900.0)));
+                for _ in 0..2 {
+                    cx.update(|window, _| window.refresh());
+                    cx.run_until_parked();
+                }
+                let at = |cx: &mut VisualTestContext, name: &'static str| {
+                    cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} was not drawn"))
+                };
+                let list = at(cx, "settings sections");
+                let section = at(cx, "settings section Eval");
+                assert_eq!((list.size.width, section.size.width), (px(210.0), px(600.0)));
+                let (left, right) = (list.left(), px(wide) - section.right());
+                assert!((left - right).abs() <= px(1.0), "{left} and {right} beside them");
             }
-            let at = |cx: &mut VisualTestContext, name: &'static str| {
-                cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} was not drawn"))
-            };
-            let (body, section) = (at(cx, "sheet body"), at(cx, "settings section Eval"));
-            assert!(
-                section.size.width >= body.size.width - px(49.0),
-                "{section:?} takes {body:?}'s width"
-            );
         });
     }
 

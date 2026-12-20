@@ -7,7 +7,6 @@ use weft_core::harness::Harnesses;
 use weft_core::session::Mark;
 use weft_core::sessions::State;
 use weft_core::tree::{self, Agent, Project};
-use weft_core::turns;
 use weft_core::words;
 use weft_core::work::Status;
 
@@ -47,7 +46,6 @@ pub struct TreeProps<'a> {
     pub search_query: &'a str,
     /// The search field has the keyboard.
     pub searching: bool,
-    pub plus_popover_project: Option<&'a Path>,
     pub harnesses: &'a Harnesses,
     pub turbo: bool,
     pub clients: &'a [crate::daemon::ProjectClient],
@@ -214,86 +212,6 @@ pub fn render_tree(props: &TreeProps) -> Element {
     tree_el
 }
 
-/// The `+` popover: a new agent of each harness in this project, in one click.
-/// A harness that is not ready (`not_ready` says why, as a words key) is
-/// listed greyed, with why, and starts nothing.
-pub fn render_plus_popover(
-    root: &Path,
-    harnesses: &Harnesses,
-    turbo: bool,
-    not_ready: &dyn Fn(&str) -> Option<&'static str>,
-) -> Element {
-    let project_name = crate::daemon::ProjectClient::name_of(root);
-    let mut pop = div()
-        .layer("plus popover")
-        .style("position", "absolute")
-        .style("top", "84px")
-        .style("left", "190px")
-        .w(210)
-        .flex_col()
-        .bg(palette::SURFACE_ALT)
-        .border(palette::BLUE_BORDER)
-        .panel_corners()
-        .child(
-            div()
-                .pad(6, 12)
-                .border_bottom(palette::LINE)
-                .font_mono()
-                .font_size(10)
-                .font_weight(600)
-                .color(palette::DIM)
-                .text(
-                    words::fill("desktop.plus.title", &[("project", &project_name)]).to_uppercase(),
-                ),
-        );
-
-    // The first harness that can start is the one put forward.
-    let first = harnesses.0.iter().position(|h| not_ready(h.name.as_str()).is_none());
-    for (idx, h) in harnesses.0.iter().enumerate() {
-        let mut row = div()
-            .layer(format!("plus harness {}", h.name))
-            .flex_row()
-            .pad(8, 12)
-            .items_center()
-            .justify_between();
-        if let Some(why) = not_ready(h.name.as_str()) {
-            pop = pop.child(
-                row.child(div().font_size(13).color(palette::DIM).text(h.title.clone())).child(
-                    div()
-                        .layer("plus harness not ready")
-                        .font_size(11)
-                        .color(palette::DIM)
-                        .text(words::word(why)),
-                ),
-            );
-            continue;
-        }
-        row = row
-            .on_click(TreeAct::StartAgent { project: root.to_path_buf(), harness: h.name.clone() });
-        if Some(idx) == first {
-            row = row
-                .style("position", "relative")
-                .bg(palette::SELECTED_BG)
-                .child(edge_bar("left", 2, palette::BLUE_BORDER))
-                .child(
-                    div()
-                        .font_size(13)
-                        .color(palette::BLUE_BORDER)
-                        .font_weight(600)
-                        .text(h.title.clone()),
-                );
-        } else {
-            row = row.child(div().font_size(13).text(h.title.clone()));
-        }
-        if turbo {
-            row = row.child(div().font_size(12).color(palette::AMBER).text("⚡"));
-        }
-        pop = pop.child(row);
-    }
-
-    pop
-}
-
 /// The search field at the top of the sidebar, saying `placeholder` while empty.
 pub(crate) fn search_box(query: &str, searching: bool, placeholder: &str) -> Element {
     let active = !query.trim().is_empty() || searching;
@@ -429,7 +347,7 @@ fn render_project_row(root: &Path, proj: &Project, selected: bool) -> Element {
             .layer(format!("plus {}", proj.name))
             .role("button")
             .aria_label(words::fill("web.start.in", &[("project", &proj.name)]))
-            .on_click(TreeAct::TogglePlus(root.to_path_buf()))
+            .on_click(TreeAct::NewAgent(root.to_path_buf()))
             .flex_row()
             .pad(2, 7)
             .bg(palette::SURFACE)
@@ -551,7 +469,8 @@ fn team_row(
     let front =
         props.front.filter(|(p, _)| *p == root).is_some_and(|(_, p)| of_team(view, team, p));
     let open = props.team.project == Some(root) && props.team.weave == Some(team.name.as_str());
-    render_team_row(root, view, team, front || open)
+    let lost = props.clients.iter().any(|c| c.root == root && c.lost.is_some());
+    render_team_row(root, view, team, (front || open, lost))
 }
 
 /// A team's row: ● working or testing, ■ waiting for the person (its lead
@@ -562,10 +481,12 @@ fn render_team_row(
     project: &Path,
     view: &serde_json::Value,
     team: &crate::team::Team,
-    selected: bool,
+    (selected, lost): (bool, bool),
 ) -> Element {
     use crate::team::Standing;
+    let stopped = team.draft || team.standing == Standing::Stopped;
     let (shape, colour) = match team.standing {
+        _ if lost && !stopped => shape(Mark::Unknown),
         Standing::Working => ("●", palette::TEAL),
         Standing::WaitsForYou | Standing::Held => ("■", palette::AMBER),
         Standing::Stopping => ("◌", palette::MUTED),
@@ -575,6 +496,7 @@ fn render_team_row(
     let trial = view["trial"] == true;
     let coaching = view["coach"]["round"] == true;
     let (said, said_colour) = match (team.needs, team.running) {
+        _ if lost && !stopped => (words::word("session.unknown").to_string(), palette::DIM),
         _ if team.draft && !trial => (words::word("team.draft").to_string(), palette::DIM),
         _ if trial => (words::word("team.testing").to_string(), palette::DIM),
         _ if team.review > 0 => (format!("■ {}", team.review), palette::AMBER),
@@ -620,16 +542,6 @@ fn in_team(views: &[serde_json::Value], a: &Agent) -> bool {
     a.pane.is_some_and(|p| crate::team::pane_of(views, p).is_some())
 }
 
-/// The status an agent's row leads with: a circle while it runs, a square
-/// while it needs you, a hollow square once it has ended.
-pub fn status_shape(state: State, needs_you: bool) -> (&'static str, &'static str) {
-    shape(match (state, needs_you) {
-        (State::Running, true) => Mark::Needs,
-        (State::Running, _) => Mark::Works,
-        _ => Mark::Ended,
-    })
-}
-
 /// The shape a session's state is shown by, and its colour.
 pub fn shape(mark: Mark) -> (&'static str, &'static str) {
     match mark {
@@ -665,27 +577,28 @@ fn agent_row(
         Some(t) => format!("row agent {} {t}", a.harness),
         None => format!("row agent {}", a.harness),
     };
-    let session = client.and_then(|c| c.agent(a.pane?));
+    let held = client.and_then(|c| {
+        let pane = a.pane.filter(|p| a.state == State::Running || c.agent(*p).is_some())?;
+        c.stands(pane)
+    });
     let time = match a.at {
         at if at > 0 => weft_core::sessions::day_time(at, now_millis(), zone),
         _ => String::new(),
     };
-    let ((mark, colour), stands) = match session {
-        Some(s) => {
-            let (mark, said) = s.stands();
-            (shape(mark), said)
-        }
-        None => {
-            let needs = turns::needs_you(a.turn, a.asked);
-            let said = match a.state {
-                State::Running if needs => words::word("turn.waiting"),
-                State::Running => words::word("state.running"),
-                State::Ended => words::word("state.ended"),
-                _ => words::word("session.unknown"),
-            };
-            (status_shape(a.state, needs), said.to_string())
-        }
-    };
+    let lost = client.is_some_and(|c| c.lost.is_some());
+    let (mark, stands) = held.unwrap_or_else(|| {
+        let (mark, key) = match a.state {
+            State::Ended => (Mark::Ended, "state.ended"),
+            State::Running if lost => (Mark::Unknown, "session.unknown"),
+            State::Running if weft_core::turns::needs_you(a.turn, a.asked) => {
+                (Mark::Needs, "turn.waiting")
+            }
+            State::Running => (Mark::Works, "state.running"),
+            _ => (Mark::Unknown, "session.unknown"),
+        };
+        (mark, words::word(key).to_string())
+    });
+    let (mark, colour) = shape(mark);
     let running = a.state == State::Running;
     let name_colour = match (&a.title, running) {
         (None, _) => palette::DIM,
