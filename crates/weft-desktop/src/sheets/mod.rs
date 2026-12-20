@@ -17,6 +17,7 @@ mod seal;
 mod session;
 mod settings;
 mod team;
+mod team_work;
 mod unit;
 mod updates;
 mod work;
@@ -146,6 +147,9 @@ fn sheet_of(props: &SheetProps) -> Element {
         ActiveSheet::Settings { tab } => settings::render(props, *tab),
         ActiveSheet::ProjectSettings { project } => project::render(props, project),
         ActiveSheet::Team { project, weave } => team::render(props, project, weave),
+        ActiveSheet::TeamWork { project, weave, item } => {
+            team_work::render(props, project, weave, item)
+        }
         ActiveSheet::TeamSettings { project, weave } => {
             team::render_settings(props, project, weave)
         }

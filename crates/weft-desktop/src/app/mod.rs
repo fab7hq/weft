@@ -139,6 +139,12 @@ pub enum ActiveSheet {
         project: PathBuf,
         weave: String,
     },
+    /// One piece of a team's work.
+    TeamWork {
+        project: PathBuf,
+        weave: String,
+        item: String,
+    },
     /// A team's Settings.
     TeamSettings {
         project: PathBuf,
@@ -1185,17 +1191,6 @@ impl WeftDesktopApp {
                 self.take_conversation(root, pane, true, &v["conversation"]);
             }
             (Then::Review { unit }, answer) => self.read_for_eval_answered(root, &unit, answer),
-            // A rejected Seal opens its work, where what can follow is offered.
-            (Then::Working(w), Ok(v)) if w.doing == Doing::Sealing => {
-                if v["receipt"]["disposition"] == "rejected"
-                    && let Some(unit) = w.work
-                {
-                    self.dispatch(crate::action::TreeAct::SelectWork {
-                        project: root.to_path_buf(),
-                        unit,
-                    });
-                }
-            }
             // RingFrame's own refusal says it could not open the Eval; the
             // daemon's (already opening, no such harness) says itself.
             (Then::Working(w), Err(why)) => match w.doing {
@@ -1628,7 +1623,9 @@ impl WeftDesktopApp {
     fn tree_team(&self) -> crate::tree_view::TeamShown<'_> {
         match &self.active_sheet {
             Some(
-                ActiveSheet::Team { project, weave } | ActiveSheet::TeamSettings { project, weave },
+                ActiveSheet::Team { project, weave }
+                | ActiveSheet::TeamWork { project, weave, .. }
+                | ActiveSheet::TeamSettings { project, weave },
             ) => crate::tree_view::TeamShown { project: Some(project), weave: Some(weave) },
             // On its coach's screen, the coach's row is the one picked.
             Some(ActiveSheet::MakeTeam { project, change }) => {

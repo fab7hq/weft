@@ -255,11 +255,6 @@ impl WeftDesktopApp {
             }
             TreeAct::SelectWork { project, unit } => {
                 self.sheet_back.clear();
-                // Opened from a team's page, its Close goes back to it.
-                if let Some(shown @ ActiveSheet::Team { .. }) = self.active_sheet.take() {
-                    let name = self.sheet_name(&shown);
-                    self.sheet_back.push((shown, name));
-                }
                 self.active_sheet = Some(ActiveSheet::Unit { project, unit });
             }
             TreeAct::SelectAsk { project, unit } => {
@@ -308,6 +303,7 @@ impl WeftDesktopApp {
             let details = matches!(
                 shown,
                 ActiveSheet::Unit { .. }
+                    | ActiveSheet::TeamWork { .. }
                     | ActiveSheet::WorkDetail { .. }
                     | ActiveSheet::SealDetail { .. }
                     | ActiveSheet::SessionDetail { .. }
@@ -336,6 +332,10 @@ impl WeftDesktopApp {
                 .and_then(|r| r.seals.iter().find(|s| &s.id == seal))
                 .map(|s| words::fill("tree.seal", &[("n", &s.n.to_string())])),
             ActiveSheet::SessionDetail { session, .. } => Some(session.clone()),
+            ActiveSheet::TeamWork { project, weave, item } => {
+                let team = self.team_model(project, weave);
+                team.and_then(|t| t.work.into_iter().find(|w| w.item == *item)).map(|w| w.title)
+            }
             _ => None,
         };
         named.unwrap_or_else(|| words::word("web.detail.title").to_string())
@@ -540,23 +540,18 @@ impl WeftDesktopApp {
                     },
                     _ => None,
                 };
-                let root = self
-                    .client(&project)
-                    .and_then(|c| c.work.of_eval(&eval))
-                    .map(|u| u.root.clone());
-                let about =
-                    root.as_deref().map(|r| self.work_title(&project, r)).unwrap_or_default();
+                let about = self.sealed(&project, &eval).title;
                 let decision = weft_core::tree::decision(&disposition);
                 let about =
                     if about.is_empty() { decision } else { format!("{about} · {decision}") };
-                let working = Working { doing: Doing::Sealing, about, work: root };
+                let working = Working { doing: Doing::Sealing, about, work: None };
                 if let Some(c) = self.client_mut(&project)
                     && let Ok(id) = c.seal(&eval, &disposition, reason.as_deref(), answers)
                 {
                     c.owed_for(id, Then::Working(working));
                 }
+                // The Eval's page stays, and says what was decided.
                 self.bottom_bar = BottomBarState::None;
-                self.active_sheet = None;
                 if self.focus == Focus::SealWords {
                     self.focus = self.rest();
                 }
@@ -688,24 +683,9 @@ impl WeftDesktopApp {
             // Close is the screen it was opened from: the team's page it
             // came from, else the pane.
             SheetAct::Close => {
-                let details = matches!(
-                    self.active_sheet,
-                    Some(
-                        ActiveSheet::Unit { .. }
-                            | ActiveSheet::WorkDetail { .. }
-                            | ActiveSheet::EvalView { .. }
-                            | ActiveSheet::SealDetail { .. }
-                            | ActiveSheet::SessionDetail { .. }
-                    )
-                );
-                let team = match self.sheet_back.drain(..).next() {
-                    Some((team @ ActiveSheet::Team { .. }, _)) if details => Some(team),
-                    _ => None,
-                };
-                if team.is_none() {
-                    self.focus = self.rest();
-                }
-                self.active_sheet = team;
+                self.sheet_back.clear();
+                self.active_sheet = None;
+                self.focus = self.rest();
             }
             SheetAct::Undo { project, eval } => self.offer_undo(&project, eval),
             SheetAct::GitNote { project, on: true } => {

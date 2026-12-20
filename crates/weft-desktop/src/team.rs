@@ -211,6 +211,95 @@ pub struct Work {
     pub when: String,
     /// It waits for the person: an amber edge.
     pub review: bool,
+    /// It is over, as far as its agents go: it can be read.
+    pub over: bool,
+    /// When it started, with its day.
+    pub since: String,
+    pub given: Vec<Given>,
+}
+
+impl Work {
+    /// `2 of 5 steps done`.
+    pub fn steps_done(&self) -> String {
+        let done = self.given.iter().filter(|g| g.done).count().to_string();
+        fill("team.steps_done", &[("n", &done), ("of", &self.given.len().to_string())])
+    }
+}
+
+/// An agent a work was given to, or will be: what it was asked or said, and
+/// how that went, its tries in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Given {
+    pub agent: String,
+    pub text: String,
+    pub tone: Tone,
+    pub asides: Vec<String>,
+    /// Its pane, or the session it had.
+    pub pane: Option<u32>,
+    pub session: Option<String>,
+    pub done: bool,
+}
+
+/// One entry of a run's `assigned`, in words.
+fn given(g: &Value, now: i64, zone: i64) -> Given {
+    let first = |k: &str| {
+        let lines = g[k].as_str().unwrap_or_default().lines().map(str::trim);
+        lines.map(str::to_string).find(|l| !l.is_empty())
+    };
+    let (said, title) = (first("said"), first("title"));
+    let n = |k: &str| g[k].as_u64().unwrap_or(0).to_string();
+    let at = |v: &Value| v.as_i64().map(|t| weft_core::sessions::when(t, now, zone));
+    let failed: Vec<String> = list(&g["failed_at"]).filter_map(at).collect();
+    let after: Vec<&str> = list(&g["after"]).filter_map(Value::as_str).collect();
+    let (text, tone, aside) = match g["state"].as_str().unwrap_or_default() {
+        "working" => {
+            let asked = title.unwrap_or_else(|| word("team.working").into());
+            let since = at(&g["sent_at"]).map(|at| match g["try"].as_u64() {
+                Some(1) | None => fill("team.since", &[("at", &at)]),
+                _ => fill("team.try_since", &[("n", &n("try")), ("at", &at)]),
+            });
+            (format!("● {asked}"), Tone::Teal, since)
+        }
+        "failed" => {
+            let at = failed.last().map(String::as_str).unwrap_or_default();
+            let how = fill("team.failed_at", &[("n", &n("failed")), ("at", at)]);
+            let cause = first("cause").map(|c| format!(", {c}")).unwrap_or_default();
+            let text = said.or(title).unwrap_or_else(|| word("team.failed").into());
+            (text, Tone::Amber, Some(format!("{}{cause}", how.trim_end())))
+        }
+        "done" => {
+            let done = at(&g["reported_at"]).map(|at| fill("team.done_at", &[("at", &at)]));
+            (said.or(title).unwrap_or_else(|| word("team.done").into()), Tone::Plain, done)
+        }
+        "stopped" => {
+            let text = title.unwrap_or_else(|| word("team.stopped").into());
+            (text, Tone::Muted, Some(word("team.stopped").into()))
+        }
+        "queued" if after.is_empty() => (word("team.queued").into(), Tone::Faint, None),
+        _ => {
+            let text = match &after[..] {
+                [] => word("team.not_asked").to_string(),
+                [one] => fill("team.after_agent", &[("agent", one)]),
+                all => fill("team.waits_for_all", &[("n", &all.len().to_string())]),
+            };
+            (text, Tone::Faint, None)
+        }
+    };
+    let app = Some(s(&g["app"])).filter(|a| !a.is_empty());
+    let line: Vec<String> = app.into_iter().chain(aside).collect();
+    // Each try but the last one, which the line over it says.
+    let tries = failed.iter().enumerate().take(g["try"].as_u64().unwrap_or(1) as usize - 1);
+    let tries =
+        tries.map(|(i, at)| fill("team.try_failed", &[("n", &(i + 1).to_string()), ("at", at)]));
+    Given {
+        agent: s(&g["agent"]),
+        text,
+        tone,
+        asides: std::iter::once(line.join(" · ")).filter(|l| !l.is_empty()).chain(tries).collect(),
+        pane: g["pane"].as_u64().map(|p| p as u32),
+        session: g["session"]["session"].as_str().map(str::to_string),
+        done: g["state"] == "done",
+    }
 }
 
 /// The team's coach and what its screen shows beside its pane.
@@ -391,7 +480,10 @@ impl Team {
             _ if held => Standing::Held,
             (true, false) => Standing::Working,
         };
-        let title_of_item = |item: &str| title(item).unwrap_or_else(|| item.to_string());
+        let title_of_item = |item: &str| {
+            let told = view["items"][item]["title"].as_str().map(str::to_string);
+            told.or_else(|| title(item)).unwrap_or_else(|| item.to_string())
+        };
         let items = view["items"].as_object();
         // The agent of the step a card names, by its Ask or its pane.
         let agent_of = |card: &Value| -> String {
@@ -590,6 +682,9 @@ impl Team {
                     stage: stage_of(view, w),
                     when: said_at(at(i), now, zone),
                     review: w["state"] == "review",
+                    over: matches!(w["state"].as_str(), Some("review" | "done")),
+                    since: weft_core::sessions::day_time(at(i), now, zone),
+                    given: list(&w["assigned"]).map(|g| given(g, now, zone)).collect(),
                     item: id,
                 }
             })
@@ -618,7 +713,7 @@ impl Team {
     }
 
     /// Each run waiting for review says it waits for the person's Seal
-    /// once its Eval judged it, by `judged` (its root Ask).
+    /// once its Eval judged it, by `judged`.
     pub fn judged(&mut self, judged: &dyn Fn(&str) -> bool) {
         for w in self.work.iter_mut().filter(|w| w.review && judged(&w.item)) {
             w.status = format!("■ {}", word("team.waits_seal"));
@@ -846,28 +941,15 @@ fn coach_of(
     })
 }
 
-/// A run's Eval, as the record says it: the one a Seal on the run seals,
-/// what it found, and when it was read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Judged {
-    pub eval: String,
-    pub found: usize,
-    /// It found nothing at all: nothing wrong, nothing unsettled.
-    pub nothing: bool,
-    pub at: Option<i64>,
+/// The unit an Eval of this item reads.
+pub fn unit_of(item: &str) -> String {
+    format!("item:{item}")
 }
 
-/// The Eval a Seal on the run `item` (its root Ask) seals, once judged.
-pub fn judged_of(work: &weft_core::work::Work, item: &str) -> Option<Judged> {
-    let unit = work.of_ask(item)?;
-    let eval = work.to_seal(unit)?;
-    let report = eval.report.as_ref()?;
-    Some(Judged {
-        eval: eval.id.clone(),
-        found: report.faults,
-        nothing: report.faults + report.cannot_settle + report.against_decisions == 0,
-        at: eval.completed_at.as_deref().and_then(weft_core::turns::millis),
-    })
+/// Whether an Eval judged this item and no Seal decided on it.
+pub fn undecided(record: &weft_core::work::Record, item: &str) -> bool {
+    let unit = unit_of(item);
+    record.to_decide().any(|e| e.of.as_ref().is_some_and(|of| of.unit == unit))
 }
 
 /// Each row put as a leaf of the work it is about, if that work is shown.

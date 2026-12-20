@@ -839,44 +839,125 @@ fn ready() -> Value {
     told(view)
 }
 
+/// An Eval of the ready item, as the ledger has it, then a Seal on it.
+fn judged(app: &mut WeftDesktopApp, sealed: Option<&str>) {
+    let links = json!([{"rel": "seals", "id": "evl_9"}]);
+    let of = json!({"basis": {"unit": "item:ask_3", "revision": "r1", "request": "q"}, "files": 2});
+    let at = |m: u32| format!("2026-12-20T11:{m:02}:00.000Z");
+    let mut events = vec![
+        json!({"type": "eval.opened", "id": "evl_9", "time": at(1), "data": of}),
+        json!({"type": "eval.completed", "id": "evl_9", "time": at(2), "links": [],
+               "data": {"report": {"faults": 1, "cannot_settle": 0}}}),
+    ];
+    events.extend(sealed.map(|d| {
+        json!({"type": "seal.created", "id": "sel_9", "time": at(3), "links": links,
+               "actor": {"kind": "human", "id": "local-user"}, "data": {"disposition": d}})
+    }));
+    app.clients[0].work.record = weft_core::work::record(&events);
+}
+
 #[test]
-fn a_ready_run_waits_in_its_work_and_a_click_opens_the_work() {
+fn a_ready_run_waits_for_its_eval_then_for_its_seal_and_a_click_opens_its_page() {
     let (_tmp, mut app, _wire) = with_teams(vec![ready()]);
     let el = app.render();
     assert_eq!(texts(layer(&el, "row team delivery").unwrap()).last().unwrap(), "■ 1");
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    let stands = |app: &WeftDesktopApp| {
+        let el = app.render();
+        let row = layer(&el, "work health endpoint").expect("its work row");
+        assert!(layers(row, &["btn "]).is_empty(), "its Eval and Seal are on its page");
+        texts(row).into_iter().find(|t| t.starts_with('■')).unwrap_or_default()
+    };
+    assert_eq!(stands(&app), "■ waits for your Eval");
+    judged(&mut app, None);
+    assert_eq!(stands(&app), "■ waits for your Seal");
     let el = app.render();
-    let row = layer(&el, "work health endpoint").expect("its work row");
-    let shown = texts(row);
-    assert!(shown.contains(&"■ waits for your Seal".to_string()), "{shown:?}");
-    assert!(layers(row, &["btn "]).is_empty(), "no Review: {:?}", layers(row, &["btn "]));
-    assert!(!shown.iter().any(|t| t.contains("the endpoint answers")), "no lead's line: {shown:?}");
+    let open = layer(&el, "work health endpoint").unwrap().action.clone().expect("a click opens");
+    assert_eq!(open, TeamAct::Work("ask_3".into()).into());
+}
 
-    // A click on the work is the work's own screen, where its Eval and Seal are.
-    let open = row.action.clone().expect("a click opens it");
+/// The daemon's own name for an item is what its row and its page say.
+#[test]
+fn one_piece_of_work_says_who_did_what_and_is_read_and_decided_on_its_own_page() {
+    let mut view = ready();
+    view["items"]["ask_3"] = json!({"state": "ready", "title": "Answer on /health", "at": 1500,
+        "steps": [
+            {"id": "s1", "agent": "builder", "state": "reported", "reply": "The endpoint answers.",
+             "pane": 2, "sent_at": 1500, "reported_at": 1800},
+            {"id": "s3", "tried": [["s2", null]], "agent": "checker", "state": "reported",
+             "failed_at": [1900], "reply": "It holds.", "reported_at": 2000,
+             "session": {"harness": "codex", "session": "a-9"}}]});
+    let (_tmp, mut app, mut wire) = with_teams(vec![told(view)]);
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    app.dispatch(TeamAct::Work("ask_3".into()));
+    let el = app.render();
+    let page = layer(&el, "sheet TeamWork").expect("its page");
+    let said = texts(page);
+    for line in ["Answer on /health", "■ waits for your Eval", "2 of 2 steps done", "BUILDER"] {
+        assert!(said.iter().any(|t| t == line), "{line}: {said:?}");
+    }
+    let checker = texts(layer(page, "step checker").unwrap());
+    assert!(checker.iter().any(|t| t == "It holds."), "{checker:?}");
+    assert!(checker.iter().any(|t| t.starts_with("Try 1 stopped before finishing")), "{checker:?}");
+    let opens = |name: &str| layer(page, name).unwrap().action.clone().unwrap();
+    assert_eq!(opens("step builder"), TeamAct::OpenPane { project: root(), pane: 2 }.into());
     assert_eq!(
-        open,
-        crate::action::TreeAct::SelectWork { project: root(), unit: "ask_3".into() }.into()
+        opens("step checker"),
+        crate::action::TreeAct::SelectAgent { project: root(), session: "a-9".into(), pane: None }
+            .into(),
+        "an agent whose pane closed is read as the session it was"
     );
+    assert_eq!(layers(page, &["btn "]), ["btn Eval"], "not judged: nothing to decide on");
+    let row = every(layer(&el, "row team delivery").unwrap());
+    assert!(row.iter().any(|e| style(e, "background") == Some(palette::SELECTED_BG)), "its team");
+
+    // The Eval is of this item, and only the person asks it.
+    app.dispatch(TeamAct::Eval("ask_3".into()));
+    let (_, call) = wire.call();
+    assert!(
+        matches!(&call, Call::Read { what, unit, .. } if what == "review" && unit == "item:ask_3"),
+        "{call:?}"
+    );
+    app.dispatch(crate::action::BarAct::Cancel);
+
+    // Judged: what it found opens it, and the Seal is its own button.
+    judged(&mut app, None);
+    let el = app.render();
+    let page = layer(&el, "sheet TeamWork").unwrap();
+    assert_eq!(layers(page, &["btn "]), ["btn Seal", "btn Eval"]);
+    let found = layer(page, "fact eval.eval").unwrap();
+    assert!(texts(found).contains(&"1 to look at ›".to_string()), "{:?}", texts(found));
+    app.dispatch(found.action.clone().unwrap());
+    assert!(
+        matches!(&app.active_sheet, Some(ActiveSheet::EvalView { eval, .. }) if eval == "evl_9")
+    );
+    app.dispatch(crate::action::SheetAct::EvalBack);
+    assert!(matches!(app.active_sheet, Some(ActiveSheet::TeamWork { .. })), "back to the work");
+
+    judged(&mut app, Some("rejected"));
+    let el = app.render();
+    let page = layer(&el, "sheet TeamWork").unwrap();
+    assert_eq!(layers(page, &["btn "]), ["btn Eval"], "decided once");
+    let decided = texts(layer(page, "fact eval.seal").unwrap());
+    assert!(decided[1].starts_with("rejected"), "{decided:?}");
 }
 
 #[test]
-fn a_work_opened_from_its_team_closes_back_to_the_team_and_from_the_tree_to_the_pane() {
-    let (_tmp, mut app, _wire) = with_teams(vec![ready()]);
-    let team = || ActiveSheet::Team { project: root(), weave: "delivery".into() };
-    let work = || crate::action::TreeAct::SelectWork { project: root(), unit: "ask_3".into() };
+fn a_held_team_s_work_offers_resume_and_nothing_else() {
+    let mut view = ready();
+    view["held"] = true.into();
+    view["cards"] = json!([]);
+    view["items"]["ask_1"]["steps"][0]["state"] = "failed".into();
+    view["items"]["ask_1"]["steps"][0]["cause"] = "API error 529".into();
+    let (_tmp, mut app, mut wire) = with_teams(vec![told(view)]);
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
-    app.dispatch(work());
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::Unit { .. })));
-    app.dispatch(crate::action::SheetAct::Close);
-    assert_eq!(app.active_sheet, Some(team()), "Close is the screen it came from");
-
-    // Opened from the tree, with no team in front, it closes to the pane.
-    app.dispatch(crate::action::SheetAct::Close);
-    assert_eq!(app.active_sheet, None);
-    app.dispatch(work());
-    app.dispatch(crate::action::SheetAct::Close);
-    assert_eq!(app.active_sheet, None);
+    app.dispatch(TeamAct::Work("ask_1".into()));
+    let el = app.render();
+    let page = layer(&el, "sheet TeamWork").unwrap();
+    assert!(texts(page).iter().any(|t| t.contains("1 failed, API error 529")), "{:?}", texts(page));
+    assert_eq!(layers(page, &["btn "]), ["btn Resume"]);
+    app.dispatch(TeamAct::Resume);
+    assert_eq!(act_call(&mut wire), ("weave.resume".into(), Some("delivery".into()), None));
 }
 
 #[test]

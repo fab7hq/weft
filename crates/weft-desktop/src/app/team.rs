@@ -10,7 +10,7 @@ use serde_json::Value;
 use weft_proto::WeaveVerb;
 
 use super::{ActiveSheet, WeftDesktopApp};
-use crate::action::{Focus, TeamAct, TeamSetting, TreeAct};
+use crate::action::{Focus, TeamAct, TeamSetting};
 use crate::team::{Making, RowAct, Team};
 use crate::team_edit::Made;
 
@@ -21,6 +21,7 @@ impl WeftDesktopApp {
         match &self.active_sheet {
             Some(
                 ActiveSheet::Team { project, weave }
+                | ActiveSheet::TeamWork { project, weave, .. }
                 | ActiveSheet::TeamSettings { project, weave }
                 | ActiveSheet::Coach { project, weave },
             ) => Some((project.clone(), weave.clone())),
@@ -51,7 +52,7 @@ impl WeftDesktopApp {
         let client = self.client(root)?;
         let mut team =
             Team::of(view, &|item| self.item_title(root, item), Self::now(), client.zone);
-        team.judged(&|item| crate::team::judged_of(&client.work, item).is_some());
+        team.judged(&|item| crate::team::undecided(&client.work.record, item));
         Some(team)
     }
 
@@ -142,6 +143,19 @@ impl WeftDesktopApp {
                 self.weave_verb(&root, &name, verb);
             }
             TeamAct::Row { act, id } => self.row_act(act, id),
+            TeamAct::Work(item) => {
+                let Some((project, weave)) = self.team_open() else { return };
+                self.leave_team_edit();
+                self.active_sheet = Some(ActiveSheet::TeamWork { project, weave, item });
+            }
+            TeamAct::Resume => {
+                let Some((project, weave)) = self.team_open() else { return };
+                self.weave_act(&project, "weave.resume", &weave, None);
+            }
+            TeamAct::Eval(item) => {
+                let Some((project, _)) = self.team_open() else { return };
+                self.ask_eval(project, crate::team::unit_of(&item));
+            }
             TeamAct::Coach => {
                 let Some((project, weave)) = self.team_open() else { return };
                 self.leave_team_edit();
@@ -274,8 +288,8 @@ impl WeftDesktopApp {
                 self.team.shown = (!shown).then_some(id);
             }
             RowAct::Work => {
-                if let Some(unit) = row.item {
-                    self.dispatch(TreeAct::SelectWork { project: root, unit });
+                if let Some(item) = row.item {
+                    self.team_act(TeamAct::Work(item));
                 }
             }
             RowAct::Restart => {

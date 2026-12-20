@@ -488,6 +488,11 @@ pub enum TeamAct {
         act: crate::team::RowAct,
         id: String,
     },
+    /// One piece of the team's work, its own page; Resume on a held team;
+    /// and an Eval of that work, asked.
+    Work(String),
+    Resume,
+    Eval(String),
     /// The open row's field: closed, or its words sent.
     CloseRow,
     SendRow,

@@ -189,14 +189,14 @@ impl Session {
         self.stage(at, NO_PANE, built)
     }
 
-    /// What a unit is called: an item by what was last decided of it, a
-    /// session by its first prompt, else by the agent it is of.
+    /// What a unit is called: an item by its first step, a session by its
+    /// first prompt, else by the agent it is of.
     pub(super) fn unit_title(&self, at: usize, unit: &str) -> String {
         let id = unit.split_once(':').map_or(unit, |(_, id)| id);
         let p = &self.projects[at];
-        let decided = p.weaves.iter().flat_map(|w| &w.items).find(|i| i.id == id);
-        let decided = decided.and_then(|i| i.said.clone());
-        let titled = decided
+        let item = p.weaves.iter().flat_map(|w| &w.items).find(|i| i.id == id);
+        let titled = item
+            .and_then(|i| i.title().map(str::to_string))
             .or_else(|| self.own.sessions_of(id).find_map(|(_, s)| p.first_prompts.title(s)));
         titled.unwrap_or_else(|| {
             self.own.harness_of(id).map_or_else(|| unit.to_string(), |h| self.harness_title(at, &h))

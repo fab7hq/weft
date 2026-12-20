@@ -223,6 +223,14 @@ pub(super) struct Item {
     pub ready_at: Option<i64>,
 }
 
+impl Item {
+    /// What it is called: its first step's words, else what was said of it.
+    pub fn title(&self) -> Option<&str> {
+        let first = self.steps.first().map(|s| s.title.as_str()).filter(|t| !t.is_empty());
+        first.or(self.said.as_deref())
+    }
+}
+
 /// Whether the person sealed an item as it stands: on an Eval of it opened
 /// since it was last said ready. One from before Evals read items goes by the Ask
 /// of its first step.
@@ -265,6 +273,10 @@ pub(super) struct Step {
     pub tried: Vec<(String, Option<String>)>,
     /// The Ask RingFrame recorded it as.
     pub ask: Option<String>,
+    /// Its words' first line.
+    pub title: String,
+    /// When each send of it that failed did, oldest first.
+    pub failed_at: Vec<i64>,
     /// What a native agent sent its lead by itself, its report whatever it
     /// ends on.
     pub told: Vec<String>,
@@ -712,6 +724,8 @@ impl Session {
             id: id.clone(),
             tried: Vec::new(),
             ask: None,
+            title: said_of(&text),
+            failed_at: Vec::new(),
             told: Vec::new(),
             agent: agent.to_string(),
             pane,
@@ -2064,6 +2078,7 @@ impl Session {
         let cause =
             said.filter(|c| !c.trim().is_empty()).unwrap_or("its app ended the turn on an error");
         (s.state, s.cause) = ("failed", Some(cause.to_string()));
+        s.failed_at.push(now_ms());
         let pane = s.pane;
         running.heard.retain(|(p, _)| *p != pane);
         running.stalled.retain(|p| *p != pane);
@@ -2114,6 +2129,7 @@ impl Session {
             let Some(id) = new_id() else { continue };
             step.tried.push((std::mem::replace(&mut step.id, id), step.child.take()));
             (step.state, step.retried) = ("sending", true);
+            step.sent_at = Some(now_ms());
             if step.pane == NATIVE {
                 (step.known, step.missed) = (false, 0);
                 step.told.clear();
@@ -4993,6 +5009,8 @@ fn restored(root: &Path, name: &str) -> Restored {
                     id: text(&st["id"]).unwrap_or_default(),
                     tried: serde_json::from_value(st["tried"].clone()).unwrap_or_default(),
                     ask: text(&st["ask"]),
+                    title: text(&st["title"]).unwrap_or_default(),
+                    failed_at: serde_json::from_value(st["failed_at"].clone()).unwrap_or_default(),
                     told: Vec::new(),
                     agent: text(&st["agent"]).unwrap_or_default(),
                     pane: GONE,
@@ -5132,13 +5150,14 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
                         .or_else(|| s.reply.clone());
                     let pane = (s.pane != GONE && s.pane != NATIVE).then_some(s.pane);
                     serde_json::json!({"id": s.id, "tried": s.tried, "ask": s.ask, "agent": s.agent, "pane": pane,
-                                       "state": s.state,
+                                       "state": s.state, "title": s.title, "failed_at": s.failed_at,
                                        "reply": reply, "cause": s.cause,
                                        "sent_at": s.sent_at, "reported_at": s.reported_at,
                                        "answers": s.answers, "child": s.child})
                 })
                 .collect();
             let item = serde_json::json!({"from": i.from, "state": i.state, "steps": steps,
+                                          "title": i.title(),
                                           "said": i.said, "at": i.at, "ready_at": i.ready_at,
                                           "learned": i.learned, "by_person": i.by_person,
                                           "trial": i.trial});
@@ -7507,7 +7526,14 @@ mod tests {
         until("held again", || d.state()["held"] == true);
         d.call(act("weave.resume", &"demo".into(), None)).unwrap();
         until("resumed again", || d.state()["held"] == false);
-        assert_eq!(item_in(&d.state(), &item)["steps"][0]["state"], "failed", "typed again once");
+        let kept = item_in(&d.state(), &item);
+        let step = &kept["steps"][0];
+        assert_eq!(step["state"], "failed", "typed again once");
+        assert_eq!((&kept["title"], &step["title"]), (&"First.".into(), &"First.".into()));
+        let failed = step["failed_at"].as_array().unwrap();
+        let (tries, sent) = (step["tried"].as_array().unwrap(), &step["sent_at"]);
+        assert_eq!((failed.len(), tries.len()), (2, 1), "each try with when it failed: {step}");
+        assert!(failed[0].as_i64() <= sent.as_i64(), "sent again after the first: {step}");
     }
 
     /// The transcript lags a turn's end: the report is the final text the
@@ -9409,6 +9435,8 @@ mod tests {
             id: format!("step-{pane}"),
             tried: Vec::new(),
             ask: None,
+            title: String::new(),
+            failed_at: Vec::new(),
             told: Vec::new(),
             agent: agent.into(),
             pane,

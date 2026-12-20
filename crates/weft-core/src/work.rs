@@ -251,6 +251,12 @@ impl Record {
         self.seals.iter().rfind(|s| s.eval.as_deref().is_some_and(|e| evals.contains(&e)))
     }
 
+    /// The newest Eval of this unit that was not withdrawn.
+    pub fn eval_of(&self, unit: &str) -> Option<&Eval> {
+        let of = |e: &&Eval| e.of.as_ref().is_some_and(|of| of.unit == unit);
+        self.evals.iter().filter(of).rfind(|e| !e.voided)
+    }
+
     /// The last completed Eval of each unit, while no Seal is on it.
     pub fn to_decide(&self) -> impl Iterator<Item = &Eval> {
         let mine = |e: &&Eval| e.of.is_some() && e.completed() && !e.voided;

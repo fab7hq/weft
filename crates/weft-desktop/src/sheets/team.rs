@@ -20,7 +20,7 @@ pub(super) fn model(props: &SheetProps, project: &Path, weave: &str) -> Option<T
     let title =
         |item: &str| client.units.iter().find(|u| u.ask_id == item).map(|u| u.title.clone());
     let mut team = Team::of(view, &title, now(), client.zone);
-    team.judged(&|item| crate::team::judged_of(&client.work, item).is_some());
+    team.judged(&|item| crate::team::undecided(&client.work.record, item));
     Some(team)
 }
 
@@ -326,7 +326,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     let leaves = |at: Option<usize>| team.needs_you.iter().filter(move |r| r.work == at);
     let mut list: Vec<Element> = leaves(None).map(|r| item(props, r)).collect();
     for (i, w) in team.work.iter().enumerate() {
-        list.push(work_row(project, w));
+        list.push(work_row(w));
         list.extend(leaves(Some(i)).map(|r| item(props, r)));
     }
     if !list.is_empty() {
@@ -344,7 +344,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
 /// started. One that waits for the person has an amber edge. A click opens
 /// the work's own screen, where its Eval and Seal are. What it needs of the
 /// person is under it, with its act.
-fn work_row(project: &Path, w: &Work) -> Element {
+fn work_row(w: &Work) -> Element {
     let top = div()
         .self_stretch()
         .flex_row()
@@ -357,8 +357,7 @@ fn work_row(project: &Path, w: &Work) -> Element {
     let when = div().shrink_0().font_mono().font_size(11).color(palette::DIM).text(w.when.clone());
     let stage =
         toned(&w.stage).flex_1().style("min-width", "0px").font_mono().style("font-size", "11.5px");
-    let open =
-        crate::action::TreeAct::SelectWork { project: project.to_path_buf(), unit: w.item.clone() };
+    let open = TeamAct::Work(w.item.clone());
     let row = div()
         .layer(format!("work {}", w.title))
         .on_click(open)
