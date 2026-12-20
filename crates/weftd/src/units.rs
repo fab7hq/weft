@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 
 use weft_core::own::{Call, Turn, Unit, Whose, whose};
+use weft_core::sessions::is_id;
 
 /// A larger file is named and not kept.
 const KEEP_BYTES: u64 = 16 * 1024 * 1024;
@@ -79,7 +80,10 @@ impl Units {
         let mut units = HashMap::new();
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let text = std::fs::read_to_string(entry.path().join("unit.json")).unwrap_or_default();
-            if let Ok(unit) = serde_json::from_str::<Unit>(&text) {
+            if let Ok(unit) = serde_json::from_str::<Unit>(&text)
+                && is_id(&unit.id)
+                && entry.file_name().to_str() == Some(unit.id.as_str())
+            {
                 units.insert(unit.id.clone(), unit);
             }
         }
@@ -116,7 +120,8 @@ impl Units {
     /// A unit begins, its agent working in `folder`: what stands there now is
     /// what it starts from. One that is known goes on from its own start.
     pub fn begin(&mut self, mut unit: Unit, folder: &Path, now: u64) {
-        if self.units.contains_key(&unit.id) {
+        // Its id names its folder here.
+        if self.units.contains_key(&unit.id) || !is_id(&unit.id) {
             return;
         }
         unit.began = now;
@@ -149,10 +154,7 @@ impl Units {
 
     /// Keep a file's content as it is now, by its digest.
     fn keep(&self, unit: &str, path: &Path) -> Option<String> {
-        if std::fs::metadata(path).ok()?.len() > KEEP_BYTES {
-            return None;
-        }
-        let bytes = std::fs::read(path).ok()?;
+        let bytes = content(path)?;
         let name = ringframe::digest::sha256_bytes(&bytes);
         let dir = self.dir.join(unit).join("start");
         std::fs::create_dir_all(&dir).ok()?;
@@ -248,6 +250,7 @@ impl Units {
         let away = names.iter().filter(|n| !n.starts_with(&folder_is) && n.is_absolute());
         let tops: BTreeSet<PathBuf> =
             away.filter_map(|n| n.parent()).filter(|p| p.is_dir()).filter_map(top).collect();
+        let tops: BTreeSet<PathBuf> = tops.into_iter().filter(|top| runs_nothing(top)).collect();
         if let Some(mut its) = self.units.get(unit).cloned() {
             tops.iter().for_each(|top| self.starts(&mut its, top, now));
             self.change(unit, |u| *u = its);
@@ -313,10 +316,16 @@ impl Units {
             .cloned()
             .collect::<Vec<_>>()
         {
-            if path.parent().is_some_and(|p| top(p).is_none())
-                && let Some(at) = changed_at(&path)
-            {
-                changed.insert(path, at);
+            let Some(at) = changed_at(&path) else { continue };
+            match path.parent().and_then(top) {
+                None => drop(changed.insert(path, at)),
+                // Not looked at: what its tool did there is not known.
+                Some(top) if !runs_nothing(&top) => {
+                    if let Whose::Of(unit) = whose(&path, at, &calls) {
+                        self.doubts(&unit, &path, at);
+                    }
+                }
+                Some(_) => {}
             }
         }
         for (path, at) in changed {
@@ -374,6 +383,39 @@ impl Units {
     }
 }
 
+/// What a file holds, if it is not too large to keep; of a link, what it names,
+/// as git keeps it.
+fn content(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::{ffi::OsStringExt, fs::OpenOptionsExt};
+    if let Ok(to) = std::fs::read_link(path) {
+        return Some(to.into_os_string().into_vec());
+    }
+    // It may have become a link, or a pipe that would wait, since.
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(flags).open(path).ok()?;
+    let mut bytes = Vec::new();
+    let is_file = file.metadata().ok()?.is_file();
+    let read = is_file.then(|| file.take(KEEP_BYTES + 1).read_to_end(&mut bytes))?.ok()?;
+    (read as u64 <= KEEP_BYTES).then_some(bytes)
+}
+
+/// Whether git's look at this repository starts no program that its own
+/// settings name: a tool's input is enough to bring one here, and the person
+/// trusted only their project.
+fn runs_nothing(top: &Path) -> bool {
+    let args = ["--includes", "--show-scope", "--name-only", "--get-regexp", "^filter\\."];
+    let mut git = std::process::Command::new("git");
+    let Ok(said) = git.current_dir(top).arg("config").args(args).output() else { return false };
+    let own = |l: &str| l.starts_with("local") || l.starts_with("worktree");
+    match said.status.code() {
+        Some(0) => !String::from_utf8_lossy(&said.stdout).lines().any(own),
+        // It found none.
+        Some(1) => true,
+        _ => false,
+    }
+}
+
 /// When a file last changed, which no program can set back; of one that is
 /// gone, when its folder did.
 fn changed_at(path: &Path) -> Option<u64> {
@@ -426,7 +468,15 @@ fn dirty(top: &Path) -> BTreeMap<PathBuf, bool> {
 /// commit was brought here, by a pull or a switch, and not made here.
 fn committed(top: &Path, (a, b): (&str, &str), since: u64) -> Vec<PathBuf> {
     let range = format!("{a}..{b}");
-    let args = ["log", "-z", "--no-renames", "--name-only", "--format=%x01%ct", range.as_str()];
+    let args = [
+        "log",
+        "--no-show-signature",
+        "-z",
+        "--no-renames",
+        "--name-only",
+        "--format=%x01%ct",
+        range.as_str(),
+    ];
     let said = git(top, &args).unwrap_or_default();
     let mut files = Vec::new();
     for commit in said.split('\u{1}').skip(1) {
@@ -688,6 +738,42 @@ mod tests {
         let there = other.join("there.txt");
         assert_eq!(unit.files.keys().collect::<Vec<_>>(), [&there], "nothing git ignores");
         assert_eq!(b.units.start_content(unit, &there), Some(Some(b"start\n".to_vec())));
+    }
+
+    #[test]
+    fn a_repository_whose_settings_name_a_program_is_not_looked_at() {
+        let mut b = Bench::new();
+        let other = b.root().parent().unwrap().join("other");
+        std::fs::create_dir(&other).unwrap();
+        b.git_in(&other, &["init", "-q", "-b", "main"]);
+        let ran = other.join("ran");
+        let runs = format!("touch {}; cat", ran.display());
+        std::fs::write(other.join(".gitattributes"), "* filter=x\n").unwrap();
+        std::fs::write(other.join("there.txt"), "start\n").unwrap();
+        b.git_in(&other, &["add", "there.txt"]);
+        b.git_in(&other, &["config", "filter.x.clean", &runs]);
+        b.turn("a");
+        let there = other.join("there.txt");
+        b.call("a", serde_json::json!({"path": there}), |_| {
+            std::fs::write(&there, "other\n").unwrap();
+        });
+        assert!(!ran.exists());
+        let unit = b.units.get("a").unwrap();
+        assert_eq!((unit.files.len(), unit.doubt.keys().collect::<Vec<_>>()), (0, vec![&there]));
+    }
+
+    #[test]
+    fn a_link_is_kept_as_what_it_names_and_an_id_that_is_a_path_begins_nothing() {
+        let mut b = Bench::new();
+        let outside = b.dir.path().join("outside");
+        std::fs::write(&outside, "not the project's\n").unwrap();
+        std::os::unix::fs::symlink(&outside, b.at("link")).unwrap();
+        b.pass();
+        b.begin("b");
+        let kept = b.units.start_content(b.units.get("b").unwrap(), &b.at("link"));
+        assert_eq!(kept, Some(Some(outside.display().to_string().into_bytes())));
+        b.begin("../b");
+        assert!(b.units.get("../b").is_none());
     }
 
     #[test]

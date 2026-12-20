@@ -153,6 +153,13 @@ impl Session {
         }
     }
 
+    /// The unit that what runs here is for: a subagent may go on after the
+    /// turn that started it.
+    fn at_work_for(&self, at: usize, pane: u32) -> Option<String> {
+        let here = self.own.at.get(&(at, pane))?;
+        Some(here.turn.as_ref().map_or(&here.session, |(unit, _)| unit).clone())
+    }
+
     /// The person sent an agent with no terminal a message, or it is told one.
     pub(super) fn own_prompted(&mut self, at: usize, pane: u32) {
         self.turn_begins(at, pane);
@@ -170,9 +177,7 @@ impl Session {
                 self.turn_begins(at, pane)
             }
             Event::Tool { .. } | Event::ToolEnded { .. } | Event::Asks(_) => {
-                let here = self.own.at.get(&(at, pane));
-                // A subagent may go on after the turn that started it.
-                here.map(|w| w.turn.as_ref().map_or(&w.session, |(unit, _)| unit).clone())
+                self.at_work_for(at, pane)
             }
             _ => return,
         };
@@ -198,8 +203,7 @@ impl Session {
 
     /// The person answered what it asked.
     pub(super) fn own_answered(&mut self, at: usize, pane: u32) {
-        let here = self.own.at.get(&(at, pane));
-        if let Some((unit, _)) = here.and_then(|w| w.turn.clone()) {
+        if let Some(unit) = self.at_work_for(at, pane) {
             let now = now();
             self.own.watch.tell(move |units| units.answered(&unit, now));
         }
