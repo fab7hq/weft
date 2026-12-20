@@ -42,6 +42,11 @@ pub fn profile(project: Option<&Path>, host: &str) -> Result<Value, Error> {
     .map_err(refused)
 }
 
+/// What an Eval of this session or item would read if it was opened now.
+pub fn review_status(project: &Path, unit: &api::Unit) -> Result<Value, Error> {
+    api::review_status(&workspace(project)?, unit).map_err(refused)
+}
+
 /// What `host` shows once the command of its route `capability` has entered
 /// its mode; none where the command enters none.
 pub fn mode_shown(host: &str, capability: &str) -> Option<String> {

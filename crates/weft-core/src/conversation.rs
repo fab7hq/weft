@@ -35,6 +35,9 @@ pub struct Conversation {
     /// Per tool, the path in its input of its one-line argument.
     #[serde(default)]
     pub argument: BTreeMap<String, String>,
+    /// The tools that run a command in a shell.
+    #[serde(default)]
+    pub commands: Vec<String>,
     /// Per tool, the name drawn in its place.
     #[serde(default)]
     pub names: BTreeMap<String, String>,
@@ -142,6 +145,9 @@ pub struct Item {
     pub arg: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<String>,
+    /// A step: the whole command it ran in a shell, for an Eval: never sent.
+    #[serde(skip)]
+    pub command: Option<String>,
     /// A step: whether it failed, when its own entry settles it. An outcome:
     /// whether the step it settles failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -268,6 +274,7 @@ impl Conversation {
             tool: None,
             arg: None,
             call: None,
+            command: None,
             failed: None,
             refs: Vec::new(),
             mentions: Vec::new(),
@@ -315,7 +322,9 @@ impl Conversation {
                             .map(|step_idx| (step_idx + 1 + idx as i64).to_string())
                     })
                 });
+                let runs = self.commands.contains(&tool);
                 items.push(Item {
+                    command: runs.then(|| self.command_of(&tool, input.as_ref())).flatten(),
                     arg: Some(self.argument_of(&tool, input.as_ref())),
                     tool: Some(self.names.get(&tool).cloned().unwrap_or(tool)),
                     // A step joined to a later outcome is running until it comes.
@@ -356,11 +365,26 @@ impl Conversation {
         }
     }
 
+    /// What its tool's own path picks of a step's input, else all of it.
+    fn picked<'a>(&self, tool: &str, input: Option<&'a Value>) -> Option<&'a Value> {
+        let input = input?;
+        Some(self.argument.get(tool).and_then(|p| path(input, p)).unwrap_or(input))
+    }
+
+    fn command_of(&self, tool: &str, input: Option<&Value>) -> Option<String> {
+        match self.picked(tool, input)? {
+            Value::String(s) => Some(s.clone()),
+            Value::Array(all) => {
+                Some(all.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
+            }
+            _ => None,
+        }
+    }
+
     /// A step's one line: its tool's own path, else a string's first line, a
     /// list's last string, or a table's first string value.
     fn argument_of(&self, tool: &str, input: Option<&Value>) -> String {
-        let Some(input) = input else { return String::new() };
-        let picked = self.argument.get(tool).and_then(|p| path(input, p)).unwrap_or(input);
+        let Some(picked) = self.picked(tool, input) else { return String::new() };
         let text = match picked {
             Value::String(s) => Some(s.as_str()),
             Value::Array(all) => all.iter().rev().find_map(Value::as_str),
@@ -799,6 +823,7 @@ mod tests {
             tool: None,
             arg: None,
             call: None,
+            command: None,
             failed: None,
             refs: Vec::new(),
             mentions: vec!["a.md".into()],

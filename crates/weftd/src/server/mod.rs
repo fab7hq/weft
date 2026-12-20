@@ -31,6 +31,7 @@ mod judges;
 mod login;
 mod marking;
 mod offers;
+mod own;
 mod prepare;
 mod remote;
 mod screens;
@@ -664,6 +665,8 @@ pub struct Session {
     /// What takes a while, told as it goes: made here, kept on the board.
     jobs: jobs::Jobs,
     board: jobs::Board,
+    /// Whose work each agent's turn is, and which files are whose.
+    own: own::Own,
 }
 
 /// What a call answers with. Everything gets one, so a client is never left
@@ -1118,6 +1121,7 @@ impl Session {
             _held: crate::versions::hold_own(),
             jobs: session_jobs,
             board: jobs::Board::default(),
+            own: own::Own::new(config),
         };
         // Older versions nothing runs any more are removed: never this one,
         // nor the one `weft` points at. A daemon not run from a version
@@ -2889,6 +2893,9 @@ impl Session {
                 }
                 if what == "conversation" {
                     return Ok(self.conversation(at, pane, before, after));
+                }
+                if what == "review" {
+                    return Ok(self.reviewed((client, call_id), at, pane));
                 }
                 if what == "file" {
                     return Ok(self.file_located(at, pane, &unit));

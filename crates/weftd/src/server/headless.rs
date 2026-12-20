@@ -213,6 +213,11 @@ impl Agent {
         }
     }
 
+    /// Its harness, its session's id and where it works.
+    pub(super) fn who(&self) -> (String, Option<String>, PathBuf) {
+        (self.harness.clone(), self.session.clone(), self.folder.clone())
+    }
+
     /// Whether this token is its own.
     pub(super) fn is(&self, pane: u32, token: &str) -> bool {
         self.pane == pane && self.token == token
@@ -474,6 +479,7 @@ impl Session {
             a.turn = Some(true);
             let said = json!({"prompt": m.text, "id": m.id});
             self.clients.broadcast(at, &Out::Said { pane, said });
+            self.own_prompted(at, pane);
         }
         self.tell_agent(at, pane);
     }
@@ -737,7 +743,13 @@ impl Session {
 
     pub(super) fn agent_did(&mut self, at: usize, pane: u32, run: u64, did: Did) {
         let turbo = self.projects[at].turbo;
-        let Some(a) = self.agent(at, pane).filter(|a| a.run == run) else { return };
+        if self.agent(at, pane).is_none_or(|a| a.run != run) {
+            return;
+        }
+        if let Did::Said(event) = &did {
+            self.own_did(at, pane, event);
+        }
+        let Some(a) = self.agent(at, pane) else { return };
         match did {
             Did::Said(event) => {
                 let (before, queue) = (a.state(), a.queue.clone());
@@ -748,7 +760,8 @@ impl Session {
                     && a.plan_ready.as_ref() != Some(tool)
                     && let Runs::Headless { process, .. } = &a.runs
                 {
-                    return process.answer(ask, &agent::Answer::Allow);
+                    process.answer(ask, &agent::Answer::Allow);
+                    return self.own_answered(at, pane);
                 }
                 let told = a.to_team(&event);
                 let arrived = match &*event {
@@ -818,10 +831,15 @@ impl Session {
         if own {
             a.goal_going = sent.goal_going.or(a.goal_going);
         }
-        if !own || !matches!(a.runs, Runs::Terminal { .. }) {
+        if !matches!(a.runs, Runs::Terminal { .. }) {
             return;
         }
+        if !own {
+            return self.own_signalled(at, pane, sent);
+        }
         a.holds(&sent.session);
+        self.own_signalled(at, pane, sent);
+        let Some(a) = self.agent(at, pane) else { return };
         let untrusted = !std::mem::replace(&mut a.works, true);
         match sent.state.as_deref() {
             Some("working" | "waiting") => (a.turn, a.begun) = (Some(true), true),
@@ -921,6 +939,7 @@ impl Session {
                 };
                 process.answer(ask, &answer);
                 a.asks.remove(found);
+                self.own_answered(at, pane);
                 self.tell_agent(at, pane);
             }
             SessionVerb::Cancel => {
@@ -1075,6 +1094,11 @@ while read -r line; do
       echo '{"id":"q1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"title":"rm","rawInput":{"command":"rm it"}},"options":[{"optionId":"y","kind":"allow_once"},{"optionId":"n","kind":"reject_once"}]}}' ;;
     *'"q1"'*) echo "answered $line" >> log; echo "{\"id\":$(cat prompt),\"result\":{\"stopReason\":\"end_turn\"}}" ;;
     *stay*) ;;
+    *edit*) echo "$id" > prompt
+      echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"run","rawInput":{"command":"edit"}}}}'
+      sleep 0.1; echo made > proj/made.txt; sleep 0.1
+      echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}}}'
+      echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
     *die*) exit ;;
     *'"session/cancel"'*) ;;
     *'"session/prompt"'*)
@@ -1292,6 +1316,38 @@ echo "headless ends" >> log
         assert_eq!(b.verb(yes), Err("no_ask".into()), "one answer each");
         let answered = b.log().into_iter().find(|l| l.starts_with("answered")).unwrap();
         assert!(answered.contains("\"y\""), "{answered}");
+    }
+
+    #[test]
+    fn what_an_eval_would_read_is_the_sessions_own_work() {
+        let mut b = Bench::new(true);
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=p", "-c", "user.email=p@x"];
+            let mut git = std::process::Command::new("git");
+            assert!(git.current_dir(&b.root).args(who).args(args).status().unwrap().success());
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        b.start(None);
+        b.until("headless", Some(false));
+        let review = |b: &mut Bench| {
+            let (what, unit) = ("review".into(), String::new());
+            let (lines, before, after, q) = (None, None, None, None);
+            b.call(Call::Read { what, unit, pane: Some(0), lines, before, after, q }).unwrap()
+        };
+        assert_eq!(review(&mut b)["review"], Value::Null, "nothing to check yet");
+        b.say("edit");
+        b.until("headless", Some(true));
+        b.until("headless", Some(false));
+        // A person is not this fast: times here are milliseconds.
+        std::thread::sleep(Duration::from_millis(5));
+        std::fs::write(b.root.join("editor.txt"), "the person's\n").unwrap();
+        let read = review(&mut b);
+        assert_eq!(read["works"], json!(false));
+        assert_eq!(read["review"]["files"][0]["path"], json!("made.txt"), "{read}");
+        assert_eq!(read["review"]["files"][0]["status"], json!("added"));
+        assert_eq!(read["review"]["files"].as_array().unwrap().len(), 1);
+        assert_eq!(read["review"]["unattributed"], json!([]));
     }
 
     #[test]

@@ -649,6 +649,7 @@ impl Session {
                 }
             },
         };
+        self.own_item(at, &item, work_folder(&root, &a));
         // A native agent is the lead's to spawn. Its step's words are kept in
         // a file the spawn names: they may be longer than its app lets a
         // command answer, and a spawn cut short starts nothing.
@@ -1906,6 +1907,25 @@ impl Session {
             running.heard.retain(|(p, _)| *p != pane);
             running.heard.push((pane, std::time::Instant::now()));
         }
+    }
+
+    /// The item whose step is open in this pane.
+    pub(super) fn item_at(&self, at: usize, pane: u32) -> Option<String> {
+        self.projects[at].weaves.iter().find_map(|running| {
+            let (item, step) = step_in(running, pane)?;
+            let item = &running.items[item];
+            (!ended(&item.steps[step])).then(|| item.id.clone())
+        })
+    }
+
+    /// The item that the subagents of the lead in this pane work on, when
+    /// they all work on one.
+    pub(super) fn native_item_at(&self, at: usize, lead: u32) -> Option<String> {
+        let weaves = self.projects[at].weaves.iter().filter(|r| r.lead == Some(lead));
+        let open = |i: &&Item| i.steps.iter().any(|s| s.pane == NATIVE && !ended(s));
+        let mut items = weaves.flat_map(|r| &r.items).filter(open);
+        let one = items.next()?.id.clone();
+        items.next().is_none().then_some(one)
     }
 
     /// A native agent's own hook: how its step stands. It waits for the

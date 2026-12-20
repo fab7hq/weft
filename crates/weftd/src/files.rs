@@ -168,6 +168,7 @@ mod tests {
             tool: None,
             arg: None,
             call: None,
+            command: None,
             failed: None,
             refs: Vec::new(),
             mentions: mentions.iter().map(|p| p.to_string()).collect(),

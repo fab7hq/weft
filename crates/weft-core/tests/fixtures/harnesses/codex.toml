@@ -207,6 +207,7 @@ find = "sessions/*/*/*/rollout-*-{session}.jsonl"
 time = "timestamp"
 person = { when = { type = "event_msg", "payload.type" = "item_completed", "payload.item.type" = "UserMessage" }, text = "payload.item.content" }
 agent = { when = { type = "event_msg", "payload.type" = "item_completed", "payload.item.type" = "AgentMessage" }, text = "payload.item.content" }
+commands = ["Ran"]
 steps = [
   { when = { type = "event_msg", "payload.type" = "item_completed", "payload.item.type" = "CommandExecution" }, name = "Ran", input = "payload.item.command", failed = { "payload.item.status" = "failed" } },
   { when = { type = "event_msg", "payload.type" = "item_completed", "payload.item.type" = "FileChange" }, name = "Edited", input = "payload.item.changes.@key", failed = { "payload.item.status" = "failed" } },

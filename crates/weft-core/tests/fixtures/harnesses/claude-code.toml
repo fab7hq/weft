@@ -150,6 +150,7 @@ agent = { when = { type = "assistant" }, text = "message.content" }
 steps = { when = { type = "assistant" }, in = "message.content", kind = "tool_use", call = "id", tool = "name", input = "input" }
 outcomes = { when = { type = "user" }, in = "message.content", kind = "tool_result", call = "tool_use_id", failed = { is_error = true } }
 argument = { Bash = "command", Read = "file_path", Edit = "file_path", MultiEdit = "file_path", Write = "file_path", NotebookEdit = "notebook_path", Grep = "pattern", Glob = "pattern", WebFetch = "url", WebSearch = "query", Agent = "description" }
+commands = ["Bash"]
 names = { Edit = "Update", MultiEdit = "Update" }
 # What Settings offers an Eval judge that runs here, and how one starts. A
 # judge is a session Weft starts with `--model` and `--effort` (Claude Code

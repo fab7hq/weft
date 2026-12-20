@@ -113,6 +113,7 @@ agent = { when = { type = "PLANNER_RESPONSE" }, text = "content" }
 steps = { when = { type = "PLANNER_RESPONSE" }, in = "tool_calls", tool = "name", input = "args", call = "step_index" }
 outcomes = { when = { type = ["GENERIC", "TOOL_RESPONSE"] }, call = "step_index", text = "content", failed = { status = "ERROR" } }
 argument = { run_command = "CommandLine", view_file = "AbsolutePath", write_file = "Path", write_to_file = "TargetFile", replace_file_content = "TargetFile", ask_question = "questions.0.question", search_web = "query", read_url_content = "Url" }
+commands = ["run_command"]
 names = { run_command = "Run", view_file = "Read", write_file = "Write", write_to_file = "Write", replace_file_content = "Update", ask_question = "Ask" }
 # What Settings offers an Eval judge that runs here, and how one starts. A
 # judge is a session Weft starts with `--model` and `--effort` (agy 1.4.5), so

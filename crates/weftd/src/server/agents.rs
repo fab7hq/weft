@@ -992,6 +992,9 @@ impl Session {
             }
         };
         if let Some(at) = at {
+            if let Some(pane) = sent.pane {
+                self.own_signalled(at, pane, &sent);
+            }
             self.own_subagent(at, &sent);
         }
         // A sub-agent's own hook: how its native agent's step stands, and
@@ -1262,6 +1265,7 @@ impl Session {
         let held_pane = self.projects[at].panes.iter().find(holds).map(|s| s.map.pane);
         let held_pane = held_pane.or_else(|| self.titled(at, &sent.harness, &session));
         if let Some(pane) = held_pane {
+            self.own_signalled(at, pane, &sent);
             self.sense_pane_now(at, pane);
         }
         self.tell_agents(at);

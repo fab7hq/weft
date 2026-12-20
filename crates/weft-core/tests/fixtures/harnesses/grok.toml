@@ -120,6 +120,7 @@ verified = "grok 1.0.52"
 path = "transcript_path"
 find = "sessions/*/{session}/updates.jsonl"
 time = "timestamp"
+commands = ["run_terminal_command"]
 person = { when = { "params.update.sessionUpdate" = "user_message_chunk" }, text = "params.update.content.text" }
 agent = { when = { "params.update.sessionUpdate" = "agent_message_chunk" }, text = "params.update.content.text" }
 steps = { when = { "params.update.sessionUpdate" = "tool_call" }, tool = "params.update.title", input = "params.update.rawInput", call = "params.update.toolCallId" }
