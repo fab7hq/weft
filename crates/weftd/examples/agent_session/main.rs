@@ -4,14 +4,15 @@
 //!   agent_session <harness file> asks <folder>
 //!   agent_session <harness file> run <folder> <mark> [session]
 //!
-//! Commands: `prompt <text>`, `cancel`, `allow`, `deny`, `pick <option>`, `end`.
+//! Commands: `prompt <text>`, `cancel`, `allow`, `deny`, `pick <option>`,
+//! `model <id>`, `effort <id>`, `end`.
 
 use std::collections::VecDeque;
 use std::io::BufRead;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use weftd::agent::{Answer, Ask, Event, Session, Start};
+use weftd::agent::{Answer, Ask, Event, Pick, Session, Start};
 use weftd::harness::Harness;
 
 fn main() {
@@ -58,6 +59,8 @@ fn run(h: &Harness, folder: &str, mark: &str, resume: Option<String>) {
                 sent += 1;
                 session.prompt(&format!("{sent:08}-0000-4000-8000-{began:012x}"), text);
             }
+            ("model", id) => session.pick(&Pick::Model(id.into())),
+            ("effort", id) => session.pick(&Pick::Effort(id.into())),
             ("cancel", _) => session.cancel(),
             ("allow", _) => answer(&session, Answer::Allow),
             ("deny", _) => answer(&session, Answer::Deny),

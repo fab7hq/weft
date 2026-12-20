@@ -26,7 +26,7 @@ fn asks_at(h: &Harness, home: &Path, default_home: bool, folder: &Path) -> bool 
 }
 
 /// A TOML or JSON file as one value; null when it is missing or does not read.
-fn table(path: &Path) -> Value {
+pub(crate) fn table(path: &Path) -> Value {
     let Ok(text) = std::fs::read_to_string(path) else { return Value::Null };
     if path.extension().is_some_and(|e| e == "toml") {
         toml::from_str(&text).unwrap_or_default()

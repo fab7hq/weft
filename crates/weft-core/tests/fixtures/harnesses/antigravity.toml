@@ -18,6 +18,7 @@ default = ".gemini/antigravity-cli"
 [headless]   # how it runs a session with no terminal, and what it speaks there
 speaks = "acp"
 command = ["acp"]
+own_model = { file = "settings.json", key = "model" }   # it starts on a default of its own
 
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = "settings.json"

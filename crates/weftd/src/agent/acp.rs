@@ -6,14 +6,17 @@ use serde_json::{Map, Value, json};
 use weft_core::headless::Headless;
 
 use super::{
-    Answer, Ask, End, Event, Heard, Protocol, Question, Start, What, client, list, not_shown,
-    picked, questions, text,
+    Answer, Ask, End, Event, Heard, Models, Pick, Protocol, Question, Start, What, client, list,
+    named, not_shown, picked, questions, text,
 };
 
 pub struct Acp {
     how: Headless,
     start: Start,
+    own_model: Option<String>,
     session: Option<String>,
+    /// What can be set in the session, as the harness said it last.
+    options: Value,
     calls: u64,
     /// The prompts the harness has not ended yet: the request, Weft's id of
     /// the prompt and its text.
@@ -31,8 +34,16 @@ const INITIALIZE: u64 = 1;
 const SESSION: u64 = 2;
 
 impl Acp {
-    pub fn new(how: Headless, start: Start) -> Self {
-        Acp { how, start, session: None, calls: 0, prompts: Vec::new() }
+    pub fn new(how: Headless, start: Start, own_model: Option<String>) -> Self {
+        Acp {
+            how,
+            start,
+            own_model,
+            session: None,
+            options: Value::Null,
+            calls: 0,
+            prompts: Vec::new(),
+        }
     }
 
     fn call(&mut self, method: &str, params: Value) -> Value {
@@ -68,10 +79,45 @@ impl Acp {
             SESSION => {
                 let id = self.start.resume.clone().unwrap_or_else(|| text(&result["sessionId"]));
                 self.session = Some(id.clone());
-                Heard { events: vec![Event::Session(id), Event::Ready], send: Vec::new() }
+                let mut events = vec![Event::Session(id), Event::Ready];
+                events.extend(self.can_set(&result["configOptions"]));
+                Heard { events, send: self.begin_on_own(&result["models"]) }
             }
             _ => Heard::default(),
         }
+    }
+
+    /// The person's own model, for a harness that began on another one.
+    fn begin_on_own(&mut self, models: &Value) -> Vec<Value> {
+        let own = self.own_model.take();
+        let listed = list(&models["availableModels"]).iter();
+        let own = listed.clone().find(|m| m["name"].as_str() == own.as_deref());
+        let Some(id) = own.map(|m| &m["modelId"]).filter(|id| **id != models["currentModelId"])
+        else {
+            return Vec::new();
+        };
+        let params = json!({"sessionId": self.session, "modelId": id});
+        vec![self.call("session/set_model", params)]
+    }
+
+    fn can_set(&mut self, options: &Value) -> Option<Event> {
+        if !options.is_array() || self.options == *options {
+            return None;
+        }
+        self.options = options.clone();
+        let model = self.option("model");
+        let effort = self.option("thought_level");
+        Some(Event::Models(Models {
+            model: text(&model["currentValue"]),
+            models: named(&model["options"], "value", "name"),
+            effort: effort["currentValue"].as_str().map(str::to_string),
+            efforts: named(&effort["options"], "value", "name"),
+        }))
+    }
+
+    fn option(&self, category: &str) -> &Value {
+        let of = |o: &&Value| o["category"] == category;
+        list(&self.options).iter().find(of).unwrap_or(&Value::Null)
     }
 
     /// Some end a prompt's request as soon as another one comes, its turn still
@@ -214,7 +260,13 @@ impl Protocol for Acp {
             (Some(_), Some(_)) => self.asks(message),
             (Some("session/update"), None) => {
                 let params = &message["params"];
-                update(&params["update"], self.child(params)).into()
+                let child = self.child(params);
+                match params["update"]["sessionUpdate"].as_str() {
+                    Some("config_option_update") if child.is_none() => {
+                        self.can_set(&params["update"]["configOptions"]).into()
+                    }
+                    _ => update(&params["update"], child).into(),
+                }
             }
             (Some(_), None) => self.arrived(message),
             (None, _) => self.answered(message),
@@ -236,6 +288,16 @@ impl Protocol for Acp {
         }
         let params = json!({"sessionId": self.session});
         vec![json!({"jsonrpc": "2.0", "method": "session/cancel", "params": params})]
+    }
+
+    fn pick(&mut self, pick: &Pick) -> Vec<Value> {
+        let (category, value) = match pick {
+            Pick::Model(id) => ("model", id),
+            Pick::Effort(id) => ("thought_level", id),
+        };
+        let id = self.option(category)["id"].clone();
+        let params = json!({"sessionId": self.session, "configId": id, "value": value});
+        vec![self.call("session/set_config_option", params)]
     }
 
     fn answer(&mut self, ask: &Ask, answer: &Answer) -> Value {

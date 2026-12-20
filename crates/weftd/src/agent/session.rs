@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::left::{MARK, Seen};
-use super::{Answer, Ask, Event, Protocol, Start, protocol};
-use crate::harness::Harness;
+use super::{Answer, Ask, Event, Pick, Protocol, Start, protocol};
+use crate::harness::{Harness, OnThisMachine};
 
 /// How long a harness has to end by itself once its input is closed.
 const GRACE: Duration = Duration::from_secs(5);
@@ -67,7 +67,7 @@ impl Session {
             });
         }
         let mut child = command.spawn()?;
-        let mut protocol = protocol(how, start);
+        let mut protocol = protocol(how, start, own_model(h));
         let (sender, outgoing) = channel();
         for message in protocol.open() {
             let _ = sender.send(message);
@@ -131,6 +131,12 @@ impl Session {
         crate::pane::end_now(&self.seen.lock().expect("seen").left(&self.mark));
     }
 
+    /// Change the model or its effort, for this session alone.
+    pub fn pick(&self, pick: &Pick) {
+        let messages = self.protocol.lock().expect("protocol").pick(pick);
+        self.send(messages);
+    }
+
     fn send(&self, messages: impl IntoIterator<Item = Value>) {
         send(&self.out, messages);
     }
@@ -141,6 +147,14 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.end();
     }
+}
+
+/// The model the person's settings name, where the harness does not start on
+/// it by itself.
+fn own_model(h: &Harness) -> Option<String> {
+    let named = h.headless.as_ref()?.own_model.as_ref()?;
+    let settings = crate::trust::table(&h.config_home().join(&named.file));
+    settings[&named.key].as_str().map(str::to_string)
 }
 
 fn not_an_id() -> std::io::Error {

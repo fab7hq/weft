@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use serde_json::{Map, Value, json};
 
 use super::{
-    Answer, Ask, End, Event, Heard, Protocol, Start, What, cannot_show, client, not_shown, picked,
-    questions, text,
+    Answer, Ask, End, Event, Heard, Models, Pick, Protocol, Start, What, cannot_show, client,
+    levels, list, named, not_shown, picked, questions, text,
 };
 
 pub struct AppServer {
@@ -16,15 +16,27 @@ pub struct AppServer {
     /// The changes to files that started and are not done, by their item: a
     /// request about one names the item and holds nothing of the change.
     changes: HashMap<String, Value>,
+    /// The models the harness listed, then what the thread runs on.
+    models: Value,
+    runs: (String, Option<String>),
     calls: u64,
 }
 
 const INITIALIZE: u64 = 1;
 const THREAD: u64 = 2;
+const MODELS: &str = "models";
 
 impl AppServer {
     pub fn new(start: Start) -> Self {
-        AppServer { start, thread: None, turn: None, changes: HashMap::new(), calls: 0 }
+        AppServer {
+            start,
+            thread: None,
+            turn: None,
+            changes: HashMap::new(),
+            models: Value::Null,
+            runs: Default::default(),
+            calls: 0,
+        }
     }
 
     fn call(&mut self, method: &str, params: Value) -> Value {
@@ -35,6 +47,10 @@ impl AppServer {
     fn answered(&mut self, message: &Value) -> Heard {
         if let Some(error) = message.get("error") {
             return Event::Refused(text(&error["message"])).into();
+        }
+        if message["id"] == MODELS {
+            self.models = message["result"]["data"].clone();
+            return self.in_effect().into();
         }
         match message["id"].as_u64() {
             Some(INITIALIZE) => {
@@ -49,10 +65,24 @@ impl AppServer {
             Some(THREAD) => {
                 let id = text(&message["result"]["thread"]["id"]);
                 self.thread = Some(id.clone());
-                Heard { events: vec![Event::Session(id), Event::Ready], send: Vec::new() }
+                self.runs = runs(&message["result"], "reasoningEffort");
+                let send = vec![json!({"id": MODELS, "method": "model/list", "params": {}})];
+                Heard { events: vec![Event::Session(id), Event::Ready], send }
             }
             _ => Heard::default(),
         }
+    }
+
+    fn in_effect(&self) -> Event {
+        let (model, effort) = self.runs.clone();
+        let entry = list(&self.models).iter().find(|m| m["model"] == *model);
+        let able = entry.iter().flat_map(|m| list(&m["supportedReasoningEfforts"]));
+        Event::Models(Models {
+            efforts: levels(able.map(|e| &e["reasoningEffort"])),
+            models: named(&self.models, "model", "displayName"),
+            model,
+            effort,
+        })
     }
 
     /// The subagent a message is about: another thread than the session's.
@@ -97,6 +127,10 @@ impl AppServer {
                     _ => End::Done,
                 }))
             }
+            "thread/settings/updated" if child.is_none() => {
+                let now = runs(&params["threadSettings"], "effort");
+                (std::mem::replace(&mut self.runs, now.clone()) != now).then(|| self.in_effect())
+            }
             "item/agentMessage/delta" => Some(Event::Words { text: text(&params["delta"]), child }),
             "item/started" | "item/completed" => {
                 let item = &params["item"];
@@ -113,6 +147,11 @@ impl AppServer {
             _ => None,
         }
     }
+}
+
+/// The model and the effort that a thread's settings name.
+fn runs(settings: &Value, effort: &str) -> (String, Option<String>) {
+    (text(&settings["model"]), settings[effort].as_str().map(str::to_string))
 }
 
 /// All that a request asks for, without the ids that only name it: what Weft
@@ -184,12 +223,21 @@ impl Protocol for AppServer {
         ]
     }
 
+    fn pick(&mut self, pick: &Pick) -> Vec<Value> {
+        let (what, id) = match pick {
+            Pick::Model(id) => ("model", id),
+            Pick::Effort(id) => ("effort", id),
+        };
+        let params = json!({"threadId": self.thread, what: id});
+        vec![self.call("thread/settings/update", params)]
+    }
+
     fn answer(&mut self, ask: &Ask, answer: &Answer) -> Value {
         let result = match &ask.what {
             What::Permission { .. } if *answer == Answer::Allow => json!({"decision": "accept"}),
             What::Permission { .. } => json!({"decision": "decline"}),
             What::Questions(_) => {
-                let asked = super::list(&ask.raw["questions"]).iter();
+                let asked = list(&ask.raw["questions"]).iter();
                 let answers: Map<String, Value> = asked
                     .zip(picked(answer))
                     .map(|(q, labels)| (text(&q["id"]), json!({"answers": labels})))

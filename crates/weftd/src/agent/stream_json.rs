@@ -6,8 +6,8 @@ use serde_json::{Map, Value, json};
 use weft_core::headless::Headless;
 
 use super::{
-    Answer, Ask, End, Event, Heard, Protocol, Start, What, cannot_show, list, picked, questions,
-    text,
+    Answer, Ask, End, Event, Heard, Models, Pick, Protocol, Start, What, cannot_show, levels, list,
+    named, picked, questions, text,
 };
 
 pub struct StreamJson {
@@ -18,14 +18,38 @@ pub struct StreamJson {
     asked: u64,
     /// The prompts sent and not answered yet.
     prompts: Vec<String>,
+    /// The models the harness listed, and the one last picked.
+    models: Value,
+    picked: Option<String>,
 }
 
 /// The first control request: its answer says the harness takes prompts.
 const INITIALIZE: &str = "r1";
+/// Asks what is in effect.
+const SETTINGS: &str = "settings";
+
+fn settings() -> Value {
+    let request = json!({"subtype": "get_settings"});
+    json!({"type": "control_request", "request_id": SETTINGS, "request": request})
+}
+
+/// Whether two names are of one model: one may say its context's size after
+/// it, as `name[1m]`.
+fn same(a: &str, b: &str) -> bool {
+    let name = |s: &'_ str| s.split('[').next().unwrap_or_default().to_string();
+    name(a) == name(b)
+}
 
 impl StreamJson {
     pub fn new(how: Headless, start: Start) -> Self {
-        StreamJson { how, session: start.resume, asked: 0, prompts: Vec::new() }
+        StreamJson {
+            how,
+            session: start.resume,
+            asked: 0,
+            prompts: Vec::new(),
+            models: Value::Null,
+            picked: None,
+        }
     }
 
     fn control(&mut self, request: Value) -> Value {
@@ -34,11 +58,36 @@ impl StreamJson {
         json!({"type": "control_request", "request_id": id, "request": request})
     }
 
-    fn controlled(response: &Value) -> Option<Event> {
+    fn controlled(&mut self, response: &Value) -> Heard {
         if response["subtype"] == "error" {
-            return Some(Event::Refused(text(&response["error"])));
+            return Event::Refused(text(&response["error"])).into();
         }
-        (response["request_id"] == INITIALIZE).then_some(Event::Ready)
+        match response["request_id"].as_str() {
+            Some(INITIALIZE) => {
+                self.models = response["response"]["models"].clone();
+                Heard { events: vec![Event::Ready], send: vec![settings()] }
+            }
+            // `applied` alone: the rest of the answer is the person's settings.
+            Some(SETTINGS) => self.in_effect(&response["response"]["applied"]).into(),
+            // A change was made. Asked along with it, the answer comes first.
+            _ => Heard { events: Vec::new(), send: vec![settings()] },
+        }
+    }
+
+    /// Several names may stand for the model that runs: the one picked is
+    /// said back, else the first.
+    fn in_effect(&self, applied: &Value) -> Event {
+        let runs = text(&applied["model"]);
+        let stands = |m: &&Value| same(&text(&m["resolvedModel"]), &runs) || m["value"] == *runs;
+        let mut able = list(&self.models).iter().filter(stands);
+        let picked = able.clone().find(|m| m["value"].as_str() == self.picked.as_deref());
+        let model = picked.or(able.next());
+        Event::Models(Models {
+            model: model.map_or(runs, |m| text(&m["value"])),
+            models: named(&self.models, "value", "displayName"),
+            effort: applied["effort"].as_str().map(str::to_string),
+            efforts: levels(model.iter().flat_map(|m| list(&m["supportedEffortLevels"]))),
+        })
     }
 
     fn asks(&self, message: &Value) -> Heard {
@@ -125,7 +174,11 @@ impl Protocol for StreamJson {
         }
         let child = message["parent_tool_use_id"].as_str().map(str::to_string);
         match message["type"].as_str().unwrap_or_default() {
-            "control_response" => events.extend(Self::controlled(&message["response"])),
+            "control_response" => {
+                let answered = self.controlled(&message["response"]);
+                events.extend(answered.events);
+                send.extend(answered.send);
+            }
             "control_request" => {
                 let asked = self.asks(message);
                 events.extend(asked.events);
@@ -164,6 +217,19 @@ impl Protocol for StreamJson {
             return Vec::new();
         }
         vec![self.control(json!({"subtype": "interrupt"}))]
+    }
+
+    fn pick(&mut self, pick: &Pick) -> Vec<Value> {
+        let change = match pick {
+            Pick::Model(id) => {
+                self.picked = Some(id.clone());
+                json!({"subtype": "set_model", "model": id})
+            }
+            Pick::Effort(id) => {
+                json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": id}})
+            }
+        };
+        vec![self.control(change)]
     }
 
     fn answer(&mut self, ask: &Ask, answer: &Answer) -> Value {

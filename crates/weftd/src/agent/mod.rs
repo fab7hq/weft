@@ -54,11 +54,39 @@ pub enum Event {
     Asks(Ask),
     /// The agent is at rest, every prompt it took answered; or one failed.
     Ended(End),
+    /// The model and effort in effect, and those there are: once known, and
+    /// after each change.
+    Models(Models),
     /// The harness refused something Weft asked of it, in its own words, or
     /// asked for something Weft cannot show.
     Refused(String),
     /// The harness is gone, and the last it said of an error.
     Gone(String),
+}
+
+/// What a session runs on and what it can change to, all in the harness's own
+/// words.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Models {
+    /// The one in effect: an id of `models`, or a name that is not among them.
+    pub model: String,
+    pub models: Vec<Named>,
+    pub effort: Option<String>,
+    /// The efforts that the model in effect has.
+    pub efforts: Vec<Named>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Named {
+    pub id: String,
+    pub name: String,
+}
+
+/// A change to what the session runs on, by the harness's id.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pick {
+    Model(String),
+    Effort(String),
 }
 
 /// How a turn ended.
@@ -134,13 +162,17 @@ pub trait Protocol: Send {
     /// End the turn that runs; nothing when none does.
     fn cancel(&mut self) -> Vec<Value>;
     fn answer(&mut self, ask: &Ask, answer: &Answer) -> Value;
+    /// For this session alone. [`Event::Models`] says what came of it.
+    fn pick(&mut self, pick: &Pick) -> Vec<Value>;
 }
 
-pub fn protocol(how: &Headless, start: Start) -> Box<dyn Protocol> {
+/// `own_model` is the model the person's settings name, where the harness does
+/// not start on it ([`Headless::own_model`]).
+pub fn protocol(how: &Headless, start: Start, own_model: Option<String>) -> Box<dyn Protocol> {
     match how.speaks {
         Speaks::StreamJson => Box::new(stream_json::StreamJson::new(how.clone(), start)),
         Speaks::AppServer => Box::new(app_server::AppServer::new(start)),
-        Speaks::Acp => Box::new(acp::Acp::new(how.clone(), start)),
+        Speaks::Acp => Box::new(acp::Acp::new(how.clone(), start, own_model)),
     }
 }
 
@@ -164,6 +196,16 @@ fn questions(v: &Value) -> Vec<Question> {
             many: q["multiSelect"] == true,
         })
         .collect()
+}
+
+/// Each of a list's things by its id and its name, under these keys.
+fn named(v: &Value, id: &str, name: &str) -> Vec<Named> {
+    list(v).iter().map(|o| Named { id: text(&o[id]), name: text(&o[name]) }).collect()
+}
+
+/// Levels that have no name but their id.
+fn levels<'a>(ids: impl Iterator<Item = &'a Value>) -> Vec<Named> {
+    ids.map(|id| Named { id: text(id), name: text(id) }).collect()
 }
 
 fn list(v: &Value) -> &[Value] {

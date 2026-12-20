@@ -24,6 +24,17 @@ pub struct Headless {
     /// How it says which prompts it holds, beside the protocol.
     #[serde(default)]
     pub queue: Option<Queue>,
+    /// Where the person's settings name their model, for a harness that starts
+    /// a session with no terminal on another one.
+    #[serde(default)]
+    pub own_model: Option<OwnModel>,
+}
+
+/// A setting in a file of the harness's configuration folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnModel {
+    pub file: String,
+    pub key: String,
 }
 
 /// A message that lists the prompts a harness holds, by their text.

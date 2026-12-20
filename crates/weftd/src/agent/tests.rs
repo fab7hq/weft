@@ -13,7 +13,8 @@ const FOUR: [&str; 4] = ["claude-code", "codex", "grok", "antigravity"];
 /// The harness's protocol, as its own harness file declares it.
 fn speaking(harness: &str, folder: PathBuf) -> Box<dyn Protocol> {
     let how = &weft_core::harness::fixture::file(harness)["headless"];
-    protocol(&Headless::of(how).expect("its [headless]"), Start { folder, resume: None })
+    let own_model = Some("Two (High)".into());
+    protocol(&Headless::of(how).expect("its [headless]"), Start { folder, resume: None }, own_model)
 }
 
 fn recording(harness: &str, op: &str) -> Vec<Value> {
@@ -33,6 +34,11 @@ fn sent(mut v: Value) -> Value {
     v
 }
 
+/// Asks what the session runs on: the recordings are from before Weft did.
+fn asks_models(v: &Value) -> bool {
+    v["id"] == "models" || v["request_id"] == "settings"
+}
+
 /// Plays a recording: what the harness said goes in, and what was sent to it
 /// then must be what the adapter sends now. `answers` are the person's, in
 /// order. Returns every event.
@@ -50,7 +56,7 @@ fn play(harness: &str, op: &str, answers: Vec<Answer>) -> Vec<Event> {
         let v = &line["v"];
         if line["way"] == "in" {
             let heard = p.hear(v);
-            out.extend(heard.send);
+            out.extend(heard.send.into_iter().filter(|v| !asks_models(v)));
             for e in &heard.events {
                 if let Event::Asks(ask) = e {
                     open.push_back(ask.clone());
@@ -104,6 +110,7 @@ fn told(events: &[Event]) -> Vec<String> {
             },
             Event::Ended(how) => format!("ended {how:?}"),
             Event::Refused(why) => format!("refused {why}"),
+            Event::Models(_) => continue,
             Event::Gone(_) => "gone".into(),
         };
         talking = matches!(e, Event::Words { .. });
@@ -253,4 +260,155 @@ fn a_request_weft_has_no_screen_for_is_answered_at_once() {
         assert_eq!(heard.send.len(), 1, "{harness}: {heard:?}");
         assert!(matches!(&heard.events[..], [Event::Refused(_)]), "{harness}: {heard:?}");
     }
+}
+
+/// What `harness` runs on after it heard `messages`, and all that was sent.
+fn runs_on(p: &mut Box<dyn Protocol>, messages: &[Value]) -> (Option<Models>, Vec<Value>) {
+    let (mut on, mut sent) = (None, Vec::new());
+    for heard in messages.iter().map(|m| p.hear(m)) {
+        sent.extend(heard.send);
+        on = heard.events.into_iter().fold(on, |on, e| match e {
+            Event::Models(models) => Some(models),
+            _ => on,
+        });
+    }
+    (on, sent)
+}
+
+fn ids(named: &[Named]) -> Vec<&str> {
+    named.iter().map(|n| n.id.as_str()).collect()
+}
+
+/// Two models, the second with two efforts: as each harness says it at the
+/// start, after the second was picked, and after a higher effort was.
+fn models_of(harness: &str) -> [Vec<Value>; 3] {
+    let acp = |model: &str, effort: &str| {
+        let levels: &[&str] = if model == "two" { &["low", "high"] } else { &["low"] };
+        let levels: Vec<Value> = levels.iter().map(|l| json!({"value": l, "name": l})).collect();
+        json!([
+            {"id": "m", "category": "model", "currentValue": model,
+             "options": [{"value": "one", "name": "One"}, {"value": "two", "name": "Two"}]},
+            {"id": "t", "category": "thought_level", "currentValue": effort, "options": levels},
+            {"id": "mode", "category": "mode", "currentValue": "default", "options": []},
+        ])
+    };
+    let updated = |model: &str, effort: &str| {
+        json!({"method": "session/update", "params": {"sessionId": "s", "update":
+            {"sessionUpdate": "config_option_update", "configOptions": acp(model, effort)}}})
+    };
+    let settings = |model: &str, effort: &str| {
+        json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": "settings", "response":
+            {"applied": {"model": model, "effort": effort}, "effective": {"model": "not this"}}}})
+    };
+    let thread = |model: &str, effort: &str| {
+        json!({"method": "thread/settings/updated", "params": {"threadId": "t",
+            "threadSettings": {"model": model, "effort": effort}}})
+    };
+    match harness {
+        "claude-code" => {
+            let models = json!([
+                {"value": "default", "resolvedModel": "two-5[1m]", "displayName": "Default",
+                 "supportedEffortLevels": ["low", "high"]},
+                {"value": "one", "resolvedModel": "one-5", "displayName": "One",
+                 "supportedEffortLevels": ["low"]},
+                {"value": "two", "resolvedModel": "two-5", "displayName": "Two",
+                 "supportedEffortLevels": ["low", "high"]},
+            ]);
+            let changed = |id: &str| {
+                json!({"type": "control_response", "response":
+                    {"subtype": "success", "request_id": id}})
+            };
+            let opened = json!({"type": "control_response", "response": {"subtype": "success",
+                "request_id": "r1", "response": {"models": models}}});
+            [
+                vec![opened, settings("one-5", "low")],
+                vec![changed("r2"), settings("two-5", "low")],
+                vec![changed("r3"), settings("two-5", "high")],
+            ]
+        }
+        "codex" => {
+            let model = |id: &str, name: &str, efforts: &[&str]| {
+                let efforts: Vec<Value> =
+                    efforts.iter().map(|e| json!({"reasoningEffort": e})).collect();
+                json!({"id": id, "model": id, "displayName": name,
+                    "supportedReasoningEfforts": efforts})
+            };
+            let listed =
+                json!([model("one", "One", &["low"]), model("two", "Two", &["low", "high"])]);
+            [
+                vec![
+                    json!({"id": 1, "result": {}}),
+                    json!({"id": 2, "result": {"thread": {"id": "t"}, "model": "one",
+                        "reasoningEffort": "low"}}),
+                    json!({"id": "models", "result": {"data": listed}}),
+                ],
+                vec![thread("two", "low")],
+                vec![thread("two", "high")],
+            ]
+        }
+        _ => [
+            vec![
+                json!({"id": 1, "result": {}}),
+                json!({"id": 2, "result": {"sessionId": "s", "configOptions": acp("one", "low"),
+                    "models": {"currentModelId": "one-low", "availableModels":
+                        [{"modelId": "one-low", "name": "One (Low)"},
+                         {"modelId": "two-high", "name": "Two (High)"}]}}}),
+            ],
+            vec![updated("two", "low")],
+            vec![updated("two", "high")],
+        ],
+    }
+}
+
+#[test]
+fn a_session_says_what_it_runs_on_and_changes_for_itself() {
+    let picks = [Pick::Model("two".into()), Pick::Effort("high".into())];
+    for harness in FOUR {
+        let [opened, model, effort] = models_of(harness);
+        let mut p = speaking(harness, "/w".into());
+        p.open();
+        let (on, _) = runs_on(&mut p, &opened);
+        let on = on.unwrap_or_else(|| panic!("{harness} says no model"));
+        assert_eq!((on.model.as_str(), on.effort.as_deref()), ("one", Some("low")), "{harness}");
+        assert!(on.models.contains(&Named { id: "two".into(), name: "Two".into() }), "{harness}");
+        assert_eq!(ids(&on.efforts), ["low"], "{harness}");
+
+        let change = p.pick(&picks[0]);
+        assert!(change[0].to_string().contains("\"two\""), "{harness}");
+        // What is in effect is asked for once the change is: before, the
+        // answer is the old model.
+        assert!(!change.iter().any(asks_models), "{harness}");
+        let (on, sent) = runs_on(&mut p, &model);
+        assert_eq!(sent.iter().any(asks_models), harness == "claude-code", "{harness}");
+        let on = on.unwrap();
+        assert_eq!(on.model, "two", "{harness}");
+        assert_eq!(ids(&on.efforts), ["low", "high"], "{harness}");
+
+        assert!(p.pick(&picks[1])[0].to_string().contains("\"high\""), "{harness}");
+        let (on, _) = runs_on(&mut p, &effort);
+        assert_eq!(on.unwrap().effort.as_deref(), Some("high"), "{harness}");
+    }
+}
+
+#[test]
+fn a_harness_that_starts_on_its_own_default_is_set_to_the_persons_model() {
+    let mut p = speaking("antigravity", "/w".into());
+    p.open();
+    let (_, sent) = runs_on(&mut p, &models_of("antigravity")[0]);
+    let last = sent.last().unwrap();
+    assert_eq!(last["method"], "session/set_model");
+    assert_eq!(last["params"], json!({"sessionId": "s", "modelId": "two-high"}));
+}
+
+#[test]
+fn a_refused_model_leaves_the_one_in_effect() {
+    let mut p = speaking("grok", "/w".into());
+    p.open();
+    runs_on(&mut p, &models_of("grok")[0]);
+    let asked = p.pick(&Pick::Model("three".into()))[0]["id"].clone();
+    let refused = json!({"id": asked, "error": {"code": -32602, "message": "Invalid params",
+        "data": "unknown model id"}});
+    let heard = p.hear(&refused);
+    assert_eq!(heard.events, [Event::Refused("unknown model id".into())]);
 }
