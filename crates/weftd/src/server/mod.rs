@@ -2543,7 +2543,12 @@ impl Session {
                 let mut w = self.projects[at].waiting.remove(i);
                 self.clients.broadcast(at, &Out::Resolved { id: pending, yes });
                 if !yes {
-                    return Ok(Answer::nothing());
+                    // Its words go back to the person who declined it.
+                    if w.stop.is_some() || w.hidden {
+                        return Ok(Answer::nothing());
+                    }
+                    let text = String::from_utf8_lossy(&w.payload);
+                    return Ok(Answer::Ok(serde_json::json!({"text": text})));
                 }
                 if let Some(eval_id) = w.stop.take() {
                     return Ok(self.stop_eval((client, call_id), at, eval_id));

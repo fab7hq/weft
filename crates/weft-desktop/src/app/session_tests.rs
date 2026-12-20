@@ -9,7 +9,7 @@ use weft_proto::{Call, Event, SessionVerb};
 
 use super::tests::{Wire, pumped, wired_app};
 use super::*;
-use crate::action::{Action, BarAct, Focus, FootMenu, PaneAct, SessionAct, SheetAct};
+use crate::action::{Action, Answer, BarAct, Focus, FootMenu, PaneAct, SessionAct, SheetAct};
 use crate::eval_dialog::EvalMenu;
 use crate::gpui::Element;
 
@@ -386,6 +386,28 @@ fn the_inbox_holds_what_did_not_arrive_until_the_person_acts() {
     wire.answer(id, json!({"text": "then push"}));
     pumped(&mut app, |a| a.message_text().starts_with("then push"));
     assert_eq!(app.message_field().text(), "then push\ntyped since");
+}
+
+#[test]
+fn a_staged_send_that_is_declined_is_back_in_its_field() {
+    let (_tmp, mut app, mut wire) = talking(at_rest());
+    wire.event(Event::Pending {
+        id: "pnd_1".into(),
+        pane: 7,
+        what: "Ready to send to claude".into(),
+        why: String::new(),
+        payload: b"ship it".to_vec(),
+        go: None,
+    });
+    pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
+    app.message_field().set_text("typed since");
+    wire.calls();
+    app.dispatch(BarAct::Resolve { project: weft(), pending: "pnd_1".into(), answer: Answer::No });
+    let (id, call) = wire.call();
+    assert!(matches!(call, Call::Resolve { yes: false, .. }));
+    wire.answer(id, json!({"text": "ship it"}));
+    pumped(&mut app, |a| a.message_text().starts_with("ship it"));
+    assert_eq!(app.message_field().text(), "ship it\ntyped since");
 }
 
 #[test]

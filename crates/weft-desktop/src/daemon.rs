@@ -1709,9 +1709,9 @@ impl ProjectClient {
         self.tell(call, then).map(|_| ())
     }
 
-    pub fn resolve(&mut self, pending: &str, yes: bool) -> Result<u64> {
+    pub fn resolve(&mut self, pending: &str, yes: bool, then: Then) -> Result<u64> {
         let call = Call::Resolve { pending: pending.to_string(), yes };
-        self.tell(call, Then::Refusal)
+        self.tell(call, then)
     }
 
     pub fn setup(&mut self, act: &str, harness: &str, path: &str) -> Result<()> {

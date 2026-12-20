@@ -488,8 +488,11 @@ impl WeftDesktopApp {
                     .cloned();
                 // A yes waits on the machine, and says what for until it is done.
                 let working = staged.as_ref().filter(|_| yes).map(|s| self.resolving(&project, s));
+                // Declined, its words are the person's again.
+                let words = staged.as_ref().filter(|s| !yes && !s.payload.is_empty());
+                let then = words.map_or(Then::Refusal, |s| Then::Draft { pane: s.pane });
                 let resolved = self.client_mut(&project).map(|c| {
-                    let call = c.resolve(&pending, yes);
+                    let call = c.resolve(&pending, yes, then);
                     if let (Ok(id), Some(w)) = (&call, working) {
                         c.owed_for(*id, Then::Working(w));
                     }
