@@ -768,7 +768,7 @@ impl Session {
         }
         let picks = [e.model.clone().map(Pick::Model), e.effort.clone().map(Pick::Effort)];
         let picks = picks.into_iter().flatten().collect();
-        let pane = self.agent_start(at, &e.harness, session, folder, picks).ok()?;
+        let pane = self.agent_start(at, &e.harness, session, folder, (picks, None)).ok()?;
         if !self.projects[at].seat(pane)?.running {
             self.close(at, pane);
             return None;
@@ -4727,12 +4727,10 @@ pub(super) fn typed_into(pane: u32, name: &str, prompt: &str) -> Waiting {
         payload: prompt.as_bytes().to_vec(),
         how: Handoff::Whole,
         sends: None,
-        eval: None,
         stop: None,
         go: None,
         hidden: false,
         job: None,
-        reads: None,
     }
 }
 

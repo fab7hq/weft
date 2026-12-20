@@ -734,12 +734,10 @@ impl Session {
             payload: built.payload,
             how: built.how,
             sends: None,
-            eval: built.eval,
             stop: built.stop,
             go: built.go,
             hidden: built.hidden,
             job: None,
-            reads: built.reads,
         });
         self.clients.broadcast(at, &message);
         Answer::Ok(serde_json::json!({"pending": id}))

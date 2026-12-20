@@ -47,6 +47,53 @@ pub fn review_status(project: &Path, unit: &api::Unit) -> Result<Value, Error> {
     api::review_status(&workspace(project)?, unit).map_err(refused)
 }
 
+/// Open an Eval of this session or item, read on `agents`' models through
+/// these override layers.
+pub fn review_open(
+    project: &Path,
+    unit: &api::Unit,
+    request: api::Request,
+    (agents, over): (Option<Value>, Option<&str>),
+    progress: &dyn Fn(api::OpenProgress),
+) -> Result<String, Error> {
+    let overrides = &overrides(over)?;
+    let actor_detail = actor_detail(project);
+    let open = api::ReviewOpen { unit, request, agents, overrides, actor_detail };
+    Ok(api::review_open(&workspace(project)?, open, progress).map_err(refused)?.eval_id)
+}
+
+/// Stop an Eval of a unit: its readers get nothing more, and what they still
+/// answer is refused.
+pub fn review_cancel(
+    project: &Path,
+    eval_id: &str,
+    revision: &str,
+    why: &str,
+) -> Result<(), Error> {
+    api::review_cancel(&workspace(project)?, eval_id, revision, why).map_err(refused)
+}
+
+/// Record the person's decision on an Eval, at the revision it read, and say
+/// the receipt.
+pub fn review_seal(
+    project: &Path,
+    (eval_id, revision): (&str, &str),
+    (disposition, reason, answers): (&str, Option<&str>, Option<&[weft_core::ask::SealAnswer]>),
+) -> Result<Value, Error> {
+    let answers = answers.map(|a| serde_json::json!({ "answers": a }));
+    let actor_detail = actor_detail(project);
+    let seal = api::ReviewSeal {
+        eval_id,
+        revision,
+        disposition,
+        reason,
+        note: None,
+        answers,
+        actor_detail,
+    };
+    api::review_seal(&workspace(project)?, seal).map(|s| s.receipt).map_err(refused)
+}
+
 /// What `host` shows once the command of its route `capability` has entered
 /// its mode; none where the command enters none.
 pub fn mode_shown(host: &str, capability: &str) -> Option<String> {
@@ -171,6 +218,7 @@ fn workspace(project: &Path) -> Result<api::Workspace, Error> {
 fn refused(e: api::Error) -> Error {
     let message = match &e {
         api::Error::Refused { detail, .. } => detail.clone(),
+        api::Error::SealRefused(codes) => codes.join(", "),
         other => other.to_string(),
     };
     Error::Refused { code: REFUSED_BY_A_RULE, message }
@@ -194,41 +242,6 @@ fn actor_detail(project: &Path) -> Vec<(String, String)> {
     detail
 }
 
-/// Open and gather the Eval of the open Asks of the unit of work `ask` is in,
-/// and say which it is: RingFrame
-/// reads the change with Git and records it as gathered, so no harness has to
-/// map it. An Eval already open over the same Asks and the same
-/// work is the one to continue, and RingFrame names it.
-pub fn eval_open(
-    project: &Path,
-    ask: &str,
-    agents: Option<&Value>,
-    over: Option<&str>,
-    statements: Vec<Value>,
-    progress: &dyn Fn(api::OpenProgress),
-) -> Result<String, Error> {
-    let ws = workspace(project)?;
-    let overrides = overrides(over)?;
-    let open = api::EvalOpen {
-        ask,
-        host: "weft",
-        agents: agents.cloned(),
-        overrides: &overrides,
-        statements,
-        actor_detail: actor_detail(project),
-    };
-    match api::eval_open_with(&ws, open, progress) {
-        Ok(opened) => Ok(opened.eval_id),
-        Err(api::Error::Refused { code, detail }) if code == "eval.already_open" => detail
-            .split_whitespace()
-            .next()
-            .filter(|w| w.starts_with("evl_"))
-            .map(str::to_string)
-            .ok_or(Error::Refused { code: REFUSED_BY_A_RULE, message: detail }),
-        Err(e) => Err(refused(e)),
-    }
-}
-
 /// The person's decisions in the project, each stale or not at each
 /// repository's HEAD, as its settings list them.
 pub fn decisions(project: &Path) -> Result<weft_core::decisions::Decisions, Error> {
@@ -236,61 +249,21 @@ pub fn decisions(project: &Path) -> Result<weft_core::decisions::Decisions, Erro
     Ok(weft_core::decisions::of_view(&view))
 }
 
-/// What the Eval of the work `ask` is in would read now, as its dialog says
-/// it: `{since, when, commits, files, skipped: {generated, vendored, binary,
-/// lock}, folder, folder_files, large, until}`, where `until` is the later
-/// work the change ends at, `{ask, title, time}`, or null when it reads to now.
-pub fn eval_preview(project: &Path, ask: &str) -> Result<Value, Error> {
-    let p = api::eval_preview(&workspace(project)?, ask).map_err(refused)?;
-    Ok(serde_json::json!({
-        "since": p.since,
-        "when": p.when,
-        "commits": p.commits,
-        "files": p.files,
-        "skipped": {
-            "generated": p.skipped.generated,
-            "vendored": p.skipped.vendored,
-            "binary": p.skipped.binary,
-            "lock": p.skipped.lock,
-        },
-        "folder": p.folder,
-        "folder_files": p.folder_files,
-        "large": p.large,
-        "until": p.until.map(|u| serde_json::json!({"ask": u.ask, "title": u.title, "time": u.time})),
-    }))
-}
-
-/// What the work `ask` is in changed in each repository, as its Eval would
-/// read it now: `[{repo, files: [{path, status, added, removed}],
-/// total_added, total_removed}]`, the workspace's first.
-pub fn work_changes(project: &Path, ask: &str) -> Result<Value, Error> {
-    let repos = api::work_changes(&workspace(project)?, ask).map_err(refused)?;
-    Ok(Value::Array(repos))
-}
-
-/// What RingFrame's read check finds that git could be told to skip: the
-/// project's findings, and, with `ask`, the findings in the range of that
-/// Ask's work. Nothing is written; nothing found outside Git.
-pub fn read_check(
-    project: &Path,
-    ask: Option<&str>,
-) -> (Vec<weft_core::skip::Finding>, Vec<weft_core::skip::Finding>) {
-    let Ok(ws) = workspace(project) else { return Default::default() };
-    let (mut of_project, mut of_work) = (Vec::new(), Vec::new());
-    for f in api::read_check(&ws, ask) {
-        let finding = weft_core::skip::Finding {
-            kind: f.kind.to_string(),
-            path: f.path,
-            files: f.files,
-            bytes: f.bytes,
-            commits: f.commits,
-            kinds_of_files: f.kinds_of_files,
-            fix: f.fix.map(|x| weft_core::skip::Fix { file: x.file, line: x.line }),
-            added: false,
-        };
-        if f.scope == "work" { of_work.push(finding) } else { of_project.push(finding) }
-    }
-    (of_project, of_work)
+/// What RingFrame's read check finds in the project that git could be told
+/// to skip. Nothing is written; nothing found outside Git.
+pub fn read_check(project: &Path) -> Vec<weft_core::skip::Finding> {
+    let Ok(ws) = workspace(project) else { return Vec::new() };
+    let finding = |f: api::Finding| weft_core::skip::Finding {
+        kind: f.kind.to_string(),
+        path: f.path,
+        files: f.files,
+        bytes: f.bytes,
+        commits: f.commits,
+        kinds_of_files: f.kinds_of_files,
+        fix: f.fix.map(|x| weft_core::skip::Fix { file: x.file, line: x.line }),
+        added: false,
+    };
+    api::read_check(&ws, None).into_iter().map(finding).collect()
 }
 
 /// Write a finding's line into its file at the project's root, once.
@@ -334,36 +307,9 @@ pub fn eval_return_out(project: &Path, eval_id: &str) -> Result<Vec<String>, Err
     api::eval_return_out(&workspace(project)?, eval_id).map_err(refused)
 }
 
-/// Stop an Eval: RingFrame hands out nothing more and refuses what its judges
-/// still submit.
-pub fn eval_void(project: &Path, eval_id: &str, reason: &str) -> Result<(), Error> {
-    api::eval_void(&workspace(project)?, eval_id, reason).map_err(refused)
-}
-
 pub fn ask_copy(project: &Path, ask_id: &str) -> Result<Vec<u8>, Error> {
     let prompt = api::prompt(&workspace(project)?, ask_id, None).map_err(refused)?;
     Ok(prompt.text.into_bytes())
-}
-
-/// Seal the open work as the person decided, on the Eval named, and say
-/// the receipt. Nothing is typed into a harness.
-pub fn seal(
-    project: &Path,
-    disposition: &str,
-    (eval_id, reason, answers): (Option<&str>, Option<&str>, Option<&[weft_core::ask::SealAnswer]>),
-    progress: &dyn Fn(api::SealProgress),
-) -> Result<Value, Error> {
-    let answers = answers.map(|a| serde_json::json!({ "answers": a }));
-    let actor_detail = actor_detail(project);
-    let req = api::SealCreate { disposition, eval_id, reason, note: None, answers, actor_detail };
-    let sealed =
-        api::seal_create_with(&workspace(project)?, req, progress).map_err(|e| match e {
-            api::Error::SealRefused(codes) => {
-                Error::Refused { code: REFUSED_BY_A_RULE, message: codes.join(", ") }
-            }
-            other => refused(other),
-        })?;
-    Ok(sealed.receipt)
 }
 
 /// Everything RingFrame says about a receipt when it re-verifies it.
@@ -535,56 +481,35 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(repo);
     }
 
-    /// The Ask sheet: the profile's routes, direct the default; the plan
-    /// the words name; and the rules for the route and task.
-    /// An Ask of these words on an earlier Weft's record, by its id.
-    pub(crate) fn asked(repo: &Path, words: &str) -> String {
-        let request = api::Compile {
-            source: words,
-            harness: api::Harness { name: "claude-code", version: None, session_ref: None },
-            capability: "native_direct",
-            classification: api::Classification {
-                task: vec!["implement".into()],
-                result: "workspace_change".into(),
-                effects: vec!["read".into(), "write".into()],
-            },
-            plan: None,
-            practices: Vec::new(),
-            offered: Vec::new(),
-            classified_by: api::Chooser::Person,
-            selected_by: api::Chooser::Person,
-            links: Vec::new(),
-            overrides: &Overrides::default(),
-            via: "weft",
-            actor: None,
-            confirmed_by_person: false,
-            weave: None,
-        };
-        api::compile(&workspace(repo).unwrap(), request).unwrap().ask_id
+    /// A session of these words that made these files, since the last commit.
+    pub(crate) fn a_session(repo: &Path, words: &str, files: &[&str]) -> api::Unit {
+        let head = crate::export::git(repo, &["rev-parse", "HEAD"]).unwrap();
+        let at = "2026-12-20T10:00:00.000000Z".to_string();
+        api::Unit {
+            kind: api::Kind::Session,
+            id: "s1".into(),
+            harness_sessions: vec!["h1".into()],
+            start: api::Start { commit: Some(head.trim().into()), files: Vec::new() },
+            cutoff: at.clone(),
+            messages: vec![api::Said { at, by: "person".into(), text: words.into() }],
+            replies: Vec::new(),
+            files: files
+                .iter()
+                .map(|p| api::OwnFile { path: (*p).into(), shared: false })
+                .collect(),
+            unattributed: Vec::new(),
+            checks: Vec::new(),
+            gaps: Vec::new(),
+        }
     }
 
-    /// A Seal from Weft is RingFrame's record: its receipt carries the
-    /// disposition and the reason the person picked, and a reason that is
-    /// not one of the disposition's is refused.
-    #[test]
-    fn a_seal_carries_its_disposition_and_reason() {
-        fixture_home();
-        let repo = folder("seal", true);
-        assert_eq!(set_up(&repo), None);
-        let words = "Fix the login bug.";
-        asked(&repo, words);
-        let wrong = seal(&repo, "rejected", (None, Some("finish_later"), None), &|_| {});
-        assert!(
-            matches!(&wrong, Err(Error::Refused { message, .. }) if message.contains("finish_later")),
-            "{wrong:?}"
-        );
-        let receipt =
-            seal(&repo, "rejected", (None, Some("not_what_i_asked"), None), &|_| {}).unwrap();
-        assert_eq!(
-            (&receipt["disposition"], &receipt["reason"]),
-            (&Value::from("rejected"), &Value::from("not_what_i_asked"))
-        );
-        let _ = std::fs::remove_dir_all(repo);
+    /// An Eval of that session, opened by the person, and the revision it reads.
+    pub(crate) fn opened(repo: &Path, unit: &api::Unit) -> (String, String) {
+        let request = api::Request::Person("r1");
+        let eval_id = review_open(repo, unit, request, (None, None), &|_| {}).unwrap();
+        let status = review_status(repo, unit).unwrap();
+        assert_eq!(status["open"]["eval_id"], eval_id.as_str());
+        (eval_id, status["open"]["revision"].as_str().unwrap().into())
     }
 
     /// An Eval Weft opens completes with no coordinator skill: each task is
@@ -596,26 +521,13 @@ pub(crate) mod tests {
         let repo = folder("eval-tasks", true);
         assert_eq!(set_up(&repo), None);
         let words = "Add the uptime export to src/uptime.js with a test.";
-        let ask = asked(&repo, words);
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::write(
             repo.join("src/uptime.js"),
             "export const uptime = () => process.uptime();\n",
         )
         .unwrap();
-        let git = |args: &[&str]| {
-            let ok = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(ok.success(), "git {args:?}");
-        };
-        git(&["add", "src"]);
-        git(&["commit", "-q", "-m", "work"]);
-        let eval_id = eval_open(&repo, &ask, None, None, Vec::new(), &|_| {}).unwrap();
+        let (eval_id, revision) = opened(&repo, &a_session(&repo, words, &["src/uptime.js"]));
         let ws = workspace(&repo).unwrap();
         let mut kinds = std::collections::BTreeSet::new();
         for _ in 0..20 {
@@ -636,9 +548,19 @@ pub(crate) mod tests {
                         words: Some("only the server's uptime".into()),
                         ms: Some(3000),
                     };
-                    let receipt =
-                        seal(&repo, "accepted", (Some(&eval_id), None, Some(&[said])), &|_| {})
-                            .unwrap();
+                    let seal = |disposition: &str, reason: Option<&str>| {
+                        let said = std::slice::from_ref(&said);
+                        let decided = (disposition, reason, Some(said));
+                        review_seal(&repo, (&eval_id, &revision), decided)
+                    };
+                    let wrong = seal("rejected", Some("finish_later"));
+                    assert!(
+                        matches!(&wrong, Err(Error::Refused { message, .. }) if message.contains("finish_later")),
+                        "a reason of another disposition: {wrong:?}"
+                    );
+                    let receipt = seal("rejected", Some("not_what_i_asked")).unwrap();
+                    assert_eq!(receipt["disposition"], "rejected");
+                    assert_eq!(receipt["reason"], "not_what_i_asked");
                     let d = &receipt["decisions"][0];
                     assert_eq!(
                         (&d["answer"], &d["words"]),
@@ -740,7 +662,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Preflight, Eval open, the prompt and a Seal check are the crate's calls:
+    /// Preflight, an Eval's stop, the prompt and a Seal check are the crate's calls:
     /// they take no outside world, so they run no program, `ringframe` least
     /// of all.
     #[test]
@@ -765,7 +687,7 @@ pub(crate) mod tests {
         assert_eq!(ask_preflight(&dir), Ok(()));
         let refused = |r: Result<_, Error>| matches!(r, Err(Error::Refused { code: 2, .. }));
         assert!(refused(ask_copy(&dir, "ask_none").map(|_| ())));
-        assert!(refused(eval_open(&dir, "ask_none", None, None, Vec::new(), &|_| {}).map(|_| ())));
+        assert!(refused(review_cancel(&dir, "evl_none", "r", "no such Eval")));
         let checked = seal_checked(&dir, "sel_none", &|_| {}).unwrap();
         assert_eq!(checked["codes"], serde_json::json!(["seal.receipt_missing"]));
         let _ = std::fs::remove_dir_all(&dir);

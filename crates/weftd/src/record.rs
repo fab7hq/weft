@@ -88,11 +88,12 @@ pub fn eval_view(project_root: &Path, eval_id: &str) -> Option<weft_core::eval_v
     }))
 }
 
-/// What each open Eval asks of the person, by its id: ready to seal or
-/// needs you, from the Eval and its checks alone.
-pub fn notices(project_root: &Path, units: &[weft_core::ledger::Unit]) -> BTreeMap<String, Notice> {
-    let open = units.iter().filter(|u| u.sealed.is_none()).filter_map(|u| u.check.as_ref());
-    open.filter_map(|c| Some((c.eval_id.clone(), notice(&eval_view(project_root, &c.eval_id)?)?)))
+/// What each Eval no Seal is on yet asks of the person, by its id: ready to
+/// seal or needs you, from the Eval and its checks alone.
+pub fn notices(project_root: &Path, record: &weft_core::work::Record) -> BTreeMap<String, Notice> {
+    record
+        .to_decide()
+        .filter_map(|e| Some((e.id.clone(), notice(&eval_view(project_root, &e.id)?)?)))
         .collect()
 }
 
@@ -138,17 +139,19 @@ mod tests {
         std::fs::write(dir.join("record.json"), record.to_string()).unwrap();
     }
 
-    fn judged(ask: &str, eval: &str, sealed: Option<&str>) -> weft_core::ledger::Unit {
-        weft_core::ledger::Unit {
-            ask_id: ask.into(),
-            check: Some(weft_core::ledger::Check {
-                eval_id: eval.into(),
-                report: weft_core::ledger::Report::default(),
-                judged_by: None,
-            }),
-            sealed: sealed.map(str::to_string),
-            ..Default::default()
-        }
+    /// A completed Eval of the session `unit`, and whether it is sealed.
+    fn judged(unit: &str, id: &str, sealed: bool) -> Vec<Value> {
+        let basis = serde_json::json!({"unit": format!("session:{unit}"), "revision": "r"});
+        let mut all = vec![
+            serde_json::json!({"type": "eval.opened", "id": id, "data": {"basis": basis}}),
+            serde_json::json!({"type": "eval.completed", "id": id,
+                "data": {"basis": basis, "report": {"faults": 0}}}),
+        ];
+        let seals = [serde_json::json!({"rel": "seals", "id": id})];
+        let seal = serde_json::json!({"type": "seal.created", "id": format!("sel_{id}"),
+            "links": seals, "data": {"disposition": "rejected"}});
+        all.extend(sealed.then_some(seal));
+        all
     }
 
     #[test]
@@ -159,13 +162,14 @@ mod tests {
         closed(dir.path(), "evl_failed", false, "failed");
         closed(dir.path(), "evl_drifted", true, "succeeded");
         closed(dir.path(), "evl_done", false, "succeeded");
-        let units = [
-            judged("ask_1", "evl_ready", None),
-            judged("ask_2", "evl_failed", None),
-            judged("ask_3", "evl_drifted", None),
-            judged("ask_4", "evl_done", Some("accepted")),
-        ];
-        let notices = notices(dir.path(), &units);
+        let events = [
+            judged("a", "evl_ready", false),
+            judged("b", "evl_failed", false),
+            judged("c", "evl_drifted", false),
+            judged("d", "evl_done", true),
+        ]
+        .concat();
+        let notices = notices(dir.path(), &weft_core::work::record(&events));
         assert_eq!(
             notices.into_iter().collect::<Vec<_>>(),
             [
@@ -182,15 +186,16 @@ mod tests {
     fn past_seals_never_demote_a_ready_eval() {
         use weft_core::board::Notice;
         let dir = tempfile::tempdir().unwrap();
-        let mut units = Vec::new();
+        let mut events = Vec::new();
         for n in 0..30 {
             let id = format!("evl_{n}");
             closed(dir.path(), &id, false, "succeeded");
-            units.push(judged(&format!("ask_{n}"), &id, Some("rejected")));
+            events.extend(judged("a", &id, true));
         }
         closed(dir.path(), "evl_new", false, "succeeded");
-        units.push(judged("ask_new", "evl_new", None));
-        assert_eq!(notices(dir.path(), &units).get("evl_new"), Some(&Notice::ReadyToSeal));
+        events.extend(judged("a", "evl_new", false));
+        let record = weft_core::work::record(&events);
+        assert_eq!(notices(dir.path(), &record).get("evl_new"), Some(&Notice::ReadyToSeal));
     }
 
     /// RingFrame's files while an Eval runs: the whole reading is in, and a
@@ -238,6 +243,16 @@ mod tests {
         assert_eq!((unit.text.as_str(), unit.again), ("Posts outside.", true), "it is read again");
         let p = v.running().unwrap();
         assert_eq!((p.label.as_str(), p.note.as_str()), ("2nd read", "reading"));
+    }
+
+    #[test]
+    fn an_eval_of_a_session_is_called_by_what_the_person_first_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        closed(dir.path(), "evl_1", false, "succeeded");
+        let brief = serde_json::json!({"unit": {"messages": [{"text": "Fix the login.\nNow."}]}});
+        let at = dir.path().join(".fab7/rf/evals/evl_1/brief.json");
+        std::fs::write(at, brief.to_string()).unwrap();
+        assert_eq!(eval_view(dir.path(), "evl_1").unwrap().title, "Fix the login.");
     }
 
     /// A closed Eval is its record: no other file is needed.

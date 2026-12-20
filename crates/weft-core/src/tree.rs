@@ -486,6 +486,7 @@ mod tests {
             completed_at: report.map(|_| done),
             voided: false,
             superseded: false,
+            of: None,
             not_read: Vec::new(),
         }
     }

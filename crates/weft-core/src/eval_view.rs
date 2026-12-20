@@ -796,7 +796,11 @@ fn local(task: &str) -> &str {
 
 impl EvalView {
     pub fn build(src: Sources<'_>) -> EvalView {
-        let title = list(src.brief, "asks").first().map(|a| s(a, "title")).unwrap_or_default();
+        // One of a session or an item has no Ask: the words it answers to.
+        let said = || list(&src.brief["unit"], "messages").first().map(|m| s(m, "text"));
+        let title = list(src.brief, "asks").first().map(|a| s(a, "title"));
+        let title = title.or_else(|| said().map(|t| crate::offers::first_line(&t)));
+        let title = title.unwrap_or_default();
         match src.record {
             Some(record) => EvalView { title, ..EvalView::of_record(src.eval_id, record) },
             None => EvalView::live(src, title),

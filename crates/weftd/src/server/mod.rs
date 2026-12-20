@@ -25,11 +25,11 @@ use crate::turns::Turn;
 
 mod agents;
 mod config;
+mod eval;
 mod headless;
 mod jobs;
 mod judges;
 mod login;
-mod marking;
 mod offers;
 mod own;
 mod prepare;
@@ -46,13 +46,11 @@ use typing::*;
 /// Each pane's agent state, and every session's latest event.
 type Agents = (Vec<Option<Turn>>, Vec<weft_core::sessions::Row>);
 
-/// What an act is on: a work, a pane, the words of an Ask, an Eval's round.
+/// What an act is on: a work, its words, an Eval.
 struct On<'a> {
     unit: Option<&'a str>,
     text: Option<&'a str>,
     eval: Option<&'a str>,
-    /// For an Eval, the harness that reads.
-    start: Option<&'a str>,
     /// What the person chose in a Seal's dialog.
     draft: Option<&'a weft_core::ask::Draft>,
 }
@@ -191,9 +189,7 @@ struct Waiting {
     how: weft_core::inject::Handoff,
     /// The send's id, when its pane is to report receiving it.
     sends: Option<String>,
-    /// The Eval Send opens, then hands to judges.
-    eval: Option<crate::acts::Debate>,
-    /// The Eval Stop voids.
+    /// The Eval Stop cancels.
     stop: Option<String>,
     /// Its yes button, when not Send.
     go: Option<weft_proto::Go>,
@@ -201,8 +197,6 @@ struct Waiting {
     hidden: bool,
     /// Its send, told as it goes, once the person said yes.
     job: Option<jobs::Handle>,
-    /// An Eval dialog's reads, said again when a line is written.
-    reads: Option<Box<crate::reads::EvalReads>>,
 }
 
 /// One project's panes. Panes are numbered within it, so a client counts from
@@ -241,12 +235,9 @@ struct Project {
     due: Vec<typing::Due>,
     /// The judges of each Eval opened here.
     benches: Vec<judges::Bench>,
-    /// The works whose Eval RingFrame is opening now, by root Ask: a second
-    /// Eval of one is refused until the first has opened or failed.
+    /// The units whose Eval RingFrame is opening now: a second Eval of one
+    /// is refused until the first has opened or failed.
     opening: std::collections::HashSet<String>,
-    /// Evals held while their work's agent marks data and output, each
-    /// opened when that agent's turn ends.
-    marking: Vec<marking::Marking>,
     /// The sessions judges ran here, which are no agent of the person's:
     /// `.fab7/weft/judges.json`.
     judged: std::collections::HashSet<String>,
@@ -511,7 +502,7 @@ enum Wake {
     SkipChecked {
         project: usize,
         check: u64,
-        checked: Box<crate::reads::Checked>,
+        checked: Vec<weft_core::skip::Finding>,
         call: Option<(u64, u64)>,
     },
     /// RingFrame was asked again to set a project up, and this is what it
@@ -546,17 +537,11 @@ enum Wake {
         setup: Option<weft_core::workspace::Needs>,
         gap: Option<String>,
     },
-    /// RingFrame opened a unit's Eval on the person's yes, or would not: its
-    /// judges start now.
+    /// RingFrame opened an Eval, or would not: its readers start now.
     EvalOpened {
-        client: u64,
-        call_id: u64,
         project: usize,
-        debate: Box<crate::acts::Debate>,
-        opened: Result<String, crate::ringframe::Error>,
-        /// The Ask it opens for: its work is refused a second Eval meanwhile.
-        work: String,
-        job: jobs::Handle,
+        opening: Box<eval::Opening>,
+        opened: Result<String, Answer>,
     },
     /// What the judges of an Eval do next, as RingFrame's answers decided.
     Judged {
@@ -599,16 +584,6 @@ enum Wake {
     Progress {
         id: String,
         change: jobs::Move,
-    },
-    /// The Ask the person drafted was built off the run loop, or would not
-    /// be: staged now, and the call that asked for it answered.
-    Built {
-        client: u64,
-        call_id: u64,
-        project: usize,
-        pane: u32,
-        built: Result<Box<crate::acts::Built>, String>,
-        job: Option<jobs::Handle>,
     },
 }
 
@@ -843,11 +818,6 @@ fn update_sense(
     let note = updated.err().map(|e| format!("Sense update failed: {e}"));
     job.end(note.clone().map_or(Ok(()), Err));
     note
-}
-
-/// What a client is told when RingFrame would not open an Eval.
-fn eval_refused(e: crate::ringframe::Error) -> Answer {
-    ringframe_error(e)
 }
 
 /// What a client is told when RingFrame would not answer.
@@ -1189,27 +1159,6 @@ impl Session {
                         self.clients.send_job(send);
                     }
                 }
-                Wake::Built { client, call_id, project, pane, built, job } => {
-                    let (answer, ended) = match built {
-                        Ok(built) if !self.projects[project].closed => {
-                            let staged = self.stage(project, pane, *built);
-                            // An Eval a team's setting started: Weft says yes.
-                            if (client, call_id) == weave::ON_ITS_OWN
-                                && let Answer::Ok(v) = &staged
-                                && let Some(id) = v["pending"].as_str()
-                            {
-                                self.yes_on_its_own(project, id);
-                            }
-                            (staged, Ok(()))
-                        }
-                        Ok(_) => (Answer::no_project(), Err("the project closed".into())),
-                        Err(why) => (Answer::No("refused", why.clone()), Err(why)),
-                    };
-                    if let Some(job) = &job {
-                        self.end_job(job, ended);
-                    }
-                    self.clients.send_to(client, &answer.line(call_id));
-                }
                 Wake::Watched { project, weave, trigger, output } => {
                     if !self.projects[project].closed {
                         self.watch_ran(project, &weave, trigger, output);
@@ -1284,7 +1233,7 @@ impl Session {
                 }
                 Wake::Workspace { project, setup, gap } => self.set_up(project, setup, gap),
                 Wake::SkipChecked { project, check, checked, call } => {
-                    self.skip_checked(project, check, *checked, call)
+                    self.skip_checked(project, check, checked, call)
                 }
                 Wake::Answer { client, call_id, answer } => {
                     self.clients.send_to(client, &answer.line(call_id))
@@ -1309,25 +1258,8 @@ impl Session {
                     };
                     self.clients.send_to(client, &answer.line(call_id));
                 }
-                Wake::EvalOpened { client, call_id, project, debate, opened, work, job } => {
-                    self.projects[project].opening.remove(&work);
-                    if self.projects[project].closed {
-                        job.end(Err("the project closed".into()));
-                        continue;
-                    }
-                    let answer = match opened {
-                        Ok(eval_id) => {
-                            job.to("step.starting_readers");
-                            self.seat_judges(project, client, &eval_id, &debate.stage, Some(job));
-                            Answer::nothing()
-                        }
-                        Err(e) => {
-                            let crate::ringframe::Error::Refused { message, .. } = &e;
-                            self.end_job(&job, Err(message.clone()));
-                            eval_refused(e)
-                        }
-                    };
-                    self.clients.send_to(client, &answer.line(call_id));
+                Wake::EvalOpened { project, opening, opened } => {
+                    self.eval_opened(project, *opening, opened)
                 }
                 Wake::Signal(sent) => self.signal(*sent),
                 Wake::Heard { harness, heard } => self.heard(harness, heard),
@@ -1386,405 +1318,16 @@ impl Session {
         });
     }
 
-    /// One of RingFrame's three acts. The daemon works out what to type and
-    /// where it goes; a client only names the act.
+    /// An act on recorded work, by name.
     fn act(&mut self, (client, call_id): (u64, u64), at: usize, act: &str, on: On) -> Answer {
-        let act = match act {
-            "eval" => "check",
-            "seal" => "decide",
-            "proceed" => "send",
-            other => other,
-        };
-        let On { unit: unit_id, text, eval, start, draft } = on;
-        if act == "stop" {
-            return self.stage_stop(at, eval);
+        let On { unit, text, eval, draft } = on;
+        match act {
+            "stop" => self.stage_stop(at, eval),
+            "seal" => self.seal((client, call_id), at, eval, (text, draft)),
+            "undo" => self.offer((client, call_id), at, unit, text),
+            "ask" | "follow_up" | "send" | "proceed" | "eval" => Answer::unsupported(),
+            _ => Answer::No("unknown_act", format!("there is no act {act}")),
         }
-        if act == "undo" {
-            return self.offer((client, call_id), at, unit_id, text);
-        }
-        if matches!(act, "ask" | "follow_up" | "send" | "proceed") {
-            return Answer::unsupported();
-        }
-        if !matches!(act, "check" | "decide") {
-            return Answer::No("unknown_act", format!("there is no act {act}"));
-        }
-        let root = self.projects[at].root.clone();
-        let units = self.projects[at].ledger.units();
-        // Eval and Seal act on one unit of work, named by any of its Asks,
-        // or Seal by its Eval: the Ask that routes it is its newest open one.
-        let record = self.projects[at].ledger.record();
-        let work = weft_core::work::work(&units, &record);
-        let mine = match (act, eval) {
-            ("decide", Some(id)) => work.of_eval(id),
-            _ => unit_id.and_then(|id| work.of_ask(id)),
-        };
-        let root_of = |u: &weft_core::work::UnitOfWork| {
-            units.iter().find(|a| a.ask_id == u.root).cloned().unwrap_or_default()
-        };
-        let no =
-            |why: weft_core::tree::Why| Answer::No(why.key.trim_start_matches("why."), why.say());
-        let mut eval = eval.map(str::to_string);
-        let unit_id = match act {
-            "check" | "decide" => {
-                let Some(u) = mine else {
-                    if let Some(why) =
-                        eval.as_deref().and_then(|e| weft_core::work::sealed_already(&record, e))
-                    {
-                        return no(why);
-                    }
-                    return Answer::No("no_unit", "Eval and Seal name the work they act on".into());
-                };
-                let ready = |_: Option<&str>| None;
-                let why = if act == "check" {
-                    weft_core::work::eval_why(u, &root_of(u), &ready)
-                } else {
-                    eval.as_deref()
-                        .and_then(|e| weft_core::work::sealed_already(&record, e))
-                        .or_else(|| weft_core::work::seal_why(&work, u, &root_of(u), &ready))
-                };
-                if let Some(why) = why {
-                    return no(why);
-                }
-                if act == "decide" {
-                    eval = work.to_seal(u).map(|e| e.id.clone());
-                }
-                u.route.as_deref()
-            }
-            _ => unit_id,
-        };
-        let unit = unit_id.and_then(|id| units.iter().find(|u| u.ask_id == id).cloned());
-        let Some(unit) = unit else {
-            return Answer::No("no_unit", "that Ask is not on the board".into());
-        };
-        // Where it goes is the project's to say. An Eval also says
-        // which of its stages runs next, and on what.
-        let project = &self.projects[at];
-        if act == "decide" {
-            // The Seal's dialog is the client's: its Seal sends the
-            // disposition and reason picked there, accepted unless
-            // another was. RingFrame records it; nothing is typed.
-            let disposition = match text {
-                None => "accepted",
-                Some(d @ ("accepted" | "rejected" | "deferred" | "abandoned")) => d,
-                Some(other) => {
-                    return Answer::No(
-                        "no_disposition",
-                        format!("a Seal is accepted, rejected, deferred or abandoned, not {other}"),
-                    );
-                }
-            };
-            let reason = draft.and_then(|d| d.reason.clone());
-            let answers = draft.and_then(|d| d.answers.clone());
-            let (tx, disposition) = (self.tx.clone(), disposition.to_string());
-            // What the project records of it in Git, when it says.
-            let export = crate::routing::read_at(&self.config, &project.harnesses).export(&root);
-            let judged_by = eval.as_deref().and_then(|e| {
-                record.evals.iter().find(|v| v.id == e).and_then(|v| v.judged_by.clone())
-            });
-            let on = weft_proto::JobOn {
-                work: mine.map(|u| u.root.clone()),
-                eval: eval.clone(),
-                ..Default::default()
-            };
-            let steps = vec![
-                jobs::step("step.checking_work", &[], None),
-                jobs::step("step.reading_files_now", &[], Some("files")),
-                jobs::step("step.writing_decision", &[], None),
-                jobs::step("step.noting_git", &[], None),
-            ];
-            let job = self.jobs.begin("seal", on, Some(at), Some((client, call_id)), steps);
-            if !export.git_note {
-                job.skip(3);
-            }
-            job.now(0);
-            std::thread::spawn(move || {
-                let sealed = crate::ringframe::seal(
-                    &root,
-                    &disposition,
-                    (eval.as_deref(), reason.as_deref(), answers.as_deref()),
-                    &|p| seal_told(&job, p),
-                );
-                let answer = match sealed {
-                    Ok(receipt) => {
-                        let by = judged_by.as_deref();
-                        if export.git_note {
-                            job.now(3);
-                        }
-                        if let Err(e) = crate::export::seal(&root, &receipt, export, by) {
-                            eprintln!("weft: the Seal's record was not written to Git: {e}");
-                        }
-                        job.end(Ok(()));
-                        Answer::Ok(serde_json::json!({"receipt": receipt}))
-                    }
-                    Err(e) => {
-                        let crate::ringframe::Error::Refused { message, .. } = &e;
-                        job.end(Err(message.clone()));
-                        ringframe_error(e)
-                    }
-                };
-                let _ = tx.send(Wake::Answer { client, call_id, answer });
-            });
-            return Answer::Later;
-        }
-        // The harness the person picked in the Eval dialog, when one.
-        if let Some(h) = start.filter(|h| project.harnesses.find(h).is_none()) {
-            return Answer::No("no_harness", format!("{h} is not set up here"));
-        }
-        let debate = weft_core::eval_stages::picked(
-            weft_core::eval_stages::resolve(
-                project.routing.eval_stages.as_ref(),
-                project.routing.get("eval"),
-                &unit.harness,
-            ),
-            start,
-        );
-        // The unit's own open Eval is debated again; one opened over
-        // other work too is left, and RingFrame opens the unit's.
-        let open = unit
-            .gathered
-            .as_ref()
-            .filter(|g| mine.is_some_and(|u| work.goes_on_with(u, &g.eval_id)))
-            .map(|g| g.eval_id.clone());
-        let (title, asks) =
-            mine.map_or((unit.title.clone(), 1), |u| (root_of(u).title, u.asks.len()));
-        // Pressed again: an earlier Eval of it that could not open
-        // is said no more.
-        if let Some(u) = mine {
-            self.board.forget_failed_open(at, &u.root);
-        }
-        let debate = crate::acts::Debate { unit, stage: debate, open };
-        self.stage_eval((client, call_id), at, debate, (&title, asks))
-    }
-
-    /// A run's Eval with no one's yes, as a team's `auto_eval` says: staged as
-    /// the person's would be, then said yes to by Weft. False when it cannot
-    /// start; the person is then asked as before.
-    pub(super) fn eval_on_its_own(&mut self, at: usize, unit: &str) -> bool {
-        let on = On { unit: Some(unit), text: None, eval: None, start: None, draft: None };
-        !matches!(self.act(weave::ON_ITS_OWN, at, "eval", on), Answer::No(..))
-    }
-
-    /// Weft's yes to an Eval it staged on its own.
-    fn yes_on_its_own(&mut self, at: usize, pending: &str) {
-        let Some(i) = self.projects[at].waiting.iter().position(|w| w.id == pending) else {
-            return;
-        };
-        let mut w = self.projects[at].waiting.remove(i);
-        self.clients.broadcast(at, &Out::Resolved { id: pending.to_string(), yes: true });
-        if let Some(debate) = w.eval.take() {
-            let _ = self.evaluate(weave::ON_ITS_OWN, at, debate);
-        }
-    }
-
-    /// Put an Eval's one dialog in front of everyone watching. It types into
-    /// no pane: its judges are sessions of their own.
-    fn stage_eval(
-        &mut self,
-        (client, call_id): (u64, u64),
-        at: usize,
-        debate: crate::acts::Debate,
-        (title, asks): (&str, usize),
-    ) -> Answer {
-        // Every role's harness needs its harness file, or its judges cannot start.
-        let mut titles = Vec::new();
-        for into in debate.stage.harnesses() {
-            let Some(h) = self.projects[at].harnesses.find(into) else {
-                return Answer::No(
-                    "no_harness",
-                    format!("Weft has no harness file for {into}, so no judge can start"),
-                );
-            };
-            titles.push(h.title.clone());
-        }
-        // What it would read, and which files it should skip, are asked of
-        // RingFrame off the run loop; the dialog is staged with them, and
-        // the project's own findings are kept as any check's.
-        let (root, tx, judges) =
-            (self.projects[at].root.clone(), self.tx.clone(), titles.join(" + "));
-        let title = title.to_string();
-        let check = self.projects[at].skip.begin();
-        std::thread::spawn(move || {
-            let ask = debate.unit.ask_id.clone();
-            let mut checked = crate::reads::check(&root, std::slice::from_ref(&ask));
-            let (preview, work) = checked.works.pop().map(|(_, p, w)| (p, w)).unwrap_or_default();
-            let reads = crate::reads::EvalReads::new(&ask, preview, work);
-            let mut built = crate::acts::eval(debate, &title, asks, &judges);
-            built.payload = reads.payload();
-            built.reads = Some(Box::new(reads));
-            let checked = Box::new(checked);
-            let _ = tx.send(Wake::SkipChecked { project: at, check, checked, call: None });
-            let (project, pane, job) = (at, NO_PANE, None);
-            let _ = tx.send(Wake::Built {
-                client,
-                call_id,
-                project,
-                pane,
-                built: Ok(Box::new(built)),
-                job,
-            });
-        });
-        Answer::Later
-    }
-
-    /// The person said yes to an Eval: open it through RingFrame, off the run
-    /// loop, then start its judges; one already gathered is judged at once.
-    fn evaluate(&mut self, call: (u64, u64), at: usize, debate: crate::acts::Debate) -> Answer {
-        self.evaluate_with(call, at, debate, None)
-    }
-
-    /// The same, told on `job` when its work's agent marked data and output
-    /// first: its job's first steps were that marking.
-    fn evaluate_with(
-        &mut self,
-        (client, call_id): (u64, u64),
-        at: usize,
-        debate: crate::acts::Debate,
-        job: Option<jobs::Handle>,
-    ) -> Answer {
-        if let Some(eval_id) = debate.open.clone() {
-            self.seat_judges(at, client, &eval_id, &debate.stage, job);
-            return Answer::nothing();
-        }
-        let work = debate.unit.ask_id.clone();
-        if !self.projects[at].opening.insert(work.clone()) {
-            return Answer::No("opening", "This work's Eval is already opening".into());
-        }
-        let root_ask = self.root_of(at, &work);
-        self.board.forget_failed_open(at, &root_ask);
-        let reader = debate.stage.harness_of("read").to_string();
-        let on = weft_proto::JobOn {
-            work: Some(root_ask),
-            ask: Some(work.clone()),
-            harness: Some(reader.clone()),
-            ..Default::default()
-        };
-        let title = self.harness_title(at, &reader);
-        let job = job.unwrap_or_else(|| {
-            let steps = marking::open_steps(&title);
-            self.jobs.begin("eval_open", on, Some(at), Some((client, call_id)), steps)
-        });
-        job.to("step.reading_change");
-        let project = &self.projects[at];
-        let stage = weft_core::eval_stages::agents(&debate.stage);
-        let (root, over, tx) = (project.root.clone(), project.ringframe.clone(), self.tx.clone());
-        let said = self.where_the_agent_said(at, &debate.unit.ask_id);
-        std::thread::spawn(move || {
-            // What the agent said last in each of the unit's sessions: where
-            // a reader looks for a departure it declared.
-            let statements: Vec<serde_json::Value> = said
-                .into_iter()
-                .filter_map(|(session, map, home, named)| {
-                    let path = crate::conversation::file(&map, &home, &session, named.as_deref());
-                    let text = crate::conversation::last_reply(&map, path.as_deref())?;
-                    Some(serde_json::json!({"session": session, "text": text}))
-                })
-                .collect();
-            // Each of RingFrame's steps, and the files of the change read.
-            let told = |p: ringframe::api::OpenProgress| {
-                use ringframe::api::OpenStep;
-                match p.step {
-                    OpenStep::Changes => {
-                        job.to("step.reading_change");
-                        if p.total > 0 {
-                            job.count(p.done as u64, Some(p.total as u64));
-                            if p.untracked > 0 {
-                                job.arg("new", p.untracked.to_string());
-                            }
-                        }
-                    }
-                    OpenStep::Windows => job.to("step.dividing"),
-                    OpenStep::Brief => job.to("step.preparing_readers"),
-                }
-            };
-            // RingFrame runs in this thread: should it panic, the open still
-            // ends, so the work is no longer shown opening anywhere.
-            let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::ringframe::eval_open(
-                    &root,
-                    &debate.unit.ask_id,
-                    stage.as_ref(),
-                    over.as_deref(),
-                    statements,
-                    &told,
-                )
-            }))
-            .unwrap_or_else(|_| {
-                Err(crate::ringframe::Error::Refused {
-                    code: 1,
-                    message: "RingFrame stopped while opening this Eval".into(),
-                })
-            });
-            let debate = Box::new(debate);
-            let project = at;
-            let _ =
-                tx.send(Wake::EvalOpened { client, call_id, project, debate, opened, work, job });
-        });
-        Answer::Later
-    }
-
-    /// The root Ask of the work an Ask is in; the Ask itself when the board
-    /// has no work for it.
-    fn root_of(&self, at: usize, ask: &str) -> String {
-        let p = &self.projects[at];
-        let units = p.ledger.units();
-        let work = weft_core::work::work(&units, &p.ledger.record());
-        work.of_ask(ask).map_or_else(|| ask.to_string(), |u| u.root.clone())
-    }
-
-    /// Each session one of the unit's open Asks arrived in, once, with its
-    /// harness's transcript mapping, its configuration home, and the
-    /// transcript its hooks named while a pane holds it.
-    #[allow(clippy::type_complexity)]
-    fn where_the_agent_said(
-        &self,
-        at: usize,
-        ask: &str,
-    ) -> Vec<(String, weft_core::conversation::Conversation, PathBuf, Option<PathBuf>)> {
-        use crate::harness::OnThisMachine;
-        let p = &self.projects[at];
-        let units = p.ledger.units();
-        let work = weft_core::work::work(&units, &p.ledger.record());
-        let open = work.of_ask(ask).map(|u| u.open.clone()).unwrap_or_default();
-        let mut out: Vec<(
-            String,
-            weft_core::conversation::Conversation,
-            PathBuf,
-            Option<PathBuf>,
-        )> = Vec::new();
-        for arrived in
-            units.iter().filter(|u| open.contains(&u.ask_id)).filter_map(|u| u.arrived.as_ref())
-        {
-            if out.iter().any(|(s, ..)| *s == arrived.session) {
-                continue;
-            }
-            let Some(h) = p.harnesses.find(&arrived.host) else { continue };
-            let Some(map) = h.conversation.clone() else { continue };
-            let named = p
-                .panes
-                .iter()
-                .find(|s| s.map.session.as_ref().is_some_and(|b| b.session == arrived.session))
-                .and_then(|s| s.transcript.clone());
-            out.push((arrived.session.clone(), map, h.config_home(), named));
-        }
-        out
-    }
-
-    /// The person said Stop: RingFrame voids the Eval, off the run loop, and
-    /// then its judges' panes close.
-    fn stop_eval(&mut self, (client, call_id): (u64, u64), at: usize, eval_id: String) -> Answer {
-        let (root, tx) = (self.projects[at].root.clone(), self.tx.clone());
-        std::thread::spawn(move || {
-            let answer = match crate::ringframe::eval_void(&root, &eval_id, "stopped in Weft") {
-                Ok(()) => {
-                    let did = vec![judges::Did::Done];
-                    let _ = tx.send(Wake::Judged { project: at, eval_id, did, seen: None });
-                    Answer::nothing()
-                }
-                Err(e) => ringframe_error(e),
-            };
-            let _ = tx.send(Wake::Answer { client, call_id, answer });
-        });
-        Answer::Later
     }
 
     /// The exact wording, or an Eval record, as RingFrame wrote them; and
@@ -1897,21 +1440,6 @@ impl Session {
                 Some(r) => Answer::Ok(serde_json::to_value(&r).unwrap_or(serde_json::Value::Null)),
                 None => Answer::No("no_record", "that check's record is not on disk".into()),
             },
-            // `unit` is an Ask: what its work changed in each repository, as
-            // its Eval would read it. Off the run loop: it runs git.
-            "changes" => {
-                let (tx, unit) = (self.tx.clone(), unit.to_string());
-                std::thread::spawn(move || {
-                    let answer = match crate::ringframe::work_changes(&root, &unit) {
-                        Ok(repos) => Answer::Ok(serde_json::json!({ "repos": repos })),
-                        Err(crate::ringframe::Error::Refused { message, .. }) => {
-                            Answer::No("refused", message)
-                        }
-                    };
-                    let _ = tx.send(Wake::Answer { client, call_id, answer });
-                });
-                Answer::Later
-            }
             // `unit` is an eval id: the Eval view, from RingFrame's files as
             // they are now, so it can be read while the Eval runs.
             "eval" => match crate::record::eval_view(&root, unit) {
@@ -2229,7 +1757,6 @@ impl Session {
             }
             self.recheck(at);
             self.type_what_started(at);
-            self.type_marks(at);
             self.type_again(at);
             self.nothing_received(at);
             self.look_at_judges(at);
@@ -2422,20 +1949,22 @@ impl Session {
     fn board_of(&mut self, at: usize) -> Out {
         let units = self.projects[at].ledger.units();
         let root = self.projects[at].root.clone();
-        // Each open Eval's record says whether it is ready to seal.
-        let notices = crate::record::notices(&root, &units);
-        let records = units
-            .iter()
-            .filter_map(|u| u.check.as_ref())
-            .filter_map(|c| {
-                let mut v = serde_json::to_value(crate::record::read(&root, &c.eval_id)?).ok()?;
-                if let Some(n) = notices.get(&c.eval_id) {
+        let record = self.projects[at].ledger.record();
+        // Each Eval's record says whether it is ready to seal.
+        let notices = crate::record::notices(&root, &record);
+        let of_asks = units.iter().filter_map(|u| u.check.as_ref()).map(|c| &c.eval_id);
+        let of_units = record.evals.iter().filter(|e| e.of.is_some()).map(|e| &e.id);
+        let records = of_asks
+            .chain(of_units)
+            .filter_map(|id| {
+                let mut v = serde_json::to_value(crate::record::read(&root, id)?).ok()?;
+                if let Some(n) = notices.get(id) {
                     v["notice"] = serde_json::to_value(n).ok()?;
                 }
-                Some((c.eval_id.clone(), v))
+                Some((id.clone(), v))
             })
             .collect::<serde_json::Map<_, _>>();
-        let work = weft_core::work::work(&units, &self.projects[at].ledger.record());
+        let work = weft_core::work::work(&units, &record);
         Out::Units { units: units.to_vec(), records: serde_json::Value::Object(records), work }
     }
 
@@ -2551,7 +2080,6 @@ impl Session {
                     due: Vec::new(),
                     benches: Vec::new(),
                     opening: Default::default(),
-                    marking: Vec::new(),
                     judged,
                     unseated,
                     turns,
@@ -2846,17 +2374,20 @@ impl Session {
                     payload: bytes,
                     how,
                     sends: None,
-                    eval: None,
                     stop: None,
                     go: None,
                     hidden: false,
                     job: None,
-                    reads: None,
                 });
                 self.clients.broadcast(at, &message);
                 return Ok(Answer::Ok(serde_json::json!({"pending": id})));
             }
-            Call::Act { act, unit, pane, text, eval, start, draft } => {
+            Call::EvalOpen { unit, request, harness, model, effort } => {
+                let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
+                let want = eval::Wanted { unit, request: Some(request), harness, model, effort };
+                return Ok(self.eval_open((client, call_id), at, want));
+            }
+            Call::Act { act, unit, pane, text, eval, draft, .. } => {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
                 if act.starts_with("weave.") {
                     let (unit, text) = (unit.as_deref(), text.as_deref());
@@ -2870,7 +2401,6 @@ impl Session {
                     unit: unit.as_deref(),
                     text: text.as_deref(),
                     eval: eval.as_deref(),
-                    start: start.as_deref(),
                     draft: draft.as_ref(),
                 };
                 return Ok(self.act((client, call_id), at, &act, on));
@@ -2955,10 +2485,7 @@ impl Session {
                     },
                 );
             }
-            Call::EvalCancel { work } => {
-                let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
-                return Ok(self.cancel_marking(at, &work));
-            }
+            Call::EvalCancel { .. } => return Ok(Answer::unsupported()),
             Call::SkipCheck => {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
                 self.check_skip(at, Some((client, call_id)));
@@ -3024,7 +2551,7 @@ impl Session {
                     }
                 }
             }
-            Call::Resolve { pending, yes, mark } => {
+            Call::Resolve { pending, yes, .. } => {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
                 // Taken, not read: whoever answers first answers for everyone,
                 // and a second answer finds nothing to answer.
@@ -3035,13 +2562,6 @@ impl Session {
                 self.clients.broadcast(at, &Out::Resolved { id: pending, yes });
                 if !yes {
                     return Ok(Answer::nothing());
-                }
-                if let Some(debate) = w.eval.take() {
-                    if mark {
-                        let reads = w.reads.take();
-                        return Ok(self.mark_then_eval((client, call_id), at, debate, reads));
-                    }
-                    return Ok(self.evaluate((client, call_id), at, debate));
                 }
                 if let Some(eval_id) = w.stop.take() {
                     return Ok(self.stop_eval((client, call_id), at, eval_id));

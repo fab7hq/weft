@@ -84,12 +84,10 @@ impl Session {
             payload: request.into_bytes(),
             how: weft_core::inject::Handoff::Whole,
             sends: None,
-            eval: None,
             stop: None,
             go: None,
             hidden: true,
             job: Some(job),
-            reads: None,
         };
         self.type_it(at, typing, super::typing::Typing::Now);
         Answer::nothing()

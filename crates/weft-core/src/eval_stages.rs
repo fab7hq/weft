@@ -104,6 +104,18 @@ pub fn picked(stage: Stage, harness: Option<&str>) -> Stage {
     }
 }
 
+/// The debate on the model and effort the person picked for this Eval: they
+/// are the picked harness's own, so every role runs there, on them.
+pub fn on(stage: Stage, model: Option<&str>, effort: Option<&str>) -> Stage {
+    let given = |v: Option<&str>| v.filter(|v| !v.is_empty()).map(str::to_string);
+    let (model, effort) = (given(model), given(effort));
+    if model.is_none() && effort.is_none() {
+        return stage;
+    }
+    let role = |r: &str| (r.to_string(), model.clone(), effort.clone());
+    Stage { roles: DEBATE_ROLES.map(role).into(), hosts: Vec::new(), ..stage }
+}
+
 /// The roles as `ringframe eval open --agents` takes them, when any is set.
 pub fn agents(stage: &Stage) -> Option<Value> {
     let mut out = Map::new();
@@ -193,5 +205,9 @@ mod tests {
         assert_eq!(other.harness, "grok");
         assert!(other.roles.is_empty() && other.hosts.is_empty(), "{other:?}");
         assert_eq!(other.judges, stage.judges);
+        assert_eq!(on(stage.clone(), None, Some("")), stage, "no model picked");
+        let both = on(stage.clone(), Some("m"), None);
+        assert_eq!((both.harness.as_str(), both.hosts.len()), ("claude-code", 0));
+        assert_eq!(role(&both, "question"), Some((Some("m".into()), None)));
     }
 }

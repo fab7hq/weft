@@ -58,6 +58,8 @@ pub(super) struct Agent {
     goes_on: bool,
     /// What its harness's hook last said of its goal.
     goal_going: Option<bool>,
+    /// The Eval it reads, for a session Weft started to read one.
+    judge: Option<String>,
 }
 
 /// Who works where a team sees it: in a terminal, or with none.
@@ -81,6 +83,13 @@ impl Project {
         let map = &self.panes.iter().find(|s| s.map.pane == pane)?.map;
         let session = map.session.as_ref().map(|b| b.session.clone());
         Some(Seat { harness: map.harness.clone(), session, running: map.running })
+    }
+
+    /// Whether what runs in this pane reads an Eval: it is no agent of the
+    /// person's, and what it does is no one's work.
+    pub(super) fn judges(&self, pane: u32) -> bool {
+        self.agents.iter().any(|a| a.pane == pane && a.judge.is_some())
+            || self.panes.iter().any(|s| s.map.pane == pane && s.judge.is_some())
     }
 
     /// Whether this pane's token is this one.
@@ -163,6 +172,7 @@ impl Agent {
             said: String::new(),
             goes_on: false,
             goal_going: None,
+            judge: None,
         })
     }
 
@@ -270,6 +280,7 @@ impl Agent {
             "signed_out": self.signed_out,
             "hooks_to_review": self.hooks,
             "error": self.error,
+            "judge": self.judge,
             "sending": self.queue.0.iter().filter(|m| !m.in_inbox()).collect::<Vec<_>>(),
             "inbox": self.queue.0.iter().filter(|m| m.in_inbox()).collect::<Vec<_>>(),
         })
@@ -520,20 +531,40 @@ impl Session {
         folder: Option<String>,
     ) -> Answer {
         let folder = folder.map_or_else(|| self.projects[at].root.clone(), PathBuf::from);
-        match self.agent_start(at, harness, session, &folder, Vec::new()) {
+        match self.agent_start(at, harness, session, &folder, (Vec::new(), None)) {
             Ok(pane) => Answer::Ok(json!({"pane": pane})),
             Err(no) => no,
         }
     }
 
-    /// The same, for the person or for a team, on what `picks` say.
+    /// A session that reads an Eval, with nothing sent yet.
+    pub(super) fn start_reader(
+        &mut self,
+        at: usize,
+        harness: &str,
+        (model, effort): (Option<String>, Option<String>),
+        eval_id: String,
+    ) -> Option<u32> {
+        let picks = [model.map(Pick::Model), effort.map(Pick::Effort)];
+        let picks = picks.into_iter().flatten().collect();
+        let root = self.projects[at].root.clone();
+        let pane = self.agent_start(at, harness, None, &root, (picks, Some(eval_id))).ok()?;
+        if !self.projects[at].seat(pane)?.running {
+            self.close(at, pane);
+            return None;
+        }
+        Some(pane)
+    }
+
+    /// The same, for the person, for a team or to read an Eval, on what
+    /// `picks` say.
     pub(super) fn agent_start(
         &mut self,
         at: usize,
         harness: &str,
         session: Option<String>,
         folder: &Path,
-        picks: Vec<Pick>,
+        (picks, judge): (Vec<Pick>, Option<String>),
     ) -> Result<u32, Answer> {
         let inboxes = Self::inboxes(&self.config);
         let project = &mut self.projects[at];
@@ -565,7 +596,7 @@ impl Session {
         let Some(mut agent) = agent else {
             return Err(no("not_started", "the system gave no randomness for the agent's token"));
         };
-        agent.picks = picks;
+        (agent.picks, agent.judge) = (picks, judge);
         let pane = agent.pane;
         project.next_pane += 1;
         project.agents.push(agent);
@@ -677,6 +708,10 @@ impl Session {
 
     /// Take an agent away: its session ends, and stays to be gone on with.
     pub(super) fn close_agent(&mut self, at: usize, pane: u32) {
+        // What an Eval's reader did not get is handed to another.
+        if self.projects[at].judges(pane) {
+            self.team_gone(at, pane);
+        }
         match self.agent(at, pane).map(|a| &a.runs) {
             Some(Runs::Headless { .. } | Runs::Terminal { .. }) => {
                 self.hand_over(at, pane, Next::Closed)
@@ -774,6 +809,8 @@ impl Session {
                 );
                 let stopped = *event == Event::Ended(agent::End::Cancelled);
                 let gone = matches!(*event, Event::Gone(_));
+                let ended = matches!(*event, Event::Ended(_));
+                let judge = a.judge.is_some();
                 let said = a.heard(*event);
                 let (changed, moved) = (a.state() != before, a.queue != queue);
                 if let Some(said) = said {
@@ -786,6 +823,18 @@ impl Session {
                 }
                 if ready {
                     self.hand_messages(at, pane);
+                }
+                if judge {
+                    if let Some(id) = self.agent(at, pane).and_then(|a| a.session.clone()) {
+                        self.judge_session(at, pane, &id);
+                    }
+                    if ended {
+                        self.judge_turn_ended(at, pane);
+                    }
+                    if gone {
+                        self.judge_exited(at, pane);
+                    }
+                    return;
                 }
                 if self.projects[at].weaves.is_empty() {
                     return;
@@ -818,6 +867,7 @@ impl Session {
                 _ => {
                     a.runs = Runs::Ended;
                     self.tell_agent(at, pane);
+                    self.judge_exited(at, pane);
                 }
             },
         }
@@ -1088,15 +1138,19 @@ while read -r line; do
   id=$(echo "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
   case "$line" in
     *'"initialize"'*) echo "{\"id\":$id,\"result\":{\"agentCapabilities\":{}}}" ;;
-    *'"session/new"'*) echo "{\"id\":$id,\"result\":{\"sessionId\":\"s1\"}}" ;;
+    *'"session/new"'*) if mkdir first 2> /dev/null; then s=s1; else s=s$$; fi
+      echo "{\"id\":$id,\"result\":{\"sessionId\":\"$s\"}}" ;;
     *'"session/load"'*) echo "loads" >> log; echo "{\"id\":$id,\"result\":{}}" ;;
+    *'Eval task'*) task=$(echo "$line" | sed 's/.*Eval task \([^:]*\):.*/\1/')
+      while [ ! -e "done-$task" ]; do sleep 0.05; done
+      echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
     *ask*) echo "$id" > prompt
       echo '{"id":"q1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"title":"rm","rawInput":{"command":"rm it"}},"options":[{"optionId":"y","kind":"allow_once"},{"optionId":"n","kind":"reject_once"}]}}' ;;
     *'"q1"'*) echo "answered $line" >> log; echo "{\"id\":$(cat prompt),\"result\":{\"stopReason\":\"end_turn\"}}" ;;
     *stay*) ;;
     *edit*) echo "$id" > prompt
       echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"run","rawInput":{"command":"edit"}}}}'
-      sleep 0.1; echo made > proj/made.txt; sleep 0.1
+      sleep 0.1; echo "made by the edit tool $id" > proj/made.txt; sleep 0.1
       echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}}}'
       echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
     *die*) exit ;;
@@ -1120,6 +1174,8 @@ echo "headless ends" >> log
         /// The last state told of the agent, and what it said.
         state: Value,
         said: Vec<Value>,
+        /// The last state told of each reader of an Eval, by its pane.
+        readers: std::collections::BTreeMap<u64, Value>,
     }
 
     fn serve(dir: &Path, h: Harness) -> (std::thread::JoinHandle<()>, UnixStream) {
@@ -1157,8 +1213,9 @@ echo "headless ends" >> log
             std::fs::create_dir_all(dir.path().join("weft")).unwrap();
             let (daemon, writer) = serve(dir.path(), h.clone());
             let lines = Lines::new(writer.try_clone().unwrap());
-            let (state, said) = (Value::Null, Vec::new());
-            let mut b = Bench { dir, root, h, daemon, writer, lines, calls: 0, state, said };
+            let (state, said, readers) = (Value::Null, Vec::new(), Default::default());
+            let mut b =
+                Bench { dir, root, h, daemon, writer, lines, calls: 0, state, said, readers };
             if trusted {
                 b.trust();
             }
@@ -1194,6 +1251,9 @@ echo "headless ends" >> log
         fn next(&mut self) -> Line {
             let line = self.lines.next().expect("a line").expect("the daemon");
             match &line {
+                Line::Event(Out::Session { state }) if state["pane"] != json!(0) => {
+                    self.readers.insert(state["pane"].as_u64().unwrap(), state.clone());
+                }
                 Line::Event(Out::Session { state }) => self.state = state.clone(),
                 Line::Event(Out::Said { said, .. }) => self.said.push(said.clone()),
                 _ => {}
@@ -1318,31 +1378,146 @@ echo "headless ends" >> log
         assert!(answered.contains("\"y\""), "{answered}");
     }
 
+    impl Bench {
+        fn git(&self) {
+            let git = |args: &[&str]| {
+                let who = ["-c", "user.name=p", "-c", "user.email=p@x"];
+                let mut git = std::process::Command::new("git");
+                assert!(
+                    git.current_dir(&self.root).args(who).args(args).status().unwrap().success()
+                );
+            };
+            git(&["init", "-q"]);
+            git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        }
+
+        /// The person asks in the session for a file, and gets it.
+        fn edit(&mut self) {
+            self.say("edit");
+            self.until("headless", Some(true));
+            self.until("headless", Some(false));
+        }
+
+        fn review(&mut self) -> Value {
+            let (what, unit) = ("review".into(), String::new());
+            let (lines, before, after, q) = (None, None, None, None);
+            self.call(Call::Read { what, unit, pane: Some(0), lines, before, after, q }).unwrap()
+        }
+
+        fn eval(&mut self, unit: &str, request: &str) -> Result<String, String> {
+            let (unit, request) = (unit.into(), request.into());
+            let (harness, model, effort) = (None, None, None);
+            let opened = self.call(Call::EvalOpen { unit, request, harness, model, effort })?;
+            Ok(opened["eval"].as_str().unwrap().into())
+        }
+
+        fn on_eval(&mut self, act: &str, eval: &str) -> Result<Value, String> {
+            let (act, eval) = (act.into(), Some(eval.into()));
+            let (unit, pane, text, start, draft) = (None, None, None, None, None);
+            self.call(Call::Act { act, unit, pane, text, eval, start, draft })
+        }
+
+        /// Answer each task its readers are given, as they would, until the
+        /// Eval has completed.
+        fn readers_answer(&mut self) -> Value {
+            let ws = ringframe::api::workspace(&self.root).unwrap();
+            let mut heard = 0;
+            loop {
+                let said =
+                    self.said.get(heard).and_then(|s| s["prompt"].as_str()).map(String::from);
+                if heard == self.said.len() {
+                    self.next();
+                    let review = self.review();
+                    if review["review"]["completed"].is_object() {
+                        return review;
+                    }
+                    continue;
+                }
+                heard += 1;
+                let Some(task) = said.as_deref().and_then(|s| s.strip_prefix("Eval task ")) else {
+                    continue;
+                };
+                let (id, rest) = task.split_once(": read ").unwrap();
+                let (brief, rest) = rest.split_once("; answer").unwrap();
+                let answer = rest.split_once("--file ").unwrap().1.trim_end_matches('.');
+                let file = std::fs::read_to_string(brief.replace(".brief.md", ".json")).unwrap();
+                let kind = serde_json::from_str::<Value>(&file).unwrap()["kind"].clone();
+                let task = ringframe::api::Task {
+                    task_id: id.into(),
+                    kind: kind.as_str().unwrap().into(),
+                    role: String::new(),
+                    prompt: String::new(),
+                    brief: brief.into(),
+                    answer: answer.into(),
+                    model: None,
+                    effort: None,
+                    reads: Vec::new(),
+                };
+                super::super::judges::tests::answer(&task);
+                let took = ringframe::api::eval_submit(&ws, id, &task.answer).unwrap();
+                assert_eq!(took.outcome, ringframe::api::Outcome::Accepted, "{:?}", took.errors);
+                std::fs::write(self.dir.path().join(format!("done-{id}")), "").unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_sessions_eval_is_read_by_sessions_of_its_own_then_sealed_or_stopped() {
+        crate::ringframe::tests::fixture_home();
+        let mut b = Bench::new(true);
+        b.git();
+        // What the app keeps of the session.
+        let kept = b.dir.path().join("sessions/p/s1");
+        std::fs::create_dir_all(&kept).unwrap();
+        let said = json!({"timestamp": "2026-01-01T00:00:00Z", "params": {"update":
+            {"sessionUpdate": "user_message_chunk", "content": {"text": "Add made.txt, please."}}}});
+        std::fs::write(kept.join("updates.jsonl"), format!("{said}\n")).unwrap();
+        b.start(None);
+        b.until("headless", Some(false));
+        b.edit();
+        let unit = format!("session:{}", b.review()["unit"].as_str().unwrap());
+        assert_eq!(b.eval("session:other", "q1"), Err("no_unit".into()));
+
+        let eval = b.eval(&unit, "q1").unwrap();
+        assert_eq!(b.eval(&unit, "q1").unwrap(), eval, "the same request opens one");
+        assert_eq!(b.on_eval("seal", &eval), Err("refused".into()), "not completed yet");
+        let read = b.readers_answer();
+        assert_eq!(read["review"]["completed"]["eval_id"], json!(eval));
+        assert_eq!(read["review"]["completed"]["current"], json!(true));
+        assert!(b.readers.values().all(|r| r["judge"] == json!(eval) || r["runs"] == "closed"));
+        assert_eq!(b.state["judge"], Value::Null, "the session is the person's");
+
+        b.on_eval("seal", &eval).unwrap();
+        let sealed = b.review();
+        assert_eq!(sealed["review"]["completed"]["seal"]["disposition"], json!("accepted"));
+
+        b.edit();
+        let again = b.eval(&unit, "q2").unwrap();
+        assert_ne!(again, eval);
+        assert_eq!(b.review()["review"]["open"]["eval_id"], json!(again));
+        let pending = b.on_eval("stop", &again).unwrap()["pending"].as_str().unwrap().to_string();
+        b.call(Call::Resolve { pending, yes: true, mark: false }).unwrap();
+        while b.readers.values().any(|r| r["runs"] != "closed") {
+            b.next();
+        }
+        let stopped = b.review();
+        assert_eq!(stopped["review"]["open"], Value::Null);
+        assert_eq!(stopped["review"]["completed"]["eval_id"], json!(eval), "it moved no start");
+        assert_eq!(b.on_eval("stop", &again), Err("not_running".into()));
+    }
+
     #[test]
     fn what_an_eval_would_read_is_the_sessions_own_work() {
         let mut b = Bench::new(true);
-        let git = |args: &[&str]| {
-            let who = ["-c", "user.name=p", "-c", "user.email=p@x"];
-            let mut git = std::process::Command::new("git");
-            assert!(git.current_dir(&b.root).args(who).args(args).status().unwrap().success());
-        };
-        git(&["init", "-q"]);
-        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        b.git();
         b.start(None);
         b.until("headless", Some(false));
-        let review = |b: &mut Bench| {
-            let (what, unit) = ("review".into(), String::new());
-            let (lines, before, after, q) = (None, None, None, None);
-            b.call(Call::Read { what, unit, pane: Some(0), lines, before, after, q }).unwrap()
-        };
-        assert_eq!(review(&mut b)["review"], Value::Null, "nothing to check yet");
-        b.say("edit");
-        b.until("headless", Some(true));
-        b.until("headless", Some(false));
+        assert_eq!(b.review()["review"], Value::Null, "nothing to check yet");
+        b.edit();
         // A person is not this fast: times here are milliseconds.
         std::thread::sleep(Duration::from_millis(5));
         std::fs::write(b.root.join("editor.txt"), "the person's\n").unwrap();
-        let read = review(&mut b);
+        let read = b.review();
         assert_eq!(read["works"], json!(false));
         assert_eq!(read["review"]["files"][0]["path"], json!("made.txt"), "{read}");
         assert_eq!(read["review"]["files"][0]["status"], json!("added"));

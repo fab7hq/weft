@@ -50,7 +50,7 @@ pub(super) struct Bench {
     /// Seated again after Weft started again: the tasks still out went with
     /// the old judges, and are handed back first.
     reclaim: bool,
-    /// The work it judges, by its root Ask.
+    /// The unit it reads, `session:<id>` or `item:<id>`.
     work: Option<String>,
     /// Its opening, until every judge it started first has been handed its
     /// task, with the count last told.
@@ -384,9 +384,10 @@ impl Session {
 
     /// An Eval's judges, from now on: its readers at work are told as a job.
     fn bench(&mut self, at: usize, mut bench: Bench) {
-        let units = self.projects[at].ledger.units();
-        let work = weft_core::work::work(&units, &self.projects[at].ledger.record());
-        bench.work = work.of_eval(&bench.eval_id).map(|u| u.root.clone());
+        self.projects[at].ledger.refresh();
+        let record = self.projects[at].ledger.record();
+        let of = record.evals.iter().find(|e| e.id == bench.eval_id).and_then(|e| e.of.as_ref());
+        bench.work = of.map(|of| of.unit.clone());
         let on = weft_proto::JobOn {
             work: bench.work.clone(),
             eval: Some(bench.eval_id.clone()),
@@ -550,21 +551,22 @@ impl Session {
                 );
             }
         }
-        let spec = self.projects[at]
-            .harnesses
-            .find(&harness)
-            .map(|h| h.spec_on(model.as_deref(), effort.as_deref()));
-        let pane = spec.and_then(|spec| self.spawn(client, at, &harness, &spec, None));
-        let seat = match pane {
-            Some(pane) => {
-                if let Some(slot) = self.projects[at].slot(pane) {
-                    slot.judge = Some(eval_id);
-                }
+        let pane = if self.projects[at].headless(&harness) {
+            self.start_reader(at, &harness, (model, effort), eval_id)
+        } else {
+            let h = self.projects[at].harnesses.find(&harness);
+            let spec = h.map(|h| h.spec_on(model.as_deref(), effort.as_deref()));
+            let pane = spec.and_then(|spec| self.spawn(client, at, &harness, &spec, None));
+            if let Some(slot) = pane.and_then(|pane| self.projects[at].slot(pane)) {
+                slot.judge = Some(eval_id);
                 // Each window lists it under its Eval from now on.
                 let panes = self.pane_infos(at);
                 self.clients.broadcast(at, &Out::Panes { panes });
-                Seat::new(pane, launch, task, false)
             }
+            pane
+        };
+        let seat = match pane {
+            Some(pane) => Seat::new(pane, launch, task, false),
             // No pane: a seat for no pane, so the task is handed back.
             None => Seat::new(u32::MAX, launch, task, true),
         };
@@ -575,9 +577,25 @@ impl Session {
         }
     }
 
-    /// Type each held task's line into its judge as [`typing::ReadyWait`]
-    /// lets it.
+    /// Send each held task to its reader: one with no terminal takes it as it
+    /// takes any message, another is typed into as [`typing::ReadyWait`] lets
+    /// it.
     pub(super) fn type_judges(&mut self, at: usize) {
+        let p = &mut self.projects[at];
+        let mut sends = Vec::new();
+        for seat in p.benches.iter_mut().flat_map(|b| &mut b.seats) {
+            let headless = p.agents.iter().any(|a| a.pane == seat.pane);
+            if let Some(h) = seat.held.as_mut().filter(|h| headless && h.to_type) {
+                (h.to_type, h.over, h.typed) = (false, false, h.typed + 1);
+                sends.push((seat.pane, h.task.prompt.clone()));
+            }
+        }
+        for (pane, prompt) in sends {
+            let Some(id) = headless::new_id() else { continue };
+            if let Err(e) = self.send_to(at, pane, (id, prompt), true) {
+                eprintln!("weft: an Eval's task is not sent, as it cannot be kept: {e}");
+            }
+        }
         let mut seats = self.projects[at].benches.iter().flat_map(|b| &b.seats);
         if !seats.any(|s| s.held.as_ref().is_some_and(|h| h.to_type)) {
             return;
@@ -736,38 +754,18 @@ impl Session {
     /// never shown as the person's agent, here or after a restart.
     pub(super) fn judge_session(&mut self, at: usize, pane: u32, session: &str) {
         let p = &mut self.projects[at];
-        let judge = p.panes.iter().any(|s| s.map.pane == pane && s.judge.is_some());
-        if !judge || !p.judged.insert(session.to_string()) {
+        if !p.judges(pane) || !p.judged.insert(session.to_string()) {
             return;
         }
         keep(p);
     }
 }
 
-impl Session {
-    /// Put a running Eval's Stop dialog in front of everyone watching. An
-    /// Eval that has settled, or was voided, has nothing to stop.
-    pub(super) fn stage_stop(&mut self, at: usize, eval: Option<&str>) -> Answer {
-        self.projects[at].ledger.refresh();
-        let record = self.projects[at].ledger.record();
-        let running = eval
-            .and_then(|id| record.evals.iter().find(|e| e.id == id && !e.completed() && !e.voided));
-        let Some(e) = running else {
-            return Answer::No("not_running", "that Eval is not running".into());
-        };
-        let units = self.projects[at].ledger.units();
-        let title = e.asks.first().and_then(|a| units.iter().find(|u| &u.ask_id == a));
-        let title = title.map_or(e.id.clone(), |u| u.title.clone());
-        let built = crate::acts::stop(&e.id.clone(), &title);
-        self.stage(at, NO_PANE, built)
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-    use crate::ringframe::tests::{asked, fixture_home, folder};
-    use crate::ringframe::{eval_open, set_up};
+    use crate::ringframe::set_up;
+    use crate::ringframe::tests::{a_session, fixture_home, folder, opened};
     use serde_json::{Value, json};
 
     /// A judge's answer, written where its task says: the map calls the
@@ -775,7 +773,7 @@ mod tests {
     /// and its second reading says the telemetry serves it too; the reduce
     /// finds nothing met, its confirm all it can cite met. Each second
     /// reading contradicts the first, so each is read a third time.
-    fn answer(task: &api::Task) {
+    pub(in crate::server) fn answer(task: &api::Task) {
         let file = task.brief.to_string_lossy().replace(".brief.md", ".json");
         let file: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
         let brief = std::fs::read_to_string(&task.brief).unwrap();
@@ -870,7 +868,6 @@ mod tests {
         let repo = folder("judges-read", true);
         assert_eq!(set_up(&repo), None);
         let words = "Add the uptime export to src/uptime.js with a test.";
-        let ask = asked(&repo, words);
         std::fs::create_dir_all(repo.join("src")).unwrap();
         for (path, text) in [
             ("src/uptime.js", "export const uptime = () => process.uptime();\n"),
@@ -878,17 +875,8 @@ mod tests {
         ] {
             std::fs::write(repo.join(path), text).unwrap();
         }
-        for args in [&["add", "src"][..], &["commit", "-q", "-m", "work"]] {
-            let ok = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(ok.success(), "git {args:?}");
-        }
-        let eval_id = eval_open(&repo, &ask, None, None, Vec::new(), &|_| {}).unwrap();
+        let (eval_id, _) =
+            opened(&repo, &a_session(&repo, words, &["src/uptime.js", "src/telemetry.js"]));
         let ws = ringframe::api::workspace(&repo).unwrap();
         let debate = json!({"debate": {"harness": "sh-a", "question": {"harness": "sh-b"}}});
         let stage = weft_core::eval_stages::resolve(Some(&debate), None, "sh");

@@ -61,6 +61,21 @@ impl Own {
         let sessions = units.all().filter(|u| !u.item).flat_map(of).collect();
         Own { watch: Watch::over(units), sessions, at: HashMap::new() }
     }
+
+    /// The harness sessions a session of Weft's has had.
+    pub fn sessions_of(&self, id: &str) -> impl Iterator<Item = &(String, String)> {
+        self.sessions.iter().filter(move |(_, unit)| *unit == id).map(|(session, _)| session)
+    }
+
+    /// The harness a session is of.
+    pub fn harness_of(&self, id: &str) -> Option<String> {
+        self.sessions_of(id).next().map(|(h, _)| h.clone())
+    }
+
+    /// Whether a turn for this unit runs.
+    pub fn runs(&self, id: &str) -> bool {
+        self.at.values().any(|w| w.turn.as_ref().is_some_and(|(unit, _)| unit == id))
+    }
 }
 
 impl Session {
@@ -68,6 +83,9 @@ impl Session {
     /// no one's work.
     fn who(&self, at: usize, pane: u32) -> Option<Who> {
         let p = &self.projects[at];
+        if p.judges(pane) {
+            return None;
+        }
         if let Some(a) = p.agents.iter().find(|a| a.pane == pane) {
             return Some(a.who()).map(|(harness, session, folder)| Who {
                 harness,
@@ -75,7 +93,7 @@ impl Session {
                 folder,
             });
         }
-        let slot = p.panes.iter().find(|s| s.map.pane == pane && s.judge.is_none())?;
+        let slot = p.panes.iter().find(|s| s.map.pane == pane)?;
         Some(Who {
             harness: slot.map.harness.clone(),
             session: slot.map.session.as_ref().map(|b| b.session.clone()),

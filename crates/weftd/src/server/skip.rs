@@ -1,6 +1,5 @@
 //! Files an Eval should skip: RingFrame's read check, run off the run loop
-//! when a project opens, when an Eval dialog is made and when a client asks
-//! again, and the one line a person takes, written only when the latest
+//! when a project opens and when a client asks again, and the one line a person takes, written only when the latest
 //! check proposed it.
 
 use super::*;
@@ -41,17 +40,14 @@ impl Skip {
 }
 
 impl Session {
-    /// Check the project, and the work of each Eval dialog open in it, off
-    /// the run loop. `call` is answered with the project's findings once
+    /// Check the project, off the run loop. `call` is answered with the project's findings once
     /// the check is done.
     pub(super) fn check_skip(&mut self, at: usize, call: Option<(u64, u64)>) {
         let p = &mut self.projects[at];
         let check = p.skip.begin();
-        let asks: Vec<String> =
-            p.waiting.iter().filter_map(|w| w.reads.as_ref()).map(|r| r.ask.clone()).collect();
         let (root, tx) = (p.root.clone(), self.tx.clone());
         std::thread::spawn(move || {
-            let checked = Box::new(crate::reads::check(&root, &asks));
+            let checked = crate::ringframe::read_check(&root);
             let _ = tx.send(Wake::SkipChecked { project: at, check, checked, call });
         });
     }
@@ -63,44 +59,24 @@ impl Session {
         }
     }
 
-    /// A check ended: kept when no later one has been, every client told
-    /// when what it found moved, and each open Eval dialog of a work it
-    /// checked sent again with its reads, under the same id.
+    /// A check ended: kept when no later one has been, and every client told
+    /// when what it found moved.
     pub(super) fn skip_checked(
         &mut self,
         at: usize,
         check: u64,
-        checked: crate::reads::Checked,
+        checked: Vec<Finding>,
         call: Option<(u64, u64)>,
     ) {
         let p = &mut self.projects[at];
         p.skip.running = p.skip.running.saturating_sub(1);
         if check > p.skip.kept && !p.closed {
             p.skip.kept = check;
-            let moved = p.skip.findings != checked.project;
-            p.skip.findings = checked.project;
-            let mut again = Vec::new();
-            for (ask, preview, work) in checked.works {
-                for w in p.waiting.iter_mut() {
-                    let Some(reads) = w.reads.as_mut().filter(|r| r.ask == ask) else { continue };
-                    reads.checked(preview.clone(), work.clone());
-                    w.payload = reads.payload();
-                    again.push(Out::Pending {
-                        id: w.id.clone(),
-                        pane: w.pane,
-                        what: w.what.clone(),
-                        why: w.why.clone(),
-                        payload: w.payload.clone(),
-                        go: w.go.clone(),
-                    });
-                }
-            }
+            let moved = p.skip.findings != checked;
+            p.skip.findings = checked;
             if moved {
                 let findings = self.projects[at].skip.shown();
                 self.clients.broadcast(at, &Out::Skip { findings });
-            }
-            for message in again {
-                self.clients.broadcast(at, &message);
             }
         }
         if let Some((client, call_id)) = call {
@@ -110,9 +86,9 @@ impl Session {
         }
     }
 
-    /// Write the line a finding proposed, then check again. A line no
-    /// check of this project or of an open Eval dialog's work proposed last
-    /// is refused, and nothing is written.
+    /// Write the line a finding proposed, then check again. A line the
+    /// latest check of this project did not propose is refused, and nothing
+    /// is written.
     pub(super) fn add_skip_line(
         &mut self,
         (client, call_id): (u64, u64),
@@ -120,9 +96,7 @@ impl Session {
         fix: Fix,
     ) -> Answer {
         let p = &mut self.projects[at];
-        let proposed = p.skip.proposes(&fix)
-            || p.waiting.iter().filter_map(|w| w.reads.as_ref()).any(|r| r.proposes(&fix));
-        if !proposed {
+        if !p.skip.proposes(&fix) {
             return Answer::No(
                 "not_proposed",
                 format!("Weft's latest check did not propose {} in {}", fix.line, fix.file),
@@ -132,9 +106,6 @@ impl Session {
             crate::ringframe::add_skip_line(&p.root, &fix)
         {
             return Answer::No("refused", message);
-        }
-        for reads in p.waiting.iter_mut().filter_map(|w| w.reads.as_mut()) {
-            reads.took(&fix);
         }
         self.check_skip(at, Some((client, call_id)));
         Answer::Later

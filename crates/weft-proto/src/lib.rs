@@ -90,15 +90,15 @@ pub enum Call {
         what: String,
         why: String,
     },
-    /// An act by name: `eval`, `stop`, `seal`, `undo`, or one of a team's
-    /// (`weave.…`). One that made or sent an Ask (`ask`, `follow_up`, `send`,
-    /// `proceed`) is refused with `unsupported`.
+    /// An act by name: `stop`, `seal`, `undo`, or one of a team's
+    /// (`weave.…`). One that made, sent or checked an Ask (`ask`, `follow_up`,
+    /// `send`, `proceed`, `eval`) is refused with `unsupported`.
     Act {
         act: String,
         unit: Option<String>,
         pane: Option<u32>,
         text: Option<String>,
-        /// The Eval a Seal seals (`decide`): its round, and only its Asks.
+        /// The Eval a Seal or a stop is of.
         eval: Option<String>,
         /// For an Eval, the harness that reads.
         start: Option<String>,
@@ -177,6 +177,18 @@ pub enum Call {
         /// `.gitattributes` and `.gitignore`: the Eval opens when that
         /// agent's turn ends.
         mark: bool,
+    },
+    /// Open an Eval of a unit of work, `session:<id>` or `item:<id>` as
+    /// `read review` names it, on what it did since its last one. Answers
+    /// with `{"eval": id}` once its readers start. The same `request` sent
+    /// again is answered with the Eval it opened.
+    EvalOpen {
+        unit: String,
+        request: String,
+        /// Who reads: the project's setting or the session's own when none.
+        harness: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
     },
     /// Drop the Eval of the work `work` (its root Ask) held while its agent
     /// marks data and output. The agent's turn goes on.
@@ -944,6 +956,11 @@ impl Call {
                 }
                 ("pending.resolve", p)
             }
+            Call::EvalOpen { unit, request, harness, model, effort } => (
+                "eval.open",
+                json!({"unit": unit, "request": request, "harness": harness, "model": model,
+                       "effort": effort}),
+            ),
             Call::EvalCancel { work } => ("eval.cancel", json!({"work": work})),
             Call::Weave { pane, token, session, verb } => {
                 let mut p = verb.to_json();
@@ -1066,6 +1083,13 @@ impl Call {
                 pending: s("pending")?,
                 yes: p.get("yes")?.as_bool()?,
                 mark: p.get("mark").and_then(Value::as_bool).unwrap_or(false),
+            },
+            "eval.open" => Call::EvalOpen {
+                unit: s("unit")?,
+                request: s("request")?,
+                harness: s("harness"),
+                model: s("model"),
+                effort: s("effort"),
             },
             "eval.cancel" => Call::EvalCancel { work: s("work")? },
             "weave" => Call::Weave {
@@ -1576,6 +1600,13 @@ mod tests {
             Call::Resolve { pending: "pnd_1".into(), yes: false, mark: false },
             Call::Resolve { pending: "pnd_1".into(), yes: true, mark: true },
             Call::EvalCancel { work: "ask_1".into() },
+            Call::EvalOpen {
+                unit: "session:1".into(),
+                request: "r1".into(),
+                harness: Some("codex".into()),
+                model: None,
+                effort: Some("high".into()),
+            },
             Call::Act {
                 act: "send".into(),
                 unit: Some("ask_1".into()),

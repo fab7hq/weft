@@ -23,7 +23,6 @@ pub mod outside;
 pub mod pane;
 pub mod process;
 pub mod readiness;
-pub mod reads;
 pub mod receipts;
 pub mod record;
 pub mod review;

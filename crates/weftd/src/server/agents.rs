@@ -101,6 +101,13 @@ impl Default for Firsts {
     }
 }
 
+impl Firsts {
+    /// What a session is called: its first prompt, shortened.
+    pub(super) fn title(&self, session: &str) -> Option<String> {
+        self.titles.get(session).cloned()
+    }
+}
+
 impl Session {
     /// Start a pane of this harness for an act, on its own command: never
     /// another pane's, which may be resuming someone else's session.
@@ -1060,9 +1067,7 @@ impl Session {
             self.tell_agents(at);
         }
         // A judge's prompts and tools are no evidence of the person's work.
-        let judge = at.zip(sent.pane).is_some_and(|(at, pane)| {
-            self.projects[at].panes.iter().any(|s| s.map.pane == pane && s.judge.is_some())
-        });
+        let judge = at.zip(sent.pane).is_some_and(|(at, pane)| self.projects[at].judges(pane));
         if judge {
             if let (Some(at), Some(pane)) = (at, sent.pane)
                 && matches!(sent.state.as_deref(), Some("turn_ended" | "ended"))
@@ -1097,13 +1102,6 @@ impl Session {
             && matches!(sent.state.as_deref(), Some("turn_ended" | "ended"))
         {
             self.received_nothing(at, pane);
-        }
-        // A turn that ended in an agent marking data and output: its
-        // work's Eval opens.
-        if let (Some(at), Some(pane)) = (at, sent.pane)
-            && matches!(sent.state.as_deref(), Some("turn_ended" | "ended"))
-        {
-            self.mark_turn_ended(at, pane);
         }
         self.forwarders.send(&root, sent);
     }
@@ -1269,17 +1267,14 @@ impl Session {
             self.sense_pane_now(at, pane);
         }
         self.tell_agents(at);
-        let judge =
-            |p: u32| self.projects[at].panes.iter().any(|s| s.map.pane == p && s.judge.is_some());
         // A weave's agent: its turn's end is its report, as a hook's would be.
-        if let Some(pane) = held_pane.filter(|&p| !judge(p)) {
+        if let Some(pane) = held_pane.filter(|&p| !self.projects[at].judges(p)) {
             self.weave_heard(at, pane, &sent, None);
         }
         // A send into the pane that holds it was waiting for this turn's end.
         if ended && let Some(pane) = held_pane {
             self.received_nothing(at, pane);
             self.judge_turn_ended(at, pane);
-            self.mark_turn_ended(at, pane);
         }
     }
 }

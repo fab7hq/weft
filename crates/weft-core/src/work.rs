@@ -33,6 +33,31 @@ pub struct Eval {
     /// its `eval.opened` recorded it.
     #[serde(default)]
     pub not_read: Vec<crate::skip::NotRead>,
+    /// The unit it reads, `session:<id>` or `item:<id>`, at which revision,
+    /// and whose request opened it; none for an Eval of Asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<Of>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Of {
+    pub unit: String,
+    pub revision: String,
+    /// The person's own request; none when a team's setting opened it.
+    #[serde(default)]
+    pub request: Option<String>,
+}
+
+impl Of {
+    fn read(data: &Value) -> Option<Self> {
+        let text = |at: &str| data.pointer(at).and_then(Value::as_str).map(str::to_string);
+        let asked = data.pointer("/request/automatic") == Some(&Value::Bool(false));
+        Some(Of {
+            unit: text("/basis/unit")?,
+            revision: text("/basis/revision")?,
+            request: text("/request/ref").filter(|_| asked),
+        })
+    }
 }
 
 impl Eval {
@@ -106,6 +131,7 @@ pub fn record(events: &[Value]) -> Record {
                     .get("not_read")
                     .and_then(|n| serde_json::from_value(n.clone()).ok())
                     .unwrap_or_default(),
+                of: Of::read(data),
                 id,
             }),
             "eval.completed" => {
@@ -122,6 +148,7 @@ pub fn record(events: &[Value]) -> Record {
                         voided: false,
                         superseded: false,
                         not_read: Vec::new(),
+                        of: Of::read(data),
                     });
                 }
                 let Some(v) = out.evals.iter_mut().find(|v| v.id == id) else { continue };
@@ -173,6 +200,23 @@ pub fn record(events: &[Value]) -> Record {
         }
     }
     out
+}
+
+impl Record {
+    /// The last completed Eval of each unit, while no Seal is on it.
+    pub fn to_decide(&self) -> impl Iterator<Item = &Eval> {
+        let mine = |e: &&Eval| e.of.is_some() && e.completed() && !e.voided;
+        let unit = |e: &Eval| e.of.as_ref().map(|of| of.unit.clone());
+        let last = move |e: &&Eval| {
+            let later = self.evals.iter().filter(mine).rfind(|l| unit(l) == unit(e));
+            later.is_some_and(|l| l.id == e.id)
+        };
+        self.evals
+            .iter()
+            .filter(mine)
+            .filter(last)
+            .filter(|e| sealed_already(self, &e.id).is_none())
+    }
 }
 
 /// An Eval a Seal names: sealed already when a Seal on the record
@@ -518,6 +562,35 @@ mod tests {
 
     /// A new Ask starts a unit; a follow-up joins the one it follows, also
     /// through an Eval it names, and also when it follows a follow-up.
+    #[test]
+    fn a_units_last_completed_eval_waits_for_a_decision_until_it_is_sealed() {
+        let reviews = |id: &str, unit: &str, at: u32| {
+            let mut e = opened(id, &[], at);
+            e["data"] = json!({"basis": {"unit": unit, "revision": "r1"},
+                               "request": {"ref": "q1", "automatic": false}});
+            e
+        };
+        let completes = |id: &str, at: u32| completed(id, &[], "aligned", at);
+        let mut events = vec![
+            reviews("evl_1", "session:a", 1),
+            completes("evl_1", 2),
+            reviews("evl_2", "session:b", 3),
+            completes("evl_2", 4),
+            reviews("evl_3", "session:a", 5),
+        ];
+        let ids = |events: &[Value]| -> Vec<String> {
+            record(events).to_decide().map(|e| e.id.clone()).collect()
+        };
+        let of = record(&events).evals[0].of.clone().unwrap();
+        assert_eq!((of.unit.as_str(), of.revision.as_str()), ("session:a", "r1"));
+        assert_eq!(of.request.as_deref(), Some("q1"));
+        assert_eq!(ids(&events), ["evl_1", "evl_2"], "one still open decides nothing");
+        events.push(completes("evl_3", 6));
+        assert_eq!(ids(&events), ["evl_2", "evl_3"]);
+        events.push(sealed("sel_1", &[], Some("evl_3"), 7));
+        assert_eq!(ids(&events), ["evl_2"], "evl_1 was followed");
+    }
+
     #[test]
     fn a_follow_up_joins_the_unit_it_follows_and_a_new_ask_starts_one() {
         let w = grouped(&[
