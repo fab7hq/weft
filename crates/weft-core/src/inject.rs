@@ -186,10 +186,7 @@ pub fn paste(text: &[u8], bracketed_paste: bool) -> Vec<u8> {
 /// prompt is typed, never pasted whole.
 pub fn leading_command(payload: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(payload);
-    let first = text.lines().next()?.trim_start();
-    let word = first.strip_prefix('/')?.split_whitespace().next()?;
-    (!word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ':'))
-        .then(|| format!("/{word}"))
+    text.split_whitespace().next().filter(|word| is_command(word)).map(str::to_string)
 }
 
 /// What Weft may do after an injection produced no observable result.
@@ -218,6 +215,19 @@ mod tests {
                 Step::Write(b"\r".to_vec()),
             ]
         );
+    }
+
+    #[test]
+    fn a_command_is_seen_wherever_a_harness_would_read_one() {
+        let seen = |text: &str| leading_command(text.as_bytes());
+        for text in ["/clear", "\n\n  /clear now", "/clear\nthen", "\t/clear"] {
+            assert_eq!(seen(text).as_deref(), Some("/clear"), "{text:?}");
+        }
+        assert_eq!(seen("/my_command.x").as_deref(), Some("/my_command.x"));
+        assert_eq!(seen("/rf:eval it").as_deref(), Some("/rf:eval"));
+        for text in ["", "/", "/usr/bin/env fails", "see /clear"] {
+            assert_eq!(seen(text), None, "{text:?}");
+        }
     }
 
     #[test]

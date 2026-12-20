@@ -9966,7 +9966,7 @@ mod tests {
         };
         let unknown = d.lead_verb(lead, build(Some(item.clone()), "plans/other/plan.md"));
         assert_eq!(unknown, Err("unknown_plan".into()));
-        for command in ["/clear", "  /goal Do it all."] {
+        for command in ["/clear", "\n  /goal Do it all.", "/my_command"] {
             let commands = d.lead_verb(lead, ask(Some(item.clone()), command));
             assert_eq!(commands, Err("opens_with_command".into()), "{command}");
         }
