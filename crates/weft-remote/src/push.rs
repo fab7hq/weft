@@ -225,14 +225,6 @@ pub fn staged_payload(weave: &str, staged: &Value, project: &str, count: usize) 
            "count": count})
 }
 
-/// What a push says of a weave's work item its lead said is ready.
-pub fn ready_payload(weave: &str, card: &Value, project: &str, count: usize) -> Value {
-    json!({"tag": format!("ready:{}", card["item"].as_str().unwrap_or_default()),
-           "title": format!("{weave} in {project}"),
-           "body": format!("Ready: {}", card["text"].as_str().unwrap_or_default()),
-           "count": count})
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

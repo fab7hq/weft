@@ -26,6 +26,8 @@ pub(super) struct Shown {
     pub folders: std::collections::BTreeMap<String, serde_json::Value>,
     /// Each weave's view as clients were last told it.
     pub told: std::collections::HashMap<String, serde_json::Value>,
+    /// What each of the coaches' changes changed, by its commit.
+    changed: std::collections::HashMap<String, serde_json::Value>,
 }
 
 /// A weave whose lead is running in this project.
@@ -2797,13 +2799,8 @@ impl Session {
             Ok(()) => {
                 running.coach.bad = 0;
                 let card = card_id(running);
-                let files: Vec<String> = diff
-                    .lines()
-                    .filter_map(|l| l.strip_prefix("+++ b/"))
-                    .map(str::to_string)
-                    .collect();
                 running.cards.push(serde_json::json!({"id": card, "kind": "proposal",
-                    "line": line, "diff": diff, "files": files, "at": now_ms()}));
+                    "line": line, "diff": diff, "at": now_ms()}));
                 Answer::Ok(serde_json::json!({"card": card}))
             }
             Err((code, why)) => {
@@ -3529,11 +3526,40 @@ impl Session {
                 };
                 v["went_wrong"] = weft_core::weave::rows::friction(&v, since.unwrap_or(0));
                 if v["coach"].is_object() {
-                    v["coach"]["changes"] = weft_core::weave::rows::changes(&v).into();
+                    let mut changes = weft_core::weave::rows::changes(&v);
+                    for change in &mut changes {
+                        change["edits"] = self.changed_by(at, &name, &change["commit"]);
+                    }
+                    v["coach"]["changes"] = changes.into();
+                }
+                for card in v["cards"].as_array_mut().into_iter().flatten() {
+                    if let Some(diff) = card["diff"].as_str() {
+                        card["edits"] = weft_core::weave::edits(diff, &name);
+                        card["diff"] = serde_json::Value::Null;
+                    }
                 }
                 v
             })
             .collect()
+    }
+
+    /// What the commit of a change to the team `name` changed in its folder.
+    fn changed_by(
+        &mut self,
+        at: usize,
+        name: &str,
+        commit: &serde_json::Value,
+    ) -> serde_json::Value {
+        let p = &mut self.projects[at];
+        let Some(commit) = commit.as_str().filter(|c| !c.starts_with('-')) else {
+            return serde_json::json!([]);
+        };
+        let shown = p.weave_shown.changed.entry(commit.to_string()).or_insert_with(|| {
+            let folder = format!(".fab7/weaves/{name}/");
+            let diff = git_in(&p.root, &["show", "--format=", commit, "--", &folder], None);
+            weft_core::weave::edits(&diff.unwrap_or_default(), name)
+        });
+        shown.clone()
     }
 
     /// The person read a card or a staged step, whatever it says: they may
@@ -6534,10 +6560,7 @@ mod tests {
             serde_json::json!([{"agent": "helper", "after": [], "for_each": null, "back": null}])
         );
         let rows = &view["rows"]["rows"];
-        assert_eq!(
-            (&rows[1]["agent"], &rows[2]["kind"], &rows[3]["kind"]),
-            (&"helper".into(), &"eval".into(), &"seal".into())
-        );
+        assert_eq!((&rows[1]["agent"], &rows[2]), (&"helper".into(), &serde_json::Value::Null));
     }
 
     /// An agent Weft starts is typed into once its harness says it is
@@ -10918,12 +10941,22 @@ mod tests {
         assert_eq!(read(&helper), HELPER_MD, "put back until Save");
         let proposal = &cards_of(&d, "proposal")[0];
         assert_eq!(proposal["line"], line);
-        assert_eq!(proposal["files"], serde_json::json!([".fab7/weaves/demo/agents/helper.md"]));
+        let status = WeaveVerb::Status { folder: d.folder(), name: "demo".into() };
+        let shown = d.verb(status.clone()).unwrap();
+        let card_shown = |c: &&serde_json::Value| c["kind"] == "proposal";
+        let proposal = shown["cards"].as_array().unwrap().iter().find(card_shown).unwrap();
+        let added = |edits: &serde_json::Value| {
+            assert_eq!(edits[0]["file"], "agents/helper.md", "{edits}");
+            let lines = edits[0]["lines"].as_array().unwrap().last().cloned();
+            lines == Some(serde_json::json!(["+", "Reply in one line."]))
+        };
+        assert!(added(&proposal["edits"]) && proposal["diff"].is_null(), "{proposal}");
         d.call(act("weave.accept", &card, None)).unwrap();
         assert!(read(&helper).ends_with("Reply in one line.\n"));
         assert_eq!(git(&d.root, &["log", "-1", "--format=%s"]), format!("weave demo: {line}"));
         let change = d.state()["coach"]["changes"][0].clone();
         assert_eq!(change["commit"], git(&d.root, &["rev-parse", "HEAD"]).as_str());
+        assert!(added(&d.verb(status).unwrap()["coach"]["changes"][0]["edits"]));
         assert!(cards_of(&d, "proposal").is_empty());
 
         d.call(act("weave.undo", &change["commit"], None)).unwrap();
@@ -11017,7 +11050,7 @@ mod tests {
         git(&d.root, &["commit", "-qm", "the weave"]);
         let helper = helper_says(&d, "Reply in one line.\n");
         let card = serde_json::json!({"id": "demo/c-1", "kind": "proposal", "line": "one line",
-            "diff": "", "files": [], "at": 1, "testing": true});
+            "diff": "", "at": 1, "testing": true});
         let state = serde_json::json!({"weave": "demo", "running": true, "trial": true,
             "lead": {"pane": 0, "since": 1, "received": true}, "items": {}, "queued": [],
             "staged": [], "triggers": [], "cards": [card]});
@@ -11853,8 +11886,8 @@ mod tests {
         );
         let rows = &told["rows"]["rows"];
         assert_eq!(
-            (&rows[0]["agent"], &rows[0]["kind"], &rows[1]["kind"]),
-            (&"helper".into(), &"step".into(), &"eval".into()),
+            (&rows[0]["agent"], &rows[0]["kind"], &rows[1]),
+            (&"helper".into(), &"step".into(), &serde_json::Value::Null),
             "its rows, as every screen draws them"
         );
         let status = WeaveVerb::Status { folder: folder.clone(), name: "research".into() };

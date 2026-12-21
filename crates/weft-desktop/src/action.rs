@@ -474,6 +474,18 @@ pub enum TeamAct {
     Change,
     /// The team open's coach: its screen, and a round started.
     Coach,
+    /// The coach's screen again, from what opened over it.
+    CoachAgain,
+    /// One kind of what went wrong, each time it happened.
+    Wrong(String),
+    /// One of the coach's changes, by its card or its commit: its lines.
+    Edits(String),
+    /// One of the team's agents: its file.
+    Agent {
+        project: PathBuf,
+        weave: String,
+        agent: String,
+    },
     /// The coach's proposal, by its card: let go, tried in a test round of
     /// the team, or saved.
     DropProposal(String),
@@ -493,6 +505,8 @@ pub enum TeamAct {
     Work(String),
     Resume,
     Eval(String),
+    /// The older work, folded out or in.
+    Earlier,
     /// The open row's field: closed, or its words sent.
     CloseRow,
     SendRow,

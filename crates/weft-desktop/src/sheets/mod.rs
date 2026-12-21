@@ -5,6 +5,7 @@
 //! team; and the `☰` menu.
 
 mod coach;
+mod coach_detail;
 mod eval;
 mod harnesses;
 mod make_team;
@@ -17,6 +18,7 @@ mod session;
 mod settings;
 mod start;
 mod team;
+mod team_agent;
 mod team_work;
 mod unit;
 mod updates;
@@ -159,6 +161,15 @@ fn sheet_of(props: &SheetProps) -> Element {
             team::render_settings(props, project, weave)
         }
         ActiveSheet::Coach { project, weave } => coach::render(props, project, weave),
+        ActiveSheet::CoachWrong { project, weave, kind } => {
+            coach_detail::render_wrong(props, project, weave, kind)
+        }
+        ActiveSheet::CoachChange { project, weave, id } => {
+            coach_detail::render_change(props, project, weave, id)
+        }
+        ActiveSheet::TeamAgent { project, weave, agent } => {
+            team_agent::render(props, project, weave, agent)
+        }
         ActiveSheet::MakeTeam { project, change } => {
             make_team::render(props, project, change.as_deref())
         }

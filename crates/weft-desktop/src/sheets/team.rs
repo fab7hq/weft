@@ -1,7 +1,6 @@
-//! A team's screen (cards 20.1, 20.7, 20.8): its head, its rows and its
-//! work, what needs the person under the work it is about; a draft's (card
-//! 20.10): its head, Delete and Change, and its rows alone; its Settings
-//! (card 20.11); and the rows the panel beside a making pane draws too.
+//! A team's screen: its head, its rows and its work, what needs the person
+//! under the work it is about; a draft's: its head, Delete and Change, and
+//! its rows alone; its Settings; and the rows the panel beside a making pane draws too.
 
 use std::path::Path;
 
@@ -9,7 +8,7 @@ use weft_core::words::{fill, word};
 
 use super::SheetProps;
 use crate::action::{Action, Focus, TeamAct, TeamSetting};
-use crate::gpui::{Element, Run, div, edge_bar, palette, rich, svg_el, textarea_el};
+use crate::gpui::{Element, Run, div, palette, rich, svg_el, textarea_el};
 use crate::icons::Icon;
 use crate::team::{Line, Row, RowAct, Rows, Standing, Start, Team, Tone, Work};
 use crate::team_lines::{Look, PAGE, PANEL};
@@ -36,6 +35,7 @@ pub(super) fn colour(tone: Tone) -> &'static str {
         Tone::Amber => palette::AMBER,
         Tone::Faint => palette::DIM,
         Tone::Orange => palette::ORANGE,
+        Tone::Red => palette::RED,
     }
 }
 
@@ -104,11 +104,10 @@ pub(super) fn small(text: impl Into<String>, colour: &'static str) -> Element {
 }
 
 /// A row's name: in the accent with ↗ when a click opens its pane, or when a
-/// change touched it; faint while its agent is not written, or outside a
-/// test round.
-fn name(l: &Line) -> Element {
+/// change touched it; faint while its agent is not written.
+fn name(project: &Path, l: &Line) -> Element {
     let colour = match l {
-        _ if l.missing || l.faint => palette::DIM,
+        _ if l.missing => palette::DIM,
         _ if l.pane.is_some() || l.changed => palette::BLUE_BORDER,
         _ => palette::TEXT,
     };
@@ -119,8 +118,11 @@ fn name(l: &Line) -> Element {
         .style("min-width", "0px")
         .color(colour)
         .child(line(l.name.clone()));
-    if l.pane.is_some() {
-        el = el.child(div().shrink_0().font_size(12).text("↗"));
+    if let Some(pane) = l.pane {
+        el = el
+            .child(div().shrink_0().font_size(12).text("↗"))
+            .on_click(TeamAct::OpenPane { project: project.to_path_buf(), pane })
+            .layer(format!("pane of {}", l.name));
     }
     el
 }
@@ -164,10 +166,12 @@ pub(super) fn toned(parts: &[(String, Tone)]) -> Element {
 
 /// A team's rows, on its page or, in two lines, beside a making pane: the
 /// lines and dots in their gutter, each row's name, app line and state,
-/// then what starts the team. A click on a row with a pane puts it in front.
-/// It is there to watch: what needs the person is in WORK.
+/// then what starts the team. A click on a name with a pane puts it in
+/// front; elsewhere on the row of the team `weave`, it opens the agent's
+/// page. It is there to watch: what needs the person is in WORK.
 pub(super) fn rows(
     project: &Path,
+    weave: Option<&str>,
     rows: &Rows,
     starts: &[Start],
     look: Look,
@@ -192,11 +196,11 @@ pub(super) fn rows(
             .child(gutter);
         row = if panel {
             let col = div().flex_1().style("min-width", "0px").flex_col().gap(2);
-            row.child(col.child(name(l).font_size(14)).child(app_line(l)))
+            row.child(col.child(name(project, l).font_size(14)).child(app_line(l)))
                 .child(div().shrink_0().style("padding", "0 12px").child(state(l)))
         } else {
             let on = l.on.clone().map(|on| small(on, palette::MUTED));
-            row.child(div().w(150).shrink_0().child(name(l)))
+            row.child(div().w(150).shrink_0().child(name(project, l)))
                 .child(div().w(290).shrink_0().style("padding-right", "8px").child(app_line(l)))
                 .child(div().w(150).shrink_0().style("padding-right", "8px").child(state(l)))
                 .child(
@@ -207,8 +211,12 @@ pub(super) fn rows(
                         .children(on),
                 )
         };
-        if let Some(pane) = l.pane {
-            row = row.on_click(TeamAct::OpenPane { project: project.to_path_buf(), pane });
+        if let Some(weave) = weave.filter(|_| !l.missing) {
+            row = row.on_click(TeamAct::Agent {
+                project: project.to_path_buf(),
+                weave: weave.to_string(),
+                agent: l.name.clone(),
+            });
         }
         list = list.child(row);
     }
@@ -317,18 +325,24 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         .children(acts);
     let pane = pane.child(head);
     if team.draft {
-        let team_rows = rows(project, &team.rows, &team.starts, PAGE, false);
+        let team_rows = rows(project, Some(weave), &team.rows, &team.starts, PAGE, false);
         return pane.child(eyebrow(word("team.team_label"), 16)).child(team_rows);
     }
-    let team_rows = rows(project, &team.rows, &team.starts, PAGE, false);
+    let team_rows = rows(project, Some(weave), &team.rows, &team.starts, PAGE, false);
     let mut pane = pane.child(eyebrow(word("team.team_label"), 16)).child(team_rows);
     // WORK, a tree without lines: what is about no work shown first, then
-    // each work and, under it, its leaves.
+    // each work and, under it, its leaves; the older ones folded away.
     let leaves = |at: Option<usize>| team.needs_you.iter().filter(move |r| r.work == at);
     let mut list: Vec<Element> = leaves(None).map(|r| item(props, r)).collect();
-    for (i, w) in team.work.iter().enumerate() {
+    let earlier = if props.team.earlier { Vec::new() } else { team.earlier() };
+    for (i, w) in team.work.iter().enumerate().filter(|(i, _)| !earlier.contains(i)) {
         list.push(work_row(w));
         list.extend(leaves(Some(i)).map(|r| item(props, r)));
+    }
+    if !earlier.is_empty() {
+        let said = fill("team.n_earlier", &[("n", &earlier.len().to_string())]);
+        let row = div().layer("earlier work").on_click(TeamAct::Earlier).self_stretch();
+        list.push(row.pad(8, 14).font_size(14).color(palette::BLUE_BORDER).text(said));
     }
     if !list.is_empty() {
         pane = pane.child(eyebrow(word("team.work_label"), 16)).child(boxed("work", list));
@@ -341,10 +355,9 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     }
 }
 
-/// A work on two lines: its title and how it stands, its stage and when it
-/// started. One that waits for the person has an amber edge. A click opens
-/// the work's own screen, where its Eval and Seal are. What it needs of the
-/// person is under it, with its act.
+/// A work on two lines: its title and how it stands, its stage and what was
+/// decided on it and when it started. A click opens the work's own screen.
+/// What it needs of the person is under it, with its act.
 fn work_row(w: &Work) -> Element {
     let top = div()
         .self_stretch()
@@ -355,11 +368,11 @@ fn work_row(w: &Work) -> Element {
         .child(
             div().shrink_0().font_mono().font_size(12).color(colour(w.tone)).text(w.status.clone()),
         );
-    let when = div().shrink_0().font_mono().font_size(11).color(palette::DIM).text(w.when.clone());
+    let when = toned(&w.ended()).shrink_0().font_mono().font_size(11);
     let stage =
         toned(&w.stage).flex_1().style("min-width", "0px").font_mono().style("font-size", "11.5px");
     let open = TeamAct::Work(w.item.clone());
-    let row = div()
+    div()
         .layer(format!("work {}", w.title))
         .on_click(open)
         .self_stretch()
@@ -368,28 +381,26 @@ fn work_row(w: &Work) -> Element {
         .pad(8, 14)
         .font_size(14)
         .child(top)
-        .child(div().self_stretch().flex_row().gap(16).items_center().child(stage).child(when));
-    match w.review {
-        true => row.style("position", "relative").child(edge_bar("left", 2, palette::AMBER_BORDER)),
-        false => row,
-    }
+        .child(div().self_stretch().flex_row().gap(16).items_center().child(stage).child(when))
 }
 
-/// A row ends with Close, which puts it away, and Proceed, which does what
+/// A row ends with ✕, which puts it away, and Proceed, which does what
 /// its title says is next; a staged step's words may be changed or dropped.
 fn act_btn(act: RowAct, id: &str) -> Element {
     let on = TeamAct::Row { act, id: id.to_string() };
+    if act == RowAct::Dismiss {
+        return sign("btn Close", "act.close", Icon::Close, on);
+    }
     let (key, primary) = match act {
         RowAct::Edit => ("team.edit", false),
         RowAct::Drop => ("team.drop", false),
-        RowAct::Dismiss => ("act.close", false),
         _ => ("request.proceed", true),
     };
     btn(format!("btn {}", word(key)), word(key), on, primary, false)
 }
 
 /// What needs the person, a leaf of its work: its two lines (what, and when
-/// and about) indented, and its Close and Proceed; opened, a staged step's
+/// and about) indented, and its ✕ and Proceed; opened, a staged step's
 /// words, and what it offers then. Edit opens the step's words, with Cancel
 /// and Send.
 fn item(props: &SheetProps, r: &Row) -> Element {
@@ -477,9 +488,9 @@ fn item_body(props: &SheetProps, r: &Row) -> Element {
     body
 }
 
-/// A team's Settings (card 20.11), a sheet beside the tree: whether its
+/// A team's Settings, a sheet beside the tree: whether its
 /// run's Eval starts on its own, and whether its coach changes it on its own.
-/// A switch says the team's own setting; a click sets it the other way. Close
+/// A switch says the team's own setting; a click sets it the other way. ✕
 /// goes back to the team's page.
 pub(super) fn render_settings(props: &SheetProps, project: &Path, weave: &str) -> Element {
     let Some(team) = model(props, project, weave) else {
@@ -506,31 +517,37 @@ pub(super) fn render_settings(props: &SheetProps, project: &Path, weave: &str) -
         .style("min-width", "0px")
         .pad(18, 24)
         .child(div().font_size(13).color(palette::MUTED).text(word("team.settings_about")))
-        .child(eyebrow(word("team.after_each_run"), 20))
+        .child(eyebrow(word("team.when_done"), 20))
         .child(switch(
             TeamSetting::AutoEval,
             team.auto_eval,
             word("team.auto_eval"),
             word("team.auto_eval_about"),
         ))
-        .child(eyebrow(word("team.learning"), 20))
+        .child(eyebrow(word("team.when_wrong"), 20))
         .child(switch(
             TeamSetting::AutoCoach,
             team.auto_coach,
             word("team.learn"),
             word("team.learn_about"),
         ));
-    let close = crate::ui::button(
-        "btn Close",
-        word("act.close"),
-        TeamAct::Show { project: project.to_path_buf(), weave: weave.to_string() },
-        crate::ui::Tone::Plain,
-        crate::ui::Size::Sheet,
-    );
-    crate::ui::sheet(
-        "team settings",
-        crate::ui::sheet_head(fill("team.settings_title", &[("team", &team.title)]), None),
-        body,
-        crate::ui::sheet_foot(Vec::new(), vec![close]),
-    )
+    let close = icon_only("btn Close", Icon::Close, word("team.close"))
+        .on_click(TeamAct::Show { project: project.to_path_buf(), weave: weave.to_string() });
+    let title = fill("team.settings_title", &[("team", &team.title)]);
+    let head = div()
+        .self_stretch()
+        .shrink_0()
+        .flex_row()
+        .items_center()
+        .style("padding", "16px 20px 0 20px")
+        .child(div().flex_1().font_size(18).font_weight(600).text(title))
+        .child(close);
+    div()
+        .layer("team settings")
+        .flex_1()
+        .self_stretch()
+        .flex_col()
+        .style("min-width", "0px")
+        .child(head)
+        .child(body)
 }

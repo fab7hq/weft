@@ -1,7 +1,7 @@
-//! A team's coach (card 20.6): its pane, where the person asks it for any
+//! A team's coach: its pane, where the person asks it for any
 //! change to the team; beside it what went wrong since its last round, the
-//! change it proposed with Drop and Save, and every change it made, with
-//! Undo.
+//! change it proposed with Drop, Test and Save, and every change it made,
+//! with Undo. Each opens on its own.
 
 use std::path::Path;
 
@@ -45,7 +45,10 @@ fn wrong_row(w: &Wrong, largest: bool) -> Element {
     let count = w.count.map(|n| {
         div().shrink_0().font_mono().font_size(12).color(palette::MUTED).text(n.to_string())
     });
-    let row = ln(format!("wrong {}", w.title), div().text(w.title.clone()), &w.about, count);
+    let mut row = ln(format!("wrong {}", w.title), div().text(w.title.clone()), &w.about, count);
+    if let Some(kind) = &w.kind {
+        row = row.on_click(TeamAct::Wrong(kind.clone()));
+    }
     match largest {
         true => row.style("position", "relative").bg(palette::SURFACE_ALT).child(edge_bar(
             "left",
@@ -61,6 +64,7 @@ fn change_row(c: &Change) -> Element {
     let undo = (!c.undone)
         .then(|| sign("btn Undo", "team.undo", Icon::Undo, TeamAct::Undo(c.commit.clone())));
     ln(format!("change {}", c.line), div().color(colour).text(c.line.clone()), &c.about, undo)
+        .on_click(TeamAct::Edits(c.commit.clone()))
 }
 
 /// What sits beside the coach's pane.
@@ -94,21 +98,13 @@ fn side(coach: &Coach) -> Element {
             .font_mono()
             .style("font-size", "11.5px")
             .color(palette::BLUE_BORDER)
-            .text(p.files.join(" · "));
+            .text(p.edits.iter().map(|e| e.file.as_str()).collect::<Vec<_>>().join(" · "));
         let acts = div()
             .self_stretch()
             .flex_row()
             .gap(8)
             .justify_end()
-            .child(sign("btn Drop", "team.drop", Icon::Bin, TeamAct::DropProposal(p.id.clone())))
-            .child(test_button(p))
-            .child(button(
-                "btn Save",
-                word("team.save"),
-                TeamAct::SaveProposal(p.id.clone()),
-                Tone::Primary,
-                Size::Bar,
-            ));
+            .children(proposal_acts(p, Size::Bar));
         let proposed = div()
             .layer("proposed")
             .self_stretch()
@@ -119,8 +115,9 @@ fn side(coach: &Coach) -> Element {
             .bg(palette::SURFACE)
             .border(palette::LINE)
             .child(div().text(p.line.clone()))
-            .children((!p.files.is_empty()).then_some(files))
-            .child(acts);
+            .children((!p.edits.is_empty()).then_some(files))
+            .child(acts)
+            .on_click(TeamAct::Edits(p.id.clone()));
         side = side.child(eyebrow(word("team.proposed"), 12)).child(proposed);
     }
     if !coach.changes.is_empty() {
@@ -205,12 +202,22 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     sheet.child(page.child(head).child(cols))
 }
 
+/// What the person may do with a change that waits: let it go, try it, keep it.
+pub(super) fn proposal_acts(p: &Proposed, size: Size) -> Vec<Element> {
+    let save = TeamAct::SaveProposal(p.id.clone());
+    vec![
+        sign("btn Drop", "team.drop", Icon::Bin, TeamAct::DropProposal(p.id.clone())),
+        test_button(p, size),
+        button("btn Save", word("team.save"), save, Tone::Primary, size),
+    ]
+}
+
 /// Test, or Testing while the team's test round runs with the change: then
 /// faint, and it does nothing.
-fn test_button(p: &Proposed) -> Element {
+fn test_button(p: &Proposed, size: Size) -> Element {
     let label = if p.testing { word("team.testing_button") } else { word("team.test") };
     let act = TeamAct::TestProposal(p.id.clone());
-    let el = button("btn Test", label, act, Tone::Plain, Size::Bar);
+    let el = button("btn Test", label, act, Tone::Plain, size);
     if !p.testing {
         return el;
     }

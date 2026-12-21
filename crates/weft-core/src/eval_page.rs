@@ -68,6 +68,62 @@ pub fn done(record: &Record, unit: &str) -> Vec<Done> {
     done.collect()
 }
 
+/// How one result of a team's item was read, and what the person decided.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemEval {
+    pub eval: String,
+    /// When its Eval was opened, in milliseconds since the epoch.
+    pub at: i64,
+    /// What it found; none while it reads.
+    pub found: Option<String>,
+    /// It found nothing, and could check everything.
+    pub clear: bool,
+    /// `accepted`, `rejected · broke something`; none until they decided.
+    pub seal: Option<String>,
+    pub decision: Option<String>,
+}
+
+/// The results of a team's item that an Eval read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Results {
+    /// The one it has now.
+    pub now: Option<ItemEval>,
+    /// Each it had before, newest first.
+    pub before: Vec<ItemEval>,
+}
+
+/// The unit an Eval of a team's item reads.
+pub fn unit_of(item: &str) -> String {
+    format!("item:{item}")
+}
+
+/// The results of the item `id` that an Eval read: `ready_at` is when it said
+/// it had the one it has now.
+pub fn results(record: &Record, id: &str, ready_at: Option<i64>) -> Results {
+    let unit = unit_of(id);
+    let of = |e: &&Eval| !e.voided && e.of.as_ref().is_some_and(|of| of.unit == unit);
+    let at = |e: &Eval| millis(&e.opened_at).unwrap_or_default();
+    let mut all: Vec<&Eval> = record.evals.iter().filter(of).collect();
+    let since = ready_at.unwrap_or(i64::MIN);
+    let now = all.pop_if(|e| at(e) >= since);
+    let read = |e: &Eval| {
+        let sealed = record.seals.iter().rev().find(|s| s.eval.as_deref() == Some(e.id.as_str()));
+        let decision = sealed.map(|s| crate::tree::decision(&s.disposition));
+        let why = sealed
+            .and_then(|s| s.reason.as_ref())
+            .map(|r| word(&format!("seal.r.{r}")).to_string());
+        let seal = decision.as_ref().map(|d| match why {
+            Some(why) => format!("{d} · {why}"),
+            None => d.clone(),
+        });
+        let (found, clear) = crate::past::found(Some(e));
+        ItemEval { eval: e.id.clone(), at: at(e), found, clear, seal, decision }
+    };
+    // One read twice says its last Eval alone.
+    let before = all.into_iter().rev().filter(|e| e.completed() && at(e) < since).map(read);
+    Results { now: now.map(read), before: before.collect() }
+}
+
 /// How many files, in words: `3 files`.
 pub fn files(n: usize) -> String {
     match n {
@@ -146,6 +202,38 @@ mod tests {
         let at = millis("2026-12-20T11:26:00.000Z").unwrap();
         let one = Done { id: "evl_1".into(), at, found: "2 to look at".into() };
         assert_eq!(done(&record(&events), "session:a"), [one]);
+    }
+
+    #[test]
+    fn an_items_results_before_the_one_it_has_now_keep_their_eval_and_decision() {
+        let basis = json!({"basis": {"unit": "item:i1", "revision": "r"}, "files": 1});
+        let sealed = json!({"disposition": "rejected", "reason": "broke_something"});
+        let mut events = vec![
+            event("eval.opened", "evl_1", 10, basis.clone()),
+            event("eval.completed", "evl_1", 12, json!({"report": {"faults": 1}})),
+            event("seal.created", "sel_1", 15, sealed),
+        ];
+        let at = |minute: u32| millis(&format!("2026-12-20T11:{minute:02}:00.000Z")).unwrap();
+        let first = ItemEval {
+            eval: "evl_1".into(),
+            at: at(10),
+            found: Some("1 found".into()),
+            clear: false,
+            seal: Some("rejected · broke something".into()),
+            decision: Some("rejected".into()),
+        };
+        let got = results(&record(&events), "i1", Some(at(9)));
+        assert_eq!(got, Results { now: Some(first.clone()), before: vec![] });
+
+        // Done again: the first keeps its Eval, the second has none yet.
+        let got = results(&record(&events), "i1", Some(at(20)));
+        assert_eq!(got, Results { now: None, before: vec![first.clone()] });
+
+        events.push(event("eval.opened", "evl_2", 21, basis));
+        let got = results(&record(&events), "i1", Some(at(20)));
+        let now = got.now.unwrap();
+        assert_eq!((now.eval.as_str(), now.found, now.seal), ("evl_2", None, None));
+        assert_eq!(got.before, [first]);
     }
 
     #[test]

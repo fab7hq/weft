@@ -196,10 +196,7 @@ fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
     // stopped, about no work, first; each with one button. A change offered
     // is the coach's.
     let rows = layer(&el, "team rows").unwrap();
-    assert_eq!(
-        layers(rows, &["line ", "row "]),
-        ["line lead", "line builder", "line Eval", "line Seal"]
-    );
+    assert_eq!(layers(rows, &["line ", "row "]), ["line lead", "line builder"]);
     assert_eq!(
         layers(layer(&el, "work").unwrap(), &["work ", "row "]),
         ["row delivery/c-3", "work fix login", "row delivery/st-1", "row delivery/c-2"]
@@ -215,8 +212,7 @@ fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
     assert_eq!(buttons("delivery/c-2"), ["btn Close", "btn Proceed"]);
     assert!(layer(&el, "btn Dismiss all").is_none(), "each is answered where it is");
 
-    // Its rows: the lead, its agent, the run's Eval and Seal, their lines
-    // beside them, and what starts the team under them. A row with two
+    // Its rows: the lead and its agent, their lines beside them, and what starts the team under them. A row with two
     // things under it says how many.
     assert_eq!(
         texts(layer(rows, "line builder").unwrap()),
@@ -228,10 +224,15 @@ fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
     let work = texts(layer(&el, "work").expect("WORK"));
     assert!(!work.iter().any(|t| t.starts_with("lead: ")), "{work:?}");
 
-    // A row with a pane puts it in front, its tab named by its team.
-    let builder = layer(rows, "line builder").unwrap().action.clone().unwrap();
-    assert_eq!(builder, TeamAct::OpenPane { project: root(), pane: 2 }.into());
-    app.dispatch(builder);
+    // A name with a pane puts it in front, its tab named by its team; the
+    // rest of the row opens the agent's page.
+    let builder = layer(rows, "line builder").unwrap();
+    let page =
+        TeamAct::Agent { project: root(), weave: "delivery".into(), agent: "builder".into() };
+    assert_eq!(builder.action, Some(page.into()));
+    let pane = layer(builder, "pane of builder").unwrap().action.clone().unwrap();
+    assert_eq!(pane, TeamAct::OpenPane { project: root(), pane: 2 }.into());
+    app.dispatch(pane);
     assert_eq!(app.active_sheet, None);
     assert!(layer(&app.render(), "tab delivery · builder").is_some());
 }
@@ -316,7 +317,7 @@ fn settings_switch_eval_and_the_coach_on_their_own_one_at_a_time() {
     let shown = texts(page);
     assert!(shown.contains(&"delivery · Settings".to_string()), "{shown:?}");
     let switches: Vec<(&str, &str)> =
-        ["setting Eval the run on its own", "setting Coach the team on its own"]
+        ["setting Eval it on its own", "setting The coach proposes a change on its own"]
             .into_iter()
             .map(|name| {
                 let s = layer(page, name).expect(name);
@@ -326,7 +327,10 @@ fn settings_switch_eval_and_the_coach_on_their_own_one_at_a_time() {
             .collect();
     assert_eq!(
         switches,
-        [("setting Eval the run on its own", "off"), ("setting Coach the team on its own", "on")]
+        [
+            ("setting Eval it on its own", "off"),
+            ("setting The coach proposes a change on its own", "on")
+        ]
     );
     assert!(
         layer(&el, "row team delivery")
@@ -353,11 +357,10 @@ fn settings_switch_eval_and_the_coach_on_their_own_one_at_a_time() {
         WeaveVerb::Settings { folder: folder(), name, auto_eval: None, auto_coach: Some(false) }
     );
 
-    // A sheet beside the tree: its title in its head, and Close, as every sheet, back to the team's page.
+    // Beside the tree: its title in its head, and ✕, back to the team's page.
     assert!(layer(&el, "tree").is_some(), "the tree stays");
     assert!(layer(page, "settings back").is_none(), "no back link");
     let close = layer(page, "btn Close").expect("its Close");
-    assert_eq!(texts(close), ["Close"]);
     app.dispatch(close.action.clone().unwrap());
     assert_eq!(app.team_open(), Some((root(), "delivery".to_string())));
     assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
@@ -445,7 +448,7 @@ fn new_team_picks_the_agent_that_makes_it_and_shows_its_pane_with_the_panel_besi
     // wait; there is no Cancel.
     let el = app.render();
     let panel = layer(&el, "making").expect("the panel beside the pane");
-    assert!(layer(panel, "line Eval").is_none() && layer(panel, "files").is_none());
+    assert!(layer(panel, "files").is_none());
     assert_eq!(faint(panel), [("Test", true), ("Save", true)]);
     assert!(layer(panel, "btn Cancel").is_none() && layer(panel, "btn Start").is_none());
 
@@ -470,7 +473,7 @@ fn new_team_picks_the_agent_that_makes_it_and_shows_its_pane_with_the_panel_besi
         .map(|f| texts(layer(panel, f).expect(f)).join(" "))
         .collect();
     assert_eq!(files, ["team.md ✓", "agents/lead.md ✓"]);
-    assert_eq!(layers(panel, &["line "]), ["line lead", "line Eval", "line Seal"]);
+    assert_eq!(layers(panel, &["line "]), ["line lead"]);
     assert_eq!(faint(panel), [("Test", true), ("Save", true)]);
 
     // Ready: Test runs a round of the team the view names.
@@ -577,13 +580,11 @@ fn a_test_round_shows_live_in_the_panel_its_start_the_leads_decision_and_who_wor
         ["checker", "Claude Code · findings back to researcher", "○ not asked yet"],
         "no pane, no ↗"
     );
-    assert_eq!(line("Eval"), ["Eval", "not in a test round"]);
-    assert_eq!(line("Seal"), ["Seal", "not in a test round"]);
     let researcher = layer(panel, "line researcher").unwrap();
     assert!(layer(panel, "line checker").unwrap().action.is_none());
 
     // A click on an agent puts its pane in front.
-    let open = researcher.action.clone().expect("it opens");
+    let open = layer(researcher, "pane of researcher").unwrap().action.clone().expect("it opens");
     assert_eq!(open, TeamAct::OpenPane { project: root(), pane: 21 }.into());
     app.dispatch(open);
     assert_eq!(app.active_tab().map(|t| t.pane), Some(21));
@@ -832,9 +833,8 @@ fn a_closed_row_keeps_proceed_and_its_edge_goes_grey() {
     assert_eq!(texts(layer(&el, "row team delivery").unwrap()).last().unwrap(), "■ 1");
 }
 
-/// A team whose run, health endpoint, is ready and its Eval found
-/// nothing; the team has a coach, mid-round, with a change proposed and one
-/// made.
+/// A team whose run, health endpoint, is done; the team has a coach,
+/// mid-round, with a change proposed and one made.
 fn ready() -> Value {
     let mut view = delivery();
     view["items"]["ask_3"] = json!({"state": "ready", "said": "the endpoint answers", "at": 1500,
@@ -868,49 +868,86 @@ fn judged(app: &mut WeftDesktopApp, sealed: Option<&str>) {
 }
 
 #[test]
-fn a_ready_run_waits_for_its_eval_then_for_its_seal_and_a_click_opens_its_page() {
+fn a_done_run_says_what_came_of_it_and_a_click_opens_its_page() {
     let mut view = ready();
     let (_tmp, mut app, _wire) = with_teams(vec![view.clone()]);
     let count = |app: &WeftDesktopApp| {
         let el = app.render();
         texts(layer(&el, "row team delivery").unwrap()).last().unwrap().to_string()
     };
-    assert_eq!(count(&app), "■ 4", "what needs the person and the run to review");
+    assert_eq!(count(&app), "■ 3", "what needs the person; work done asks nothing");
     let asks = json!({"id": "a", "kind": "asks_you", "agent": "builder", "at": 1900});
     view["cards"].as_array_mut().unwrap().push(asks);
     app.clients[0].weaves = vec![told(view.clone())];
-    assert_eq!(count(&app), "■ 5", "and an agent of it that asks");
+    assert_eq!(count(&app), "■ 4", "and an agent of it that asks");
     view["cards"].as_array_mut().unwrap().last_mut().unwrap()["read"] = json!(true);
     app.clients[0].weaves = vec![told(view)];
-    assert_eq!(count(&app), "■ 4", "until the person read it");
+    assert_eq!(count(&app), "■ 3", "until the person read it");
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
-    let stands = |app: &WeftDesktopApp| {
+    let row = |app: &WeftDesktopApp| {
         let el = app.render();
         let row = layer(&el, "work health endpoint").expect("its work row");
-        assert!(layers(row, &["btn "]).is_empty(), "its Eval and Seal are on its page");
-        texts(row).into_iter().find(|t| t.starts_with('■')).unwrap_or_default()
+        assert!(layers(row, &["btn "]).is_empty(), "its Eval is on its page");
+        let open = row.action.clone().expect("a click opens it");
+        assert_eq!(open, TeamAct::Work("ask_3".into()).into());
+        texts(row).join("")
     };
-    assert_eq!(stands(&app), "■ waits for your Eval");
+    assert!(row(&app).contains("✓ done"), "{}", row(&app));
     judged(&mut app, None);
-    assert_eq!(stands(&app), "■ waits for your Seal");
-    let el = app.render();
-    let open = layer(&el, "work health endpoint").unwrap().action.clone().expect("a click opens");
-    assert_eq!(open, TeamAct::Work("ask_3".into()).into());
+    assert!(row(&app).contains("1 found · "), "{}", row(&app));
+    judged(&mut app, Some("rejected"));
+    assert!(row(&app).contains("rejected · 1 found · "), "{}", row(&app));
+    assert!(layer(&app.render(), "row evl_9").is_none(), "what it found asks nothing here");
+}
 
-    // What it found is a row of its own, in the bell too: Proceed opens it.
-    let found = layer(&el, "row evl_9").expect("what the Eval found");
-    assert!(texts(found).contains(&"Your Eval: 1 to look at ›".to_string()), "{:?}", texts(found));
-    assert_eq!(layers(found, &["btn "]), ["btn Proceed"]);
-    assert_eq!(texts(layer(&el, "line Seal").unwrap())[2..], ["■ 1 waits", "health endpoint"]);
-    assert_eq!(texts(layer(&el, "line Eval").unwrap()).last().unwrap(), "○ after the run");
-    assert!(
-        team_notices(&app)
-            .contains(&("delivery · health endpoint".into(), "Your Eval: 1 to look at".into()))
-    );
-    app.dispatch(TeamAct::Row { act: RowAct::Eval, id: "evl_9".into() });
-    assert!(
-        matches!(&app.active_sheet, Some(ActiveSheet::EvalView { eval, .. }) if eval == "evl_9")
-    );
+/// Of its work the page shows what is open and the newest three that are
+/// over; the rest open in place.
+#[test]
+fn older_work_opens_in_place() {
+    let mut view = ready();
+    for n in 1..=4 {
+        view["items"][format!("old_{n}")] =
+            json!({"state": "ready", "title": format!("Old {n}"), "at": n, "steps": []});
+    }
+    let (_tmp, mut app, _wire) = with_teams(vec![told(view)]);
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    let el = app.render();
+    let work = layer(&el, "work").unwrap();
+    assert_eq!(layers(work, &["work Old"]), ["work Old 4", "work Old 3"]);
+    let earlier = layer(work, "earlier work").unwrap();
+    assert_eq!(texts(earlier), ["2 earlier ›"]);
+    app.dispatch(earlier.action.clone().unwrap());
+    let el = app.render();
+    let work = layer(&el, "work").unwrap();
+    assert_eq!(layers(work, &["work Old"]).len(), 4);
+    assert!(layer(work, "earlier work").is_none());
+}
+
+/// An agent's page: how it stands, what runs it, and its file, read only.
+#[test]
+fn an_agent_of_the_team_opens_with_its_file() {
+    let mut view = ready();
+    view["agents"][1]["body"] = json!("You fix the bugs.\n\n## How you work\n\nRun the tests.");
+    let (_tmp, mut app, _wire) = with_teams(vec![told(view)]);
+    let agent = |agent: &str| TeamAct::Agent {
+        project: root(),
+        weave: "delivery".into(),
+        agent: agent.into(),
+    };
+    app.dispatch(agent("builder"));
+    let el = app.render();
+    let page = layer(&el, "sheet TeamAgent").expect("its page");
+    let said = texts(page);
+    for line in ["builder", "delivery · Claude Code", "AGENTS/BUILDER.MD", "Run the tests."] {
+        assert!(said.iter().any(|t| t == line), "{line}: {said:?}");
+    }
+    assert_eq!(layers(page, &["btn "]), ["btn Close"], "changed with Change alone");
+    app.dispatch(layer(page, "btn Close").unwrap().action.clone().unwrap());
+    assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
+
+    // Taken out of the team while its page is open.
+    app.dispatch(agent("scout"));
+    assert!(layer(&app.render(), "sheet TeamAgent").is_some());
 }
 
 /// The daemon's own name for an item is what its row and its page say.
@@ -930,7 +967,7 @@ fn one_piece_of_work_says_who_did_what_and_is_read_and_decided_on_its_own_page()
     let el = app.render();
     let page = layer(&el, "sheet TeamWork").expect("its page");
     let said = texts(page);
-    for line in ["Answer on /health", "■ waits for your Eval", "2 of 2 steps done", "BUILDER"] {
+    for line in ["Answer on /health", "✓", "done", "2 of 2 steps done", "BUILDER", "none yet"] {
         assert!(said.iter().any(|t| t == line), "{line}: {said:?}");
     }
     let checker = texts(layer(page, "step checker").unwrap());
@@ -944,7 +981,7 @@ fn one_piece_of_work_says_who_did_what_and_is_read_and_decided_on_its_own_page()
             .into(),
         "an agent whose pane closed is read as the session it was"
     );
-    assert_eq!(layers(page, &["btn "]), ["btn Eval"], "not judged: nothing to decide on");
+    assert_eq!(layers(page, &["btn "]), ["btn Close", "btn Eval"]);
     let row = every(layer(&el, "row team delivery").unwrap());
     assert!(row.iter().any(|e| style(e, "background") == Some(palette::SELECTED_BG)), "its team");
 
@@ -957,13 +994,14 @@ fn one_piece_of_work_says_who_did_what_and_is_read_and_decided_on_its_own_page()
     );
     app.dispatch(crate::action::BarAct::Cancel);
 
-    // Judged: what it found opens it, and the Seal is its own button.
+    // Read: what it found opens it, where the Seal is; it can be read again.
     judged(&mut app, None);
     let el = app.render();
     let page = layer(&el, "sheet TeamWork").unwrap();
-    assert_eq!(layers(page, &["btn "]), ["btn Seal", "btn Eval"]);
+    assert_eq!(layers(page, &["btn "]), ["btn Close", "btn Eval"]);
+    assert!(layer(page, "btn Eval").unwrap().action.is_some());
     let found = layer(page, "fact eval.eval").unwrap();
-    assert!(texts(found).contains(&"1 to look at ›".to_string()), "{:?}", texts(found));
+    assert!(texts(found).contains(&"1 found ›".to_string()), "{:?}", texts(found));
     app.dispatch(found.action.clone().unwrap());
     assert!(
         matches!(&app.active_sheet, Some(ActiveSheet::EvalView { eval, .. }) if eval == "evl_9")
@@ -974,9 +1012,34 @@ fn one_piece_of_work_says_who_did_what_and_is_read_and_decided_on_its_own_page()
     judged(&mut app, Some("rejected"));
     let el = app.render();
     let page = layer(&el, "sheet TeamWork").unwrap();
-    assert_eq!(layers(page, &["btn "]), ["btn Eval"], "decided once");
+    assert!(layer(page, "btn Eval").unwrap().action.is_none(), "decided once");
     let decided = texts(layer(page, "fact eval.seal").unwrap());
     assert!(decided[1].starts_with("rejected"), "{decided:?}");
+
+    // Its team worked on it since: this result is not read yet, and the
+    // one before says how it went.
+    let mut view = ready();
+    view["items"]["ask_3"]["ready_at"] = json!(4_000_000_000_000_i64);
+    view["items"]["ask_3"]["said"] = json!("the endpoint answers in time now");
+    app.clients[0].weaves = vec![told(view.clone())];
+    let el = app.render();
+    let page = layer(&el, "sheet TeamWork").unwrap();
+    assert!(texts(page).contains(&"RESULT".to_string()));
+    assert!(texts(layer(page, "result").unwrap())[1].starts_with("the endpoint answers in time"));
+    let before = layer(page, "earlier result").unwrap();
+    let said = texts(before).join("");
+    assert!(said.contains("rejected · ") && said.contains("1 found"), "{said}");
+    assert!(before.action.is_some(), "it opens that Eval");
+    assert!(layer(page, "fact eval.seal").is_none());
+    assert!(layer(page, "btn Eval").unwrap().action.is_some());
+
+    // Given up on: why, and nothing to read.
+    view["items"]["ask_3"]["state"] = json!("not_done");
+    app.clients[0].weaves = vec![told(view)];
+    let el = app.render();
+    let page = layer(&el, "sheet TeamWork").unwrap();
+    assert!(texts(page).contains(&"WHY IT IS NOT DONE".to_string()), "{:?}", texts(page));
+    assert_eq!(layers(page, &["btn "]), ["btn Close"]);
 }
 
 #[test]
@@ -992,8 +1055,12 @@ fn a_held_team_s_work_offers_resume_and_nothing_else() {
     let el = app.render();
     let page = layer(&el, "sheet TeamWork").unwrap();
     assert!(texts(page).iter().any(|t| t.contains("1 failed, API error 529")), "{:?}", texts(page));
-    assert_eq!(layers(page, &["btn "]), ["btn Resume"]);
-    assert!(texts(page).contains(&"■ held".to_string()), "how many need you is the row's to say");
+    assert_eq!(layers(page, &["btn "]), ["btn Close", "btn Resume"]);
+    assert_eq!(
+        texts(layer(page, "stands").unwrap()),
+        ["■", "held"],
+        "the row says how many need you"
+    );
     app.dispatch(TeamAct::Resume);
     assert_eq!(act_call(&mut wire), ("weave.resume".into(), Some("delivery".into()), None));
 }
@@ -1061,6 +1128,54 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
     let close = layer(layer(&el, "coach").unwrap(), "btn Close").expect("its Close");
     app.dispatch(close.action.clone().unwrap());
     assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
+}
+
+/// What the coach's page lists opens: each time a kind of thing went wrong,
+/// each with its work, and what a change does to the team's files.
+#[test]
+fn what_the_coach_lists_opens_on_its_own_page() {
+    let mut view = ready();
+    let edits = json!([{"file": "agents/builder.md",
+                        "lines": [[" ", "## How you work"], ["-", "Build it."], ["+", "Read the board first."]]}]);
+    view["cards"][2]["edits"] = edits.clone();
+    view["coach"]["changes"][0]["edits"] = edits;
+    view["went_wrong"] = json!([{"kind": "send_back", "cases": [
+        {"item": "ask_1", "agent": "builder", "by": "checker", "at": 900, "text": "No test covers it"},
+        {"item": "ask_3", "agent": "builder", "by": "checker", "at": 1700, "text": "It times out"}]}]);
+    let (_tmp, mut app, _wire) = with_teams(vec![view]);
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    app.dispatch(TeamAct::Coach);
+
+    let el = app.render();
+    app.dispatch(layer(&el, "wrong checker sent back").unwrap().action.clone().unwrap());
+    let el = app.render();
+    let page = layer(&el, "sheet CoachWrong").expect("each time it happened");
+    assert_eq!(texts(layer(page, "stands").unwrap()), ["2 times"]);
+    let said = texts(page);
+    let at = |line: &str| said.iter().position(|t| t == line).unwrap_or_else(|| panic!("{said:?}"));
+    assert!(at("It times out") < at("No test covers it"), "newest first");
+    assert_eq!(layer(page, "case").unwrap().action, Some(TeamAct::Work("ask_3".into()).into()));
+    app.dispatch(layer(page, "btn Close").unwrap().action.clone().unwrap());
+    assert!(matches!(app.active_sheet, Some(ActiveSheet::Coach { .. })), "back to the coach");
+
+    let el = app.render();
+    app.dispatch(layer(&el, "proposed").unwrap().action.clone().unwrap());
+    let el = app.render();
+    let page = layer(&el, "sheet CoachChange").expect("what it changes");
+    assert_eq!(texts(layer(page, "stands").unwrap()), ["●", "proposed"]);
+    assert_eq!(layers(page, &["btn "]), ["btn Close", "btn Drop", "btn Test", "btn Save"]);
+    assert_eq!(
+        texts(layer(page, "edit agents/builder.md").unwrap()),
+        ["  ## How you work", "- Build it.", "+ Read the board first."]
+    );
+
+    app.dispatch(TeamAct::CoachAgain);
+    let el = app.render();
+    let made = layer(&el, "change builder reads the board first").unwrap();
+    app.dispatch(made.action.clone().unwrap());
+    let el = app.render();
+    let page = layer(&el, "sheet CoachChange").unwrap();
+    assert_eq!(layers(page, &["btn "]), ["btn Close", "btn Undo"]);
 }
 
 /// Its coach is an agent like any other: the same conversation and message

@@ -96,16 +96,13 @@ fn openings(panes: &[weft_proto::Opening], at: i64) -> HashMap<u32, Value> {
         .collect()
 }
 
-/// Every push a weave's state holds: its staged steps and its ready items.
+/// Every push a weave's state holds: its staged steps.
 fn weave_news(weave: &str, state: &Value, project: &str, count: usize) -> Vec<(String, Value)> {
-    let list = |k: &str| state[k].as_array().cloned().unwrap_or_default();
-    let staged =
-        list("staged").into_iter().map(|s| crate::push::staged_payload(weave, &s, project, count));
-    let ready = list("cards")
-        .into_iter()
-        .filter(|c| c["kind"] == "ready")
-        .map(|c| crate::push::ready_payload(weave, &c, project, count));
-    staged.chain(ready).map(|p| (p["tag"].as_str().unwrap_or_default().to_string(), p)).collect()
+    let staged = state["staged"].as_array().into_iter().flatten();
+    staged
+        .map(|s| crate::push::staged_payload(weave, s, project, count))
+        .map(|p| (p["tag"].as_str().unwrap_or_default().to_string(), p))
+        .collect()
 }
 
 impl Project {
@@ -188,7 +185,7 @@ impl Project {
     }
 
     /// Each weave here, running or not, by name: as weftd last told it, and
-    /// how the last Eval of each of its items stands.
+    /// how the results of each of its items were read.
     pub fn weaves(&self) -> Vec<Value> {
         let mut names: Vec<&String> = self.weaves.keys().collect();
         names.sort();
@@ -198,19 +195,13 @@ impl Project {
     /// One weave, the same.
     pub fn weave(&self, name: &str) -> Option<Value> {
         let mut view = self.weaves.get(name)?.clone();
-        let items = view["items"].as_object().into_iter().flat_map(|i| i.keys());
-        let eval = |item: &String| Some((item.clone(), self.item_eval(item)?));
-        view["evals"] = Value::Object(items.filter_map(eval).collect());
+        let items = view["items"].as_object().into_iter().flatten();
+        let read = |(id, item): (&String, &Value)| {
+            let read = eval_page::results(&self.work.record, id, item["ready_at"].as_i64());
+            Some((id.clone(), serde_json::to_value(read).ok()?))
+        };
+        view["evals"] = Value::Object(items.filter_map(read).collect());
         Some(view)
-    }
-
-    fn item_eval(&self, item: &str) -> Option<Value> {
-        let record = &self.work.record;
-        let e = record.eval_of(&format!("item:{item}"))?;
-        let head = eval_page::head(e, record, ("", None), None, (now(), self.zone));
-        let at = e.completed_at.as_deref().and_then(weft_core::turns::millis);
-        Some(json!({"id": e.id, "found": e.found(), "at": at, "reading": head.reading,
-                    "eval": head.eval, "seal": head.seal, "may_seal": head.may_seal}))
     }
 
     /// Take an event; whether the list a device sees changed.
@@ -835,15 +826,16 @@ mod tests {
         assert_eq!(p.finished(), [], "told once");
     }
 
-    /// A team's view says how the last Eval of each of its items stands, and
-    /// whether the person has still to decide on it.
+    /// A team's view says how each of its items' results was read, and what
+    /// the person decided on it.
     #[test]
-    fn a_teams_view_says_how_the_eval_of_each_item_stands() {
+    fn a_teams_view_says_how_each_items_results_were_read() {
         let mut p = opened();
         let view = json!({"weave": "delivery", "staged": [], "cards": [],
-                          "items": {"itm_1": {"state": "ready"}, "itm_2": {"state": "working"}}});
+                          "items": {"itm_1": {"state": "done"}, "itm_2": {"state": "working"}}});
         p.heard(&Event::Weave { state: view });
-        assert_eq!(p.weaves()[0]["evals"], json!({}));
+        let none = json!({"now": null, "before": []});
+        assert_eq!(p.weaves()[0]["evals"], json!({"itm_1": none, "itm_2": none}));
         let basis = json!({"unit": "item:itm_1", "revision": "r"});
         let mut events = vec![
             json!({"type": "eval.opened", "id": "evl_1", "time": "2026-12-20T11:24:00Z",
@@ -857,16 +849,15 @@ mod tests {
             work: work_of(&[], events),
         };
         p.heard(&units(&events));
-        let eval = p.weaves()[0]["evals"]["itm_1"].clone();
-        assert_eq!((&eval["id"], &eval["found"]), (&json!("evl_1"), &json!("5 to look at")));
-        assert_eq!(eval["at"], weft_core::turns::millis("2026-12-20T11:26:00Z").unwrap());
-        assert_eq!((&eval["reading"], &eval["may_seal"]), (&json!(false), &json!(true)));
+        let eval = p.weaves()[0]["evals"]["itm_1"]["now"].clone();
+        assert_eq!((&eval["eval"], &eval["found"]), (&json!("evl_1"), &json!("5 found")));
+        assert_eq!(eval["at"], weft_core::turns::millis("2026-12-20T11:24:00Z").unwrap());
+        assert_eq!(eval["seal"], Value::Null);
         events.push(json!({"type": "seal.created", "id": "sel_1", "time": "2026-12-20T11:30:00Z",
                            "links": [{"rel": "seals", "id": "evl_1"}],
                            "data": {"disposition": "accepted", "basis": basis}}));
         p.heard(&units(&events));
-        let eval = p.weaves()[0]["evals"]["itm_1"].clone();
-        assert_eq!(eval["may_seal"], false);
+        assert_eq!(p.weaves()[0]["evals"]["itm_1"]["now"]["seal"], "accepted");
     }
 
     /// A session's done Evals come with it, and its Eval's page says how its
@@ -904,22 +895,21 @@ mod tests {
         assert_eq!(p.finished()[0].title, "fix login");
     }
 
-    /// A step staged and an item made ready are each pushed once, with a tag
-    /// and words of its own; what a weave held when first heard of is not.
+    /// A step staged is pushed once, with a tag and words of its own; what a
+    /// weave held when first heard of is not.
     #[test]
-    fn a_staged_step_and_a_ready_item_are_each_pushed_once() {
+    fn a_staged_step_is_pushed_once() {
         let answer =
             json!({"panes": [], "units": [], "readiness": {}, "harnesses": [], "records": {}});
         let mut p = Project::opened(Path::new("/work/weft"), &answer);
-        let state = |staged: Value, cards: Value| Event::Weave {
-            state: json!({"weave": "delivery", "staged": staged, "cards": cards}),
+        let state = |staged: Value| Event::Weave {
+            state: json!({"weave": "delivery", "staged": staged, "cards": []}),
         };
         let old = json!([{"id": "delivery/st-1", "agent": "builder", "text": "Old."}]);
-        p.heard(&state(old.clone(), json!([])));
+        p.heard(&state(old.clone()));
         assert_eq!(p.weave_pushes(1), [], "held before");
         let staged = json!({"id": "delivery/st-2", "agent": "builder", "text": "Fix #601."});
-        let card = json!({"id": "c-1", "kind": "ready", "item": "ask_9", "text": "Merged to dev."});
-        p.heard(&state(json!([old[0], staged]), json!([card])));
+        p.heard(&state(json!([old[0], staged])));
         let pushed = p.weave_pushes(2);
         let said: Vec<(&str, &str, &str)> = pushed
             .iter()
@@ -929,10 +919,7 @@ mod tests {
             .collect();
         assert_eq!(
             said,
-            [
-                ("staged:delivery/st-2", "delivery in weft", "Send? builder: Fix #601."),
-                ("ready:ask_9", "delivery in weft", "Ready: Merged to dev."),
-            ]
+            [("staged:delivery/st-2", "delivery in weft", "Send? builder: Fix #601.")]
         );
         assert_eq!(pushed[0].1["count"], 2);
         assert_eq!(p.weave_pushes(2), [], "told once");

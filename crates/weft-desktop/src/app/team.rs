@@ -1,5 +1,5 @@
 //! A team's acts: its screen's rows, Stop and Start, its Settings, Delete of
-//! a draft, its coach and To review, and making or changing a team with the
+//! a draft, its coach and what opens from it, one of its agents, and making or changing a team with the
 //! person's own agent in a pane, then Test and Save. Every one is the
 //! daemon's to do; this only asks.
 
@@ -15,15 +15,18 @@ use crate::team::{Making, RowAct, Team};
 use crate::team_edit::Made;
 
 impl WeftDesktopApp {
-    /// The team open, on its page, its Settings, its coach or To review,
-    /// by its project and name.
+    /// The team open, on its page or one that opens from it, by its project
+    /// and name.
     pub(crate) fn team_open(&self) -> Option<(PathBuf, String)> {
         match &self.active_sheet {
             Some(
                 ActiveSheet::Team { project, weave }
                 | ActiveSheet::TeamWork { project, weave, .. }
                 | ActiveSheet::TeamSettings { project, weave }
-                | ActiveSheet::Coach { project, weave },
+                | ActiveSheet::Coach { project, weave }
+                | ActiveSheet::CoachWrong { project, weave, .. }
+                | ActiveSheet::CoachChange { project, weave, .. }
+                | ActiveSheet::TeamAgent { project, weave, .. },
             ) => Some((project.clone(), weave.clone())),
             _ => None,
         }
@@ -118,7 +121,7 @@ impl WeftDesktopApp {
         match a {
             TeamAct::Show { project, weave } => {
                 self.leave_team_edit();
-                self.team.notice = None;
+                (self.team.notice, self.team.earlier) = (None, false);
                 self.active_sheet = Some(ActiveSheet::Team { project, weave });
             }
             TeamAct::New(project) => {
@@ -153,7 +156,7 @@ impl WeftDesktopApp {
             }
             TeamAct::Eval(item) => {
                 let Some((project, _)) = self.team_open() else { return };
-                self.ask_eval(project, crate::team::unit_of(&item));
+                self.ask_eval(project, weft_core::eval_page::unit_of(&item));
             }
             TeamAct::Coach => {
                 let Some((project, weave)) = self.team_open() else { return };
@@ -164,6 +167,24 @@ impl WeftDesktopApp {
                 self.active_sheet = Some(ActiveSheet::Coach { project, weave });
                 self.coach_in_front();
             }
+            TeamAct::CoachAgain => {
+                let Some((project, weave)) = self.team_open() else { return };
+                self.active_sheet = Some(ActiveSheet::Coach { project, weave });
+                self.coach_in_front();
+            }
+            TeamAct::Wrong(kind) => {
+                let Some((project, weave)) = self.team_open() else { return };
+                self.active_sheet = Some(ActiveSheet::CoachWrong { project, weave, kind });
+            }
+            TeamAct::Edits(id) => {
+                let Some((project, weave)) = self.team_open() else { return };
+                self.active_sheet = Some(ActiveSheet::CoachChange { project, weave, id });
+            }
+            TeamAct::Agent { project, weave, agent } => {
+                self.leave_team_edit();
+                self.active_sheet = Some(ActiveSheet::TeamAgent { project, weave, agent });
+            }
+            TeamAct::Earlier => self.team.earlier = !self.team.earlier,
             TeamAct::DropProposal(id) => self.coach_act("weave.drop_proposal", &id),
             TeamAct::TestProposal(id) => self.coach_act("weave.test_proposal", &id),
             TeamAct::SaveProposal(id) => self.coach_act("weave.accept", &id),
@@ -291,7 +312,6 @@ impl WeftDesktopApp {
                     self.team_act(TeamAct::Work(item));
                 }
             }
-            RowAct::Eval => self.show_eval(root, id, Vec::new()),
             RowAct::Restart => {
                 let verb = WeaveVerb::Start { folder: Self::folder(&root), name: name.clone() };
                 self.weave_verb(&root, &name, verb);

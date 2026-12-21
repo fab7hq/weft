@@ -19,7 +19,7 @@ fn team(project: &Path, m: &Making) -> Element {
     match &m.team {
         Some(team) => {
             let look = Look { sketch: m.sketch, ..PANEL };
-            rows(project, &team.rows, &team.starts, look, m.changed("team.md"))
+            rows(project, None, &team.rows, &team.starts, look, m.changed("team.md"))
         }
         None => div().layer("team rows").self_stretch().bg(palette::SURFACE).border(palette::LINE),
     }

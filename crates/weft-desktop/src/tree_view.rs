@@ -479,9 +479,7 @@ fn render_team_row(
         _ if lost && !stopped => (words::word("session.unknown").to_string(), palette::DIM),
         _ if team.draft && !trial => (words::word("team.draft").to_string(), palette::DIM),
         _ if trial => (words::word("team.testing").to_string(), palette::DIM),
-        (n, _) if n + team.review + asks > 0 => {
-            (format!("■ {}", n + team.review + asks), palette::AMBER)
-        }
+        (n, _) if n + asks > 0 => (format!("■ {}", n + asks), palette::AMBER),
         _ if team.standing == Standing::Stopping => {
             (words::word("team.stopping").to_string(), palette::DIM)
         }

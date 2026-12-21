@@ -1,11 +1,10 @@
-//! What a team's rows draw in their gutter: a dot per step and for the
-//! coach, a square for Eval and Seal, and the lines `weft_core` gives
+//! What a team's rows draw in their gutter: a dot per step and the lines `weft_core` gives
 //! between rows, at the lane and row each one has. Nothing is laid out
 //! here: a row's centre is its index times the row's height, a lane's x is
 //! fixed by the look.
 
 use crate::gpui::palette;
-use crate::team::{Dot, Kind, Rows};
+use crate::team::{Dot, Rows};
 
 /// Where a look draws: its rows' height, the first lane's x, the step from
 /// one lane to the next, and the gutter's least width.
@@ -31,8 +30,6 @@ pub enum Shape {
     Dot { x: f32, y: f32, fill: &'static str },
     /// A hollow ring, dashed while its agent is not written.
     Ring { x: f32, y: f32, missing: bool },
-    /// A hollow square.
-    Square { x: f32, y: f32 },
     /// A line through its points; dashed takes findings back.
     Path { points: Vec<(f32, f32)>, dashed: bool },
     /// A small arrowhead whose tip is at `(x, y)`, pointing left.
@@ -83,15 +80,6 @@ pub fn shapes(rows: &Rows, look: Look) -> Vec<Shape> {
         };
         out.push(Shape::Path { points, dashed: false });
     }
-    // The coach, after the Seal, is joined to it by no step: a dashed line,
-    // as it learns from the Seals.
-    for (i, l) in rows.lines.iter().enumerate().skip(1) {
-        if l.kind == Kind::Coach && rows.lines[i - 1].kind == Kind::Seal {
-            let x = look.x(l.lane);
-            let points = vec![(x, look.y(i - 1) + 5.0), (x, look.y(i) - 5.0)];
-            out.push(Shape::Path { points, dashed: true });
-        }
-    }
     for (i, l) in rows.lines.iter().enumerate() {
         let (x, y) = (look.x(l.lane), look.y(i));
         out.push(match l.dot {
@@ -100,7 +88,6 @@ pub fn shapes(rows: &Rows, look: Look) -> Vec<Shape> {
             Dot::Reported => Shape::Dot { x, y, fill: palette::MUTED },
             Dot::NeedsYou => Shape::Dot { x, y, fill: palette::AMBER_BORDER },
             Dot::Ring => Shape::Ring { x, y, missing: l.missing },
-            Dot::Square => Shape::Square { x, y },
         });
     }
     out
@@ -165,12 +152,6 @@ fn framed(rows: &Rows, look: Look, top: f32, h: f32) -> String {
                 palette::SURFACE,
                 if missing { r#" stroke-dasharray="2 2""# } else { "" }
             ),
-            Shape::Square { x, y } => format!(
-                r#"<rect x="{}" y="{}" width="10" height="10" fill="{}" stroke="{faint}" stroke-width="1.5"/>"#,
-                x - 5.0,
-                y - 5.0,
-                palette::SURFACE
-            ),
         });
     }
     out.push_str("</svg>");
@@ -180,7 +161,7 @@ fn framed(rows: &Rows, look: Look, top: f32, h: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::team::{Edge, Line};
+    use crate::team::{Edge, Kind, Line};
 
     fn line(kind: Kind, lane: usize, dot: Dot) -> Line {
         Line {
@@ -195,7 +176,6 @@ mod tests {
             lane,
             changed: false,
             missing: false,
-            faint: false,
         }
     }
 
@@ -214,7 +194,7 @@ mod tests {
     }
 
     /// The lead, a scout forking to an analyst on lane 1, both joining a
-    /// critic whose findings go back to the scout, then Eval and Seal.
+    /// critic whose findings go back to the scout, then the coach.
     fn team() -> Rows {
         Rows {
             lines: vec![
@@ -222,17 +202,9 @@ mod tests {
                 line(Kind::Step, 0, Dot::Reported),
                 line(Kind::Step, 1, Dot::Working),
                 line(Kind::Step, 0, Dot::Ring),
-                line(Kind::Eval, 0, Dot::Square),
-                line(Kind::Seal, 0, Dot::Square),
+                line(Kind::Coach, 0, Dot::None),
             ],
-            edges: vec![
-                edge(1, 2, false),
-                edge(1, 3, false),
-                edge(2, 3, false),
-                edge(3, 1, true),
-                edge(3, 4, false),
-                edge(4, 5, false),
-            ],
+            edges: vec![edge(1, 2, false), edge(1, 3, false), edge(2, 3, false), edge(3, 1, true)],
             lanes: 2,
             panes: Vec::new(),
         }
@@ -246,8 +218,7 @@ mod tests {
         assert_eq!(lines[0], (vec![(18.0, 60.0), (34.0, 76.0), (34.0, 100.0)], false), "fork");
         assert_eq!(lines[1], (vec![(18.0, 60.0), (18.0, 140.0)], false), "same lane");
         assert_eq!(lines[2], (vec![(34.0, 100.0), (34.0, 124.0), (18.0, 140.0)], false), "join");
-        assert_eq!(lines[4], (vec![(18.0, 140.0), (18.0, 180.0)], false), "to Eval");
-        assert_eq!(lines[5], (vec![(18.0, 180.0), (18.0, 220.0)], false), "Eval to Seal");
+        assert_eq!(lines.len(), 4, "nothing joins the coach");
     }
 
     #[test]
@@ -266,14 +237,13 @@ mod tests {
         // Under the scout (row 1, its bottom at 80): its own lane, the fork
         // to the analyst, and the findings coming back, dashed.
         assert_eq!(crossing(&team(), PAGE, 1), [(34.0, false), (18.0, false), (42.0, true)]);
-        assert_eq!(crossing(&team(), PAGE, 3), [(18.0, false)], "the critic on to Eval");
-        assert!(crossing(&team(), PAGE, 5).is_empty(), "nothing past the Seal");
+        assert!(crossing(&team(), PAGE, 3).is_empty(), "nothing past the last step");
         let slice = slice(&team(), PAGE, 1);
         assert!(slice.contains(r#"height="40" viewBox="0 40 48 40""#), "{slice}");
     }
 
     #[test]
-    fn the_lead_has_no_mark_a_step_its_dot_and_eval_and_seal_a_square() {
+    fn only_a_step_has_a_dot() {
         let marks: Vec<Shape> = shapes(&team(), PANEL)
             .into_iter()
             .filter(|s| !matches!(s, Shape::Path { .. } | Shape::Arrow { .. }))
@@ -285,13 +255,11 @@ mod tests {
                 Shape::Dot { x: 16.0, y: 78.0, fill: palette::MUTED },
                 Shape::Dot { x: 30.0, y: 130.0, fill: palette::TEAL },
                 Shape::Ring { x: 16.0, y: 182.0, missing: false },
-                Shape::Square { x: 16.0, y: 234.0 },
-                Shape::Square { x: 16.0, y: 286.0 },
             ]
         );
         let svg = svg(&team(), PANEL);
         assert!(
-            svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" width="44" height="312""#)
+            svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" width="44" height="260""#)
         );
     }
 }

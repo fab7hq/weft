@@ -396,8 +396,7 @@ pub fn hash(text: &str) -> String {
 
 /// How many things a weave, as clients are shown it, puts in front of the
 /// person: each step staged for their Send, and each card but a proposal,
-/// which the team's page offers and nothing waits on, and a ready run, which
-/// waits in the team's Work. A test round puts
+/// which the team's page offers and nothing waits on. A test round puts
 /// nothing there: what it finds is the pane's that makes the team.
 pub fn needs_you(view: &serde_json::Value) -> usize {
     if view["trial"] == true {
@@ -408,9 +407,35 @@ pub fn needs_you(view: &serde_json::Value) -> usize {
     let staged = view["staged"].as_array().into_iter().flatten().filter(unread).count();
     let cards = view["cards"].as_array().into_iter().flatten().filter(unread);
     // An agent app that asks the person is counted as its agent, by the tree.
-    let work =
-        |c: &&serde_json::Value| ["proposal", "asks_you", "ready"].iter().any(|k| c["kind"] == *k);
-    staged + cards.filter(|c| !work(c)).count()
+    let elsewhere = |c: &&serde_json::Value| c["kind"] == "proposal" || c["kind"] == "asks_you";
+    staged + cards.filter(|c| !elsewhere(c)).count()
+}
+
+/// What a diff changes in the folder of the team `name`, as its page shows
+/// it: each file and its lines, each its sign (`+`, `-` or a space) and its
+/// words; `⋯` between two parts of a file.
+pub fn edits(diff: &str, name: &str) -> serde_json::Value {
+    let mut files: Vec<(String, Vec<[String; 2]>)> = Vec::new();
+    let folder = format!("/.fab7/weaves/{name}/");
+    let mut in_file = false;
+    for line in diff.lines() {
+        if let Some(paths) = line.strip_prefix("diff --git ") {
+            let path = paths.rsplit_once(&folder).map_or(paths, |(_, file)| file);
+            files.push((path.to_string(), Vec::new()));
+            in_file = false;
+            continue;
+        }
+        let Some((_, lines)) = files.last_mut() else { continue };
+        if line.starts_with("@@") {
+            if in_file {
+                lines.push([" ".into(), "⋯".into()]);
+            }
+            in_file = true;
+        } else if in_file && line.starts_with(['+', '-', ' ']) {
+            lines.push([line[..1].into(), line[1..].into()]);
+        }
+    }
+    files.iter().map(|(file, lines)| serde_json::json!({"file": file, "lines": lines})).collect()
 }
 
 /// The frontmatter with each top-level key set to a plain value, or taken
@@ -1800,13 +1825,19 @@ mod tests {
         assert_eq!(needs_you(&read), 1, "what the person read stays, uncounted");
     }
 
-    /// A ready run waits in its team's Work, not on the bell; what stops the
-    /// team still rings it.
     #[test]
-    fn a_ready_run_is_work_not_a_notification() {
-        let view = serde_json::json!({"cards": [{"id": "w/c-1", "kind": "ready", "item": "i1"},
-                                                {"id": "w/c-2", "kind": "failed"}]});
-        assert_eq!(needs_you(&view), 1);
+    fn a_change_is_shown_file_by_file_with_its_lines_alone() {
+        let diff = "diff --git a/.fab7/weaves/w/agents/pricer.md b/.fab7/weaves/w/agents/pricer.md\n\
+                    index 1..2 100644\n--- a/.fab7/weaves/w/agents/pricer.md\n\
+                    +++ b/.fab7/weaves/w/agents/pricer.md\n@@ -1,2 +1,2 @@\n ## Work\n-2. Find it.\n\
+                    +2. Find it, and its page.\n@@ -9 +9 @@ last\n--- a rule\n+\n\
+                    diff --git a/.fab7/weaves/w/new.md b/.fab7/weaves/w/new.md\nnew file mode 100644\n";
+        let expected = serde_json::json!([
+            {"file": "agents/pricer.md", "lines": [[" ", "## Work"], ["-", "2. Find it."],
+                ["+", "2. Find it, and its page."], [" ", "⋯"], ["-", "-- a rule"], ["+", ""]]},
+            {"file": "new.md", "lines": []}]);
+        assert_eq!(edits(diff, "w"), expected);
+        assert_eq!(edits("", "w"), serde_json::json!([]));
     }
 
     /// An agent that changes nothing says so, a coach is an agent of the team

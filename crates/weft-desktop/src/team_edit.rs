@@ -28,6 +28,8 @@ pub struct TeamUi {
     pub made: Vec<Made>,
     /// The notice the bell opened the team's page at.
     pub notice: Option<String>,
+    /// The team's older work is shown too.
+    pub earlier: bool,
 }
 
 impl Default for TeamUi {
@@ -39,6 +41,7 @@ impl Default for TeamUi {
             harness: None,
             made: Vec::new(),
             notice: None,
+            earlier: false,
         }
     }
 }

@@ -131,6 +131,58 @@ pub fn page_head(title: impl Into<String>, stands: (String, &str), of: String) -
         .child(div().font_size(12).color(palette::MUTED).text(of))
 }
 
+/// The head of a page of a team's: its title with how it stands beside it,
+/// its mark the larger, its ✕ at the far end, then what it is of.
+pub fn team_page_head(
+    title: impl Into<String>,
+    (said, colour): (String, &'static str),
+    of: String,
+    close: impl Into<Action>,
+) -> Element {
+    let (mark, said) = match said.split_once(' ') {
+        Some((mark, rest)) if mark.chars().count() == 1 && !mark.is_ascii() => (Some(mark), rest),
+        _ => (None, said.as_str()),
+    };
+    let stands = div()
+        .layer("stands")
+        .shrink_0()
+        .flex_row()
+        .gap(4)
+        .items_baseline()
+        .font_size(14)
+        .font_weight(600)
+        .color(colour)
+        .children(mark.map(|m| div().font_size(17).text(m.to_string())))
+        .child(div().text(said.to_string()));
+    let title = div()
+        .style("min-width", "0px")
+        .style("white-space", "nowrap")
+        .style("overflow", "hidden")
+        .style("text-overflow", "ellipsis")
+        .font_weight(600)
+        .font_size(18)
+        .text(title);
+    let close = icon_only("btn Close", Icon::Close, words::word("team.close")).on_click(close);
+    let row = div()
+        .self_stretch()
+        .flex_row()
+        .gap(10)
+        .items_center()
+        .child(title)
+        .child(stands)
+        .child(div().flex_1())
+        .child(close);
+    div()
+        .self_stretch()
+        .shrink_0()
+        .flex_col()
+        .gap(4)
+        .style("padding", "16px 20px 12px 20px")
+        .border_bottom(palette::LINE)
+        .child(row)
+        .child(div().font_size(12).color(palette::MUTED).text(of))
+}
+
 /// A sheet's body: a column that scrolls.
 pub fn sheet_body() -> Element {
     div()

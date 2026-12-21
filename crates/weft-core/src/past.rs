@@ -47,7 +47,7 @@ fn decided(seal: Option<&Seal>) -> String {
 }
 
 /// What an Eval found, in words, and whether that is nothing.
-fn found(e: Option<&Eval>) -> (Option<String>, bool) {
+pub(crate) fn found(e: Option<&Eval>) -> (Option<String>, bool) {
     let Some((look, unchecked)) = e.and_then(Eval::counts) else { return (None, false) };
     let say = |key: &str, n: usize| (n > 0).then(|| fill(key, &[("n", &n.to_string())]));
     let parts: Vec<String> = [say("report.found", look), say("evline.unchecked", unchecked)]

@@ -160,6 +160,24 @@ pub enum ActiveSheet {
         project: PathBuf,
         weave: String,
     },
+    /// One kind of what went wrong, by its kind.
+    CoachWrong {
+        project: PathBuf,
+        weave: String,
+        kind: String,
+    },
+    /// One of the coach's changes, by its card or its commit.
+    CoachChange {
+        project: PathBuf,
+        weave: String,
+        id: String,
+    },
+    /// One of a team's agents.
+    TeamAgent {
+        project: PathBuf,
+        weave: String,
+        agent: String,
+    },
     /// The agent that makes a new team, or changes the team `change`
     /// names, picked.
     MakeTeam {
@@ -1652,7 +1670,10 @@ impl WeftDesktopApp {
                 ActiveSheet::Team { project, weave }
                 | ActiveSheet::TeamWork { project, weave, .. }
                 | ActiveSheet::TeamSettings { project, weave }
-                | ActiveSheet::Coach { project, weave },
+                | ActiveSheet::Coach { project, weave }
+                | ActiveSheet::CoachWrong { project, weave, .. }
+                | ActiveSheet::CoachChange { project, weave, .. }
+                | ActiveSheet::TeamAgent { project, weave, .. },
             ) => crate::tree_view::TeamShown { project: Some(project), weave: Some(weave) },
             Some(ActiveSheet::MakeTeam { project, change }) => {
                 crate::tree_view::TeamShown { project: Some(project), weave: change.as_deref() }
