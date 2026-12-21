@@ -225,21 +225,19 @@ fn a_ringframe_setting_is_checked_by_ringframe_before_it_is_written() {
     fixture_home("rf-check");
     let w = World::new("rf-no", "");
     let (mut one, _) = Client::open(&w.socket, &w.root.join("one"));
-    let key = ["ringframe", "deltas", "practices/software-development", "entries"];
-    let incomplete = json!([{"id": "mine.plain", "text": "Keep it plain."}]);
-    let why = one.set("project", &key, Some(incomplete)).unwrap_err();
-    assert!(why.contains("mine.plain incomplete"), "{why}");
+    let key = ["ringframe", "eval", "deny"];
+    let why = one.set("project", &key, Some(json!([" "]))).unwrap_err();
+    assert!(why.contains("each eval.deny rule is text"), "{why}");
     assert_eq!(w.text(), "", "nothing written");
     one.answer(Call::Shutdown).ok();
 
     let w = World::new("rf-yes", "");
     let (mut one, _) = Client::open(&w.socket, &w.root.join("one"));
-    let rule = json!([{"id": "mine.plain", "text": "Keep it plain.",
-                       "applies_to": {"task": ["implement"]}}]);
+    let rule = json!(["Push."]);
     let got = one.set("project", &key, Some(rule.clone())).unwrap();
     let layers = &got["effective"]["ringframe"];
     assert_eq!(layers[0]["layer"], "weft-project");
-    assert_eq!(layers[0]["ringframe"]["deltas"]["practices/software-development"]["entries"], rule);
+    assert_eq!(layers[0]["ringframe"]["eval"]["deny"], rule);
     one.answer(Call::Shutdown).ok();
 }
 
@@ -268,17 +266,14 @@ fn a_route_rule_is_written_to_config_and_no_harness_file_changes() {
     one.answer(Call::Shutdown).ok();
 }
 
-/// What Settings reads through the daemon: the practices and every rule with
-/// its source, and what an Eval's readers never do.
+/// What Settings reads through the daemon: what an Eval's readers never do,
+/// RingFrame's own until the person's layer says.
 #[test]
-fn settings_reads_the_rules_through_the_daemon() {
+fn settings_reads_what_readers_never_do_through_the_daemon() {
     fixture_home("rules");
-    let w = World::new(
-        "rules",
-        "[ringframe.deltas.\"practices/software-development\"]\nentries = [{ id = \"practice.kiss\", enabled = false }]\n",
-    );
+    let w = World::new("rules", "");
     let (mut one, _) = Client::open(&w.socket, &w.root.join("one"));
-    let read = Call::Read {
+    let read = || Call::Read {
         what: "rules".into(),
         unit: "machine".into(),
         pane: None,
@@ -287,16 +282,11 @@ fn settings_reads_the_rules_through_the_daemon() {
         after: None,
         q: None,
     };
-    let rules = one.answer(read).unwrap();
-    assert!(rules["domains"].as_array().is_some_and(|d| !d.is_empty()), "{rules}");
-    let practices = rules["catalogs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["catalog"] == "practices/software-development")
-        .expect("the base practices");
-    let kiss = practices["entries"].as_array().unwrap().iter().find(|e| e["id"] == "practice.kiss");
-    assert_eq!(kiss.unwrap()["enabled"], false, "turned off by Weft's layer: {kiss:?}");
-    assert!(rules["judges"]["deny"].is_array(), "what judges must not do, RingFrame's own");
+    let shipped = one.answer(read()).unwrap();
+    assert_eq!(shipped["judges"]["from"], "default", "{shipped}");
+    assert!(shipped["judges"]["deny"].as_array().is_some_and(|d| !d.is_empty()), "{shipped}");
+    one.set("machine", &["ringframe", "eval", "deny"], Some(json!(["Push."]))).unwrap();
+    let mine = json!({"judges": {"deny": ["Push."], "from": "weft"}});
+    assert_eq!(one.answer(read()).unwrap(), mine);
     one.answer(Call::Shutdown).ok();
 }

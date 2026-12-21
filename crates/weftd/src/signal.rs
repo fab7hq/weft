@@ -289,15 +289,12 @@ mod tests {
         );
         assert_eq!(sent.workspace.as_deref(), Some("/w"));
         assert_eq!(sent.state.as_deref(), Some("working"));
-        assert_eq!(
-            (sent.tool.as_deref(), sent.command.as_deref(), sent.outcome.as_deref()),
-            (Some("Bash"), Some("npm test"), Some("succeeded"))
-        );
+        assert_eq!((sent.command.as_deref(), sent.outcome.as_deref()), (None, Some("succeeded")));
         assert_eq!((sent.pane, sent.token.as_deref()), (Some(3), Some("ab".repeat(16).as_str())));
         // The transcript's path, which `[conversation]` names; never its output.
         assert_eq!(sent.transcript.as_deref(), Some("/secret"));
         let wire = serde_json::to_string(&sent).unwrap();
-        assert!(!wire.contains("SECRET"), "{wire}");
+        assert!(!wire.contains("SECRET") && !wire.contains("npm test"), "{wire}");
     }
 
     #[test]

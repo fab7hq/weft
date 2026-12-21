@@ -117,17 +117,14 @@ fn to_json(node: toml::Value) -> Result<Value, String> {
     })
 }
 
-/// The layers `--override` supplies, applied in order over the synced
-/// bundle and merged by id. Each is a name, which is its provenance, and the
-/// delta documents it overrides, keyed by their path under `deltas/` without
-/// the extension. A layer may also say what an Eval's judges must not do
-/// (`eval.deny`); the last layer that says so decides it.
+/// The layers of a person's settings, in order. All one holds for RingFrame is
+/// what an Eval's readers must not do (`eval.deny`): the last layer that says
+/// so decides it. The rules a layer gave Asks before 0.9 are left alone.
 #[derive(Debug, Default)]
-pub struct Overrides(Vec<(String, Map<String, Value>)>, Option<(String, Vec<String>)>);
+pub struct Overrides(Option<(String, Vec<String>)>);
 
 impl Overrides {
-    /// `[{"layer": "<name>", "ringframe": {"deltas": {"<path>": {…}},
-    /// "eval": {"deny": ["…"]}}}, …]`.
+    /// `[{"layer": "<name>", "ringframe": {"eval": {"deny": ["…"]}}}, …]`.
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         let bad = |what: String| ConfigError(format!("--override {what}"));
         let value: Value =
@@ -135,7 +132,6 @@ impl Overrides {
         let Value::Array(items) = value else {
             return Err(bad("must be a list of layers".into()));
         };
-        let mut layers = Vec::new();
         let mut deny = None;
         for (i, item) in items.into_iter().enumerate() {
             let Value::Object(mut layer) = item else {
@@ -148,11 +144,7 @@ impl Overrides {
             let Some(Value::Object(mut ringframe)) = layer.remove("ringframe") else {
                 return Err(bad(format!("layer {name} needs a \"ringframe\" object")));
             };
-            let deltas = match ringframe.remove("deltas") {
-                None => Map::new(),
-                Some(Value::Object(d)) => d,
-                Some(_) => return Err(bad(format!("layer {name}: deltas must be an object"))),
-            };
+            ringframe.remove("deltas");
             match ringframe.remove("eval") {
                 None => {}
                 Some(Value::Object(mut eval)) => {
@@ -181,87 +173,19 @@ impl Overrides {
             if let Some(key) = layer.keys().chain(ringframe.keys()).next() {
                 return Err(bad(format!("layer {name}: unknown key \"{key}\"")));
             }
-            if let Some((path, _)) = deltas.iter().find(|(_, d)| !d.is_object()) {
-                return Err(bad(format!("layer {name}: deltas.\"{path}\" must be an object")));
-            }
-            layers.push((name, deltas));
         }
-        Ok(Overrides(layers, deny))
+        Ok(Overrides(deny))
     }
 
     /// What an Eval's judges must not do, and the layer that said so, when
     /// any layer did.
     pub fn eval_deny(&self) -> Option<(&str, &[String])> {
-        self.1.as_ref().map(|(name, rules)| (name.as_str(), rules.as_slice()))
+        self.0.as_ref().map(|(name, rules)| (name.as_str(), rules.as_slice()))
     }
-
-    /// Each layer's document for `path`, in order.
-    pub fn documents<'a>(&'a self, path: &'a str) -> impl Iterator<Item = (&'a str, &'a Value)> {
-        self.0.iter().filter_map(move |(name, deltas)| Some((name.as_str(), deltas.get(path)?)))
-    }
-
-    /// These layers with one more read before all of them.
-    pub fn with_first(&self, name: &str, deltas: Map<String, Value>) -> Overrides {
-        let mut layers = vec![(name.to_string(), deltas)];
-        layers.extend(self.0.iter().cloned());
-        Overrides(layers, self.1.clone())
-    }
-
-    /// The practice domains any layer names.
-    pub fn domains(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().flat_map(|(_, d)| d.keys()).filter_map(|k| k.strip_prefix("practices/"))
-    }
-}
-
-/// The override folders this release no longer reads, where they still exist.
-pub fn leftover_folders(ws: &crate::workspace::Workspace) -> Vec<PathBuf> {
-    [home().join("overrides"), ws.rf_dir().join("deltas")]
-        .into_iter()
-        .filter(|p| p.exists())
-        .collect()
 }
 
 pub fn sha256_of(doc: &Value) -> String {
     digest::sha256_bytes(&canonical(doc))
-}
-
-/// Recursive mappings and id-keyed lists; all other values are replaced.
-pub fn merge(base: &Value, override_: &Value) -> Value {
-    if let (Value::Object(b), Value::Object(o)) = (base, override_) {
-        let mut result = b.clone();
-        for (key, value) in o {
-            let merged = match result.get(key) {
-                Some(existing) => merge(existing, value),
-                None => value.clone(),
-            };
-            result.insert(key.clone(), merged);
-        }
-        return Value::Object(result);
-    }
-    if let (Value::Array(b), Value::Array(o)) = (base, override_)
-        && !o.is_empty()
-        && b.iter().chain(o).all(|i| i.get("id").is_some())
-    {
-        // Keyed by id, and the base's order is kept: a person's override edits
-        // an entry in place rather than moving it to the end.
-        let mut order: Vec<String> = Vec::new();
-        let mut by_id: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
-        for item in b.iter().chain(o) {
-            let id = item["id"].as_str().unwrap_or_default().to_string();
-            match by_id.get(&id) {
-                Some(existing) => {
-                    let merged = merge(existing, item);
-                    by_id.insert(id, merged);
-                }
-                None => {
-                    order.push(id.clone());
-                    by_id.insert(id, item.clone());
-                }
-            }
-        }
-        return Value::Array(order.into_iter().map(|id| by_id[&id].clone()).collect());
-    }
-    override_.clone()
 }
 
 #[cfg(test)]
@@ -323,11 +247,6 @@ mod tests {
             assert!(e.0.starts_with("config.yaml_found: "), "{e}");
             assert!(e.0.contains("harnesses/codex.yaml"), "{e}");
             assert!(e.0.contains("harnesses/codex.toml"), "{e}");
-            let host = config_dir().join("deltas/claude-code.toml");
-            std::fs::rename(&host, host.with_extension("yaml")).unwrap();
-            let e =
-                crate::deltas::load_host_catalog("claude-code", &Overrides::default()).unwrap_err();
-            assert!(e.0.contains("deltas/claude-code.yaml"), "{e}");
         });
     }
 
@@ -433,34 +352,9 @@ mod tests {
     }
 
     #[test]
-    fn merge_is_recursive_for_mappings_and_keyed_for_id_lists() {
-        let base = json!({"render": {"core_cap": 3, "tier": "core"}, "entries": [
-            {"id": "a", "text": "A", "why": "because"}, {"id": "b", "text": "B"}]});
-        let over = json!({"render": {"core_cap": 1}, "entries": [
-            {"id": "a", "text": "A!"}, {"id": "c", "text": "C"}]});
-        assert_eq!(
-            merge(&base, &over),
-            json!({"render": {"core_cap": 1, "tier": "core"}, "entries": [
-                {"id": "a", "text": "A!", "why": "because"},
-                {"id": "b", "text": "B"},
-                {"id": "c", "text": "C"}]})
-        );
-    }
-
-    #[test]
-    fn a_list_without_ids_is_replaced_whole() {
-        let base = json!({"items": ["one", "two"]});
-        assert_eq!(merge(&base, &json!({"items": ["three"]})), json!({"items": ["three"]}));
-        // An empty override list clears, rather than keeping the base by id.
-        assert_eq!(merge(&json!({"e": [{"id": "a"}]}), &json!({"e": []})), json!({"e": []}));
-    }
-
-    #[test]
     fn global_and_project_configuration_share_rf_without_creating_rt() {
-        use crate::{
-            deltas, profiles,
-            testing::{repo, with_config_home, ws_for},
-        };
+        use crate::profiles;
+        use crate::testing::{repo, with_config_home, ws_for};
         with_config_home(|home| {
             let repo = repo();
             let ws = ws_for(repo.path());
@@ -481,93 +375,6 @@ mod tests {
             );
             assert!(!home.join(".fab7/rt").exists());
             assert!(!ws.root.join(".fab7/rt").exists());
-            let _ = deltas::revision();
-        });
-    }
-
-    fn over(layers: Value) -> Overrides {
-        Overrides::parse(&layers.to_string()).unwrap()
-    }
-
-    #[test]
-    fn a_later_override_layer_wins_by_id_and_each_is_named() {
-        use crate::{deltas, testing::with_config_home};
-        with_config_home(|_| {
-            let mut doc =
-                load_toml(&config_dir().join("deltas/practices/software-development.toml"))
-                    .unwrap();
-            doc["entries"][0]["text"] = json!("Machine rule.");
-            let layers = over(json!([
-                {"layer": "weft", "ringframe": {"deltas": {"practices/software-development": doc}}},
-                {"layer": "weft-project", "ringframe": {"deltas": {
-                    "practices/software-development": {
-                        "entries": [{"id": "practice.kiss", "text": "Project rule."}]},
-                    "codex": {"entries": [{"id": "codex.native_plan.after_approval",
-                        "status": "qualified", "text": "Project host rule."}]}}}},
-            ]));
-            let tasks = ["implement".to_string()];
-            let practices = crate::rules::practice_rules(&layers, &tasks).unwrap();
-            assert_eq!(practices[0]["id"], "practice.kiss");
-            let route = crate::rules::route_rules(
-                &layers,
-                "codex",
-                "native_plan",
-                &json!({"task": ["implement"], "result": "workspace_change"}),
-            )
-            .unwrap();
-            let text = crate::rules::compose("Do it.", &[], &practices[..1], &route, &tasks);
-            assert!(text.contains("Project rule."), "{text}");
-            assert!(!text.contains("Machine rule."));
-            assert!(text.contains("Project host rule."));
-            let roots: Vec<String> = deltas::layers(&layers, "practices/software-development")
-                .unwrap()
-                .into_iter()
-                .map(|l| l.root)
-                .collect();
-            assert_eq!(roots, ["config", "weft", "weft-project"]);
-            let listing = deltas::effective(&layers, deltas::DEFAULT_DOMAIN).unwrap();
-            let kiss = &listing.iter().find(|(k, _)| k == "practice.kiss").unwrap().1;
-            assert_eq!(kiss["layer"], "weft-project");
-        });
-    }
-
-    #[test]
-    fn an_empty_override_inherits_and_an_override_can_clear_entries() {
-        use crate::{deltas, testing::with_config_home};
-        with_config_home(|_| {
-            let layer = |doc: Value| {
-                over(json!([{"layer": "weft", "ringframe": {"deltas": {
-                    "practices/software-development": doc}}}]))
-            };
-            let original =
-                deltas::effective(&Overrides::default(), deltas::DEFAULT_DOMAIN).unwrap();
-            assert!(original.iter().any(|(k, _)| k == "practice.kiss"));
-            let cleared = layer(json!({"entries": []}));
-            assert!(deltas::effective(&cleared, deltas::DEFAULT_DOMAIN).unwrap().is_empty());
-            let empty = layer(json!({}));
-            assert_eq!(deltas::effective(&empty, deltas::DEFAULT_DOMAIN).unwrap(), original);
-        });
-    }
-
-    #[test]
-    fn delta_merge_preserves_earlier_nested_fields_and_later_list_values() {
-        use crate::{deltas, testing::with_config_home};
-        with_config_home(|_| {
-            let layers = over(json!([
-                {"layer": "weft", "ringframe": {"deltas": {"practices/software-development":
-                    {"entries": [{"id": "practice.kiss",
-                        "applies_to": {"task": ["implement"], "result": ["workspace_change"]}}]}}}},
-                {"layer": "weft-project", "ringframe": {"deltas": {"practices/software-development":
-                    {"entries": [{"id": "practice.kiss", "applies_to": {"task": ["plan"]},
-                        "why": null}]}}}},
-            ]));
-            let listing = deltas::effective(&layers, deltas::DEFAULT_DOMAIN).unwrap();
-            let merged = &listing.iter().find(|(k, _)| k == "practice.kiss").unwrap().1;
-            assert_eq!(
-                merged["applies_to"],
-                json!({"task": ["plan"], "result": ["workspace_change"]})
-            );
-            assert_eq!(merged["why"], json!(null));
         });
     }
 
@@ -579,15 +386,10 @@ mod tests {
             ("[1]", "--override layer 0 must be an object"),
             (r#"[{"ringframe": {}}]"#, r#"--override layer 0 needs a "layer" name"#),
             (r#"[{"layer": "weft"}]"#, r#"--override layer weft needs a "ringframe" object"#),
-            (r#"[{"layer": "weft", "ringframe": {"deltas": []}}]"#, "deltas must be an object"),
             (r#"[{"layer": "weft", "ringframe": {"routing": {}}}]"#, r#"unknown key "routing""#),
             (
                 r#"[{"layer": "w", "ringframe": {}, "x": 1}]"#,
                 r#"--override layer w: unknown key "x""#,
-            ),
-            (
-                r#"[{"layer": "weft", "ringframe": {"deltas": {"codex": []}}}]"#,
-                r#"deltas."codex" must be an object"#,
             ),
             (r#"[{"layer": "w", "ringframe": {"eval": []}}]"#, "eval must be an object"),
             (r#"[{"layer": "w", "ringframe": {"eval": {}}}]"#, "eval.deny must be a list"),

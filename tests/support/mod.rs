@@ -206,64 +206,26 @@ pub fn eval_open(unit: &str, request: &str) -> Call {
     }
 }
 
-/// A real RingFrame record at `root`, as the daemon finds one: a Git
-/// repository, RingFrame's test configuration in `home`, and an Ask for the
-/// harness `host`, compiled and confirmed, followed by a commit of work.
-/// `HOME` must already be `home`. Returns the Ask's id.
-pub fn real_ask(root: &Path, home: &Path, host: &str) -> String {
-    real_ask_of(root, home, host, "Ship it.", &[("work.txt", "the work\n".into())])
-}
-
-/// The same, for the words `source` and a commit of these files.
-pub fn real_ask_of(
-    root: &Path,
-    home: &Path,
-    host: &str,
-    source: &str,
-    files: &[(&str, String)],
-) -> String {
-    use ringframe::api;
-    let git = git_repo(root);
-    assert_eq!(std::env::var_os("HOME").as_deref(), Some(home.as_os_str()));
-    let config =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/ringframe/tests/fixtures/config");
-    ringframe::workspace::install_config(Some(&config)).unwrap();
-    let ws = api::workspace(root).unwrap();
-    ws.ensure().unwrap();
-    let overrides = ringframe::config::Overrides::default();
-    let compiled = api::compile(
-        &ws,
-        api::Compile {
-            source,
-            harness: api::Harness { name: host, version: None, session_ref: None },
-            capability: "human_handoff",
-            classification: api::Classification {
-                task: vec!["plan".into()],
-                result: "plan".into(),
-                effects: vec!["read".into()],
-            },
-            plan: None,
-            practices: Vec::new(),
-            offered: Vec::new(),
-            classified_by: api::Chooser::Person,
-            selected_by: api::Chooser::Person,
-            links: Vec::new(),
-            overrides: &overrides,
-            via: "weft",
-            actor: None,
-            confirmed_by_person: false,
-            weave: None,
-        },
-    )
-    .unwrap();
-    for (path, text) in files {
-        let path = root.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-    git(&["add", "-A"]);
-    git(&["commit", "-q", "-m", "work"]);
-    compiled.ask_id
+/// A project at `root` as Weft 0.8.5 left it, with its Asks (some still open),
+/// Evals and a Seal on record, and RingFrame's test configuration in `home`.
+/// `HOME` must already be `home`. Returns its Seal's id.
+pub fn recorded(root: &Path, home: &Path) -> String {
+    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/weftd/tests/fixtures/baseline/state/v0.8.5/settled/state.tar.gz");
+    let dir = tempfile::tempdir_in(root.parent().unwrap()).unwrap();
+    let ok = std::process::Command::new("tar")
+        .arg("-xzf")
+        .arg(archive)
+        .arg("-C")
+        .arg(dir.path())
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    std::fs::rename(dir.path().join("ws"), root).unwrap();
+    set_up(root, home);
+    let events = ringframe::api::events(&ringframe::api::workspace(root).unwrap()).unwrap();
+    let sealed = events.iter().find(|e| e["type"] == "seal.created").expect("a Seal");
+    sealed["id"].as_str().unwrap().to_string()
 }
 
 /// A harness `name` whose sessions are a script in `dir`: it writes the pane
@@ -279,7 +241,7 @@ pub fn stub_harness(dir: &Path, name: &str) -> weft_core::harness::Harnesses {
 }
 
 /// A stub harness, as [`stub_harness`], whose hooks say the prompt its
-/// agent received: an Ask can be sent into it.
+/// agent received: a prompt sent into it is proven.
 pub fn stub_harness_proving(dir: &Path, name: &str) -> weft_core::harness::Harnesses {
     let file = stub_file(dir, "judge.sh", "Stub")
         + "[signal]\nsession = \"session_id\"\nworkspace = \"cwd\"\nprompt = [\"said.text\"]\non = []\n";

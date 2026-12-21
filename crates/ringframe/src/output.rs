@@ -16,7 +16,6 @@ pub fn pick(data: &Value, keys: &[&str]) -> Value {
 }
 
 const ASK_KEYS: [&str; 4] = ["ask_id", "title", "state", "capability"];
-const DOMAIN_KEYS: [&str; 4] = ["domain", "base", "description", "project_opted_in"];
 
 pub fn candidates(items: &[Value]) -> Value {
     json!(items.iter().map(|i| pick(i, &ASK_KEYS)).collect::<Vec<_>>())
@@ -40,36 +39,9 @@ fn seal_view(data: &Value) -> Value {
     out
 }
 
-fn observed(data: &Value) -> Value {
-    let mut result =
-        pick(data, &["recorded", "reason", "kind", "ask_id", "state", "fact_id", "outcome"]);
-    match data.get("submission") {
-        Some(s) if !s.is_null() => {
-            result["submission"] = pick(s, &["ask_id", "state"]);
-        }
-        _ => {}
-    }
-    result
-}
-
 /// Every fetch has an explicit conversation view; no full-result fallback.
 fn fetch_view(cmd: &str, sub: Option<&str>, d: &Value) -> Option<Value> {
     Some(match (cmd, sub) {
-        ("deltas", Some("domains")) => json!({
-            "domains": d["domains"].as_array().into_iter().flatten()
-                .map(|x| pick(x, &DOMAIN_KEYS)).collect::<Vec<_>>()
-        }),
-        ("deltas", Some("list")) => json!({
-            "catalogs": d["catalogs"].as_array().into_iter().flatten()
-                .map(|c| json!({
-                    "catalog": c["catalog"],
-                    "entries": c["entries"].as_array().into_iter().flatten()
-                        .map(|e| pick(e, &["id", "label", "tier", "status", "enabled", "source"]))
-                        .collect::<Vec<_>>(),
-                }))
-                .collect::<Vec<_>>(),
-            "judges": d["judges"],
-        }),
         ("ask", Some("list")) => {
             json!({"asks": candidates(d["asks"].as_array().map_or(&[], Vec::as_slice))})
         }
@@ -103,7 +75,6 @@ fn action_view(cmd: &str, sub: Option<&str>, d: &Value) -> Option<Value> {
         ("eval", Some("submit")) => pick(d, &["task_id", "state", "attempt", "errors", "left"]),
         ("eval", Some("void")) => pick(d, &["eval_id", "state", "reason"]),
         ("seal", Some("create")) => seal_view(d),
-        ("observe", _) => observed(d),
         _ => return None,
     })
 }

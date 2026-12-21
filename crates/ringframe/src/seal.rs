@@ -472,26 +472,6 @@ mod tests {
         strings(v, key)
     }
 
-    /// A Seal's receipt says who observed its Asks, or that
-    /// nothing was.
-    #[test]
-    fn a_seal_names_who_observed_its_asks_or_that_nothing_was() {
-        eval_bench(|ws| {
-            confirm_ask(ws, b"p\n");
-            let receipt = create(ws, "deferred", None, None, None, None).unwrap();
-            let limits = strings_at(&receipt, "limitations");
-            assert!(limits.contains(&crate::evaluate::NOTHING_OBSERVED.to_string()), "{limits:?}");
-        });
-        eval_bench(|ws| {
-            let ask = confirm_ask(ws, b"p\n");
-            let typed = crate::ask::prompt_text(ws, ask["ask_id"].as_str().unwrap()).unwrap();
-            crate::observe::prompt(ws, "weft", "claude-code", "s1", &typed, None).unwrap();
-            let receipt = create(ws, "deferred", None, None, None, None).unwrap();
-            let limits = strings_at(&receipt, "limitations");
-            assert!(limits.contains(&"submission observed by weft".to_string()), "{limits:?}");
-        });
-    }
-
     #[test]
     fn seal_closes_the_open_asks_and_records_the_eval_as_a_fact() {
         eval_bench(|ws| {

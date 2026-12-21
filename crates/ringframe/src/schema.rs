@@ -559,7 +559,7 @@ mod tests {
             let root = ws.root.to_string_lossy().to_string();
             let argv: Vec<String> =
                 ["--workspace", &root, "ask", "list"].iter().map(|s| s.to_string()).collect();
-            let run = crate::cli::run(&argv, &mut String::new);
+            let run = crate::cli::run(&argv);
             let real = std::fs::canonicalize(&ws.root).unwrap().to_string_lossy().to_string();
             let said = run.out.replace(&real, "/fixture/repo").replace(&root, "/fixture/repo");
             let got: Value = serde_json::from_str(&said).unwrap();

@@ -1592,8 +1592,8 @@ pub(crate) fn asked(ws: &Workspace, ask: &Value) -> Asked {
         std::fs::read_to_string(ws.rf_dir().join(str_of(&ask[key], "path"))).unwrap_or_default()
     };
     let full = read("prompt");
-    let rules = format!("\n\n{}\n", crate::rules::RULES);
-    let cut = |text: &str| text.split(&rules).next().unwrap_or_default().to_string();
+    let rules = "\n\nRules:\n";
+    let cut = |text: &str| text.split(rules).next().unwrap_or_default().to_string();
     let source = read("source");
     let said = source.trim_end();
     match full.strip_prefix(said).filter(|_| !said.is_empty()) {

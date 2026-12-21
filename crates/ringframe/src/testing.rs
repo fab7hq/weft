@@ -115,8 +115,59 @@ pub fn commit(root: &Path, files: &[(&str, Option<&str>)], message: &str) -> Str
     head(Path::new(&root))
 }
 
-/// An Ask of these words, compiled and confirmed as Weft sends one: the
-/// prompt is the words verbatim, then the route's rules.
+/// An Ask as releases before 0.9 left one on record, confirmed: its words, its
+/// prompt and its two events. Nothing in RingFrame makes one any more.
+pub fn recorded_ask(ws: &Workspace, id: &str, words: &str, links: &[Value]) {
+    recorded_ask_as(ws, id, words, "native_plan", links);
+}
+
+fn recorded_ask_as(ws: &Workspace, id: &str, words: &str, capability: &str, links: &[Value]) {
+    let task = if capability == "native_plan" { "plan" } else { "implement" };
+    let kept = |role: &str, file: &str| {
+        crate::store::publish(ws, &format!("asks/{id}/{file}"), words.as_bytes(), role).unwrap()
+    };
+    let person = json!({"kind": "human", "id": "local-user", "authority": "interactive"});
+    let event = |kind: &str, data: Value, links: &[Value]| {
+        json!({"schema": crate::store::SCHEMA, "event_id": crate::ids::new_id("evt"),
+               "type": kind, "time": crate::sessions::now(), "id": id, "actor": person,
+               "links": links, "data": data})
+    };
+    let data = json!({
+        "title": crate::ask::requested_title(words.as_bytes()),
+        "classification": {"task": [task], "result": "plan", "effects": ["read"]},
+        "selected_capability": capability, "route_explanation": null,
+        "host": {"name": "claude-code", "version": "2.1.260", "session_ref": "s1",
+                 "surface": "weft", "workspace": ws.describe(), "profile_id": "claude-code",
+                 "profile_sha256": crate::profiles::sha256("claude-code").unwrap()},
+        "source": kept("source_intent", "source.txt"),
+        "prompt": kept("generated_prompt", "prompt.txt"),
+        "source_verified": "exact", "limitations": [], "delivery_mode": "native_dispatch",
+        "compiler": {"source": "verbatim"}, "base_commit": head(&ws.root),
+        "baselines": crate::evidence::baselines(ws, &[words]).0,
+    });
+    let confirmation =
+        json!({"confirmation": {"by": "person", "via": "weft", "observed_by": "weft"}});
+    for e in [event("ask.compiled", data, links), event("ask.confirmed", confirmation, &[])] {
+        crate::schema::validate_event(&e).unwrap();
+        crate::store::append(ws, &e).unwrap();
+    }
+}
+
+/// Every file under a folder, with its bytes.
+pub fn files_under(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(files_under(&path));
+        } else {
+            out.insert(path.clone(), std::fs::read(&path).unwrap());
+        }
+    }
+    out
+}
+
+/// An Ask of these words, on record.
 pub fn confirm_ask(ws: &Workspace, words: &[u8]) -> Value {
     confirm_ask_as(ws, words, "native_plan")
 }
@@ -133,37 +184,9 @@ pub fn confirm_ask_as(ws: &Workspace, words: &[u8], capability: &str) -> Value {
 }
 
 fn confirm_ask_with(ws: &Workspace, words: &[u8], capability: &str, links: Vec<Value>) -> Value {
-    // Work, not a plan; and an objective rather than a change, since a goal
-    // for a change works a plan, which these workspaces do not hold.
-    let classification = match capability {
-        "native_plan" => json!({"task": ["plan"], "result": "plan", "effects": ["read"]}),
-        "native_goal" => json!({"task": ["implement"], "result": "continuing_objective",
-                                "effects": ["workspace_write"]}),
-        _ => {
-            json!({"task": ["implement"], "result": "workspace_change", "effects": ["workspace_write"]})
-        }
-    };
-    crate::compile::compile(
-        ws,
-        crate::compile::Request {
-            source: words,
-            host: json!({"name": "claude-code", "version": "2.1.260", "session_ref": "s1"}),
-            capability,
-            classification,
-            plan: None,
-            practices: Vec::new(),
-            offered: Vec::new(),
-            classified_by: json!({"by": "person"}),
-            selected_by: json!({"by": "person"}),
-            links,
-            overrides: &crate::config::Overrides::default(),
-            via: "weft",
-            actor: None,
-            confirmed_by_person: false,
-            weave: None,
-        },
-    )
-    .unwrap()
+    let id = crate::ids::new_id("ask");
+    recorded_ask_as(ws, &id, std::str::from_utf8(words).unwrap(), capability, &links);
+    json!({"ask_id": id})
 }
 
 /// Base commit → Ask A confirmed → Ask B following it → work commit touching

@@ -15,7 +15,7 @@ use crate::api::ACTOR_DETAILS;
 use crate::ask::{AskError, NeedsInput};
 use crate::seal::SealError;
 use crate::workspace::Workspace;
-use crate::{VERSION, ask, deltas, evaluate, output, seal, store, workspace};
+use crate::{VERSION, ask, evaluate, output, seal, store, workspace};
 
 /// What one invocation produced. The tests drive this directly, so nothing
 /// here touches the real streams.
@@ -98,29 +98,13 @@ fn spec(cmd: &str, sub: Option<&str>) -> Option<Spec> {
         ("ledger", Some("verify")) => s(NONE, NONE, NONE, true, NONE),
         ("knowledge", Some("rebuild")) => s(NONE, NONE, NONE, true, NONE),
         ("knowledge", Some("show")) => s(&["--at"], NONE, NONE, true, NONE),
-        ("deltas", Some("domains")) => s(&["--override"], NONE, NONE, true, NONE),
-        ("deltas", Some("list")) => s(&["--override"], NONE, NONE, true, NONE),
-        ("observe", Some("prompt")) => s(
-            &["--by", "--host", "--session", "--host-version"],
-            &["--layers"],
-            &["--by", "--host", "--session"],
-            false,
-            NONE,
-        ),
-        ("observe", Some("tool")) => s(
-            &["--by", "--host", "--session", "--tool", "--outcome", "--command"],
-            NONE,
-            &["--by", "--host", "--session", "--tool", "--outcome"],
-            false,
-            NONE,
-        ),
         _ => None,
     }
 }
 
 /// Every (command, subcommand) pair, for the help and for the tests that hold
 /// the surface. The order is the order the help prints them in.
-const SURFACE: [(&str, Option<&str>); 24] = [
+const SURFACE: [(&str, Option<&str>); 20] = [
     ("init", None),
     ("sync", None),
     ("ask", Some("list")),
@@ -139,10 +123,6 @@ const SURFACE: [(&str, Option<&str>); 24] = [
     ("ledger", Some("verify")),
     ("knowledge", Some("rebuild")),
     ("knowledge", Some("show")),
-    ("deltas", Some("domains")),
-    ("deltas", Some("list")),
-    ("observe", Some("prompt")),
-    ("observe", Some("tool")),
     // Listed last because they are not commands.
     ("--version", None),
     ("--help", None),
@@ -189,21 +169,6 @@ fn purpose(cmd: &str, sub: Option<&str>) -> &'static str {
         }
         ("knowledge", Some("show")) => {
             "the rule files in force, and each decision with whether a file it rests on changed (--at a commit)"
-        }
-        ("deltas", Some("domains")) => {
-            "installed practice domains and whether a layer switches each on"
-        }
-        ("deltas", Some("list")) => {
-            "every catalog's rules as the layers leave them, each with the layer that last set it"
-        }
-        ("observe", Some("prompt")) => {
-            "a prompt --by someone saw submitted in --session; reads its bytes on stdin and \
-             keeps them only for a RingFrame invocation; with --layers, a JSON list on stdin: \
-             the prompt received, then the host's other records of it"
-        }
-        ("observe", Some("tool")) => {
-            "a tool --by someone saw run in --session, --outcome succeeded|failed; the \
-             profile's [observe] says what it means: a delivery, a tool fact, or nothing"
         }
         ("--version", None) => "print the version",
         ("--help", None) => "print this",
@@ -259,21 +224,11 @@ fn command_help(cmd: &str, sub: Option<&str>, spec: &Spec) -> String {
 
 /// Which commands take a subcommand at all.
 fn takes_sub(cmd: &str) -> bool {
-    matches!(cmd, "ask" | "eval" | "seal" | "ledger" | "knowledge" | "deltas" | "observe")
+    matches!(cmd, "ask" | "eval" | "seal" | "ledger" | "knowledge")
 }
 
-const COMMANDS: [&str; 10] = [
-    "init",
-    "sync",
-    "ask",
-    "eval",
-    "seal",
-    "ledger",
-    "knowledge",
-    "deltas",
-    "observe",
-    "--version",
-];
+const COMMANDS: [&str; 8] =
+    ["init", "sync", "ask", "eval", "seal", "ledger", "knowledge", "--version"];
 
 struct Parsed {
     cmd: String,
@@ -428,11 +383,9 @@ fn parse(argv: &[String]) -> Result<Parsed, Usage> {
             missing.join(", ")
         )));
     }
-    for (flag, allowed) in [
-        ("--disposition", &seal::DISPOSITIONS[..]),
-        ("--subject-kind", &evaluate::KINDS[..]),
-        ("--outcome", &["succeeded", "failed"][..]),
-    ] {
+    for (flag, allowed) in
+        [("--disposition", &seal::DISPOSITIONS[..]), ("--subject-kind", &evaluate::KINDS[..])]
+    {
         if let Some(v) = out.one(flag)
             && !allowed.contains(&v)
         {
@@ -470,13 +423,6 @@ fn actor_of(text: Option<&str>, authority: &str, detail: &[(String, String)]) ->
     actor
 }
 
-/// What `observe` answers in a repository with no workspace: nothing
-/// recorded, and why. It never creates the workspace; `ringframe init` does.
-fn not_initialized(ws: Workspace, key: &str) -> (Workspace, Outcome) {
-    let out = json!({key: false, "reason": workspace::uninitialized(&ws)});
-    (ws, Outcome::Ok(0, out))
-}
-
 /// Every outcome a command can end in, before it is rendered.
 enum Outcome {
     Ok(i32, Value),
@@ -501,11 +447,26 @@ fn from_seal_error(e: SealError) -> Outcome {
     }
 }
 
-fn from_config_error(e: crate::config::ConfigError) -> Outcome {
-    Outcome::Error("config".into(), e.0)
+/// The command this names, when it is one that made an Ask, watched for its
+/// prompt or listed the rules it carried: refused before anything is read.
+fn retired(argv: &[String]) -> Option<String> {
+    let mut words = Vec::new();
+    let mut args = argv.iter().map(String::as_str);
+    while let Some(a) = args.next() {
+        if GLOBALS.contains(&a) {
+            args.next();
+        } else {
+            words.push(a);
+        }
+    }
+    match words[..] {
+        ["ask", sub, ..] if sub != "list" && !sub.starts_with("--") => Some(format!("ask {sub}")),
+        ["observe" | "deltas", ..] => Some(words[0].into()),
+        _ => None,
+    }
 }
 
-pub fn run(argv: &[String], read_stdin: &mut dyn FnMut() -> String) -> Run {
+pub fn run(argv: &[String]) -> Run {
     // `--version` and `--help` win wherever they appear, as argparse's do.
     if argv.iter().any(|a| a == "--version") {
         return Run { code: 0, out: format!("ringframe {VERSION}\n"), err: String::new() };
@@ -525,6 +486,11 @@ pub fn run(argv: &[String], read_stdin: &mut dyn FnMut() -> String) -> Run {
         };
         return Run { code: 0, out: text, err: String::new() };
     }
+    if let Some(name) = retired(argv) {
+        let detail = format!("ringframe {name} is retired: a prompt is sent as it is, with no Ask");
+        let body = json!({"error": "unsupported", "detail": detail});
+        return Run { code: 2, out: emit(&body, false, true), err: String::new() };
+    }
     let mut ns = match parse(argv) {
         Ok(ns) => ns,
         Err(Usage(message)) => {
@@ -539,27 +505,17 @@ pub fn run(argv: &[String], read_stdin: &mut dyn FnMut() -> String) -> Run {
     };
     let sub = ns.sub.clone();
     let concise = ns.minimal || output::is_action(&ns.cmd, sub.as_deref());
-    let mut err = String::new();
-    if READS_CONFIG.contains(&(ns.cmd.as_str(), sub.as_deref())) {
-        if let Some(text) = ns.one("--override") {
-            match crate::config::Overrides::parse(text) {
-                Ok(o) => ns.overrides = o,
-                Err(e) => {
-                    let body = json!({"error": "config.override", "detail": e.0});
-                    return Run { code: 2, out: emit(&body, ns.json, concise), err };
-                }
+    let err = String::new();
+    if let Some(text) = ns.one("--override") {
+        match crate::config::Overrides::parse(text) {
+            Ok(o) => ns.overrides = o,
+            Err(e) => {
+                let body = json!({"error": "config.override", "detail": e.0});
+                return Run { code: 2, out: emit(&body, ns.json, concise), err };
             }
         }
-        let left = crate::config::leftover_folders(&ws);
-        if !left.is_empty() {
-            err = format!(
-                "ringframe: limitation: override folders are not read; pass what they hold \
-                 with --override: {}\n",
-                left.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
-            );
-        }
     }
-    let (ws, outcome) = dispatch(&ns, ws, read_stdin);
+    let (ws, outcome) = dispatch(&ns, ws);
     let (code, body) = match outcome {
         Outcome::Ok(code, result) => {
             if result.is_string()
@@ -584,10 +540,6 @@ pub fn run(argv: &[String], read_stdin: &mut dyn FnMut() -> String) -> Run {
     Run { code, out: emit(&body, ns.json, concise), err }
 }
 
-/// The commands that read configuration, and so take `--override`.
-const READS_CONFIG: [(&str, Option<&str>); 3] =
-    [("deltas", Some("domains")), ("deltas", Some("list")), ("eval", Some("open"))];
-
 fn emit(obj: &Value, as_json: bool, minimal: bool) -> String {
     let newline = |s: &str| if s.ends_with('\n') { s.to_string() } else { format!("{s}\n") };
     match obj.as_str() {
@@ -598,11 +550,7 @@ fn emit(obj: &Value, as_json: bool, minimal: bool) -> String {
     }
 }
 
-fn dispatch(
-    ns: &Parsed,
-    ws: Workspace,
-    read_stdin: &mut dyn FnMut() -> String,
-) -> (Workspace, Outcome) {
+fn dispatch(ns: &Parsed, ws: Workspace) -> (Workspace, Outcome) {
     let actor = actor_of(ns.actor.as_deref(), &ns.authority, &ns.actor_detail);
     let sub = ns.sub.as_deref();
     macro_rules! bail {
@@ -650,7 +598,6 @@ fn dispatch(
             Ok(asks) => (ws, Outcome::Ok(0, json!({"asks": asks}))),
             Err(e) => (ws, from_ask_error(e)),
         },
-        ("deltas", Some(what)) => deltas_command(ns, ws, what),
         ("eval", Some("list")) => match evaluate::list_records(&ws) {
             Ok(evals) => (ws, Outcome::Ok(0, json!({"evals": evals}))),
             Err(e) => (ws, from_ask_error(e)),
@@ -812,69 +759,7 @@ fn dispatch(
             }
             Err(e) => (ws, Outcome::Error(e.code, e.detail)),
         },
-        ("observe", Some(what)) => {
-            if !ws.exists() {
-                return not_initialized(ws, "recorded");
-            }
-            let one = |flag| ns.one(flag).unwrap_or_default();
-            let (by, host, session) = (one("--by"), one("--host"), one("--session"));
-            let out = if what == "prompt" && ns.has("--layers") {
-                let Ok(layers) = serde_json::from_str::<Vec<String>>(&read_stdin()) else {
-                    return (
-                        ws,
-                        Outcome::UsageDetail("--layers reads a JSON list of texts".into()),
-                    );
-                };
-                crate::observe::layered(&ws, by, host, session, &layers, ns.one("--host-version"))
-            } else if what == "prompt" {
-                crate::observe::prompt(
-                    &ws,
-                    by,
-                    host,
-                    session,
-                    &read_stdin(),
-                    ns.one("--host-version"),
-                )
-            } else {
-                crate::observe::tool(
-                    &ws,
-                    by,
-                    host,
-                    session,
-                    one("--tool"),
-                    one("--outcome"),
-                    ns.one("--command"),
-                )
-            };
-            match out {
-                Ok(v) => (ws, Outcome::Ok(0, v)),
-                Err(e) => (ws, from_ask_error(e)),
-            }
-        }
         _ => (ws, Outcome::UsageDetail(format!("unknown command {}", ns.cmd))),
-    }
-}
-
-fn deltas_command(ns: &Parsed, ws: Workspace, what: &str) -> (Workspace, Outcome) {
-    macro_rules! config_try {
-        ($e:expr) => {
-            match $e {
-                Ok(v) => v,
-                Err(e) => return (ws, from_config_error(e)),
-            }
-        };
-    }
-    match what {
-        "domains" => {
-            let listed = config_try!(deltas::domains(&ns.overrides));
-            (ws, Outcome::Ok(0, json!({"domains": listed})))
-        }
-        _ => {
-            let listed = config_try!(deltas::list(&ns.overrides));
-            let deny = ns.overrides.eval_deny().map(|(from, rules)| (from, rules.to_vec()));
-            let judges = crate::tasks::judges(deny.as_ref());
-            (ws, Outcome::Ok(0, json!({"catalogs": listed, "judges": judges})))
-        }
     }
 }
 
@@ -888,17 +773,11 @@ mod tests {
     }
 
     impl Cli {
-        /// One invocation, with no stdin.
         fn go(&self, args: &[&str]) -> (i32, Value, String) {
-            self.piped(args, "")
-        }
-
-        fn piped(&self, args: &[&str], stdin: &str) -> (i32, Value, String) {
             let mut argv: Vec<String> =
                 vec!["--workspace".into(), self.root.to_string_lossy().to_string()];
             argv.extend(args.iter().map(|a| (*a).to_string()));
-            let mut read = || stdin.to_string();
-            let run = super::run(&argv, &mut read);
+            let run = super::run(&argv);
             let body =
                 serde_json::from_str(&run.out).unwrap_or_else(|_| Value::String(run.out.clone()));
             (run.code, body, run.err)
@@ -919,134 +798,28 @@ mod tests {
         });
     }
 
-    /// RingFrame's CLI reads no hook: the commands that read a
-    /// payload are gone, and `observe` names who saw what it records.
+    /// The commands that made an Ask, watched for its prompt or listed the
+    /// rules it carried: an old caller is told so, and the record does not move.
     #[test]
-    fn no_command_reads_a_hook_payload_and_observe_names_its_observer() {
-        cli(|c| {
-            for gone in [
-                &["sessions", "capture", "--host", "claude-code"][..],
-                &["sessions", "turn", "--from-hook", "--host", "claude-code", "--event", "ready"],
-                &["fact", "--from-hook", "--host", "claude-code", "--outcome", "succeeded"],
-                &["ask", "delivery", "--from-hook", "--host", "claude-code"],
-            ] {
-                let (code, _, _) = c.piped(gone, r#"{"session_id":"s1","prompt":"x"}"#);
-                assert_eq!(code, 1, "{gone:?} is gone");
-            }
-            for (cmd, sub) in SURFACE {
-                if let Some(spec) = spec(cmd, sub) {
-                    assert!(!spec.bools.contains(&"--from-hook"), "{cmd} {sub:?}");
-                }
-            }
-            let (code, _, err) = c
-                .piped(&["observe", "prompt", "--host", "claude-code", "--session", "s1"], "hello");
-            assert_eq!(code, 1, "--by is required");
-            assert!(err.contains("--by"), "{err}");
-            let tool = ["observe", "tool", "--by", "weft", "--host", "claude-code"];
-            let mut bad = tool.to_vec();
-            bad.extend(["--session", "s1", "--tool", "Bash", "--outcome", "maybe"]);
-            assert_eq!(c.go(&bad).0, 1, "an outcome is succeeded or failed");
-        });
-    }
-
-    /// `observe` never creates a workspace: in a repository with none it says
-    /// so, records nothing, and exits 0.
-    #[test]
-    fn observe_in_a_repository_with_no_record_records_nothing() {
-        let repo = crate::testing::repo();
-        let c = Cli { root: repo.path().to_path_buf() };
-        let (code, out, _) = c.piped(
-            &["observe", "prompt", "--by", "weft", "--host", "claude-code", "--session", "s1"],
-            "/rf:ask fix login",
-        );
-        assert_eq!(code, 0);
-        assert_eq!(out["recorded"], false);
-        assert!(out["reason"].is_string(), "{out}");
-        assert!(!repo.path().join(".fab7").exists());
-    }
-
-    /// `--layers`: stdin is a JSON list, the prompt received first; anything
-    /// else is refused and records nothing.
-    #[test]
-    fn observe_prompt_takes_the_hosts_other_records_as_layers() {
-        cli(|c| {
-            let mut args = vec!["observe", "prompt", "--by", "weft", "--host", "claude-code"];
-            args.extend(["--session", "s1", "--layers"]);
-            let (code, out, _) = c.piped(&args, r#"["/rf:ask fix login", "fix login"]"#);
-            assert_eq!((code, &out["recorded"]), (0, &json!(true)), "{out}");
-            let kept = c.root.join(".fab7/rf/sessions/claude-code/s1/prompts.jsonl");
-            let kept: Vec<Value> = std::fs::read_to_string(kept)
-                .unwrap()
-                .lines()
-                .map(|l| serde_json::from_str(l).unwrap())
-                .collect();
-            assert_eq!(kept.len(), 1, "one prompt received");
-            assert_eq!(
-                kept[0]["sha256"],
-                crate::digest::sha256_bytes(b"/rf:ask fix login"),
-                "the first"
-            );
-            assert!(kept[0].get("prompt").is_none());
-            let (code, _, _) = c.piped(&args, "/rf:ask fix login");
-            assert_ne!(code, 0, "not a list");
-            let (code, _, _) = c.piped(&args, r#"["a", 1]"#);
-            assert_ne!(code, 0, "a list of texts only");
-        });
-    }
-
-    #[test]
-    fn an_observed_pasted_prompt_records_an_observed_submission() {
+    fn a_retired_command_is_unsupported_and_writes_nothing() {
         cli(|c| {
             let ws = crate::workspace::resolve(Some(&c.root), None).unwrap();
-            let id = crate::testing::confirm_ask(&ws, b"Fix login.\n")["ask_id"]
-                .as_str()
-                .unwrap()
-                .to_string();
-            let typed = crate::ask::prompt_text(&ws, &id).unwrap();
-            let (code, cap, _) = c.piped(
-                &["observe", "prompt", "--by", "weft", "--host", "claude-code", "--session", "c9"],
-                &typed,
-            );
-            assert_eq!(code, 0);
-            assert_eq!(cap["recorded"], true);
-            assert_eq!(cap["submission"]["ask_id"], id);
-            assert_eq!(cap["submission"]["state"], "observed");
-            let (_, listed, _) = c.go(&["ask", "list", "--json"]);
-            assert_eq!(listed["asks"][0]["submission"], "observed");
-            assert_eq!(listed["asks"][0]["outcome"], "confirmed");
-        });
-    }
-
-    #[test]
-    fn an_observed_shell_command_is_a_fact() {
-        eval_bench(|ws| {
-            let c = Cli { root: ws.root.clone() };
-            two_asks_and_work(ws);
-            let fact = |command: &str| {
-                c.go(&[
-                    "observe",
-                    "tool",
-                    "--by",
-                    "weft",
-                    "--host",
-                    "claude-code",
-                    "--session",
-                    "s9",
-                    "--tool",
-                    "Bash",
-                    "--outcome",
-                    "succeeded",
-                    "--command",
-                    command,
-                ])
-            };
-            let (code, out, _) = fact("npm test");
-            assert_eq!(code, 0, "{out}");
-            assert_eq!(out["recorded"], true);
-            assert_eq!(out["outcome"], "succeeded");
-            let (code, out, _) = fact("ringframe ask list");
-            assert_eq!(code, 0);
-            assert_eq!(out["recorded"], false);
+            crate::testing::recorded_ask(&ws, "ask_old", "Fix login.\n", &[]);
+            let before = crate::testing::files_under(&ws.rf_dir());
+            for retired in [
+                &["ask", "compile", "--source", "x"][..],
+                &["ask", "confirm", "--ask", "ask_old"],
+                &["ask", "cancel", "--ask", "ask_old"],
+                &["observe", "prompt", "--by", "weft", "--host", "codex", "--session", "s1"],
+                &["observe", "tool", "--by", "weft", "--tool", "Bash"],
+                &["deltas", "list"],
+            ] {
+                let (code, out, _) = c.go(retired);
+                assert_eq!((code, &out["error"]), (2, &json!("unsupported")), "{retired:?}: {out}");
+                assert!(out["detail"].as_str().unwrap().contains(retired[0]), "{out}");
+            }
+            assert_eq!(crate::testing::files_under(&ws.rf_dir()), before);
+            assert_eq!(c.go(&["ask", "list", "--json"]).1["asks"][0]["ask_id"], "ask_old");
         });
     }
 
@@ -1331,14 +1104,13 @@ mod tests {
             );
         }
         // And every command the help prints answers --help itself.
-        let mut none = || String::new();
         for (cmd, sub) in SURFACE {
             let mut argv = vec![cmd.to_string()];
             if let Some(s) = sub {
                 argv.push(s.to_string());
             }
             argv.push("--help".into());
-            let run = super::run(&argv, &mut none);
+            let run = super::run(&argv);
             assert_eq!(run.code, 0, "{cmd} {sub:?} --help");
             assert!(!run.out.is_empty(), "{cmd} {sub:?} --help printed nothing");
         }
@@ -1346,8 +1118,7 @@ mod tests {
 
     #[test]
     fn help_is_printed_for_the_whole_cli_and_for_one_command() {
-        let mut none = || String::new();
-        let whole = super::run(&["--help".to_string()], &mut none);
+        let whole = super::run(&["--help".to_string()]);
         assert_eq!(whole.code, 0);
         assert!(whole.out.contains("usage: ringframe"), "{}", whole.out);
         assert!(whole.out.contains("eval submit"));
@@ -1376,7 +1147,7 @@ mod tests {
         ] {
             assert!(!whole.out.contains(gone), "{gone}: {}", whole.out);
         }
-        let one = super::run(&["eval".to_string(), "task".into(), "--help".into()], &mut none);
+        let one = super::run(&["eval".to_string(), "task".into(), "--help".into()]);
         assert_eq!(one.code, 0);
         assert!(one.out.contains("usage: ringframe eval task"), "{}", one.out);
         assert!(one.out.contains("--eval VALUE (required)"), "{}", one.out);
@@ -1384,8 +1155,7 @@ mod tests {
 
     #[test]
     fn the_version_is_the_rust_era() {
-        let mut none = || String::new();
-        let run = super::run(&["--version".to_string()], &mut none);
+        let run = super::run(&["--version".to_string()]);
         assert_eq!(run.code, 0);
         assert_eq!(run.out, format!("ringframe {VERSION}\n"));
         assert!(!VERSION.starts_with("0.0."), "the Rust era starts at 0.1.0: {VERSION}");
@@ -1400,12 +1170,12 @@ mod tests {
     }
 
     #[test]
-    fn init_makes_the_private_workspace_and_an_ask_needs_it() {
+    fn init_makes_the_private_workspace_and_a_project_needs_it() {
         with_config_home(|_| {
             let repo = crate::testing::repo();
             let c = Cli { root: repo.path().to_path_buf() };
             let ws = crate::workspace::resolve(Some(repo.path()), None).unwrap();
-            let e = crate::ask::preflight(&ws).unwrap_err();
+            let e = crate::api::ready(&ws).unwrap_err();
             assert!(e.to_string().contains("workspace.uninitialized"), "{e}");
             assert!(!repo.path().join(".fab7").exists());
 
@@ -1415,7 +1185,7 @@ mod tests {
             assert_eq!(std::fs::read_to_string(rf.join(".gitignore")).unwrap(), "*\n");
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(rf.metadata().unwrap().permissions().mode() & 0o777, 0o700);
-            assert!(crate::ask::preflight(&ws).is_ok());
+            assert!(crate::api::ready(&ws).is_ok());
         });
     }
 
@@ -1520,21 +1290,6 @@ mod tests {
         });
     }
 
-    #[test]
-    fn deltas_domains_lists_the_base() {
-        cli(|c| {
-            let (code, out, _) = c.go(&["deltas", "domains", "--json"]);
-            assert_eq!(code, 0);
-            let base = out["domains"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|d| d["base"] == json!(true))
-                .unwrap();
-            assert_eq!(base["domain"], "software-development");
-        });
-    }
-
     // ---- output modes ------------------------------------------------------
 
     #[test]
@@ -1602,146 +1357,6 @@ mod tests {
             let a = crate::testing::confirm_ask(&ws, b"Fix login.\n");
             assert_eq!(crate::ask::list_asks(&ws).unwrap()[0]["ask_id"], a["ask_id"]);
             assert!(!repo.path().join(".fab7").exists(), "the parent keeps nothing");
-        });
-    }
-
-    /// A route rule made a candidate in a layer, as Weft's Harnesses writes
-    /// one: listed as such, from that layer, and no longer in the prompt.
-    #[test]
-    fn a_route_rule_a_layer_makes_a_candidate_is_listed_so_and_left_out() {
-        cli(|c| {
-            let (_, out, _) = c.go(&["deltas", "list", "--json"]);
-            let rule = out["catalogs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|c| c["catalog"] == "claude-code")
-                .and_then(|c| c["entries"].as_array())
-                .and_then(|e| {
-                    e.iter()
-                        .find(|e| e["status"] == "qualified" && e["capability"] == "native_plan")
-                })
-                .cloned()
-                .expect("a qualified plan rule");
-            let (id, label) = (rule["id"].as_str().unwrap(), rule["label"].as_str().unwrap());
-            let over = json!([{"layer": "weft", "ringframe": {"deltas": {"claude-code":
-                {"entries": [{"id": id, "status": "candidate"}]}}}}])
-            .to_string();
-            let (_, listed, _) = c.go(&["deltas", "list", "--json", "--override", &over]);
-            let now = listed["catalogs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|c| c["catalog"] == "claude-code")
-                .flat_map(|c| c["entries"].as_array().unwrap().clone())
-                .find(|e| e["id"] == id)
-                .unwrap();
-            assert_eq!((&now["status"], &now["source"]), (&json!("candidate"), &json!("weft")));
-            let class = json!({"task": ["plan"], "result": "plan", "effects": ["read", "write"]});
-            let route = |over: &crate::config::Overrides| -> Vec<String> {
-                crate::rules::route_rules(over, "claude-code", "native_plan", &class)
-                    .unwrap()
-                    .iter()
-                    .map(|r| r["label"].as_str().unwrap_or_default().to_string())
-                    .collect()
-            };
-            let layered = crate::config::Overrides::parse(&over).unwrap();
-            assert!(
-                route(&Default::default()).contains(&label.to_string()),
-                "shipped, it is in the prompt"
-            );
-            assert!(!route(&layered).contains(&label.to_string()), "a candidate is not");
-        });
-    }
-
-    #[test]
-    fn every_rule_is_listed_with_the_layer_that_last_set_it() {
-        cli(|c| {
-            let over = r#"[{"layer":"weft","ringframe":{"deltas":{"practices/software-development":{"render":{"core_cap":3},"entries":[{"id":"practice.kiss","enabled":false},{"id":"mine.plain","text":"Say it plainly.","applies_to":["implement"]}]}}}},{"layer":"weft-project","ringframe":{"deltas":{"practices/software-development":{"entries":[{"id":"practice.yagni","tier":"situational"}]}}}}]"#;
-            let (code, out, err) = c.go(&["deltas", "list", "--json", "--override", over]);
-            assert_eq!(code, 0, "{err}");
-            let catalogs = out["catalogs"].as_array().unwrap();
-            let sd = catalogs
-                .iter()
-                .find(|c| c["catalog"] == "practices/software-development")
-                .expect("the base practice");
-            assert_eq!(sd["render"]["core_cap"], 3);
-            let entry = |id: &str| {
-                sd["entries"].as_array().unwrap().iter().find(|e| e["id"] == id).unwrap().clone()
-            };
-            assert_eq!(entry("practice.kiss")["source"], "weft");
-            assert_eq!(entry("practice.kiss")["enabled"], false);
-            assert_eq!(entry("practice.yagni")["source"], "weft-project");
-            assert_eq!(entry("practice.yagni")["tier"], "situational");
-            assert_eq!(entry("practice.dry")["source"], "shipped");
-            assert_eq!(entry("mine.plain")["source"], "weft");
-            assert!(
-                catalogs.iter().any(|c| c["catalog"] == "claude-code"
-                    && c["entries"].as_array().is_some_and(|e| !e.is_empty())),
-                "the hosts' route rules too"
-            );
-            assert_eq!(out["judges"]["from"], "default", "RingFrame's own list, said");
-            assert!(out["judges"]["deny"].as_array().is_some_and(|d| !d.is_empty()));
-            let over = r#"[{"layer":"weft","ringframe":{"eval":{"deny":["Push."]}}}]"#;
-            let (_, out, _) = c.go(&["deltas", "list", "--json", "--override", over]);
-            assert_eq!(out["judges"], json!({"deny": ["Push."], "from": "weft"}));
-        });
-    }
-
-    #[test]
-    fn a_rule_the_catalogs_cannot_hold_is_refused_by_the_listing() {
-        cli(|c| {
-            let over = r#"[{"layer":"weft","ringframe":{"deltas":{"practices/software-development":{"entries":[{"id":"mine.plain","enabled":true}]}}}}]"#;
-            let (code, out, _) = c.go(&["deltas", "list", "--json", "--override", over]);
-            assert_ne!(code, 0, "{out}");
-            assert!(out.to_string().contains("mine.plain"), "{out}");
-        });
-    }
-
-    #[test]
-    fn a_malformed_override_is_refused_by_every_command_that_reads_configuration() {
-        cli(|c| {
-            for cmd in [&["deltas", "domains"][..], &["deltas", "list"], &["eval", "open"]] {
-                let mut args = cmd.to_vec();
-                args.extend(["--override", r#"[{"layer":"weft"}]"#]);
-                let (code, out, _) = c.go(&args);
-                assert_eq!(code, 2, "{cmd:?}: {out}");
-                assert_eq!(out["error"], "config.override", "{cmd:?}");
-                assert!(out["detail"].as_str().unwrap().contains("needs a \"ringframe\""), "{out}");
-            }
-        });
-    }
-
-    #[test]
-    fn a_leftover_override_folder_is_reported_once_and_not_read() {
-        cli(|c| {
-            let ws = crate::workspace::resolve(Some(&c.root), None).unwrap();
-            ws.ensure().unwrap();
-            let project = ws.rf_dir().join("deltas");
-            std::fs::create_dir_all(project.join("practices")).unwrap();
-            std::fs::write(
-                project.join("practices/software-development.toml"),
-                "description = \"team_boundary\"\n",
-            )
-            .unwrap();
-            let personal = crate::config::home().join("overrides");
-            std::fs::create_dir_all(&personal).unwrap();
-            let (code, out, err) = c.go(&["deltas", "domains", "--json"]);
-            assert_eq!(code, 0);
-            assert_eq!(
-                err,
-                format!(
-                    "ringframe: limitation: override folders are not read; pass what they \
-                     hold with --override: {}, {}\n",
-                    personal.display(),
-                    project.display()
-                )
-            );
-            let base = out["domains"].as_array().unwrap().iter().find(|d| d["base"] == true);
-            assert_ne!(base.unwrap()["description"], "team_boundary");
-            // Only the commands that read configuration say so.
-            let (_, _, err) = c.go(&["ask", "list"]);
-            assert_eq!(err, "");
         });
     }
 }

@@ -1,8 +1,5 @@
-//! Settings › Rules: what the person works on, and each practice's rules,
-//! switched on and off; with Advanced settings, the core rules per phase,
-//! each rule's tier and a preview of the Rules block a route gets. Also
-//! Eval's "While reading, Eval never". Every project's; a project's own are
-//! in its settings.
+//! Settings, Eval's "While reading, Eval never": every project's; a project's
+//! own is in its settings.
 
 use serde_json::Value;
 use weft_core::words::{fill, word};

@@ -598,7 +598,7 @@ pub struct Session {
     socket: PathBuf,
     /// Weft's own session receipts, beside `config`.
     receipts: PathBuf,
-    /// What signals forward to `ringframe observe`, one queue per project.
+    /// The prompts RingFrame keeps, one queue per project.
     forwarders: crate::forward::Forwarders,
     /// The file lines already forwarded as a prompt, by harness and session.
     forwarded: std::collections::HashSet<String>,
@@ -733,7 +733,7 @@ type SenseModelCell = Arc<std::sync::RwLock<Option<weft_sense::SenseModel>>>;
 
 /// RingFrame set up here, as `ringframe init` would, the folder prepared
 /// first when it has no Git and `prepare` says so, or what it still needs;
-/// and why an Ask could not finish here. Both reach RingFrame: never on the
+/// and why no Eval could be opened here. Both reach RingFrame: never on the
 /// run loop.
 fn set_up_and_gap(
     root: &Path,
@@ -742,9 +742,9 @@ fn set_up_and_gap(
     (prepare::set_up(root, prepare), workspace_gap(root))
 }
 
-/// Whether an Ask could finish here at all, asked of RingFrame.
+/// Why no Eval could be opened here at all, asked of RingFrame.
 fn workspace_gap(root: &Path) -> Option<String> {
-    match crate::ringframe::ask_preflight(root) {
+    match crate::ringframe::ready(root) {
         Ok(()) => None,
         Err(crate::ringframe::Error::Refused { message, .. }) => {
             Some(weft_core::offers::first_line(&message).to_string())
@@ -1345,7 +1345,7 @@ impl Session {
         }
     }
 
-    /// RingFrame's rules, for Settings: through every project's layer (`unit`
+    /// What Eval's readers must not do, for Settings: through every project's layer (`unit`
     /// `machine`) or a project's too (`project`). With no project open,
     /// through the machine's layers alone.
     fn rules(&mut self, (client, call_id): (u64, u64), at: Option<usize>, unit: &str) -> Answer {

@@ -1,7 +1,6 @@
-//! weft signal → weftd → RingFrame's observe calls, end to end: a harness's
-//! hooks run the real `weft signal` inside a pane, and weftd passes a typed
-//! prompt byte for byte and a shell tool's outcome to RingFrame, and nothing
-//! else. Its own test binary because it sets `HOME` for RingFrame's
+//! weft signal → weftd → RingFrame, end to end: a harness's hooks run the real
+//! `weft signal` inside a pane, and weftd hands RingFrame a typed prompt byte
+//! for byte and nothing else, and no prompt moves the ledger. Its own test binary because it sets `HOME` for RingFrame's
 //! configuration.
 
 mod support;
@@ -25,7 +24,7 @@ fn agent(dir: &Path, home: &Path, root: &Path) -> String {
     let r = root.display();
     let script = [
         "#!/bin/sh\n".to_string(),
-        hook("UserPromptSubmit", &format!(r#"{{"session_id":"s1","cwd":"{r}","prompt":"/rf:ask fix the login bug\n  exactly"}}"#)),
+        hook("UserPromptSubmit", &format!(r#"{{"session_id":"s1","cwd":"{r}","prompt":"Say which files the project has.\n  exactly"}}"#)),
         hook("PostToolUseFailure", &format!(r#"{{"session_id":"s1","cwd":"{r}","tool_name":"Bash","tool_input":{{"command":"npm test"}},"tool_response":{{"stderr":"SECRET"}}}}"#)),
         hook("PostToolUse", &format!(r#"{{"session_id":"s1","cwd":"{r}","tool_name":"Write","tool_input":{{}}}}"#)),
         hook("Stop", &format!(r#"{{"session_id":"s1","cwd":"{r}"}}"#)),
@@ -41,7 +40,7 @@ fn agent(dir: &Path, home: &Path, root: &Path) -> String {
 }
 
 #[test]
-fn a_typed_prompt_and_a_shell_tool_reach_observe_and_nothing_else_does() {
+fn a_typed_prompt_is_kept_and_moves_no_ledger() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -55,8 +54,10 @@ fn a_typed_prompt_and_a_shell_tool_reach_observe_and_nothing_else_does() {
     )
     .unwrap();
     let root = tmp.path().join("project");
-    // A real record: Git, RingFrame's test configuration, and an Ask.
-    support::real_ask(&root, &home, "sh");
+    // With Asks still open from an earlier release, which no prompt answers.
+    support::recorded(&root, &home);
+    let ledger = || std::fs::read(root.join(".fab7/rf/ledger.jsonl")).unwrap();
+    let before = ledger();
     let elsewhere = tmp.path().join("no-record");
     std::fs::create_dir_all(&elsewhere).unwrap();
 
@@ -133,15 +134,10 @@ fn a_typed_prompt_and_a_shell_tool_reach_observe_and_nothing_else_does() {
 
     let session = |s: &str| root.join(".fab7/rf/sessions/claude-code").join(s);
     let prompts = || std::fs::read_to_string(session("s1").join("prompts.jsonl"));
-    let facts = || -> Vec<serde_json::Value> {
-        let ws = ringframe::api::workspace(&root).unwrap();
-        let events = ringframe::api::events(&ws).unwrap();
-        events.into_iter().filter(|e| e["type"] == "tool.fact").collect()
-    };
     let deadline = Instant::now() + Duration::from_secs(10);
-    while prompts().is_err() || facts().is_empty() {
+    while prompts().is_err() {
         if Instant::now() >= deadline {
-            panic!("RingFrame never recorded them: {:?} {:?}", prompts(), facts());
+            panic!("RingFrame never kept it: {:?}", prompts());
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -149,20 +145,14 @@ fn a_typed_prompt_and_a_shell_tool_reach_observe_and_nothing_else_does() {
     let seen: Vec<serde_json::Value> =
         prompts().unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(seen.len(), 1, "{seen:?}");
-    let sent = ringframe::digest::sha256_bytes(b"/rf:ask fix the login bug\n  exactly");
+    let sent = ringframe::digest::sha256_bytes(b"Say which files the project has.\n  exactly");
     assert_eq!(seen[0]["sha256"], sent, "byte for byte");
-    assert!(seen[0].get("prompt").is_none(), "its text is never kept");
     assert_eq!(seen[0]["observed_by"], "weft");
-    let facts = facts();
-    assert_eq!(facts.len(), 1, "Write and Stop are not forwarded: {facts:?}");
-    assert_eq!(
-        (&facts[0]["data"]["outcome"], &facts[0]["data"]["command"]),
-        (&serde_json::json!("failed"), &serde_json::json!("npm test"))
-    );
+    assert_eq!(ledger(), before, "no Ask, no delivery, no tool fact");
     assert!(!elsewhere.join(".fab7").exists(), "no record made elsewhere");
     assert!(!session("--json").exists(), "a session that is not an id is never passed on");
     let everything = std::process::Command::new("/usr/bin/grep")
-        .args(["-r", "SECRET"])
+        .args(["-r", "-e", "SECRET", "-e", "npm test"])
         .arg(root.join(".fab7/rf"))
         .output()
         .unwrap();

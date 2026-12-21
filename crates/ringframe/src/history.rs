@@ -61,11 +61,12 @@ fn seal(created: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
     use super::*;
-    use crate::testing::{commit, head, message, own, review, session, settled, ws_for};
+    use crate::testing::{
+        commit, files_under, head, message, own, review, session, settled, ws_for,
+    };
 
     /// The projects weftd's baseline keeps, as two builds left them.
     fn recorded() -> Vec<PathBuf> {
@@ -89,19 +90,6 @@ mod tests {
             ]);
             crate::testing::with_config_home(|_| check(&ws_for(&dir.path().join("ws"))));
         }
-    }
-
-    fn files_under(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-        let mut out = BTreeMap::new();
-        for entry in std::fs::read_dir(dir).unwrap().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                out.extend(files_under(&path));
-            } else {
-                out.insert(path.clone(), std::fs::read(&path).unwrap());
-            }
-        }
-        out
     }
 
     /// The ledger as JSON, read by nothing of RingFrame's.

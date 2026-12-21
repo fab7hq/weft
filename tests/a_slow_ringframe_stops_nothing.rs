@@ -143,7 +143,8 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
     unsafe {
         std::env::set_var("HOME", &home);
     }
-    support::real_ask(&root, &home, "sh");
+    std::fs::create_dir_all(&home).expect("home");
+    let sealed = support::recorded(&root, &home);
     let _ = support::git_repo(&fresh);
     stand_in(&bin);
     // SAFETY: as above.
@@ -272,22 +273,9 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
     slow(&bin, SLOW);
 
     // A receipt's check.
-    let ws = ringframe::api::workspace(&root).expect("workspace");
-    let sealed = ringframe::api::seal_create(
-        &ws,
-        ringframe::api::SealCreate {
-            disposition: "accepted",
-            eval_id: None,
-            reason: None,
-            note: None,
-            answers: None,
-            actor_detail: Vec::new(),
-        },
-    )
-    .expect("sealed");
     let read = a.call(Call::Read {
         what: "seal".into(),
-        unit: sealed.seal_id,
+        unit: sealed,
         pane: None,
         lines: None,
         before: None,

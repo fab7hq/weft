@@ -28,10 +28,9 @@ pub struct Signal {
     /// prompt is forwarded without them, as it was typed.
     #[serde(default, skip_serializing_if = "crate::wrapped::Chain::is_empty")]
     pub unwrap: crate::wrapped::Chain,
+    /// The payload path of the tool a row may name.
     #[serde(default)]
     pub tool: Option<String>,
-    #[serde(default)]
-    pub command: Option<String>,
     /// What every hook prints, unless its row says otherwise.
     #[serde(default)]
     pub reply: Option<String>,
@@ -322,14 +321,15 @@ pub struct Row {
     /// `ready`, `working`, `waiting`, `turn_ended` or `ended`.
     #[serde(default)]
     pub state: Option<String>,
-    /// `prompt` or `tool`: weftd may pass it to RingFrame; `native_spawn`
+    /// `prompt`: what the session received, which RingFrame keeps;
+    /// `tool`: nothing goes with it; `native_spawn`
     /// or `native_report`: a native agent's spawn or end; `native_said`: what
     /// it sends its parent itself; `native_follow`
     /// or `native_stop`: the parent handing a sub-agent it started another
     /// prompt, or stopping it.
     #[serde(default)]
     pub forward: Option<String>,
-    /// `succeeded` or `failed`, for a row that forwards a tool; `failed`
+    /// `succeeded` or `failed`, for a row of a tool; `failed`
     /// for a turn the harness ended on an error.
     #[serde(default)]
     pub outcome: Option<String>,
@@ -366,8 +366,7 @@ pub struct Sent {
     /// The same submission as the harness also recorded it, after `prompt`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<Received>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool: Option<String>,
+    /// What a sub-agent's own tool hook reads or runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -465,7 +464,6 @@ impl Signal {
         let Some(row) = self.row(hook, payload).filter(to_parent) else {
             return self.childs_own(harness, hook, payload, session).filter(|_| child);
         };
-        let at = |path: &Option<String>| path.as_deref().and_then(|p| text_at(payload, p));
         let mut sent = Sent {
             harness: harness.to_string(),
             hook: hook.to_string(),
@@ -480,10 +478,6 @@ impl Signal {
             Some("prompt") => {
                 // What the payload alone holds; `weft signal` reads the rest.
                 sent.prompt = self.prompt_in(hook, payload, &|_| None, &|_| None).map(|r| r.text);
-            }
-            Some("tool") => {
-                sent.tool = at(&self.tool);
-                sent.command = at(&self.command);
             }
             Some("native_spawn") => {
                 let native = self.native.as_ref()?;
@@ -694,41 +688,12 @@ impl Signal {
     }
 }
 
-/// What weftd hands RingFrame for one signal: a prompt as the harness
-/// received it, then its other records of the same submission; or a tool and
-/// how it ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Forward {
-    Prompt { layers: Vec<String> },
-    Tool { tool: String, outcome: String, command: Option<String> },
-}
-
-/// What weftd passes RingFrame for this signal, if anything: a forwarded
-/// prompt, byte for byte, with the harness's other records of it; a forwarded
-/// tool only when the harness's profile's `[observe]` names it as its
-/// `delivery_tool` or `shell_tool`. Turn states are never forwarded.
-pub fn forward(sent: &Sent, observe: &Value) -> Option<Forward> {
-    match sent.forward.as_deref()? {
-        // A native agent received its spawn's prompt.
-        "native_spawn" => Some(Forward::Prompt { layers: vec![sent.prompt.clone()?] }),
-        "prompt" => {
-            let mut layers = vec![sent.prompt.clone()?];
-            layers.extend(sent.also.iter().map(|r| r.text.clone()));
-            Some(Forward::Prompt { layers })
-        }
-        "tool" => {
-            let tool = sent.tool.as_deref()?;
-            let named = |key: &str| observe.get(key).and_then(Value::as_str) == Some(tool);
-            if !named("delivery_tool") && !named("shell_tool") {
-                return None;
-            }
-            Some(Forward::Tool {
-                tool: tool.into(),
-                outcome: sent.outcome.clone()?,
-                command: sent.command.clone(),
-            })
-        }
-        _ => None,
+impl Sent {
+    /// The prompt the harness received from its person or from Weft, byte for
+    /// byte: what RingFrame keeps to title the session by. A turn's state, a
+    /// tool and what an agent hands its sub-agent are none.
+    pub fn received(&self) -> Option<&str> {
+        self.prompt.as_deref().filter(|_| self.forward.as_deref() == Some("prompt"))
     }
 }
 
@@ -869,8 +834,7 @@ mod tests {
             let said = (sent.forward.as_deref(), sent.agent.as_deref(), sent.prompt.as_deref());
             assert_eq!(said, (Some("native_spawn"), Some("helper"), Some("Count.")), "{name}");
             assert_eq!(sent.state.as_deref(), Some("working"), "{name}");
-            let layers = vec!["Count.".to_string()];
-            assert_eq!(forward(&sent, &Value::Null), Some(Forward::Prompt { layers }), "{name}");
+            assert_eq!(sent.received(), None, "{name}: a sub-agent's prompt, not the session's");
             // Antigravity has no hook at a subagent's end.
             if name == "antigravity" {
                 assert_eq!(
@@ -890,7 +854,7 @@ mod tests {
             let sent = signal(name).sent(name, "SubagentStop", &ended).unwrap();
             let said = (sent.forward.as_deref(), sent.agent.as_deref(), sent.said.as_deref());
             assert_eq!(said, (Some("native_report"), Some("helper"), Some("12 files.")), "{name}");
-            assert_eq!(forward(&sent, &Value::Null), None, "{name}");
+            assert_eq!(sent.received(), None, "{name}");
         }
     }
 
@@ -1008,8 +972,8 @@ mod tests {
             let own = s.sent(name, h.own.0, &h.own.1).expect(name);
             assert_eq!(own.forward.as_deref(), Some("native_child"), "{name}: not the pane's");
             assert_eq!(own.child.as_deref(), Some(h.id), "{name}");
-            assert_eq!((own.prompt.as_deref(), own.tool.as_deref()), (None, None), "{name}");
-            assert_eq!(forward(&own, &Value::Null), None, "{name}");
+            assert_eq!(own.prompt.as_deref(), None, "{name}");
+            assert_eq!(own.received(), None, "{name}");
 
             let end = s.sent(name, h.end.0, &h.end.1).expect(name);
             assert_eq!(end.forward.as_deref(), Some("native_report"), "{name}");
@@ -1050,7 +1014,7 @@ mod tests {
         let said = (told.forward.as_deref(), told.child.as_deref(), told.said.as_deref());
         assert_eq!(said, (Some("native_said"), Some("c2"), Some("2 files.")));
         assert_eq!(told.state, None, "its own turn goes on");
-        assert_eq!(forward(&told, &Value::Null), None);
+        assert_eq!(told.received(), None);
         for no_report in [sends("c3", ""), sends("s1", "no such conversation")] {
             assert_eq!(sent(no_report).unwrap().forward.as_deref(), Some("native_child"));
         }
@@ -1070,7 +1034,7 @@ mod tests {
         assert_eq!(said, (Some("native_spawn"), Some("finder"), Some("List.")));
         let sent = s.sent("codex", "PreToolUse", &spawn("gAAAAABq_9UXR4X1q7")).unwrap();
         assert_eq!((sent.agent.as_deref(), sent.prompt.as_deref()), (Some("finder"), None));
-        assert_eq!(forward(&sent, &Value::Null), None);
+        assert_eq!(sent.received(), None);
     }
 
     #[test]
@@ -1235,8 +1199,6 @@ mod tests {
                 workspace: Some("/w".into()),
                 state: Some("working".into()),
                 forward: Some("tool".into()),
-                tool: Some("Bash".into()),
-                command: Some("npm test".into()),
                 outcome: Some("succeeded".into()),
                 ..Sent::default()
             }
@@ -1269,7 +1231,7 @@ mod tests {
         let payload = json!({"session_id": "c1", "cwd": "/w", "tool_name": "shell",
                              "tool_input": {"command": "npm test"}});
         let sent = s.sent("codex", "PostToolUse", &payload).unwrap();
-        assert_eq!((sent.tool, sent.command, sent.prompt), (None, None, None));
+        assert_eq!((sent.command, sent.prompt), (None, None));
         assert_eq!(sent.forward.as_deref(), Some("prompt"));
     }
 
@@ -1291,10 +1253,9 @@ mod tests {
         let typed = "/rf:ask fix the login bug\n  with spaces  ";
         let payload = json!({"session_id": "s1", "cwd": "/w", "prompt": typed});
         let sent = s.sent("claude-code", "UserPromptSubmit", &payload).unwrap();
-        let f = forward(&sent, &json!(null)).expect("a prompt goes");
-        assert_eq!(f, Forward::Prompt { layers: vec![typed.to_string()] });
+        assert_eq!(sent.received(), Some(typed));
         let stopped = s.sent("claude-code", "TurnComplete", &payload).unwrap();
-        assert_eq!(forward(&stopped, &json!(null)), None, "a turn state is never forwarded");
+        assert_eq!(stopped.received(), None, "a turn state is never forwarded");
     }
 
     /// A long paste comes back inside the harness's own tags: it is
@@ -1312,28 +1273,6 @@ mod tests {
         let payload = json!({"session_id": "s1", "cwd": "/w", "prompt": typed});
         let sent = s.sent("claude-code", "UserPromptSubmit", &payload).unwrap();
         assert_eq!(sent.prompt.as_deref(), Some("Is it fixed?\n\nlog"), "a paste after words");
-    }
-
-    #[test]
-    fn a_tool_is_forwarded_only_when_the_profile_names_it() {
-        let s = signal("claude-code");
-        let observe = json!({"delivery_tool": "EnterPlanMode", "shell_tool": "Bash"});
-        let ran = |tool: &str, hook: &str| {
-            let payload = json!({"session_id": "s1", "cwd": "/w", "tool_name": tool,
-                                 "tool_input": {"command": "npm test"}});
-            s.sent("claude-code", hook, &payload).unwrap()
-        };
-        let tool = |tool: &str, outcome: &str, command: Option<&str>| Forward::Tool {
-            tool: tool.into(),
-            outcome: outcome.into(),
-            command: command.map(str::to_string),
-        };
-        let shell = forward(&ran("Bash", "PostToolUseFailure"), &observe).expect("the shell tool");
-        assert_eq!(shell, tool("Bash", "failed", Some("npm test")));
-        let plan = forward(&ran("EnterPlanMode", "PostToolUse"), &observe).expect("delivery");
-        assert_eq!(plan, tool("EnterPlanMode", "succeeded", Some("npm test")));
-        assert_eq!(forward(&ran("Write", "PostToolUse"), &observe), None, "another tool");
-        assert_eq!(forward(&ran("Bash", "PostToolUse"), &json!({})), None, "a profile naming none");
     }
 
     /// A harness whose hooks carry no prompt but name a file holding it:
@@ -1622,30 +1561,6 @@ mod tests {
     }
 
     #[test]
-    fn the_other_records_go_to_ringframe_as_layers_after_the_received_prompt() {
-        let sent = |also: Vec<Received>| Sent {
-            harness: "claude-code".into(),
-            hook: "UserPromptSubmit".into(),
-            session: "c1".into(),
-            forward: Some("prompt".into()),
-            prompt: Some("Goal set: ship it".into()),
-            also,
-            ..Sent::default()
-        };
-        let one = forward(&sent(vec![]), &Value::Null).expect("a prompt");
-        assert_eq!(one, Forward::Prompt { layers: vec!["Goal set: ship it".into()] });
-        let two = forward(
-            &sent(vec![Received { text: "ship it".into(), key: Some("/r:9".into()) }]),
-            &Value::Null,
-        )
-        .expect("a prompt");
-        assert_eq!(
-            two,
-            Forward::Prompt { layers: vec!["Goal set: ship it".into(), "ship it".into()] }
-        );
-    }
-
-    #[test]
     fn a_codex_question_that_does_not_stop_the_turn_is_pending_until_answered() {
         let s = signal("codex");
         let payload = json!({"session_id": "c1", "cwd": "/w", "transcript_path": "/r.jsonl"});
@@ -1737,8 +1652,9 @@ mod tests {
         assert_eq!(state("Notification", json!({"notificationType": "idle_prompt"})), None);
         let ran = s.sent("grok", "PostToolUse", &with(json!({"tool_name": "run_terminal_command", "tool_input": {"command": "echo hi"}}))).unwrap();
         assert_eq!(
-            (ran.tool.as_deref(), ran.command.as_deref(), ran.outcome.as_deref()),
-            (Some("run_terminal_command"), Some("echo hi"), Some("succeeded"))
+            (ran.command.as_deref(), ran.outcome.as_deref()),
+            (None, Some("succeeded")),
+            "nothing of what the tool ran"
         );
         assert_eq!(state("Stop", json!({"reason": "end_turn"})).as_deref(), Some("turn_ended"));
         assert_eq!(
@@ -1869,13 +1785,13 @@ mod tests {
                     (Some(target), Some(line)),
                     "{name}"
                 );
-                assert_eq!(forward(&sent, &Value::Null), None, "{name}: no prompt for RingFrame");
+                assert_eq!(sent.received(), None, "{name}: no prompt for RingFrame");
             }
             let (hook, payload, target) = stop;
             let sent = s.sent(name, hook, &payload).expect(name);
             assert_eq!(sent.forward.as_deref(), Some("native_stop"), "{name}");
             assert_eq!(sent.child.as_deref(), Some(target), "{name}");
-            assert_eq!(forward(&sent, &Value::Null), None, "{name}");
+            assert_eq!(sent.received(), None, "{name}");
             let (hook, payload) = read;
             let sent = s.sent(name, hook, &payload).expect(name);
             assert_eq!(sent.forward.as_deref(), Some("native_child"), "{name}");

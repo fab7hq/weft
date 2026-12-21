@@ -25,11 +25,10 @@ fn overrides(layers: Option<&str>) -> Result<Overrides, Error> {
     }
 }
 
-/// Every practice and every rule, with the layer that last set each, and what
-/// Eval judges must not do, through these override layers:
-/// `{"domains": […], "catalogs": […], "judges": {"deny": […], "from": …}}`.
+/// What Eval's readers must not do, through these override layers:
+/// `{"judges": {"deny": […], "from": …}}`.
 pub fn rules(layers: Option<&str>) -> Result<Value, Error> {
-    api::catalogs(&overrides(layers)?).map_err(refused)
+    Ok(serde_json::json!({"judges": api::judges(&overrides(layers)?)}))
 }
 
 /// What an Eval of this session or item would read if it was opened now.
@@ -93,10 +92,9 @@ pub fn mode_shown(host: &str, capability: &str) -> Option<String> {
     route["prompt_prefix_active"].as_str().filter(|_| enters).map(str::to_string)
 }
 
-/// Whether RingFrame reads these override layers: every catalog listed
-/// through them, which refuses what any call reading them would.
+/// Whether RingFrame reads these override layers.
 pub fn reads_overrides(layers: &str) -> Result<(), Error> {
-    rules(Some(layers)).map(|_| ())
+    overrides(Some(layers)).map(|_| ())
 }
 
 /// RingFrame's own exit code for "refused by a rule", as its help documents.
@@ -119,41 +117,22 @@ pub fn init_refusal(project: &Path) -> Option<String> {
     done.err().map(|e| e.code().to_string())
 }
 
-/// What RingFrame makes of one forwarded signal of `harness`'s `session`,
-/// which for a prompt says whose submission it is. Weft writes no record
-/// itself: RingFrame decides what the fact means.
+/// Keep a prompt `harness`'s `session` received: RingFrame's record of it is
+/// what the session is titled by.
 pub fn observe(
     project: &Path,
     (harness, session): (&str, &str),
-    call: &weft_core::signal::Forward,
-) -> Result<Value, Error> {
-    use weft_core::signal::Forward;
-    let ws = workspace(project)?;
+    prompt: &str,
+) -> Result<(), Error> {
     let seen = api::Seen { by: "weft", host: harness, session };
-    match call {
-        Forward::Prompt { layers } => api::observe_prompt(&ws, &seen, layers, None),
-        Forward::Tool { tool, outcome, command } => {
-            api::observe_tool(&ws, &seen, tool, outcome, command.as_deref())
-        }
-    }
     // Only the refusal: nothing a prompt said is logged.
-    .map_err(refused)
+    api::observe_prompt(&workspace(project)?, &seen, prompt).map_err(refused)
 }
 
-/// The tools RingFrame makes something of for this harness, its profile's
-/// `[observe]`, or none when RingFrame cannot say.
-pub fn observe_tools(project: &Path, host: &str) -> Option<Value> {
-    let v = api::profile(&workspace(project).ok()?, host).ok()?;
-    Some(v.get("observe").cloned().unwrap_or(Value::Null))
-}
-
-/// Whether this workspace could finish an Ask at all, asked of RingFrame.
-///
-/// `ask compile` has always refused a workspace with no Git repository or no
-/// commit, but it runs at the end. Weft asks first, so Ask is dim with a
-/// reason rather than typing an invocation that costs a turn and then fails.
-pub fn ask_preflight(project: &Path) -> Result<(), Error> {
-    api::preflight(&workspace(project)?).map_err(refused)
+/// Refused while the project has no Git, no commit or no records folder: no
+/// Eval could be opened in it.
+pub fn ready(project: &Path) -> Result<(), Error> {
+    api::ready(&workspace(project)?).map_err(refused)
 }
 
 /// The checks RingFrame still runs for an Eval; none when the project cannot
@@ -266,9 +245,9 @@ pub fn eval_return_out(project: &Path, eval_id: &str) -> Result<Vec<String>, Err
     api::eval_return_out(&workspace(project)?, eval_id).map_err(refused)
 }
 
+/// The prompt of an Ask on record, as it was sent.
 pub fn ask_copy(project: &Path, ask_id: &str) -> Result<Vec<u8>, Error> {
-    let prompt = api::prompt(&workspace(project)?, ask_id, None).map_err(refused)?;
-    Ok(prompt.text.into_bytes())
+    api::prompt(&workspace(project)?, ask_id).map(String::into_bytes).map_err(refused)
 }
 
 /// Everything RingFrame says about a receipt when it re-verifies it.
@@ -428,15 +407,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn what_to_observe_and_the_rules_are_read_through_the_crate() {
-        fixture_home();
-        let repo = folder("profile", true);
-        let observe = observe_tools(&repo, "claude-code").expect("claude-code's [observe]");
-        assert!(observe.get("shell_tool").is_some(), "{observe}");
+    fn what_readers_must_not_do_is_ringframes_until_a_layer_says() {
         let listed = rules(None).unwrap();
-        assert!(listed["catalogs"].as_array().is_some_and(|c| !c.is_empty()), "{listed}");
+        assert_eq!(listed["judges"]["from"], "default", "{listed}");
+        assert!(listed["judges"]["deny"].as_array().is_some_and(|d| !d.is_empty()), "{listed}");
+        let mine = r#"[{"layer":"weft","ringframe":{"eval":{"deny":["Push."]}}}]"#;
+        let said = serde_json::json!({"deny": ["Push."], "from": "weft"});
+        assert_eq!(rules(Some(mine)).unwrap()["judges"], said);
         assert!(matches!(reads_overrides("not json"), Err(Error::Refused { code: 2, .. })));
-        let _ = std::fs::remove_dir_all(repo);
     }
 
     /// A session of these words that made these files, since the last commit.
@@ -620,14 +598,14 @@ pub(crate) mod tests {
         }
     }
 
-    /// Preflight, an Eval's stop, the prompt and a Seal check are the crate's calls:
+    /// Being ready, an Eval's stop, the prompt and a Seal check are the crate's calls:
     /// they take no outside world, so they run no program, `ringframe` least
     /// of all.
     #[test]
     fn the_crates_calls_run_no_program() {
         let dir = std::env::temp_dir().join(format!("weft-rf-api-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let no_git = ask_preflight(&dir);
+        let no_git = ready(&dir);
         assert!(matches!(&no_git, Err(Error::Refused { code: 2, .. })), "{no_git:?}");
         let git = |args: &[&str]| {
             let ok = std::process::Command::new("git")
@@ -642,7 +620,7 @@ pub(crate) mod tests {
         git(&["init", "-q"]);
         git(&["commit", "-q", "--allow-empty", "-m", "init"]);
         std::fs::create_dir_all(dir.join(".fab7/rf")).unwrap();
-        assert_eq!(ask_preflight(&dir), Ok(()));
+        assert_eq!(ready(&dir), Ok(()));
         let refused = |r: Result<_, Error>| matches!(r, Err(Error::Refused { code: 2, .. }));
         assert!(refused(ask_copy(&dir, "ask_none").map(|_| ())));
         assert!(refused(review_cancel(&dir, "evl_none", "r", "no such Eval")));

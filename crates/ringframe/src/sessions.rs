@@ -125,7 +125,7 @@ pub fn log(
     f.write_all(&line)
 }
 
-/// Store a prompt someone observed (`ringframe observe prompt`): its text,
+/// Store a prompt someone observed: its text,
 /// digest and byte count, in the local ledger only. `by` is whoever observed it.
 pub fn observe_prompt(
     ws: &Workspace,
@@ -263,8 +263,26 @@ fn first_prompt(host: &str, session: &str, path: &Path) -> Option<String> {
         .lines()
         .map_while(Result::ok)
         .filter_map(|l| prompt_of(host, session, &l)?.text)
-        .find_map(|t| words_of(crate::observe::unwrapped(host, &t).unwrap_or(&t)))?;
+        .find_map(|t| words_of(unwrapped(host, &t).unwrap_or(&t)))?;
     Some(crate::ask::requested_title(words.as_bytes()))
+}
+
+/// The prompt inside the host's paste wrapper, when the whole prompt is one:
+/// its profile's `paste_open`, then the paste, then `paste_close`, both
+/// naming the same `{id}`. None for a host that names no wrapper.
+fn unwrapped<'a>(host: &str, prompt: &'a str) -> Option<&'a str> {
+    let open = crate::profiles::fact(host, "paste_open")?;
+    let close = crate::profiles::fact(host, "paste_close")?;
+    let (open_a, open_b) = open.split_once("{id}")?;
+    let (close_a, close_b) = close.split_once("{id}")?;
+    let rest = prompt.strip_prefix(open_a)?;
+    let id_len = rest.find(open_b)?;
+    let id = &rest[..id_len];
+    if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let inner = rest[id_len + open_b.len()..].strip_suffix(close_b)?;
+    inner.strip_suffix(id)?.strip_suffix(close_a)
 }
 
 /// What a session is called by this prompt of its person; none when it says

@@ -1,18 +1,11 @@
 //! The `ringframe` binary: what Eval's judges call, and the commands that
 //! inspect the record.
 
-use std::io::{Read, Write};
+use std::io::Write;
 
 fn main() -> std::process::ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    // Read stdin only when a command asks for it: a hook pipes a payload, and
-    // everything else would block waiting for one.
-    let mut read_stdin = || {
-        let mut buf = String::new();
-        let _ = std::io::stdin().read_to_string(&mut buf);
-        buf
-    };
-    let run = ringframe::cli::run(&argv, &mut read_stdin);
+    let run = ringframe::cli::run(&argv);
     let _ = std::io::stdout().write_all(run.out.as_bytes());
     let _ = std::io::stderr().write_all(run.err.as_bytes());
     std::process::ExitCode::from(run.code as u8)
