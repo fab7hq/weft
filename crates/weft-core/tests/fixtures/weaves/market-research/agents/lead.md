@@ -17,8 +17,8 @@ Then `weft ready` with the three findings that matter most.
 The market closest to ready first, then the oldest.
 
 # At a limit
-At most four rivals per market: the four that sell the most to its buyers. Past the step limit, say it ready
-with what holds and list what the checker could not confirm.
+At most four rivals per market: the four that sell the most to its buyers. Past the step limit,
+`weft ready --not-done` with what holds and what the checker could not confirm.
 
 # When reports disagree
 Sources that disagree: keep both in the report, each with its source. On what a source says, follow the checker:

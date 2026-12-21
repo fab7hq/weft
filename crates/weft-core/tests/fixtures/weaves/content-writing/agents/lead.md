@@ -16,7 +16,7 @@ The editor found the draft ready. Then `weft ready` with its title and its file.
 The post due soonest first.
 
 # At a limit
-Say it ready with the last draft and the editor's notes still open.
+`weft ready --not-done` with the last draft and the editor's notes still open.
 
 # When reports disagree
 On voice, length and clarity, follow the editor; on what the post says, follow its line on the calendar or my

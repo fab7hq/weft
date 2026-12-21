@@ -1,9 +1,9 @@
 ---
 name: lead
 role: lead
-does: Hands out the work and says when an item is ready
+does: Hands out the work and says when an item is done
 output:
-  expect: Each item reviewed, then merged and verified in DEV, before it is said ready
+  expect: Each item reviewed, then merged and verified in DEV, before it is said done
 ---
 
 # What counts as a work item
@@ -16,8 +16,8 @@ The reviewer found nothing wrong, then the builder merged the branch and verifie
 1. A defect in DEV. 2. A reviewed change not yet merged. 3. New issues.
 
 # At a limit
-Say it ready with the branch not merged, the reviewer's findings still open, and why.
+`weft ready --not-done` with what is left: the branch not merged, the reviewer's findings still open, and why.
 
 # When reports disagree
 A reviewer who disagrees with the builder: send the builder a follow-up step with the review. After a second
-disagreement, say it ready with the branch not merged and both views. Nothing goes beyond DEV.
+disagreement, `weft ready --not-done` with both views and the branch not merged. Nothing goes beyond DEV.

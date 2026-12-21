@@ -16,8 +16,8 @@ The checker found the email holds. Then `weft ready` with the company and the em
 Leads in the order of leads.csv.
 
 # At a limit
-A company with no public facts: say it ready with no email, and why. Past the step limit, say it ready with
-the last draft and the checker's findings still open.
+A company with no public facts: `weft ready --not-done`, and why. Past the step limit, `weft ready --not-done`
+with the last draft and the checker's findings still open.
 
 # When reports disagree
 On facts and promises, follow the checker: send the writer one follow-up step with what the checker found.

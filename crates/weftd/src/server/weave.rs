@@ -11272,8 +11272,8 @@ mod tests {
     }
 
     /// A run whose every step went to an agent that changes nothing ends
-    /// done at the lead's ready, with no review; one the lead ends not done
-    /// waits for review, noted as something that went wrong.
+    /// done at the lead's ready; one the lead ends not done is noted as
+    /// something that went wrong.
     #[test]
     fn a_read_only_run_ends_done_and_one_not_done_is_noted() {
         let mut d = Daemon::start();
