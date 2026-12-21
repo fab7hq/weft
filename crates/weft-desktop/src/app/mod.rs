@@ -37,6 +37,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use weft_core::conversation::Item;
+use weft_core::export::NoteOn;
 use weft_core::harness::Harnesses;
 use weft_core::state::{SavedPaneTab, SavedTabGroup, WeftState, WindowBounds};
 use weft_core::tree::{self, Facts};
@@ -199,12 +200,9 @@ pub enum BottomBarState {
         selected: String,
         reason: Option<String>,
         questions: SealQuestions,
-    },
-    /// Turning a project's Git note on: what a note holds, and Turn on.
-    GitNoteConfirm {
-        project: PathBuf,
-        /// The Seal it was asked from, waiting behind it.
-        back: Option<Box<BottomBarState>>,
+        /// The commit a Git note of this Seal can go on, and whether one is
+        /// asked for.
+        note: Option<(NoteOn, bool)>,
     },
     /// An Eval about to start: what it would read, and who would.
     EvalAsk(Box<crate::eval_dialog::EvalAsk>),
@@ -347,6 +345,9 @@ pub struct WeftDesktopApp {
     /// What the machine would not do, said where it was asked until the
     /// person acts again.
     pub failed: Option<String>,
+    /// The Eval whose Seal is recorded without the Git note asked for, and
+    /// what to say of it, until it is put away.
+    pub note_failed: Option<(String, (String, String))>,
     /// When the window was last drawn again for the time something has
     /// been working.
     ticked_at: Option<std::time::Instant>,
@@ -415,6 +416,7 @@ impl WeftDesktopApp {
             own_link: None,
             own_link_made: false,
             failed: None,
+            note_failed: None,
             ticked_at: None,
             running_since: HashMap::new(),
             remote_asked: None,
@@ -990,6 +992,9 @@ impl WeftDesktopApp {
                     Then::Started { harness, session: Some(_) } => {
                         (words::word("wait.resuming").to_string(), harness.clone())
                     }
+                    Then::Sealed { about, .. } => {
+                        (words::word("wait.sealing").to_string(), about.clone())
+                    }
                     Then::Commits { .. } => {
                         (words::word("wait.preparing").to_string(), String::new())
                     }
@@ -1180,14 +1185,17 @@ impl WeftDesktopApp {
             // The Seal asks what its Eval left, one at a time; with none, or
             // none that could be read, it goes as it always has.
             (Then::Questions { eval }, answer) => {
-                if let BottomBarState::SealDisposition { project, eval: e, questions, .. } =
+                if let BottomBarState::SealDisposition { project, eval: e, questions, note, .. } =
                     &mut self.bottom_bar
                     && project == root
                     && *e == eval
                     && *questions == SealQuestions::Reading
                 {
                     let asked: Vec<weft_core::seal_questions::Question> = match answer {
-                        Ok(v) => serde_json::from_value(v["questions"].clone()).unwrap_or_default(),
+                        Ok(v) => {
+                            *note = NoteOn::read(&v["git"]).map(|on| (on, false));
+                            serde_json::from_value(v["questions"].clone()).unwrap_or_default()
+                        }
                         Err(why) => {
                             *questions = SealQuestions::Unread(why);
                             return;
@@ -1228,9 +1236,16 @@ impl WeftDesktopApp {
                 self.back_in_field(root, pane, v["text"].as_str().unwrap_or_default());
             }
             (Then::Draft { .. }, Err(why)) => self.fail(why),
+            // The Seal stands whether or not its Git note was added.
+            (Then::Sealed { eval, .. }, Ok(v)) => {
+                self.note_failed = weft_core::export::note_failed(&v["note"]).map(|n| (eval, n));
+            }
             // A refusal of an act, said in the bar until the person acts. A
             // read refused is said where it would be shown.
-            (Then::Started { .. } | Then::Refusal | Then::Setup { .. }, Err(why)) => self.fail(why),
+            (
+                Then::Started { .. } | Then::Refusal | Then::Setup { .. } | Then::Sealed { .. },
+                Err(why),
+            ) => self.fail(why),
             _ => {}
         }
     }
@@ -1734,9 +1749,10 @@ impl WeftDesktopApp {
                 selected,
                 reason,
                 questions: SealQuestions::Asking(asking),
+                note,
             } => Some(crate::seal_dialog::render(&crate::seal_dialog::SealProps {
                 of: &sealed.clone().unwrap_or_default(),
-                client: self.clients.iter().find(|c| &c.root == project),
+                note: note.as_ref(),
                 project,
                 eval,
                 picked: (selected, reason.as_deref()),
@@ -1827,6 +1843,7 @@ impl WeftDesktopApp {
                 signing_in: self.signing_in(),
                 team: &self.team,
                 eval_head: eval_head.as_ref(),
+                note_failed: self.note_failed.as_ref(),
                 foot: self.front_shows().then(|| self.foot()).flatten(),
                 talk: match coach {
                     Some(name) => crate::panes_view::talk_in_front(&panes, name),

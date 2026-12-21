@@ -607,8 +607,35 @@ pub(super) fn render_view(
         .self_stretch()
         .flex_col()
         .children(props.eval_head.map(|h| page_head(project, eval_id, title, h)))
+        .children(props.note_failed.filter(|(of, _)| of == eval_id).map(|(_, n)| note_line(n)))
         .child(panes.font_size(14).style("line-height", "21px"))
         .children(props.foot.clone())
+}
+
+/// A Seal that is recorded without the Git note it asked for, and why.
+fn note_line((what, why): &(String, String)) -> Element {
+    let said = div()
+        .flex_1()
+        .style("min-width", "0")
+        .flex_col()
+        .child(div().font_size(13).style("line-height", "19px").text(what.clone()))
+        .child(div().font_size(12).color(palette::MUTED).text(why.clone()));
+    div()
+        .layer("note failed")
+        .self_stretch()
+        .shrink_0()
+        .flex_row()
+        .items_center()
+        .gap(10)
+        .pad(8, 20)
+        .bg(palette::SURFACE_ALT)
+        .border_bottom(palette::LINE)
+        .child(span("■").color(palette::AMBER))
+        .child(said)
+        .child(
+            crate::ui::icon_only("btn Close note", crate::icons::Icon::Close, word("act.close"))
+                .on_click(SheetAct::NoteSeen),
+        )
 }
 
 /// What stands over the page: the work it read, and how its agent, the Eval

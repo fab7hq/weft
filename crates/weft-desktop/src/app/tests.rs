@@ -777,31 +777,6 @@ fn undo_puts_the_work_back_to_the_commit_picked() {
     assert_eq!(app.bottom_bar, BottomBarState::None, "Undo closes it");
 }
 
-/// A project's Git note of each Seal is off until its own settings turn it
-/// on; turning it on asks once, showing what a note holds; off asks nothing.
-#[test]
-fn a_projects_git_note_is_turned_on_in_one_dialog() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    app.active_sheet = Some(ActiveSheet::ProjectSettings { project: weft() });
-    let sheet = app.render().find_layer("sheet Project settings").expect("its settings").all_text();
-    assert!(sheet.contains("RECORD EACH SEAL IN GIT") && sheet.contains("Git note"), "{sheet}");
-    app.dispatch(SheetAct::GitNote { project: weft(), on: true });
-    let bar = app.render().find_layer("Git note bar").expect("its one dialog").all_text();
-    assert!(bar.contains("Record Seals as Git notes?") && bar.contains("Decision:"), "{bar}");
-    app.dispatch(BarAct::TurnOnGitNote);
-    let set = |call: Call| match call {
-        Call::ConfigSet { scope, key, value } => Some((scope, key, value)),
-        _ => None,
-    };
-    let key = vec!["export".to_string(), "git_note".to_string()];
-    let calls: Vec<_> = wire.calls().into_iter().filter_map(|(_, c)| set(c)).collect();
-    assert_eq!(calls, [("project".to_string(), key.clone(), Some(json!(true)))]);
-    assert_eq!(app.bottom_bar, BottomBarState::None);
-    app.dispatch(SheetAct::GitNote { project: weft(), on: false });
-    let calls: Vec<_> = wire.calls().into_iter().filter_map(|(_, c)| set(c)).collect();
-    assert_eq!(calls, [("project".to_string(), key, None)], "off asks nothing");
-}
-
 /// A step row opens its stage, and the stage leads back to its unit; so
 /// does the Eval view opened from it.
 #[test]

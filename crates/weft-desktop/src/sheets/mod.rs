@@ -80,6 +80,9 @@ pub struct SheetProps<'a> {
     pub team: &'a crate::team_edit::TeamUi,
     /// What stands over an Eval's page, and the foot of its session under it.
     pub eval_head: Option<&'a weft_core::eval_page::Head>,
+    /// The Eval whose Seal has no Git note although one was asked for, and
+    /// what to say of it.
+    pub note_failed: Option<&'a (String, (String, String))>,
     pub foot: Option<Element>,
     /// What was said in the ended session shown.
     pub talk: Option<Element>,

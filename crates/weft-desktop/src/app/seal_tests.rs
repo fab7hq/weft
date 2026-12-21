@@ -528,37 +528,57 @@ fn what_the_person_meant_offers_each_reading_and_sends_the_one_picked_as_their_w
     assert_eq!(said, [("words", readings[1].as_str()), ("words", Some(LONG_WORDS))]);
 }
 
-/// While the project's Git note is off, the review offers it: its question
-/// opens over the Seal, and Cancel or Turn on bring the Seal back as it was;
-/// once on, the review no longer offers it.
+/// A Git note is asked for with one Seal, on the commit named beside its
+/// tick, and never without one to go on.
 #[test]
-fn the_review_offers_the_git_note_while_it_is_off() {
+fn a_seal_asks_for_a_git_note_only_when_ticked_and_only_for_itself() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.clients[0].config =
-        Some(json!({"machine": {}, "project": {"export": {"git_note": false}}}));
-    open_seal(&mut app, &mut wire, two_questions());
-    app.dispatch(BarAct::SealAnswer("not_wanted".into()));
-    app.dispatch(BarAct::SealNext);
-    app.seal_words.paste("A short message under the field, in red.");
-    app.dispatch(BarAct::SealNext);
-    let row = dialog(&app).find_layer("git note").expect("offered while off").all_text();
-    assert!(row.contains("Note this Seal in Git…") && row.contains("off for weft"), "{row}");
-    let review = app.bottom_bar.clone();
+    let none = json!({"questions": [], "eval": "evl_3"});
+    let committed =
+        json!({"questions": [], "git": {"commit": "3f2a91c0d4", "repo": "weft"}, "eval": "evl_3"});
+    let bar = |app: &WeftDesktopApp| {
+        app.render().find_layer("Seal disposition bar").expect("the Seal's dialog").clone()
+    };
+    open_seal(&mut app, &mut wire, none);
+    assert!(bar(&app).find_layer("tick git note").is_none(), "no commit holds it");
 
-    let open = || SheetAct::GitNote { project: weft(), on: true };
-    app.dispatch(open());
-    assert!(app.render().find_layer("Git note bar").is_some(), "its question");
-    app.dispatch(BarAct::Cancel);
-    assert_eq!(app.bottom_bar, review, "Cancel brings the Seal back");
+    open_seal(&mut app, &mut wire, committed.clone());
+    let tick = bar(&app).find_layer("tick git note").expect("its tick").clone();
+    assert!(tick.all_text().contains("to 3f2a91c in weft"), "{}", tick.all_text());
+    assert_eq!(tick.aria_selected, Some(false));
+    app.dispatch(tick.action.clone().unwrap());
+    assert_eq!(bar(&app).find_layer("tick git note").unwrap().aria_selected, Some(true));
+    let asked = |app: &mut WeftDesktopApp, wire: &mut Wire| {
+        app.dispatch(confirm("accepted", None));
+        seals(wire)[0].1.as_ref().is_some_and(|d| d.git_note)
+    };
+    assert!(asked(&mut app, &mut wire));
+    open_seal(&mut app, &mut wire, committed);
+    assert!(!asked(&mut app, &mut wire), "the next Seal is asked again");
+}
 
-    app.dispatch(open());
-    app.dispatch(BarAct::TurnOnGitNote);
-    assert_eq!(app.bottom_bar, review, "Turn on brings the Seal back");
-    let on = wire.calls().into_iter().any(|(_, c)| {
-        matches!(c, Call::ConfigSet { ref key, value: Some(ref v), .. }
-            if key == &["export", "git_note"] && v == &json!(true))
-    });
-    assert!(on, "turned on for the project");
-    app.clients[0].config = Some(json!({"machine": {}, "project": {"export": {"git_note": true}}}));
-    assert!(dialog(&app).find_layer("git note").is_none(), "not offered once on");
+/// Its Seal stands; the Eval's page says the note was not added, and why,
+/// until the person puts it away. Nothing is sent again.
+#[test]
+fn a_git_note_not_added_is_said_on_the_evals_page_once() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    app.active_sheet =
+        Some(ActiveSheet::EvalView { project: weft(), eval: "evl_3".into(), at: Vec::new() });
+    let committed =
+        json!({"questions": [], "git": {"commit": "3f2a91c0d4", "repo": "weft"}, "eval": "evl_3"});
+    open_seal(&mut app, &mut wire, committed);
+    app.dispatch(BarAct::SealNote);
+    app.dispatch(confirm("accepted", None));
+    let sealing = |(_, c): &(u64, Call)| matches!(c, Call::Act { act, .. } if act == "seal");
+    let (id, _) = wire.calls().into_iter().find(sealing).expect("sealed");
+    let note = json!({"commit": "3f2a91c0d4", "repo": "weft", "failed": "fatal: File exists."});
+    wire.answer(id, json!({"receipt": {}, "note": note}));
+    pumped(&mut app, |a| a.note_failed.is_some());
+    let line = app.render().find_layer("note failed").expect("said on its page").clone();
+    let said = line.all_text();
+    assert!(said.contains("was not added to 3f2a91c in weft"), "{said}");
+    assert!(said.contains("fatal: File exists. Your Seal is recorded."), "{said}");
+    app.dispatch(line.find_layer("btn Close note").unwrap().action.clone().unwrap());
+    assert!(app.render().find_layer("note failed").is_none());
+    assert!(seals(&mut wire).is_empty(), "nothing is sealed again");
 }

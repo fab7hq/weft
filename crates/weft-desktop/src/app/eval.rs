@@ -316,6 +316,7 @@ impl WeftDesktopApp {
             selected: "accepted".into(),
             reason: None,
             questions,
+            note: None,
         };
     }
 }

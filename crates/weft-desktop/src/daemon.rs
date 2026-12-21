@@ -308,6 +308,12 @@ pub enum Then {
     Past,
     /// Nothing but a refusal, which the person is shown.
     Refusal,
+    /// A Seal of an Eval, on what the bar says meanwhile: refused, or
+    /// recorded with or without its Git note.
+    Sealed {
+        eval: String,
+        about: String,
+    },
     /// A message for the agent in this pane: refused, its words go back to
     /// its field.
     Said {
@@ -395,7 +401,6 @@ pub enum Doing {
     Preparing,
     /// RingFrame opening an Eval, then its readers starting.
     Opening,
-    Sealing,
     Sending,
     Stopping,
     Undoing,
@@ -408,7 +413,6 @@ impl Doing {
         weft_core::words::word(match self {
             Doing::Preparing => "wait.preparing",
             Doing::Opening => "wait.opening_eval",
-            Doing::Sealing => "wait.sealing",
             Doing::Sending => "wait.sending",
             Doing::Stopping => "wait.stopping_eval",
             Doing::Undoing => "wait.undoing",
@@ -420,7 +424,6 @@ impl Doing {
     pub fn job(self) -> Option<&'static str> {
         match self {
             Doing::Opening => Some("eval_open"),
-            Doing::Sealing => Some("seal"),
             Doing::Sending => Some("send"),
             Doing::Undoing => Some("undo"),
             Doing::Preparing | Doing::Stopping | Doing::Saving => None,
@@ -1627,13 +1630,15 @@ impl ProjectClient {
     }
 
     /// Seal the work an Eval judged, as decided in the Seal's dialog, with
-    /// the person's answers to the Eval's questions, when it asked any.
+    /// the person's answers to the Eval's questions, when it asked any, and
+    /// a Git note when they ticked it.
     pub fn seal(
         &mut self,
         eval: &str,
         disposition: &str,
         reason: Option<&str>,
         answers: Option<Vec<weft_core::ask::SealAnswer>>,
+        git_note: bool,
     ) -> Result<u64> {
         let call = Call::Act {
             act: "seal".into(),
@@ -1643,7 +1648,7 @@ impl ProjectClient {
             draft: Some(weft_core::ask::Draft {
                 reason: reason.map(str::to_string),
                 answers,
-                git_note: false,
+                git_note,
             }),
         };
         self.tell(call, Then::Refusal)

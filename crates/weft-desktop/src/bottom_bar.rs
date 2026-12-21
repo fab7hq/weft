@@ -49,7 +49,7 @@ pub fn render_bottom_bar(props: &BottomBarProps) -> Element {
             let agent = agent.and_then(|c| c.agent(*pane));
             agent.map_or_else(div, |s| render_end_bar(project, *pane, s))
         }
-        BottomBarState::SealDisposition { project, eval, selected, reason, questions } => {
+        BottomBarState::SealDisposition { project, eval, selected, reason, questions, note } => {
             let sealed = props.sealed.cloned().unwrap_or_default();
             let picked = (selected.as_str(), reason.as_deref());
             match questions {
@@ -67,7 +67,7 @@ pub fn render_bottom_bar(props: &BottomBarProps) -> Element {
                 // The questions take the window's body; the bar is theirs.
                 SealQuestions::Asking(_) => div().layer("Seal asks"),
                 SealQuestions::Unasked => {
-                    render_seal_disposition_bar(&sealed, project, eval, picked)
+                    render_seal_disposition_bar(&sealed, project, eval, picked, note.as_ref())
                 }
                 // Not read: it goes as with none, and says why, with Try again.
                 SealQuestions::Unread(why) => {
@@ -75,7 +75,8 @@ pub fn render_bottom_bar(props: &BottomBarProps) -> Element {
                         project: project.clone(),
                         then: crate::daemon::Then::Questions { eval: eval.clone() },
                     };
-                    let mut bar = render_seal_disposition_bar(&sealed, project, eval, picked);
+                    let mut bar =
+                        render_seal_disposition_bar(&sealed, project, eval, picked, note.as_ref());
                     let failed = crate::waiting::failed(
                         crate::waiting::could_not_read(why),
                         Some(again.into()),
@@ -85,7 +86,6 @@ pub fn render_bottom_bar(props: &BottomBarProps) -> Element {
                 }
             }
         }
-        BottomBarState::GitNoteConfirm { project, .. } => render_git_note_bar(project),
         BottomBarState::Undo { commits, picked, .. } => render_undo_bar(commits, *picked),
         // Its dialog is drawn with what the window knows of its reader.
         BottomBarState::EvalAsk(_) => props.eval.clone().unwrap_or_else(div),
@@ -217,36 +217,6 @@ fn yes_button(go: Option<&weft_proto::Go>, yes: BarAct) -> Element {
     button(format!("btn {said}"), said, yes, tone, Size::Sheet)
 }
 
-/// Turning a project's Git note on (17.19): what a note holds, and Turn on.
-fn render_git_note_bar(project: &std::path::Path) -> Element {
-    let name = project.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    asking_bar("Git note bar", palette::BLUE_BORDER)
-        .child(title(word("dialog.export.title")))
-        .child(note(fill("dialog.export.why", &[("project", &name)]), palette::MUTED))
-        .child(
-            div()
-                .layer("sample")
-                .self_stretch()
-                .pad(10, 12)
-                .bg(palette::SURFACE)
-                .border(palette::LINE)
-                .font_mono()
-                .font_size(12)
-                .style("white-space", "pre-wrap")
-                .text(word("dialog.export.sample")),
-        )
-        .child(bar_acts(vec![
-            button("btn Cancel", word("act.cancel"), BarAct::Cancel, Tone::Quiet, Size::Bar),
-            button(
-                "btn Turn on",
-                word("dialog.export.go"),
-                BarAct::TurnOnGitNote,
-                Tone::Primary,
-                Size::Bar,
-            ),
-        ]))
-}
-
 /// Undo's one dialog: the commits from where the work started up to now,
 /// newest first, in a list that scrolls and keeps the one picked in view.
 fn render_undo_bar(commits: &[weft_core::after_seal::Commit], picked: usize) -> Element {
@@ -359,6 +329,7 @@ fn render_seal_disposition_bar(
     project: &std::path::Path,
     eval: &str,
     (selected, picked_reason): (&str, Option<&str>),
+    note: Option<&(weft_core::export::NoteOn, bool)>,
 ) -> Element {
     let row = |label: &str| {
         div().flex_row().gap(10).items_center().font_size(13).child(
@@ -399,6 +370,7 @@ fn render_seal_disposition_bar(
                     .child(span(word("dialog.seal.optional")).font_size(12).color(palette::DIM))
             },
         ))
+        .children(note.map(|n| row("seal.q.git").child(crate::seal_dialog::note_tick(n))))
         .child(
             div()
                 .layer("seal acts")

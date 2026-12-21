@@ -141,8 +141,8 @@ pub enum Answer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BarAct {
     Cancel,
-    /// The Git note dialog's Turn on.
-    TurnOnGitNote,
+    /// The Seal's tick for a Git note, on or off again.
+    SealNote,
     /// Undo's commit to put the work back to, by its place in the list.
     PickCommit(usize),
     /// Undo's yes: the work back to the commit picked.
@@ -202,11 +202,8 @@ pub enum BarAct {
 /// The sheets that take the workspace's place, and the docked Ask.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SheetAct {
-    /// A project's Git note of each Seal: on asks first; off does not.
-    GitNote {
-        project: PathBuf,
-        on: bool,
-    },
+    /// The line of a Git note that was not added, put away.
+    NoteSeen,
     /// Put the rejected work this Eval read back as it was: its dialog.
     Undo {
         project: PathBuf,

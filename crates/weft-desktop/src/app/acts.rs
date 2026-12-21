@@ -387,12 +387,7 @@ impl WeftDesktopApp {
     fn bar_act(&mut self, a: BarAct) {
         match a {
             BarAct::Cancel => {
-                let bar = std::mem::replace(&mut self.bottom_bar, BottomBarState::None);
-                // The Seal the Git note was asked from comes back as it was.
-                if let BottomBarState::GitNoteConfirm { back: Some(seal), .. } = bar {
-                    self.bottom_bar = *seal;
-                    return;
-                }
+                self.bottom_bar = BottomBarState::None;
                 if self.focus == Focus::SealWords {
                     self.focus = self.rest();
                 }
@@ -473,11 +468,11 @@ impl WeftDesktopApp {
                 }
             }
             BarAct::Undo => self.undo(),
-            BarAct::TurnOnGitNote => {
-                let bar = std::mem::replace(&mut self.bottom_bar, BottomBarState::None);
-                if let BottomBarState::GitNoteConfirm { project, back } = bar {
-                    self.git_note(&project, Some(serde_json::json!(true)));
-                    self.bottom_bar = back.map_or(BottomBarState::None, |b| *b);
+            BarAct::SealNote => {
+                if let BottomBarState::SealDisposition { note: Some((_, on)), .. } =
+                    &mut self.bottom_bar
+                {
+                    *on = !*on;
                 }
             }
             BarAct::Resolve { project, pending, answer } => {
@@ -545,15 +540,17 @@ impl WeftDesktopApp {
                     },
                     _ => None,
                 };
+                let asked = |n: &Option<(_, bool)>| n.as_ref().is_some_and(|(_, on)| *on);
+                let note = matches!(&self.bottom_bar,
+                    BottomBarState::SealDisposition { note, .. } if asked(note));
                 let about = self.sealed(&project, &eval).title;
                 let decision = weft_core::tree::decision(&disposition);
                 let about =
                     if about.is_empty() { decision } else { format!("{about} · {decision}") };
-                let working = Working { doing: Doing::Sealing, about, work: None };
                 if let Some(c) = self.client_mut(&project)
-                    && let Ok(id) = c.seal(&eval, &disposition, reason.as_deref(), answers)
+                    && let Ok(id) = c.seal(&eval, &disposition, reason.as_deref(), answers, note)
                 {
-                    c.owed_for(id, Then::Working(working));
+                    c.owed_for(id, Then::Sealed { eval, about });
                 }
                 // The Eval's page stays, and says what was decided.
                 self.bottom_bar = BottomBarState::None;
@@ -585,13 +582,6 @@ impl WeftDesktopApp {
                 self.allow_answered = Some(device);
                 self.bottom_bar = self.before_allow.take().unwrap_or(BottomBarState::None);
             }
-        }
-    }
-
-    /// A project's own Git note setting, set or taken out.
-    fn git_note(&mut self, project: &Path, value: Option<serde_json::Value>) {
-        if let Some(c) = self.client_mut(project) {
-            let _ = c.set_config("project", &["export", "git_note"], value);
         }
     }
 
@@ -697,15 +687,7 @@ impl WeftDesktopApp {
                 self.focus = self.rest();
             }
             SheetAct::Undo { project, eval } => self.offer_undo(&project, eval),
-            SheetAct::GitNote { project, on: true } => {
-                // Asked from the Seal's review, the Seal waits behind it.
-                let back =
-                    matches!(self.bottom_bar, BottomBarState::SealDisposition { .. }).then(|| {
-                        Box::new(std::mem::replace(&mut self.bottom_bar, BottomBarState::None))
-                    });
-                self.bottom_bar = BottomBarState::GitNoteConfirm { project, back }
-            }
-            SheetAct::GitNote { project, on: false } => self.git_note(&project, None),
+            SheetAct::NoteSeen => self.note_failed = None,
             SheetAct::Seal { project, eval } => self.offer_seal(project, eval),
             SheetAct::EvalView { project, eval } => self.show_eval(project, eval, Vec::new()),
             SheetAct::EvalItem { project, eval, item } => self.show_eval(project, eval, vec![item]),

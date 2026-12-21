@@ -6,12 +6,12 @@
 
 use std::path::Path;
 
+use weft_core::export::NoteOn;
 use weft_core::seal_questions::{Answering, Question, answer_tone, answer_words, decision_tone};
 use weft_core::words::{fill, word};
 
 use crate::action::{BarAct, Focus};
 use crate::app::SealAsking;
-use crate::daemon::ProjectClient;
 use crate::gpui::{Element, div, input_el, palette, rich, span};
 use crate::icons::Icon;
 
@@ -38,7 +38,7 @@ impl Sealed {
 
 pub struct SealProps<'a> {
     pub of: &'a Sealed,
-    pub client: Option<&'a ProjectClient>,
+    pub note: Option<&'a (NoteOn, bool)>,
     pub project: &'a Path,
     pub eval: &'a str,
     /// The decision picked, and its reason.
@@ -467,7 +467,7 @@ fn review(props: &SealProps, a: &Answering) -> Element {
                 .child(chips)
                 .child(span(word("dialog.seal.optional")).font_size(12).color(palette::DIM))
         }))
-        .children(git_note(props).map(|offer| {
+        .children(props.note.map(|note| {
             div()
                 .layer("git note")
                 .flex_row()
@@ -475,12 +475,7 @@ fn review(props: &SealProps, a: &Answering) -> Element {
                 .gap(16)
                 .style("padding", "10px 0 0")
                 .child(label("seal.q.git"))
-                .child(offer)
-                .child(
-                    span(fill("seal.q.git_off", &[("project", &project_name(props.project))]))
-                        .font_size(14)
-                        .color(palette::DIM),
-                )
+                .child(note_tick(note))
         }))
         .child(gap(28))
         .child(
@@ -509,38 +504,38 @@ fn capital(word: &str) -> String {
     chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
+/// The tick for a Git note of this Seal, and the commit it would go on.
+pub fn note_tick((on, ticked): &(NoteOn, bool)) -> Element {
+    let ground = if *ticked { palette::BLUE } else { palette::SURFACE };
+    let line = if *ticked { palette::BLUE_BORDER } else { palette::LINE };
+    div()
+        .layer("tick git note")
+        .on_click(BarAct::SealNote)
+        .aria_selected(*ticked)
+        .flex_row()
+        .items_center()
+        .gap(10)
+        .font_size(14)
+        .child(
+            div()
+                .w(18)
+                .h(18)
+                .shrink_0()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .bg(ground)
+                .border(line)
+                .font_size(12)
+                .color(palette::CANVAS)
+                .children(ticked.then(|| span("✓"))),
+        )
+        .child(span(word("seal.note")))
+        .child(span(on.said("seal.note_on")).color(palette::DIM))
+}
+
 /// The decision, each in its own colour: the one picked fills with it, the
 /// others are outlined with a dot of theirs.
-/// While the project's Git note is off, the review offers it: its question
-/// (17.19) opens over the Seal, which waits behind it.
-fn git_note(props: &SealProps) -> Option<Element> {
-    let config = props.client.and_then(|c| c.config.as_ref())?;
-    if config["project"]["export"]["git_note"] == serde_json::Value::Bool(true) {
-        return None;
-    }
-    let act = crate::action::SheetAct::GitNote { project: props.project.to_path_buf(), on: true };
-    Some(
-        div()
-            .layer("btn Note this Seal in Git")
-            .on_click(act)
-            .flex_row()
-            .items_center()
-            .gap(8)
-            .h(34)
-            .pad(0, 14)
-            .bg(palette::SURFACE)
-            .border(palette::LINE)
-            .font_size(14)
-            .color(palette::TEXT)
-            .child(dot(palette::BLUE_BORDER, 8))
-            .child(span(word("seal.q.note_in_git"))),
-    )
-}
-
-fn project_name(project: &Path) -> String {
-    project.file_name().unwrap_or_default().to_string_lossy().into_owned()
-}
-
 pub fn decision_chips(project: &Path, eval: &str, selected: &str) -> Element {
     let chip = |(i, d): (usize, &&str)| {
         let on = selected == *d;

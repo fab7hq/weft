@@ -74,8 +74,6 @@ pub const WORDS: &[(&str, &str)] = &[
     ("seal.q.close", "Close. Nothing is recorded"),
     ("seal.q.decision", "Decision"),
     ("seal.q.git", "Git"),
-    ("seal.q.note_in_git", "Note this Seal in Git…"),
-    ("seal.q.git_off", "off for {project}"),
     ("seal.q.why", "Why"),
     ("seal.a.now", "Now"),
     ("seal.a.later", "Later"),
@@ -297,27 +295,12 @@ pub const WORDS: &[(&str, &str)] = &[
         "Undo \"{title}\": put the code back as it was at commit {commit}. \
          Don't rewrite Git history, and ask me before you discard any change this work didn't make.",
     ),
-    // A project's export of each Seal (17.19).
-    ("export.section", "RECORD EACH SEAL IN GIT"),
-    ("export.git_note", "Git note"),
-    (
-        "export.git_note_what",
-        "What was asked, what its Eval found and your decision, attached to the commit you sealed",
-    ),
-    (
-        "export.foot",
-        "Kept inside this repository's Git (refs/notes/ringframe), not as a file in your project, and no commit changes. It stays on this machine unless you push it. Off unless you turn it on, for this project only.",
-    ),
-    ("dialog.export.title", "Record Seals as Git notes?"),
-    (
-        "dialog.export.why",
-        "From now on, each Seal of committed work in {project} adds a note to that commit. You see it with git log --notes=ringframe; your team sees it only if you push refs/notes. A note holds:",
-    ),
-    (
-        "dialog.export.sample",
-        "RingFrame Seal <its id>\nAsk: <the work's title>\nEval: <what it found>, read by <harness>\nDecision: <your decision>\nReason: <your reason, when you gave one>\nBy: <you>\nAt: <when>",
-    ),
-    ("dialog.export.go", "Turn on"),
+    // A Seal's Git note, asked for with it, and what is said when it is not added.
+    ("seal.note", "Add Git note for this Seal"),
+    ("seal.note_on", "to {commit} in {repo}"),
+    ("seal.note_failed", "The Git note was not added to {commit} in {repo}."),
+    ("seal.note_nowhere", "The Git note was not added."),
+    ("seal.note_why", "{why}. Your Seal is recorded."),
     // The one dialog a Seal has: the decision, and why when it is not a yes.
     ("dialog.seal.title", "Seal this work?"),
     ("dialog.seal.agent", "its agent"),
