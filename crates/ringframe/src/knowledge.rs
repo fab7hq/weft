@@ -348,12 +348,6 @@ fn states(
     out
 }
 
-/// Whether any of a decision's pins is stale at the commit each repository
-/// is read at. A decision with no pins is never stale.
-pub fn decision_stale(ws: &Workspace, pins: &[Value], at: &BTreeMap<String, String>) -> bool {
-    !stale_files(ws, pins, at).is_empty()
-}
-
 /// The files of `pins` that have changed at `at`: `src/session.rs`, or
 /// `api/src/session.rs` in another repository.
 pub fn stale_files(ws: &Workspace, pins: &[Value], at: &BTreeMap<String, String>) -> Vec<String> {
@@ -576,16 +570,12 @@ pub fn split_decisions(
 }
 
 /// The standing decisions an Eval of this change is given: those pinned to a
-/// file it changed or to a document its requirements are read from, those sealed for an Ask of `line` (the Asks judged and
-/// those they follow, revise or remediate), every `not_wanted` one (a behaviour
-/// the person refused can come back in any file), and any without pins, which
-/// cannot be placed. The brief then grows with the change, not with every
+/// file it changed or to a document its requirements are read from, those sealed for
+/// `unit`, every `not_wanted` one (a behaviour the person
+/// refused can come back in any file), and any without pins, which cannot be
+/// placed. The brief then grows with the change, not with every
 /// decision ever made.
-pub fn on_the_change(
-    decisions: Vec<Value>,
-    changes: &Value,
-    line: &BTreeSet<String>,
-) -> Vec<Value> {
+pub fn on_the_change(decisions: Vec<Value>, changes: &Value, unit: &str) -> Vec<Value> {
     let touched = changed_files(changes);
     let documents: BTreeSet<&str> = changes["requirements"]
         .as_array()
@@ -599,11 +589,7 @@ pub fn on_the_change(
             let pins = d["pins"].as_array().map(Vec::as_slice).unwrap_or(&[]);
             d["answer"] == "not_wanted"
                 || pins.is_empty()
-                || d["asks"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|a| a.as_str().is_some_and(|a| line.contains(a)))
+                || d["asks"].as_array().into_iter().flatten().any(|a| a == unit)
                 || pins.iter().any(|p| {
                     let repo = p["repo"].as_str().unwrap_or(".");
                     let path = p["path"].as_str().unwrap_or_default();
@@ -1219,12 +1205,13 @@ mod tests {
             json!({"id": "elsewhere", "answer": "wanted", "pins": on("src/b.js")}),
             json!({"id": "refused", "answer": "not_wanted", "pins": on("src/b.js")}),
             json!({"id": "unpinned", "answer": "wanted"}),
-            json!({"id": "followed", "answer": "wanted", "pins": on("src/b.js"), "asks": ["ask_1"]}),
+            json!({"id": "followed", "answer": "wanted", "pins": on("src/b.js"), "asks": ["session:s1"]}),
             json!({"id": "planned", "answer": "drop", "pins": on("plans/plan.md")}),
         ];
-        let line = BTreeSet::from(["ask_1".to_string()]);
-        let ids: Vec<Value> =
-            on_the_change(decisions, &changes, &line).iter().map(|d| d["id"].clone()).collect();
+        let ids: Vec<Value> = on_the_change(decisions, &changes, "session:s1")
+            .iter()
+            .map(|d| d["id"].clone())
+            .collect();
         assert_eq!(
             ids,
             [
@@ -1235,13 +1222,6 @@ mod tests {
                 json!("planned")
             ]
         );
-    }
-
-    #[test]
-    fn a_decision_without_pins_is_never_stale() {
-        let dir = repo();
-        let ws = ws_for(dir.path());
-        assert!(!decision_stale(&ws, &[], &BTreeMap::new()));
     }
 
     #[test]

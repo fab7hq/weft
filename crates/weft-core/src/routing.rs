@@ -2,9 +2,8 @@
 //!
 //! > One harness asks, another implements, the first evaluates.
 //!
-//! All three acts are host-agnostic on disk — `eval open` briefs over *every*
-//! open Ask, `seal` names no host, and a single Ask is always addressed by id —
-//! so this needs nothing from RingFrame. It only says where Weft offers the
+//! All three acts are host-agnostic on disk — an Eval and its Seal name a unit
+//! of work, never a harness — so this needs nothing from RingFrame. It only says where Weft offers the
 //! next act.
 //!
 //! Deliberately the simplest thing that works: one harness name per act, read

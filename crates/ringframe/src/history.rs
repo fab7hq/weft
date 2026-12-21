@@ -183,4 +183,45 @@ mod tests {
             }
         });
     }
+
+    /// An Eval an earlier release opened on Asks is read, never worked on: not
+    /// judged further, voided, cancelled or sealed, finished or not.
+    #[test]
+    fn an_old_evals_records_are_never_written_to() {
+        use crate::api;
+        each_recorded(|ws| {
+            let done = raw(ws).into_iter().rfind(|e| e["type"] == "eval.completed").unwrap();
+            let id = str_of(&done, "id");
+            let answer = ws.root.join("answer.json");
+            std::fs::write(&answer, "{}").unwrap();
+            let code = |e: api::Error| e.code().to_string();
+            let refused = || {
+                let before = files_under(&ws.rf_dir());
+                let submitted = api::eval_submit(ws, &format!("{id}~rd1"), &answer);
+                assert_eq!(code(submitted.unwrap_err()), "eval.of_asks");
+                assert_eq!(code(api::eval_void(ws, &id, "why").unwrap_err()), "eval.of_asks");
+                let cancelled = api::review_cancel(ws, &id, "", "why");
+                assert_eq!(code(cancelled.unwrap_err()), "eval.missing");
+                let sealed = crate::testing::seal_with(ws, &id, "accepted", None);
+                assert_eq!(code(sealed.unwrap_err()), "eval.missing");
+                assert_eq!(files_under(&ws.rf_dir()), before);
+            };
+            refused();
+            assert!(matches!(api::eval_task(ws, &id, None), Ok(api::EvalStep::Settled { .. })));
+            // One the earlier release left half read.
+            let ledger = ws.rf_dir().join("ledger.jsonl");
+            let text = std::fs::read_to_string(&ledger).unwrap();
+            let left: Vec<&str> = text
+                .lines()
+                .filter(|l| {
+                    let e: Value = serde_json::from_str(l).unwrap();
+                    !(e["type"] == "eval.completed" && e["id"] == id.as_str())
+                })
+                .collect();
+            std::fs::write(&ledger, left.join("\n") + "\n").unwrap();
+            std::fs::remove_file(ws.rf_dir().join(format!("evals/{id}/record.json"))).unwrap();
+            refused();
+            assert_eq!(code(api::eval_task(ws, &id, None).unwrap_err()), "eval.of_asks");
+        });
+    }
 }

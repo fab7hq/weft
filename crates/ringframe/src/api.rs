@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 
 use crate::ask::AskError;
 use crate::config::Overrides;
-use crate::seal::SealError;
 pub use crate::workspace::Workspace;
 use crate::{ask, checks, evaluate, review, seal, store, tasks};
 
@@ -23,9 +22,6 @@ pub enum Error {
     Refused { code: String, detail: String },
     /// It needs something only the person can give.
     Needs(String),
-    /// The Seal was not written, for every one of these codes. The refusal
-    /// itself is recorded.
-    SealRefused(Vec<String>),
 }
 
 impl Error {
@@ -34,7 +30,6 @@ impl Error {
         match self {
             Error::Refused { code, .. } => code,
             Error::Needs(_) => "needs_input",
-            Error::SealRefused(_) => "seal.refused",
         }
     }
 }
@@ -44,7 +39,6 @@ impl std::fmt::Display for Error {
         match self {
             Error::Refused { code, detail } => write!(f, "{code}: {detail}"),
             Error::Needs(reason) => write!(f, "needs_input: {reason}"),
-            Error::SealRefused(codes) => write!(f, "seal.refused: {}", codes.join(", ")),
         }
     }
 }
@@ -57,15 +51,6 @@ impl From<AskError> for Error {
             AskError::Ledger(l) => Error::Refused { code: l.code, detail: l.detail },
             AskError::Workspace(w) => Error::Refused { code: w.code, detail: w.detail },
             AskError::Needs(n) => Error::Needs(n.reason),
-        }
-    }
-}
-
-impl From<SealError> for Error {
-    fn from(e: SealError) -> Self {
-        match e {
-            SealError::Refused(r) => Error::SealRefused(r.codes),
-            SealError::Other(o) => o.into(),
         }
     }
 }
@@ -208,87 +193,16 @@ pub fn prompt(ws: &Workspace, ask_id: &str) -> Result<String, Error> {
 
 // ---- Eval -------------------------------------------------------------------------
 
-/// Opening an Eval by an Ask, as it was before a unit of work was a session or
-/// a team's item.
-pub struct EvalOpen<'a> {
-    /// An Ask of the unit of work to judge.
-    pub ask: &'a str,
-    /// Who opens it. RingFrame gathers the change as it opens.
-    pub host: &'a str,
-    /// The reader per role (`read`, `question`): harness, model and effort,
-    /// recorded as given.
-    pub agents: Option<Value>,
-    /// Their `eval.deny` is what the readers must not do.
-    pub overrides: &'a Overrides,
-    /// What the agent said last in each of the unit's sessions,
-    /// `[{session, text}]`, as its harness recorded it.
-    pub statements: Vec<Value>,
-    /// What the opener adds to its actor ([`ACTOR_DETAILS`]).
-    pub actor_detail: Vec<(String, String)>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct EvalOpened {
-    pub eval_id: String,
-    pub brief_path: PathBuf,
-}
-
 pub use crate::evaluate::{OpenProgress, OpenStep};
-
-pub fn eval_open(ws: &Workspace, req: EvalOpen<'_>) -> Result<EvalOpened, Error> {
-    eval_open_with(ws, req, &|_| {})
-}
-
-/// As `eval_open`, telling `progress` each step as it starts, and while the
-/// change is read, how many of its files are read: at most every tenth of a
-/// second, and once all are.
-pub fn eval_open_with(
-    ws: &Workspace,
-    req: EvalOpen<'_>,
-    progress: &dyn Fn(OpenProgress),
-) -> Result<EvalOpened, Error> {
-    let out = evaluate::open_eval(
-        ws,
-        evaluate::Open {
-            actor: Some(person(&req.actor_detail)),
-            agents: req.agents,
-            host: Some(req.host),
-            ask: Some(req.ask),
-            deny: req.overrides.eval_deny().map(|(from, rules)| (from, rules.to_vec())),
-            statements: req.statements,
-            progress: Some(progress),
-            ..evaluate::Open::default()
-        },
-    )?;
-    Ok(EvalOpened {
-        eval_id: str_of(&out, "eval_id"),
-        brief_path: PathBuf::from(str_of(&out, "brief_path")),
-    })
-}
-
-pub use crate::reads::{EvalPreview, NotRead, Skipped, Until};
-
-/// What the Eval of the work `ask` is in would read now, recording nothing:
-/// where its range starts, its commits and files, what it counts and does
-/// not read, the folder most of it is in, and whether it is large.
-pub fn eval_preview(ws: &Workspace, ask: &str) -> Result<EvalPreview, Error> {
-    Ok(crate::reads::preview(ws, ask)?)
-}
-
-/// What the work `ask` is in changed in each repository, as its Eval would
-/// read it now, recording nothing: each file with its lines added and removed.
-pub fn work_changes(ws: &Workspace, ask: &str) -> Result<Vec<serde_json::Value>, Error> {
-    Ok(crate::reads::work_changes(ws, ask)?)
-}
 
 pub use crate::read_check::{Finding, Fix};
 
-/// What the readers would read that `.gitignore` or `.gitattributes` could
-/// keep out, in the project and, with `ask`, in the range of that Ask's
-/// work; each with the line that does it, where one can without hiding a
-/// file a person wrote. Nothing is written. Empty outside Git.
-pub fn read_check(ws: &Workspace, ask: Option<&str>) -> Vec<Finding> {
-    crate::read_check::check(ws, ask)
+/// What in the project the readers would read that `.gitignore` or
+/// `.gitattributes` could keep out; each with the line that does it, where one
+/// can without hiding a file a person wrote. Nothing is written. Empty outside
+/// Git.
+pub fn read_check(ws: &Workspace) -> Vec<Finding> {
+    crate::read_check::check(ws)
 }
 
 /// Add a finding's line to its file at the project's root, once.
@@ -490,8 +404,10 @@ pub use crate::review::Request;
 pub struct ReviewOpen<'a> {
     pub unit: &'a Unit,
     pub request: Request<'a>,
-    /// As [`EvalOpen`]'s.
+    /// The reader per role (`read`, `question`): harness, model and effort,
+    /// recorded as given.
     pub agents: Option<Value>,
+    /// Their `eval.deny` is what the readers must not do.
     pub overrides: &'a Overrides,
     pub actor_detail: Vec<(String, String)>,
 }
@@ -507,7 +423,9 @@ pub struct Review {
 /// Open an Eval of one unit of work, from the cutoff of its last completed
 /// Eval. Its tasks are then taken and answered as any Eval's are. A request
 /// sent again returns the Eval it opened; a second Eval of a unit that has
-/// one open is refused. `progress` is told as by `eval_open_with`.
+/// one open is refused. `progress` is told each step as it starts, and while
+/// the change is read, how many of its files are read: at most every tenth of
+/// a second, and once all are.
 pub fn review_open(
     ws: &Workspace,
     req: ReviewOpen<'_>,
@@ -561,10 +479,13 @@ pub struct ReviewSeal<'a> {
     /// The unit's last completed Eval, and the revision it read.
     pub eval_id: &'a str,
     pub revision: &'a str,
-    /// As [`SealCreate`]'s.
+    /// `accepted`, `rejected`, `deferred` or `abandoned`.
     pub disposition: &'a str,
+    /// Why, from the disposition's list (`seal::reasons`); accepted takes none.
     pub reason: Option<&'a str>,
     pub note: Option<&'a str>,
+    /// The person's answers to the Eval's questions,
+    /// `{"answers": [{question, answer, words, ms}]}`; None answers none.
     pub answers: Option<Value>,
     pub actor_detail: Vec<(String, String)>,
 }
@@ -595,51 +516,14 @@ pub fn review_status(ws: &Workspace, unit: &Unit) -> Result<Value, Error> {
 
 // ---- Seal -------------------------------------------------------------------------
 
-pub struct SealCreate<'a> {
-    /// `accepted`, `rejected`, `deferred` or `abandoned`.
-    pub disposition: &'a str,
-    /// The Eval it records; None takes the latest over the open Asks.
-    pub eval_id: Option<&'a str>,
-    /// Why, from the disposition's list (`seal::reasons`); accepted takes none.
-    pub reason: Option<&'a str>,
-    pub note: Option<&'a str>,
-    /// The person's answers to the Eval's questions,
-    /// `{"answers": [{question, answer, words, ms}]}`; None answers none.
-    pub answers: Option<Value>,
-    /// What the person's client adds to their actor ([`ACTOR_DETAILS`]).
-    pub actor_detail: Vec<(String, String)>,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sealed {
     pub seal_id: String,
-    /// `ringframe.seal/1`, as published.
+    /// `ringframe.seal/2`, as published.
     pub receipt: Value,
 }
 
-pub fn seal_create(ws: &Workspace, req: SealCreate<'_>) -> Result<Sealed, Error> {
-    seal_create_with(ws, req, &|_| {})
-}
-
 pub use crate::seal::{SealProgress, SealStep};
-
-/// As `seal_create`, telling `progress` each step as it starts, and while
-/// the worktree is read, how many of its files are: at most every tenth of a
-/// second, and once all are.
-pub fn seal_create_with(
-    ws: &Workspace,
-    req: SealCreate<'_>,
-    progress: &dyn Fn(SealProgress),
-) -> Result<Sealed, Error> {
-    let receipt = seal::create_told(
-        ws,
-        (req.disposition, req.eval_id, req.reason, req.note),
-        Some(&person(&req.actor_detail)),
-        req.answers.as_ref(),
-        progress,
-    )?;
-    Ok(Sealed { seal_id: str_of(&receipt, "seal_id"), receipt })
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SealCheck {
@@ -658,7 +542,9 @@ pub fn seal_check(ws: &Workspace, seal_id: &str) -> Result<SealCheck, Error> {
     seal_check_with(ws, seal_id, &|_| {})
 }
 
-/// As `seal_check`, telling `progress` as `seal_create_with` does.
+/// As `seal_check`, telling `progress` each step as it starts, and while the
+/// worktree is read, how many of its files are: at most every tenth of a
+/// second, and once all are.
 pub fn seal_check_with(
     ws: &Workspace,
     seal_id: &str,
@@ -716,28 +602,34 @@ pub fn events(ws: &Workspace) -> Result<Vec<Value>, Error> {
 mod tests {
     use super::*;
 
-    /// Opening an Eval tells its steps in order, and the files read reach
-    /// all the change's files, the untracked ones counted.
-    /// The opener's detail joins the person on the Eval's event, and a task
-    /// handed out names its judge's empty folder outside the repository and
-    /// submits by the workspace, so the judge can start there.
+    use crate::config::Overrides;
+    use crate::testing::{a_sessions_work, eval_bench, repo, ws_for};
+
+    /// The opener's detail joins the person on the Eval's event, its steps are
+    /// told in order, and a task handed out submits by the workspace, so its
+    /// judge can start anywhere.
     #[test]
-    fn an_eval_opened_with_actor_detail_hands_out_tasks_with_their_folder() {
+    fn a_review_opened_tells_its_steps_and_hands_out_tasks() {
         eval_bench(|ws| {
-            let (ask, ..) = crate::testing::two_asks_and_work(ws);
-            let detail = vec![
-                ("branch".to_string(), "feature".to_string()),
-                ("colour".to_string(), "blue".to_string()),
-            ];
-            let req = EvalOpen {
-                ask: &ask,
-                host: "weft",
+            let unit = a_sessions_work(ws);
+            let seen = std::cell::RefCell::new(Vec::new());
+            let detail = [("branch", "feature"), ("colour", "blue")];
+            let req = ReviewOpen {
+                unit: &unit,
+                request: Request::Person("r1"),
                 agents: None,
                 overrides: &Overrides::default(),
-                statements: Vec::new(),
-                actor_detail: detail,
+                actor_detail: detail.map(|(k, v)| (k.to_string(), v.to_string())).to_vec(),
             };
-            let opened = eval_open(ws, req).unwrap();
+            let opened = review_open(ws, req, &|p| seen.borrow_mut().push(p)).unwrap();
+            let steps: Vec<OpenStep> = seen.borrow().iter().map(|p| p.step).collect();
+            assert!(steps.is_sorted(), "{steps:?}");
+            assert_eq!(steps.first(), Some(&OpenStep::Changes));
+            assert_eq!(steps.last(), Some(&OpenStep::Brief));
+            let read = seen.borrow().iter().rfind(|p| p.step == OpenStep::Changes).copied();
+            let read = read.expect("the files were counted");
+            assert_eq!((read.done, read.total), (3, 3));
+
             let all = events(ws).unwrap();
             let open = all.iter().rfind(|e| e["type"] == "eval.opened").expect("opened");
             assert_eq!(open["actor"]["branch"], "feature", "{open}");
@@ -747,98 +639,6 @@ mod tests {
             };
             let workspace = format!("--workspace {}", ws.root.display());
             assert!(task.prompt.contains(&workspace), "{}", task.prompt);
-        });
-    }
-
-    #[test]
-    fn opening_an_eval_tells_each_step_in_order() {
-        eval_bench(|ws| {
-            let (ask, ..) = crate::testing::two_asks_and_work(ws);
-            std::fs::write(ws.root.join("src/uptime.js"), "export const uptime = () => 2;\n")
-                .unwrap();
-            for i in 0..3 {
-                std::fs::write(ws.root.join(format!("notes{i}.txt")), "a note\n").unwrap();
-            }
-            let seen = std::cell::RefCell::new(Vec::new());
-            let req = EvalOpen {
-                ask: &ask,
-                host: "weft",
-                agents: None,
-                overrides: &Overrides::default(),
-                statements: Vec::new(),
-                actor_detail: Vec::new(),
-            };
-            eval_open_with(ws, req, &|p| seen.borrow_mut().push(p)).unwrap();
-            let seen = seen.into_inner();
-            let steps: Vec<OpenStep> = seen.iter().map(|p| p.step).collect();
-            assert!(steps.is_sorted(), "{steps:?}");
-            assert_eq!(steps.first(), Some(&OpenStep::Changes));
-            assert!(steps.contains(&OpenStep::Windows));
-            assert_eq!(steps.last(), Some(&OpenStep::Brief));
-            let read: Vec<&OpenProgress> =
-                seen.iter().filter(|p| p.step == OpenStep::Changes && p.total > 0).collect();
-            assert!(read.windows(2).all(|w| w[0].done <= w[1].done), "{read:?}");
-            let last = read.last().expect("the files were counted");
-            // The work commit's three files and the three notes.
-            assert_eq!((last.done, last.total, last.untracked), (6, 6, 3));
-        });
-    }
-    use crate::config::Overrides;
-    use crate::testing::{eval_bench, repo, ws_for};
-
-    /// Sealing tells its steps in order, and while it reads the worktree,
-    /// the files read of all its files; checking the receipt reads them again.
-    #[test]
-    fn sealing_and_checking_a_receipt_tell_the_files_read() {
-        eval_bench(|ws| {
-            crate::testing::two_asks_and_work(ws);
-            std::fs::write(ws.root.join("notes.txt"), "a note\n").unwrap();
-            let files = |seen: &[SealProgress]| -> Vec<(usize, usize)> {
-                seen.iter()
-                    .filter(|p| p.step == SealStep::Files)
-                    .map(|p| (p.done, p.total))
-                    .collect()
-            };
-            let seen = std::cell::RefCell::new(Vec::new());
-            let req = SealCreate {
-                disposition: "accepted",
-                eval_id: None,
-                reason: None,
-                note: None,
-                answers: None,
-                actor_detail: Vec::new(),
-            };
-            let sealed = seal_create_with(ws, req, &|p| seen.borrow_mut().push(p)).unwrap();
-            let seen = seen.into_inner();
-            let steps: Vec<SealStep> = seen.iter().map(|p| p.step).collect();
-            assert!(steps.is_sorted(), "{steps:?}");
-            assert_eq!(steps.first(), Some(&SealStep::Checking));
-            assert_eq!(steps.last(), Some(&SealStep::Writing));
-            let read = files(&seen);
-            let total = read.first().expect("the files were counted").1;
-            // The repository's own files, the work's three, and the note.
-            assert!(total >= 4, "{read:?}");
-            assert_eq!(read.first(), Some(&(0, total)), "the total comes first");
-            assert_eq!(read.last(), Some(&(total, total)));
-            assert!(read.windows(2).all(|w| w[0].0 <= w[1].0), "{read:?}");
-
-            let seen = std::cell::RefCell::new(Vec::new());
-            let check = seal_check_with(ws, &sealed.seal_id, &|p| seen.borrow_mut().push(p));
-            assert!(check.unwrap().subject_matches);
-            let seen = seen.into_inner();
-            assert_eq!(seen.first().map(|p| p.step), Some(SealStep::Checking));
-            assert_eq!(files(&seen).last(), Some(&(total, total)));
-        });
-    }
-
-    /// The preview of an Eval through the API, as Weft asks for it.
-    #[test]
-    fn an_evals_preview_says_where_its_range_starts() {
-        eval_bench(|ws| {
-            let (a, _, _) = crate::testing::two_asks_and_work(ws);
-            let seen = eval_preview(ws, &a).unwrap();
-            assert_eq!((seen.since, seen.commits, seen.files, seen.large), ("ask", 1, 3, false));
-            assert_eq!(seen.skipped.total(), 0);
         });
     }
 
@@ -856,27 +656,6 @@ mod tests {
             assert_eq!(
                 code(eval_submit(&ws, "nothing", &nowhere).unwrap_err()),
                 "eval.task_unknown"
-            );
-            let bad = SealCreate {
-                disposition: "merged",
-                eval_id: None,
-                reason: None,
-                note: None,
-                answers: None,
-                actor_detail: Vec::new(),
-            };
-            assert_eq!(code(seal_create(&ws, bad).unwrap_err()), "seal.disposition");
-            let none = SealCreate {
-                disposition: "accepted",
-                eval_id: None,
-                reason: None,
-                note: None,
-                answers: None,
-                actor_detail: Vec::new(),
-            };
-            assert_eq!(
-                seal_create(&ws, none).unwrap_err(),
-                Error::SealRefused(vec!["seal.no_open_ask".into()])
             );
         });
     }

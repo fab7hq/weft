@@ -3,17 +3,14 @@
 
 use super::*;
 use crate::testing::{
-    answer_task, change_of, commit, eval_bench, head, message, own, review, session, settled,
-    task_parts, try_review,
+    answer_task, asked, change_of, commit, eval_bench, message, own, review, seal_with, settled,
+    task_parts, try_review, works,
 };
 
 /// A session that added a file, or that nobody asked to.
 fn worked(ws: &Workspace, id: &str, words: &str, path: &str) -> Unit {
-    let mut unit = session(id);
-    unit.start.commit = Some(head(&ws.root));
-    unit.messages = vec![message(words)];
-    commit(&ws.root, &[(path, Some("a first line\n"))], "work");
-    unit.files = vec![own(path)];
+    let mut unit = asked(ws, id, words);
+    works(ws, &mut unit, &[(path, "a first line\n")]);
     unit
 }
 
@@ -27,11 +24,6 @@ fn ledger_of(ws: &Workspace) -> Vec<u8> {
 
 fn code<T: std::fmt::Debug>(result: Result<T, crate::api::Error>) -> String {
     result.unwrap_err().code().to_string()
-}
-
-/// Seal the Eval at its own revision with this disposition.
-fn seal_it(ws: &Workspace, eval_id: &str, disposition: &str) -> Result<Value, crate::api::Error> {
-    seal_at(ws, eval_id, &revision_of(ws, eval_id), disposition, None)
 }
 
 fn seal_at(
@@ -100,12 +92,12 @@ fn two_reviews_of_one_file_cannot_close_one_another() {
 #[test]
 fn cancelling_a_review_leaves_an_open_ask_open() {
     eval_bench(|ws| {
-        let (ask, ..) = crate::testing::two_asks_and_work(ws);
+        crate::testing::recorded_ask(ws, "ask_old", "Fix login.\n", &[]);
         let unit = worked(ws, "s1", "Add log.txt, please.", "log.txt");
         let id = review(ws, &unit);
         crate::api::review_cancel(ws, &id, &revision_of(ws, &id), "not now").unwrap();
         let open = crate::ask::open_asks(ws).unwrap();
-        assert!(open.iter().any(|a| a["ask_id"] == ask.as_str()));
+        assert!(open.iter().any(|a| a["ask_id"] == "ask_old"));
     });
 }
 
@@ -128,17 +120,17 @@ fn a_seal_covers_the_latest_completed_review_at_its_revision_only() {
     eval_bench(|ws| {
         let mut unit = worked(ws, "s1", "Add log.txt, please.", "log.txt");
         let first = review(ws, &unit);
-        assert_eq!(code(seal_it(ws, &first, "accepted")), "seal.eval_not_completed");
+        assert_eq!(code(seal_with(ws, &first, "accepted", None)), "seal.eval_not_completed");
         settled(ws, &first, true);
         unit.messages.push(message("Add a second line."));
         commit(&ws.root, &[("log.txt", Some("a first line\na second line\n"))], "more");
         let second = review(ws, &unit);
         settled(ws, &second, true);
-        assert_eq!(code(seal_it(ws, &first, "accepted")), "seal.eval_not_latest");
+        assert_eq!(code(seal_with(ws, &first, "accepted", None)), "seal.eval_not_latest");
         let other = revision_of(ws, &first);
         assert_eq!(code(seal_at(ws, &second, &other, "accepted", None)), "eval.other_revision");
 
-        let receipt = seal_it(ws, &second, "accepted").unwrap();
+        let receipt = seal_with(ws, &second, "accepted", None).unwrap();
         assert_eq!(
             receipt["basis"],
             json!({"unit": "session:s1",
@@ -146,8 +138,8 @@ fn a_seal_covers_the_latest_completed_review_at_its_revision_only() {
         );
         assert_eq!(receipt["eval"]["eval_id"], second.as_str());
         let recorded = ledger_of(ws);
-        assert_eq!(seal_it(ws, &second, "accepted").unwrap(), receipt, "the same receipt");
-        assert_eq!(code(seal_it(ws, &second, "deferred")), "seal.already_sealed");
+        assert_eq!(seal_with(ws, &second, "accepted", None).unwrap(), receipt, "the same receipt");
+        assert_eq!(code(seal_with(ws, &second, "deferred", None)), "seal.already_sealed");
         assert_eq!(ledger_of(ws), recorded);
         assert_eq!(store::verify(ws).unwrap(), Vec::<Value>::new());
 

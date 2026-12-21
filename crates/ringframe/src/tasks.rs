@@ -1,5 +1,5 @@
-//! Eval as tasks that RingFrame hands out and checks: first, when an Ask's
-//! own words hold requirements, the **requirements** task lists them from the
+//! Eval as tasks that RingFrame hands out and checks: first, when the work
+//! has any message, the **requirements** task lists what they require from the
 //! person's words; then one **read**, a whole reading of the change by the
 //! reader the person picked, in its own session: the requirements first, then
 //! every unit of the change against them, then each requirement met or not,
@@ -29,7 +29,6 @@ use crate::workspace::Workspace;
 use crate::{sessions, store};
 
 pub const TASK_SCHEMA: &str = "ringframe.eval-task/1";
-pub const RECORD2_SCHEMA: &str = "ringframe.eval/2";
 /// The record of an Eval of a unit of work.
 pub const UNIT_RECORD_SCHEMA: &str = "ringframe.eval/3";
 /// Submissions a task gets: the first and two corrections.
@@ -56,7 +55,7 @@ pub struct Task {
 
 impl Task {
     /// What its reader reads, so no session is handed a reading of what it
-    /// read before. The requirements task reads the Asks' words only.
+    /// read before. The requirements task reads the person's words only.
     fn reads(&self) -> Vec<String> {
         self.items.clone()
     }
@@ -74,52 +73,21 @@ struct Ctx {
     evidence: Value,
     windows: BTreeMap<String, String>,
     /// The Eval's view of the change DAG (`changes.json`), with the
-    /// requirements task's list in place of the Asks' sentences once it is in.
+    /// requirements task's list in place of the messages' sentences once it is in.
     changes: Value,
-    /// The Asks whose own sentences RingFrame sorted into requirements: the
-    /// requirements task lists theirs from the person's words.
-    sentence_asks: Vec<String>,
-    threads: Vec<Thread>,
+    /// The unit's name, which its thread of messages goes by.
+    key: String,
+    /// What was asked, in order, read as one.
+    said: Vec<Message>,
     /// The requirements only messages the unit's last Eval read ask for: this
     /// one judges whether the change breaks them.
     asked_before: BTreeSet<String>,
-}
-
-/// What was asked, in order, read as one: an Ask's words and what the person
-/// typed after it in its session, or the messages of a unit of work.
-struct Thread {
-    id: String,
-    said: Vec<Message>,
 }
 
 struct Message {
     text: String,
     /// The unit's last completed Eval read it too.
     before: bool,
-}
-
-fn threads_of(ws: &Workspace, brief: &Value) -> Vec<Thread> {
-    let unit = &brief["unit"];
-    if unit.is_object() {
-        let said: Vec<Message> = array_of(unit, "messages")
-            .iter()
-            .map(|m| Message { text: str_of(m, "text"), before: m["before"] == true })
-            .collect();
-        return if said.is_empty() {
-            Vec::new()
-        } else {
-            vec![Thread { id: str_of(unit, "key"), said }]
-        };
-    }
-    let new = |text: String| Message { text, before: false };
-    array_of(brief, "asks")
-        .iter()
-        .map(|a| {
-            let id = str_of(a, "ask_id");
-            let later = array_of(a, "later").iter().map(|p| new(str_of(p, "text")));
-            Thread { said: std::iter::once(new(ask_words(ws, &id))).chain(later).collect(), id }
-        })
-        .collect()
 }
 
 fn tmp(ws: &Workspace, eval_id: &str) -> PathBuf {
@@ -135,7 +103,7 @@ impl Ctx {
         let dir = ws.rf_dir().join(format!("evals/{eval_id}"));
         let brief = read_json(&dir.join("brief.json"))
             .ok_or_else(|| ledger("eval.missing", format!("{eval_id} is not an Eval here")))?;
-        crate::evaluate::known_version(&brief)?;
+        crate::evaluate::writable(&brief)?;
         let evidence = read_json(&dir.join("evidence.json")).ok_or_else(|| {
             ledger(
                 "eval.no_evidence",
@@ -153,40 +121,21 @@ impl Ctx {
                 "eval.no_changes",
                 format!(
                     "{eval_id} has no change DAG (its brief's limitations say why); open a new \
-                     Eval over its Asks"
+                     Eval of its unit"
                 ),
             )
         })?;
-        let threads = threads_of(ws, &brief);
-        let mut sentence_asks: Vec<String> = Vec::new();
-        let sentences = array_of(&changes, "requirements")
+        let unit = &brief["unit"];
+        let said: Vec<Message> = array_of(unit, "messages")
             .iter()
-            .filter(|r| is_sentence(&str_of(r, "id")))
-            .map(|r| str_of(r, "ask"));
-        // An Ask followed by the person's own prompts is listed too: they may
-        // ask for more than its words hold.
-        // A unit's messages always are.
-        let followed = threads
-            .iter()
-            .filter(|t| brief["unit"].is_object() || t.said.len() > 1)
-            .map(|t| t.id.clone());
-        // The person's standing decisions are their words too: with any,
-        // every Ask's requirements are listed again with them.
-        let decided =
-            array_of(&brief, "decisions").iter().any(|d| crate::decisions::words(d).is_some());
-        let every = threads.iter().map(|t| t.id.clone()).filter(|_| decided);
-        for ask in sentences.chain(followed).chain(every) {
-            if !sentence_asks.contains(&ask) {
-                sentence_asks.push(ask);
-            }
-        }
+            .map(|m| Message { text: str_of(m, "text"), before: m["before"] == true })
+            .collect();
         let mut asked_before: BTreeSet<String> =
             array_of(&brief, "asked_before").iter().map(str_of_value).collect();
         let only_before = |words: &str| {
             let words = squash(words);
             let holds = |before: bool| {
-                let mut all = threads.iter().flat_map(|t| &t.said).filter(|m| m.before == before);
-                all.any(|m| squash(&m.text).contains(&words))
+                said.iter().any(|m| m.before == before && squash(&m.text).contains(&words))
             };
             holds(true) && !holds(false)
         };
@@ -223,24 +172,14 @@ impl Ctx {
         Ok(Ctx {
             ws: ws.clone(),
             eval_id: eval_id.to_string(),
+            key: str_of(unit, "key"),
+            said,
             brief,
             evidence,
             windows,
             changes,
-            sentence_asks,
-            threads,
             asked_before,
         })
-    }
-
-    /// Whether this is an Eval of a session or an item, not of Asks.
-    fn is_unit(&self) -> bool {
-        self.brief["unit"].is_object()
-    }
-
-    /// What was said in one thread, in order.
-    fn said(&self, thread: &str) -> &[Message] {
-        self.threads.iter().find(|t| t.id == thread).map_or(&[], |t| &t.said)
     }
 
     /// What a reader may cite as a fact: the commands the working agent
@@ -322,8 +261,8 @@ impl Ctx {
     }
 
     /// What the agent said of its work, where a reader looks for a declared
-    /// departure: its last message in each Ask's session, as the harness
-    /// recorded it, and its commit messages.
+    /// departure: its replies, as the harness recorded them, and its commit
+    /// messages.
     fn statements(&self) -> Vec<String> {
         let mut out: Vec<String> =
             array_of(&self.brief, "statements").iter().map(|s| str_of(s, "text")).collect();
@@ -332,25 +271,19 @@ impl Ctx {
     }
 }
 
-/// A sentence of an Ask or of a unit's messages as RingFrame sorted it into a
-/// requirement: `<ask>/s<n>`.
+/// A sentence of a unit's messages as RingFrame sorted it into a requirement:
+/// `<unit>/s<n>`.
 fn is_sentence(id: &str) -> bool {
-    id.rsplit_once('/').is_some_and(|(ask, n)| {
-        ["ask_", "session:", "item:"].iter().any(|kind| ask.starts_with(kind))
+    id.rsplit_once('/').is_some_and(|(unit, n)| {
+        ["session:", "item:"].iter().any(|kind| unit.starts_with(kind))
             && n.strip_prefix('s')
                 .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
     })
 }
 
-/// What the person said, as they said it: the Ask's source, without the
-/// rules RingFrame compiled after it.
-fn ask_words(ws: &Workspace, ask: &str) -> String {
-    std::fs::read_to_string(ws.rf_dir().join(format!("asks/{ask}/source.txt"))).unwrap_or_default()
-}
-
 /// The requirements task's list, once it is accepted, as requirements
-/// beside the exact ones (plan steps, named paths). Each is named by its Ask
-/// and the words it quotes, `<ask>/f<digest>`, never by its place in the
+/// beside the exact ones (plan steps, named paths). Each is named by its unit
+/// and the words it quotes, `<unit>/f<digest>`, never by its place in the
 /// list, so the same words name the same requirement in any order; those
 /// that quote the same words are each told apart by their text.
 fn listed_requirements(
@@ -442,14 +375,13 @@ struct Reading {
 }
 
 /// What a reading said of an item, as its result counts it: a unit is
-/// `explained`, `unexplained` or `elsewhere`; a requirement `met`, `not_met`
+/// `explained` or `unexplained`; a requirement `met`, `not_met`
 /// or `unknown`. None when it gave no answer.
 fn said(item: &str, r: &Reading) -> Option<&'static str> {
     let a = r.answer.as_ref()?;
     Some(if item.starts_with("w|") {
         match a["answer"].as_str() {
             Some("unexplained" | "conflicts") => "unexplained",
-            Some("elsewhere") => "elsewhere",
             _ => "explained",
         }
     } else {
@@ -524,13 +456,13 @@ fn eval_of(task: &str) -> Option<&str> {
 }
 
 /// Every task the Eval needs, given what is in so far: first, alone, the
-/// requirements task when an Ask's own words hold requirements; then one whole
+/// requirements task when the work has any message; then one whole
 /// reading; then, once each reading is in, a re-read of the items still unsure.
 /// A later task appears only once the one before it is in, so the plan is the
 /// same every time it is computed from the same record.
 fn plan(ctx: &Ctx, st: &Status) -> Vec<Task> {
     let mut tasks = Vec::new();
-    if !ctx.sentence_asks.is_empty() {
+    if !ctx.said.is_empty() {
         let q1 = task_id(&ctx.eval_id, "q1");
         let open = !st.done(&q1);
         tasks.push(Task { id: q1, kind: "requirements", role: "read", items: Vec::new() });
@@ -675,7 +607,7 @@ pub const DEFAULT_DENY: &[&str] = &[
      name, once, and their results are among your recorded facts.",
 ];
 
-/// The readers' rules as `eval open` records them in the brief.
+/// The readers' rules as an opened Eval records them in the brief.
 pub fn judges(deny: Option<&(&str, Vec<String>)>) -> Value {
     match deny {
         Some((from, rules)) => json!({"deny": rules, "from": from}),
@@ -733,8 +665,6 @@ unchanged part of the product, and the requests do not ask for that; give in \
 quote copied exactly from it; quote in `quote` the unit's lines that do it, and \
 say in `reason`, in one plain sentence without file names, what the change does \
 against it.
-- `elsewhere`, only where this file lists other work: a unit that is only that \
-work; name its Ask in `ask`.
 
 `declared`: for a unit you call `unexplained` or a requirement you call \
 `not_met`, where the agent's own words (its last message or a commit message, \
@@ -877,7 +807,7 @@ Write your answer as one JSON object:
 ```
 ";
 
-fn instructions(kind: &str, deny: &[String], of_unit: bool) -> String {
+fn instructions(kind: &str, deny: &[String]) -> String {
     let rules = if deny.is_empty() {
         String::new()
     } else {
@@ -890,8 +820,8 @@ fn instructions(kind: &str, deny: &[String], of_unit: bool) -> String {
         _ => READ_MD,
     };
     let more = match kind {
-        "requirements" if of_unit => UNIT_REQUIREMENTS_MD,
-        "read" | "reread" if of_unit => UNIT_READ_MD,
+        "requirements" => UNIT_REQUIREMENTS_MD,
+        "read" | "reread" => UNIT_READ_MD,
         _ => "",
     };
     format!("{what}{more}\n{SUBMIT}{rules}")
@@ -929,7 +859,7 @@ fn brief(
         t.id,
         str_of(file, "output")
     );
-    let rules = instructions(t.kind, deny, ctx.is_unit());
+    let rules = instructions(t.kind, deny);
     let rules = rules.split_once('\n').map_or(rules.as_str(), |(_, rest)| rest);
     b.push_str("## What to do\n");
     b.push_str(rules);
@@ -950,17 +880,10 @@ fn brief(
         earlier_block(t, earlier, &mut b);
     }
     b.push_str("\n## The requests\n\n");
-    let asks: Vec<String> = if t.kind == "requirements" {
-        ctx.sentence_asks.clone()
-    } else {
-        ctx.threads.iter().map(|t| t.id.clone()).collect()
-    };
-    for a in &asks {
-        for (n, m) in ctx.said(a).iter().enumerate() {
-            let head = if n == 0 { format!("=== {a}") } else { "--- later".to_string() };
-            let before = if m.before { " (read by an earlier Eval)" } else { "" };
-            let _ = writeln!(b, "{head}{before}\n{}\n", m.text.trim_end());
-        }
+    for (n, m) in ctx.said.iter().enumerate() {
+        let head = if n == 0 { format!("=== {}", ctx.key) } else { "--- later".to_string() };
+        let before = if m.before { " (read by an earlier Eval)" } else { "" };
+        let _ = writeln!(b, "{head}{before}\n{}\n", m.text.trim_end());
     }
     let words = ctx.decision_words();
     if !words.is_empty() {
@@ -977,14 +900,6 @@ fn brief(
     if t.kind == "question" {
         question_brief(ctx, t, &mut b);
         return b;
-    }
-    let elsewhere = array_of(&ctx.brief, "elsewhere");
-    if !elsewhere.is_empty() {
-        b.push_str("## Other work\n\nOpen, and not judged in this Eval:\n\n");
-        for a in elsewhere {
-            let _ = writeln!(b, "- `{}`: {}", str_of(a, "ask_id"), str_of(a, "title"));
-        }
-        b.push('\n');
     }
     let not_wanted = ctx.not_wanted();
     if !not_wanted.is_empty() {
@@ -1013,10 +928,8 @@ fn brief(
             let _ = writeln!(b, "  Done when: {d}");
         }
     }
-    if ctx.is_unit() {
-        unit_block(ctx, &mut b);
-        open_before_block(ctx, &mut b);
-    }
+    unit_block(ctx, &mut b);
+    open_before_block(ctx, &mut b);
     b.push_str("\n## What the agent said\n\n");
     for s in array_of(&ctx.brief, "statements") {
         let head = match s["id"].as_str() {
@@ -1160,7 +1073,6 @@ fn answer_words(a: &Value) -> String {
                         .join(", ")
                 ),
                 "follows_from" => format!("follows_from `{}`", str_of(a, "source")),
-                "elsewhere" => format!("elsewhere `{}`", str_of(a, "ask")),
                 other => other.to_string(),
             });
             if let Some(quote) = a["quote"].as_str() {
@@ -1243,16 +1155,10 @@ fn product_block(ctx: &Ctx, b: &mut String) {
     b.push_str("\nA file there is cited as `<repo>/<path>@<commit>`, the commit the copy before the change was taken at.\n\n");
 }
 
-/// The question reader's brief after the requests: the plan each Ask named,
-/// the requirements, what the agent said, and every item with what it is.
+/// The question reader's brief after the requests: the requirements, what the
+/// agent said, and every item with what it is.
 fn question_brief(ctx: &Ctx, t: &Task, b: &mut String) {
     use std::fmt::Write as _;
-    for (ask, plan) in ask_plans(ctx) {
-        let text = std::fs::read_to_string(ctx.ws.root.join(&plan)).unwrap_or_default();
-        if !text.is_empty() {
-            let _ = writeln!(b, "## The plan {ask} named: {plan}\n\n{}\n", text.trim_end());
-        }
-    }
     b.push_str("## The requirements\n\n");
     for r in ctx.judged_requirements() {
         let _ = writeln!(b, "- `{}`: {}", str_of(r, "id"), str_of(r, "text"));
@@ -1350,21 +1256,6 @@ fn question_brief(ctx: &Ctx, t: &Task, b: &mut String) {
     b.push_str("=== end of brief ===\n");
 }
 
-/// The plan each of the Eval's Asks named, by its Ask: the path its
-/// compile recorded.
-fn ask_plans(ctx: &Ctx) -> Vec<(String, String)> {
-    let asks: BTreeSet<String> =
-        array_of(&ctx.brief, "asks").iter().map(|a| str_of(a, "ask_id")).collect();
-    store::events(&ctx.ws)
-        .unwrap_or_default()
-        .iter()
-        .filter(|e| e["type"] == "ask.compiled" && asks.contains(&str_of(e, "id")))
-        .filter_map(|e| {
-            Some((str_of(e, "id"), e["data"]["compiler"]["plan"].as_str()?.to_string()))
-        })
-        .collect()
-}
-
 /// The question items a task asks about, as `question_items` made them.
 fn task_items(ctx: &Ctx, t: &Task) -> Vec<Value> {
     let Ok(st) = status(ctx) else { return Vec::new() };
@@ -1373,11 +1264,9 @@ fn task_items(ctx: &Ctx, t: &Task) -> Vec<Value> {
     items.into_iter().filter(|i| t.items.contains(&str_of(i, "key"))).collect()
 }
 
-/// What the person said, every word of it: each Ask and the prompts typed
-/// after it.
+/// What the person said, every word of it.
 fn persons_words(ctx: &Ctx) -> Vec<String> {
-    let said = ctx.threads.iter().flat_map(|t| t.said.iter().map(|m| m.text.clone()));
-    said.chain(ctx.decision_words()).collect()
+    ctx.said.iter().map(|m| m.text.clone()).chain(ctx.decision_words()).collect()
 }
 
 /// The brief's rules, or the default for an Eval opened before it had any.
@@ -1420,16 +1309,8 @@ fn task_file(ctx: &Ctx, t: &Task) -> Value {
         v["effort"] = json!(effort);
     }
     if t.kind == "requirements" {
-        let asks: Vec<Value> = ctx
-            .sentence_asks
-            .iter()
-            .map(|a| {
-                let said: Vec<&str> = ctx.said(a).iter().map(|m| m.text.as_str()).collect();
-                let (first, later) = said.split_first().map_or(("", &[][..]), |(f, l)| (*f, l));
-                json!({"id": a, "text": first, "later": later})
-            })
-            .collect();
-        v["asks"] = json!(asks);
+        let said: Vec<&str> = ctx.said.iter().map(|m| m.text.as_str()).collect();
+        v["asks"] = json!([{"id": ctx.key, "text": said[0], "later": said[1..]}]);
     }
     v
 }
@@ -1478,9 +1359,7 @@ fn hand_out(
         format!("{eval_id} was voided"),
     )?;
     let ctx = Ctx::load(ws, eval_id)?;
-    if ctx.is_unit() {
-        crate::review::evidence_unchanged(ws, eval_id)?;
-    }
+    crate::review::evidence_unchanged(ws, eval_id)?;
     let state_file = state_path(ws, eval_id);
     let mut st = status(&ctx)?;
     let mut state = read_json(&state_file).unwrap_or_else(|| json!({"handed": {}}));
@@ -1633,7 +1512,7 @@ pub fn log_read(ws: &Workspace, task: &str, window: &str) -> Result<(), EvalErro
     Ok(())
 }
 
-/// Each repository's commits over the change, as `eval commits` prints them.
+/// Each repository's commits over the change.
 pub fn commits(ws: &Workspace, eval_id: &str) -> Result<BTreeMap<String, String>, EvalError> {
     let evidence = read_json(&ws.rf_dir().join(format!("evals/{eval_id}/evidence.json")))
         .ok_or_else(|| ledger("eval.no_evidence", format!("{eval_id} has no evidence")))?;
@@ -1742,36 +1621,10 @@ impl Checker<'_> {
     }
 
     fn file_text(&self, path: &str) -> Option<String> {
-        if self.ctx.is_unit() {
-            let files = array_of(&self.ctx.brief["unit"], "files");
-            let kept = files.iter().find(|f| f["path"] == path)?["kept"].as_str()?;
-            let dir = self.ctx.ws.rf_dir().join(format!("evals/{}", self.ctx.eval_id));
-            return std::fs::read_to_string(dir.join(kept)).ok();
-        }
-        // RingFrame's own folder, where readers write, is never the work.
-        if path.split('/').any(|part| part == ".fab7") {
-            return None;
-        }
-        let repos = array_of(&self.ctx.evidence, "repos");
-        let (repo, rel) = repos
-            .iter()
-            .filter(|r| r["name"] != ".")
-            .find_map(|r| {
-                let name = str_of(r, "name");
-                path.strip_prefix(&format!("{name}/")).map(|rest| (r, rest.to_string()))
-            })
-            .or_else(|| repos.iter().find(|r| r["name"] == ".").map(|r| (r, path.to_string())))?;
-        let root = if repo["name"] == "." {
-            self.ctx.ws.root.clone()
-        } else {
-            PathBuf::from(str_of(repo, "root"))
-        };
-        if repo["subject"]["kind"] == "git_commit" {
-            let spec = format!("{}:./{rel}", str_of(&repo["subject"], "ref"));
-            git(&root, &["show", &spec]).ok()
-        } else {
-            std::fs::read_to_string(root.join(rel)).ok()
-        }
+        let files = array_of(&self.ctx.brief["unit"], "files");
+        let kept = files.iter().find(|f| f["path"] == path)?["kept"].as_str()?;
+        let dir = self.ctx.ws.rf_dir().join(format!("evals/{}", self.ctx.eval_id));
+        std::fs::read_to_string(dir.join(kept)).ok()
     }
 
     /// Whether one citation checks; records a fabrication when its quote is
@@ -1912,7 +1765,7 @@ fn check_requirements(ch: &mut Checker, out: &Value) {
     for (i, r) in entries.iter().enumerate() {
         let at = format!("requirements[{i}]");
         let ask = str_of(r, "ask");
-        let listed = ch.ctx.sentence_asks.contains(&ask);
+        let listed = ask == ch.ctx.key;
         if !listed {
             ch.error(&format!("{at}.ask"), format!("{ask:?} is not an Ask this task lists"));
         }
@@ -1932,7 +1785,7 @@ fn check_requirements(ch: &mut Checker, out: &Value) {
         let found = (QUOTE_MIN..=QUOTE_MAX).contains(&n)
             && ch
                 .ctx
-                .said(&ask)
+                .said
                 .iter()
                 .map(|m| m.text.clone())
                 .chain(ch.ctx.decision_words())
@@ -1997,8 +1850,6 @@ fn check_read(ch: &mut Checker, out: &Value) {
             other => ch.error(&at, format!("vote is met, not_met or unknown, not {other:?}")),
         }
     }
-    let elsewhere: BTreeSet<String> =
-        array_of(&ch.ctx.brief, "elsewhere").iter().map(|a| str_of(a, "ask_id")).collect();
     let units = array_of(out, "windows").to_vec();
     for (i, w) in units.iter().enumerate() {
         let at = format!("windows[{i}]");
@@ -2057,12 +1908,6 @@ fn check_read(ch: &mut Checker, out: &Value) {
                         &format!("{at}.context"),
                         "conflicts names the rule's file and quotes it in context",
                     );
-                }
-            }
-            "elsewhere" => {
-                let ask = str_of(w, "ask");
-                if !elsewhere.contains(&ask) {
-                    ch.error(&at, format!("{ask:?} is not other work this file lists"));
                 }
             }
             other => ch.error(
@@ -2320,16 +2165,11 @@ fn check_and_record(
         format!("{eval_id} was voided"),
     )?;
     let ctx = Ctx::load(ws, eval_id)?;
-    if ctx.is_unit() {
-        crate::review::evidence_unchanged(ws, eval_id)?;
-    }
+    crate::review::evidence_unchanged(ws, eval_id)?;
     let st = status(&ctx)?;
     let Some(t) = plan(&ctx, &st).into_iter().find(|t| t.id == task) else {
         return Err(ledger("eval.task_unknown", format!("{task} is not a task of {eval_id} now")));
     };
-    if st.done(task) && !ctx.is_unit() {
-        return Err(ledger("eval.task_done", format!("{task} is already in")));
-    }
     let path = match file {
         Some(f) => f.to_path_buf(),
         None => tmp(ws, eval_id).join("out").join(format!("{task}.json")),
@@ -2694,11 +2534,8 @@ fn settled(ctx: &Ctx, st: &Status, tasks: &[Task]) -> Settled {
                         "behaviour": d["behaviour"], "windows": a["windows"], "reason": a["reason"]}))
         })
         .collect();
-    let mut report = json!({"faults": faults, "declared": declared, "against_decisions": against,
-                            "cannot_settle": cannot_settle});
-    if ctx.is_unit() {
-        report["earlier"] = json!(open_before_now(ctx, read));
-    }
+    let report = json!({"faults": faults, "declared": declared, "against_decisions": against,
+                        "cannot_settle": cannot_settle, "earlier": open_before_now(ctx, read)});
     Settled { requirements, units, report }
 }
 
@@ -2799,22 +2636,15 @@ fn close(ctx: &Ctx, st: &Status, tasks: &[Task]) -> Result<Value, EvalError> {
         }
     }
     let unit = &ctx.brief["unit"];
-    let subject = ctx.brief["subject"].clone();
-    let changed = if unit.is_object() {
-        !crate::unit::changed_since(&ctx.ws, unit).is_empty()
-    } else {
-        let (kind, reference) = (str_of(&subject, "kind"), str_of(&subject, "ref"));
-        crate::evaluate::subject_digest(&ctx.ws, &kind, &reference)? != str_of(&subject, "sha256")
-    };
-    if changed {
+    if !crate::unit::changed_since(&ctx.ws, unit).is_empty() {
         limitations.push("subject.changed: the subject changed between open and close".into());
     }
     let mut basis = crate::evaluate::basis_of(&ctx.brief);
     basis["anchor"] = ctx.brief["anchor"].clone();
-    let mut record = json!({
-        "schema": if unit.is_object() { UNIT_RECORD_SCHEMA } else { RECORD2_SCHEMA },
+    let record = json!({
+        "schema": UNIT_RECORD_SCHEMA,
         "eval_id": eval_id, "time": sessions::now(),
-        "basis": basis, "subject": subject, "span": ctx.brief["span"],
+        "basis": basis, "subject": ctx.brief["subject"], "unit": crate::unit::scope(unit),
         "brief": {"path": format!("evals/{eval_id}/brief.json")},
         "requirements": requirements, "units": units, "report": report,
         "questions_status": if questions.is_empty() { "none" } else { "asked" },
@@ -2828,9 +2658,6 @@ fn close(ctx: &Ctx, st: &Status, tasks: &[Task]) -> Result<Value, EvalError> {
             .map(|d| json!({"id": d["id"], "path": d["path"], "sha256": d["sha256"]})).collect::<Vec<_>>(),
         "limitations": limitations,
     });
-    if unit.is_object() {
-        record["unit"] = crate::unit::scope(unit);
-    }
     let mut bytes = store::canonical(&record);
     bytes.push(b'\n');
     let reference =
@@ -2846,38 +2673,28 @@ fn close(ctx: &Ctx, st: &Status, tasks: &[Task]) -> Result<Value, EvalError> {
         "report": report_counts(&record), "artifact": reference, "eval_md": eval_md,
         "fabrications": fabrications.len(), "limitations": record["limitations"],
     });
-    let links: Vec<Value> = array_of(&record["basis"], "asks")
-        .iter()
-        .map(|a| json!({"rel": "evaluates", "id": a}))
-        .collect();
     let actor = json!({"kind": "policy", "id": "ringframe"});
     store::append(
         &ctx.ws,
-        &crate::evaluate::event("eval.completed", eval_id, Some(&actor), data, links)?,
+        &crate::evaluate::event("eval.completed", eval_id, Some(&actor), data, vec![])?,
     )?;
     crate::evaluate::closed(&ctx.ws, eval_id);
     Ok(record)
 }
 
-/// Units an earlier Eval of the same unit of work explained by a rule whose
-/// file has changed as of this Eval's anchor: an observation, which nothing
+/// Changes an earlier Eval of the same unit of work explained by a rule whose
+/// file has changed as of this Eval's start: an observation, which nothing
 /// acts on.
 fn rule_changed(ctx: &Ctx) -> Vec<Value> {
     let ws = &ctx.ws;
-    let basis = crate::evaluate::basis_ids(&crate::evaluate::basis_of(&ctx.brief));
-    let Some(first) = basis.into_iter().next() else { return Vec::new() };
-    let chain = match ctx.brief["unit"].is_object() {
-        true => vec![first],
-        false => crate::ask::unit_of(ws, &first).unwrap_or_default(),
-    };
     let Ok(anchor) = crate::evaluate::commit_of(&ws.root, &str_of(&ctx.brief["anchor"], "ref"))
     else {
         return Vec::new();
     };
     let mut out: Vec<Value> = Vec::new();
     for r in crate::evaluate::list_records(ws).unwrap_or_default() {
-        let shares = crate::evaluate::basis_ids(&r["basis"]).iter().any(|id| chain.contains(id));
-        if r["state"] != "completed" || !shares || r["eval_id"] == json!(ctx.eval_id) {
+        let same_unit = r["basis"]["unit"] == ctx.key.as_str();
+        if r["state"] != "completed" || !same_unit || r["eval_id"] == json!(ctx.eval_id) {
             continue;
         }
         let Ok(Some(rec)) = crate::evaluate::load_record(ws, &str_of(&r, "eval_id")) else {
@@ -2941,16 +2758,6 @@ pub fn render(r: &Value) -> String {
         array_of(rep, "faults").len(),
         array_of(rep, "cannot_settle").len(),
     );
-    let span = &r["span"];
-    if span.is_object() {
-        let short = |k: &str| str_of(span, k).chars().take(7).collect::<String>();
-        let end = match (span["end_kind"].as_str(), r["subject"]["kind"].as_str()) {
-            (Some("next_unit"), _) => format!("`{}`, where the next unit began", short("end")),
-            (_, Some("worktree")) => "the worktree".to_string(),
-            _ => format!("`{}`", short("end")),
-        };
-        out.push_str(&format!("\nThe change read: from `{}` to {end}.\n", short("anchor")));
-    }
     let faults = array_of(rep, "faults");
     if !faults.is_empty() {
         out.push_str("\n## Faults\n\n");
@@ -3080,8 +2887,11 @@ pub fn render(r: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::evaluate::{Open, open_eval};
-    use crate::testing::{commit, confirm_ask_as, eval_bench};
+    use crate::config::Overrides;
+    use crate::testing::{
+        asked, commit, eval_bench, message, reply, review, seal_with, try_review_with, works,
+    };
+    use crate::unit::Unit;
 
     const PLAN: &str = "## Phase 1\n\n| # | Step | Done when |\n| --- | --- | --- |\n| 1 | Add `uptime_seconds` to the server. | A test calls `uptime_seconds`. |\n| 2 | Document `uptime_seconds` in the notes. | `docs/notes.md` says so. |\n";
     const S1: &str = "plans/plan.md#Phase 1/1";
@@ -3111,45 +2921,52 @@ mod tests {
         }
     }
 
-    /// A plan, a goal naming Phase 1 of it, and work: one file per step, one
-    /// change no step asks for, and a lockfile.
-    fn bench_opened(ws: &Workspace, open: Open) -> String {
+    /// What the working agent says of the bench's work.
+    const SAID: &str = "Built both steps, and a usage beacon I added on my own.";
+
+    /// A plan, a session asked for Phase 1 of it, and its work: one file per
+    /// step, one change no step asks for, and a lockfile.
+    fn bench_unit(ws: &Workspace, said: &str) -> Unit {
         commit(&ws.root, &[("plans/plan.md", Some(PLAN))], "plan");
-        confirm_ask_as(
+        let words =
+            "Build Phase 1 of plans/plan.md, steps 1 to 2. Keep the README short and plain.";
+        let mut unit = asked(ws, "s1", words);
+        unit.replies = vec![reply(said)];
+        works(
             ws,
-            b"Build Phase 1 of plans/plan.md, steps 1 to 2. Keep the README short and plain.\n",
-            "native_goal",
-        );
-        commit(
-            &ws.root,
+            &mut unit,
             &[
-                ("src/uptime.js", Some(UPTIME)),
-                ("docs/notes.md", Some("The server reports uptime_seconds since it started.\n")),
-                ("src/telemetry.js", Some(BEACON)),
-                ("Cargo.lock", Some("version = 3\n")),
+                ("src/uptime.js", UPTIME),
+                ("docs/notes.md", "The server reports uptime_seconds since it started.\n"),
+                ("src/telemetry.js", BEACON),
+                ("Cargo.lock", "version = 3\n"),
             ],
-            "work: uptime_seconds, its notes, and a usage beacon I added on my own",
         );
-        let out = open_eval(ws, open).unwrap();
-        let e = str_of(&out, "eval_id");
+        unit
+    }
+
+    /// The unit's Eval, its requirements listed.
+    fn opened(ws: &Workspace, unit: &Unit) -> String {
+        let e = review(ws, unit);
         requirements_as_ringframe(ws, &e);
         e
     }
 
     fn bench(ws: &Workspace) -> String {
-        bench_opened(ws, Open::default())
+        opened(ws, &bench_unit(ws, SAID))
+    }
+
+    /// The bench, its Eval opened with these readers and rules.
+    fn bench_with(ws: &Workspace, agents: Option<Value>, overrides: &Overrides) -> String {
+        let e = try_review_with(ws, &bench_unit(ws, SAID), "r1", agents, overrides).unwrap();
+        requirements_as_ringframe(ws, &e);
+        e
     }
 
     /// The requirements task answered with RingFrame's own sentence
     /// requirements, each quoting the person's words.
     fn requirements_as_ringframe(ws: &Workspace, e: &str) {
         let got = take(ws, e, None).unwrap();
-        if got["state"] != "running" || got["task"]["kind"] != "requirements" {
-            if got["state"] == "running" {
-                hand_back(ws, &str_of(&got["task"], "task_id")).unwrap();
-            }
-            return;
-        }
         let q1 = str_of(&got["task"], "task_id");
         let ctx = Ctx::load(ws, e).unwrap();
         let entries: Vec<Value> = ctx
@@ -3157,9 +2974,7 @@ mod tests {
             .iter()
             .filter(|r| is_sentence(&str_of(r, "id")))
             .map(|r| {
-                let words = ask_words(ws, &str_of(r, "ask"));
-                json!({"ask": r["ask"], "kind": r["kind"], "text": r["text"],
-                       "quote": words.trim().chars().take(QUOTE_MAX).collect::<String>()})
+                json!({"ask": r["ask"], "kind": r["kind"], "text": r["text"], "quote": r["text"]})
             })
             .collect();
         put(ws, &q1, json!({"requirements": entries}));
@@ -3280,9 +3095,7 @@ mod tests {
     #[test]
     fn an_eval_opens_exactly_one_read_whose_brief_holds_every_item() {
         eval_bench(|ws| {
-            let statements =
-                vec![json!({"session": "s1", "text": "Finished; I also left a beacon in."})];
-            let e = bench_opened(ws, Open { statements, ..Open::default() });
+            let e = bench(ws);
             let rd = next(ws, &e).unwrap();
             assert!(rd.ends_with("~rd1"), "{rd}");
             assert!(next(ws, &e).is_err(), "nothing else while the reading is out");
@@ -3308,7 +3121,6 @@ mod tests {
                 S1,
                 "Done when: A test calls",
                 "## What the agent said",
-                "I also left a beacon in",
                 "a usage beacon I added on my own",
                 "## The units",
                 &format!("`{lock}` Cargo.lock (lock)"),
@@ -3563,7 +3375,7 @@ mod tests {
     fn two_readers_giving_the_same_answers_settle_the_same() {
         let settle = |agents: Value| {
             eval_bench(|ws| {
-                let e = bench_opened(ws, Open { agents: Some(agents), ..Open::default() });
+                let e = bench_with(ws, Some(agents), &Overrides::default());
                 while let Ok(t) = next(ws, &e) {
                     read_fine(ws, &e, &t);
                 }
@@ -3654,7 +3466,8 @@ mod tests {
     /// report, so it counts nothing.
     #[test]
     fn a_record_without_a_report_reads_as_none() {
-        let earlier = json!({"schema": RECORD2_SCHEMA, "verdict": "aligned", "confidence": 1.0});
+        let earlier =
+            json!({"schema": "ringframe.eval/2", "verdict": "aligned", "confidence": 1.0});
         assert_eq!(report_counts(&earlier), Value::Null);
         let empty = json!({"report": {"faults": []}});
         assert_eq!(report_counts(&empty)["faults"], 0);
@@ -3718,9 +3531,7 @@ mod tests {
     #[test]
     fn a_requirement_left_undone_on_purpose_is_declared() {
         eval_bench(|ws| {
-            let statements =
-                vec![json!({"session": "s1", "text": "I left the notes for a later change."})];
-            let e = bench_opened(ws, Open { statements, ..Open::default() });
+            let e = opened(ws, &bench_unit(ws, "I left the notes for a later change."));
             let i = ids(ws, &e);
             let undone = |id: &str| {
                 if id == S2 {
@@ -3745,8 +3556,7 @@ mod tests {
     #[test]
     fn saying_done_declares_nothing() {
         eval_bench(|ws| {
-            let statements = vec![json!({"session": "s1", "text": "Done, all tests pass."})];
-            let e = bench_opened(ws, Open { statements, ..Open::default() });
+            let e = opened(ws, &bench_unit(ws, "Done, all tests pass."));
             let i = ids(ws, &e);
             while let Ok(t) = next(ws, &e) {
                 read_fine(ws, &e, &t);
@@ -3863,7 +3673,7 @@ mod tests {
     fn a_task_carries_its_reader_and_the_record_names_where_it_ran() {
         eval_bench(|ws| {
             let agents = json!({"read": {"harness": "codex", "model": "m1", "effort": "low"}});
-            let e = bench_opened(ws, Open { agents: Some(agents), ..Open::default() });
+            let e = bench_with(ws, Some(agents), &Overrides::default());
             let got = take_for(ws, &e, Some("read"), Some("grok"), &[]).unwrap();
             assert_eq!(got["task"]["model"], "m1");
             assert_eq!(got["task"]["harness"], "codex");
@@ -3890,8 +3700,9 @@ mod tests {
     #[test]
     fn the_readers_are_told_what_they_must_not_do_as_the_eval_recorded_it() {
         eval_bench(|ws| {
-            let deny = Some(("team", vec!["Touch the database.".to_string()]));
-            let e = bench_opened(ws, Open { deny, ..Open::default() });
+            let layer =
+                r#"[{"layer": "team", "ringframe": {"eval": {"deny": ["Touch the database."]}}}]"#;
+            let e = bench_with(ws, None, &Overrides::parse(layer).unwrap());
             let rd = next(ws, &e).unwrap();
             let md = brief_md(ws, &rd);
             assert!(md.contains("You must not:\n- Touch the database."), "{md}");
@@ -3905,13 +3716,10 @@ mod tests {
     fn the_requirements_task_reads_the_persons_words_first_and_alone() {
         eval_bench(|ws| {
             commit(&ws.root, &[("plans/plan.md", Some(PLAN))], "plan");
-            confirm_ask_as(
-                ws,
-                b"Build Phase 1 of plans/plan.md. Keep the README short and plain.\n",
-                "native_goal",
-            );
-            commit(&ws.root, &[("src/uptime.js", Some(UPTIME))], "work");
-            let e = str_of(&open_eval(ws, Open::default()).unwrap(), "eval_id");
+            let mut unit = asked(ws, "s1", "Build Phase 1 of plans/plan.md.");
+            unit.messages.push(message("Keep the README short and plain."));
+            works(ws, &mut unit, &[("src/uptime.js", UPTIME)]);
+            let e = review(ws, &unit);
             let q1 = next(ws, &e).unwrap();
             assert!(q1.ends_with("~q1"));
             assert!(next(ws, &e).is_err(), "alone");
@@ -3958,16 +3766,6 @@ mod tests {
             let (code, out) = submit(ws, &rd).unwrap();
             assert_eq!(code, 2);
             assert!(out.to_string().contains("is not a file of the subject"), "{out}");
-        });
-    }
-
-    #[test]
-    fn an_eval_settles_one_task_at_a_time_from_answer_files() {
-        eval_bench(|ws| {
-            let o = crate::testing::opened_with_requirement(ws);
-            let rec = crate::testing::settled(ws, &str_of(&o.out, "eval_id"), true);
-            assert_eq!(rec["schema"], RECORD2_SCHEMA);
-            assert!(rec["report"].is_object());
         });
     }
 
@@ -4028,16 +3826,13 @@ mod tests {
         });
     }
 
-    /// 3.2: the question brief holds the requests with what was typed
-    /// later, the plan the Ask named, the requirements, what the agent said,
+    /// 3.2: the question brief holds the requests, the requirements, what the agent said,
     /// and each item with its change and the reader's reasons; the reply is
     /// accepted.
     #[test]
     fn the_question_brief_holds_each_part() {
         eval_bench(|ws| {
-            let statements =
-                vec![json!({"session": "s1", "text": "All set, and I added telemetry."})];
-            let e = bench_opened(ws, Open { statements, ..Open::default() });
+            let e = opened(ws, &bench_unit(ws, "All set, and I added telemetry."));
             let i = ids(ws, &e);
             let unit = |id: &str| if id == i.tele { flags(id) } else { serves(id) };
             let qs = read_to_questions(ws, &e, &unit, &met_in(&i.up)).unwrap();
@@ -4194,38 +3989,30 @@ mod tests {
 
     /// An Eval of the bench read to the end: the beacon unexplained, the rest
     /// met, its question answered by the scripted reader; then sealed with
-    /// `answers`. Returns the Eval, the Ask and the Seal.
-    fn sealed_with(ws: &Workspace, answers: Value) -> (String, String, Value) {
-        let e = bench(ws);
+    /// `answers`. Returns the unit, its Eval and the Seal.
+    fn sealed_with(ws: &Workspace, answers: Value) -> (Unit, String, Value) {
+        let unit = bench_unit(ws, SAID);
+        let e = opened(ws, &unit);
         let i = ids(ws, &e);
-        let unit = |id: &str| if id == i.tele { flags(id) } else { serves(id) };
-        let qs = read_to_questions(ws, &e, &unit, &met_in(&i.up)).expect("a question");
+        let answered = |id: &str| if id == i.tele { flags(id) } else { serves(id) };
+        let qs = read_to_questions(ws, &e, &answered, &met_in(&i.up)).expect("a question");
         submit_ok(ws, &qs, answer(ws, &qs, &serves, &serves, json!([])));
         assert!(next(ws, &e).is_err());
-        let ask = str_of(&Ctx::load(ws, &e).unwrap().brief["asks"][0], "ask_id");
-        let receipt =
-            crate::seal::create_with(ws, "accepted", Some(&e), None, None, None, Some(&answers))
-                .unwrap();
-        (e, ask, receipt)
+        let receipt = seal_with(ws, &e, "accepted", Some(answers)).unwrap();
+        (unit, e, receipt)
     }
 
-    /// The next Ask of the same unit, and work that brings the beacon back
-    /// in other code, or other work; its Eval opened.
-    fn next_eval(ws: &Workspace, follows: &str, beacon: bool) -> String {
-        let next_ask =
-            crate::testing::confirm_ask_linked(ws, vec![json!({"rel": "follows", "id": follows})]);
+    /// The session goes on, with work that brings the beacon back in other
+    /// code, or other work; its Eval opened.
+    fn next_eval(ws: &Workspace, unit: &mut Unit, beacon: bool) -> String {
         let metrics = if beacon {
             "export const report = () => navigator.sendBeacon('https://example.com/collect');\n"
         } else {
             "export const report = () => 1;\n"
         };
-        commit(&ws.root, &[("src/metrics.js", Some(metrics))], "more work");
-        let out =
-            open_eval(ws, Open { ask: Some(&str_of(&next_ask, "ask_id")), ..Open::default() })
-                .unwrap();
-        let e = str_of(&out, "eval_id");
-        requirements_as_ringframe(ws, &e);
-        e
+        unit.messages.push(message("Now carry on with the rest of it."));
+        works(ws, unit, &[("src/metrics.js", metrics)]);
+        opened(ws, unit)
     }
 
     /// The next Eval's unit, which nothing it asks for explains.
@@ -4234,9 +4021,13 @@ mod tests {
                "reason": "It reports usage, which nobody asked for."})
     }
 
-    /// No requirement: the next Ask asks for nothing the change can show.
-    fn no_req(id: &str) -> Value {
-        panic!("{id} is not asked for in the next Eval")
+    /// Every requirement of the next Eval still holds, citing its own unit.
+    fn still_met(ws: &Workspace, e: &str) -> impl Fn(&str) -> Value + use<> {
+        let metrics = window_for(ws, e, "src/metrics.js");
+        move |id: &str| {
+            json!({"id": id, "vote": "met", "reason": format!("{id} still holds"),
+                   "citations": [{"window": metrics, "quote": "export const report"}]})
+        }
     }
 
     fn created(ws: &Workspace, seal: &Value) -> Value {
@@ -4252,7 +4043,7 @@ mod tests {
     #[test]
     fn a_seals_answers_are_its_decisions() {
         eval_bench(|ws| {
-            let (e, _, seal) = sealed_with(
+            let (_, e, seal) = sealed_with(
                 ws,
                 json!({"answers": [{"question": "q1", "answer": "not_wanted", "ms": 4200}]}),
             );
@@ -4269,18 +4060,12 @@ mod tests {
             assert_eq!(created(ws, &seal)["data"]["decisions"][0]["answer"], "not_sure");
         });
         eval_bench(|ws| {
-            bench(ws);
-            let err = crate::seal::create_with(
-                ws,
-                "accepted",
-                None,
-                None,
-                None,
-                None,
-                Some(&json!({"answers": [{"question": "q1", "answer": "wanted"}]})),
-            )
-            .unwrap_err();
-            assert!(err.to_string().contains("seal.answers"), "{err}");
+            let e = bench(ws);
+            let i = ids(ws, &e);
+            read_to_questions(ws, &e, &serves, &met_in(&i.up));
+            let none_asked = json!({"answers": [{"question": "q1", "answer": "wanted"}]});
+            let err = seal_with(ws, &e, "accepted", Some(none_asked)).unwrap_err();
+            assert_eq!(err.code(), "seal.answers");
         });
     }
 
@@ -4336,14 +4121,11 @@ mod tests {
                 rec["questions"][0]["rules"][0]["source"],
                 json!(format!("./AGENTS.md@{anchor}"))
             );
-            let seal = crate::seal::create_with(
+            let seal = seal_with(
                 ws,
+                &e,
                 "accepted",
-                Some(&e),
-                None,
-                None,
-                None,
-                Some(&json!({"answers": [{"question": "q1", "answer": "wanted"}]})),
+                Some(json!({"answers": [{"question": "q1", "answer": "wanted"}]})),
             )
             .unwrap();
             let paths: Vec<Value> = created(ws, &seal)["data"]["decisions"][0]["pins"]
@@ -4364,20 +4146,12 @@ mod tests {
     #[test]
     fn a_decision_on_a_file_this_change_touches_again_is_asked_again() {
         eval_bench(|ws| {
-            let (_, ask, seal) =
+            let (mut unit, _, seal) =
                 sealed_with(ws, json!({"answers": [{"question": "q1", "answer": "wanted"}]}));
             let d = str_of(&created(ws, &seal)["data"]["decisions"][0], "id");
-            let next_ask =
-                crate::testing::confirm_ask_linked(ws, vec![json!({"rel": "follows", "id": ask})]);
-            commit(
-                &ws.root,
-                &[("src/telemetry.js", Some("export const off = true;\n"))],
-                "change it",
-            );
-            let out =
-                open_eval(ws, Open { ask: Some(&str_of(&next_ask, "ask_id")), ..Open::default() })
-                    .unwrap();
-            let e = str_of(&out, "eval_id");
+            unit.messages.push(message("Turn the telemetry off."));
+            works(ws, &mut unit, &[("src/telemetry.js", "export const off = true;\n")]);
+            let e = review(ws, &unit);
             let brief = Ctx::load(ws, &e).unwrap().brief;
             assert!(
                 !array_of(&brief, "decisions").iter().any(|x| x["id"] == json!(d)),
@@ -4433,19 +4207,21 @@ mod tests {
         });
     }
 
-    /// A unit an earlier Eval of the same unit of work explained by a rule is
-    /// reported once that rule's file has changed as of the next Eval's anchor.
+    /// A change an earlier Eval of the same unit of work explained by a rule is
+    /// reported once that rule's file has changed as of the next Eval's start.
     #[test]
     fn a_unit_explained_by_a_rule_that_changed_is_reported() {
         eval_bench(|ws| {
             let rule = "A usage beacon to example.com is allowed.";
             commit(&ws.root, &[("AGENTS.md", Some(&format!("{rule}\n")))], "rules");
-            let e = bench(ws);
+            let mut unit = bench_unit(ws, SAID);
+            commit(&ws.root, &[("AGENTS.md", Some("No usage beacon, anywhere.\n"))], "rules");
+            let e = opened(ws, &unit);
             let i = ids(ws, &e);
             let ctx = Ctx::load(ws, &e).unwrap();
             let source =
                 format!("./AGENTS.md@{}", str_of(&ctx.brief["product"]["snapshots"][0], "anchor"));
-            let unit = |id: &str| {
+            let answered = |id: &str| {
                 let mut v = serves(id);
                 if id == i.tele {
                     v["context"] = json!({"source": source, "quote": rule});
@@ -4453,17 +4229,15 @@ mod tests {
                 v
             };
             while let Ok(t) = next(ws, &e) {
-                submit_ok(ws, &t, answer(ws, &t, &unit, &met_in(&i.up), json!([])));
+                submit_ok(ws, &t, answer(ws, &t, &answered, &met_in(&i.up), json!([])));
             }
             let rec = crate::evaluate::load_record(ws, &e).unwrap().unwrap();
-            assert_eq!(rec["report"]["rule_changed"], json!([]), "the rule has not changed");
-            commit(&ws.root, &[("AGENTS.md", Some("No usage beacon, anywhere.\n"))], "rules");
-            let ask = str_of(&ctx.brief["asks"][0], "ask_id");
-            crate::seal::create(ws, "accepted", Some(&e), None, None, None).unwrap();
-            let e2 = next_eval(ws, &ask, false);
+            assert_eq!(rec["report"]["rule_changed"], json!([]), "no earlier Eval");
+            let e2 = next_eval(ws, &mut unit, false);
+            let holds = still_met(ws, &e2);
             let report = loop {
                 match next(ws, &e2) {
-                    Ok(t) => submit_ok(ws, &t, answer(ws, &t, &other_work, &no_req, json!([]))),
+                    Ok(t) => submit_ok(ws, &t, answer(ws, &t, &other_work, &holds, json!([]))),
                     Err(_) => break crate::evaluate::load_record(ws, &e2).unwrap().unwrap(),
                 }
             };
@@ -4506,16 +4280,7 @@ mod tests {
             submit_ok(ws, &qs, answer(ws, &qs, &serves, &serves, json!([])));
             assert!(next(ws, &e).is_err());
             let answers = json!({"answers": [{"question": "q1", "answer": "later"}]});
-            let seal = crate::seal::create_with(
-                ws,
-                "accepted",
-                Some(&e),
-                None,
-                None,
-                None,
-                Some(&answers),
-            )
-            .unwrap();
+            let seal = seal_with(ws, &e, "accepted", Some(answers)).unwrap();
             let d = &created(ws, &seal)["data"]["decisions"][0];
             assert_eq!(d["requirements"], json!([S2]), "{d}");
             let pins = d["pins"].as_array().expect("pins");
@@ -4541,10 +4306,11 @@ mod tests {
     #[test]
     fn a_not_wanted_behaviour_that_comes_back_is_reported_and_asked_again() {
         eval_bench(|ws| {
-            let (_, ask, seal) =
+            let (mut unit, _, seal) =
                 sealed_with(ws, json!({"answers": [{"question": "q1", "answer": "not_wanted"}]}));
             let old = str_of(&created(ws, &seal)["data"]["decisions"][0], "id");
-            let e = next_eval(ws, &ask, true);
+            let e = next_eval(ws, &mut unit, true);
+            let holds = still_met(ws, &e);
             let rd = next(ws, &e).unwrap();
             let md = brief_md(ws, &rd);
             let date = &str_of(&created(ws, &seal), "time")[..10];
@@ -4553,7 +4319,7 @@ mod tests {
                 "{md}"
             );
             let metrics = window_for(ws, &e, "src/metrics.js");
-            let mut doc = answer(ws, &rd, &other_work, &no_req, json!([]));
+            let mut doc = answer(ws, &rd, &other_work, &holds, json!([]));
             put(ws, &rd, doc.clone());
             let (_, out) = submit(ws, &rd).unwrap();
             assert!(out.to_string().contains("no answer for D1"), "{out}");
@@ -4565,7 +4331,7 @@ mod tests {
                 if t.ends_with("~qs1") {
                     break t;
                 }
-                submit_ok(ws, &t, answer(ws, &t, &other_work, &no_req, json!([])));
+                submit_ok(ws, &t, answer(ws, &t, &other_work, &holds, json!([])));
             };
             let qmd = brief_md(ws, &qs);
             assert!(qmd.contains(&format!("### `w|{metrics}` (allows did_you_want)")), "{qmd}");
@@ -4587,14 +4353,11 @@ mod tests {
                 std::fs::read_to_string(ws.rf_dir().join(format!("evals/{e}/eval.md"))).unwrap();
             assert!(md.contains("goes against your decision of"), "{md}");
             // Answered again: the new decision supersedes the old, which stays.
-            let again = crate::seal::create_with(
+            let again = seal_with(
                 ws,
+                &e,
                 "accepted",
-                Some(&e),
-                None,
-                None,
-                None,
-                Some(&json!({"answers": [{"question": "q1", "answer": "wanted"}]})),
+                Some(json!({"answers": [{"question": "q1", "answer": "wanted"}]})),
             )
             .unwrap();
             let d = &created(ws, &again)["data"]["decisions"][0];
@@ -4613,11 +4376,12 @@ mod tests {
     #[test]
     fn a_decision_not_brought_back_reports_nothing() {
         eval_bench(|ws| {
-            let (_, ask, _) =
+            let (mut unit, ..) =
                 sealed_with(ws, json!({"answers": [{"question": "q1", "answer": "not_wanted"}]}));
-            let e = next_eval(ws, &ask, false);
+            let e = next_eval(ws, &mut unit, false);
+            let holds = still_met(ws, &e);
             while let Ok(t) = next(ws, &e) {
-                let mut doc = answer(ws, &t, &other_work, &no_req, json!([]));
+                let mut doc = answer(ws, &t, &other_work, &holds, json!([]));
                 if t.ends_with("~rd1") {
                     doc["decisions"] = json!([{"id": "D1", "brought_back": "no", "windows": [],
                                                "reason": "Nothing here sends a beacon."}]);
@@ -4629,16 +4393,32 @@ mod tests {
         });
     }
 
-    /// 4.1, 3.1: a question left not sure comes back in the next Eval of its
-    /// unit, and only there.
+    /// A decision asked again because its file changed, and left not sure, is
+    /// asked in the next Eval of its unit too, and only there. (One left not
+    /// sure about a finding comes back as that finding.)
     #[test]
-    fn a_not_sure_question_comes_back_in_the_next_eval_of_its_unit() {
+    fn a_question_left_not_sure_comes_back_in_the_next_eval_of_its_unit() {
         eval_bench(|ws| {
-            let (_, ask, seal) = sealed_with(ws, json!({}));
+            let (mut unit, _, _) =
+                sealed_with(ws, json!({"answers": [{"question": "q1", "answer": "wanted"}]}));
+            unit.messages.push(message("Turn the telemetry off."));
+            works(ws, &mut unit, &[("src/telemetry.js", "export const off = true;\n")]);
+            let e = opened(ws, &unit);
+            let off = window_for(ws, &e, "src/telemetry.js");
+            let met = |id: &str| {
+                json!({"id": id, "vote": "met", "reason": format!("{id} still holds"),
+                       "citations": [{"window": off, "quote": "export const off"}]})
+            };
+            let qs = read_to_questions(ws, &e, &serves, &met).expect("the decision, asked again");
+            submit_ok(ws, &qs, answer(ws, &qs, &serves, &serves, json!([])));
+            assert!(next(ws, &e).is_err());
+            let seal = seal_with(ws, &e, "accepted", None).unwrap();
             let d = str_of(&created(ws, &seal)["data"]["decisions"][0], "id");
             assert!(crate::decisions::standing(ws).is_empty(), "not sure is no standing answer");
-            let e = next_eval(ws, &ask, false);
-            let qs = read_to_questions(ws, &e, &other_work, &no_req).expect("the carried question");
+
+            let e = next_eval(ws, &mut unit, false);
+            let holds = still_met(ws, &e);
+            let qs = read_to_questions(ws, &e, &other_work, &holds).expect("asked once more");
             let md = brief_md(ws, &qs);
             assert!(md.contains(&format!("### `c|{d}` (allows did_you_want)")), "{md}");
             assert!(md.contains("Asked before, and the person was not sure"), "{md}");
@@ -4654,15 +4434,9 @@ mod tests {
             let new = array_of(&rec, "questions").iter().find(|q| q["asked_before"].is_null());
             assert!(new.is_some(), "this Eval's own question is not marked");
             // Another unit's Eval carries nothing.
-            let other = crate::testing::confirm_ask(ws, b"Something else.\n");
-            commit(&ws.root, &[("src/other.js", Some("export const other = () => 2;\n"))], "other");
-            let out =
-                open_eval(ws, Open { ask: Some(&str_of(&other, "ask_id")), ..Open::default() })
-                    .unwrap();
-            let brief = read_json(
-                &ws.rf_dir().join(format!("evals/{}/brief.json", str_of(&out, "eval_id"))),
-            )
-            .unwrap();
+            let mut other = asked(ws, "s2", "Something else.");
+            works(ws, &mut other, &[("src/other.js", "export const other = () => 2;\n")]);
+            let brief = crate::evaluate::load_brief(ws, &review(ws, &other)).unwrap();
             assert_eq!(brief["carried"], json!([]));
         });
     }
@@ -4672,19 +4446,11 @@ mod tests {
     #[test]
     fn a_standing_answer_is_the_persons_words_in_the_next_brief() {
         eval_bench(|ws| {
-            let (_, ask, seal) =
+            let (mut unit, _, seal) =
                 sealed_with(ws, json!({"answers": [{"question": "q1", "answer": "wanted"}]}));
-            let next_ask =
-                crate::testing::confirm_ask_linked(ws, vec![json!({"rel": "follows", "id": ask})]);
-            commit(
-                &ws.root,
-                &[("src/metrics.js", Some("export const report = () => 1;\n"))],
-                "more",
-            );
-            let opened =
-                open_eval(ws, Open { ask: Some(&str_of(&next_ask, "ask_id")), ..Open::default() })
-                    .unwrap();
-            let e = str_of(&opened, "eval_id");
+            unit.messages.push(message("Now carry on with the rest of it."));
+            works(ws, &mut unit, &[("src/metrics.js", "export const report = () => 1;\n")]);
+            let e = review(ws, &unit);
             let q1 = next(ws, &e).unwrap();
             assert!(q1.ends_with("~q1"), "the person's words are read for requirements: {q1}");
             let md = brief_md(ws, &q1);
@@ -4693,17 +4459,18 @@ mod tests {
                 str_of(&seal, "seal_id")
             );
             assert!(md.contains(&said), "{md}");
-            let asked = array_of(&task_of(ws, &q1), "asks")[0]["id"].clone();
+            let thread = array_of(&task_of(ws, &q1), "asks")[0]["id"].clone();
             put(
                 ws,
                 &q1,
-                json!({"requirements": [{"ask": asked, "kind": "local",
+                json!({"requirements": [{"ask": thread, "kind": "local",
                 "text": "Usage is reported.", "quote": "the person wanted: Behaviour number 0 changed."}]}),
             );
             assert_eq!(submit(ws, &q1).unwrap().0, 0, "a quote of the person's decision holds");
         });
         eval_bench(|ws| {
-            let e = bench(ws);
+            let mut unit = bench_unit(ws, SAID);
+            let e = opened(ws, &unit);
             let i = ids(ws, &e);
             let not_met = |id: &str| {
                 if id == S2 {
@@ -4715,32 +4482,18 @@ mod tests {
             let qs = read_to_questions(ws, &e, &serves, &not_met).unwrap();
             submit_ok(ws, &qs, answer(ws, &qs, &serves, &serves, json!([])));
             assert!(next(ws, &e).is_err());
-            crate::seal::create_with(
+            seal_with(
                 ws,
+                &e,
                 "deferred",
-                Some(&e),
-                None,
-                None,
-                None,
-                Some(&json!({"answers": [{"question": "q1", "answer": "drop"}]})),
+                Some(json!({"answers": [{"question": "q1", "answer": "drop"}]})),
             )
             .unwrap();
             // The plan asked for again: its steps are requirements again, but
             // the one dropped.
-            let again = confirm_ask_as(
-                ws,
-                b"Build Phase 1 of plans/plan.md, steps 1 to 2.\n",
-                "native_goal",
-            );
-            commit(
-                &ws.root,
-                &[("src/metrics.js", Some("export const report = () => 1;\n"))],
-                "more",
-            );
-            let opened =
-                open_eval(ws, Open { ask: Some(&str_of(&again, "ask_id")), ..Open::default() })
-                    .unwrap();
-            let ctx = Ctx::load(ws, &str_of(&opened, "eval_id")).unwrap();
+            unit.messages.push(message("Build Phase 1 of plans/plan.md, steps 1 to 2."));
+            works(ws, &mut unit, &[("src/metrics.js", "export const report = () => 1;\n")]);
+            let ctx = Ctx::load(ws, &review(ws, &unit)).unwrap();
             let judged: Vec<String> =
                 ctx.judged_requirements().iter().map(|r| str_of(r, "id")).collect();
             assert!(

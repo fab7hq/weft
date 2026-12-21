@@ -674,181 +674,7 @@ pub fn git_root(dir: &Path) -> Option<PathBuf> {
     PathBuf::from(out.trim()).canonicalize().ok()
 }
 
-fn subject_of(root: &Path) -> Result<(String, String), EvalError> {
-    if !git(root, &["status", "--porcelain"])?.trim().is_empty() {
-        return Ok(("worktree".into(), root.to_string_lossy().to_string()));
-    }
-    Ok(("git_commit".into(), git(root, &["rev-parse", "HEAD"])?.trim().to_string()))
-}
-
 // ---- baselines ---------------------------------------------------------------
-
-/// The Git roots of the paths a text names that exist: `../fab7/products`,
-/// `/abs/repo/file.md`. The workspace's own root is not among them.
-pub fn named_roots(ws: &Workspace, texts: &[&str]) -> Vec<PathBuf> {
-    let own = git_root(&ws.root);
-    let mut out: Vec<PathBuf> = Vec::new();
-    for text in texts {
-        for word in text.split_whitespace() {
-            let token = crate::documents::trim_punct(word);
-            if !token.contains('/') || token.contains("://") {
-                continue;
-            }
-            let p = ws.root.join(token);
-            let dir = if p.is_dir() {
-                p
-            } else if p.exists() {
-                p.parent().map(Path::to_path_buf).unwrap_or(p)
-            } else {
-                continue;
-            };
-            if let Some(root) = git_root(&dir)
-                && Some(&root) != own.as_ref()
-                && !out.contains(&root)
-            {
-                out.push(root);
-            }
-        }
-    }
-    out
-}
-
-/// What an Ask records when it is compiled: the commit each repository is at
-/// (the workspace's own and every one its words name), and whether anything
-/// in it was uncommitted then. The Eval reads each one's change with
-/// `git diff` from that commit, whatever made the change: an edit tool, the
-/// shell, a script or a sub-agent. What was uncommitted at the Ask is in that
-/// diff too; `dirty` lets the Eval say so.
-pub fn baselines(ws: &Workspace, texts: &[&str]) -> (Vec<Value>, Vec<String>) {
-    let base = ws.root.canonicalize().unwrap_or_else(|_| ws.root.clone());
-    let mut roots: Vec<(String, PathBuf)> = Vec::new();
-    if let Some(own) = git_root(&ws.root) {
-        roots.push((".".into(), own));
-    }
-    for root in named_roots(ws, texts) {
-        roots.push((relative(&base, &root), root));
-    }
-    let mut out = Vec::new();
-    let mut limitations = Vec::new();
-    for (name, root) in roots {
-        let Ok(head) = git(&root, &["rev-parse", "--verify", "--quiet", "HEAD"]) else {
-            limitations.push(format!("{name} has no commit yet; its change cannot be read"));
-            continue;
-        };
-        let dirty = git(&root, &["status", "--porcelain"]).is_ok_and(|s| !s.trim().is_empty());
-        out.push(json!({"repo": name, "root": root.to_string_lossy(),
-                        "commit": head.trim(), "dirty": dirty}));
-    }
-    (out, limitations)
-}
-
-/// The repositories besides the workspace's that the open Asks recorded a
-/// baseline for, each read from the first one's, and any named with
-/// `--repo <path>[=<anchor>]`.
-pub fn other_repos(
-    ws: &Workspace,
-    asks: &[Value],
-    named: &[String],
-    first_ask_time: Option<&str>,
-    limitations: &mut Vec<String>,
-) -> Result<Vec<Repo>, EvalError> {
-    let own = git_root(&ws.root);
-    let base = ws.root.canonicalize().unwrap_or_else(|_| ws.root.clone());
-    let mut found: BTreeMap<PathBuf, Repo> = BTreeMap::new();
-    for (a, b) in asks
-        .iter()
-        .flat_map(|a| a["baselines"].as_array().into_iter().flatten().map(move |b| (a, b)))
-    {
-        let root = PathBuf::from(str_of(b, "root"));
-        if str_of(b, "repo") == "." || Some(&root) == own.as_ref() || found.contains_key(&root) {
-            continue;
-        }
-        let name = relative(&base, &root);
-        if b["dirty"] == true {
-            limitations.push(format!(
-                "{name} had uncommitted changes when an Ask named it; they are read as part of the work"
-            ));
-        }
-        found.insert(
-            root.clone(),
-            Repo {
-                name,
-                root,
-                anchor: str_of(b, "commit"),
-                anchor_from: "ask",
-                subject_kind: String::new(),
-                subject_ref: String::new(),
-                since: crate::sessions::parse_time(&str_of(a, "time")),
-            },
-        );
-    }
-    for spec in named {
-        let (path, anchor) = match spec.split_once('=') {
-            Some((p, a)) => (p, Some(a.to_string())),
-            None => (spec.as_str(), None),
-        };
-        let dir = ws.root.join(path);
-        let Some(root) = git_root(&dir) else {
-            return Err(ledger("eval.repo", format!("{path} is not in a Git repository")));
-        };
-        if Some(&root) == own.as_ref() {
-            continue;
-        }
-        let (anchor, from) = match anchor {
-            Some(a) => (a, "explicit"),
-            None => {
-                let before = first_ask_time.map(|t| format!("--before={t}"));
-                let mut args = vec!["rev-list", "-1"];
-                if let Some(b) = before.as_deref() {
-                    args.push(b);
-                }
-                args.push("HEAD");
-                (git(&root, &args)?.trim().to_string(), "first_ask")
-            }
-        };
-        let since = match from {
-            "first_ask" => first_ask_time.and_then(crate::sessions::parse_time),
-            _ => crate::evaluate::commit_time(&root, &anchor),
-        };
-        found.insert(
-            root.clone(),
-            Repo {
-                name: relative(&base, &root),
-                root,
-                since,
-                anchor,
-                anchor_from: from,
-                subject_kind: String::new(),
-                subject_ref: String::new(),
-            },
-        );
-    }
-    let mut out = Vec::new();
-    for (_, mut r) in found {
-        let ok = !r.anchor.is_empty()
-            && git(
-                &r.root,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    "--end-of-options",
-                    &format!("{}^{{commit}}", r.anchor),
-                ],
-            )
-            .is_ok();
-        if !ok {
-            limitations.push(format!(
-                "{}: its anchor {} is not a commit there; it is not read",
-                r.name, r.anchor
-            ));
-            continue;
-        }
-        (r.subject_kind, r.subject_ref) = subject_of(&r.root)?;
-        out.push(r);
-    }
-    Ok(out)
-}
 
 /// Git's built-in function-name drivers, by extension, so a hunk header
 /// names the function, type or section it is in. A repository's own
@@ -1067,7 +893,7 @@ fn generated_paths(root: &Path, paths: &[String]) -> BTreeSet<String> {
 
 // ---- the evidence -----------------------------------------------------------
 
-/// Everything `eval open` prepares: the windows' index and their text.
+/// Everything opening an Eval prepares: the windows' index and their text.
 pub struct Evidence {
     pub windows: Vec<Window>,
     pub repos: Vec<Repo>,
@@ -1222,56 +1048,6 @@ pub(crate) fn blob_bytes(dir: &Path, wanted: &[String]) -> Vec<Option<Vec<u8>>> 
         at += size + 1;
     }
     texts
-}
-
-/// Prepare what the judges read and publish it beside the brief:
-/// `windows.json` (each window's text) and `evidence.json` (the index, the
-/// documents, their obligations, each one's evidence set, and the windows no
-/// obligation claimed). Returns the brief's summary and the refs the opened
-/// event carries.
-#[allow(clippy::too_many_arguments)]
-pub fn prepare(
-    ws: &Workspace,
-    eval_id: &str,
-    asks: &[Value],
-    anchor: &str,
-    kind: &str,
-    reference: &str,
-    since: Option<i64>,
-    named: &[String],
-    limitations: &mut Vec<String>,
-    progress: &dyn Fn(OpenProgress),
-) -> Result<(Value, Value), EvalError> {
-    let mut repos = vec![Repo {
-        name: ".".into(),
-        root: ws.root.clone(),
-        anchor: anchor.into(),
-        anchor_from: "workspace",
-        subject_kind: kind.into(),
-        subject_ref: reference.into(),
-        since,
-    }];
-    let first_time = asks.first().map(|a| str_of(a, "time"));
-    let own_dirty = asks.first().is_some_and(|a| {
-        a["baselines"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|b| b["repo"] == "." && b["dirty"] == true)
-    });
-    if own_dirty {
-        limitations.push(
-            "the workspace had uncommitted changes when the first open Ask was compiled; they are read as part of the work".into(),
-        );
-    }
-    repos.extend(other_repos(ws, asks, named, first_time.as_deref(), limitations)?);
-    // The plans and documents an Ask names are read from its prompt, the
-    // rules left out; its requirements, from what the person asked.
-    let read = |pick: fn(Asked) -> String| -> Vec<(String, String)> {
-        asks.iter().map(|a| (str_of(a, "ask_id"), pick(asked(ws, a)))).collect()
-    };
-    let said = Words { asks, prompts: read(|a| a.prompt), words: read(|a| a.words) };
-    publish_change(ws, eval_id, &repos, &said, limitations, progress)
 }
 
 /// What the change is judged against, each list by the Ask's or the unit's id.
@@ -1577,36 +1353,6 @@ pub fn grep_window(id: &str, text: &str, needle: &str) -> Vec<String> {
     out
 }
 
-/// What an Ask asks, read from its record.
-pub(crate) struct Asked {
-    /// Its prompt up to the rules compiled after it: the words, then what
-    /// they rest on (the plan, a remedy's findings).
-    pub prompt: String,
-    /// The person's words alone, when the prompt starts with them as a
-    /// verbatim compile writes it; otherwise the prompt above.
-    pub words: String,
-}
-
-pub(crate) fn asked(ws: &Workspace, ask: &Value) -> Asked {
-    let read = |key: &str| {
-        std::fs::read_to_string(ws.rf_dir().join(str_of(&ask[key], "path"))).unwrap_or_default()
-    };
-    let full = read("prompt");
-    let rules = "\n\nRules:\n";
-    let cut = |text: &str| text.split(rules).next().unwrap_or_default().to_string();
-    let source = read("source");
-    let said = source.trim_end();
-    match full.strip_prefix(said).filter(|_| !said.is_empty()) {
-        // The rules block is the first after the words: the words may hold
-        // a list of rules of the person's own.
-        Some(after) => Asked { prompt: format!("{said}{}", cut(after)), words: source },
-        None => {
-            let prompt = cut(&full);
-            Asked { words: prompt.clone(), prompt }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1883,24 +1629,18 @@ mod tests {
 #[cfg(test)]
 mod open_tests {
     use super::*;
-    use crate::evaluate::{Open, open_eval};
-    use crate::testing::{commit, confirm_ask, eval_bench, repo, two_asks_and_work};
+    use crate::testing::{a_sessions_work, asked, commit, eval_bench, review, works};
 
-    fn evidence_of(ws: &Workspace, out: &Value) -> Value {
-        let id = str_of(out, "eval_id");
-        serde_json::from_slice(
-            &std::fs::read(ws.rf_dir().join(format!("evals/{id}/evidence.json"))).unwrap(),
-        )
-        .unwrap()
+    fn kept(ws: &Workspace, id: &str, name: &str) -> Value {
+        let path = ws.rf_dir().join(format!("evals/{id}/{name}.json"));
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     }
 
     #[test]
     fn open_publishes_the_windows_and_the_ledger_stays_whole() {
         eval_bench(|ws| {
-            two_asks_and_work(ws);
-            let out = open_eval(ws, Open::default()).unwrap();
-            let id = str_of(&out, "eval_id");
-            let ev = evidence_of(ws, &out);
+            let id = review(ws, &a_sessions_work(ws));
+            let ev = kept(ws, &id, "evidence");
             assert_eq!(ev["repos"][0]["name"], ".");
             let windows = ev["windows"].as_array().unwrap();
             let paths: BTreeSet<&str> =
@@ -1910,240 +1650,32 @@ mod open_tests {
             assert_eq!(test["class"], "test");
             let first = str_of(&windows[0], "id");
             assert!(window_text(ws, &id, &first).unwrap().starts_with("--- "));
-            refused(window_text(ws, &id, "w_nope").unwrap_err(), "eval.window_unknown");
+            let unknown = window_text(ws, &id, "w_nope").unwrap_err().to_string();
+            assert!(unknown.contains("eval.window_unknown"), "{unknown}");
             let hits = grep(ws, &id, "uptime = ()").unwrap();
             assert_eq!(hits.len(), 1, "{hits:?}");
             assert!(hits[0].contains("src/uptime.js:1"), "{hits:?}");
-            let brief: Value = serde_json::from_slice(
-                &std::fs::read(ws.rf_dir().join(format!("evals/{id}/brief.json"))).unwrap(),
-            )
-            .unwrap();
-            assert_eq!(brief["evidence"]["windows"], json!(windows.len()));
-            assert_eq!(
-                store::verify(ws).unwrap(),
-                Vec::<Value>::new(),
-                "every artifact referenced"
-            );
-        });
-    }
-
-    fn refused(e: EvalError, code: &str) {
-        let t = e.to_string();
-        assert!(t.contains(code), "wanted {code}, got {t}");
-    }
-
-    /// RingFrame gathers the change as the Eval opens; the harness that
-    /// opened it is on record, and no agent maps it again.
-    #[test]
-    fn an_eval_opened_by_a_harness_is_gathered_as_it_opens() {
-        eval_bench(|ws| {
-            two_asks_and_work(ws);
-            let out = open_eval(ws, Open { host: Some("codex"), ..Default::default() }).unwrap();
-            let id = str_of(&out, "eval_id");
-            let gathered = store::events(ws)
-                .unwrap()
-                .into_iter()
-                .find(|e| e["type"] == "eval.gathered" && e["id"] == json!(id))
-                .unwrap();
-            assert_eq!(gathered["data"]["host"], "codex");
-            assert_eq!(
-                gathered["data"]["context_map"]["path"],
-                format!("evals/{id}/evidence.json")
-            );
-            assert_eq!(store::verify(ws).unwrap(), Vec::<Value>::new());
-        });
-        eval_bench(|ws| {
-            two_asks_and_work(ws);
-            open_eval(ws, Open::default()).unwrap();
-            assert!(
-                store::events(ws).unwrap().iter().all(|e| e["type"] != "eval.gathered"),
-                "no harness named, nothing claimed"
-            );
+            assert_eq!(kept(ws, &id, "brief")["evidence"]["windows"], json!(windows.len()));
+            let found = store::verify(ws).unwrap();
+            assert_eq!(found, Vec::<Value>::new(), "every artifact referenced");
         });
     }
 
     #[test]
-    fn a_repository_an_ask_names_is_read_from_its_commit_at_the_ask() {
-        eval_bench(|ws| {
-            let other = repo();
-            let before = commit(other.path(), &[("products/x.toml", Some("a = 1\n"))], "base");
-            let named = other.path().join("products/x.toml");
-            let prompt = format!("Change {} and the server.\n", named.display());
-            let ask = confirm_ask(ws, prompt.as_bytes());
-            let baselines = store::events(ws)
-                .unwrap()
-                .into_iter()
-                .find(|e| e["type"] == "ask.compiled" && e["id"] == ask["ask_id"])
-                .unwrap()["data"]["baselines"]
-                .clone();
-            let repos: Vec<&str> =
-                baselines.as_array().unwrap().iter().map(|b| b["repo"].as_str().unwrap()).collect();
-            assert_eq!(repos.len(), 2, "{baselines}");
-            assert_eq!(repos[0], ".");
-            assert_eq!(baselines[1]["commit"], before);
-            assert_eq!(baselines[1]["dirty"], false);
-            // Work made any way at all: a commit, then an edit left on disk.
-            commit(other.path(), &[("products/y.toml", Some("b = 1\n"))], "more");
-            std::fs::write(&named, "a = 2\n").unwrap();
-            commit(
-                &ws.root,
-                &[("src/uptime.js", Some("export const uptime = () => 1;\n"))],
-                "work",
-            );
-            let out = open_eval(ws, Open::default()).unwrap();
-            let ev = evidence_of(ws, &out);
-            let name = str_of(&ev["repos"][1], "name");
-            assert_eq!(ev["repos"][1]["anchor"], json!({"ref": before, "from": "ask"}));
-            let paths: BTreeSet<String> = ev["windows"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|w| w["repo"] == json!(name))
-                .map(|w| str_of(w, "path"))
-                .collect();
-            assert_eq!(
-                paths,
-                [format!("{name}/products/x.toml"), format!("{name}/products/y.toml")].into()
-            );
-            assert_eq!(store::verify(ws).unwrap(), Vec::<Value>::new());
-        });
-    }
-
-    /// A weave's step names its agent's repo by a path relative to the home
-    /// repo, `../other`: its baseline is recorded, and the Eval reads its diff.
-    #[test]
-    fn a_sibling_repository_named_by_a_relative_path_is_recorded_and_read() {
-        eval_bench(|ws| {
-            let parent = ws.root.parent().unwrap();
-            let name = format!("other-{}", std::process::id());
-            let other = parent.join(&name);
-            std::fs::create_dir_all(&other).unwrap();
-            let git = |args: &[&str]| {
-                let ok = std::process::Command::new("git")
-                    .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
-                    .arg(&other)
-                    .args(args)
-                    .status();
-                assert!(ok.unwrap().success(), "git {args:?}");
-            };
-            git(&["init", "-q"]);
-            let before = commit(&other, &[("fill.py", Some("a = 1\n"))], "base");
-            let prompt = format!("Fix the fill checker. Repos: ../{name}\n");
-            let ask = confirm_ask(ws, prompt.as_bytes());
-            let compiled = store::events(ws)
-                .unwrap()
-                .into_iter()
-                .find(|e| e["type"] == "ask.compiled" && e["id"] == ask["ask_id"])
-                .unwrap();
-            let baselines = compiled["data"]["baselines"].as_array().unwrap().clone();
-            assert_eq!(baselines.len(), 2, "{baselines:?}");
-            assert_eq!(
-                (&baselines[1]["repo"], &baselines[1]["commit"]),
-                (&json!(format!("../{name}")), &json!(before))
-            );
-            std::fs::write(other.join("fill.py"), "a = 2\n").unwrap();
-            let out = open_eval(ws, Open::default()).unwrap();
-            let ev = evidence_of(ws, &out);
-            let read: Vec<String> =
-                ev["windows"].as_array().unwrap().iter().map(|w| str_of(w, "path")).collect();
-            assert!(read.iter().any(|p| p.ends_with("fill.py")), "{read:?}");
-            let _ = std::fs::remove_dir_all(&other);
-        });
-    }
-
-    /// The mechanism is `git diff` from the commit each repository was at: what
-    /// was uncommitted then is in the diff, so the Eval says so.
-    #[test]
-    fn uncommitted_work_at_the_ask_is_named_as_a_limitation() {
-        eval_bench(|ws| {
-            let other = repo();
-            commit(other.path(), &[("a.md", Some("one\n"))], "base");
-            std::fs::write(other.path().join("a.md"), "left from before\n").unwrap();
-            std::fs::write(ws.root.join("scratch.txt"), "also before\n").unwrap();
-            let prompt = format!("Tidy {}.\n", other.path().join("a.md").display());
-            confirm_ask(ws, prompt.as_bytes());
-            let out = open_eval(ws, Open::default()).unwrap();
-            let id = str_of(&out, "eval_id");
-            let brief: Value = serde_json::from_slice(
-                &std::fs::read(ws.rf_dir().join(format!("evals/{id}/brief.json"))).unwrap(),
-            )
-            .unwrap();
-            let says = |needle: &str| {
-                brief["limitations"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|l| l.as_str().unwrap().contains(needle))
-            };
-            assert!(says(
-                "the workspace had uncommitted changes when the first open Ask was compiled"
-            ));
-            assert!(says("had uncommitted changes when an Ask named it"));
-        });
-    }
-
-    #[test]
-    fn a_repository_named_with_repo_is_read_from_the_anchor_given() {
-        eval_bench(|ws| {
-            let other = repo();
-            let base = commit(other.path(), &[("a.md", Some("one\n"))], "base");
-            commit(other.path(), &[("a.md", Some("two\n"))], "work");
-            two_asks_and_work(ws);
-            let spec = format!("{}={base}", other.path().display());
-            let out = open_eval(ws, Open { repos: vec![spec], ..Default::default() }).unwrap();
-            let ev = evidence_of(ws, &out);
-            assert_eq!(ev["repos"][1]["anchor"]["from"], "explicit");
-            assert!(
-                ev["windows"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|w| str_of(w, "path").ends_with("/a.md"))
-            );
-        });
-        eval_bench(|ws| {
-            let other = repo();
-            two_asks_and_work(ws);
-            let bad =
-                format!("{}=0000000000000000000000000000000000000000", other.path().display());
-            let out = open_eval(ws, Open { repos: vec![bad], ..Default::default() }).unwrap();
-            let ev = evidence_of(ws, &out);
-            assert_eq!(
-                ev["repos"].as_array().unwrap().len(),
-                1,
-                "a repository with no such anchor is not read"
-            );
-            let id = str_of(&out, "eval_id");
-            let brief: Value = serde_json::from_slice(
-                &std::fs::read(ws.rf_dir().join(format!("evals/{id}/brief.json"))).unwrap(),
-            )
-            .unwrap();
-            assert!(
-                brief["limitations"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|l| { l.as_str().unwrap().contains("is not a commit there") })
-            );
-        });
-    }
-
-    #[test]
-    fn an_ask_that_names_a_plan_part_gets_its_rows_and_their_evidence() {
+    fn a_message_that_names_a_plan_part_gets_its_rows_and_their_evidence() {
         eval_bench(|ws| {
             let plan = "## Phase 1\n\n| # | Step | Done when |\n| --- | --- | --- |\n| 1 | Add `uptime_seconds` to the server. | A test calls `uptime_seconds`. |\n| 2 | Document it. | `docs/notes.md` says so. |\n";
             commit(&ws.root, &[("plans/plan.md", Some(plan))], "plan");
-            confirm_ask(ws, b"Build Phase 1 of plans/plan.md, steps 1 to 2.\n");
-            commit(
-                &ws.root,
+            let mut unit = asked(ws, "s1", "Build Phase 1 of plans/plan.md, steps 1 to 2.");
+            works(
+                ws,
+                &mut unit,
                 &[
-                    ("src/uptime.js", Some("export const uptime_seconds = () => 1;\n")),
-                    ("docs/notes.md", Some("uptime\n")),
+                    ("src/uptime.js", "export const uptime_seconds = () => 1;\n"),
+                    ("docs/notes.md", "uptime\n"),
                 ],
-                "work",
             );
-            let out = open_eval(ws, Open::default()).unwrap();
-            let ev = evidence_of(ws, &out);
+            let ev = kept(ws, &review(ws, &unit), "evidence");
             let ids: Vec<String> =
                 ev["obligations"].as_array().unwrap().iter().map(|o| str_of(o, "id")).collect();
             assert_eq!(ids, ["plans/plan.md#Phase 1/1", "plans/plan.md#Phase 1/2"]);

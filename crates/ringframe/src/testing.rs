@@ -118,11 +118,6 @@ pub fn commit(root: &Path, files: &[(&str, Option<&str>)], message: &str) -> Str
 /// An Ask as releases before 0.9 left one on record, confirmed: its words, its
 /// prompt and its two events. Nothing in RingFrame makes one any more.
 pub fn recorded_ask(ws: &Workspace, id: &str, words: &str, links: &[Value]) {
-    recorded_ask_as(ws, id, words, "native_plan", links);
-}
-
-fn recorded_ask_as(ws: &Workspace, id: &str, words: &str, capability: &str, links: &[Value]) {
-    let task = if capability == "native_plan" { "plan" } else { "implement" };
     let kept = |role: &str, file: &str| {
         crate::store::publish(ws, &format!("asks/{id}/{file}"), words.as_bytes(), role).unwrap()
     };
@@ -134,8 +129,8 @@ fn recorded_ask_as(ws: &Workspace, id: &str, words: &str, capability: &str, link
     };
     let data = json!({
         "title": crate::ask::requested_title(words.as_bytes()),
-        "classification": {"task": [task], "result": "plan", "effects": ["read"]},
-        "selected_capability": capability, "route_explanation": null,
+        "classification": {"task": ["plan"], "result": "plan", "effects": ["read"]},
+        "selected_capability": "native_plan", "route_explanation": null,
         "host": {"name": "claude-code", "version": "2.1.260", "session_ref": "s1",
                  "surface": "weft", "workspace": ws.describe(), "profile_id": "claude-code",
                  "profile_sha256": crate::profiles::sha256("claude-code").unwrap()},
@@ -143,7 +138,6 @@ fn recorded_ask_as(ws: &Workspace, id: &str, words: &str, capability: &str, link
         "prompt": kept("generated_prompt", "prompt.txt"),
         "source_verified": "exact", "limitations": [], "delivery_mode": "native_dispatch",
         "compiler": {"source": "verbatim"}, "base_commit": head(&ws.root),
-        "baselines": crate::evidence::baselines(ws, &[words]).0,
     });
     let confirmation =
         json!({"confirmation": {"by": "person", "via": "weft", "observed_by": "weft"}});
@@ -165,81 +159,6 @@ pub fn files_under(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf,
         }
     }
     out
-}
-
-/// An Ask of these words, on record.
-pub fn confirm_ask(ws: &Workspace, words: &[u8]) -> Value {
-    confirm_ask_as(ws, words, "native_plan")
-}
-
-/// As `confirm_ask`, linked: `follows`, `revises` or `remediates` another.
-pub fn confirm_ask_linked(ws: &Workspace, links: Vec<Value>) -> Value {
-    confirm_ask_with(ws, b"More.\n", "native_plan", links)
-}
-
-/// As `confirm_ask`, routed to `capability`: `native_goal` for work an Eval
-/// judges (a planning Ask gives it no requirement).
-pub fn confirm_ask_as(ws: &Workspace, words: &[u8], capability: &str) -> Value {
-    confirm_ask_with(ws, words, capability, Vec::new())
-}
-
-fn confirm_ask_with(ws: &Workspace, words: &[u8], capability: &str, links: Vec<Value>) -> Value {
-    let id = crate::ids::new_id("ask");
-    recorded_ask_as(ws, &id, std::str::from_utf8(words).unwrap(), capability, &links);
-    json!({"ask_id": id})
-}
-
-/// Base commit → Ask A confirmed → Ask B following it → work commit touching
-/// `src/`, `tests/` and `docs/`: one unit of work.
-pub fn two_asks_and_work(ws: &Workspace) -> (String, String, String) {
-    let a = confirm_ask(ws, b"Fix the login bug.\n");
-    let follows = vec![json!({"rel": "follows", "id": a["ask_id"]})];
-    let b = confirm_ask_with(ws, b"Skip the cache.\n", "native_plan", follows);
-    let sha = commit(
-        &ws.root,
-        &[
-            ("src/uptime.js", Some("export const uptime = () => 1;\n")),
-            ("tests/uptime.test.js", Some("test\n")),
-            ("docs/notes.md", Some("unrelated\n")),
-        ],
-        "work",
-    );
-    (a["ask_id"].as_str().unwrap().to_string(), b["ask_id"].as_str().unwrap().to_string(), sha)
-}
-
-pub struct Opened {
-    pub a: String,
-    pub b: String,
-    /// The work commit. Not every test reads it; the ones about anchors do.
-    #[allow(dead_code)]
-    pub sha: String,
-    pub out: Value,
-}
-
-/// `opened`, with one Ask that asks for something the change does: its
-/// requirement can be met.
-pub fn opened_with_requirement(ws: &Workspace) -> Opened {
-    let a =
-        confirm_ask_as(ws, b"Add the uptime export to src/uptime.js with a test.\n", "native_goal");
-    let b = confirm_ask(ws, b"Skip the cache.\n");
-    let sha = commit(
-        &ws.root,
-        &[
-            ("src/uptime.js", Some("export const uptime = () => 1;\n")),
-            ("tests/uptime.test.js", Some("test('uptime', () => uptime());\n")),
-            ("docs/notes.md", Some("The server reports its uptime.\n")),
-        ],
-        "work",
-    );
-    let out = crate::evaluate::open_eval(ws, crate::evaluate::Open::default()).unwrap();
-    let id = |v: &Value| v["ask_id"].as_str().unwrap().to_string();
-    Opened { a: id(&a), b: id(&b), sha, out }
-}
-
-pub fn opened(ws: &Workspace) -> Opened {
-    let (a, b, sha) = two_asks_and_work(ws);
-    let out = crate::evaluate::open_eval(ws, crate::evaluate::Open::default()).unwrap();
-    Opened { a, b, sha, out }
 }
 
 /// A config home, a repository, and a workspace: what every Eval test needs.
@@ -284,7 +203,7 @@ pub fn task_parts(ws: &Workspace, task_id: &str) -> (Value, String) {
 }
 
 /// The items a task asks about, by kind: units, then requirements.
-fn asked(file: &Value) -> (Vec<String>, Vec<String>) {
+fn items_of(file: &Value) -> (Vec<String>, Vec<String>) {
     let items: Vec<String> = file["items"]
         .as_array()
         .into_iter()
@@ -299,7 +218,7 @@ fn asked(file: &Value) -> (Vec<String>, Vec<String>) {
 
 /// A question reader's answer: each item in a question of its own, of the
 /// first kind it allows, worded plainly; a `what_did_you_mean` quotes the
-/// start of the first Ask.
+/// start of the first message.
 pub fn questions_for(brief: &str) -> Value {
     let words: String = brief
         .split("## The requests\n\n=== ")
@@ -350,7 +269,7 @@ pub fn answer_task_wrong(ws: &Workspace, task_id: &str) {
     } else if file["kind"] == "requirements" {
         listed_requirements(&file)
     } else {
-        let (units, reqs) = asked(&file);
+        let (units, reqs) = items_of(&file);
         let quotable = units.iter().find(|w| quote_in(&brief, w).is_some()).cloned();
         json!({
             "windows": units.iter().map(|id| match quote_in(&brief, id) {
@@ -380,7 +299,7 @@ pub fn answer_task(ws: &Workspace, task_id: &str) {
         listed_requirements(&file)
     } else {
         let all = all_requirements(&brief);
-        let (units, reqs) = asked(&file);
+        let (units, reqs) = items_of(&file);
         let cited =
             all_units(&brief).into_iter().find_map(|w| quote_in(&brief, &w).map(|q| (w, q)));
         // With nothing asked of the change, no unit serves a request.
@@ -431,7 +350,7 @@ fn all_units(brief: &str) -> Vec<String> {
         .collect()
 }
 
-/// A requirements task's answer: one requirement for each Ask it lists,
+/// A requirements task's answer: one requirement for the thread it lists,
 /// quoting the person's words.
 fn listed_requirements(file: &Value) -> Value {
     let asks = file["asks"].as_array().cloned().unwrap_or_default();
@@ -490,13 +409,77 @@ pub fn own(path: &str) -> crate::unit::OwnFile {
     crate::unit::OwnFile { path: path.into(), shared: false }
 }
 
+/// A session that began at the project's commit and was asked `words`.
+pub fn asked(ws: &Workspace, id: &str, words: &str) -> Unit {
+    let mut unit = session(id);
+    unit.start.commit = Some(head(&ws.root));
+    unit.messages = vec![message(words)];
+    unit
+}
+
+/// The unit writes these files and commits them. Returns the commit.
+pub fn works(ws: &Workspace, unit: &mut Unit, files: &[(&str, &str)]) -> String {
+    let changed: Vec<(&str, Option<&str>)> = files.iter().map(|(p, t)| (*p, Some(*t))).collect();
+    unit.files.extend(files.iter().map(|(path, _)| own(path)));
+    commit(&ws.root, &changed, "work")
+}
+
+/// A session asked for something its change does, and the change: `src/`,
+/// `tests/` and `docs/`.
+pub fn a_sessions_work(ws: &Workspace) -> Unit {
+    let mut unit = asked(ws, "s1", "Add the uptime export to src/uptime.js with a test.");
+    unit.replies = vec![reply("Added uptime and its test.")];
+    works(
+        ws,
+        &mut unit,
+        &[
+            ("src/uptime.js", "export const uptime = () => 1;\n"),
+            ("tests/uptime.test.js", "test('uptime', () => uptime());\n"),
+            ("docs/notes.md", "The server reports its uptime.\n"),
+        ],
+    );
+    unit
+}
+
+/// Seal the Eval at its own revision as the person, answering its questions.
+pub fn seal_with(
+    ws: &Workspace,
+    eval_id: &str,
+    disposition: &str,
+    answers: Option<Value>,
+) -> Result<Value, crate::api::Error> {
+    let brief = crate::evaluate::load_brief(ws, eval_id)?;
+    let req = crate::api::ReviewSeal {
+        eval_id,
+        revision: brief["unit"]["revision"].as_str().unwrap_or_default(),
+        disposition,
+        reason: None,
+        note: None,
+        answers,
+        actor_detail: Vec::new(),
+    };
+    Ok(crate::api::review_seal(ws, req)?.receipt)
+}
+
 /// Open an Eval of the unit as the person, or the code it is refused with.
 pub fn try_review(ws: &Workspace, unit: &Unit, request: &str) -> Result<String, String> {
+    try_review_with(ws, unit, request, None, &crate::config::Overrides::default())
+}
+
+/// As `try_review`, with the reader of each role and what the readers must not
+/// do.
+pub fn try_review_with(
+    ws: &Workspace,
+    unit: &Unit,
+    request: &str,
+    agents: Option<Value>,
+    overrides: &crate::config::Overrides,
+) -> Result<String, String> {
     let req = crate::api::ReviewOpen {
         unit,
         request: crate::api::Request::Person(request),
-        agents: None,
-        overrides: &crate::config::Overrides::default(),
+        agents,
+        overrides,
         actor_detail: Vec::new(),
     };
     crate::api::review_open(ws, req, &|_| {}).map(|r| r.eval_id).map_err(|e| e.code().to_string())

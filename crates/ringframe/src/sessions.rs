@@ -152,58 +152,6 @@ pub fn observe_prompt(
     Ok(Some(rec))
 }
 
-/// One observed prompt. `text` is None for a row from before prompts kept
-/// their text: such a prompt is counted, never read.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Prompt {
-    pub host: String,
-    pub session: String,
-    pub time: String,
-    pub sha256: String,
-    pub text: Option<String>,
-}
-
-/// Every session's `prompts.jsonl`, with its host and session, in order.
-fn prompt_files(ws: &Workspace) -> Vec<(String, String, PathBuf)> {
-    let mut paths = Vec::new();
-    let base = ws.rf_dir().join("sessions");
-    for host in std::fs::read_dir(&base).into_iter().flatten().flatten() {
-        for session in std::fs::read_dir(host.path()).into_iter().flatten().flatten() {
-            let p = session.path().join("prompts.jsonl");
-            if p.is_file() {
-                let name = |e: &std::fs::DirEntry| e.file_name().to_string_lossy().to_string();
-                paths.push((name(&host), name(&session), p));
-            }
-        }
-    }
-    paths.sort();
-    paths
-}
-
-/// One row of a `prompts.jsonl`, if it reads.
-fn prompt_of(host: &str, session: &str, line: &str) -> Option<Prompt> {
-    let rec = serde_json::from_str::<Value>(line).ok()?;
-    let field = |k: &str| rec[k].as_str().unwrap_or_default().to_string();
-    Some(Prompt {
-        host: host.to_string(),
-        session: session.to_string(),
-        time: field("time"),
-        sha256: field("sha256"),
-        text: rec["text"].as_str().map(str::to_string),
-    })
-}
-
-/// Every prompt observed in this workspace, session by session, each
-/// session's in the order they were observed.
-pub fn read_prompts(ws: &Workspace) -> Vec<Prompt> {
-    let mut out = Vec::new();
-    for (host, session, path) in prompt_files(ws) {
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        out.extend(text.lines().filter_map(|l| prompt_of(&host, &session, l)));
-    }
-    out
-}
-
 /// Each session's first prompt that says something, titled as an Ask is: its
 /// first line, cut to 72 characters, without a leading command such as
 /// `/goal` or `$weave`. A prompt that is only a command, or kept without its
@@ -238,7 +186,7 @@ impl FirstPrompts {
             let key = (host.clone(), session.clone());
             let title = match self.read.remove(&key) {
                 Some((at, len, title)) if (at, len) == stamp => title,
-                _ => first_prompt(host, session, &path),
+                _ => first_prompt(host, &path),
             };
             if let Some(title) = &title {
                 out.insert(session.clone(), title.clone());
@@ -256,14 +204,17 @@ fn segment(name: &str) -> bool {
 }
 
 /// One `prompts.jsonl`'s first prompt with words, read only up to it.
-fn first_prompt(host: &str, session: &str, path: &Path) -> Option<String> {
+fn first_prompt(host: &str, path: &Path) -> Option<String> {
     use std::io::BufRead;
     let file = std::fs::File::open(path).ok()?;
     let words = std::io::BufReader::new(file)
         .lines()
         .map_while(Result::ok)
-        .filter_map(|l| prompt_of(host, session, &l)?.text)
-        .find_map(|t| words_of(unwrapped(host, &t).unwrap_or(&t)))?;
+        .filter_map(|l| serde_json::from_str::<Value>(&l).ok())
+        .find_map(|row| {
+            let text = row["text"].as_str()?;
+            words_of(unwrapped(host, text).unwrap_or(text))
+        })?;
     Some(crate::ask::requested_title(words.as_bytes()))
 }
 
@@ -345,27 +296,7 @@ mod tests {
                 assert_eq!(rec["host_version"], "2.1.263 (Claude Code)");
                 assert_eq!(prompts(&ws, "claude-code", "s1").lines().count(), n + 1);
             }
-            let read = read_prompts(&ws);
-            assert_eq!(read.len(), 2);
-            assert_eq!(read[0].text.as_deref(), Some("hello there"));
-            assert_eq!((read[0].host.as_str(), read[0].session.as_str()), ("claude-code", "s1"));
-            assert_eq!(read[0].sha256, digest::sha256_bytes(b"hello there"));
             assert!(store::events(&ws).unwrap().is_empty(), "a prompt records no Ask");
-        });
-    }
-
-    #[test]
-    fn an_older_row_without_text_reads_as_counted_only() {
-        crate::testing::with_config_home(|_| {
-            let repo = repo();
-            let ws = ws_for(repo.path());
-            let old =
-                json!({"session_id": "s1", "sha256": "ab", "bytes": 2, "observed_by": "weft"});
-            log(&ws, "codex", "s1", "prompts.jsonl", &old).unwrap();
-            let read = read_prompts(&ws);
-            assert_eq!(read.len(), 1);
-            assert_eq!(read[0].text, None);
-            assert_eq!(read[0].sha256, "ab");
         });
     }
 

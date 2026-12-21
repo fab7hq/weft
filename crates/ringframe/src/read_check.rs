@@ -8,16 +8,14 @@
 //!
 //! The one bar is RingFrame's own reading capacity, the patch limit an
 //! Eval's change is cut at: a folder or file is a finding when its text,
-//! written as a new file's diff, is over that limit (alone it would make a
-//! change large), or, in a work's range, when the range is over the limit
-//! and would not be without it.
+//! written as a new file's diff, is over that limit, so that alone it would
+//! make a change large.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::{BufRead, Read};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::io::Read;
+use std::path::Path;
 
-use crate::evaluate::{self, EvalError, PATCH_LIMIT, git, git_bytes, git_input, str_of};
+use crate::evaluate::{self, EvalError, PATCH_LIMIT, git_bytes, git_input};
 use crate::workspace::Workspace;
 
 /// A line that keeps a finding out of what the readers read.
@@ -35,9 +33,6 @@ pub struct Finding {
     /// `untracked_bulk`, `data_bulk`, `committed_media`, `committed_build`, `large_text` or
     /// `sub_repo`.
     pub kind: &'static str,
-    /// `work`, seen in the range of the work asked about, or `project`,
-    /// seen in the project as it is.
-    pub scope: &'static str,
     /// The folder (with a trailing `/`, and `*` where siblings are taken
     /// together) or file, from the project's root.
     pub path: String,
@@ -46,8 +41,6 @@ pub struct Finding {
     pub files: usize,
     /// The text the readers would read of it, at least.
     pub bytes: u64,
-    /// For a nested repository, its commits since the work began.
-    pub commits: usize,
     /// Its files by extension, the most first.
     pub kinds_of_files: Vec<(String, usize)>,
     /// None when no line can keep it out without hiding something a person
@@ -131,46 +124,19 @@ const WRITTEN: &[&str] = &[
     "proto", "graphql", "gql", "tex", "bib", "nix", "tf", "scss", "sass", "less", "ipynb",
 ];
 
-/// The pathspecs that leave out what `.gitattributes` already marks, so a
-/// range's diff is read without it.
-const UNMARKED: &[&str] = &[
-    ":(exclude,attr:linguist-generated)",
-    ":(exclude,attr:linguist-generated=true)",
-    ":(exclude,attr:linguist-vendored)",
-    ":(exclude,attr:linguist-vendored=true)",
-];
-
-/// The findings for the project at `ws`, and, with `ask`, for the range of
-/// the work that Ask is in. Empty outside Git, or when Git cannot be read.
-pub fn check(ws: &Workspace, ask: Option<&str>) -> Vec<Finding> {
+/// The findings for the project at `ws`. Empty outside Git, or when Git cannot
+/// be read.
+pub fn check(ws: &Workspace) -> Vec<Finding> {
     let Some(project) = Project::read(&ws.root) else { return Vec::new() };
-    let units = project.units();
-    let mut found = Vec::new();
-    let range = ask.and_then(|a| crate::reads::range(ws, a).ok());
-    if let Some(range) = &range {
-        let costs = project.range_costs(&ws.root, range);
-        found.extend(project.findings(&units, &costs, "work"));
-    }
-    let costs: HashMap<String, u64> =
-        project.files.iter().map(|f| (f.path.clone(), f.cost())).collect();
-    for f in project.findings(&units, &costs, "project") {
-        if !found.iter().any(|g: &Finding| g.kind == f.kind && g.path == f.path) {
-            found.push(f);
-        }
-    }
+    let mut found = project.findings(&project.units());
     // A file inside a folder already found is said with its folder.
     let folders: Vec<String> =
         found.iter().filter(|f| f.path.ends_with('/')).map(|f| f.path.clone()).collect();
     found.retain(|f| f.path.ends_with('/') || !folders.iter().any(|d| under(&f.path, d)));
     found.sort_by(|a, b| {
-        (a.scope != "work", a.kind == "sub_repo", std::cmp::Reverse(a.bytes), &a.path).cmp(&(
-            b.scope != "work",
-            b.kind == "sub_repo",
-            std::cmp::Reverse(b.bytes),
-            &b.path,
-        ))
+        (std::cmp::Reverse(a.bytes), &a.path).cmp(&(std::cmp::Reverse(b.bytes), &b.path))
     });
-    found.extend(sub_repos(&ws.root, &project, range.as_ref()));
+    found.extend(sub_repos(&ws.root, &project));
     found
 }
 
@@ -505,47 +471,13 @@ impl Project {
         units
     }
 
-    /// What each file of a work's range adds to what the readers read: a
-    /// tracked file its diff, an untracked one its text as a new file. A
-    /// file the range deletes is in it too: it adds to the range's total.
-    fn range_costs(&self, root: &Path, range: &crate::reads::Range) -> HashMap<String, u64> {
-        let skipped: BTreeSet<&str> =
-            self.files.iter().filter(|f| f.skipped).map(|f| f.path.as_str()).collect();
-        let binary: BTreeSet<&str> =
-            range.tracked.iter().filter(|(_, text)| !text).map(|(p, _)| p.as_str()).collect();
-        let mut costs: HashMap<String, u64> = HashMap::new();
-        for (path, bytes) in diff_bytes_by_file(root, &range.anchor) {
-            if !skipped.contains(path.as_str()) && !binary.contains(path.as_str()) {
-                *costs.entry(path).or_default() += bytes;
-            }
-        }
-        let by_path: HashMap<&str, &File> =
-            self.files.iter().map(|f| (f.path.as_str(), f)).collect();
-        for name in &range.untracked {
-            if let Some(f) = by_path.get(name.as_str()) {
-                *costs.entry(name.clone()).or_default() += f.cost();
-            }
-        }
-        costs
-    }
-
-    /// The units over the bar, given what each file costs the readers in
-    /// this scope.
-    fn findings(
-        &self,
-        units: &[Unit],
-        costs: &HashMap<String, u64>,
-        scope: &'static str,
-    ) -> Vec<Finding> {
+    /// The units over the bar.
+    fn findings(&self, units: &[Unit]) -> Vec<Finding> {
         let limit = PATCH_LIMIT as u64;
         // Per folder and file: its files, its cost, and its kinds of files.
         let mut per: HashMap<&str, (usize, u64, BTreeMap<String, usize>)> = HashMap::new();
         for f in self.files.iter().filter(|f| !f.skipped) {
-            let cost = costs.get(f.path.as_str()).copied();
-            if scope == "work" && cost.is_none() {
-                continue;
-            }
-            let cost = cost.unwrap_or(0);
+            let cost = f.cost();
             for at in folders_of(&f.path).chain([f.path.as_str()]) {
                 let e = per.entry(at).or_default();
                 e.0 += 1;
@@ -565,42 +497,27 @@ impl Project {
                     }
                 }
             }
-            if files > 0 && bytes > 0 {
+            if bytes > limit {
                 measured.push((u, files, bytes, kinds));
             }
         }
         // The largest first, so a folder is said before what is inside it.
         measured.sort_by_key(|m| std::cmp::Reverse(m.2));
 
-        // What the range would still hand the readers, with every line
-        // taken so far.
-        let mut left: u64 = costs.values().sum();
         let mut found: Vec<Finding> = Vec::new();
         let mut taken: Vec<&str> = Vec::new();
         for (u, files, bytes, kinds) in measured {
             if u.members.iter().any(|m| taken.iter().any(|t| under(m, t))) {
                 continue;
             }
-            // Alone it would make a change large; or, in a work, the change
-            // is large and with this line it would not be.
-            let alone = bytes > limit;
-            let tips = scope == "work" && u.line.is_some() && left > limit && left - bytes <= limit;
-            if !alone && !tips {
-                continue;
-            }
             taken.extend(u.members.iter().map(String::as_str));
-            if u.line.is_some() {
-                left = left.saturating_sub(bytes);
-            }
             let mut kinds: Vec<(String, usize)> = kinds.into_iter().collect();
             kinds.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             found.push(Finding {
                 kind: u.kind,
-                scope,
                 path: u.path.clone(),
                 files,
                 bytes,
-                commits: 0,
                 kinds_of_files: kinds,
                 fix: u.line.clone(),
             });
@@ -609,24 +526,13 @@ impl Project {
     }
 }
 
-/// The nested repositories with changes the range cannot see: uncommitted
-/// files, and, for a work, commits since it began. One the work's Asks named
-/// is read by its Eval, and is not said.
-fn sub_repos(root: &Path, project: &Project, range: Option<&crate::reads::Range>) -> Vec<Finding> {
-    let seen: BTreeSet<PathBuf> = range
-        .into_iter()
-        .flat_map(|r| &r.asks)
-        .flat_map(|a| a["baselines"].as_array().into_iter().flatten())
-        .map(|b| str_of(b, "root"))
-        .filter_map(|r| PathBuf::from(r).canonicalize().ok())
-        .collect();
-    let began = range.and_then(|r| r.began);
-    let scope = if range.is_some() { "work" } else { "project" };
+/// The nested repositories with uncommitted changes, which the project's own
+/// listings do not see.
+fn sub_repos(root: &Path, project: &Project) -> Vec<Finding> {
     let mut found: Vec<Finding> = std::thread::scope(|s| {
         let handles: Vec<_> = project
             .nested
             .iter()
-            .filter(|d| root.join(d).canonicalize().is_ok_and(|c| !seen.contains(&c)))
             .map(|d| {
                 s.spawn(move || {
                     let dir = root.join(d);
@@ -637,16 +543,7 @@ fn sub_repos(root: &Path, project: &Project, range: Option<&crate::reads::Range>
                     )
                     .ok()?;
                     let changed = changed_paths(&String::from_utf8_lossy(&status));
-                    let commits = began.map_or(0, |ms| {
-                        git(
-                            &dir,
-                            &["rev-list", "--count", &format!("--since=@{}", ms / 1000), "HEAD"],
-                        )
-                        .ok()
-                        .and_then(|n| n.trim().parse().ok())
-                        .unwrap_or(0)
-                    });
-                    if changed.is_empty() && commits == 0 {
+                    if changed.is_empty() {
                         return None;
                     }
                     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
@@ -657,11 +554,9 @@ fn sub_repos(root: &Path, project: &Project, range: Option<&crate::reads::Range>
                     kinds.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                     Some(Finding {
                         kind: "sub_repo",
-                        scope,
                         path: d.clone(),
                         files: changed.len(),
                         bytes: 0,
-                        commits,
                         kinds_of_files: kinds,
                         fix: None,
                     })
@@ -706,53 +601,6 @@ fn attributes<'a>(root: &Path, paths: &[&'a str]) -> HashMap<&'a str, Attrs> {
             _ => {}
         }
     }
-    out
-}
-
-/// The bytes each file adds to the range's diff from `anchor`, what
-/// `.gitattributes` marks left out, read in one pass.
-fn diff_bytes_by_file(root: &Path, anchor: &str) -> Vec<(String, u64)> {
-    let mut args = vec![
-        "-c",
-        "core.quotePath=false",
-        "diff",
-        "--no-color",
-        "--no-ext-diff",
-        "--relative",
-        anchor,
-        "--",
-        ".",
-    ];
-    args.extend(UNMARKED);
-    let Ok(mut child) = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(&args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return Vec::new();
-    };
-    let mut lines = std::io::BufReader::new(child.stdout.take().expect("piped"));
-    let mut out: Vec<(String, u64)> = Vec::new();
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        match lines.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        if let Some(header) = line.strip_prefix(b"diff --git ") {
-            let header = String::from_utf8_lossy(header);
-            let path = header.trim_end().rsplit_once(" b/").map_or("", |(_, p)| p);
-            out.push((path.to_string(), 0));
-        }
-        if let Some(last) = out.last_mut() {
-            last.1 += line.len() as u64;
-        }
-    }
-    let _ = child.wait();
     out
 }
 
@@ -854,6 +702,7 @@ fn marked_line(dir: &str) -> Option<Fix> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::evaluate::git;
     use crate::testing::{commit, repo, run, ws_for};
 
     /// About `bytes` of text in lines, as data or code would be.
@@ -915,7 +764,7 @@ mod tests {
             ],
         );
         std::fs::write(r.path().join("notes.md"), "a note\n").unwrap();
-        assert_eq!(check(&ws, None), []);
+        assert_eq!(check(&ws), []);
     }
 
     /// Code, prose and configuration a person wrote get no line, however
@@ -932,7 +781,7 @@ mod tests {
         files.push(("docs/big.md".into(), text(PATCH_LIMIT + 1)));
         commit_all(r.path(), &files);
         write_all(r.path(), &many("new/src/", "rs", 30, OVER));
-        let found = check(&ws, None);
+        let found = check(&ws);
         assert_eq!(lines(&found), [], "{found:#?}");
         // The two large files and the untracked code are said, with no line.
         let mut said = kinds(&found);
@@ -953,7 +802,7 @@ mod tests {
         let ws = ws_for(r.path());
         commit_all(r.path(), &[("src/main.rs".into(), "fn main() {}\n".into())]);
         write_all(r.path(), &many("runs/a/", "log", 30, OVER));
-        let found = check(&ws, None);
+        let found = check(&ws);
         assert_eq!(kinds(&found), [("untracked_bulk", "runs/")]);
         assert_eq!(found[0].files, 30);
         assert!(found[0].bytes > PATCH_LIMIT as u64);
@@ -962,7 +811,7 @@ mod tests {
         assert_eq!((fix.file.as_str(), fix.line.as_str()), (".gitignore", "/runs/"));
         apply(&ws, &fix).unwrap();
         assert!(git(r.path(), &["check-ignore", "runs/a/0.log"]).is_ok());
-        assert_eq!(check(&ws, None), [], "ignored, it is not said again");
+        assert_eq!(check(&ws), [], "ignored, it is not said again");
     }
 
     #[test]
@@ -973,14 +822,14 @@ mod tests {
         files.push(("data/set/.gitkeep".into(), String::new()));
         files.push(("src/main.rs".into(), "fn main() {}\n".into()));
         commit_all(r.path(), &files);
-        let found = check(&ws, None);
+        let found = check(&ws);
         assert_eq!(kinds(&found), [("data_bulk", "data/")], "{found:#?}");
         let fix = found[0].fix.clone().unwrap();
         assert_eq!(fix.line, "data/** linguist-generated=true");
         apply(&ws, &fix).unwrap();
         assert_eq!(attr(r.path(), "data/set/0.jsonl"), "true");
         assert_eq!(attr(r.path(), "src/main.rs"), "unspecified");
-        assert_eq!(check(&ws, None), [], "marked, it is not said again");
+        assert_eq!(check(&ws), [], "marked, it is not said again");
     }
 
     /// Folders alike but for one name are taken together when every folder
@@ -994,7 +843,7 @@ mod tests {
         files.push(("papers/a/main.md".into(), "# A\n".into()));
         files.push(("papers/b/main.md".into(), "# B\n".into()));
         commit_all(r.path(), &files);
-        let found = check(&ws, None);
+        let found = check(&ws);
         assert_eq!(
             lines(&found),
             [(".gitattributes", "papers/*/evidence/** linguist-generated=true")]
@@ -1002,7 +851,7 @@ mod tests {
         assert_eq!(found[0].files, 30);
 
         commit_all(r.path(), &[("papers/c/evidence/notes.md".into(), "why\n".into())]);
-        let found = check(&ws, None);
+        let found = check(&ws);
         assert_eq!(found, [], "neither half is over the limit alone: {found:#?}");
     }
 
@@ -1014,7 +863,7 @@ mod tests {
         files.push(("web/dist/index.html".into(), "<html></html>\n".into()));
         files.push(("web/src/main.ts".into(), "export {}\n".into()));
         commit_all(r.path(), &files);
-        let found = check(&ws, None);
+        let found = check(&ws);
         assert_eq!(kinds(&found), [("committed_build", "web/dist/")]);
         assert_eq!(lines(&found), [(".gitattributes", "web/dist/** linguist-generated=true")]);
 
@@ -1022,7 +871,7 @@ mod tests {
         let r = repo();
         let ws = ws_for(r.path());
         commit_all(r.path(), &many("icons/", "svg", 30, OVER));
-        let found = check(&ws, None);
+        let found = check(&ws);
         assert_eq!(kinds(&found), [("committed_media", "icons/")]);
         assert_eq!(lines(&found), [(".gitattributes", "icons/** linguist-generated=true")]);
     }
@@ -1039,12 +888,12 @@ mod tests {
                 ("data/small.json".into(), text(1000)),
             ],
         );
-        let found = check(&ws, None);
+        let found = check(&ws);
         assert_eq!(kinds(&found), [("large_text", "data/big.csv")]);
         assert_eq!(lines(&found), [(".gitattributes", "data/big.csv linguist-generated=true")]);
         apply(&ws, found[0].fix.as_ref().unwrap()).unwrap();
         assert_eq!(attr(r.path(), "data/small.json"), "unspecified");
-        assert_eq!(check(&ws, None), []);
+        assert_eq!(check(&ws), []);
     }
 
     #[test]
@@ -1057,7 +906,7 @@ mod tests {
         files.push(("img/big.bin".into(), "\0".repeat(2 * PATCH_LIMIT)));
         commit_all(r.path(), &files);
         write_all(r.path(), &many("out/", "log", 30, OVER));
-        assert_eq!(check(&ws, None), [], "ignored, marked, or not text");
+        assert_eq!(check(&ws), [], "ignored, marked, or not text");
     }
 
     #[test]
@@ -1089,57 +938,9 @@ mod tests {
         std::fs::write(r.path().join("inner/a.rs"), "fn a() { 1; }\n").unwrap();
         std::fs::write(r.path().join("inner/b.ts"), "export {}\n").unwrap();
         std::fs::write(r.path().join("quiet/c.md"), "c\n").unwrap();
-        let found = check(&ws, None);
+        let found = check(&ws);
         assert_eq!(kinds(&found), [("sub_repo", "inner/"), ("sub_repo", "quiet/")]);
-        assert_eq!((found[0].files, found[0].commits, found[0].fix.clone()), (2, 0, None));
-    }
-
-    /// In a work's range, a folder is said when the range is large and
-    /// would not be without it, though the folder alone is not over the
-    /// limit; a nested repository with commits since the work began is
-    /// said, unless an Ask of the work named it.
-    #[test]
-    fn a_works_range_is_checked_too() {
-        crate::testing::eval_bench(|ws| {
-            let (a, _, _) = crate::testing::two_asks_and_work(ws);
-            let mut files = many("fixtures/", "json", 20, PATCH_LIMIT / 40);
-            files.extend(many("src/", "rs", 20, PATCH_LIMIT / 40));
-            commit_all(&ws.root, &files);
-            assert_eq!(check(ws, None), [], "the project alone is under the bar");
-            let found = check(ws, Some(&a));
-            assert_eq!(kinds(&found), [("data_bulk", "fixtures/")], "{found:#?}");
-            assert_eq!(found[0].scope, "work");
-            assert_eq!(lines(&found), [(".gitattributes", "fixtures/** linguist-generated=true")]);
-
-            let dir = ws.root.join("lib");
-            let d = dir.to_string_lossy().to_string();
-            run(&["git", "init", "-q", &d]);
-            std::fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
-            run(&["git", "-C", &d, "add", "-A"]);
-            run(&[
-                "git",
-                "-C",
-                &d,
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-qm",
-                "a",
-            ]);
-            let found = check(ws, Some(&a));
-            let nested: Vec<&Finding> = found.iter().filter(|f| f.kind == "sub_repo").collect();
-            assert_eq!(nested.len(), 1, "{found:#?}");
-            assert_eq!(
-                (nested[0].path.as_str(), nested[0].commits, nested[0].files),
-                ("lib/", 1, 0)
-            );
-            assert!(
-                check(ws, None).iter().all(|f| f.kind != "sub_repo"),
-                "clean, it has no change"
-            );
-        });
+        assert_eq!((found[0].files, found[0].fix.clone()), (2, None));
     }
 
     #[test]

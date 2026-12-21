@@ -1,7 +1,6 @@
 //! Reviews of a unit of work: an Eval of one session or one team item, and
 //! the Seal on it. Each is bound to the unit's id and its revision, so two
-//! units' Evals never touch one another. The Eval's tasks, citations and
-//! report are the ones an Ask's Eval has.
+//! units' Evals never touch one another.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -12,7 +11,7 @@ use crate::evaluate::{
     EvalError, OpenProgress, OpenStep, UNIT_BRIEF_SCHEMA, array_of, event, ledger, need, str_of,
 };
 use crate::evidence::{KEPT, Repo, Words};
-use crate::seal::{self as seals, SealError};
+use crate::seal as seals;
 use crate::unit::{self, Last, Unit};
 use crate::workspace::Workspace;
 use crate::{
@@ -342,8 +341,7 @@ fn prepare(
     let (evidence, refs) =
         evidence::publish_change(ws, eval_id, &repos, &asked, &mut limitations, progress)?;
     let view = evaluate::change_view(ws, eval_id);
-    let known =
-        evaluate::known(ws, eval_id, &view, &[], &BTreeSet::from([key.clone()]), &mut limitations);
+    let known = evaluate::known(ws, eval_id, &view, &key, &mut limitations);
     // One left not sure about a finding comes back as that finding.
     let of_a_finding = |d: &Value| {
         ["windows", "requirements", "findings"].iter().any(|items| !array_of(d, items).is_empty())
@@ -545,7 +543,7 @@ pub(crate) fn cancel(
     store::locked(ws, || {
         let so_far = Ledger::read(ws)?;
         so_far.at(eval_id, revision)?;
-        evaluate::known_version(&evaluate::load_brief(ws, eval_id)?)?;
+        evaluate::writable(&evaluate::load_brief(ws, eval_id)?)?;
         need(
             !so_far.has("eval.completed", eval_id),
             "eval.completed",
@@ -565,7 +563,7 @@ pub(crate) struct Choice<'a> {
     pub disposition: &'a str,
     pub reason: Option<&'a str>,
     pub note: Option<&'a str>,
-    /// As [`seals::create_with`]'s.
+    /// `{"answers": [{question, answer, words, ms}]}`.
     pub answers: Option<Value>,
     pub actor: Value,
 }
@@ -581,13 +579,13 @@ impl Choice<'_> {
 /// Seal the unit's last completed Eval, at the revision it read. The same
 /// choice sent again returns its receipt; another is refused, since a new
 /// decision takes a new Eval.
-pub(crate) fn seal(ws: &Workspace, choice: &Choice) -> Result<Value, SealError> {
+pub(crate) fn seal(ws: &Workspace, choice: &Choice) -> Result<Value, EvalError> {
     seals::check_choice(choice.disposition, choice.reason)?;
     need(seals::is_the_person(&choice.actor), "seal.not_a_person", "only a person seals")?;
     store::locked(ws, || seal_locked(ws, choice))
 }
 
-fn seal_locked(ws: &Workspace, choice: &Choice) -> Result<Value, SealError> {
+fn seal_locked(ws: &Workspace, choice: &Choice) -> Result<Value, EvalError> {
     let eval_id = choice.eval_id;
     let so_far = Ledger::read(ws)?;
     let opened = so_far.at(eval_id, choice.revision)?;
@@ -599,7 +597,7 @@ fn seal_locked(ws: &Workspace, choice: &Choice) -> Result<Value, SealError> {
         )?;
         let path = ws.rf_dir().join(str_of(&sealed["data"]["artifact"], "path"));
         return serde_json::from_slice(&std::fs::read(path)?)
-            .map_err(|e| seals::ledger("seal.receipt_missing", e.to_string()));
+            .map_err(|e| ledger("seal.receipt_missing", e.to_string()));
     }
     need(
         so_far.has("eval.completed", eval_id) && !so_far.has("eval.voided", eval_id),
@@ -613,14 +611,14 @@ fn seal_locked(ws: &Workspace, choice: &Choice) -> Result<Value, SealError> {
         format!("{eval_id} is not the last completed Eval of {}", str_of(basis, "unit")),
     )?;
     let brief = evaluate::load_brief(ws, eval_id)?;
-    evaluate::known_version(&brief)?;
+    evaluate::writable(&brief)?;
     let record = evaluate::load_record(ws, eval_id)?
         .ok_or_else(|| ledger("seal.eval_missing", format!("{eval_id} has no record")))?;
 
     let seal_id = ids::new_id("sel");
     let answers = choice.answers.clone().unwrap_or_default();
-    let decided = decisions::for_seal(&record, &answers, &seal_id)
-        .map_err(|e| seals::ledger("seal.answers", e))?;
+    let decided =
+        decisions::for_seal(&record, &answers, &seal_id).map_err(|e| ledger("seal.answers", e))?;
     let changed = unit::changed_since(ws, &brief["unit"]);
     let mut limitations = seals::limitations();
     if !changed.is_empty() {

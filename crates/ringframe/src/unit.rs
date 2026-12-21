@@ -19,7 +19,7 @@ const KEEP_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The refusal when no unit is named: its code, and what to do.
 pub(crate) const NO_UNIT: (&str, &str) =
-    ("eval.no_unit", "an Eval checks one unit of work: name a session, a team's item or an Ask");
+    ("eval.no_unit", "an Eval checks one unit of work: name a session or a team's item");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {

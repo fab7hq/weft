@@ -116,7 +116,7 @@ pub fn on(stage: Stage, model: Option<&str>, effort: Option<&str>) -> Stage {
     Stage { roles: DEBATE_ROLES.map(role).into(), hosts: Vec::new(), ..stage }
 }
 
-/// The roles as `ringframe eval open --agents` takes them, when any is set.
+/// The roles as RingFrame takes them, when any is set.
 pub fn agents(stage: &Stage) -> Option<Value> {
     let mut out = Map::new();
     for (role, model, effort) in &stage.roles {

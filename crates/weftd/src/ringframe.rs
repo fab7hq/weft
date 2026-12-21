@@ -157,7 +157,6 @@ fn workspace(project: &Path) -> Result<api::Workspace, Error> {
 fn refused(e: api::Error) -> Error {
     let message = match &e {
         api::Error::Refused { detail, .. } => detail.clone(),
-        api::Error::SealRefused(codes) => codes.join(", "),
         other => other.to_string(),
     };
     Error::Refused { code: REFUSED_BY_A_RULE, message }
@@ -197,11 +196,11 @@ pub fn read_check(project: &Path) -> Vec<weft_core::skip::Finding> {
         path: f.path,
         files: f.files,
         bytes: f.bytes,
-        commits: f.commits,
+        commits: 0,
         kinds_of_files: f.kinds_of_files,
         fix: f.fix.map(|x| weft_core::skip::Fix { file: x.file, line: x.line }),
     };
-    api::read_check(&ws, None).into_iter().map(finding).collect()
+    api::read_check(&ws).into_iter().map(finding).collect()
 }
 
 /// Write a finding's line into its file at the project's root, once.

@@ -1,7 +1,7 @@
 //! The checks an Eval's Asks name, run once by RingFrame.
 //!
 //! A check is a command an Ask, or a step of a plan part it names, states
-//! verbatim in backticks: "`cargo test -p app-core` passes". `eval open`
+//! verbatim in backticks: "`cargo test -p app-core` passes". Opening an Eval
 //! starts them in the background and returns: a check can take minutes, and
 //! the Eval is advice that must not wait on one. Each result is a fact the
 //! judges may cite once it is in, and a compiler or linter warning on a line
@@ -123,7 +123,7 @@ pub fn start(ws: &Workspace, eval_id: &str, commands: &[String]) -> Result<(), E
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // Its own process group: the shell that ran `eval open` may be
+        // Its own process group: the process that opened the Eval may be
         // stopped with its children once it returns.
         cmd.process_group(0);
     }

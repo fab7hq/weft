@@ -83,13 +83,17 @@ fn size(path: &Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
-/// The first reading task of an Eval: the bytes of the brief its reader is
-/// handed.
+/// The reading task of an Eval: the bytes of the brief its reader is handed.
 fn read_brief(ws: &Workspace, eval: &str) -> u64 {
-    let got = crate::tasks::take(ws, eval, None).unwrap();
-    let task = got["task"]["task_id"].as_str().expect("a task").to_string();
-    let dir = ws.rf_dir().join("tmp").join(format!("eval-{eval}")).join("tasks");
-    size(&dir.join(format!("{task}.brief.md")))
+    loop {
+        let got = crate::tasks::take(ws, eval, None).unwrap();
+        let task = got["task"]["task_id"].as_str().expect("a task").to_string();
+        if got["task"]["kind"] == "read" {
+            return size(Path::new(got["task"]["brief"].as_str().unwrap()));
+        }
+        answer_task(ws, &task);
+        crate::tasks::submit(ws, &task).unwrap();
+    }
 }
 
 struct Product {
@@ -138,55 +142,14 @@ fn measure(files: usize, repos: usize, decisions: usize) {
             .count();
         let view = size(&ws.rf_dir().join("knowledge/view.json"));
         // An Eval of a one-file change.
-        let ask = confirm_ask(ws, b"Change f1.\n");
-        commit(&ws.root, &[(&file(1), Some("// f1 changed\n"))], "work");
-        let ask = ask["ask_id"].as_str().unwrap().to_string();
-        let open = crate::evaluate::Open { ask: Some(&ask), ..Default::default() };
-        let (out, eval_open) = ms(|| crate::evaluate::open_eval(ws, open).unwrap());
-        let eval = out["eval_id"].as_str().unwrap();
-        let brief = read_brief(ws, eval);
+        let mut unit = asked(ws, "s1", "Change f1 as it says.");
+        works(ws, &mut unit, &[(&file(1), "// f1 changed\n")]);
+        let (eval, eval_open) = ms(|| review(ws, &unit));
+        let brief = read_brief(ws, &eval);
         eprintln!(
             "files {files:>6} repos {repos} decisions {decisions:>5} | setup {setup:>6} ms | rebuild {rebuild:>5} ms, \
              refresh unchanged {unchanged:>4} ms, after a change {changed:>5} ms, view {view:>8} B | \
              decisions list {show:>6} ms ({stale} stale) | eval open {eval_open:>6} ms, reader brief {brief:>6} B"
-        );
-    });
-}
-
-/// A unit evaluated after four more were committed, against the Eval of the
-/// whole sequence.
-fn unit_and_sequence(files: usize, decisions: usize) {
-    with_config_home(|_| {
-        let p = product(files, 1, decisions);
-        let ws = &p.ws;
-        let mut asks = Vec::new();
-        for u in 0..5 {
-            let ask = confirm_ask(ws, format!("Change unit {u}.\n").as_bytes());
-            asks.push(ask["ask_id"].as_str().unwrap().to_string());
-            let changed: Vec<(String, Option<&str>)> =
-                (0..3).map(|k| (file(100 * u + k), Some("// changed\n"))).collect();
-            let borrowed: Vec<(&str, Option<&str>)> =
-                changed.iter().map(|(f, b)| (f.as_str(), *b)).collect();
-            commit(&ws.root, &borrowed, &format!("unit {u}"));
-        }
-        let changes = |eval: &str| -> usize {
-            let doc: Value = serde_json::from_slice(
-                &std::fs::read(ws.rf_dir().join("evals").join(eval).join("changes.json")).unwrap(),
-            )
-            .unwrap();
-            doc["units"].as_array().map(Vec::len).unwrap_or(0)
-        };
-        let open = crate::evaluate::Open { ask: Some(&asks[0]), ..Default::default() };
-        let (out, unit_ms) = ms(|| crate::evaluate::open_eval(ws, open).unwrap());
-        let unit = out["eval_id"].as_str().unwrap().to_string();
-        let (unit_files, unit_brief) = (changes(&unit), read_brief(ws, &unit));
-        crate::evaluate::void_eval(ws, &unit, "measured", None).unwrap();
-        let (out, all_ms) = ms(|| crate::evaluate::open_eval(ws, Default::default()).unwrap());
-        let all = out["eval_id"].as_str().unwrap().to_string();
-        let (all_files, all_brief) = (changes(&all), read_brief(ws, &all));
-        eprintln!(
-            "files {files:>6} decisions {decisions:>5} | first of five units: {unit_files} files, open {unit_ms} ms, \
-             brief {unit_brief} B | the sequence: {all_files} files, open {all_ms} ms, brief {all_brief} B"
         );
     });
 }
@@ -213,10 +176,4 @@ fn scale_repositories() {
     for repos in [1, 3] {
         measure(30_000, repos, 1_000);
     }
-}
-
-#[test]
-#[ignore = "a measurement, run by hand"]
-fn scale_unit_against_sequence() {
-    unit_and_sequence(10_000, 1_000);
 }

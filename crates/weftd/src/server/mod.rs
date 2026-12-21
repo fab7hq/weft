@@ -752,8 +752,8 @@ fn workspace_gap(root: &Path) -> Option<String> {
     }
 }
 
-/// RingFrame's steps of a Seal or a receipt check, on its job: checking,
-/// the worktree's files read, writing.
+/// RingFrame's steps of a receipt check, on its job: checking, the worktree's
+/// files read.
 fn seal_told(job: &jobs::Handle, p: ringframe::api::SealProgress) {
     use ringframe::api::SealStep;
     match p.step {
@@ -762,7 +762,6 @@ fn seal_told(job: &jobs::Handle, p: ringframe::api::SealProgress) {
             job.now(1);
             job.count(p.done as u64, Some(p.total as u64));
         }
-        SealStep::Writing => job.now(2),
     }
 }
 

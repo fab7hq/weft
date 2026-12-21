@@ -1791,14 +1791,13 @@ mod tests {
 
     #[test]
     fn a_second_eval_marks_what_it_already_judged_and_what_changed_again() {
-        use crate::evaluate::{Open, open_eval};
-        use crate::testing::{confirm_ask_as, eval_bench};
+        use crate::testing::{asked, eval_bench, review, works};
         let plan = "## Phase 1\n\n| # | Step | Done when |\n| --- | --- | --- |\n\
                     | 1 | Add `uptime_seconds` to the server. | A test calls `uptime_seconds`. |\n\
                     | 2 | Add `notes_line` for the notes. | `notes_line` returns a line. |\n";
         eval_bench(|ws| {
             commit(&ws.root, &[("plans/plan.md", Some(plan))], "plan");
-            confirm_ask_as(ws, b"Build Phase 1 of plans/plan.md, steps 1 to 2.\n", "native_goal");
+            let mut unit = asked(ws, "s1", "Build Phase 1 of plans/plan.md, steps 1 to 2.");
             let uptime =
                 "pub fn uptime_seconds() -> u64 {\n    let started = 1;\n    started * 60\n}\n";
             let notes = "pub fn notes_line() -> String {\n    let line = \"up\";\n    line.to_string()\n}\n";
@@ -1813,23 +1812,23 @@ mod tests {
                 .collect();
             files.push(("src/uptime.rs".into(), uptime.into()));
             files.push(("src/notes.rs".into(), notes.into()));
-            let refs: Vec<(&str, Option<&str>)> =
-                files.iter().map(|(p, t)| (p.as_str(), Some(t.as_str()))).collect();
-            commit(&ws.root, &refs, "work");
-            let first = open_eval(ws, Open::default()).unwrap();
+            let refs: Vec<(&str, &str)> =
+                files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+            works(ws, &mut unit, &refs);
+            let first = review(ws, &unit);
+            crate::evaluate::void_eval(ws, &first, "not now", None).unwrap();
             commit(
                 &ws.root,
                 &[("src/uptime.rs", Some(&uptime.replace("started * 60", "started * 3600")))],
                 "more",
             );
-            let second = open_eval(ws, Open::default()).unwrap();
-            let e = second["eval_id"].as_str().unwrap();
+            let e = review(ws, &unit);
             let doc: Value = serde_json::from_slice(
                 &std::fs::read(ws.rf_dir().join(format!("evals/{e}/changes.json"))).unwrap(),
             )
             .unwrap();
             let r = &doc["reuse"];
-            assert_eq!(r["previous"], first["eval_id"], "{r}");
+            assert_eq!(r["previous"], first.as_str(), "{r}");
             let has = |k: &str, prefix: &str| {
                 r[k].as_array().unwrap().iter().any(|v| v.as_str().unwrap().starts_with(prefix))
             };

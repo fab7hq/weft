@@ -1,6 +1,6 @@
 use super::*;
 use crate::testing::{
-    change_of, commit, eval_bench, head, message, own, reply, review, session, settled, tmp_dir,
+    asked, change_of, commit, eval_bench, message, own, reply, review, session, settled, tmp_dir,
     try_review, ws_for,
 };
 use crate::unit::{Kind, StartFile};
@@ -9,14 +9,6 @@ fn write(ws: &Workspace, path: &str, text: &str) {
     let path = ws.root.join(path);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
-}
-
-/// A session that began at the project's commit, and was asked `words`.
-fn session_here(ws: &Workspace, id: &str, words: &str) -> Unit {
-    let mut unit = session(id);
-    unit.start.commit = Some(head(&ws.root));
-    unit.messages = vec![message(words)];
-    unit
 }
 
 fn files_of(ws: &Workspace, eval_id: &str) -> Vec<String> {
@@ -36,7 +28,7 @@ fn cancel(ws: &Workspace, eval_id: &str) {
 #[test]
 fn only_a_completed_eval_moves_the_start() {
     eval_bench(|ws| {
-        let mut unit = session_here(ws, "s1", "Write one.txt and two.txt.");
+        let mut unit = asked(ws, "s1", "Write one.txt and two.txt.");
         commit(&ws.root, &[("one.txt", Some("one\n"))], "one");
         unit.files = vec![own("one.txt")];
         let stopped = review(ws, &unit);
@@ -63,7 +55,7 @@ fn only_a_completed_eval_moves_the_start() {
 #[test]
 fn uncommitted_work_an_eval_read_is_not_read_again_as_new() {
     eval_bench(|ws| {
-        let mut unit = session_here(ws, "s1", "Write notes.txt, a line at a time.");
+        let mut unit = asked(ws, "s1", "Write notes.txt, a line at a time.");
         write(ws, "notes.txt", "first line\n");
         unit.files = vec![own("notes.txt")];
         settled(ws, &review(ws, &unit), true);
@@ -85,7 +77,7 @@ fn uncommitted_work_an_eval_read_is_not_read_again_as_new() {
 fn a_file_already_changed_when_the_session_began_starts_at_what_it_held_then() {
     eval_bench(|ws| {
         write(ws, "README.md", "fixture\nsomeone's line\n");
-        let mut unit = session_here(ws, "s1", "Add my line to the README.");
+        let mut unit = asked(ws, "s1", "Add my line to the README.");
         unit.start.files = vec![StartFile {
             path: "README.md".into(),
             content: Some(b"fixture\nsomeone's line\n".to_vec()),
@@ -124,7 +116,7 @@ fn a_missing_start_claims_nothing_about_changes() {
 #[test]
 fn a_start_commit_that_is_gone_is_a_gap_not_the_current_file() {
     eval_bench(|ws| {
-        let mut unit = session_here(ws, "s1", "Change the README.");
+        let mut unit = asked(ws, "s1", "Change the README.");
         unit.start.commit = Some("0".repeat(40));
         write(ws, "README.md", "changed\n");
         unit.files = vec![own("README.md")];
@@ -142,7 +134,7 @@ fn a_file_of_another_repository_is_read_in_its_own() {
         let other = crate::testing::repo();
         let path = other.path().canonicalize().unwrap().join("lib.txt");
         std::fs::write(&path, "new\n").unwrap();
-        let mut unit = session_here(ws, "s1", "Write lib.txt in the library.");
+        let mut unit = asked(ws, "s1", "Write lib.txt in the library.");
         unit.start.files = vec![StartFile { path: path.to_string_lossy().into(), content: None }];
         unit.files = vec![own(&path.to_string_lossy())];
         let files = files_of(ws, &review(ws, &unit));
@@ -154,7 +146,7 @@ fn a_file_of_another_repository_is_read_in_its_own() {
 #[test]
 fn a_path_with_a_space_or_another_alphabet_keeps_its_name() {
     eval_bench(|ws| {
-        let mut unit = session_here(ws, "s1", "Write the notes.");
+        let mut unit = asked(ws, "s1", "Write the notes.");
         write(ws, "né w/my notes.txt", "a line\n");
         unit.files = vec![own("né w/my notes.txt")];
         assert_eq!(files_of(ws, &review(ws, &unit)), ["né w/my notes.txt"]);
@@ -164,7 +156,7 @@ fn a_path_with_a_space_or_another_alphabet_keeps_its_name() {
 #[test]
 fn every_file_an_eval_keeps_is_on_record() {
     eval_bench(|ws| {
-        let mut unit = session_here(ws, "s1", "Change the README.");
+        let mut unit = asked(ws, "s1", "Change the README.");
         write(ws, "README.md", "changed\n");
         unit.files = vec![own("README.md")];
         settled(ws, &review(ws, &unit), true);
@@ -177,7 +169,7 @@ fn every_file_an_eval_keeps_is_on_record() {
 #[test]
 fn a_request_sent_again_returns_its_eval_and_another_is_refused() {
     eval_bench(|ws| {
-        let mut unit = session_here(ws, "s1", "Change the README.");
+        let mut unit = asked(ws, "s1", "Change the README.");
         write(ws, "README.md", "changed\n");
         unit.files = vec![own("README.md")];
         let id = try_review(ws, &unit, "req_1").unwrap();
@@ -196,7 +188,7 @@ fn a_request_sent_again_returns_its_eval_and_another_is_refused() {
 #[test]
 fn a_teams_setting_opens_one_eval_of_a_revision() {
     eval_bench(|ws| {
-        let mut item = Unit { kind: Kind::Item, ..session_here(ws, "i1", "Write plan.txt.") };
+        let mut item = Unit { kind: Kind::Item, ..asked(ws, "i1", "Write plan.txt.") };
         write(ws, "plan.txt", "A\n");
         item.files = vec![own("plan.txt")];
         let open = |item: &Unit| {
@@ -222,7 +214,7 @@ fn a_teams_setting_opens_one_eval_of_a_revision() {
 #[test]
 fn opening_twice_at_once_opens_one() {
     eval_bench(|ws| {
-        let mut unit = session_here(ws, "s1", "Change the README.");
+        let mut unit = asked(ws, "s1", "Change the README.");
         write(ws, "README.md", "changed\n");
         unit.files = vec![own("README.md")];
         let (ws, unit) = (ws, &unit);
@@ -241,7 +233,7 @@ fn opening_twice_at_once_opens_one() {
 fn what_a_unit_gives_an_eval_to_read_is_counted_before_it_opens() {
     eval_bench(|ws| {
         commit(&ws.root, &[(".gitattributes", Some("gen/* linguist-generated\n"))], "marks");
-        let mut unit = session_here(ws, "s1", "Write one.txt.");
+        let mut unit = asked(ws, "s1", "Write one.txt.");
         unit.messages.push(message("And two.txt."));
         for path in ["one.txt", "two.txt", "gen/out.txt", "Cargo.lock"] {
             write(ws, path, "text\n");

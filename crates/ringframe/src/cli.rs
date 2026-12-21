@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 
 use crate::api::ACTOR_DETAILS;
 use crate::ask::{AskError, NeedsInput};
-use crate::seal::SealError;
 use crate::workspace::Workspace;
 use crate::{VERSION, ask, evaluate, output, seal, store, workspace};
 
@@ -42,83 +41,48 @@ struct Spec {
     required: &'static [&'static str],
     /// Whether `--json` and `--minimal` are accepted.
     fetch: bool,
-    /// Flags that may be given more than once.
-    repeated: &'static [&'static str],
 }
 
 const NONE: &[&str] = &[];
 
 fn spec(cmd: &str, sub: Option<&str>) -> Option<Spec> {
-    let s = |values, bools, required, fetch, repeated| {
-        Some(Spec { values, bools, required, fetch, repeated })
-    };
+    let s = |values, bools, required, fetch| Some(Spec { values, bools, required, fetch });
     match (cmd, sub) {
-        ("init", None) => s(&["--from"], &["--global"], NONE, false, NONE),
-        ("sync", None) => s(&["--from"], &["--check"], NONE, false, NONE),
-        ("ask", Some("list")) => s(NONE, NONE, NONE, true, NONE),
-        ("eval", Some("open")) => s(
-            &[
-                "--ask",
-                "--anchor",
-                "--subject-kind",
-                "--subject-ref",
-                "--agents",
-                "--override",
-                "--repo",
-                "--host",
-            ],
-            NONE,
-            NONE,
-            false,
-            &["--repo"],
-        ),
-        ("eval", Some("list")) => s(NONE, NONE, NONE, true, NONE),
-        ("eval", Some("show")) => s(&["--eval"], &["--summary"], &["--eval"], false, NONE),
+        ("init", None) => s(&["--from"], &["--global"], NONE, false),
+        ("sync", None) => s(&["--from"], &["--check"], NONE, false),
+        ("ask", Some("list")) => s(NONE, NONE, NONE, true),
+        ("eval", Some("list")) => s(NONE, NONE, NONE, true),
+        ("eval", Some("show")) => s(&["--eval"], &["--summary"], &["--eval"], false),
         ("eval", Some("window")) => {
-            s(&["--eval", "--window", "--task"], NONE, &["--eval", "--window"], false, NONE)
+            s(&["--eval", "--window", "--task"], NONE, &["--eval", "--window"], false)
         }
-        ("eval", Some("task")) => s(&["--eval", "--role"], NONE, &["--eval"], false, NONE),
-        ("eval", Some("submit")) => s(&["--task", "--file"], NONE, &["--task"], false, NONE),
-        ("eval", Some("commits")) => s(&["--eval"], NONE, &["--eval"], false, NONE),
-        ("eval", Some("checks")) => s(&["--eval"], NONE, &["--eval"], false, NONE),
-        ("eval", Some("grep")) => {
-            s(&["--eval", "--text"], NONE, &["--eval", "--text"], false, NONE)
-        }
-        ("eval", Some("void")) => {
-            s(&["--eval", "--reason"], NONE, &["--eval", "--reason"], false, NONE)
-        }
-        ("seal", Some("create")) => s(
-            &["--disposition", "--eval", "--note", "--answers"],
-            NONE,
-            &["--disposition"],
-            false,
-            NONE,
-        ),
-        ("seal", Some("check")) => s(&["--seal"], NONE, &["--seal"], true, NONE),
-        ("ledger", Some("verify")) => s(NONE, NONE, NONE, true, NONE),
-        ("knowledge", Some("rebuild")) => s(NONE, NONE, NONE, true, NONE),
-        ("knowledge", Some("show")) => s(&["--at"], NONE, NONE, true, NONE),
+        ("eval", Some("task")) => s(&["--eval", "--role"], NONE, &["--eval"], false),
+        ("eval", Some("submit")) => s(&["--task", "--file"], NONE, &["--task"], false),
+        ("eval", Some("checks")) => s(&["--eval"], NONE, &["--eval"], false),
+        ("eval", Some("grep")) => s(&["--eval", "--text"], NONE, &["--eval", "--text"], false),
+        ("eval", Some("void")) => s(&["--eval", "--reason"], NONE, &["--eval", "--reason"], false),
+        ("seal", Some("check")) => s(&["--seal"], NONE, &["--seal"], true),
+        ("ledger", Some("verify")) => s(NONE, NONE, NONE, true),
+        ("knowledge", Some("rebuild")) => s(NONE, NONE, NONE, true),
+        ("knowledge", Some("show")) => s(&["--at"], NONE, NONE, true),
         _ => None,
     }
 }
 
 /// Every (command, subcommand) pair, for the help and for the tests that hold
 /// the surface. The order is the order the help prints them in.
-const SURFACE: [(&str, Option<&str>); 20] = [
+const SURFACE: [(&str, Option<&str>); 17] = [
     ("init", None),
     ("sync", None),
     ("ask", Some("list")),
-    ("eval", Some("open")),
     ("eval", Some("list")),
     ("eval", Some("task")),
     ("eval", Some("submit")),
     ("eval", Some("show")),
     ("eval", Some("window")),
-    ("eval", Some("commits")),
     ("eval", Some("checks")),
     ("eval", Some("grep")),
     ("eval", Some("void")),
-    ("seal", Some("create")),
     ("seal", Some("check")),
     ("ledger", Some("verify")),
     ("knowledge", Some("rebuild")),
@@ -136,8 +100,7 @@ fn purpose(cmd: &str, sub: Option<&str>) -> &'static str {
             "replace the synced configuration; overrides arrive with --override. \
              --check only says whether a newer release is out"
         }
-        ("ask", Some("list")) => "every compiled Ask, oldest first",
-        ("eval", Some("open")) => "write the facts-only brief over the unit of work --ask is in",
+        ("ask", Some("list")) => "every Ask earlier releases recorded, oldest first",
         ("eval", Some("list")) => "every Eval, opened, completed or voided",
         ("eval", Some("show")) => {
             "the report of a completed Eval, eval.md, verbatim; --summary: its head, what each \
@@ -153,15 +116,13 @@ fn purpose(cmd: &str, sub: Option<&str>) -> &'static str {
             "check a task's output (--file, or its output path), every citation against its \
              source; accepted, refused or failed"
         }
-        ("eval", Some("commits")) => "each repository's commits over the Eval's change",
-        ("eval", Some("checks")) => "run the Eval's checks once (eval open starts it)",
+        ("eval", Some("checks")) => "run the Eval's checks once (opening it starts them)",
         ("eval", Some("grep")) => {
             "at most 20 lines of an Eval's windows and named documents that contain --text"
         }
         ("eval", Some("void")) => {
             "withdraw an Eval so nothing builds on it; a person does this, with --reason"
         }
-        ("seal", Some("create")) => "record the decision that closes the open Asks",
         ("seal", Some("check")) => "re-verify a receipt and say whether the subject still matches",
         ("ledger", _) => "re-check every event and every published artifact",
         ("knowledge", Some("rebuild")) => {
@@ -210,8 +171,7 @@ fn command_help(cmd: &str, sub: Option<&str>, spec: &Spec) -> String {
     let mut out = format!("usage: ringframe {name} [options]\n\n  {}\n\n", purpose(cmd, sub));
     for flag in spec.values {
         let mark = if spec.required.contains(flag) { " (required)" } else { "" };
-        let more = if spec.repeated.contains(flag) { " (repeatable)" } else { "" };
-        out.push_str(&format!("  {flag} VALUE{mark}{more}\n"));
+        out.push_str(&format!("  {flag} VALUE{mark}\n"));
     }
     for flag in spec.bools {
         out.push_str(&format!("  {flag}\n"));
@@ -233,7 +193,7 @@ const COMMANDS: [&str; 8] =
 struct Parsed {
     cmd: String,
     sub: Option<String>,
-    values: BTreeMap<String, Vec<String>>,
+    values: BTreeMap<String, String>,
     bools: Vec<String>,
     json: bool,
     minimal: bool,
@@ -241,16 +201,11 @@ struct Parsed {
     actor: Option<String>,
     actor_detail: Vec<(String, String)>,
     authority: String,
-    overrides: crate::config::Overrides,
 }
 
 impl Parsed {
     fn one(&self, flag: &str) -> Option<&str> {
-        self.values.get(flag).and_then(|v| v.last()).map(String::as_str)
-    }
-
-    fn all(&self, flag: &str) -> Vec<String> {
-        self.values.get(flag).cloned().unwrap_or_default()
+        self.values.get(flag).map(String::as_str)
     }
 
     fn has(&self, flag: &str) -> bool {
@@ -274,7 +229,6 @@ fn parse(argv: &[String]) -> Result<Parsed, Usage> {
         actor: None,
         actor_detail: Vec::new(),
         authority: "interactive".into(),
-        overrides: crate::config::Overrides::default(),
     };
     let mut i = 0;
     while i < argv.len() {
@@ -368,11 +322,7 @@ fn parse(argv: &[String]) -> Result<Parsed, Usage> {
         let value = words
             .get(i + 1)
             .ok_or_else(|| Usage::new(format!("argument {flag}: expected one argument")))?;
-        let slot = out.values.entry(flag.clone()).or_default();
-        if !spec.repeated.contains(&flag.as_str()) {
-            slot.clear();
-        }
-        slot.push(value.clone());
+        out.values.insert(flag, value.clone());
         i += 2;
     }
     let missing: Vec<&str> =
@@ -383,33 +333,7 @@ fn parse(argv: &[String]) -> Result<Parsed, Usage> {
             missing.join(", ")
         )));
     }
-    for (flag, allowed) in
-        [("--disposition", &seal::DISPOSITIONS[..]), ("--subject-kind", &evaluate::KINDS[..])]
-    {
-        if let Some(v) = out.one(flag)
-            && !allowed.contains(&v)
-        {
-            return Err(Usage::new(format!(
-                "argument {flag}: invalid choice: '{v}' (choose from {})",
-                allowed.iter().map(|a| format!("'{a}'")).collect::<Vec<_>>().join(", ")
-            )));
-        }
-    }
     Ok(out)
-}
-
-/// Inline JSON, or `@file`.
-fn json_arg(text: &str) -> Result<Value, String> {
-    let body = match text.strip_prefix('@') {
-        Some(path) => std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
-        None => text.to_string(),
-    };
-    serde_json::from_str(&body).map_err(|e| e.to_string())
-}
-
-/// `--agents`: each role's model and effort.
-fn agents_arg(ns: &Parsed) -> Result<Option<Value>, String> {
-    ns.one("--agents").map(json_arg).transpose()
 }
 
 fn actor_of(text: Option<&str>, authority: &str, detail: &[(String, String)]) -> Value {
@@ -428,7 +352,6 @@ enum Outcome {
     Ok(i32, Value),
     UsageDetail(String),
     Needs(NeedsInput),
-    Refused(Vec<String>),
     Error(String, String),
 }
 
@@ -440,15 +363,9 @@ fn from_ask_error(e: AskError) -> Outcome {
     }
 }
 
-fn from_seal_error(e: SealError) -> Outcome {
-    match e {
-        SealError::Refused(r) => Outcome::Refused(r.codes),
-        SealError::Other(o) => from_ask_error(o),
-    }
-}
-
-/// The command this names, when it is one that made an Ask, watched for its
-/// prompt or listed the rules it carried: refused before anything is read.
+/// Why this command is refused, when it is one that made an Ask, watched for
+/// its prompt, listed the rules it carried, or opened or sealed an Eval of Asks:
+/// said before anything is read.
 fn retired(argv: &[String]) -> Option<String> {
     let mut words = Vec::new();
     let mut args = argv.iter().map(String::as_str);
@@ -459,11 +376,21 @@ fn retired(argv: &[String]) -> Option<String> {
             words.push(a);
         }
     }
-    match words[..] {
-        ["ask", sub, ..] if sub != "list" && !sub.starts_with("--") => Some(format!("ask {sub}")),
-        ["observe" | "deltas", ..] => Some(words[0].into()),
-        _ => None,
-    }
+    let (name, instead) = match words[..] {
+        ["ask", sub, ..] if sub != "list" && !sub.starts_with("--") => {
+            (format!("ask {sub}"), "a prompt is sent as it is, with no Ask")
+        }
+        ["observe" | "deltas", ..] => (words[0].into(), "a prompt is sent as it is, with no Ask"),
+        ["eval", sub @ ("open" | "commits"), ..] => (
+            format!("eval {sub}"),
+            "an Eval is of a session or a team's item, opened in the app that runs it",
+        ),
+        ["seal", "create", ..] => {
+            ("seal create".into(), "the person seals an Eval in the app that shows it")
+        }
+        _ => return None,
+    };
+    Some(format!("ringframe {name} is retired: {instead}"))
 }
 
 pub fn run(argv: &[String]) -> Run {
@@ -486,12 +413,11 @@ pub fn run(argv: &[String]) -> Run {
         };
         return Run { code: 0, out: text, err: String::new() };
     }
-    if let Some(name) = retired(argv) {
-        let detail = format!("ringframe {name} is retired: a prompt is sent as it is, with no Ask");
+    if let Some(detail) = retired(argv) {
         let body = json!({"error": "unsupported", "detail": detail});
         return Run { code: 2, out: emit(&body, false, true), err: String::new() };
     }
-    let mut ns = match parse(argv) {
+    let ns = match parse(argv) {
         Ok(ns) => ns,
         Err(Usage(message)) => {
             return Run { code: 1, out: String::new(), err: format!("{message}\n") };
@@ -506,23 +432,11 @@ pub fn run(argv: &[String]) -> Run {
     let sub = ns.sub.clone();
     let concise = ns.minimal || output::is_action(&ns.cmd, sub.as_deref());
     let err = String::new();
-    if let Some(text) = ns.one("--override") {
-        match crate::config::Overrides::parse(text) {
-            Ok(o) => ns.overrides = o,
-            Err(e) => {
-                let body = json!({"error": "config.override", "detail": e.0});
-                return Run { code: 2, out: emit(&body, ns.json, concise), err };
-            }
-        }
-    }
-    let (ws, outcome) = dispatch(&ns, ws);
+    let outcome = dispatch(&ns, ws);
     let (code, body) = match outcome {
         Outcome::Ok(code, result) => {
             if result.is_string()
-                && matches!(
-                    (ns.cmd.as_str(), sub.as_deref()),
-                    ("eval", Some("show")) | ("eval", Some("window")) | ("eval", Some("commits"))
-                )
+                && matches!((ns.cmd.as_str(), sub.as_deref()), ("eval", Some("show" | "window")))
             {
                 return Run {
                     code,
@@ -530,11 +444,10 @@ pub fn run(argv: &[String]) -> Run {
                     err: String::new(),
                 };
             }
-            (code, output::project(&ns.cmd, sub.as_deref(), ns.minimal, &result, &ws))
+            (code, output::project(&ns.cmd, sub.as_deref(), ns.minimal, &result))
         }
         Outcome::UsageDetail(detail) => (1, json!({"error": "usage", "detail": detail})),
         Outcome::Needs(n) => (3, json!({"needs_input": n.reason})),
-        Outcome::Refused(codes) => (2, json!({"error": "seal.refused", "refusal_codes": codes})),
         Outcome::Error(code, detail) => (2, json!({"error": code, "detail": detail})),
     };
     Run { code, out: emit(&body, ns.json, concise), err }
@@ -550,12 +463,12 @@ fn emit(obj: &Value, as_json: bool, minimal: bool) -> String {
     }
 }
 
-fn dispatch(ns: &Parsed, ws: Workspace) -> (Workspace, Outcome) {
+fn dispatch(ns: &Parsed, ws: Workspace) -> Outcome {
     let actor = actor_of(ns.actor.as_deref(), &ns.authority, &ns.actor_detail);
     let sub = ns.sub.as_deref();
     macro_rules! bail {
         ($e:expr) => {
-            return (ws, $e)
+            return $e
         };
     }
 
@@ -564,8 +477,8 @@ fn dispatch(ns: &Parsed, ws: Workspace) -> (Workspace, Outcome) {
             if ns.has("--global") {
                 let source = ns.one("--from").map(PathBuf::from);
                 return match workspace::install_config(source.as_deref()) {
-                    Ok(v) => (ws, Outcome::Ok(0, v)),
-                    Err(e) => (ws, Outcome::Error(e.code, e.detail)),
+                    Ok(v) => Outcome::Ok(0, v),
+                    Err(e) => Outcome::Error(e.code, e.detail),
                 };
             }
             if let Err(e) = workspace::require_git(&ws) {
@@ -580,7 +493,7 @@ fn dispatch(ns: &Parsed, ws: Workspace) -> (Workspace, Outcome) {
             for (k, v) in ws.describe().as_object().into_iter().flatten() {
                 out[k] = v.clone();
             }
-            (ws, Outcome::Ok(0, out))
+            Outcome::Ok(0, out)
         }
         ("sync", None) => {
             let source = ns.one("--from").map(PathBuf::from);
@@ -590,56 +503,26 @@ fn dispatch(ns: &Parsed, ws: Workspace) -> (Workspace, Outcome) {
                 workspace::install_config(source.as_deref())
             };
             match done {
-                Ok(v) => (ws, Outcome::Ok(0, v)),
-                Err(e) => (ws, Outcome::Error(e.code, e.detail)),
+                Ok(v) => Outcome::Ok(0, v),
+                Err(e) => Outcome::Error(e.code, e.detail),
             }
         }
         ("ask", Some(_)) => match ask::list_asks(&ws) {
-            Ok(asks) => (ws, Outcome::Ok(0, json!({"asks": asks}))),
-            Err(e) => (ws, from_ask_error(e)),
+            Ok(asks) => Outcome::Ok(0, json!({"asks": asks})),
+            Err(e) => from_ask_error(e),
         },
         ("eval", Some("list")) => match evaluate::list_records(&ws) {
-            Ok(evals) => (ws, Outcome::Ok(0, json!({"evals": evals}))),
-            Err(e) => (ws, from_ask_error(e)),
+            Ok(evals) => Outcome::Ok(0, json!({"evals": evals})),
+            Err(e) => from_ask_error(e),
         },
-        ("eval", Some("open")) => {
-            let agents = match agents_arg(ns) {
-                Ok(v) => v,
-                Err(e) => return (ws, Outcome::UsageDetail(e)),
-            };
-            let Some(ask) = ns.one("--ask") else {
-                let (code, why) = crate::unit::NO_UNIT;
-                return (ws, Outcome::Error(code.into(), why.into()));
-            };
-            let out = evaluate::open_eval(
-                &ws,
-                evaluate::Open {
-                    anchor: ns.one("--anchor"),
-                    subject_kind: ns.one("--subject-kind"),
-                    subject_ref: ns.one("--subject-ref"),
-                    actor: Some(actor),
-                    agents,
-                    repos: ns.all("--repo"),
-                    host: ns.one("--host"),
-                    ask: Some(ask),
-                    deny: ns.overrides.eval_deny().map(|(from, rules)| (from, rules.to_vec())),
-                    statements: Vec::new(),
-                    progress: None,
-                },
-            );
-            match out {
-                Ok(v) => (ws, Outcome::Ok(0, v)),
-                Err(e) => (ws, from_ask_error(e)),
-            }
-        }
         ("eval", Some("show")) => {
             let eval = ns.one("--eval").unwrap_or_default();
             match evaluate::show_eval(&ws, eval) {
                 Ok(text) if ns.has("--summary") => {
-                    (ws, Outcome::Ok(0, Value::String(evaluate::summary_of(&text, eval))))
+                    Outcome::Ok(0, Value::String(evaluate::summary_of(&text, eval)))
                 }
-                Ok(text) => (ws, Outcome::Ok(0, Value::String(text))),
-                Err(e) => (ws, from_ask_error(e)),
+                Ok(text) => Outcome::Ok(0, Value::String(text)),
+                Err(e) => from_ask_error(e),
             }
         }
         ("eval", Some("window")) => {
@@ -652,14 +535,14 @@ fn dispatch(ns: &Parsed, ws: Workspace) -> (Workspace, Outcome) {
                 Ok(t)
             });
             match text {
-                Ok(text) => (ws, Outcome::Ok(0, Value::String(text))),
-                Err(e) => (ws, from_ask_error(e)),
+                Ok(text) => Outcome::Ok(0, Value::String(text)),
+                Err(e) => from_ask_error(e),
             }
         }
         ("eval", Some("task")) => {
             match crate::tasks::take(&ws, ns.one("--eval").unwrap_or_default(), ns.one("--role")) {
-                Ok(v) => (ws, Outcome::Ok(0, v)),
-                Err(e) => (ws, from_ask_error(e)),
+                Ok(v) => Outcome::Ok(0, v),
+                Err(e) => from_ask_error(e),
             }
         }
         ("eval", Some("submit")) => {
@@ -669,31 +552,21 @@ fn dispatch(ns: &Parsed, ws: Workspace) -> (Workspace, Outcome) {
                 None => crate::tasks::submit(&ws, task),
             };
             match out {
-                Ok((code, v)) => (ws, Outcome::Ok(code, v)),
-                Err(e) => (ws, from_ask_error(e)),
-            }
-        }
-        ("eval", Some("commits")) => {
-            match crate::tasks::commits(&ws, ns.one("--eval").unwrap_or_default()) {
-                Ok(logs) => {
-                    let text: String =
-                        logs.iter().map(|(repo, log)| format!("## {repo}\n\n{log}\n")).collect();
-                    (ws, Outcome::Ok(0, Value::String(text)))
-                }
-                Err(e) => (ws, from_ask_error(e)),
+                Ok((code, v)) => Outcome::Ok(code, v),
+                Err(e) => from_ask_error(e),
             }
         }
         ("eval", Some("checks")) => {
             match crate::checks::run(&ws, ns.one("--eval").unwrap_or_default()) {
-                Ok(()) => (ws, Outcome::Ok(0, json!({"state": "done"}))),
-                Err(e) => (ws, from_ask_error(e)),
+                Ok(()) => Outcome::Ok(0, json!({"state": "done"})),
+                Err(e) => from_ask_error(e),
             }
         }
         ("eval", Some("grep")) => {
             let eval = ns.one("--eval").unwrap_or_default();
             match crate::evidence::grep(&ws, eval, ns.one("--text").unwrap_or_default()) {
-                Ok(lines) => (ws, Outcome::Ok(0, json!({"lines": lines}))),
-                Err(e) => (ws, from_ask_error(e)),
+                Ok(lines) => Outcome::Ok(0, json!({"lines": lines})),
+                Err(e) => from_ask_error(e),
             }
         }
         ("eval", Some("void")) => {
@@ -704,69 +577,45 @@ fn dispatch(ns: &Parsed, ws: Workspace) -> (Workspace, Outcome) {
                 Some(&actor),
             );
             match out {
-                Ok(v) => (ws, Outcome::Ok(0, v)),
-                Err(e) => (ws, from_ask_error(e)),
-            }
-        }
-        ("seal", Some("create")) => {
-            let answers = match ns.one("--answers").map(|f| {
-                let text = std::fs::read_to_string(f).map_err(|e| format!("--answers {f}: {e}"))?;
-                serde_json::from_str::<Value>(&text).map_err(|e| format!("--answers {f}: {e}"))
-            }) {
-                Some(Err(e)) => return (ws, Outcome::UsageDetail(e)),
-                Some(Ok(v)) => Some(v),
-                None => None,
-            };
-            let out = seal::create_with(
-                &ws,
-                ns.one("--disposition").unwrap_or_default(),
-                ns.one("--eval"),
-                None,
-                ns.one("--note"),
-                Some(&actor),
-                answers.as_ref(),
-            );
-            match out {
-                Ok(v) => (ws, Outcome::Ok(0, v)),
-                Err(e) => (ws, from_seal_error(e)),
+                Ok(v) => Outcome::Ok(0, v),
+                Err(e) => from_ask_error(e),
             }
         }
         ("seal", Some("check")) => match seal::check(&ws, ns.one("--seal").unwrap_or_default()) {
             Ok(v) => {
                 let code = if v["fresh"] == json!(true) { 0 } else { 2 };
-                (ws, Outcome::Ok(code, v))
+                Outcome::Ok(code, v)
             }
-            Err(e) => (ws, from_seal_error(e)),
+            Err(e) => from_ask_error(e),
         },
         ("knowledge", Some("rebuild")) => match crate::knowledge::rebuild(&ws) {
-            Ok(v) => (ws, Outcome::Ok(0, v)),
-            Err(e) => (ws, Outcome::Error(e.code, e.detail)),
+            Ok(v) => Outcome::Ok(0, v),
+            Err(e) => Outcome::Error(e.code, e.detail),
         },
         ("knowledge", Some("show")) => match crate::knowledge::show(&ws, ns.one("--at")) {
-            Ok(v) => (ws, Outcome::Ok(0, v)),
-            Err(e) => (ws, Outcome::Error(e.code, e.detail)),
+            Ok(v) => Outcome::Ok(0, v),
+            Err(e) => Outcome::Error(e.code, e.detail),
         },
         ("ledger", Some("verify")) => match store::verify(&ws) {
             Ok(findings) => {
                 let clean = findings.is_empty();
-                (
-                    ws,
-                    Outcome::Ok(
-                        if clean { 0 } else { 2 },
-                        json!({"findings": findings, "clean": clean}),
-                    ),
+                Outcome::Ok(
+                    if clean { 0 } else { 2 },
+                    json!({"findings": findings, "clean": clean}),
                 )
             }
-            Err(e) => (ws, Outcome::Error(e.code, e.detail)),
+            Err(e) => Outcome::Error(e.code, e.detail),
         },
-        _ => (ws, Outcome::UsageDetail(format!("unknown command {}", ns.cmd))),
+        _ => Outcome::UsageDetail(format!("unknown command {}", ns.cmd)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{commit, eval_bench, two_asks_and_work, with_config_home};
+    use crate::testing::{
+        a_sessions_work, commit, eval_bench, review, seal_with, with_config_home,
+    };
 
     struct Cli {
         root: PathBuf,
@@ -813,6 +662,9 @@ mod tests {
                 &["observe", "prompt", "--by", "weft", "--host", "codex", "--session", "s1"],
                 &["observe", "tool", "--by", "weft", "--tool", "Bash"],
                 &["deltas", "list"],
+                &["eval", "open", "--ask", "ask_old"],
+                &["eval", "commits", "--eval", "evl_old"],
+                &["seal", "create", "--disposition", "accepted"],
             ] {
                 let (code, out, _) = c.go(retired);
                 assert_eq!((code, &out["error"]), (2, &json!("unsupported")), "{retired:?}: {out}");
@@ -827,8 +679,7 @@ mod tests {
     fn a_person_voids_an_eval_over_the_cli() {
         eval_bench(|ws| {
             let c = Cli { root: ws.root.clone() };
-            let o = crate::testing::opened(ws);
-            let eval_id = o.out["eval_id"].as_str().unwrap().to_string();
+            let eval_id = review(ws, &a_sessions_work(ws));
             let (code, out, _) = c.go(&["eval", "show", "--eval", &eval_id]);
             assert_eq!((code, out["error"].clone()), (2, json!("eval.not_completed")));
             let (code, _, err) = c.go(&["eval", "void", "--eval", &eval_id]);
@@ -892,9 +743,7 @@ mod tests {
     fn a_judge_takes_one_task_and_submits_its_answer_file_over_the_cli() {
         eval_bench(|ws| {
             let c = Cli { root: ws.root.clone() };
-            let (ask, ..) = two_asks_and_work(ws);
-            let (_, opened, _) = c.go(&["eval", "open", "--ask", &ask]);
-            let eval_id = opened["eval_id"].as_str().unwrap().to_string();
+            let eval_id = review(ws, &a_sessions_work(ws));
             let (code, got, _) = c.go(&["eval", "task", "--eval", &eval_id, "--role", "read"]);
             assert_eq!((code, got["state"].clone()), (0, json!("running")), "{got}");
             let task = got["task"]["task_id"].as_str().unwrap().to_string();
@@ -915,30 +764,15 @@ mod tests {
     }
 
     #[test]
-    fn an_eval_with_no_unit_named_is_refused_and_records_nothing() {
-        eval_bench(|ws| {
-            let c = Cli { root: ws.root.clone() };
-            two_asks_and_work(ws);
-            let before = crate::store::events(ws).unwrap();
-            let (code, out, _) = c.go(&["eval", "open"]);
-            assert_eq!((code, out["error"].clone()), (2, json!("eval.no_unit")), "{out}");
-            assert_eq!(crate::store::events(ws).unwrap(), before);
-        });
-    }
-
-    #[test]
     fn an_eval_runs_by_tasks_over_the_cli() {
         eval_bench(|ws| {
             let c = Cli { root: ws.root.clone() };
-            let (ask, ..) = two_asks_and_work(ws);
-            let (code, opened, _) = c.go(&["eval", "open", "--ask", &ask]);
-            assert_eq!(code, 0, "{opened}");
-            let eval_id = opened["eval_id"].as_str().unwrap().to_string();
+            let eval_id = review(ws, &a_sessions_work(ws));
             let (code, next, _) = c.go(&["eval", "task", "--eval", &eval_id]);
             assert_eq!(code, 0, "{next}");
             assert_eq!(next["state"], "running");
             let task = next["task"]["task_id"].as_str().unwrap().to_string();
-            assert!(task.ends_with("~rd1"), "{task}");
+            assert!(task.ends_with("~q1"), "{task}");
             // A reader's lookups.
             let ev: Value = serde_json::from_slice(
                 &std::fs::read(ws.rf_dir().join(format!("evals/{eval_id}/evidence.json"))).unwrap(),
@@ -954,9 +788,6 @@ mod tests {
             )
             .unwrap();
             assert!(reads.contains(&w));
-            let (code, commits, _) = c.go(&["eval", "commits", "--eval", &eval_id]);
-            assert_eq!(code, 0);
-            assert!(commits.as_str().unwrap().starts_with("## ."), "{commits}");
             // No output yet, then a refused one.
             let (code, out, _) = c.go(&["eval", "submit", "--task", &task]);
             assert_eq!((code, out["error"].clone()), (2, json!("eval.no_output")));
@@ -970,36 +801,11 @@ mod tests {
     }
 
     #[test]
-    fn eval_and_seal_over_the_cli() {
+    fn an_eval_is_judged_and_its_seal_checked_over_the_cli() {
         eval_bench(|ws| {
             let c = Cli { root: ws.root.clone() };
-            let (a, b, sha) = two_asks_and_work(ws);
-            let (code, out, _) =
-                c.go(&["eval", "open", "--ask", &a, "--agents", r#"{"read":{"effort":"high"}}"#]);
-            assert_eq!(code, 0);
-            assert_eq!(out["subject"], "git_commit");
-            assert!(out["brief_path"].as_str().unwrap().ends_with("brief.json"));
-            assert!(out["changes_patch"].as_str().unwrap().ends_with("changes.patch"));
-            assert_eq!(out["agents"], json!({"read": {"effort": "high"}}));
-            let eval_id = out["eval_id"].as_str().unwrap().to_string();
-            let brief: Value = serde_json::from_slice(
-                &std::fs::read(ws.rf_dir().join(format!("evals/{eval_id}/brief.json"))).unwrap(),
-            )
-            .unwrap();
-            assert_eq!(
-                brief["asks"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|x| x["ask_id"].as_str().unwrap())
-                    .collect::<Vec<_>>(),
-                [a.as_str(), b.as_str()]
-            );
-            assert_eq!(brief["subject"]["ref"], sha);
-            // Judged task by task, as a judge Weft started would: nothing
-            // done. The answers are written inside the repository, as a judge
-            // may: they dirty the tree, so the Seal's subject is the worktree
-            // rather than a commit, and a later change stops matching it.
+            let eval_id = review(ws, &a_sessions_work(ws));
+            // Judged task by task, as a judge Weft started would: nothing done.
             loop {
                 let (code, got, _) = c.go(&["eval", "task", "--eval", &eval_id]);
                 assert_eq!(code, 0, "{got}");
@@ -1038,38 +844,13 @@ mod tests {
                 .unwrap();
             assert_eq!(shown, Value::String(md));
 
-            let (code, receipt, _) = c.go(&[
-                "seal",
-                "create",
-                "--disposition",
-                "accepted",
-                "--note",
-                "shipping the drift knowingly",
-            ]);
-            assert_eq!(code, 0);
-            assert_eq!(receipt["disposition"], "accepted");
-            assert_eq!(receipt["eval"]["report"]["faults"], json!(faults));
-            assert!(receipt["receipt_path"].as_str().unwrap().ends_with(".json"));
+            let receipt = seal_with(ws, &eval_id, "accepted", None).unwrap();
             let seal_id = receipt["seal_id"].as_str().unwrap().to_string();
-            let stored: Value = serde_json::from_slice(
-                &std::fs::read(ws.rf_dir().join(format!("seals/{seal_id}.json"))).unwrap(),
-            )
-            .unwrap();
-            assert_eq!(stored["note"], "shipping the drift knowingly");
-
-            let (code, out, _) = c.go(&["seal", "create", "--disposition", "accepted"]);
-            assert_eq!(code, 2);
-            assert_eq!(out["error"], "seal.refused");
-            assert_eq!(out["refusal_codes"], json!(["seal.no_open_ask"]));
-            let (code, out, _) = c.go(&["eval", "open", "--ask", &a]);
-            assert_eq!(code, 2);
-            assert_eq!(out["error"], "eval.no_open_ask");
-
             let (code, out, _) = c.go(&["seal", "check", "--seal", &seal_id, "--json"]);
             assert_eq!(code, 0);
             assert_eq!(out["fresh"], true);
             assert_eq!(out["subject_matches"], true);
-            commit(&ws.root, &[("README.md", Some("changed\n"))], "change");
+            commit(&ws.root, &[("src/uptime.js", Some("changed\n"))], "change");
             let (code, out, _) = c.go(&["seal", "check", "--seal", &seal_id, "--json"]);
             // A fact, not a refusal.
             assert_eq!(code, 0);
@@ -1078,10 +859,6 @@ mod tests {
             let (code, out, _) = c.go(&["seal", "check", "--seal", "sel_nope", "--json"]);
             assert_eq!(code, 2);
             assert_eq!(out["fresh"], false);
-
-            let (code, _, err) = c.go(&["seal", "create", "--disposition", "shipped"]);
-            assert_eq!(code, 1);
-            assert!(err.contains("invalid choice"), "{err}");
         });
     }
 
@@ -1127,7 +904,10 @@ mod tests {
         // confirms: nothing of eval/1, of a coordinator or of a harness's
         // skill is left.
         for gone in [
+            "eval open",
+            "eval commits",
             "eval close",
+            "seal create",
             "eval context",
             "eval next",
             "--parallel",
@@ -1354,8 +1134,7 @@ mod tests {
             ]);
             assert_eq!(c.go(&["init"]).0, 0);
             let ws = crate::workspace::resolve(Some(&project), None).unwrap();
-            let a = crate::testing::confirm_ask(&ws, b"Fix login.\n");
-            assert_eq!(crate::ask::list_asks(&ws).unwrap()[0]["ask_id"], a["ask_id"]);
+            assert!(project.join(".fab7/rf").exists() && crate::api::ready(&ws).is_ok());
             assert!(!repo.path().join(".fab7").exists(), "the parent keeps nothing");
         });
     }
