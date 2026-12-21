@@ -5,7 +5,7 @@
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -13,9 +13,6 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 
 use weft_core::inject::{self, Handoff, PaneState, Refusal, Step};
 use weft_term::{Snapshot, Term};
-
-/// Where a pane's output goes, numbered, once someone asks for the stream.
-type Tap = Arc<Mutex<Option<Sender<(u64, Vec<u8>)>>>>;
 
 /// A terminal's answers to the questions in a chunk, until they are written.
 type Answers = Arc<Mutex<Vec<Vec<u8>>>>;
@@ -50,9 +47,8 @@ pub struct Pane {
     /// lock is held: a screen read under that lock holds every chunk up to
     /// this number and none after (remote.md D1).
     seq: Arc<AtomicU64>,
-    /// Installed only when someone asks for the stream, so a pane nobody is
-    /// listening to never accumulates output it will not be asked for.
-    tap: Tap,
+    /// What it prints, from its first byte, until someone streams it.
+    printed: Option<Receiver<(u64, Vec<u8>)>>,
     master: Box<dyn MasterPty + Send>,
     /// Shared with the terminal, which answers what the harness asks about
     /// it (where the cursor is, what it is, its colours) as a terminal would.
@@ -122,10 +118,9 @@ impl Pane {
         })));
         let answer = Arc::clone(&writer);
         let seq = Arc::new(AtomicU64::new(0));
-        let tap: Tap = Arc::new(Mutex::new(None));
+        let (prints, printed) = channel();
         let mut reader = pair.master.try_clone_reader()?;
         let sink = Arc::clone(&term);
-        let tap_reader = Arc::clone(&tap);
         let numbering = Arc::clone(&seq);
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
@@ -142,15 +137,7 @@ impl Pane {
                 });
                 // The same bytes go to whoever is streaming this pane, so a
                 // client rebuilds the screen from the harness's own output.
-                if let Ok(mut t) = tap_reader.lock()
-                    && let Some(sender) = t.as_ref()
-                    && sender.send((number, bytes)).is_err()
-                {
-                    *t = None;
-                }
-            }
-            if let Ok(mut t) = tap_reader.lock() {
-                *t = None;
+                let _ = prints.send((number, bytes));
             }
         });
 
@@ -158,7 +145,7 @@ impl Pane {
             title: title.into(),
             term,
             seq,
-            tap,
+            printed: Some(printed),
             master: pair.master,
             writer,
             child,
@@ -166,12 +153,10 @@ impl Pane {
         })
     }
 
-    /// Every byte this pane prints, from now on, each chunk with its number.
-    /// One listener at a time.
+    /// Every byte this pane prints, from its first, each chunk with its
+    /// number. For its one listener.
     pub fn stream_output(&mut self) -> Receiver<(u64, Vec<u8>)> {
-        let (tx, rx) = channel();
-        *self.tap.lock().expect("pane tap") = Some(tx);
-        rx
+        self.printed.take().expect("a pane has one listener")
     }
 
     /// End this agent. Called when the person closes its pane: the pane is
@@ -965,6 +950,20 @@ while True:
         );
         // And the pane's own screen still has it: the tap is a copy, not a move.
         assert!(pane.with_term(|t| t.contents()).contains("streamed-to-the-server"));
+    }
+
+    /// An app that prints at once, and ends, before anyone streams it.
+    #[test]
+    fn what_a_pane_printed_before_it_was_streamed_is_streamed_too() {
+        let args = ["-c", "echo first; echo last"];
+        let mut pane = Pane::spawn_args("test", "/bin/sh", &args, "/tmp", &[], 24, 80).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !pane.with_term(|t| t.contents()).contains("last") {
+            assert!(std::time::Instant::now() < deadline, "it printed nothing");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let printed: Vec<u8> = pane.stream_output().into_iter().flat_map(|(_, b)| b).collect();
+        assert!(String::from_utf8_lossy(&printed).contains("first"));
     }
 
     /// Each chunk is numbered as the terminal takes it, so a screen taken at

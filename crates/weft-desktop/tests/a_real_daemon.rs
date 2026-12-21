@@ -47,6 +47,7 @@ fn daemon_with(name: &str, h: Harness) -> (PathBuf, PathBuf) {
 }
 
 /// Pump until `done` says yes of what came; what was answered on the way.
+#[track_caller]
 fn until(
     c: &mut ProjectClient,
     done: impl Fn(&ProjectClient, &[Answered]) -> bool,
