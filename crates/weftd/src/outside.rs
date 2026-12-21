@@ -42,8 +42,8 @@ pub trait Outside: Send + Sync {
     /// Whether the person is signed in to it, by its own answer; none when it
     /// does not say.
     fn signed_in(&self, h: &crate::harness::Harness) -> Option<bool>;
-    /// The models `h` offers, asked of a session of it in `folder` that is sent
-    /// no prompt, its processes kept under `kept`; none when it does not say.
+    /// The models `h` offers, asked of it in `folder` with no session opened,
+    /// its processes kept under `kept`; none when it does not say.
     fn offers(
         &self,
         h: &crate::harness::Harness,
@@ -167,7 +167,7 @@ impl Outside for Machine {
         folder: &Path,
         kept: &Path,
     ) -> Option<weft_core::models::Offers> {
-        crate::agent::offers(h, folder, &format!("models-{}", std::process::id()), kept)
+        crate::agent::offers(h, folder, &format!("models-{}-{}", h.name, std::process::id()), kept)
     }
 
     fn on_path(&self, program: &str) -> bool {
@@ -259,6 +259,7 @@ pub struct Fixed {
     signed_out: Option<Arc<std::sync::Mutex<Vec<String>>>>,
     /// What the harnesses that say it offer to run on.
     offers: Arc<std::sync::Mutex<weft_core::models::Models>>,
+    silent: Vec<String>,
     /// Every call made in this world, as `program word word…`.
     calls: Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -289,6 +290,7 @@ impl Default for Fixed {
             changes: Vec::new(),
             signed_out: None,
             offers: Arc::default(),
+            silent: Vec::new(),
             calls: Arc::default(),
         }
     }
@@ -343,6 +345,12 @@ impl Fixed {
     /// `program` exists and every call to it fails: installed, and nothing more.
     pub fn exists(mut self, program: &str) -> Self {
         self.programs.entry(program.to_string()).or_default();
+        self
+    }
+
+    /// A harness that is asked what it offers and does not answer in time.
+    pub fn silent(mut self, harness: &str) -> Self {
+        self.silent.push(harness.into());
         self
     }
 
@@ -467,6 +475,9 @@ impl Outside for Fixed {
         _folder: &Path,
         _kept: &Path,
     ) -> Option<weft_core::models::Offers> {
+        if self.silent.contains(&h.name) {
+            std::thread::sleep(Duration::from_secs(60));
+        }
         self.offers.lock().expect("offers").get(&h.name).cloned()
     }
 

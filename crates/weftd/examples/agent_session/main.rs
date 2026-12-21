@@ -57,7 +57,13 @@ fn harness(file: &Path) -> Harness {
 }
 
 fn run(h: &Harness, folder: &str, mark: &str, resume: Option<String>) {
-    let start = Start { folder: folder.into(), resume, env: Vec::new(), words: Vec::new() };
+    let start = Start {
+        folder: folder.into(),
+        resume,
+        env: Vec::new(),
+        words: Vec::new(),
+        only_lists: false,
+    };
     let (mut session, events) = Session::start(h, start, mark, &kept()).expect("a session");
     let asks: Arc<Mutex<VecDeque<Ask>>> = Arc::default();
     let standing = asks.clone();

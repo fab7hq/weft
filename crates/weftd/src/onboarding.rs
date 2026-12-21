@@ -166,15 +166,7 @@ pub fn look_as_they_answer(
             let tx = tx.clone();
             scope.spawn(move || {
                 let answer = crate::readiness::look(out, h);
-                // The program's own version, as its `--version` says it.
-                let version = out
-                    .run(&h.program, &["--version"], None, crate::outside::ANSWERS_WITHIN)
-                    .ok()
-                    .filter(|o| o.status.success())
-                    .and_then(|o| {
-                        weft_core::onboarding::program_version(&String::from_utf8_lossy(&o.stdout))
-                    });
-                let _ = tx.send((at, answer, version, out.signed_in(h)));
+                let _ = tx.send((at, answer, version(out, h), out.signed_in(h)));
             });
         }
         drop(tx);
@@ -189,6 +181,13 @@ pub fn look_as_they_answer(
     // By the harnesses' order, as the rows are, whatever order they answered in.
     states.sort_by_key(|(name, _)| harnesses.iter().position(|h| &h.name == name));
     (view, states)
+}
+
+/// The program's own version, as its `--version` says it.
+pub fn version(out: &dyn Outside, h: &Harness) -> Option<String> {
+    let said = out.run(&h.program, &["--version"], None, crate::outside::ANSWERS_WITHIN).ok()?;
+    let text = String::from_utf8_lossy(&said.stdout);
+    said.status.success().then(|| weft_core::onboarding::program_version(&text))?
 }
 
 /// The program the person pointed at, if it is one that starts: an absolute

@@ -36,6 +36,8 @@ pub struct Start {
     pub env: Vec<(String, String)>,
     /// Words it gets with no terminal, beside its file's.
     pub words: Vec<String>,
+    /// Open no session: only its models are asked for.
+    pub only_lists: bool,
 }
 
 /// What a session said. `child` names the subagent it came from, by the

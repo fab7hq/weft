@@ -27,6 +27,7 @@ request = { command = "command", about = ["description"] }   # in a request, the
 no_ends_turn = true   # and drops a prompt that comes just then
 plan_mode = "plan"   # a typed /plan reaches its model as words here
 signed_in = "/_meta/defaultAuthMethodId"   # in its first answer: null when nobody is
+lists = { at = "/_meta/modelState", efforts = "/_meta/reasoningEfforts", effort = "/_meta/reasoningEffort" }   # its models, there as well
 review = "/review"   # what a person types for its own review
 child = "/toolCall/_meta/x.ai~1requestingSessionId"
 queue = { method = "_x.ai/queue/changed", waiting = "entries", running = "runningText" }

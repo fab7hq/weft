@@ -1,78 +1,97 @@
-//! What a harness offers to run on, asked of the harness itself: a session
-//! that is sent no prompt, so no model is called.
+//! What a harness offers to run on, asked of the harness itself with no
+//! session opened: nothing of it is kept there, and no model is called.
 
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+use weft_core::headless::Lists;
 use weft_core::models::{Model, Offers};
 
-use super::{Event, Models, Pick, Session, Start};
+use super::account::{command, end_late};
+use super::session::own_model;
+use super::{Event, Models, Named, Session, Start};
 use crate::harness::Harness;
 
 /// How long a harness has to start and say what it runs on.
-const STARTS: Duration = Duration::from_secs(60);
-/// How long after that it may still move to the person's own model.
-const SETTLES: Duration = Duration::from_secs(1);
-/// How long a change of model takes at most.
-const CHANGES: Duration = Duration::from_secs(10);
-
-/// It is signed out, or gone: what it offers cannot be told.
-struct CannotTell;
+const WITHIN: Duration = Duration::from_secs(60);
 
 /// `folder` is Weft's own and empty; `mark` and `kept` are as for any session.
+/// None when it cannot tell, as while the person is signed out.
 pub fn offers(h: &Harness, folder: &Path, mark: &str, kept: &Path) -> Option<Offers> {
-    let start = Start { folder: folder.into(), resume: None, env: Vec::new(), words: Vec::new() };
-    let (session, events) = Session::start(h, start, mark, kept).ok()?;
-    ask(&session, &events).ok().flatten()
-}
-
-fn ask(session: &Session, events: &Receiver<Event>) -> Result<Option<Offers>, CannotTell> {
-    let Some(mut on) = next(events, STARTS)? else { return Ok(None) };
-    while let Some(later) = next(events, SETTLES)? {
-        on = later;
+    if let Some(Lists::Printed { command, efforts }) = &h.headless.as_ref()?.lists {
+        return printed(&prints(h, command, folder)?, own_model(h).as_deref(), efforts);
     }
-    let models = match session.able() {
-        Some(models) => models,
-        None => one_by_one(session, events, &on)?,
+    let start = Start {
+        folder: folder.into(),
+        resume: None,
+        env: Vec::new(),
+        words: Vec::new(),
+        only_lists: true,
     };
-    Ok(Some(Offers { model: on.model, effort: on.effort, models }))
+    let (session, events) = Session::start(h, start, mark, kept).ok()?;
+    let on = first(&events)?;
+    Some(Offers { model: on.model, effort: on.effort, models: session.able()? })
 }
 
-/// For a harness that tells only the efforts of the model it is on: each
-/// model is picked in turn, for this session alone.
-fn one_by_one(
-    session: &Session,
-    events: &Receiver<Event>,
-    on: &Models,
-) -> Result<Vec<Model>, CannotTell> {
-    let mut models = Vec::new();
-    for m in &on.models {
-        let efforts = if m.id == on.model {
-            on.efforts.clone()
-        } else {
-            session.pick(&Pick::Model(m.id.clone()));
-            let now = next(events, CHANGES)?.filter(|now| now.model == m.id);
-            now.map(|now| now.efforts).unwrap_or_default()
-        };
-        models.push(Model { id: m.id.clone(), name: m.name.clone(), efforts });
-    }
-    Ok(models)
-}
-
-/// What it says next of its models; None when it says nothing in time, or
-/// refuses the change.
-fn next(events: &Receiver<Event>, within: Duration) -> Result<Option<Models>, CannotTell> {
-    let until = Instant::now() + within;
-    while let Ok(event) = events.recv_timeout(until.saturating_duration_since(Instant::now())) {
-        match event {
-            Event::Models(models) => return Ok(Some(models)),
-            Event::Refused(_) => return Ok(None),
-            Event::SignedOut | Event::Gone(_) => return Err(CannotTell),
+fn first(events: &Receiver<Event>) -> Option<Models> {
+    let until = Instant::now() + WITHIN;
+    loop {
+        match events.recv_timeout(until.saturating_duration_since(Instant::now())).ok()? {
+            Event::Models(models) => return Some(models),
+            Event::Refused(_) | Event::SignedOut | Event::Gone(_) => return None,
             _ => {}
         }
     }
-    Ok(None)
+}
+
+fn prints(h: &Harness, args: &[String], folder: &Path) -> Option<String> {
+    let mut command = command(h, args.iter());
+    let asked = command.current_dir(folder).stdout(Stdio::piped()).spawn().ok()?;
+    let late = end_late(asked.id());
+    let said = asked.wait_with_output().ok()?;
+    drop(late);
+    said.status.success().then(|| String::from_utf8_lossy(&said.stdout).into_owned())
+}
+
+/// The models of `lines`, each with those of `efforts` it has; `own` is the name of the person's, at its effort.
+fn printed(lines: &str, own: Option<&str>, efforts: &[String]) -> Option<Offers> {
+    let mut on = Offers::default();
+    let columns = |l: &'_ str| -> Option<(String, String)> {
+        let (id, name) = l.split_once('\t').or_else(|| l.split_once("  "))?;
+        Some((id.trim().into(), name.trim().into()))
+    };
+    for (id, name) in lines.lines().filter_map(columns) {
+        let (id, called, effort) = at_effort(&id, &name, efforts);
+        if own == Some(&name[..]) {
+            (on.model, on.effort) = (id.into(), effort.as_ref().map(|e| e.id.clone()));
+        }
+        let at = on.models.iter().position(|m| m.id == id).unwrap_or_else(|| {
+            on.models.push(Model { id: id.into(), name: called.into(), efforts: Vec::new() });
+            on.models.len() - 1
+        });
+        on.models[at].efforts.extend(effort);
+    }
+    let place = |e: &Named| efforts.iter().position(|o| *o == e.id);
+    on.models.iter_mut().for_each(|m| m.efforts.sort_by_key(place));
+    (!on.models.is_empty()).then_some(on)
+}
+
+/// `two-high` and `Two (High)` are `two`, `Two` at `high`.
+fn at_effort<'a>(
+    id: &'a str,
+    name: &'a str,
+    efforts: &[String],
+) -> (&'a str, &'a str, Option<Named>) {
+    let split = || {
+        let (called, level) = name.strip_suffix(')')?.rsplit_once(" (")?;
+        let effort = level.to_lowercase();
+        efforts.contains(&effort).then_some(())?;
+        let id = id.strip_suffix(&effort)?.strip_suffix('-')?;
+        Some((id, called, Some(Named { id: effort, name: level.into() })))
+    };
+    split().unwrap_or((id, name, None))
 }
 
 #[cfg(test)]
@@ -81,52 +100,71 @@ mod tests {
 
     use super::*;
 
-    /// A stand-in that speaks ACP: two models, whose efforts it tells only
-    /// for the one it is on.
-    fn stand_in(dir: &Path, opens: &str) -> Harness {
-        let script = r#"on() {
-  case $1 in small) levels='{"value":"low","name":"Low"}';; *) levels='{"value":"low","name":"Low"},{"value":"max","name":"Max"}';; esac
-  printf '"configOptions":[{"id":"m","category":"model","currentValue":"%s","options":[{"value":"big","name":"Big 2"},{"value":"small","name":"Small 1"}]},{"id":"e","category":"thought_level","currentValue":"low","options":[%s]}]' "$1" "$levels"
-}
-read -r _; echo '{"id":1,"result":{}}'
-read -r _; OPENS
-while read -r line; do
-  echo "$line" >> asked
-  case $line in *'"value":"small"'*) echo "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"config_option_update\",$(on small)}}}";; esac
-done"#
-            .replace("OPENS", opens);
-        std::fs::write(dir.join("agent.sh"), script).unwrap();
-        let mut table = weft_core::harness::fixture::file("grok");
-        table["program"] = json!("/bin/sh");
-        table["args"] = json!([dir.join("agent.sh")]);
-        table["headless"]["command"] = json!([]);
-        Harness::of("stand-in", &table).unwrap()
+    const LISTED: &str = r#"{"id":1,"result":{"_meta":{"defaultAuthMethodId":AUTH,"modelState":{"currentModelId":"big","availableModels":[{"modelId":"big","name":"Big 2","_meta":{"reasoningEffort":"low","reasoningEfforts":[{"value":"low","label":"Low"},{"value":"max","label":"Max"}]}},{"modelId":"small","name":"Small 1"}]}}}}"#;
+
+    fn named(id: &str, name: &str) -> Named {
+        Named { id: id.into(), name: name.into() }
     }
 
-    fn said(opens: &str) -> (Option<Offers>, String) {
+    /// What `harness` offers, its program a script; and what it was sent.
+    fn said(harness: &str, script: &str) -> (Option<Offers>, String) {
         let dir = tempfile::tempdir().unwrap();
-        let h = stand_in(dir.path(), opens);
+        std::fs::write(dir.path().join("agent.sh"), script).unwrap();
+        let mut table = weft_core::harness::fixture::file(harness);
+        table["program"] = json!("/bin/sh");
+        match table["headless"]["lists"].get_mut("command") {
+            Some(words) => *words = json!([dir.path().join("agent.sh"), words[0]]),
+            None => table["headless"]["command"] = json!([dir.path().join("agent.sh")]),
+        }
+        let h = Harness::of("stand-in", &table).unwrap();
         let got = offers(&h, dir.path(), "offers", &dir.path().join("agents"));
         (got, std::fs::read_to_string(dir.path().join("asked")).unwrap_or_default())
     }
 
     #[test]
-    fn each_model_is_told_with_its_own_efforts_and_no_prompt_is_sent() {
-        let (got, asked) = said(r#"echo "{\"id\":2,\"result\":{\"sessionId\":\"s1\",$(on big)}}""#);
-        let named =
-            |id: &str, name: &str| weft_core::session::Named { id: id.into(), name: name.into() };
-        let (low, max) = (named("low", "Low"), named("max", "Max"));
-        let big = Model { id: "big".into(), name: "Big 2".into(), efforts: vec![low.clone(), max] };
-        let small = Model { id: "small".into(), name: "Small 1".into(), efforts: vec![low] };
+    fn a_first_answer_that_lists_the_models_is_all_that_is_asked_for() {
+        let answers = |auth: &str| {
+            let listed = LISTED.replace("AUTH", auth);
+            format!("while read -r line; do echo \"$line\" >> asked; echo '{listed}'; done")
+        };
+        let (got, asked) = said("grok", &answers("\"key\""));
+        let efforts = vec![named("low", "Low"), named("max", "Max")];
+        let big = Model { id: "big".into(), name: "Big 2".into(), efforts };
+        let small = Model { id: "small".into(), name: "Small 1".into(), efforts: Vec::new() };
         let on =
             Offers { model: "big".into(), effort: Some("low".into()), models: vec![big, small] };
         assert_eq!(got, Some(on));
-        assert!(!asked.contains("session/prompt"), "{asked}");
+        assert_eq!(asked.lines().count(), 1, "no session: {asked}");
+        assert_eq!(said("grok", &answers("null")).0, None, "signed out");
     }
 
     #[test]
-    fn a_harness_that_is_signed_out_tells_nothing() {
-        let out = r#"echo '{"id":2,"error":{"code":-32000,"message":"Authentication required"}}'"#;
-        assert_eq!(said(out).0, None);
+    fn printed_models_are_read_and_a_failure_tells_nothing() {
+        let script = |code: u8| {
+            format!(
+                "[ \"$1\" = models ] && printf 'Fetching...\\ntwo-high\\tTwo (High)\\n'; exit {code}"
+            )
+        };
+        let models = said("antigravity", &script(0)).0.expect("its models").models;
+        let two =
+            Model { id: "two".into(), name: "Two".into(), efforts: vec![named("high", "High")] };
+        assert_eq!(models, [two]);
+        assert_eq!(said("antigravity", &script(1)).0, None);
+    }
+
+    #[test]
+    fn a_printed_model_has_its_efforts_from_the_lowest_and_the_persons_is_known() {
+        let lines = "a-high\tA (High)\na-xhigh  A (XHigh)\na-low\tA (Low)\nb-neon\tB (Neon)\n";
+        let order = ["low", "medium", "high", "xhigh"].map(String::from);
+        let on = printed(lines, Some("A (Low)"), &order).unwrap();
+        assert_eq!((on.model.as_str(), on.effort.as_deref()), ("a", Some("low")));
+        let a = [named("low", "Low"), named("high", "High"), named("xhigh", "XHigh")];
+        assert_eq!(on.efforts("a"), Some(&a[..]));
+        assert_eq!(
+            on.models[1],
+            Model { id: "b-neon".into(), name: "B (Neon)".into(), efforts: Vec::new() }
+        );
+        assert_eq!(printed(lines, None, &order).unwrap().model, "", "not said");
+        assert_eq!(printed("Please sign in\n", None, &order), None);
     }
 }

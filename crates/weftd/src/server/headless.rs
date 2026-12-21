@@ -48,6 +48,9 @@ pub(super) struct Agent {
     /// answer to one from before weftd began again is never another's.
     asked: u64,
     models: Models,
+    /// Until its process says what it runs on, whether that is what a new
+    /// session starts on: none was picked, and no other gone on with.
+    unsaid: Option<bool>,
     signed_out: bool,
     hooks: usize,
     /// The servers of its folder it was started without, as the person has not
@@ -198,6 +201,7 @@ impl Agent {
             asks: Vec::new(),
             asked: now_millis() as u64,
             models: Models::default(),
+            unsaid: None,
             signed_out: false,
             hooks: 0,
             servers: Vec::new(),
@@ -724,7 +728,8 @@ impl Session {
         };
         (agent.picks, agent.judge) = (picks, judge);
         // One gone on with runs on what it ran on, which only it can say.
-        if let Some(offers) = self.models.said.get(harness).filter(|_| !agent.begun) {
+        let known = |o: &&Offers| !agent.begun && !o.model.is_empty();
+        if let Some(offers) = self.models.of(harness).filter(known) {
             agent.starts_on(offers);
         }
         let pane = agent.pane;
@@ -794,6 +799,7 @@ impl Session {
             Runs::Untrusted
         } else {
             a.servers = a.unanswered(&h);
+            a.unsaid = Some(start.resume.is_none() && a.picks.is_empty());
             start.words = h.servers.iter().flat_map(|s| s.without(&a.servers)).collect();
             let mark = new_token().unwrap_or_else(|| a.token[..16].into());
             match agent::Session::start(&h, start, &mark, &kept) {
@@ -829,7 +835,8 @@ impl Session {
             ("WEFT_SOCKET".to_string(), socket.to_string_lossy().into_owned()),
         ];
         let resume = a.session.clone().filter(|_| a.begun);
-        let start = Start { folder: a.folder.clone(), resume, env, words: Vec::new() };
+        let start =
+            Start { folder: a.folder.clone(), resume, env, words: Vec::new(), only_lists: false };
         let harness = a.harness.clone();
         Some((self.projects[at].harnesses.find(&harness)?.clone(), start, kept))
     }
@@ -930,6 +937,19 @@ impl Session {
         }
     }
 
+    /// The first time its process says what it runs on, its app's list is
+    /// brought up to date with it.
+    fn models_said(&mut self, at: usize, pane: u32, on: &Models) {
+        let Some(a) = self.agent(at, pane) else { return };
+        let Some(new) = a.unsaid.take() else { return };
+        let listed = match &a.runs {
+            Runs::Headless { process, .. } => process.able(),
+            _ => None,
+        };
+        let harness = a.harness.clone();
+        self.models_heard(&harness, listed, Some(on).filter(|_| new));
+    }
+
     pub(super) fn agent_did(&mut self, at: usize, pane: u32, run: u64, did: Did) {
         let turbo = self.projects[at].turbo;
         if self.agent(at, pane).is_none_or(|a| a.run != run) {
@@ -937,6 +957,11 @@ impl Session {
         }
         if let Did::Said(event) = &did {
             self.own_did(at, pane, event);
+        }
+        if let Did::Said(event) = &did
+            && let Event::Models(on) = &**event
+        {
+            self.models_said(at, pane, on);
         }
         let Some(a) = self.agent(at, pane) else { return };
         match did {
@@ -1182,7 +1207,7 @@ impl Session {
                     a.picks.push(pick);
                 }
                 let harness = a.harness.clone();
-                if let Some(offers) = self.models.said.get(&harness).cloned()
+                if let Some(offers) = self.models.of(&harness).cloned()
                     && let Some(a) = self.agent(at, pane)
                 {
                     a.starts_on(&offers);
@@ -1642,6 +1667,44 @@ echo "headless ends" >> log
         }
         let said: Vec<String> = b.log().into_iter().filter(|l| l.starts_with("picked")).collect();
         assert!(said[0].contains("\"small\"") && said[1].contains("\"low\""), "{said:?}");
+    }
+
+    #[test]
+    fn a_session_that_starts_brings_its_apps_kept_models_up_to_date() {
+        let mut b = Bench::made(true, |h| {
+            let mut how = Harness::of("grok", &file("grok")).unwrap().headless.unwrap();
+            how.command = vec!["headless".into()];
+            h.headless = Some(how);
+        });
+        let on = json!({"currentModelId": "new", "availableModels": [{"modelId": "new",
+            "name": "New", "_meta": {"reasoningEffort": "low",
+            "reasoningEfforts": [{"value": "low", "label": "Low"}]}}]});
+        let first = json!({"id": 1, "result": {"_meta": {"modelState": on}}});
+        let runs = json!([{"id": "m", "category": "model", "currentValue": "new",
+            "options": [{"value": "new", "name": "New"}]}]);
+        let opened = json!({"id": 2, "result": {"sessionId": "s1", "configOptions": runs}});
+        let app =
+            format!("read -r l; echo '{first}'\nread -r l; echo '{opened}'\ncat > /dev/null\n");
+        std::fs::write(b.dir.path().join("app.sh"), app).unwrap();
+        // The app did not say what a new session starts on.
+        let kept = b.dir.path().join("weft/models.json");
+        let old = json!({"app": {"model": "", "effort": null, "models": []}});
+        std::fs::write(&kept, old.to_string()).unwrap();
+        (b, _) = b.restart();
+
+        b.start(None);
+        b.until("headless", Some(false));
+        let said = || -> Value { serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap() };
+        let until = Instant::now() + Duration::from_secs(20);
+        while said()["app"]["model"] != "new" {
+            assert!(Instant::now() < until, "{}", said());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let efforts = json!([{"id": "low", "name": "Low"}]);
+        assert_eq!(
+            said()["app"]["models"],
+            json!([{"id": "new", "name": "New", "efforts": efforts}])
+        );
     }
 
     #[test]

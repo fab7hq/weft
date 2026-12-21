@@ -53,7 +53,7 @@ pub fn sign_in(h: &Harness, size: (u16, u16)) -> anyhow::Result<(Pane, Printed)>
     Ok((pane, printed))
 }
 
-fn command<'a>(h: &Harness, args: impl Iterator<Item = &'a String>) -> Command {
+pub(super) fn command<'a>(h: &Harness, args: impl Iterator<Item = &'a String>) -> Command {
     let mut command = Command::new(&h.program);
     command.args(args).stdin(Stdio::null()).stderr(Stdio::null());
     for name in &h.unset_env {
@@ -94,7 +94,7 @@ fn last_answer(h: &Harness, args: &[String], asks: &[Value]) -> Option<Value> {
 }
 
 /// Ends the process at [`WITHIN`], unless what it returns is dropped first.
-fn end_late(pid: u32) -> std::sync::mpsc::Sender<()> {
+pub(super) fn end_late(pid: u32) -> std::sync::mpsc::Sender<()> {
     let (done, waits) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         if waits.recv_timeout(WITHIN) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {

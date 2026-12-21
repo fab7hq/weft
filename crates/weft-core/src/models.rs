@@ -28,6 +28,18 @@ pub struct Model {
     pub efforts: Vec<Named>,
 }
 
+/// One app's last answer, as the daemon keeps it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Said {
+    /// The app's version then, and when it was, in milliseconds.
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub at: i64,
+    #[serde(flatten)]
+    pub offers: Offers,
+}
+
 impl Offers {
     /// One app's, from the settings the daemon gave.
     pub fn of(config: &serde_json::Value, harness: &str) -> Option<Self> {

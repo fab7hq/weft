@@ -27,6 +27,7 @@ command = ["acp"]
 request = { command = "CommandLine", about = ["toolSummary"] }   # in a request, the command it asks for, and what is only said of it
 no_ends_turn = true   # and drops a prompt that comes just then
 own_model = { file = "settings.json", key = "model" }   # it starts on a default of its own
+lists = { command = ["models"], efforts = ["none", "low", "medium", "high", "xhigh", "max"] }   # prints its models, each at each effort
 
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = "settings.json"

@@ -3,7 +3,8 @@
 
 use serde_json::{Map, Value, json};
 
-use weft_core::headless::Headless;
+use weft_core::headless::{Headless, Lists};
+use weft_core::models::Model;
 
 use super::{
     Answer, Ask, Choice, End, Event, Heard, Models, Pick, Protocol, Question, Start, What, client,
@@ -17,6 +18,8 @@ pub struct Acp {
     session: Option<String>,
     /// What can be set in the session, as the harness said it last.
     options: Value,
+    /// Each model with its efforts, where its first answer lists them.
+    models: Vec<Model>,
     calls: u64,
     /// The prompts the harness has not ended yet: the request, Weft's id of
     /// the prompt and its text.
@@ -44,6 +47,7 @@ impl Acp {
             own_model,
             session: None,
             options: Value::Null,
+            models: Vec::new(),
             calls: 0,
             prompts: Vec::new(),
             command: None,
@@ -91,6 +95,14 @@ impl Acp {
         let result = &message["result"];
         match call {
             INITIALIZE => {
+                let on = self.listed(result);
+                if self.start.only_lists {
+                    return if self.how.signed_in.as_ref().is_some_and(|at| nobody(result, at)) {
+                        Event::SignedOut.into()
+                    } else {
+                        on.unwrap_or(Event::Refused("it lists no models".into())).into()
+                    };
+                }
                 let send = vec![self.begin(&result["agentCapabilities"])];
                 Heard { events: Vec::new(), send }
             }
@@ -103,6 +115,26 @@ impl Acp {
             }
             _ => Heard::default(),
         }
+    }
+
+    /// Its models, as its first answer lists them, and the one it starts on.
+    fn listed(&mut self, answer: &Value) -> Option<Event> {
+        let Some(Lists::Answered { at, efforts, effort }) = &self.how.lists else { return None };
+        let said = answer.pointer(at)?;
+        let models = list(&said["availableModels"]);
+        let one = |m: &Value| Model {
+            id: text(&m["modelId"]),
+            name: text(&m["name"]),
+            efforts: named(m.pointer(efforts).unwrap_or(&Value::Null), "value", "label"),
+        };
+        self.models = models.iter().map(one).collect();
+        let on = models.iter().find(|m| m["modelId"] == said["currentModelId"]);
+        Some(Event::Models(Models {
+            model: text(&said["currentModelId"]),
+            models: named(&said["availableModels"], "modelId", "name"),
+            effort: on.and_then(|m| m.pointer(effort)?.as_str()).map(str::to_string),
+            efforts: on.map(|m| one(m).efforts).unwrap_or_default(),
+        }))
     }
 
     fn say(&mut self, id: &str, text: &str) -> Value {
@@ -270,6 +302,10 @@ pub fn asks_account() -> Vec<Value> {
     vec![json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params})]
 }
 
+fn nobody(answer: &Value, signed_in: &str) -> bool {
+    answer.pointer(signed_in).is_none_or(Value::is_null)
+}
+
 /// The protocol's own error for it, or the provider's status beside another.
 fn signed_out(message: &Value) -> Vec<Event> {
     const AUTH_REQUIRED: i64 = -32000;
@@ -312,6 +348,10 @@ fn chosen(field: &Value, labels: &[&String]) -> Value {
 }
 
 impl Protocol for Acp {
+    fn able(&self) -> Option<Vec<Model>> {
+        (!self.models.is_empty()).then(|| self.models.clone())
+    }
+
     fn open(&mut self) -> Vec<Value> {
         let able = json!({
             "fs": {"readTextFile": false, "writeTextFile": false},

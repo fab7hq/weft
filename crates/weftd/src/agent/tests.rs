@@ -16,9 +16,17 @@ fn speaking_of(harness: &str) -> Headless {
 
 /// The harness's protocol, as its own harness file declares it.
 fn speaking(harness: &str, folder: PathBuf) -> Box<dyn Protocol> {
+    speaking_to(harness, folder, false)
+}
+
+fn speaking_to(harness: &str, folder: PathBuf, only_lists: bool) -> Box<dyn Protocol> {
     let how = speaking_of(harness);
     let own_model = how.own_model.as_ref().map(|_| "Two (High)".into());
-    protocol(&how, Start { folder, resume: None, env: Vec::new(), words: Vec::new() }, own_model)
+    protocol(
+        &how,
+        Start { folder, resume: None, env: Vec::new(), words: Vec::new(), only_lists },
+        own_model,
+    )
 }
 
 fn recording(harness: &str, op: &str) -> Vec<Value> {
@@ -401,6 +409,40 @@ fn a_request_weft_has_no_screen_for_is_answered_at_once() {
         assert_eq!(heard.send.len(), 1, "{harness}: {heard:?}");
         assert!(matches!(&heard.events[..], [Event::Refused(_)]), "{harness}: {heard:?}");
     }
+}
+
+/// Asked for its models alone, Codex is asked for no thread: it starts on the
+/// person's settings, and what they leave open is its own default.
+#[test]
+fn codex_lists_its_models_with_no_thread() {
+    let asked = |config: Value, account: Value| {
+        let mut p = speaking_to("codex", "/w".into(), true);
+        p.open();
+        let efforts = json!([{"reasoningEffort": "low"}, {"reasoningEffort": "high"}]);
+        let model = |id: &str, default: bool| {
+            json!({"model": id, "displayName": id, "isDefault": default,
+                "defaultReasoningEffort": "low", "supportedReasoningEfforts": efforts})
+        };
+        let listed = json!([model("one", true), model("two", false)]);
+        let (on, sent) = runs_on(
+            &mut p,
+            &[
+                json!({"id": 1, "result": {}}),
+                json!({"id": "account", "result": account}),
+                json!({"id": "config", "result": {"config": config}}),
+                json!({"id": "models", "result": {"data": listed}}),
+            ],
+        );
+        let methods: Vec<String> = sent.iter().map(|m| text(&m["method"])).collect();
+        assert!(!methods.iter().any(|m| m.starts_with("thread/")), "{methods:?}");
+        let on = on.unwrap();
+        (on.model, on.effort.unwrap_or_default(), p.able().unwrap().len())
+    };
+    let own = json!({"account": null, "requiresOpenaiAuth": false});
+    let set = json!({"model": "two", "model_reasoning_effort": "high"});
+    assert_eq!(asked(set, own.clone()), ("two".into(), "high".into(), 2));
+    let open = json!({"model": null, "model_reasoning_effort": null});
+    assert_eq!(asked(open, own), ("one".into(), "low".into(), 2));
 }
 
 /// What `harness` runs on after it heard `messages`, and all that was sent.

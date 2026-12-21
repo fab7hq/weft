@@ -1,29 +1,35 @@
 //! What each agent app on this machine offers to run on: its models and
-//! their efforts. The apps are asked in the background, one at a time, when
-//! the daemon starts and once the person looked at them or changed one, and
-//! what each said is kept beside `config.toml` until it says otherwise.
+//! their efforts. The apps are asked in the background, all at once, when the
+//! daemon starts and once the person looked at them or changed one. What each
+//! said is kept beside `config.toml` until it says otherwise, there or as a
+//! session of it starts.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use weft_core::models::{Models, Offers};
+use weft_core::models::{Model, Models, Offers, Said};
 
 use super::{Out, Session, Wake};
+use crate::agent;
+use crate::harness::Harness;
+use crate::turns::now_millis;
 
 #[derive(Default)]
 pub(super) struct Kept {
-    pub said: Models,
-    asking: bool,
-    /// An app changed while they were asked: they are asked again after.
-    again: bool,
+    said: BTreeMap<String, Said>,
+    /// Those being asked now.
+    asking: BTreeSet<String>,
+    /// Of those, the ones to ask again after: an app changed meanwhile.
+    again: BTreeSet<String>,
 }
 
 pub(super) enum Did {
     /// The apps were looked at for the person; or one was changed.
     Looked { changed: bool },
-    /// One app's answer; None when it could not tell.
-    Said(String, Option<Offers>),
-    /// All were asked: these are on the machine.
-    Asked(Vec<String>),
+    /// These are on the machine.
+    Here { apps: Vec<Harness>, changed: bool },
+    /// One app's answer and its version; no answer when it could not tell.
+    Said(Box<Harness>, Option<Offers>, Option<String>),
 }
 
 fn file(config: &Path) -> PathBuf {
@@ -35,55 +41,102 @@ impl Kept {
         let text = std::fs::read_to_string(file(config)).unwrap_or_default();
         Kept { said: serde_json::from_str(&text).unwrap_or_default(), ..Default::default() }
     }
+
+    pub(super) fn of(&self, harness: &str) -> Option<&Offers> {
+        self.said.get(harness).map(|s| &s.offers)
+    }
+
+    pub(super) fn all(&self) -> Models {
+        self.said.iter().map(|(name, s)| (name.clone(), s.offers.clone())).collect()
+    }
 }
 
 impl Session {
-    /// Ask every app again. While they are being asked, only a change of one
-    /// is worth another round.
+    /// Ask every app again. One being asked is asked again after only when an
+    /// app changed.
     pub(super) fn ask_models(&mut self, changed: bool) {
         // A test's daemon, handed its harnesses, starts none by itself.
         if self.harnesses.is_some() {
             return;
         }
-        if self.models.asking {
-            self.models.again |= changed;
-            return;
-        }
-        self.models.asking = true;
         let (tx, out, harnesses) = (self.tx.clone(), self.outside.clone(), self.harness_files());
+        std::thread::spawn(move || {
+            let here = |h: &&Harness| h.headless.is_some() && out.on_path(&h.program);
+            let apps = harnesses.iter().filter(here).cloned().collect();
+            let _ = tx.send(Wake::Models(Did::Here { apps, changed }));
+        });
+    }
+
+    /// Each on its own: a slow one holds up no other.
+    fn ask_app(&mut self, app: Harness) {
+        self.models.asking.insert(app.name.clone());
+        let (tx, out) = (self.tx.clone(), self.outside.clone());
         // Of Weft's own and empty: nothing of the person's is opened.
         let folder = self.socket.with_file_name("models");
         let kept = Self::agents_kept(&self.config);
         std::thread::spawn(move || {
             let _ = std::fs::create_dir_all(&folder);
-            let here = harnesses.iter().filter(|h| h.headless.is_some() && out.on_path(&h.program));
-            let mut asked = Vec::new();
-            for h in here {
-                let said = Did::Said(h.name.clone(), out.offers(h, &folder, &kept));
-                if tx.send(Wake::Models(said)).is_err() {
-                    return;
-                }
-                asked.push(h.name.clone());
-            }
-            let _ = tx.send(Wake::Models(Did::Asked(asked)));
+            let offers = out.offers(&app, &folder, &kept);
+            let version = offers.as_ref().and_then(|_| crate::onboarding::version(&*out, &app));
+            let _ = tx.send(Wake::Models(Did::Said(Box::new(app), offers, version)));
         });
     }
 
     pub(super) fn models_did(&mut self, did: Did) {
-        let mut said = self.models.said.clone();
         match did {
-            Did::Looked { changed } => return self.ask_models(changed),
-            Did::Said(harness, Some(offers)) => _ = said.insert(harness, offers),
-            // What it said before stands.
-            Did::Said(_, None) => {}
-            Did::Asked(here) => {
-                said.retain(|harness, _| here.contains(harness));
-                self.models.asking = false;
-                if std::mem::take(&mut self.models.again) {
-                    self.ask_models(false);
+            Did::Looked { changed } => self.ask_models(changed),
+            Did::Here { apps, changed } => {
+                let mut said = self.models.said.clone();
+                said.retain(|name, _| apps.iter().any(|h| h.name == *name));
+                self.keep_models(said);
+                for app in apps {
+                    if !self.models.asking.contains(&app.name) {
+                        self.ask_app(app);
+                    } else if changed {
+                        self.models.again.insert(app.name);
+                    }
+                }
+            }
+            Did::Said(app, offers, version) => {
+                self.models.asking.remove(&app.name);
+                // What it said before stands where it cannot tell.
+                if let Some(mut offers) = offers {
+                    let mut said = self.models.said.clone();
+                    if let Some(before) = said.get(&app.name).filter(|_| offers.model.is_empty()) {
+                        offers.model.clone_from(&before.offers.model);
+                        offers.effort.clone_from(&before.offers.effort);
+                    }
+                    said.insert(app.name.clone(), Said { version, at: now_millis(), offers });
+                    self.keep_models(said);
+                }
+                if self.models.again.remove(&app.name) {
+                    self.ask_app(*app);
                 }
             }
         }
+    }
+
+    /// A session of `harness` that starts lists its models too: `listed`,
+    /// each with its efforts, where its protocol does so. `on` is what a new
+    /// one began on, for an app that does not say it when asked.
+    pub(super) fn models_heard(
+        &mut self,
+        harness: &str,
+        listed: Option<Vec<Model>>,
+        on: Option<&agent::Models>,
+    ) {
+        let mut said = self.models.said.clone();
+        let Some(s) = said.get_mut(harness) else { return };
+        if let Some(models) = listed {
+            (s.offers.models, s.at) = (models, now_millis());
+        }
+        if let Some(on) = on.filter(|_| s.offers.model.is_empty()) {
+            (s.offers.model, s.offers.effort) = (on.model.clone(), on.effort.clone());
+        }
+        self.keep_models(said);
+    }
+
+    fn keep_models(&mut self, said: BTreeMap<String, Said>) {
         if said == self.models.said {
             return;
         }
@@ -91,8 +144,11 @@ impl Session {
         if let Err(e) = crate::state::write_atomic(&file(&self.config), &text) {
             eprintln!("weft: the apps' models are not kept: {e}");
         }
+        let before = self.models.all();
         self.models.said = said;
-        self.clients.broadcast_all(&Out::Config { config: self.config_json() });
+        if self.models.all() != before {
+            self.clients.broadcast_all(&Out::Config { config: self.config_json() });
+        }
     }
 }
 
@@ -159,14 +215,15 @@ mod tests {
         let config = tmp.path().join("config.toml");
         let files = tmp.path().join("harnesses");
         std::fs::create_dir_all(&files).unwrap();
-        for name in ["codex", "grok"] {
+        for name in ["antigravity", "codex", "grok"] {
             std::fs::write(files.join(format!("{name}.toml")), fixture::text(name)).unwrap();
         }
         let before = json!({"codex": on("old"), "grok": on("grok-1"), "gone": on("x")});
         std::fs::write(file(&config), before.to_string()).unwrap();
 
         let offers = Arc::new(Mutex::new(Models::from([("codex".into(), on("gpt-1"))])));
-        let world = Fixed::new().exists("codex").exists("grok").with_offers(offers.clone());
+        let world = ["agy", "codex", "grok"].iter().fold(Fixed::new(), |w, p| w.exists(p));
+        let world = world.silent("antigravity").with_offers(offers.clone());
         let socket = tmp.path().join("weft.sock");
         let (at, cfg) = (socket.clone(), config.clone());
         std::thread::spawn(move || Session::serve_in(&at, &cfg, None, world.shared()));
@@ -178,11 +235,13 @@ mod tests {
         let mut w = Window { lines, writer, calls: 0 };
         w.call(Call::Hello { client: "test".into(), protocol: PROTOCOL });
 
-        // Grok Build could not tell: what it said before stands.
-        let models = w.models(|m| m.get("gone").is_none());
+        // Antigravity, asked before them, holds up no other. Grok Build could
+        // not tell: what it said before stands.
+        let models = w.models(|m| m.get("gone").is_none() && m["codex"]["model"] == "gpt-1");
         assert_eq!(models, json!({"codex": on("gpt-1"), "grok": on("grok-1")}));
-        let kept = std::fs::read_to_string(file(&config)).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&kept).unwrap(), models);
+        let kept = Kept::read(&config);
+        assert_eq!(json!(kept.all()), models);
+        assert!(kept.said["codex"].at > 0 && kept.said["grok"].at == 0, "when each said it");
 
         offers.lock().unwrap().insert("codex".into(), on("gpt-2"));
         w.look();

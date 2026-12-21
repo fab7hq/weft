@@ -41,7 +41,7 @@ impl Session {
             "retired": read.retired,
             "what_stops": what_stops,
             "unreadable": read.unreadable,
-            "models": self.models.said,
+            "models": self.models.all(),
         })
     }
 

@@ -59,6 +59,10 @@ pub struct Headless {
     /// it there: a JSON pointer, null when nobody is.
     #[serde(default)]
     pub signed_in: Option<String>,
+    /// Where it lists its models with no session opened, for a harness whose
+    /// protocol has no request for it.
+    #[serde(default)]
+    pub lists: Option<Lists>,
     /// What the person types for its own review, for a harness that has one.
     #[serde(default)]
     pub review: Option<String>,
@@ -113,6 +117,18 @@ impl Request {
 pub struct OwnModel {
     pub file: String,
     pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Lists {
+    /// The words after the program that print them, a model at one effort a
+    /// line: its id and its name in columns, as `two-high` and `Two (High)`.
+    /// Its `efforts` are from the lowest; another word there is the model's.
+    Printed { command: Vec<String>, efforts: Vec<String> },
+    /// In its first answer: a JSON pointer to them, and in each model, to its
+    /// efforts and the one it is on.
+    Answered { at: String, efforts: String, effort: String },
 }
 
 /// A message that lists the prompts a harness holds, by their text.

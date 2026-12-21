@@ -45,6 +45,8 @@ const THREAD: u64 = 2;
 /// What is asked about the app itself, once the thread is open.
 const MODELS: &str = "models";
 const ACCOUNT: &str = "account";
+/// The person's own settings, for what a thread would start on.
+const CONFIG: &str = "config";
 const HOOKS: &str = "hooks";
 
 impl AppServer {
@@ -112,10 +114,22 @@ impl AppServer {
         match message["id"].as_str() {
             Some(MODELS) => {
                 self.models = result["data"].clone();
+                if self.start.only_lists {
+                    self.on_default();
+                }
                 return self.in_effect().into();
             }
-            Some(ACCOUNT) => {
-                return signed_out(result).then_some(Event::SignedOut).into();
+            Some(ACCOUNT) if signed_out(result) => return Event::SignedOut.into(),
+            Some(ACCOUNT) if self.start.only_lists => {
+                let folder = json!({"cwd": self.start.folder, "includeLayers": false});
+                let send = vec![json!({"id": CONFIG, "method": "config/read", "params": folder})];
+                return Heard { events: Vec::new(), send };
+            }
+            Some(ACCOUNT) => return Heard::default(),
+            // Its model and effort alone: the rest is the person's settings.
+            Some(CONFIG) => {
+                self.runs = runs(&result["config"], "model_reasoning_effort");
+                return Heard { events: Vec::new(), send: vec![lists_models()] };
             }
             Some(HOOKS) => {
                 let waiting = to_review(result);
@@ -124,6 +138,10 @@ impl AppServer {
             _ => {}
         }
         match message["id"].as_u64() {
+            Some(INITIALIZE) if self.start.only_lists => {
+                let send = vec![json!({"method": "initialized", "params": {}}), reads_account()];
+                Heard { events: Vec::new(), send }
+            }
             Some(INITIALIZE) => {
                 let folder = self.start.folder.clone();
                 let thread = match self.start.resume.clone() {
@@ -139,13 +157,27 @@ impl AppServer {
                 self.runs = runs(&message["result"], "reasoningEffort");
                 let folder = json!({"cwds": [self.start.folder]});
                 let send = vec![
-                    json!({"id": MODELS, "method": "model/list", "params": {}}),
-                    json!({"id": ACCOUNT, "method": "account/read", "params": {}}),
+                    lists_models(),
+                    reads_account(),
                     json!({"id": HOOKS, "method": "hooks/list", "params": folder}),
                 ];
                 Heard { events: vec![Event::Session(id), Event::Ready], send }
             }
             _ => Heard::default(),
+        }
+    }
+
+    /// What the person's settings leave open is the app's own default.
+    fn on_default(&mut self) {
+        let models = list(&self.models);
+        if self.runs.0.is_empty() {
+            let default = models.iter().find(|m| m["isDefault"] == true);
+            self.runs.0 = default.map(|m| text(&m["model"])).unwrap_or_default();
+        }
+        if self.runs.1.is_none() {
+            let on = models.iter().find(|m| m["model"] == *self.runs.0);
+            let effort = on.and_then(|m| m["defaultReasoningEffort"].as_str());
+            self.runs.1 = effort.map(str::to_string);
         }
     }
 
@@ -269,6 +301,14 @@ fn to_review(listed: &Value) -> usize {
 fn unauthorized(error: &Value) -> bool {
     let kinds = error["codexErrorInfo"].as_object();
     kinds.into_iter().flatten().any(|(_, kind)| kind["httpStatusCode"] == 401)
+}
+
+fn lists_models() -> Value {
+    json!({"id": MODELS, "method": "model/list", "params": {}})
+}
+
+fn reads_account() -> Value {
+    json!({"id": ACCOUNT, "method": "account/read", "params": {}})
 }
 
 /// The model and the effort that a thread's settings name.

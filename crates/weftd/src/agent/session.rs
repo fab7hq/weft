@@ -167,7 +167,7 @@ impl Drop for Session {
 
 /// The model the person's settings name, where the harness does not start on
 /// it by itself.
-fn own_model(h: &Harness) -> Option<String> {
+pub(super) fn own_model(h: &Harness) -> Option<String> {
     let named = h.headless.as_ref()?.own_model.as_ref()?;
     let settings = crate::trust::table(&h.config_home().join(&named.file));
     settings[&named.key].as_str().map(str::to_string)
@@ -280,8 +280,13 @@ read -r _
     fn started(turn: &str, mark: &str) -> (Session, Receiver<Event>, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let h = stand_in(dir.path(), turn);
-        let start =
-            Start { folder: dir.path().into(), resume: None, env: Vec::new(), words: Vec::new() };
+        let start = Start {
+            folder: dir.path().into(),
+            resume: None,
+            env: Vec::new(),
+            words: Vec::new(),
+            only_lists: false,
+        };
         let (session, events) =
             Session::start(&h, start, mark, &dir.path().join("agents")).unwrap();
         assert_eq!(next(&events), Event::Session("s1".into()));
