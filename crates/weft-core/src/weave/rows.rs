@@ -239,7 +239,7 @@ fn open(item: &Value) -> bool {
 
 /// A step its agent is at work on.
 fn at_work(step: &Value) -> bool {
-    ["sending", "delivered", "unproven"].iter().any(|s| step["state"] == *s)
+    ["sending", "delivered", "unproven", "unconfirmed"].iter().any(|s| step["state"] == *s)
 }
 
 /// The team's runs, oldest first, as the rows count them.
@@ -461,6 +461,7 @@ fn assigned(runs: &Runs, id: &str, item: &Value) -> Vec<Value> {
             .or_else(|| is(&at_work).map(|s| ("working", s)))
             .or_else(|| is(&failed).map(|s| ("failed", s)))
             .or_else(|| is(&|s| s["state"] == "stopped").map(|s| ("stopped", s)))
+            .or_else(|| is(&|s| s["state"] == "not_sent").map(|s| ("queued", s)))
             .unwrap_or_else(|| ("done", mine[mine.len() - 1]));
         let state = if state == "done" && queued(agent) { "queued" } else { state };
         out.push(json!({

@@ -1,8 +1,7 @@
 # Weft harness file: Codex. What Weft needs to start this harness, pick a
 # session back up and set its plugin up, and nothing RingFrame reads: RingFrame's
-# own facts about it are in its profile. Shipped by fab7; `install.sh`, or
-# a new Weft's first start, copies it into ~/.fab7/weft/harnesses/, replaced on
-# every update.
+# own facts about it are in its profile. Shipped in fab7's releases: Weft installs the
+# newest release it runs with, whole, into ~/.fab7/weft/harnesses/.
 # Never edit the copy.
 title = "Codex"
 program = "codex"
@@ -49,7 +48,7 @@ speaks = "app-server"
 command = ["app-server"]
 request = { command = "command", folder = "cwd", about = ["reason", "kind", "commandActions", "proposedExecpolicyAmendment", "availableDecisions"] }   # in a request, the command it asks for, where, and what is only said of it
 terminal = ["--no-daemon"]   # its own terminal, without that server: one writer per session
-review = "/review"
+review = "/review"   # what a person types for its own review
 
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = "config.toml"

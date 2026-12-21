@@ -110,20 +110,6 @@ struct Slot {
     transcript: Option<std::path::PathBuf>,
     /// The files its conversation pointed at: the only ones its devices may read.
     files: std::collections::HashSet<std::path::PathBuf>,
-    /// When the pane last printed output, and the PTY sequence and reading
-    /// from `weft-sense` Head 1 once output settles for 150 ms or a hook arrives.
-    last_output_at: std::time::Instant,
-    sense_settled_seq: u64,
-    sensed_surface: Option<weft_sense::SurfaceReading>,
-    /// The screen's text as Sense last read it: the same text is not read
-    /// again. And whether a read is under way, off the run loop.
-    sensed_text: Option<String>,
-    sensing: bool,
-    /// When its last read began: a moving screen is read at most every two seconds.
-    sensed_at: Option<std::time::Instant>,
-    /// The output sequence at which a still screen was told for a gap its
-    /// harness names: told once per screen.
-    gap_told: u64,
     /// Types this pane's sends one after another, off the run loop: made at
     /// its first send, ended with the pane.
     typer: Option<Sender<typing::Job>>,
@@ -135,6 +121,12 @@ struct Slot {
     /// When Weft last typed into it what its agent has not taken yet: see
     /// [`typing::TAKEN_WITHIN`].
     untaken: Option<std::time::Instant>,
+    /// When Weft last typed into it, in milliseconds: what its harness said
+    /// before then no longer says it is ready.
+    typed_at: i64,
+    /// When the person last let its team go on after a turn that failed, in
+    /// milliseconds: one before then holds nothing.
+    resumed_at: i64,
     /// While Weft opens it: until its agent is ready and took what Weft
     /// typed into it.
     opened: Option<typing::Opened>,
@@ -149,10 +141,6 @@ impl Slot {
         {
             self.size = size;
         }
-    }
-
-    fn record(&mut self) {
-        self.last_output_at = std::time::Instant::now();
     }
 }
 
@@ -461,15 +449,7 @@ enum Wake {
     },
     /// Time to look at the ledgers again.
     Tick,
-    /// Sense read a pane's screen, whose text was `text`.
-    Sensed {
-        root: PathBuf,
-        pane: u32,
-        text: String,
-        reading: Option<weft_sense::SurfaceReading>,
-    },
-    /// Ten times a second: time to read what settled, and to frame a pane
-    /// resized without printing.
+    /// Ten times a second: time to frame a pane resized without printing.
     Frames,
     /// A harness answered what it has installed. Asked off the run loop,
     /// because asking costs a process and panes must not wait on it.
@@ -1149,15 +1129,11 @@ impl Session {
                     }
                 }
                 Wake::Output { project, pane, seq: chunk, bytes } => {
-                    if let Some(slot) = self.projects.get_mut(project).and_then(|p| p.slot(pane)) {
-                        slot.record();
-                    }
                     self.printed(project, pane);
                     self.clients.broadcast_output(project, pane, chunk, bytes);
                 }
                 Wake::Frames => {
                     self.frames();
-                    self.sense_what_settled();
                     for send in self.board.due(std::time::Instant::now()) {
                         self.clients.send_job(send);
                     }
@@ -1195,9 +1171,6 @@ impl Session {
                     self.answered_now();
                     self.overdue();
                     self.update_when_idle();
-                }
-                Wake::Sensed { root, pane, text, reading } => {
-                    self.sensed(&root, pane, text, reading)
                 }
                 Wake::Checked => {
                     let open: Vec<usize> =
@@ -1738,7 +1711,6 @@ impl Session {
             }
             self.recheck(at);
             self.type_what_started(at);
-            self.type_again(at);
             self.nothing_received(at);
             self.look_at_judges(at);
             self.close_idle_weave_panes(at);
@@ -3257,374 +3229,5 @@ mod tests {
         weft_proto::send(&mut writer, &Line::Call { id: 8, call: Call::Shutdown }.encode())
             .unwrap();
         let _ = srv.join();
-    }
-
-    #[test]
-    fn a_hook_decides_a_panes_turn_and_sense_reads_only_an_unhooked_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let weft_dir = dir.path().join(".fab7/weft");
-        std::fs::create_dir_all(&weft_dir).unwrap();
-        let socket = weft_dir.join("weft.sock");
-        let config = weft_dir.join("config.toml");
-        std::fs::write(&config, "").unwrap();
-        let project = dir.path().join("proj");
-        std::fs::create_dir_all(&project).unwrap();
-
-        let bundle = dir.path().join("bundle");
-        stage_sense_bundle_at(&bundle, crate::versions::tests::TESTED);
-        crate::versions::install_sense_bundle(&weft_dir, &bundle).unwrap();
-
-        let harnesses = weft_core::harness::fixture::harnesses();
-        let srv_sock = socket.clone();
-        let srv_cfg = config.clone();
-        let srv = std::thread::spawn(move || {
-            let _ = Session::serve_with(&srv_sock, &srv_cfg, Some(harnesses));
-        });
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !weft_proto::is_live(&socket) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-
-        let stream = UnixStream::connect(&socket).unwrap();
-        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-        let mut reader = Lines::new(stream.try_clone().unwrap());
-        let mut writer = stream;
-
-        fn call(
-            writer: &mut UnixStream,
-            reader: &mut Lines<UnixStream>,
-            id: u64,
-            c: Call,
-        ) -> (serde_json::Value, Vec<Out>) {
-            weft_proto::send(writer, &Line::Call { id, call: c }.encode()).unwrap();
-            let mut events = Vec::new();
-            while let Ok(Some(line)) = reader.next() {
-                match line {
-                    Line::Result { id: rid, result } if rid == id => return (result, events),
-                    Line::Event(ev) => events.push(ev),
-                    _ => {}
-                }
-            }
-            panic!("did not receive Result for call {id}");
-        }
-
-        call(
-            &mut writer,
-            &mut reader,
-            1,
-            Call::Hello { client: "weft-desktop".into(), protocol: PROTOCOL },
-        );
-        call(
-            &mut writer,
-            &mut reader,
-            2,
-            Call::Open { path: project.display().to_string(), rows: 40, cols: 120, raw: true },
-        );
-
-        // 1. An Antigravity pane no hook has spoken for yet shows a permission prompt: Sense
-        // reads it as waiting for the person.
-        let token_file = dir.path().join("agy.token");
-        let agy_script = dir.path().join("agy-mock.sh");
-        std::fs::write(
-            &agy_script,
-            format!(
-                "#!/bin/sh\nstty raw -echo 2>/dev/null || true\nprintf '%s' \"$WEFT_PANE_TOKEN\" > '{}'\nexec /bin/cat\n",
-                token_file.display()
-            ),
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&agy_script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-
-        let (res, _) = call(
-            &mut writer,
-            &mut reader,
-            3,
-            Call::StartAgent {
-                harness: "antigravity".into(),
-                spec: agy_script.display().to_string(),
-                session: None,
-            },
-        );
-        let agy_pane = res["pane"].as_u64().unwrap() as u32;
-
-        while !token_file.exists() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let agy_token = std::fs::read_to_string(&token_file).unwrap();
-
-        let perm_prompt = concat!(
-            "\x1b[2J\x1b[H",
-            "◈ Propose command: rm -f /tmp/hostlab-perm-probe && touch /tmp/hostlab-perm-probe\r\n",
-            "  Allow execution of this command?\r\n",
-            "  ❯ 1. Yes, run command\r\n",
-            "    2. Always allow in this workspace\r\n",
-            "    3. No, cancel (Esc)\r\n"
-        );
-        call(
-            &mut writer,
-            &mut reader,
-            4,
-            Call::Input { pane: agy_pane, bytes: perm_prompt.as_bytes().to_vec() },
-        );
-
-        let mut saw_waiting = false;
-        let wait_until = std::time::Instant::now() + std::time::Duration::from_secs(40);
-        while std::time::Instant::now() < wait_until && !saw_waiting {
-            if let Ok(Some(Line::Event(Out::Agents { panes, .. }))) = reader.next()
-                && panes.first().copied().flatten() == Some(Turn::Waiting)
-            {
-                saw_waiting = true;
-            }
-        }
-        assert!(saw_waiting, "a permission prompt on a pane no hook spoke for reads as waiting");
-
-        // Its hook then says working: the hook decides, whatever the screen shows.
-        weft_proto::send(
-            &mut writer,
-            &Line::Event(Out::Signal(Box::new(weft_core::signal::Sent {
-                pane: Some(agy_pane),
-                token: Some(agy_token.clone()),
-                harness: "antigravity".into(),
-                session: "s-agy-1".into(),
-                state: Some("working".into()),
-                ..Default::default()
-            })))
-            .encode(),
-        )
-        .unwrap();
-        let mut saw_working = false;
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while std::time::Instant::now() < until && !saw_working {
-            if let Ok(Some(Line::Event(Out::Agents { panes, .. }))) = reader.next()
-                && panes.first().copied().flatten() == Some(Turn::Working)
-            {
-                saw_working = true;
-            }
-        }
-        assert!(saw_working, "the hook's working stands over the prompt Sense read");
-
-        // 2. A Claude Code pane whose screen reads as still working gets its Stop hook: its turn
-        // has ended, as the hook says.
-        let claude_token_file = dir.path().join("claude.token");
-        let claude_script = dir.path().join("claude-mock.sh");
-        std::fs::write(
-            &claude_script,
-            format!(
-                "#!/bin/sh\nstty raw -echo 2>/dev/null || true\nprintf '%s' \"$WEFT_PANE_TOKEN\" > '{}'\nexec /bin/cat\n",
-                claude_token_file.display()
-            ),
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&claude_script, std::fs::Permissions::from_mode(0o755))
-                .unwrap();
-        }
-
-        let (res2, _) = call(
-            &mut writer,
-            &mut reader,
-            5,
-            Call::StartAgent {
-                harness: "claude-code".into(),
-                spec: claude_script.display().to_string(),
-                session: None,
-            },
-        );
-        let claude_pane = res2["pane"].as_u64().unwrap() as u32;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !claude_token_file.exists() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let claude_token = std::fs::read_to_string(&claude_token_file).unwrap();
-
-        let post_hook_screen = concat!(
-            "\x1b[2J\x1b[38;1H",
-            "● Done.\r\n",
-            "◦ Verifying goal completion with judge… (12s · esc to interrupt)\r\n",
-            "❯ "
-        );
-        call(
-            &mut writer,
-            &mut reader,
-            6,
-            Call::Input { pane: claude_pane, bytes: post_hook_screen.as_bytes().to_vec() },
-        );
-        std::thread::sleep(std::time::Duration::from_millis(200));
-
-        weft_proto::send(
-            &mut writer,
-            &Line::Event(Out::Signal(Box::new(weft_core::signal::Sent {
-                pane: Some(claude_pane),
-                token: Some(claude_token),
-                harness: "claude-code".into(),
-                session: "s-claude-1".into(),
-                state: Some("turn_ended".into()),
-                ..Default::default()
-            })))
-            .encode(),
-        )
-        .unwrap();
-
-        let mut ended_at = None;
-        let mut working_after = false;
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while std::time::Instant::now() < until {
-            if let Ok(Some(Line::Event(Out::Agents { panes, .. }))) = reader.next() {
-                match panes.get(claude_pane as usize).copied().flatten() {
-                    Some(Turn::TurnEnded) => {
-                        ended_at = ended_at.or(Some(std::time::Instant::now()))
-                    }
-                    Some(Turn::Working) if ended_at.is_some() => working_after = true,
-                    _ => {}
-                }
-            }
-        }
-        assert!(ended_at.is_some(), "the Stop hook ends the turn");
-        assert!(!working_after, "a screen Sense reads as working never takes it back");
-
-        weft_proto::send(&mut writer, &Line::Call { id: 99, call: Call::Shutdown }.encode())
-            .unwrap();
-        let _ = srv.join();
-    }
-
-    /// A harness that never draws: its blank pane is not ready, until it has
-    /// stayed blank and still for five seconds.
-    #[test]
-    fn a_blank_pane_reads_as_ready_once_still_for_five_seconds() {
-        let dir = tempfile::tempdir().unwrap();
-        let weft_dir = dir.path().join(".fab7/weft");
-        std::fs::create_dir_all(&weft_dir).unwrap();
-        let (socket, config) = (weft_dir.join("weft.sock"), weft_dir.join("config.toml"));
-        std::fs::write(&config, "").unwrap();
-        let project = dir.path().join("proj");
-        std::fs::create_dir_all(&project).unwrap();
-        let bundle = dir.path().join("bundle");
-        stage_sense_bundle_at(&bundle, crate::versions::tests::TESTED);
-        crate::versions::install_sense_bundle(&weft_dir, &bundle).unwrap();
-        let harnesses = weft_core::harness::fixture::harnesses();
-        let (srv_sock, srv_cfg) = (socket.clone(), config.clone());
-        let srv = std::thread::spawn(move || {
-            let _ = Session::serve_with(&srv_sock, &srv_cfg, Some(harnesses));
-        });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !weft_proto::is_live(&socket) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let stream = UnixStream::connect(&socket).unwrap();
-        stream.set_read_timeout(Some(std::time::Duration::from_millis(200))).unwrap();
-        let mut reader = Lines::new(stream.try_clone().unwrap());
-        let mut writer = stream;
-        let mut call = |id: u64, c: Call| {
-            weft_proto::send(&mut writer, &Line::Call { id, call: c }.encode()).unwrap();
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while std::time::Instant::now() < until {
-                if let Ok(Some(Line::Result { id: rid, result })) = reader.next()
-                    && rid == id
-                {
-                    return result;
-                }
-            }
-            panic!("no result for call {id}");
-        };
-        call(1, Call::Hello { client: "weft-desktop".into(), protocol: PROTOCOL });
-        let path = project.display().to_string();
-        call(2, Call::Open { path, rows: 40, cols: 120, raw: true });
-        let script = dir.path().join("blank.sh");
-        std::fs::write(&script, "#!/bin/sh\nstty raw -echo 2>/dev/null || true\nexec /bin/cat\n")
-            .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let started = std::time::Instant::now();
-        let spec = script.display().to_string();
-        call(3, Call::StartAgent { harness: "claude-code".into(), spec, session: None });
-
-        let mut ready_at = None;
-        while ready_at.is_none() && started.elapsed() < std::time::Duration::from_secs(20) {
-            if let Ok(Some(Line::Event(Out::Agents { panes, .. }))) = reader.next()
-                && panes.first().copied().flatten() == Some(Turn::Ready)
-            {
-                ready_at = Some(started.elapsed());
-            }
-        }
-        let ready_at = ready_at.expect("a blank, still pane reads as ready");
-        assert!(ready_at >= std::time::Duration::from_secs(5), "not before: {ready_at:?}");
-
-        weft_proto::send(&mut writer, &Line::Call { id: 99, call: Call::Shutdown }.encode())
-            .unwrap();
-        let _ = srv.join();
-    }
-
-    /// Four panes whose spinner turns and whose seconds count, which Sense
-    /// reads as the same words: each is read once, and off the run loop, so
-    /// the daemon answers at once while Sense reads.
-    #[test]
-    fn sense_reads_off_the_run_loop_and_only_words_that_changed() {
-        let dir = tempfile::tempdir().unwrap();
-        let weft_dir = dir.path().join(".fab7/weft");
-        std::fs::create_dir_all(&weft_dir).unwrap();
-        let (socket, config) = (weft_dir.join("weft.sock"), weft_dir.join("config.toml"));
-        std::fs::write(&config, "").unwrap();
-        let project = dir.path().join("proj");
-        std::fs::create_dir_all(&project).unwrap();
-        let bundle = dir.path().join("bundle");
-        stage_sense_bundle_at(&bundle, crate::versions::tests::TESTED);
-        crate::versions::install_sense_bundle(&weft_dir, &bundle).unwrap();
-        let harnesses = weft_core::harness::fixture::harnesses();
-        let (srv_sock, srv_cfg) = (socket.clone(), config.clone());
-        std::thread::spawn(move || {
-            let _ = Session::serve_with(&srv_sock, &srv_cfg, Some(harnesses));
-        });
-        while !weft_proto::is_live(&socket) {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let stream = UnixStream::connect(&socket).unwrap();
-        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-        let mut reader = Lines::new(stream.try_clone().unwrap());
-        let mut writer = stream;
-        let mut id = 0;
-        let mut call = |c: Call| {
-            id += 1;
-            let at = std::time::Instant::now();
-            weft_proto::send(&mut writer, &Line::Call { id, call: c }.encode()).unwrap();
-            while let Ok(Some(line)) = reader.next() {
-                if matches!(line, Line::Result { id: r, .. } | Line::Error { id: r, .. } if r == id)
-                {
-                    break;
-                }
-            }
-            at.elapsed()
-        };
-        call(Call::Hello { client: "weft-desktop".into(), protocol: PROTOCOL });
-        call(Call::Open { path: project.display().to_string(), rows: 40, cols: 120, raw: true });
-        let spinner = dir.path().join("spinner.sh");
-        let script = "#!/bin/sh\ni=0\nwhile true; do for c in ⠋ ⠙ ⠹ ⠸; do \
-                      i=$((i+1)); printf '\\r%s Working (%ds)' \"$c\" \"$i\"; sleep 0.3; done; done\n";
-        std::fs::write(&spinner, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&spinner, std::fs::Permissions::from_mode(0o755)).unwrap();
-        for _ in 0..4 {
-            let spec = spinner.display().to_string();
-            call(Call::StartAgent { harness: "claude-code".into(), spec, session: None });
-        }
-        let started = std::time::Instant::now();
-        let mut slowest = std::time::Duration::ZERO;
-        while started.elapsed() < std::time::Duration::from_secs(10) {
-            slowest = slowest.max(call(Call::Available));
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        assert!(
-            slowest < std::time::Duration::from_millis(150),
-            "the daemon took {slowest:?} to answer while Sense read"
-        );
     }
 }

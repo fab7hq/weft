@@ -7,53 +7,22 @@ use super::*;
 /// How long an agent Weft started must be still before it is typed into.
 pub(super) const STARTED_QUIET: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// A fresh agent can take this long to say it is ready: the slowest harness
-/// measured said so 14.6 s after its start, read by Sense once its screen held
-/// still.
+/// A fresh agent can take this long to say it is ready (the slowest measured
+/// said so after 14.6 s): a prompt still held then says that Weft cannot
+/// tell. It stays held.
 pub(super) const STARTED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// From when Sense's reading of a fresh agent's screen counts, its harness
-/// having said nothing.
-pub(super) const SENSE_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// From when a fresh agent's screen holding still counts, neither its
-/// harness nor Sense having said it is ready.
-pub(super) const STILL_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// What says an agent may be typed into: its harness's own word (a hook, or
-/// its server's stream), its state as read with Sense's reading of its
-/// screen, and whether it asks its person (a question, a permission, a
-/// dialog of its own): keys typed then could answer for them.
+/// Whether an agent may be typed into, by the last its harness confirmed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Signs {
-    pub(super) hook: bool,
-    pub(super) read: bool,
-    pub(super) asking: bool,
-}
-
-/// Whether a prompt may be typed into an agent Weft started, on what says it
-/// is ready, most trusted first, each in its turn: its harness's word at once;
-/// Sense's reading from [`SENSE_AFTER`]; its screen holding still from
-/// [`STILL_AFTER`]; and anyway at [`STARTED_TIMEOUT`], since a state read
-/// wrong never holds a prompt. A harness still loading draws its input box
-/// and holds still, and keys typed into it then are lost: what reads only
-/// the screen waits for the harness's own word first. While it asks its
-/// person nothing is typed, however long: they are told, and answer it.
-/// `settled`: its screen has drawn and stopped changing, as a word of
-/// readiness needs.
-pub(super) fn may_send(
-    signs: Signs,
-    settled: bool,
-    still: bool,
-    waited: std::time::Duration,
-) -> bool {
-    if signs.asking {
-        return false;
-    }
-    (signs.hook && settled)
-        || (signs.read && settled && waited >= SENSE_AFTER)
-        || (still && waited >= STILL_AFTER)
-        || waited >= STARTED_TIMEOUT
+pub(super) enum Sign {
+    /// It is at its input.
+    Ready,
+    Working,
+    /// It asks its person: keys typed then could answer for them.
+    Asking,
+    /// Nothing confirmed vouches for its input.
+    #[default]
+    Unknown,
 }
 
 /// When a prompt is typed into an agent.
@@ -61,48 +30,43 @@ pub(super) fn may_send(
 pub(super) enum Typing {
     /// At once: the person's own agent, whose sends are the person's.
     Now,
-    /// Into an agent Weft just started: see [`ReadyWait::started`].
+    /// Into an agent Weft just started, once it is ready and drawn.
     Started,
-    /// Into a running agent Weft types into on its own: see
-    /// [`ReadyWait::running`].
+    /// Into a running agent Weft types into on its own, once it is ready.
     Running,
 }
 
-/// How Weft types into an agent on its own (one it just started, a weave's
-/// lead or agent, an Eval's judge): observe the agent, wait while it is not
-/// ready, and once the start wait is over send anyway, since a state read
-/// wrong must never hold a prompt. One look per tick, kept between looks.
+/// A prompt Weft types on its own, held until its agent is confirmed ready:
+/// no silence, screen or time stands in for that.
 pub(super) struct ReadyWait {
     since: std::time::Instant,
-    /// The screen when it last changed, read only for an agent just started:
-    /// its screen going still says it has drawn its input. A running agent
-    /// drew it long ago.
+    /// The screen when it last changed, for an agent just started: one that
+    /// says it is ready may still be drawing its input. A running agent drew
+    /// it long ago.
     screen: Option<(std::time::Instant, String)>,
 }
 
 impl ReadyWait {
-    /// For an agent just started: on its harness's word, then Sense's, then
-    /// its screen held still; see [`may_send`].
     pub(super) fn started() -> Self {
         let now = std::time::Instant::now();
         ReadyWait { since: now, screen: Some((now, String::new())) }
     }
 
-    /// For a running agent: ready.
     pub(super) fn running() -> Self {
         ReadyWait { since: std::time::Instant::now(), screen: None }
     }
 
-    /// Whether it may be typed into now, on what `signs` say, `pane` while
-    /// it is there. A pane that went is no reason to wait.
-    pub(super) fn over(&mut self, signs: Signs, pane: Option<&crate::pane::Pane>) -> bool {
-        let waited = self.since.elapsed();
-        let Some(screen) = &mut self.screen else {
-            return !signs.asking && (signs.hook || signs.read || waited >= STARTED_TIMEOUT);
-        };
-        let Some(pane) = pane else { return true };
-        let still = pane.gone_quiet(screen, STARTED_QUIET);
-        may_send(signs, still || screen.0.elapsed() >= STARTED_QUIET, still, waited)
+    /// Whether it may be typed into `pane` now.
+    pub(super) fn over(&mut self, sign: Sign, pane: &crate::pane::Pane) -> bool {
+        sign == Sign::Ready
+            && self.screen.as_mut().is_none_or(|screen| {
+                pane.gone_quiet(screen, STARTED_QUIET) || screen.0.elapsed() >= STARTED_QUIET
+            })
+    }
+
+    /// Whether it is time to say that Weft cannot tell.
+    pub(super) fn unsure(&self, sign: Sign) -> bool {
+        sign == Sign::Unknown && self.since.elapsed() >= STARTED_TIMEOUT
     }
 }
 
@@ -110,6 +74,14 @@ impl ReadyWait {
 pub(super) struct Starting {
     w: Waiting,
     wait: ReadyWait,
+    /// It was said that Weft cannot tell whether the agent is ready.
+    unsure: bool,
+}
+
+impl Starting {
+    pub(super) fn is(&self, id: &str) -> bool {
+        self.w.id == id
+    }
 }
 
 /// How long after Enter a pane that reports nothing at all, neither the
@@ -118,21 +90,10 @@ pub(super) struct Starting {
 pub(super) const RECEIPT_CAP: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// How long an agent has to take what Weft typed into it, its hooks saying
-/// it went to work, before it reads as asking its person: its app shows
-/// something of its own (a picker, a dialog) that the typing went into.
+/// it went to work, before its opening says it was not taken: its app may
+/// show something of its own (a picker, a dialog) that the typing went into.
 /// Every harness's hook said so within half a second when measured.
 pub(super) const TAKEN_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// A pane's turn while what Weft typed into it at `typed` is not taken: its
-/// agent went to work, so it took it; or, its wait over, it asks its person.
-/// And whether it is still not taken.
-pub(super) fn untaken(turn: Option<Turn>, typed: std::time::Instant) -> (Option<Turn>, bool) {
-    match turn {
-        Some(Turn::Working) => (turn, false),
-        _ if typed.elapsed() >= TAKEN_WITHIN => (Some(Turn::Waiting), true),
-        _ => (turn, true),
-    }
-}
 
 /// A pane Weft opened, from when, and whether Weft has something to type
 /// into it once its agent is ready.
@@ -143,7 +104,7 @@ pub(super) struct Opened {
     pub(super) typed: bool,
 }
 
-/// How long a pane's opening is shown at most, whatever it reads as.
+/// How long a pane's opening is shown at most, unless a prompt waits for it.
 pub(super) const OPENING_AT_MOST: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Where a pane stands, for its opening: how long since it was opened and
@@ -154,6 +115,8 @@ pub(super) const OPENING_AT_MOST: std::time::Duration = std::time::Duration::fro
 pub(super) struct PaneNow {
     pub(super) opened: Option<(std::time::Duration, bool)>,
     pub(super) starting: bool,
+    /// Weft cannot tell whether it is ready for that send.
+    pub(super) unsure: bool,
     pub(super) untaken: Option<std::time::Duration>,
     pub(super) ready: bool,
     pub(super) took: bool,
@@ -170,7 +133,7 @@ pub(super) fn opening(pane: u32, title: &str, now: PaneNow) -> Option<weft_proto
     let step = |key: &str, state| {
         let name = match key {
             "step.starting" => Some("harness"),
-            "step.typing_prompt" => None,
+            "step.typing_prompt" | weft_core::turns::UNKNOWN => None,
             _ => Some("agent"),
         };
         let args = name.map(|n| (n.to_string(), title.to_string())).into_iter().collect();
@@ -184,8 +147,8 @@ pub(super) fn opening(pane: u32, title: &str, now: PaneNow) -> Option<weft_proto
             unit: None,
         }
     };
-    let keys =
-        ["step.starting", "step.waiting_ready", "step.typing_prompt", "step.waiting_received"];
+    let ready = if now.unsure { weft_core::turns::UNKNOWN } else { "step.waiting_ready" };
+    let keys = ["step.starting", ready, "step.typing_prompt", "step.waiting_received"];
     let ms = |d: std::time::Duration| d.as_millis() as u64;
     let Some((age, types)) = now.opened else {
         let untaken = now.untaken.filter(|_| stuck)?;
@@ -202,7 +165,7 @@ pub(super) fn opening(pane: u32, title: &str, now: PaneNow) -> Option<weft_proto
     };
     // What Weft types is taken once typed: a pane busy before that is busy starting.
     let opened = if types { now.typed && now.untaken.is_none() && now.took } else { now.ready };
-    if !stuck && (opened || age >= OPENING_AT_MOST) {
+    if !stuck && (opened || (age >= OPENING_AT_MOST && !now.starting)) {
         return None;
     }
     let count = if types { 4 } else { 2 };
@@ -215,14 +178,6 @@ pub(super) fn opening(pane: u32, title: &str, now: PaneNow) -> Option<weft_proto
     Some(weft_proto::Opening { pane, steps, age_ms: ms(age), stuck })
 }
 
-/// How long a pane must hold still, after its screen changed since a send
-/// it never reported, before the send is typed again.
-pub(super) const AGAIN_QUIET: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// How long after a send that was never reported it may be typed again: a
-/// harness whose hooks come late has reported it by then.
-pub(super) const AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
-
 /// A send of an Ask, typed and submitted, waiting for what its pane reports
 /// it received. Only that report, judged by RingFrame, makes it delivered.
 pub(super) struct Due {
@@ -232,24 +187,12 @@ pub(super) struct Due {
     words: Vec<u8>,
     until: std::time::Instant,
     job: Option<jobs::Handle>,
-    /// What Weft typed on its own, to type once more if it never arrived.
-    again: Option<Again>,
 }
 
-/// A send typed while its agent showed a dialog of its own (a hook review,
-/// a trust prompt) went into that dialog. Once the person answers it, the
-/// screen changes; once it then holds still with the agent ready, the
-/// prompt nowhere on it and nothing received for a while, the send is typed
-/// again, once. A dialog left on screen never changes it, and an agent that
-/// took the prompt shows it, reports it or ends its turn first.
-pub(super) struct Again {
-    payload: Vec<u8>,
-    how: weft_core::inject::Handoff,
-    /// When it was typed.
-    sent: std::time::Instant,
-    /// The screen once the send was typed, then as it last changed.
-    screen: Option<(std::time::Instant, String)>,
-    changed: bool,
+impl Due {
+    pub(super) fn is(&self, id: &str) -> bool {
+        self.id == id
+    }
 }
 
 /// One send for a pane's worker to type.
@@ -267,7 +210,7 @@ pub(super) struct Job {
 /// A pane's worker: it types each send in turn and says how each went.
 /// Typing waits on the agent (a paste landing, a mode entered), seconds at
 /// worst, so it never runs on the run loop. It ends with its pane.
-pub(super) fn typer(tx: Sender<Wake>) -> Sender<Job> {
+fn typer(tx: Sender<Wake>) -> Sender<Job> {
     let (jobs, rx) = channel::<Job>();
     std::thread::spawn(move || {
         for j in rx {
@@ -282,21 +225,12 @@ pub(super) fn typer(tx: Sender<Wake>) -> Sender<Job> {
     jobs
 }
 
-/// Whether a screen shows a prompt typed into it: the start of its first
-/// line, spaces aside, as an agent that took it echoes it.
-fn shows(screen: &str, payload: &[u8]) -> bool {
-    let squash = |t: &str| t.split_whitespace().collect::<String>();
-    let typed = String::from_utf8_lossy(payload);
-    let first = typed.lines().map(squash).find(|l| !l.is_empty()).unwrap_or_default();
-    let head: String = first.chars().take(24).collect();
-    !head.is_empty() && squash(screen).contains(&head)
-}
-
-/// The one pane of `waiting` that `fresh` says yes to; none with none or more.
-fn only_one(waiting: &[u32], fresh: &dyn Fn(u32) -> bool) -> Option<u32> {
-    let mut found = waiting.iter().copied().filter(|p| fresh(*p));
-    let one = found.next()?;
-    found.next().is_none().then_some(one)
+impl Slot {
+    /// Give this pane's worker a prompt to type; false when it ended.
+    pub(super) fn hand(&mut self, job: Job, tx: Sender<Wake>) -> bool {
+        self.typed_at = crate::turns::now_millis();
+        self.typer.get_or_insert_with(|| typer(tx)).send(job).is_ok()
+    }
 }
 
 /// Whether the prompt an agent's hook gave holds the words of this send
@@ -330,14 +264,14 @@ impl Session {
             opened.types = true;
         }
         let wait = match when {
-            Typing::Now => return self.type_sent(project, w, false),
+            Typing::Now => return self.type_sent(project, w),
             Typing::Started => ReadyWait::started(),
             Typing::Running => ReadyWait::running(),
         };
         if let Some(job) = &w.job {
             job.to("step.waiting_ready");
         }
-        self.projects[project].starting.push(Starting { w, wait });
+        self.projects[project].starting.push(Starting { w, wait, unsure: false });
         self.type_what_started(project);
     }
 
@@ -357,16 +291,18 @@ impl Session {
     pub(super) fn openings(&mut self, at: usize) -> Vec<weft_proto::Opening> {
         let turns = self.states_of(at);
         let p = &mut self.projects[at];
-        let starting: Vec<u32> = p.starting.iter().map(|s| s.w.pane).collect();
+        let starting: Vec<_> = p.starting.iter().map(|s| (s.w.pane, s.unsure)).collect();
         let mut shown = Vec::new();
         for (slot, turn) in p.panes.iter_mut().zip(turns) {
             if !slot.map.running {
                 slot.opened = None;
                 continue;
             }
+            let pane = slot.map.pane;
             let now = PaneNow {
                 opened: slot.opened.as_ref().map(|o| (o.since.elapsed(), o.types)),
-                starting: starting.contains(&slot.map.pane),
+                starting: starting.iter().any(|(p, _)| *p == pane),
+                unsure: starting.contains(&(pane, true)),
                 untaken: slot.untaken.map(|t| t.elapsed()),
                 ready: crate::turns::may_type(turn).is_ok(),
                 took: turn == Some(Turn::Working),
@@ -374,7 +310,7 @@ impl Session {
             };
             let title = p.harnesses.find(&slot.map.harness).map_or("", |h| h.title.as_str());
             let title = if title.is_empty() { slot.map.harness.as_str() } else { title };
-            match opening(slot.map.pane, title, now) {
+            match opening(pane, title, now) {
                 Some(o) => shown.push(o),
                 None => slot.opened = None,
             }
@@ -386,34 +322,44 @@ impl Session {
     pub(super) fn type_what_started(&mut self, project: usize) {
         let waiting = std::mem::take(&mut self.projects[project].starting);
         for mut s in waiting {
-            let signs = self.signs(project, s.w.pane);
-            let pane = self.projects[project].slot(s.w.pane).map(|slot| &slot.pane);
-            if s.wait.over(signs, pane) {
-                self.type_sent(project, s.w, true);
-            } else {
-                self.projects[project].starting.push(s);
+            let sign = self.sign(project, s.w.pane);
+            // One whose process is gone takes nothing: the send says so.
+            let slot = self.projects[project].slot(s.w.pane).filter(|slot| slot.map.running);
+            if slot.is_none_or(|slot| s.wait.over(sign, &slot.pane)) {
+                self.team_waits(project, &s.w.id, false);
+                self.type_sent(project, s.w);
+                continue;
             }
+            if !s.unsure && s.wait.unsure(sign) {
+                s.unsure = true;
+                if let Some(job) = &s.w.job {
+                    job.says(weft_core::turns::UNKNOWN);
+                }
+                self.team_waits(project, &s.w.id, true);
+            }
+            self.projects[project].starting.push(s);
         }
+    }
+
+    /// Whether this send still waits for its agent to be ready.
+    pub(super) fn waits_to_go(&self, project: usize, id: &str) -> bool {
+        self.projects[project].starting.iter().any(|s| s.is(id))
+    }
+
+    /// Whether this send was typed, and its agent has yet to say so.
+    pub(super) fn awaits_receipt(&self, project: usize, id: &str) -> bool {
+        self.projects[project].due.iter().any(|d| d.is(id))
     }
 
     pub(super) fn type_now(&mut self, project: usize, w: Waiting) {
         if self.projects[project].agents.iter().any(|a| a.pane == w.pane) {
             return self.send_whole(project, w);
         }
-        self.type_sent(project, w, false)
+        self.type_sent(project, w)
     }
 
-    /// Type a send; `again`: Weft's own, typed once more if its agent never
-    /// received it (see [`Again`]).
-    fn type_sent(&mut self, project: usize, w: Waiting, again: bool) {
+    fn type_sent(&mut self, project: usize, w: Waiting) {
         let tx = self.tx.clone();
-        let again = again.then(|| Again {
-            payload: w.payload.clone(),
-            how: w.how.clone(),
-            sent: std::time::Instant::now(),
-            screen: None,
-            changed: false,
-        });
         let words = w.payload.clone();
         self.own_told(project, w.pane, &String::from_utf8_lossy(&words));
         let refusal = match self.projects[project].slot(w.pane) {
@@ -431,10 +377,7 @@ impl Session {
                     sends: w.sends.clone(),
                     job: w.job.clone(),
                 };
-                match slot.typer.get_or_insert_with(|| typer(tx)).send(job) {
-                    Ok(()) => None,
-                    Err(_) => Some("NoProcess".to_string()),
-                }
+                (!slot.hand(job, tx)).then(|| "NoProcess".to_string())
             }
             None => Some("NoProcess".to_string()),
         };
@@ -446,7 +389,7 @@ impl Session {
                 let until = std::time::Instant::now() + RECEIPT_CAP;
                 let job = w.job;
                 let pane = w.pane;
-                self.projects[project].due.push(Due { pane, id, words, until, job, again });
+                self.projects[project].due.push(Due { pane, id, words, until, job });
             }
             (None, None) => {}
             (refusal, _) => {
@@ -480,9 +423,9 @@ impl Session {
             sends: None,
             job: None,
         };
-        match slot.typer.get_or_insert_with(|| typer(tx)).send(job) {
-            Ok(()) => Answer::Ok(serde_json::json!({})),
-            Err(_) => Answer::No("not_running", format!("agent {pane} is not running")),
+        match slot.hand(job, tx) {
+            true => Answer::Ok(serde_json::json!({})),
+            false => Answer::No("not_running", format!("agent {pane} is not running")),
         }
     }
 
@@ -508,18 +451,6 @@ impl Session {
                 (None, Some(_)) => job.to("step.waiting_received"),
                 (None, None) => job.end(Ok(())),
             }
-        }
-        // The screen once typed: what a dialog that took the send still shows.
-        if refusal.is_none()
-            && let Some(id) = &sends
-            && let Some(p) = self.projects.get_mut(project)
-            && let Some(slot) = p.panes.iter().find(|s| s.map.pane == pane)
-            && let Some(d) = p.due.iter_mut().find(|d| d.pane == pane && &d.id == id)
-            && let Some(again) = &mut d.again
-        {
-            let mut screen = (std::time::Instant::now(), String::new());
-            slot.pane.gone_quiet(&mut screen, AGAIN_QUIET);
-            again.screen = Some(screen);
         }
         // Refused, nothing will be typed: the refusal is said, not its opening.
         if let Some(slot) = self.projects[project].slot(pane)
@@ -562,30 +493,10 @@ impl Session {
     /// at another, and never sends again on its own. True when a send waited
     /// for it.
     pub(super) fn answers_a_send(&mut self, at: usize, sent: &weft_core::signal::Sent) -> bool {
+        let Some(pane) = sent.pane else { return false };
         if sent.forward.as_deref() != Some("prompt") || sent.prompt.is_none() {
             return false;
         }
-        // A hook from the harness's shared server names no pane: it answers
-        // the send of the one pane of that harness that waits on one and is
-        // tied to no session yet, and, if it is that send, ties that pane.
-        let (pane, tie) = match sent.pane {
-            Some(pane) => (pane, None),
-            None if sent.shared => {
-                let p = &self.projects[at];
-                let fresh = |pane: u32| {
-                    p.panes.iter().any(|s| {
-                        s.map.pane == pane
-                            && s.map.harness == sent.harness
-                            && s.map.running
-                            && s.map.session.is_none()
-                    })
-                };
-                let waiting: Vec<u32> = p.due.iter().map(|d| d.pane).collect();
-                let Some(pane) = only_one(&waiting, &fresh) else { return false };
-                (pane, Some(sent.session.clone()))
-            }
-            None => return false,
-        };
         let due = &mut self.projects[at].due;
         let Some(i) = due.iter().position(|d| d.pane == pane) else { return false };
         let Due { id, words, job, .. } = due.remove(i);
@@ -597,9 +508,6 @@ impl Session {
         if !ours {
             let refusal = Some("NotTheSend".into());
             self.clients.broadcast(at, &Out::Injected { pane, refusal, unrecorded: None });
-        } else if let Some(session) = tie {
-            self.tie(at, pane, &session);
-            self.tell_agents(at);
         }
         true
     }
@@ -617,46 +525,6 @@ impl Session {
         }
     }
 
-    /// Sends Weft typed on its own that their agent never received, typed
-    /// once more: see [`Again`].
-    pub(super) fn type_again(&mut self, project: usize) {
-        let mut retype = Vec::new();
-        for i in 0..self.projects[project].due.len() {
-            let p = &mut self.projects[project];
-            let pane = p.due[i].pane;
-            let Some(slot) = p.panes.iter().find(|s| s.map.pane == pane) else { continue };
-            let Some(again) = &mut p.due[i].again else { continue };
-            let Some(screen) = &mut again.screen else { continue };
-            let was = screen.1.clone();
-            let still = slot.pane.gone_quiet(screen, AGAIN_QUIET);
-            again.changed |= screen.1 != was;
-            let late = again.sent.elapsed() >= AGAIN_AFTER;
-            let lost = again.changed && still && late && !shows(&screen.1, &again.payload);
-            // Its state last: reading it reads the project's sessions again.
-            if lost && crate::turns::may_type(self.pane_state(project, pane)).is_ok() {
-                retype.push(i);
-            }
-        }
-        for i in retype.into_iter().rev() {
-            let p = &mut self.projects[project];
-            let Some(again) = p.due[i].again.take() else { continue };
-            let (pane, id, job) = (p.due[i].pane, p.due[i].id.clone(), p.due[i].job.clone());
-            let Some(slot) = p.panes.iter_mut().find(|s| s.map.pane == pane) else { continue };
-            p.due[i].until = std::time::Instant::now() + RECEIPT_CAP;
-            let typed = Job {
-                typist: slot.pane.typist(),
-                payload: again.payload,
-                how: again.how,
-                project,
-                pane,
-                sends: Some(id),
-                job,
-            };
-            let tx = self.tx.clone();
-            let _ = slot.typer.get_or_insert_with(|| typer(tx)).send(typed);
-        }
-    }
-
     /// Sends whose pane reported nothing at all by the cap: Weft cannot tell
     /// whether the Ask arrived. A stall does not prove nothing was sent, so
     /// no retry.
@@ -665,7 +533,7 @@ impl Session {
         // A pane that asks its person waits for them: its wait starts again.
         let panes: Vec<u32> = self.projects[project].due.iter().map(|d| d.pane).collect();
         for pane in panes {
-            if self.signs(project, pane).asking {
+            if self.sign(project, pane) == Sign::Asking {
                 for d in self.projects[project].due.iter_mut().filter(|d| d.pane == pane) {
                     d.until = now + RECEIPT_CAP;
                 }
@@ -766,53 +634,18 @@ mod tests {
         assert!(!received_whole(&weft_core::signal::Sent::default(), words));
     }
 
-    /// A prompt an agent took shows on its screen, wrapped or not; one a
-    /// dialog swallowed does not.
+    /// A prompt held for its agent says that Weft cannot tell only once an
+    /// agent has had time to start, and never of one at work or that asks.
     #[test]
-    fn a_screen_shows_a_prompt_by_the_start_of_its_first_line() {
-        let prompt = b"\nFind what rivals shipped today, with sources.\nHand back: a list.";
-        assert!(shows("> Find what rivals\n  shipped today, with sources.", prompt));
-        assert!(!shows("> \n  ? for shortcuts", prompt));
-        assert!(!shows("anything", b"   \n"), "an empty prompt shows nowhere");
-    }
-
-    /// A prompt is typed into an agent Weft started on what says it is
-    /// ready, most trusted first, each in its turn: its harness's own word at
-    /// once; Sense's reading from 5 s; its screen held still from 20 s; and
-    /// at 30 s whatever it reads as. A harness still loading draws its input
-    /// box and holds still, and an Enter typed into it then is lost.
-    #[test]
-    fn a_new_agent_is_typed_on_its_hook_then_sense_then_a_still_screen_then_the_wait() {
-        let at = |s: u64| std::time::Duration::from_secs(s);
-        let hook = Signs { hook: true, read: true, asking: false };
-        let read = Signs { hook: false, read: true, asking: false };
-        let none = Signs::default();
-        assert!(may_send(hook, true, false, at(0)), "its hook, at once");
-        assert!(!may_send(hook, false, false, at(1)), "its hook, still drawing");
-        assert!(!may_send(read, true, true, at(4)), "Sense, before its turn");
-        assert!(may_send(read, true, false, at(5)), "Sense, in its turn");
-        assert!(!may_send(none, true, true, at(19)), "a still screen, before its turn");
-        assert!(may_send(none, true, true, at(20)), "a still screen, in its turn");
-        assert!(!may_send(none, false, false, at(29)), "nothing yet");
-        assert!(may_send(none, false, false, STARTED_TIMEOUT), "waited out");
-        // An agent that asks its person (a dialog of its own) is never typed
-        // into, however long it has been: keys there could answer for them.
-        let asking = Signs { hook: true, read: false, asking: true };
-        assert!(!may_send(asking, true, true, STARTED_TIMEOUT * 10), "it asks its person");
-    }
-
-    /// A running agent is typed into once it reads as ready, or once the start
-    /// wait is over whatever it reads as: its screen is not read.
-    #[test]
-    fn a_running_agent_is_typed_once_ready_or_waited_for() {
-        let read = Signs { hook: false, read: true, asking: false };
-        assert!(ReadyWait::running().over(read, None), "ready");
-        assert!(!ReadyWait::running().over(Signs::default(), None), "read as busy");
+    fn a_held_prompt_says_weft_cannot_tell_only_of_an_unknown_agent() {
+        let wait = ReadyWait::started();
+        assert!(!wait.unsure(Sign::Unknown), "it may still be starting");
         let since = std::time::Instant::now() - STARTED_TIMEOUT;
-        assert!(ReadyWait { since, screen: None }.over(Signs::default(), None), "waited out");
-        let asking = Signs { hook: false, read: false, asking: true };
-        assert!(!ReadyWait { since, screen: None }.over(asking, None), "it asks its person");
-        assert!(ReadyWait::started().over(Signs::default(), None), "a started pane that went");
+        let late = ReadyWait { since, screen: None };
+        assert!(late.unsure(Sign::Unknown));
+        for known in [Sign::Working, Sign::Asking, Sign::Ready] {
+            assert!(!late.unsure(known), "{known:?}");
+        }
     }
 
     /// A pane Weft opens to type into goes through four steps: started,
@@ -848,6 +681,10 @@ mod tests {
         assert_eq!(shown(read), Some((vec![Done, Done, Done, Now], false)), "typed: taken?");
         assert_eq!(shown(PaneNow { took: true, ..read }), None, "it works: opened");
         assert_eq!(shown(typing(61)), None, "never shown for ever");
+        let held = PaneNow { starting: true, unsure: true, ..typing(61) };
+        assert_eq!(shown(held), Some((vec![Done, Now, Next, Next], false)), "a prompt waits");
+        let words = opening(3, "Codex", held).unwrap().steps;
+        assert_eq!((words[1].key.as_str(), words[1].args.len()), ("not_ready.unknown", 0));
 
         let bare = |age| PaneNow { opened: Some((s(age), false)), ..Default::default() };
         assert_eq!(shown(bare(1)), Some((vec![Done, Now], false)), "nothing to type: ready?");
@@ -860,14 +697,5 @@ mod tests {
         assert_eq!(words[0].args.get("harness").map(String::as_str), Some("Codex"));
         assert_eq!(words[1].args.get("agent").map(String::as_str), Some("Codex"));
         assert!(words[2].args.is_empty());
-    }
-
-    #[test]
-    fn a_shared_prompt_answers_only_the_one_fresh_pane_waiting() {
-        let fresh = |p: u32| p != 9;
-        assert_eq!(only_one(&[2], &fresh), Some(2));
-        assert_eq!(only_one(&[9, 2], &fresh), Some(2), "a tied pane is not fresh");
-        assert_eq!(only_one(&[2, 3], &fresh), None, "two waiting: cannot tell which");
-        assert_eq!(only_one(&[], &fresh), None);
     }
 }

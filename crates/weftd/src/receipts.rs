@@ -24,8 +24,8 @@ pub fn project_dir(base: &Path, root: &Path) -> PathBuf {
     base.join(weft_core::sessions::project_key(root))
 }
 
-/// Append the line this signal makes, when its event, its process or
-/// whether a question is pending differs from the session's last line. A
+/// Append the line this signal makes, when its event, its process, whether
+/// its turn failed or whether a question is pending differs from the session's last line. A
 /// signal with no event keeps the last line's, when it says whether a
 /// question is pending or the turn's reply asks; a line keeps the last line's `asking` unless its
 /// signal says, and an ended session asks nothing. A harness or session that
@@ -54,6 +54,13 @@ pub fn record(base: &Path, root: &Path, sent: &Sent, now: i64) -> std::io::Resul
     let was_asked =
         last.as_ref().is_some_and(|l| l["event"] == event.as_str() && l["asked"] == true);
     let asked = event == "turn_ended" && sent.asked.unwrap_or(was_asked);
+    // How the turn ended, said by the signal that ended it.
+    let was_failed = last.as_ref().is_some_and(|l| l["failed"] == true);
+    let failed = event == "turn_ended"
+        && match &sent.state {
+            Some(_) => sent.outcome.as_deref() == Some("failed"),
+            None => was_failed,
+        };
     // A signal with no event is about the turn the last line holds, and its process.
     let (pid, pid_start) = match (&sent.state, &last) {
         (None, Some(l)) => {
@@ -67,6 +74,7 @@ pub fn record(base: &Path, root: &Path, sent: &Sent, now: i64) -> std::io::Resul
             && l["pid_start"] == json!(pid_start)
             && was_asking == asking
             && was_asked == asked
+            && was_failed == failed
     });
     if same {
         return Ok(false);
@@ -82,6 +90,9 @@ pub fn record(base: &Path, root: &Path, sent: &Sent, now: i64) -> std::io::Resul
     }
     if asked {
         line["asked"] = json!(true);
+    }
+    if failed {
+        line["failed"] = json!(true);
     }
     std::fs::create_dir_all(&dir)?;
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
@@ -167,6 +178,21 @@ mod tests {
         let key = weft_core::sessions::project_key(root);
         assert_eq!(key.len(), 12);
         assert!(project_dir(base, root).ends_with(key));
+    }
+
+    #[test]
+    fn a_turn_that_failed_is_kept_as_failed_until_another_begins() {
+        let base = tempfile::tempdir().unwrap();
+        let (base, root) = (base.path(), Path::new("/work/thing"));
+        let failed = Sent { outcome: Some("failed".into()), ..sent("turn_ended", None) };
+        // A tool that failed is no turn that failed.
+        let tool = Sent { outcome: Some("failed".into()), ..sent("working", None) };
+        let about = Sent { state: None, asking: Some(true), ..sent("working", None) };
+        for (i, s) in [tool, failed, about, sent("working", None)].iter().enumerate() {
+            assert!(record(base, root, s, 1000 * i as i64).unwrap(), "{i}");
+        }
+        let kept: Vec<bool> = lines(base, root).iter().map(|l| l["failed"] == true).collect();
+        assert_eq!(kept, [false, true, true, false]);
     }
 
     #[test]

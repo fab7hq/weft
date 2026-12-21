@@ -52,6 +52,8 @@ pub(super) enum Move {
     Now(usize),
     /// The step with this key is under way, when the job has one.
     To(String),
+    /// The step under way has these words from now on.
+    Says(String),
     /// Step `i` does not happen in this job.
     Skip(usize),
     /// The step under way counts `done` of `total`.
@@ -112,6 +114,11 @@ impl Handle {
 
     pub(super) fn to(&self, key: &str) {
         self.tell(Move::To(key.to_string()));
+    }
+
+    /// The step it is at, said in these words instead.
+    pub(super) fn says(&self, key: &str) {
+        self.tell(Move::Says(key.to_string()));
     }
 
     pub(super) fn skip(&self, i: usize) {
@@ -282,6 +289,11 @@ impl Board {
                 let i = k.job.steps.iter().position(|s| s.key == key)?;
                 at_once = k.now() != Some(i);
                 k.move_to(i, at);
+            }
+            Move::Says(key) => {
+                let i = k.now()?;
+                at_once = true;
+                k.job.steps[i].key = key;
             }
             Move::Skip(i) => {
                 k.set(i, StepState::Skipped, at);

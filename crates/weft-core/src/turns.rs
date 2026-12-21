@@ -78,6 +78,8 @@ pub struct Session {
     /// The turn ended with a reply that asks its person: NEEDS YOU, though
     /// Weft may still type (sense-harden ADR-0002).
     pub asked: bool,
+    /// The turn ended on an error, by its harness's own word.
+    pub failed: bool,
     /// Something was said in it: it did more than start and end.
     pub used: bool,
 }
@@ -98,6 +100,7 @@ pub fn read(harness: &str, id: &str, text: &str) -> Option<Session> {
         let asking = v.get("asking") == Some(&Value::Bool(true));
         let turn = if asking && turn != Turn::Ended { Turn::Waiting } else { turn };
         let asked = turn == Turn::TurnEnded && v.get("asked") == Some(&Value::Bool(true));
+        let failed = turn == Turn::TurnEnded && v.get("failed") == Some(&Value::Bool(true));
         let used = !matches!(turn, Turn::Ready | Turn::Ended);
         match &mut out {
             None => {
@@ -108,6 +111,7 @@ pub fn read(harness: &str, id: &str, text: &str) -> Option<Session> {
                     latest: turn,
                     at,
                     asked,
+                    failed,
                     used,
                 })
             }
@@ -118,6 +122,7 @@ pub fn read(harness: &str, id: &str, text: &str) -> Option<Session> {
                     s.latest = turn;
                     s.at = at;
                     s.asked = asked;
+                    s.failed = failed;
                 }
             }
         }
@@ -385,6 +390,7 @@ mod tests {
             latest,
             at: first,
             asked: false,
+            failed: false,
             used: true,
         }
     }
@@ -480,6 +486,7 @@ mod tests {
             latest,
             at,
             asked: false,
+            failed: false,
             used: true,
         }
     }

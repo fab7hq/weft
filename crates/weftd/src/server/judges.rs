@@ -96,12 +96,14 @@ struct Held {
     since: Instant,
     /// How many times its line was typed into this session.
     typed: usize,
-    /// Its line is to be typed once the judge's screen is still.
+    /// Its line is to be typed once the judge is ready.
     to_type: bool,
     /// The turn its line started has ended.
     over: bool,
     /// Since its line was last set to be typed: see [`typing::ReadyWait`].
     wait: typing::ReadyWait,
+    /// Weft cannot tell whether its judge is ready for it.
+    unsure: bool,
 }
 
 impl Held {
@@ -114,6 +116,7 @@ impl Held {
             to_type: true,
             over: false,
             wait: typing::ReadyWait::started(),
+            unsure: false,
         }
     }
 }
@@ -407,7 +410,7 @@ impl Session {
 
     /// How many of the judges an Eval's opening started have been handed
     /// their task: once they are started, the opening waits for each to be
-    /// ready (its screen drawn and still, at most the start wait) and counts
+    /// ready, or says that Weft cannot tell whether it is, and counts
     /// them as their task is typed. It has opened once they all have, or once
     /// it started none.
     fn tell_judges_started(&mut self, at: usize) {
@@ -427,6 +430,10 @@ impl Session {
                 .iter()
                 .filter(|s| s.gone || s.held.as_ref().is_none_or(|h| h.typed > 0))
                 .count();
+            let waits = |h: &Held| h.to_type && h.unsure;
+            if bench.seats.iter().any(|s| s.held.as_ref().is_some_and(waits)) {
+                job.says(weft_core::turns::UNKNOWN);
+            }
             if (started, total) != *told {
                 job.count(started as u64, Some(total as u64));
                 *told = (started, total);
@@ -501,7 +508,8 @@ impl Session {
                 }
                 Did::Again { pane } => {
                     if let Some(h) = bench.seat(pane).and_then(|s| s.held.as_mut()) {
-                        (h.to_type, h.over, h.wait) = (true, false, typing::ReadyWait::started());
+                        (h.to_type, h.over) = (true, false);
+                        (h.wait, h.unsure) = (typing::ReadyWait::started(), false);
                     }
                 }
                 Did::Free { pane } => {
@@ -601,8 +609,8 @@ impl Session {
             return;
         }
         let panes: Vec<u32> = self.projects[at].panes.iter().map(|s| s.map.pane).collect();
-        let ready: HashMap<u32, typing::Signs> =
-            panes.into_iter().map(|p| (p, self.signs(at, p))).collect();
+        let signs: HashMap<u32, typing::Sign> =
+            panes.into_iter().map(|p| (p, self.sign(at, p))).collect();
         let tx = self.tx.clone();
         let p = &mut self.projects[at];
         for bench in &mut p.benches {
@@ -611,8 +619,9 @@ impl Session {
                 let Some(slot) = p.panes.iter_mut().find(|s| s.map.pane == seat.pane) else {
                     continue;
                 };
-                let ready = ready.get(&seat.pane).copied().unwrap_or_default();
-                if !h.wait.over(ready, Some(&slot.pane)) {
+                let sign = signs.get(&seat.pane).copied().unwrap_or_default();
+                if !h.wait.over(sign, &slot.pane) {
+                    h.unsure |= h.wait.unsure(sign);
                     continue;
                 }
                 if let Some(opened) = slot.opened.as_mut() {
@@ -627,7 +636,7 @@ impl Session {
                     sends: None,
                     job: None,
                 };
-                if slot.typer.get_or_insert_with(|| typing::typer(tx.clone())).send(job).is_ok() {
+                if slot.hand(job, tx.clone()) {
                     (h.to_type, h.over, h.typed) = (false, false, h.typed + 1);
                 }
             }

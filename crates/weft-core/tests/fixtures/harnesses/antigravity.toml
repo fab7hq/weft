@@ -1,12 +1,14 @@
 # Weft harness file: Antigravity. What Weft needs to start this harness, pick a
 # session back up and set its plugin up, and nothing RingFrame reads: RingFrame's
-# own facts about it are in its profile. Shipped by fab7; `install.sh` and
-# `weft update` copy it into ~/.fab7/weft/harnesses/, replaced on every update.
+# own facts about it are in its profile. Shipped in fab7's releases: Weft installs the
+# newest release it runs with, whole, into ~/.fab7/weft/harnesses/.
 # Never edit the copy.
 title = "Antigravity"
 program = "agy"
 # How a recorded conversation is opened again; the id is appended.
 resume = ["--conversation"]
+# Resuming a conversation another program runs joins it from its transcript.
+resume_joins = true
 # No `transcript` key is documented for the TUI.
 # Turbo mode, when Weft's config.toml turns it on: every tool permission approved
 # without asking.
@@ -50,12 +52,11 @@ available = []
 name = "name"
 on = ["enabled"]
 
-# What each of its hooks means to Weft (ADR-0030 D4). RingFrame's plugin registers
+# What each of its hooks means to Weft. RingFrame's plugin registers
 # these hooks, every one running `weft-signal <id> <hook>`; fab7's check keeps the
 # two in step. Payload paths are dotted; `forward` passes a prompt or a tool to
-# `ringframe observe` (D9).
-# A PreToolUse answered without a decision is a deny (agy 1.2.12,
-# ringframe-weft-waiting-q01), so
+# `ringframe observe`.
+# A PreToolUse answered without a decision is a deny (agy 1.2.12), so
 # that hook answers allow. Its payload names the tool at `toolCall.name`: PreToolUse
 # is registered for ask_question and invoke_subagent, its spawn of a native agent.
 # A subagent runs in its own conversation: its hooks name the lead's as
@@ -81,18 +82,25 @@ native = { agent = "toolCall.args.TypeName", prompt = "toolCall.args.Prompt", st
 # What it sends no hook for, each a move Sense may make on its pane once the
 # screen shows it (weft-rf-next ADR-0005; sense-d 0.1.1 reads its screens at
 # 0.975): Esc, which interrupts with no Stop; its permission prompt. Before its
-# first hook, Sense's reading is its state, as for every harness.
+# first hook (SessionStart, once a session is up), Sense's reading is its state, as
+# for every harness.
 # `dialog`: it can show a dialog of its own after it says it is ready (a hooks
 # review, a folder's trust, a server's approval); Sense reading one there
 # makes the pane wait for its person.
 gaps = ["interrupt", "permission", "dialog"]
-# No hook carries the prompt; the transcript the payload names holds it, and
-# when PreInvocation follows a typed prompt its last line is that prompt.
-prompt = { file = "transcriptPath", last = { type = "USER_INPUT" }, field = "content", between = ["<USER_REQUEST>\n", "\n</USER_REQUEST>"] }
+# The prompt: hooks carry the person's message as `lastUserInput` (Antigravity
+# 2.28, 2026-10-27); an older one has it only in the transcript the payload
+# names, whose last line is that prompt when PreInvocation follows a typed one
+# (agy 1.3.2).
+prompt = [
+  "lastUserInput",
+  { file = "transcriptPath", last = { type = "USER_INPUT" }, field = "content", between = ["<USER_REQUEST>\n", "\n</USER_REQUEST>"] },
+]
 reply = "{}"
 # A turn a failed model call ends sends Stop with `terminationReason` `ERROR`
 # (agy, HostLab's runs); an answered one says `NO_TOOL_CALL`.
 on = [
+  { hook = "SessionStart",  state = "ready" },
   { hook = "PreInvocation", state = "working", forward = "prompt" },
   { hook = "PreToolUse",    tool = "invoke_subagent", state = "working", forward = "native_spawn", reply = '{"decision":"allow"}' },
   { hook = "PreToolUse",    state = "waiting", reply = '{"decision":"allow"}' },
@@ -110,7 +118,7 @@ on = [
 # free-text `GENERIC` / `TOOL_RESPONSE` step outcomes and `<SYSTEM_MESSAGE>`
 # entries are refined by `weft-sense` Head 2.
 [conversation]
-verified = "agy 1.3.5"
+verified = "agy 1.5.5"
 path = "transcriptPath"
 find = "brain/{session}/.system_generated/logs/transcript.jsonl"
 time = "created_at"

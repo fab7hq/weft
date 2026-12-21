@@ -1,7 +1,7 @@
 # Weft harness file: Grok Build. What Weft needs to start this harness, pick a
 # session back up and set its plugin up, and nothing RingFrame reads: RingFrame's
-# own facts about it are in its profile. Shipped by fab7; `install.sh` and
-# `weft update` copy it into ~/.fab7/weft/harnesses/, replaced on every update.
+# own facts about it are in its profile. Shipped in fab7's releases: Weft installs the
+# newest release it runs with, whole, into ~/.fab7/weft/harnesses/.
 # Never edit the copy.
 title = "Grok Build"
 # Its installer also links itself as `agent`, Cursor's program name: `grok` is its own.
@@ -27,7 +27,7 @@ request = { command = "command", about = ["description"] }   # in a request, the
 no_ends_turn = true   # and drops a prompt that comes just then
 plan_mode = "plan"   # a typed /plan reaches its model as words here
 signed_in = "/_meta/defaultAuthMethodId"   # in its first answer: null when nobody is
-review = "/review"
+review = "/review"   # what a person types for its own review
 child = "/toolCall/_meta/x.ai~1requestingSessionId"
 queue = { method = "_x.ai/queue/changed", waiting = "entries", running = "runningText" }
 subagents = { method = "_x.ai/session_notification", began = "subagent_spawned", ended = "subagent_finished", id = "subagent_id" }
@@ -125,7 +125,7 @@ on = [
 # `tool_call` and its outcome a later `tool_call_update` (grok 1.0.52, recorded
 # in HostLab). Thoughts, hook runs and turn ends are not drawn.
 [conversation]
-verified = "grok 1.0.52"
+verified = "grok 1.0.77"
 path = "transcript_path"
 find = "sessions/*/{session}/updates.jsonl"
 time = "timestamp"

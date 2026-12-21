@@ -3,27 +3,6 @@
 
 use super::*;
 
-/// How long a pane's output must be still before Sense reads it.
-const SENSE_SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
-/// A screen still this long is read at once; one that keeps moving (an agent
-/// at work) is read at most this often, so many agents at work do not keep
-/// Sense reading.
-const SENSE_STILL: std::time::Duration = std::time::Duration::from_secs(1);
-const SENSE_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// Whether a pane printed since Sense last read it (`read`, the output's
-/// number then) and has since been still for [`SENSE_SETTLE`].
-fn settled(
-    seq: u64,
-    read: u64,
-    quiet: std::time::Duration,
-    since_read: Option<std::time::Duration>,
-) -> bool {
-    seq != read
-        && quiet >= SENSE_SETTLE
-        && (quiet >= SENSE_STILL || since_read.is_none_or(|d| d >= SENSE_EVERY))
-}
-
 /// A project's session index as last built, and what it was built from.
 #[derive(Default)]
 pub(super) struct Index {
@@ -276,49 +255,26 @@ impl Session {
         (states, self.projects[at].index.rows.clone())
     }
 
-    /// Each pane's turn as its harness's own signals say, Sense's reading
-    /// aside: none for a pane whose harness has said nothing yet.
-    pub(super) fn hook_states(&mut self, at: usize) -> Vec<Option<Turn>> {
+    /// Each pane's state, the last its harness confirmed, with the session
+    /// index brought up to date: none for a pane whose harness has said
+    /// nothing yet.
+    pub(super) fn states_of(&mut self, at: usize) -> Vec<Option<Turn>> {
         self.index_now(at);
-        let p = &self.projects[at];
+        let p = &mut self.projects[at];
         let map: Vec<_> = p.panes.iter().map(|s| s.map.clone()).collect();
         // Only the sessions the panes run are looked up.
         let bound: Vec<_> = map
             .iter()
             .filter_map(|m| p.turns.session(&m.harness, &m.session.as_ref()?.session).cloned())
             .collect();
-        crate::turns::pane_states(&map, &bound)
-    }
-
-    /// Each pane's state, with the session index brought up to date. One
-    /// that never took what Weft typed into it asks its person.
-    pub(super) fn states_of(&mut self, at: usize) -> Vec<Option<Turn>> {
-        let hooks = self.hook_states(at);
-        let p = &mut self.projects[at];
-        let harnesses = &p.harnesses;
-        hooks
-            .into_iter()
-            .zip(p.panes.iter_mut())
-            .map(|(hook_turn, slot)| {
-                if !slot.map.running {
-                    return hook_turn;
-                }
-                // Sense's reading counts only for the screen as it is now.
-                let read = slot
-                    .sensed_surface
-                    .filter(|r| r.seq == slot.pane.current_seq())
-                    .map(|r| r.state);
-                let gaps = gaps_of(harnesses, &slot.map.harness);
-                let turn =
-                    crate::turns::pane_turn(hook_turn, read, slot.last_output_at.elapsed(), gaps);
-                let Some(typed) = slot.untaken else { return turn };
-                let (turn, still) = super::typing::untaken(turn, typed);
-                if !still {
-                    (slot.untaken, slot.opened) = (None, None);
-                }
-                turn
-            })
-            .collect()
+        let states = crate::turns::pane_states(&map, &bound);
+        // An agent at work took what Weft typed into it.
+        for (slot, state) in p.panes.iter_mut().zip(&states) {
+            if *state == Some(Turn::Working) && slot.untaken.is_some() {
+                (slot.untaken, slot.opened) = (None, None);
+            }
+        }
+        states
     }
 
     /// The project's session index, from Weft's own receipts, the pane map
@@ -532,151 +488,6 @@ impl Session {
         p.turns.forget(&moved);
     }
 
-    /// Evaluate `weft-sense` Head 1 on each pane whose PTY output has been
-    /// still for [`SENSE_SETTLE`] since Sense last read it. Looked at on the
-    /// frames tick, never waited for. Until Sense has loaded nothing is read,
-    /// so a screen that settled meanwhile is read once it has.
-    pub(super) fn sense_what_settled(&mut self) {
-        if self.sense.read().ok().is_none_or(|m| m.is_none()) {
-            return;
-        }
-        for at in 0..self.projects.len() {
-            let p = &self.projects[at];
-            if p.closed {
-                continue;
-            }
-            let quiet: Vec<u32> = p
-                .panes
-                .iter()
-                .filter(|s| {
-                    settled(
-                        s.pane.current_seq(),
-                        s.sense_settled_seq,
-                        s.last_output_at.elapsed(),
-                        s.sensed_at.map(|t| t.elapsed()),
-                    )
-                })
-                .map(|s| s.map.pane)
-                .collect();
-            // Receipts are written only on a signal, which reads them at
-            // once: the turns are current.
-            for pane in &quiet {
-                self.sense_pane(at, *pane);
-            }
-            // A screen still long enough for Sense to speak (a gap its
-            // harness names, or a pane no hook has spoken for) is told once,
-            // as no output or hook will tell it.
-            let p = &mut self.projects[at];
-            let mut still = false;
-            for slot in p.panes.iter_mut() {
-                let seq = slot.pane.current_seq();
-                let current = slot.sensed_surface.is_some_and(|r| r.seq == seq);
-                if current
-                    && slot.gap_told != seq
-                    && slot.last_output_at.elapsed() >= crate::turns::GAP_QUIET
-                {
-                    slot.gap_told = seq;
-                    still = true;
-                }
-            }
-            if !quiet.is_empty() || still {
-                self.tell_agents(at);
-            }
-        }
-    }
-
-    /// Evaluate `weft-sense` Head 1 on `pane` now, when a hook signal
-    /// arrives, its receipt already read.
-    pub(super) fn sense_pane_now(&mut self, at: usize, pane: u32) {
-        self.sense_pane(at, pane);
-    }
-
-    /// Evaluate `weft-sense` Head 1 on `pane`'s screen, off the run loop: a
-    /// read takes a fifth of a second. Nothing while Sense has not loaded,
-    /// while a read of this pane is under way, or when its screen reads as
-    /// the words Sense last read.
-    fn sense_pane(&mut self, at: usize, pane: u32) {
-        let model = Arc::clone(&self.sense);
-        let p = &mut self.projects[at];
-        let Some(slot) = p.panes.iter_mut().find(|s| s.map.pane == pane) else { return };
-        if slot.sensing {
-            return;
-        }
-        let crate::pane::Surface {
-            alt: alt_screen,
-            size: (rows, cols),
-            cursor: (cursor_row, cursor_col),
-            bottom: bottom_lines,
-            seq,
-        } = slot.pane.surface_snapshot();
-        let ms_since_last_output = slot.last_output_at.elapsed().as_millis().max(150) as u64;
-        let text = model.read().ok().and_then(|guard| {
-            Some(guard.as_ref()?.screen_text(&weft_sense::PaneSnapshot {
-                harness: &slot.map.harness,
-                alt_screen,
-                rows,
-                cols,
-                cursor_row,
-                cursor_col,
-                ms_since_last_output,
-                bottom_lines: &bottom_lines,
-                seq,
-            }))
-        });
-        let Some(text) = text else { return };
-        slot.sense_settled_seq = seq;
-        // A blank screen holds nothing to read: it reads as ready, which
-        // counts only once it has stayed still (a harness draws within a
-        // second), so a harness that never draws is not waited on forever.
-        if bottom_lines.is_empty() {
-            let state = weft_sense::SurfaceState::IdleReady;
-            slot.sensed_surface =
-                Some(weft_sense::SurfaceReading { state, confidence_bp: 10000, seq });
-            slot.sensed_text = None;
-            return;
-        }
-        // The same words read the same: the reading holds for this screen too.
-        if slot.sensed_text.as_deref() == Some(text.as_str()) {
-            if let Some(reading) = slot.sensed_surface.as_mut() {
-                reading.seq = seq;
-            }
-            return;
-        }
-        slot.sensing = true;
-        slot.sensed_at = Some(std::time::Instant::now());
-        let (root, tx) = (p.root.clone(), self.tx.clone());
-        std::thread::spawn(move || {
-            let read = |m: &weft_sense::SenseModel| m.read_screen(&text, seq);
-            let reading = model.read().ok().and_then(|guard| guard.as_ref().and_then(read));
-            let _ = tx.send(super::Wake::Sensed { root, pane, text, reading });
-        });
-    }
-
-    /// Sense's reading of a pane's screen, kept and told; then a screen still
-    /// since is looked at again at once, as a hook may have come meanwhile.
-    /// One still moving is left to the next settle.
-    pub(super) fn sensed(
-        &mut self,
-        root: &Path,
-        pane: u32,
-        text: String,
-        reading: Option<weft_sense::SurfaceReading>,
-    ) {
-        let Some(at) = self.projects.iter().position(|p| p.root == root && !p.closed) else {
-            return;
-        };
-        let Some(slot) = self.projects[at].panes.iter_mut().find(|s| s.map.pane == pane) else {
-            return;
-        };
-        slot.sensing = false;
-        slot.sensed_text = Some(text);
-        slot.sensed_surface = reading;
-        if slot.last_output_at.elapsed() >= SENSE_STILL {
-            self.sense_pane(at, pane);
-        }
-        self.tell_agents(at);
-    }
-
     /// The command line that resumes `id`, when the index holds it for this
     /// harness and it can be resumed; else the refusal.
     pub(super) fn resumable(
@@ -737,19 +548,42 @@ impl Session {
         self.states_of(at).get(i).copied().flatten()
     }
 
-    /// What says `pane` may be typed into: its harness's own word, its state
-    /// with Sense's reading, and whether it asks its person.
-    pub(super) fn signs(&mut self, at: usize, pane: u32) -> super::typing::Signs {
-        let ok = |t| crate::turns::may_type(t).is_ok();
+    /// Whether `pane` may be typed into, by the last its harness confirmed
+    /// since the pane started and since Weft last typed into it: an earlier
+    /// word is no evidence, and each lets one prompt go. A start
+    /// counts where the harness names no dialog it may still show, and a
+    /// turn that failed only once the person let its team go on from it.
+    pub(super) fn sign(&mut self, at: usize, pane: u32) -> super::typing::Sign {
+        use super::typing::Sign;
+        let known = |turn| match turn {
+            Some(Turn::Working) => Sign::Working,
+            Some(Turn::Waiting) => Sign::Asking,
+            _ => Sign::Unknown,
+        };
         if let Some(a) = self.projects[at].agents.iter().find(|a| a.pane == pane) {
-            let (now, asking) = (a.now(), a.now() == Some(Turn::Waiting));
-            return super::typing::Signs { hook: ok(now), read: ok(now), asking };
+            let ready = crate::turns::may_type(a.now()).is_ok();
+            return if ready { Sign::Ready } else { known(a.now()) };
         }
-        let Some(i) = self.projects[at].index_of(pane) else { return Default::default() };
-        let hook = self.hook_states(at).get(i).copied().flatten();
-        let read = self.states_of(at).get(i).copied().flatten();
-        let asking = read == Some(Turn::Waiting);
-        super::typing::Signs { hook: ok(hook), read: ok(read), asking }
+        self.index_now(at);
+        let p = &self.projects[at];
+        let Some(slot) = p.panes.iter().find(|s| s.map.pane == pane && s.map.running) else {
+            return Sign::Unknown;
+        };
+        let harness = &slot.map.harness;
+        let bound = slot.map.session.as_ref();
+        let Some(heard) = bound
+            .and_then(|b| p.turns.session(harness, &b.session))
+            .filter(|heard| heard.at >= slot.map.at && heard.at > slot.typed_at)
+        else {
+            return Sign::Unknown;
+        };
+        let signal = p.harnesses.find(harness).and_then(|h| h.signal.as_ref());
+        let dialog = signal.is_none_or(|s| s.gaps.contains(&weft_core::signal::Gap::Dialog));
+        match heard.latest {
+            Turn::Ready if !dialog => Sign::Ready,
+            Turn::TurnEnded if !heard.failed || heard.at <= slot.resumed_at => Sign::Ready,
+            turn => known(Some(turn)),
+        }
     }
 
     /// Take a pane away. The agent is stopped if it is somehow still running:
@@ -878,18 +712,12 @@ impl Session {
                     token,
                     transcript: None,
                     files: Default::default(),
-                    last_output_at: std::time::Instant::now(),
-                    // Read once settled, even a pane that never draws.
-                    sense_settled_seq: u64::MAX,
-                    sensed_surface: None,
-                    sensed_text: None,
-                    sensing: false,
-                    sensed_at: None,
-                    gap_told: 0,
                     typer: None,
                     judge: None,
                     folder: apart,
                     untaken: None,
+                    typed_at: 0,
+                    resumed_at: 0,
                     opened: Some(super::typing::Opened {
                         since: std::time::Instant::now(),
                         types: false,
@@ -1081,9 +909,6 @@ impl Session {
             self.projects[at].index.stale = true;
         }
         if let Some(at) = at {
-            if let Some(pane) = sent.pane {
-                self.sense_pane_now(at, pane);
-            }
             self.tell_agents(at);
         }
         // A judge's prompts and tools are no evidence of the person's work.
@@ -1284,7 +1109,6 @@ impl Session {
         let held_pane = held_pane.or_else(|| self.titled(at, &sent.harness, &session));
         if let Some(pane) = held_pane {
             self.own_signalled(at, pane, &sent);
-            self.sense_pane_now(at, pane);
         }
         self.tell_agents(at);
         // A weave's agent: its turn's end is its report, as a hook's would be.
@@ -1496,38 +1320,10 @@ fn once(forwarded: &mut std::collections::HashSet<String>, sent: &mut weft_core:
     sent.also.retain_mut(|r| first(r.key.take()));
 }
 
-/// The gaps `harness`'s file names: the moves Sense may make on its panes.
-fn gaps_of<'a>(
-    harnesses: &'a crate::harness::Harnesses,
-    harness: &str,
-) -> &'a [weft_core::signal::Gap] {
-    harnesses.find(harness).and_then(|h| h.signal.as_ref()).map_or(&[], |s| s.gaps.as_slice())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use weft_core::signal::{Received, Sent};
-
-    /// Sense reads a pane's output once, when it has been still for the
-    /// settle time, and not again until it prints more.
-    #[test]
-    fn output_is_read_once_it_has_been_still_and_not_again() {
-        let still = SENSE_SETTLE;
-        assert!(settled(5, 4, still, None), "printed since the last reading, and still");
-        assert!(!settled(5, 4, still / 2, None), "still printing");
-        assert!(!settled(5, 5, still * 10, None), "already read");
-    }
-
-    /// A screen that keeps moving between reads is read at most every
-    /// `SENSE_EVERY`; one that has gone still is read at once.
-    #[test]
-    fn a_moving_screen_is_read_at_most_every_two_seconds_and_a_still_one_at_once() {
-        let (settle, every) = (SENSE_SETTLE, SENSE_EVERY);
-        assert!(!settled(5, 4, settle, Some(every / 4)), "read a moment ago, still moving");
-        assert!(settled(5, 4, settle, Some(every)), "read long enough ago");
-        assert!(settled(5, 4, SENSE_STILL, Some(every / 4)), "still since: read at once");
-    }
 
     #[test]
     fn a_line_is_forwarded_once_as_the_prompt_or_as_another_record() {
@@ -2113,11 +1909,11 @@ mod index_tests {
     }
 
     /// What Weft typed into an agent that never took it (no hook says it
-    /// went to work: its app shows something of its own, a picker or a
-    /// dialog) leaves the agent asking its person, NEEDS YOU, until it takes
-    /// it or the person answers it. An agent at work queues what is typed.
+    /// went to work) leaves the agent as it last said it was: its opening says
+    /// so until it takes it or the person types in it, and nothing says it
+    /// needs them. An agent at work queues what is typed.
     #[test]
-    fn an_agent_that_never_took_what_weft_typed_needs_its_person() {
+    fn an_agent_that_never_took_what_weft_typed_is_said_and_needs_no_one() {
         use crate::turns::Turn;
         let mut d = Daemon::start();
         d.open();
@@ -2153,50 +1949,34 @@ mod index_tests {
         let state = |d: &Daemon| d.panes.first().copied().flatten();
         let taken = super::super::typing::TAKEN_WITHIN;
 
-        // Typed, and never taken: asking its person once the wait is over.
+        let stuck = |d: &Daemon| d.opening.iter().any(|o| o.pane == pane && o.stuck);
+        let until = |d: &mut Daemon, what: &str, holds: &dyn Fn(&Daemon) -> bool| {
+            let deadline = Instant::now() + taken + Duration::from_secs(8);
+            while !holds(d) {
+                assert!(Instant::now() < deadline, "{what}");
+                assert_ne!(state(d), Some(Turn::Waiting), "no one is asked");
+                d.told(Duration::from_millis(200), |_| false);
+            }
+        };
+
         d.call(Call::Say { pane, text: "Reply OK.".into() }).unwrap();
-        let deadline = Instant::now() + taken - Duration::from_secs(2);
+        until(&mut d, "never taken", &stuck);
+        d.signal(hook("working"));
+        until(&mut d, "taken", &|d| !stuck(d) && state(d) == Some(Turn::Working));
+
+        // Typed while at work: queued.
+        d.call(Call::Say { pane, text: "And then this.".into() }).unwrap();
+        let deadline = Instant::now() + taken + Duration::from_secs(2);
         while Instant::now() < deadline {
             d.told(Duration::from_millis(200), |_| false);
-            assert_ne!(state(&d), Some(Turn::Waiting), "not before its wait is over");
-        }
-        let until = Instant::now() + Duration::from_secs(8);
-        while state(&d) != Some(Turn::Waiting) && Instant::now() < until {
-            d.told(Duration::from_millis(200), |_| false);
-        }
-        assert_eq!(state(&d), Some(Turn::Waiting), "it needs its person");
-
-        // Its hook says it went to work: it took it.
-        d.signal(hook("working"));
-        let until = Instant::now() + Duration::from_secs(5);
-        while state(&d) != Some(Turn::Working) && Instant::now() < until {
-            d.told(Duration::from_millis(200), |_| false);
-        }
-        assert_eq!(state(&d), Some(Turn::Working), "taken");
-
-        // Typed while at work: queued, never asking.
-        d.call(Call::Say { pane, text: "And then this.".into() }).unwrap();
-        let until = Instant::now() + taken + Duration::from_secs(2);
-        while Instant::now() < until {
-            d.told(Duration::from_millis(200), |_| false);
-            assert_eq!(state(&d), Some(Turn::Working), "queued behind its turn");
+            assert!(!stuck(&d) && state(&d) == Some(Turn::Working), "queued behind its turn");
         }
 
-        // Its turn ends, then a send it never takes, which the person answers
-        // in the pane: it asks no more.
         d.signal(hook("turn_ended"));
         d.call(Call::Say { pane, text: "Once more.".into() }).unwrap();
-        let until = Instant::now() + taken + Duration::from_secs(8);
-        while state(&d) != Some(Turn::Waiting) && Instant::now() < until {
-            d.told(Duration::from_millis(200), |_| false);
-        }
-        assert_eq!(state(&d), Some(Turn::Waiting), "it needs its person again");
+        until(&mut d, "never taken again", &stuck);
         d.call(Call::Input { pane, bytes: b"\r".to_vec() }).unwrap();
-        let until = Instant::now() + Duration::from_secs(5);
-        while state(&d) == Some(Turn::Waiting) && Instant::now() < until {
-            d.told(Duration::from_millis(200), |_| false);
-        }
-        assert_ne!(state(&d), Some(Turn::Waiting), "the person answered it");
+        until(&mut d, "the person answered it", &|d| !stuck(d));
     }
 
     /// Ended sessions quiet longer than `keep_days` are archived as the

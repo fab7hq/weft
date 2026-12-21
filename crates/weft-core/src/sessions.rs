@@ -390,7 +390,16 @@ mod tests {
 
     fn turns(first: i64, latest: Turn, at: i64) -> Session {
         let used = !matches!(latest, Turn::Ready | Turn::Ended);
-        Session { harness: "codex".into(), id: "s".into(), first, latest, at, asked: false, used }
+        Session {
+            harness: "codex".into(),
+            id: "s".into(),
+            first,
+            latest,
+            at,
+            asked: false,
+            failed: false,
+            used,
+        }
     }
 
     #[test]
