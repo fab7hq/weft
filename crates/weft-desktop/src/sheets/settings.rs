@@ -2,11 +2,7 @@
 //! one shown. General holds the machine's name, Start Weft at login, Notify
 //! me, how long finished sessions are kept, and Turbo; Eval how carefully it
 //! reads and who reads; Rules and Agent apps their own files. Advanced
-//! settings shows each section's expert controls in place. A project's own
-//! settings use the same controls, for what differs from every project's.
-//! Each is set through the daemon and shows what it last said.
-
-use std::path::Path;
+//! settings shows each section's expert controls in place. Each is set through the daemon and shows what it last said.
 
 use serde_json::{Value, json};
 use weft_core::words::{fill, word};
@@ -18,7 +14,7 @@ use crate::ui::section_label;
 
 /// What a setting takes.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Kind {
+enum Kind {
     /// A harness, or the agent's own.
     DebateHarness,
     /// An effort, or the judge's default.
@@ -28,14 +24,14 @@ pub(super) enum Kind {
     Model,
 }
 
-/// One setting a project can have of its own, as Workflow shows it.
-pub(super) struct Entry {
-    pub key: &'static [&'static str],
-    /// Its name in a row's layer, and in "+ Change a setting here".
-    pub name: String,
-    pub label: String,
-    pub what: Option<String>,
-    pub kind: Kind,
+/// One of Eval's settings.
+struct Entry {
+    key: &'static [&'static str],
+    /// Its name in a row's layer.
+    name: String,
+    label: String,
+    what: Option<String>,
+    kind: Kind,
 }
 
 const ROLES: [(&str, &str, &str); 2] = [
@@ -43,8 +39,8 @@ const ROLES: [(&str, &str, &str); 2] = [
     ("question", "Questions", "desktop.settings.question"),
 ];
 
-/// Every setting Workflow holds, in its order.
-pub(super) fn entries() -> Vec<Entry> {
+/// Every one of Eval's settings, in their order.
+fn entries() -> Vec<Entry> {
     let mut out = vec![Entry {
         key: &["eval", "debate", "harness"],
         name: word("desktop.settings.runs_in").to_string(),
@@ -334,7 +330,7 @@ fn general(props: &SheetProps) -> Element {
 /// A setting's value in its box: a field while it is typed, else what it
 /// says, which opens it.
 fn boxed_field(props: &SheetProps, key: Vec<String>, said: String, width: u32) -> Element {
-    let editing = props.setting_editing.is_some_and(|(p, k)| p.is_none() && *k == key);
+    let editing = props.setting_editing.is_some_and(|k| *k == key);
     let field = div()
         .layer("setting value")
         .w(width)
@@ -347,7 +343,7 @@ fn boxed_field(props: &SheetProps, key: Vec<String>, said: String, width: u32) -
         field.child(input_el(Focus::Setting).text(props.setting_text.to_string()).font_size(13))
     } else {
         field
-            .on_click(SheetAct::EditSetting { project: None, key })
+            .on_click(SheetAct::EditSetting(key))
             .color(palette::TEXT)
             .style("white-space", "nowrap")
             .style("overflow", "hidden")
@@ -421,11 +417,11 @@ fn keep_row(props: &SheetProps) -> Element {
                 .text(title.to_string())
         };
         for (d, w) in &KEEP[..3] {
-            let act = SheetAct::Choose { project: None, key: key.clone(), value: Some(json!(d)) };
+            let act = SheetAct::Choose { key: key.clone(), value: Some(json!(d)) };
             list = list.child(option(word(w), act));
         }
         list = list.child(option(word("settings.keep.custom"), SheetAct::KeepCustom));
-        let forever = SheetAct::Choose { project: None, key: key.clone(), value: Some(json!(0)) };
+        let forever = SheetAct::Choose { key: key.clone(), value: Some(json!(0)) };
         list.child(option(word("settings.keep.forever"), forever))
     });
     div().self_stretch().flex_col().child(row).children(list)
@@ -477,9 +473,9 @@ fn eval(props: &SheetProps) -> Element {
             .flex_col()
             .child(
                 line_row(format!("setting {}", e.name), &label, what.as_deref())
-                    .child(control(props, None, e)),
+                    .child(control(props, e)),
             )
-            .children(choices(props, None, e))
+            .children(choices(props, e))
     };
     let mut body = div()
         .self_stretch()
@@ -504,16 +500,16 @@ fn eval(props: &SheetProps) -> Element {
                             .child(
                                 div()
                                     .layer(format!("setting {}", model.name))
-                                    .child(control(props, None, model)),
+                                    .child(control(props, model)),
                             )
                             .child(
                                 div()
                                     .layer(format!("setting {}", effort.name))
-                                    .child(control(props, None, effort)),
+                                    .child(control(props, effort)),
                             ),
                     )
-                    .children(choices(props, None, model))
-                    .children(choices(props, None, effort)),
+                    .children(choices(props, model))
+                    .children(choices(props, effort)),
             );
         }
     }
@@ -561,10 +557,8 @@ fn care(props: &SheetProps) -> Element {
 /// The choice the three judges' efforts make: `quick`, `balanced`,
 /// `thorough`, or `custom`.
 fn how_hard_now(props: &SheetProps) -> &'static str {
-    let set: Vec<Value> = ROLES
-        .iter()
-        .map(|(role, _, _)| now(props, None, &["eval", "debate", role, "effort"]))
-        .collect();
+    let set: Vec<Value> =
+        ROLES.iter().map(|(role, _, _)| now(props, &["eval", "debate", role, "effort"])).collect();
     let all = |v: Value| set.iter().all(|x| *x == v);
     if all(Value::Null) {
         "balanced"
@@ -579,8 +573,8 @@ fn how_hard_now(props: &SheetProps) -> &'static str {
 
 /// The harness Eval's judges run in: the debate's, else Eval's.
 fn judges_harness<'a>(props: &'a SheetProps) -> Option<&'a weft_core::harness::Harness> {
-    let set = now(props, None, &["eval", "debate", "harness"]);
-    let set = if set.is_null() { now(props, None, &["routing", "eval"]) } else { set };
+    let set = now(props, &["eval", "debate", "harness"]);
+    let set = if set.is_null() { now(props, &["routing", "eval"]) } else { set };
     let name = set.as_str()?;
     props.harnesses.iter().find(|h| h.name == name)
 }
@@ -590,14 +584,10 @@ fn judge<'a>(props: &'a SheetProps) -> Option<&'a weft_core::harness::Eval> {
     judges_harness(props)?.eval.as_ref()
 }
 
-/// A setting as the daemon last said it: every project's, or `project`'s own.
-pub(super) fn now(props: &SheetProps, project: Option<&Path>, key: &[&str]) -> Value {
-    let config = match project {
-        Some(root) => props.client(root).and_then(|c| c.config.as_ref()),
-        None => props.links().find_map(|c| c.config.as_ref()),
-    };
-    let mut v =
-        config.map_or(&Value::Null, |c| &c[if project.is_some() { "project" } else { "machine" }]);
+/// A setting of the machine's, as the daemon last said it.
+fn now(props: &SheetProps, key: &[&str]) -> Value {
+    let config = props.links().find_map(|c| c.config.as_ref());
+    let mut v = config.map_or(&Value::Null, |c| &c["machine"]);
     for k in key {
         v = &v[*k];
     }
@@ -622,7 +612,7 @@ fn default_of<'a>(judge: &'a weft_core::harness::Eval, role: &str) -> Option<&'a
 
 /// What a value of `kind` (at `key`) reads as: a harness by its title, and
 /// nothing set by what applies then.
-pub(super) fn shown(props: &SheetProps, kind: Kind, key: &[&str], v: &Value) -> String {
+fn shown(props: &SheetProps, kind: Kind, key: &[&str], v: &Value) -> String {
     match (kind, v.as_str()) {
         (Kind::DebateHarness, None) => word("desktop.settings.where_eval_runs").to_string(),
         (Kind::Effort, None) => {
@@ -643,16 +633,16 @@ pub(super) fn shown(props: &SheetProps, kind: Kind, key: &[&str], v: &Value) -> 
 
 /// A setting's control: what it says now; a choice opens its list, a model
 /// its field.
-pub(super) fn control(props: &SheetProps, project: Option<&Path>, e: &Entry) -> Element {
+fn control(props: &SheetProps, e: &Entry) -> Element {
     let key: Vec<String> = e.key.iter().map(|k| k.to_string()).collect();
-    let v = now(props, project, e.key);
-    let editing = props.setting_editing.is_some_and(|(p, k)| p.as_deref() == project && *k == key);
+    let v = now(props, e.key);
+    let editing = props.setting_editing.is_some_and(|k| *k == key);
     let boxed = div()
         .layer("setting value")
         .w(if e.kind == Kind::Effort { 160 } else { 190 })
         .pad(6, 10)
         .bg(palette::SURFACE_ALT)
-        .border(if project.is_some() { palette::BLUE_BORDER } else { palette::LINE })
+        .border(palette::LINE)
         .font_size(13);
     let judge = judge(props);
     let typed = judge.is_none_or(|j| j.model_typed);
@@ -667,21 +657,19 @@ pub(super) fn control(props: &SheetProps, project: Option<&Path>, e: &Entry) -> 
             );
         }
         let colour = if v.is_null() { palette::DIM } else { palette::TEXT };
-        let project = project.map(Path::to_path_buf);
         return boxed
-            .on_click(SheetAct::EditSetting { project, key })
+            .on_click(SheetAct::EditSetting(key))
             .color(colour)
             .text(shown(props, e.kind, e.key, &v));
     }
-    let colour = if project.is_some() { palette::BLUE_BORDER } else { palette::TEXT };
     boxed
         .on_click(SheetAct::OpenChoice(key))
-        .color(colour)
+        .color(palette::TEXT)
         .text(format!("{} ▾", shown(props, e.kind, e.key, &v)))
 }
 
 /// A setting's choices, when they are open: each sets it.
-pub(super) fn choices(props: &SheetProps, project: Option<&Path>, e: &Entry) -> Option<Element> {
+fn choices(props: &SheetProps, e: &Entry) -> Option<Element> {
     let dotted = e.key.join(".");
     if props.choice != Some(dotted.as_str()) {
         return None;
@@ -714,11 +702,7 @@ pub(super) fn choices(props: &SheetProps, project: Option<&Path>, e: &Entry) -> 
         list = list.child(
             div()
                 .layer(format!("choice {title}"))
-                .on_click(SheetAct::Choose {
-                    project: project.map(Path::to_path_buf),
-                    key: key.clone(),
-                    value,
-                })
+                .on_click(SheetAct::Choose { key: key.clone(), value })
                 .self_stretch()
                 .pad(8, 32)
                 .font_size(13)

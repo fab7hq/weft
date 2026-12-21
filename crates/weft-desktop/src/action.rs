@@ -227,22 +227,15 @@ pub enum SheetAct {
     Toggle(Setting),
     /// A setting's choices shown, or hidden again, by its key.
     OpenChoice(Vec<String>),
-    /// A setting chosen: every project's, or `project`'s own; `None` takes
-    /// it out.
+    /// A setting chosen; `None` takes it out.
     Choose {
-        project: Option<PathBuf>,
         key: Vec<String>,
         value: Option<serde_json::Value>,
     },
     /// A setting typed: its field takes the keyboard.
-    EditSetting {
-        project: Option<PathBuf>,
-        key: Vec<String>,
-    },
+    EditSetting(Vec<String>),
     /// The typed setting kept (Enter); empty takes it out.
     CommitSetting,
-    /// "+ Change a setting here": what a project can set for itself.
-    AddProjectSetting,
     /// How hard Eval's judges look: `quick`, `balanced` or `thorough`, which
     /// sets all three judges' efforts.
     HowHard(String),

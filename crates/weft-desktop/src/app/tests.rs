@@ -1795,8 +1795,7 @@ fn the_machine_is_named_by_the_daemon_once_it_answers() {
 fn settings_name_the_machine_and_its_name_is_set_through_the_daemon() {
     let (_tmp, mut app, mut wire) = wired_app();
     let long = "Ada’s MacBook Pro with a name far longer than any field it is shown in";
-    app.clients[0].config =
-        Some(json!({"machine": {}, "project": null, "effective": {"name": long}}));
+    app.clients[0].config = Some(json!({"machine": {}, "effective": {"name": long}}));
     app.dispatch(WindowAct::OpenSettings);
     let dom = app.render();
     let sheet = dom.find_layer("sheet Settings").expect("the Settings sheet");
@@ -1806,7 +1805,7 @@ fn settings_name_the_machine_and_its_name_is_set_through_the_daemon() {
     assert_eq!(row.find_layer("setting value").unwrap().all_text(), long);
 
     let typed = |app: &mut WeftDesktopApp, text: &str| {
-        app.dispatch(SheetAct::EditSetting { project: None, key: vec!["name".into()] });
+        app.dispatch(SheetAct::EditSetting(vec!["name".into()]));
         assert_eq!(app.setting_field.text(), long, "it starts as the name now");
         app.setting_field.set_text(text);
         app.dispatch(SheetAct::CommitSetting);
@@ -1824,8 +1823,7 @@ fn settings_name_the_machine_and_its_name_is_set_through_the_daemon() {
 #[test]
 fn settings_keep_finished_sessions_as_chosen_or_typed() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.clients[0].config =
-        Some(json!({"machine": {}, "project": null, "effective": {"keep_days": 7}}));
+    app.clients[0].config = Some(json!({"machine": {}, "effective": {"keep_days": 7}}));
     app.dispatch(WindowAct::OpenSettings);
     let dom = app.render();
     let row = dom.find_layer("setting Keep finished sessions").expect("the row");
@@ -1853,8 +1851,7 @@ fn settings_keep_finished_sessions_as_chosen_or_typed() {
     app.dispatch(SheetAct::CommitSetting);
     assert_eq!(wire.call().1, set(Some(json!(12))));
 
-    app.clients[0].config =
-        Some(json!({"machine": {}, "project": null, "effective": {"keep_days": 12}}));
+    app.clients[0].config = Some(json!({"machine": {}, "effective": {"keep_days": 12}}));
     app.dispatch(WindowAct::OpenSettings);
     let dom = app.render();
     let row = dom.find_layer("setting Keep finished sessions").unwrap();
@@ -2889,7 +2886,7 @@ fn the_turbo_switch_sets_the_machine_s_turbo_through_the_daemon() {
         }
     );
     assert!(!app.turbo(), "not until the daemon says so");
-    wire.event(Event::Config { config: json!({"machine": {"turbo": true}, "project": null}) });
+    wire.event(Event::Config { config: json!({"machine": {"turbo": true}}) });
     pumped(&mut app, |a| a.turbo());
 }
 
@@ -2898,7 +2895,7 @@ fn the_turbo_switch_sets_the_machine_s_turbo_through_the_daemon() {
 #[test]
 fn settings_opens_on_general_and_its_switches_set_the_machine_s_settings() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.clients[0].config = Some(json!({"machine": {"turbo": false}, "project": null}));
+    app.clients[0].config = Some(json!({"machine": {"turbo": false}}));
     app.dispatch(WindowAct::ToggleMenu);
     assert!(app.render().find_layer("menu Settings").is_some(), "in ☰");
     app.dispatch(WindowAct::OpenSettings);
@@ -2938,7 +2935,7 @@ fn settings_opens_on_general_and_its_switches_set_the_machine_s_settings() {
 #[test]
 fn advanced_settings_show_the_expert_controls_and_are_kept() {
     let (_tmp, mut app, _wire) = wired_app();
-    app.clients[0].config = Some(json!({"machine": {}, "project": null}));
+    app.clients[0].config = Some(json!({"machine": {}}));
     app.dispatch(WindowAct::OpenSettings);
     app.dispatch(SheetAct::SettingsTab(SettingsTab::Eval));
     let dom = app.render();
@@ -2961,7 +2958,7 @@ fn advanced_settings_show_the_expert_controls_and_are_kept() {
 fn eval_sets_every_project_s_readers() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.clients[0].config = Some(json!({"machine": {"routing": {"eval": "claude"},
-        "eval": {"debate": {"harness": "codex", "read": {"effort": "low"}}}}, "project": null}));
+        "eval": {"debate": {"harness": "codex", "read": {"effort": "low"}}}}}));
     app.dispatch(WindowAct::OpenSettings);
     app.dispatch(SheetAct::SettingsTab(SettingsTab::Eval));
     let (_, call) = wire.call();
@@ -2994,7 +2991,6 @@ fn eval_sets_every_project_s_readers() {
         assert!(list.find_layer(option).is_some(), "{option}");
     }
     app.dispatch(SheetAct::Choose {
-        project: None,
         key: key(&["eval", "debate", "harness"]),
         value: Some(json!("codex")),
     });
@@ -3008,11 +3004,7 @@ fn eval_sets_every_project_s_readers() {
         }
     );
     assert!(app.render().find_layer("choices eval.debate.harness").is_none(), "closed once chosen");
-    app.dispatch(SheetAct::Choose {
-        project: None,
-        key: key(&["eval", "debate", "harness"]),
-        value: None,
-    });
+    app.dispatch(SheetAct::Choose { key: key(&["eval", "debate", "harness"]), value: None });
     let (_, call) = wire.call();
     assert_eq!(
         call,
@@ -3023,10 +3015,7 @@ fn eval_sets_every_project_s_readers() {
         }
     );
 
-    app.dispatch(SheetAct::EditSetting {
-        project: None,
-        key: key(&["eval", "debate", "question", "model"]),
-    });
+    app.dispatch(SheetAct::EditSetting(key(&["eval", "debate", "question", "model"])));
     assert_eq!(app.focus, Focus::Setting);
     app.setting_field.paste("gpt-6-luna");
     app.dispatch(SheetAct::CommitSetting);
@@ -3051,7 +3040,7 @@ fn eval_s_judges_look_as_hard_as_chosen_and_show_their_defaults() {
     let efforts = |e: &str| json!({"read": {"effort": e}, "question": {"effort": e}});
     let mut debate = efforts("low");
     debate["harness"] = json!("codex");
-    app.clients[0].config = Some(json!({"machine": {"eval": {"debate": debate}}, "project": null}));
+    app.clients[0].config = Some(json!({"machine": {"eval": {"debate": debate}}}));
     app.dispatch(WindowAct::OpenSettings);
     app.dispatch(SheetAct::SettingsTab(SettingsTab::Eval));
     let (_, call) = wire.call();
@@ -3074,8 +3063,7 @@ fn eval_s_judges_look_as_hard_as_chosen_and_show_their_defaults() {
     let (_, call) = wire.call();
     assert!(matches!(call, Call::ConfigSet { value: None, .. }), "Balanced takes them out");
 
-    app.clients[0].config =
-        Some(json!({"machine": {"eval": {"debate": {"harness": "codex"}}}, "project": null}));
+    app.clients[0].config = Some(json!({"machine": {"eval": {"debate": {"harness": "codex"}}}}));
     app.dispatch(SheetAct::Advanced);
     let dom = app.render();
     let value = |row: &str| {
@@ -3093,41 +3081,6 @@ fn eval_s_judges_look_as_hard_as_chosen_and_show_their_defaults() {
         words::word("desktop.settings.own_model"),
         "typed in Codex"
     );
-}
-
-/// A project's own settings, from its row's ⋯: only what differs from every
-/// project's, each beside every project's value, with Reset; and more added.
-#[test]
-fn a_project_s_own_settings_list_what_differs_and_reset_it() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    app.clients[0].config = Some(json!({
-        "machine": {"eval": {"debate": {"harness": "claude"}}},
-        "project": {"eval": {"debate": {"harness": "codex"}}}}));
-    app.dispatch(TreeAct::ToggleProjectMenu(weft()));
-    assert!(app.render().find_layer("project menu Settings").is_some());
-    app.dispatch(TreeAct::OpenProjectSettings(weft()));
-    assert!(
-        matches!(&app.active_sheet, Some(ActiveSheet::ProjectSettings { project }) if *project == weft())
-    );
-    let dom = app.render();
-    let sheet = dom.find_layer("sheet Project settings").expect("the project's settings");
-    let row = sheet.find_layer("project setting eval.debate.harness").expect("Eval differs here");
-    assert_eq!(row.find_layer("setting value").unwrap().all_text(), "Codex ▾");
-    assert!(
-        row.all_text().contains("Claude Code"),
-        "every project's value beside it: {}",
-        row.all_text()
-    );
-    let key = ["eval", "debate", "harness"].map(String::from).to_vec();
-    app.dispatch(SheetAct::Choose { project: Some(weft()), key: key.clone(), value: None });
-    let (_, call) =
-        super::waiting_tests::call_of(&mut wire, |c| matches!(c, Call::ConfigSet { .. }));
-    assert_eq!(call, Call::ConfigSet { scope: "project".into(), key, value: None });
-    app.dispatch(SheetAct::AddProjectSetting);
-    let dom = app.render();
-    let list = dom.find_layer("choices add").expect("what can be set here");
-    assert!(list.find_layer("choice Read effort").is_some());
-    assert!(list.find_layer("choice Turbo").is_none(), "Turbo is every project's only");
 }
 
 #[test]

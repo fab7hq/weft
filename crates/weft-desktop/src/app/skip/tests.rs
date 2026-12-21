@@ -272,10 +272,9 @@ fn a_projects_settings_list_your_decisions() {
         "only the stale one is tagged"
     );
     assert!(every(section).iter().all(|e| e.action.is_none()), "nothing is pressable");
-    // Under the project's settings, before the files to skip.
+    // Before the files to skip.
     let text = s.all_text();
     let at = |t: &str| text.find(t).unwrap_or_else(|| panic!("{t} in {text}"));
-    assert!(at(words::word("desktop.project.add")) < at("YOUR DECISIONS"), "{text}");
     assert!(at("YOUR DECISIONS") < at(words::word("skip.title")), "{text}");
 
     // Opened again, it is read again; none decided, no section.

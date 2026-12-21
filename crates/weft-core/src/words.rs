@@ -679,14 +679,6 @@ pub const WORDS: &[(&str, &str)] = &[
     ("file.cant_show", "{name} can't be shown here."),
     ("file.rows", "{rows} rows · {columns} columns"),
     ("file.rows_short", "{rows} × {columns}"),
-    (
-        "web.project.foot_phone",
-        "Everything not listed is every project's, from {machine}'s Settings. A setting opens Reset, back to every project's.",
-    ),
-    (
-        "web.project.foot",
-        "Everything not listed is every project's, from {machine}'s Settings. Reset brings a setting back to every project's.",
-    ),
     // The desktop's toggle for the list of agents and works.
     ("web.list.hide", "Hide the list"),
     ("web.list.show", "Show the list"),
@@ -754,8 +746,6 @@ pub const WORDS: &[(&str, &str)] = &[
     ("desktop.settings.custom", "Custom"),
     ("desktop.settings.model", "{role} model"),
     ("desktop.settings.effort", "{role} effort"),
-    ("desktop.settings.judges", "Eval readers must not"),
-    ("desktop.settings.judges_own", "RingFrame's own list applies."),
     ("desktop.settings.add", "+ Add"),
     ("desktop.settings.remove", "Remove"),
     ("desktop.settings.asking", "Asking RingFrame…"),
@@ -825,19 +815,10 @@ pub const WORDS: &[(&str, &str)] = &[
     ("settings.apps.needs_update", "1 needs an update"),
     ("settings.apps.needs_setup", "1 needs setting up"),
     ("settings.apps.need", "{n} need you"),
-    // A project's own settings, from its row's ⋯.
+    // What stands behind a project's row's ⋯.
     ("desktop.project.menu_settings", "{project}'s settings…"),
     ("desktop.project.menu_close", "Close {project}"),
     ("desktop.project.title", "{project}'s settings"),
-    ("desktop.project.differs", "what differs from every project's"),
-    ("desktop.project.every", "Every project: {value}"),
-    ("desktop.project.add", "+ Change a setting here"),
-    ("desktop.project.none", "{project} uses every project's settings."),
-    (
-        "desktop.project.foot",
-        "Everything not listed is every project's, from Settings ({key}). Reset brings a setting back to every project's.",
-    ),
-    ("act.reset", "Reset"),
     ("desktop.menu.remote_title", "Remote"),
     ("desktop.menu.updates", "Updates…"),
     ("desktop.menu.quit", "Quit Weft…"),

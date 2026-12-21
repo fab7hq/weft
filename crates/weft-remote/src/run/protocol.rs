@@ -402,8 +402,8 @@ impl Remote {
         self.ask(CONTROL, call, conn, req, Carries::Settings)
     }
 
-    /// One setting changed, as the desktop changes it (weft-after-desktop
-    /// ADR-0003 D6); every device is told what follows.
+    /// One setting changed, as the desktop changes it;
+    /// every device is told what follows.
     fn set(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
         if m["scope"] != "machine" {
             return Err(("scope", "settings are this machine's, for every project".into()));

@@ -16,7 +16,7 @@ fn key(parts: &[&str]) -> Vec<String> {
 
 /// A field for one setting, typed in place while it is being edited.
 fn field(props: &SheetProps, k: Vec<String>, shown: String) -> Element {
-    let editing = props.setting_editing.is_some_and(|(p, e)| p.is_none() && *e == k);
+    let editing = props.setting_editing.is_some_and(|e| *e == k);
     let boxed = div()
         .layer("setting value")
         .flex_1()
@@ -27,10 +27,7 @@ fn field(props: &SheetProps, k: Vec<String>, shown: String) -> Element {
     if editing {
         boxed.child(input_el(Focus::Setting).text(props.setting_text.to_string()).font_size(12))
     } else {
-        boxed
-            .on_click(SheetAct::EditSetting { project: None, key: k })
-            .color(palette::MUTED)
-            .text(shown)
+        boxed.on_click(SheetAct::EditSetting(k)).color(palette::MUTED).text(shown)
     }
 }
 
@@ -78,11 +75,8 @@ fn line(layer: impl Into<String>, label: &str, what: &str) -> Element {
 /// with Remove; `+ Add` types one.
 pub(super) fn eval_never(props: &SheetProps) -> Element {
     let deny_add = key(&["ringframe", "eval", "deny", "+"]);
-    let add = link(
-        "add deny",
-        SheetAct::EditSetting { project: None, key: deny_add.clone() },
-        word("desktop.settings.add"),
-    );
+    let add =
+        link("add deny", SheetAct::EditSetting(deny_add.clone()), word("desktop.settings.add"));
     let mut el = div().layer("eval never").self_stretch().flex_col().child(group(
         word("settings.eval.never"),
         false,
@@ -95,7 +89,7 @@ pub(super) fn eval_never(props: &SheetProps) -> Element {
     let deny = layer["eval"]["deny"].as_array().cloned();
     let shipped = deny.is_none();
     let listed = deny.or_else(|| rules["judges"]["deny"].as_array().cloned());
-    if props.setting_editing.is_some_and(|(p, k)| p.is_none() && *k == deny_add) {
+    if props.setting_editing.is_some_and(|k| *k == deny_add) {
         el = el.child(div().self_stretch().flex_row().pad(8, 0).child(field(
             props,
             deny_add,
@@ -115,7 +109,6 @@ pub(super) fn eval_never(props: &SheetProps) -> Element {
                 .child(link(
                     "remove",
                     SheetAct::Choose {
-                        project: None,
                         key: key(&["ringframe", "eval", "deny", &i.to_string()]),
                         value: None,
                     },

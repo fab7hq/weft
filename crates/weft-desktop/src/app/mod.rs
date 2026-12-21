@@ -260,7 +260,7 @@ pub struct WeftDesktopApp {
     /// A setting being typed in Settings, and where it goes: every
     /// project's, or a project's own.
     pub setting_field: TextField,
-    pub(crate) setting_editing: Option<(Option<PathBuf>, Vec<String>)>,
+    pub(crate) setting_editing: Option<Vec<String>>,
     /// The setting whose choices are shown, by its dotted key; `add` for what
     /// a project can set for itself.
     pub(crate) choice: Option<String>,
@@ -480,26 +480,15 @@ impl WeftDesktopApp {
     /// One of the machine's settings turned, through the first daemon that
     /// answers: it tells every project.
     pub(crate) fn turn(&mut self, key: &str, on: bool) {
-        self.set_setting(None, &[key.to_string()], Some(serde_json::json!(on)));
+        self.set_setting(&[key.to_string()], Some(serde_json::json!(on)));
     }
 
-    /// A setting set, or taken out: every project's through the first daemon
-    /// that answers, or `project`'s own through its. A line of
-    /// what judges must not do (`ringframe.eval.deny.<n | +>`) is written as
+    /// A setting of the machine's set, or taken out. A line of what judges must not do (`ringframe.eval.deny.<n | +>`) is written as
     /// the list that holds it.
-    pub(crate) fn set_setting(
-        &mut self,
-        project: Option<&Path>,
-        key: &[String],
-        value: Option<serde_json::Value>,
-    ) {
-        let (key, value) = self.as_written(project, key, value);
-        let (scope, client) = match project {
-            Some(root) => ("project", self.clients.iter_mut().find(|c| c.root == root)),
-            None => ("machine", self.machine_link_mut()),
-        };
-        if let Some(c) = client
-            && let Ok(id) = c.set_config(scope, &key, value)
+    pub(crate) fn set_setting(&mut self, key: &[String], value: Option<serde_json::Value>) {
+        let (key, value) = self.as_written(key, value);
+        if let Some(c) = self.machine_link_mut()
+            && let Ok(id) = c.set_config(&key, value)
         {
             let saving =
                 crate::daemon::Working { doing: Doing::Saving, about: String::new(), work: None };
@@ -510,7 +499,6 @@ impl WeftDesktopApp {
     /// A key into a list written as the whole list, as the daemon last said it.
     fn as_written(
         &self,
-        project: Option<&Path>,
         key: &[String],
         value: Option<serde_json::Value>,
     ) -> (Vec<String>, Option<serde_json::Value>) {
@@ -522,7 +510,7 @@ impl WeftDesktopApp {
                     ["ringframe", "eval", "deny"].map(String::from).to_vec();
                 // Nothing set here yet: the list that applies now, as RingFrame said it.
                 let mut list =
-                    self.setting_now(project, &list_key).as_array().cloned().unwrap_or_else(|| {
+                    self.setting_now(&list_key).as_array().cloned().unwrap_or_else(|| {
                         let then = crate::daemon::Then::Rules;
                         self.links()
                             .find_map(|c| c.read.get(&then))
@@ -549,17 +537,17 @@ impl WeftDesktopApp {
 
     /// What a setting's field starts with: the setting as written, or a
     /// RingFrame rule's field as RingFrame merged it (a list with commas).
-    pub(crate) fn field_now(&self, project: Option<&Path>, key: &[String]) -> String {
+    pub(crate) fn field_now(&self, key: &[String]) -> String {
         let k: Vec<&str> = key.iter().map(String::as_str).collect();
         let v = match k[..] {
             // The name starts as what the machine is called now.
-            ["name"] if project.is_none() => serde_json::json!(self.machine_name()),
+            ["name"] => serde_json::json!(self.machine_name()),
             // The days as they apply now, set or not.
             ["sessions", "keep_days"] => self
                 .links()
                 .find_map(|c| c.config.as_ref()?["effective"]["keep_days"].as_u64())
                 .map_or(serde_json::Value::Null, |d| serde_json::json!(d.to_string())),
-            _ => self.setting_now(project, key),
+            _ => self.setting_now(key),
         };
         match v {
             serde_json::Value::String(s) => s,
@@ -643,17 +631,11 @@ impl WeftDesktopApp {
         }
     }
 
-    /// A setting as the daemon last said it: every project's, or `project`'s
-    /// own; null when it says nothing.
-    pub(crate) fn setting_now(&self, project: Option<&Path>, key: &[String]) -> serde_json::Value {
-        let config = match project {
-            Some(root) => {
-                self.clients.iter().find(|c| c.root == root).and_then(|c| c.config.as_ref())
-            }
-            None => self.links().find_map(|c| c.config.as_ref()),
-        };
-        let table = if project.is_some() { "project" } else { "machine" };
-        let mut v = config.map_or(&serde_json::Value::Null, |c| &c[table]);
+    /// A setting of the machine's, as the daemon last said it; null when it
+    /// says nothing.
+    pub(crate) fn setting_now(&self, key: &[String]) -> serde_json::Value {
+        let config = self.links().find_map(|c| c.config.as_ref());
+        let mut v = config.map_or(&serde_json::Value::Null, |c| &c["machine"]);
         for k in key {
             v = &v[k.as_str()];
         }

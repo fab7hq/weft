@@ -58,7 +58,7 @@ pub struct SheetProps<'a> {
     /// The setting whose choices are open, by its dotted key, or `add`.
     pub choice: Option<&'a str>,
     /// The setting being typed, and its text.
-    pub setting_editing: Option<&'a (Option<std::path::PathBuf>, Vec<String>)>,
+    pub setting_editing: Option<&'a Vec<String>>,
     pub setting_text: &'a str,
     /// The agent app open in Settings › Agent apps (empty: none).
     pub harness: &'a str,

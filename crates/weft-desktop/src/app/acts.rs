@@ -615,7 +615,7 @@ impl WeftDesktopApp {
                 self.keep_custom = true;
                 self.choice = None;
                 let key = vec!["sessions".to_string(), "keep_days".to_string()];
-                self.sheet_act(SheetAct::EditSetting { project: None, key });
+                self.sheet_act(SheetAct::EditSetting(key));
             }
             SheetAct::ShowHarness(name) => {
                 self.harness_shown = if self.harness_shown == name { String::new() } else { name };
@@ -630,48 +630,44 @@ impl WeftDesktopApp {
                 };
                 for role in weft_core::eval_stages::DEBATE_ROLES {
                     let key = ["eval", "debate", role, "effort"].map(String::from);
-                    self.set_setting(None, &key, effort.clone());
+                    self.set_setting(&key, effort.clone());
                 }
             }
             SheetAct::OpenChoice(key) => {
                 let key = key.join(".");
                 self.choice = if self.choice.as_deref() == Some(&key) { None } else { Some(key) };
             }
-            SheetAct::Choose { project, key, value } => {
+            SheetAct::Choose { key, value } => {
                 self.choice = None;
                 // A number of days picked: Custom's field goes.
                 if key == ["sessions", "keep_days"] {
                     self.keep_custom = false;
                 }
-                self.set_setting(project.as_deref(), &key, value);
+                self.set_setting(&key, value);
             }
-            SheetAct::EditSetting { project, key } => {
-                let now = self.field_now(project.as_deref(), &key);
+            SheetAct::EditSetting(key) => {
+                let now = self.field_now(&key);
                 self.setting_field.set_text(&now);
-                self.setting_editing = Some((project, key));
+                self.setting_editing = Some(key);
                 self.focus = Focus::Setting;
             }
             SheetAct::CommitSetting => {
-                if let Some((project, key)) = self.setting_editing.take() {
+                if let Some(key) = self.setting_editing.take() {
                     let text = self.setting_field.text().trim().to_string();
                     // A number of days is a number, or nothing: the default.
                     if key == ["sessions", "keep_days"] {
                         if let Ok(days) = text.parse::<u64>() {
-                            self.set_setting(None, &key, Some(serde_json::json!(days)));
+                            self.set_setting(&key, Some(serde_json::json!(days)));
                         } else if text.is_empty() {
-                            self.set_setting(None, &key, None);
+                            self.set_setting(&key, None);
                         }
                         self.focus = self.rest();
                         return;
                     }
                     let value = (!text.is_empty()).then(|| serde_json::json!(text));
-                    self.set_setting(project.as_deref(), &key, value);
+                    self.set_setting(&key, value);
                 }
                 self.focus = self.rest();
-            }
-            SheetAct::AddProjectSetting => {
-                self.choice =
-                    if self.choice.as_deref() == Some("add") { None } else { Some("add".into()) };
             }
             SheetAct::Toggle(setting) => {
                 let (key, on) = match setting {

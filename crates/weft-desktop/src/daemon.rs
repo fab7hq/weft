@@ -1573,16 +1573,11 @@ impl ProjectClient {
         self.tell(Call::CloseAgent { pane }, Then::Refusal).map(|_| ())
     }
 
-    /// One key of `config.toml` set in `scope` (`machine` or `project`), or
-    /// taken out; every client is told the settings that follow.
-    pub fn set_config(
-        &mut self,
-        scope: &str,
-        key: &[impl AsRef<str>],
-        value: Option<Value>,
-    ) -> Result<u64> {
+    /// One of the machine's settings set, or taken out; every client is told
+    /// the settings that follow.
+    pub fn set_config(&mut self, key: &[impl AsRef<str>], value: Option<Value>) -> Result<u64> {
         let key = key.iter().map(|k| k.as_ref().to_string()).collect();
-        self.tell(Call::ConfigSet { scope: scope.into(), key, value }, Then::Refusal)
+        self.tell(Call::ConfigSet { scope: "machine".into(), key, value }, Then::Refusal)
     }
 
     /// The machine's turbo, as `config.toml` says: off until it is turned on.
