@@ -192,7 +192,6 @@ pub const WORDS: &[(&str, &str)] = &[
     // Something the machine is still doing (system/waiting).
     ("wait.opening_eval", "Opening the Eval…"),
     ("wait.opening_eval_line", "Reading the change and what you asked"),
-    ("wait.opening_eval_about", "{title} · {asks} · read by {harness}"),
     ("wait.sealing", "Sealing…"),
     ("wait.sending", "Sending…"),
     ("wait.asking", "Asking…"),
@@ -748,8 +747,6 @@ pub const WORDS: &[(&str, &str)] = &[
     ("settings.eval", "Eval"),
     ("settings.apps", "Agent apps"),
     ("settings.account", "Account"),
-    ("settings.advanced", "Advanced settings"),
-    ("settings.advanced_mark", "ADVANCED"),
     ("settings.connected", "connected"),
     ("settings.name_what", "What your devices call this machine"),
     ("settings.login", "Start Weft at login"),
@@ -775,6 +772,12 @@ pub const WORDS: &[(&str, &str)] = &[
     ("settings.eval.never", "While reading, Eval never"),
     ("settings.eval.built_in", "built in"),
     ("settings.eval.never_new", "Something Eval must never do"),
+    // A change the connection dropped under, and a machine not reached.
+    ("settings.unsaved", "{asked} may not be saved. It was {was}."),
+    ("settings.on", "On"),
+    ("settings.off", "Off"),
+    ("settings.unsaved_change", "The last change may not be saved."),
+    ("settings.offline", "{machine} is not connected. You can change this again when it is."),
     // Once, after an upgrade: what stops with projects' own settings.
     ("settings.review.title", "Your projects’ own settings stop"),
     ("settings.review.every", "Every project on {machine} uses the settings above"),
@@ -790,7 +793,6 @@ pub const WORDS: &[(&str, &str)] = &[
         "No Eval starts before you proceed. A copy of the old settings is kept.",
     ),
     ("settings.apps.ready", "Ready"),
-    ("web.apps.on", "On your machine"),
     ("web.apps.update_what", "Its Weft plugin is out of date. Update it on your machine."),
     ("web.apps.setup_what", "Weft's plugin is not in it yet. Set it up on your machine."),
     ("web.apps.missing_what", "Not installed on your machine."),
