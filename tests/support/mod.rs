@@ -68,9 +68,11 @@ pub fn pane_says(
     session: &str,
     event: &str,
 ) {
-    signal(
-        socket,
-        Sent {
+    // A turn that ends began: said on one connection, so in that order.
+    let events = if event == "turn_ended" { vec!["working", event] } else { vec![event] };
+    let mut to = UnixStream::connect(socket).expect("the daemon");
+    for event in events {
+        let sent = Sent {
             harness: harness.into(),
             hook: "Hook".into(),
             session: session.into(),
@@ -79,8 +81,9 @@ pub fn pane_says(
             pane: Some(pane),
             token: Some(token_of(dir, pane)),
             ..Sent::default()
-        },
-    );
+        };
+        to.write_all(&Line::Event(Event::Signal(Box::new(sent))).encode()).expect("sent");
+    }
 }
 
 /// Where a test's agents tell it which pane they are in.
@@ -243,8 +246,7 @@ pub fn stub_harness(dir: &Path, name: &str) -> weft_core::harness::Harnesses {
 /// A stub harness, as [`stub_harness`], whose hooks say the prompt its
 /// agent received: a prompt sent into it is proven.
 pub fn stub_harness_proving(dir: &Path, name: &str) -> weft_core::harness::Harnesses {
-    let file = stub_file(dir, "judge.sh", "Stub")
-        + "[signal]\nsession = \"session_id\"\nworkspace = \"cwd\"\nprompt = [\"said.text\"]\non = []\n";
+    let file = stub_file(dir, "judge.sh", "Stub") + "prompt = [\"said.text\"]\n";
     let (read, unread) = weft_core::harness::Harnesses::read(vec![(name.to_string(), file)]);
     assert!(unread.is_empty(), "the stub harness file reads: {unread:?}");
     read
@@ -260,7 +262,7 @@ pub fn stub_harness_serving(
 ) -> (weft_core::harness::Harnesses, String) {
     let file = format!("server_args = [\"app-server\"]\nsession_env = \"{session_env}\"\n")
         + &stub_file(dir, "judge.sh", "Stub")
-        + "[signal]\nsession = \"session_id\"\nworkspace = \"cwd\"\nprompt = [\"said.text\"]\non = []\n";
+        + "prompt = [\"said.text\"]\n";
     let (read, unread) =
         weft_core::harness::Harnesses::read(vec![(name.to_string(), file.clone())]);
     assert!(unread.is_empty(), "the stub harness file reads: {unread:?}");
@@ -298,7 +300,8 @@ fn stub_file(dir: &Path, script: &str, title: &str) -> String {
          [eval.launch]\nmodel = [\"--model\", \"{{model}}\"]\neffort = [\"--effort\", \"{{effort}}\"]\n\
          [conversation]\nverified = \"1\"\npath = \"transcript\"\nfind = \"{{session}}.jsonl\"\n\
          time = \"time\"\nsteps = []\nperson = {{ when = {{ by = \"person\" }}, text = \"text\" }}\n\
-         agent = {{ when = {{ by = \"agent\" }}, text = \"text\" }}\n",
+         agent = {{ when = {{ by = \"agent\" }}, text = \"text\" }}\n\
+         [signal]\nsession = \"session_id\"\nworkspace = \"cwd\"\non = []\n",
         path.display()
     )
 }
