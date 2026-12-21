@@ -356,6 +356,20 @@ impl Session {
         Answer::Later
     }
 
+    /// Write a line that skips files into its file. One the last Eval looked
+    /// at did not offer is refused, and nothing is written.
+    pub(super) fn add_skip_line(&self, at: usize, fix: &weft_core::skip::Fix) -> Answer {
+        let p = &self.projects[at];
+        if !p.skip_offered.contains(fix) {
+            let said = format!("Weft did not propose {} in {}", fix.line, fix.file);
+            return Answer::No("not_proposed", said);
+        }
+        match crate::ringframe::add_skip_line(&p.root, fix) {
+            Err(crate::ringframe::Error::Refused { message, .. }) => Answer::No("refused", message),
+            Ok(()) => Answer::Ok(json!({})),
+        }
+    }
+
     /// A step of a team's item, which begins with its first: what it is for
     /// is the team's `need`, and its agents work from `folder`. `led` is the
     /// lead's pane and when it asked for the step.

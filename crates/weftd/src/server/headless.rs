@@ -2246,6 +2246,9 @@ echo "headless ends" >> log
         assert_eq!(review["skip"][0]["files"], json!(40), "{review}");
         let line = Call::SkipAdd { file: ".gitignore".into(), line: "/out/".into() };
         assert_eq!(review["skip"][0]["fix"], json!({"file": ".gitignore", "line": "/out/"}));
+        let other = Call::SkipAdd { file: ".gitignore".into(), line: "/src/".into() };
+        assert!(b.call(other).is_err(), "not offered");
+        assert!(!b.root.join(".gitignore").exists(), "nothing written");
         b.call(line).unwrap();
         let review = b.review()["review"].clone();
         assert_eq!((&review["to_read"]["files"], &review["skip"]), (&json!(1), &json!([])));

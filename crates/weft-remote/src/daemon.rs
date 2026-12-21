@@ -169,11 +169,9 @@ pub fn allowed(call: &Call) -> bool {
         // An Eval held while its work's agent marks data and output, dropped.
         // A project reopened after an unclean end, dismissed.
         Call::Dismiss => true,
-        // Which files an Eval should skip, checked again; and a line the
-        // daemon's own check proposed, written: never one a device made up.
-        Call::SkipCheck | Call::SkipAdd { .. } => true,
-        // The person's decisions, listed: nothing is changed.
-        Call::Decisions => true,
+        // A line the daemon offered to skip files with, written: never one a
+        // device made up.
+        Call::SkipAdd { .. } => true,
         // What is installed, looked at: nothing is set up or changed.
         Call::Setup { act, .. } => act == "look",
         // The reads a device's Details and Eval view are gathered from, and

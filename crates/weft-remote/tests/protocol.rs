@@ -406,43 +406,20 @@ fn the_device_that_asked_is_told_its_job_and_an_eval_that_could_not_open_is_kept
     assert_eq!(cleared["jobs"], json!([]), "{cleared}");
 }
 
-/// Which files an Eval should skip reach every device: after its welcome,
-/// and each time the daemon's check moves. A device checks again and takes a
-/// line through the daemon, which writes only a line its own check proposed.
+/// A device takes a line that skips files through the daemon, which writes
+/// only one it offered.
 #[test]
-fn a_device_is_told_what_to_skip_and_takes_only_a_proposed_line() {
-    use weft_proto::Event;
+fn a_device_takes_only_a_line_that_was_offered() {
     let mut h = Harness::proxied("skip");
     let _shell = h.shell("work");
     let (mut d, _) = h.allowed("d_1");
-    // After its welcome, or once the project opens here.
-    let first = d.next_of("skip");
-    assert_eq!((first["project"].clone(), first["findings"].clone()), (json!("work"), json!([])));
-
-    let finding = json!({"kind": "untracked_bulk", "path": "runs/", "files": 30, "bytes": 2000000,
-                         "commits": 0, "kinds_of_files": [["log", 30]],
-                         "fix": {"file": ".gitignore", "line": "/runs/"}});
-    h.said.event(Event::Skip { findings: vec![serde_json::from_value(finding.clone()).unwrap()] });
-    let told = d.next_of("skip");
-    assert_eq!(told["findings"], json!([finding]), "{told}");
-
-    // The daemon checks again; a line it did not propose is refused there.
-    d.send(json!({"type": "skip_check", "project": "work", "req": 1}));
-    assert_eq!(d.answer(1)["findings"], json!([]), "the project has nothing to skip");
+    // Told once the project is open here.
+    d.next_of("weaves");
     d.send(json!({"type": "skip_add", "project": "work", "file": ".gitignore",
-                  "line": "/src/", "req": 2}));
-    assert_eq!(d.answer(2)["code"], "not_proposed");
-    d.send(json!({"type": "skip_add", "project": "work", "file": ".gitignore", "req": 3}));
-    assert_eq!(d.answer(3)["code"], "bad_request");
-    // The person's decisions are asked of the daemon and its answer passed
-    // on: this project is no Git repository, so RingFrame has none to list.
-    d.send(json!({"type": "decisions", "project": "work", "req": 4}));
-    let listed = d.answer(4);
-    assert_eq!(
-        (listed["type"].clone(), listed["code"].clone()),
-        (json!("error"), json!("decisions")),
-        "{listed}"
-    );
+                  "line": "/src/", "req": 1}));
+    assert_eq!(d.answer(1)["code"], "not_proposed");
+    d.send(json!({"type": "skip_add", "project": "work", "file": ".gitignore", "req": 2}));
+    assert_eq!(d.answer(2)["code"], "bad_request");
 }
 
 /// A project whose ledger holds one Ask, the Eval that judged it and the Seal

@@ -150,10 +150,6 @@ enum Carries {
     Follow(u64, usize, u32),
     /// The machine's settings, as `config.get` answers them.
     Settings,
-    /// Which files an Eval should skip, as the daemon's check found them.
-    Skip,
-    /// The person's decisions in a project, as its settings list them.
-    Decisions,
     /// What the daemon answered a read, whole, under the read's name.
     Read(&'static str),
     /// A page of a project's earlier sessions.
@@ -213,19 +209,12 @@ struct Open {
     agents: agents::Project,
     /// What takes a while there, as weftd last said.
     jobs: crate::jobs::Jobs,
-    /// Which files an Eval there should skip, as weftd last said.
-    skip: Value,
 }
 
 impl Open {
     /// What a device that connects is told of the jobs in this project.
     fn jobs_message(&self) -> Value {
         json!({"type": "jobs", "project": self.agents.name, "jobs": self.jobs.all()})
-    }
-
-    /// What a device is told of the files an Eval here should skip.
-    fn skip_message(&self) -> Value {
-        json!({"type": "skip", "project": self.agents.name, "findings": self.skip})
     }
 
     /// What a device is told when a weave here moves.
@@ -486,13 +475,10 @@ impl Remote {
                 let listed: Vec<Value> =
                     client.opened["pendings"].as_array().cloned().unwrap_or_default();
                 let jobs = crate::jobs::Jobs::of(&client.opened["jobs"], Instant::now());
-                let skip = client.opened["skip"].clone();
-                let skip = if skip.is_array() { skip } else { json!([]) };
-                let open = Open { client, agents, jobs, skip };
+                let open = Open { client, agents, jobs };
                 if !open.jobs.all().is_empty() {
                     self.to_devices(&open.jobs_message());
                 }
-                self.to_devices(&open.skip_message());
                 self.to_devices(&open.weaves_message());
                 self.projects.push(Some(open));
                 self.look_for_starts(at);
@@ -545,13 +531,6 @@ impl Remote {
             }
             Heard::Event(_, Event::Presence { .. }) => self.last_presence = Some(Instant::now()),
             Heard::Event(CONTROL, _) => {}
-            Heard::Event(at, Event::Skip { findings }) => {
-                if let Some(open) = self.projects.get_mut(at).and_then(Option::as_mut) {
-                    open.skip = serde_json::to_value(findings).unwrap_or_default();
-                    let told = open.skip_message();
-                    self.to_devices(&told);
-                }
-            }
             Heard::Answer(at, id, answer) => self.answered(at, id, answer),
             Heard::Event(at, Event::Session { state }) => {
                 let open = self.projects.get_mut(at).and_then(Option::as_mut);
@@ -1094,11 +1073,6 @@ impl Remote {
         // shows why.
         let jobs: Vec<Value> = self.projects.iter().flatten().map(Open::jobs_message).collect();
         for message in jobs {
-            self.send(conn, message);
-        }
-        // And which files an Eval in each should skip, as last found.
-        let skips: Vec<Value> = self.projects.iter().flatten().map(Open::skip_message).collect();
-        for message in skips {
             self.send(conn, message);
         }
         // And its weaves, running or not.

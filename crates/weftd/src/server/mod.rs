@@ -37,7 +37,6 @@ mod prepare;
 mod remote;
 mod screens;
 mod sign_in;
-mod skip;
 mod typing;
 mod weave;
 mod weave_make;
@@ -253,8 +252,8 @@ struct Project {
     reopened: Option<i64>,
     /// Its teams that ran when an earlier daemon ended are yet to run again.
     resume: bool,
-    /// Which files an Eval here should skip, as the read check last found.
-    skip: skip::Skip,
+    /// The lines the last Eval looked at offered for its own files.
+    skip_offered: Vec<weft_core::skip::Fix>,
     /// The weaves whose lead runs here.
     weaves: Vec<weave::Running>,
     /// What clients are shown of every weave here, running or not.
@@ -478,14 +477,6 @@ enum Wake {
     Program {
         harness: String,
         program: String,
-    },
-    /// RingFrame's read check of a project ended: its number, what it
-    /// found, and the call to answer with it.
-    SkipChecked {
-        project: usize,
-        check: u64,
-        checked: Vec<weft_core::skip::Finding>,
-        call: Option<(u64, u64)>,
     },
     /// The lines an Eval just looked at offered for its own files.
     SkipOffered {
@@ -1110,10 +1101,7 @@ impl Session {
                     }
                 }
                 Wake::Workspace { project, setup, gap } => self.set_up(project, setup, gap),
-                Wake::SkipChecked { project, check, checked, call } => {
-                    self.skip_checked(project, check, checked, call)
-                }
-                Wake::SkipOffered { project, lines } => self.projects[project].skip.offered = lines,
+                Wake::SkipOffered { project, lines } => self.projects[project].skip_offered = lines,
                 Wake::Answer { client, call_id, answer } => {
                     self.clients.send_to(client, &answer.line(call_id))
                 }
@@ -1887,7 +1875,7 @@ impl Session {
                     closed: false,
                     reopened: None,
                     resume: true,
-                    skip: Default::default(),
+                    skip_offered: Vec::new(),
                     weaves: Vec::new(),
                     weave_shown: Default::default(),
                     making: Vec::new(),
@@ -1964,9 +1952,6 @@ impl Session {
                 })
                 .collect::<Vec<_>>(),
             "readiness": readiness_json(&self.projects[at].readiness),
-            // Which files an Eval here should skip, as last found; a
-            // `skip` event follows once the check this open began is done.
-            "skip": self.projects[at].skip.shown(),
             "routing": routing_json(&self.projects[at].routing),
             "agents": {"panes": agent_panes, "sessions": sessions,
                        "earlier": earlier, "zone": crate::turns::zone()},
@@ -2052,9 +2037,6 @@ impl Session {
                 // Read now, so a call the window makes before its answer
                 // sees the record.
                 self.projects[at].ledger.refresh();
-                // Which files an Eval here should skip, asked off the run
-                // loop: clients are told once it is known.
-                self.check_skip_on_open(at);
                 self.resume_judges(at, client);
                 self.clients.opening.insert(client);
                 // RingFrame is asked, off the run loop, whether it is set up
@@ -2272,33 +2254,9 @@ impl Session {
                     other => other,
                 });
             }
-            Call::SkipCheck => {
-                let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
-                self.check_skip(at, Some((client, call_id)));
-                return Ok(Answer::Later);
-            }
-            Call::Decisions => {
-                // Read off the run loop: each pin's file is hashed again.
-                let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
-                let (root, tx) = (self.projects[at].root.clone(), self.tx.clone());
-                std::thread::spawn(move || {
-                    let answer = match crate::ringframe::decisions(&root) {
-                        Ok(d) => Answer::Ok(serde_json::to_value(d).unwrap_or_default()),
-                        Err(crate::ringframe::Error::Refused { message, .. }) => {
-                            Answer::No("decisions", message)
-                        }
-                    };
-                    let _ = tx.send(Wake::Answer { client, call_id, answer });
-                });
-                return Ok(Answer::Later);
-            }
             Call::SkipAdd { file, line } => {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
-                return Ok(self.add_skip_line(
-                    (client, call_id),
-                    at,
-                    weft_core::skip::Fix { file, line },
-                ));
+                return Ok(self.add_skip_line(at, &weft_core::skip::Fix { file, line }));
             }
             Call::ConfigGet => return Ok(Answer::Ok(self.config_json())),
             Call::ConfigSet { scope, key, value } => {

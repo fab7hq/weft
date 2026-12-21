@@ -180,20 +180,6 @@ fn actor_detail(project: &Path) -> Vec<(String, String)> {
     detail
 }
 
-/// The person's decisions in the project, each stale or not at each
-/// repository's HEAD, as its settings list them.
-pub fn decisions(project: &Path) -> Result<weft_core::decisions::Decisions, Error> {
-    let view = api::knowledge_view(&workspace(project)?, None).map_err(refused)?;
-    Ok(weft_core::decisions::of_view(&view))
-}
-
-/// What RingFrame's read check finds in the project that git could be told
-/// to skip. Nothing is written; nothing found outside Git.
-pub fn read_check(project: &Path) -> Vec<weft_core::skip::Finding> {
-    let Ok(ws) = workspace(project) else { return Vec::new() };
-    api::read_check(&ws).into_iter().map(finding).collect()
-}
-
 /// What an Eval that would read `review` could be told to skip, each with its
 /// line. Only the project's own files: a line goes in no other repository.
 pub fn skippable(project: &Path, review: &Value) -> Vec<weft_core::skip::Finding> {
@@ -205,7 +191,7 @@ pub fn skippable(project: &Path, review: &Value) -> Vec<weft_core::skip::Finding
         .filter(|f| f["repo"] == "." && f["status"] != "unchanged")
         .filter_map(|f| f["path"].as_str().map(str::to_string))
         .collect();
-    api::read_check_changed(&ws, &changed).into_iter().map(finding).collect()
+    api::read_check(&ws, &changed).into_iter().map(finding).collect()
 }
 
 fn finding(f: api::Finding) -> weft_core::skip::Finding {
@@ -214,7 +200,6 @@ fn finding(f: api::Finding) -> weft_core::skip::Finding {
         path: f.path,
         files: f.files,
         bytes: f.bytes,
-        commits: 0,
         kinds_of_files: f.kinds_of_files,
         fix: f.fix.map(|x| weft_core::skip::Fix { file: x.file, line: x.line }),
     }

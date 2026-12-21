@@ -33,14 +33,11 @@ impl Remote {
             Some("settings") => self.settings(conn, m, &req),
             Some("set") => self.set(conn, m, &req),
             Some("retire") => self.ask(CONTROL, Call::ConfigRetire, conn, &req, Carries::Settings),
-            Some("skip_check") => self.skip(conn, m, &req, Call::SkipCheck),
-            Some("decisions") => self
-                .project_named(m)
-                .and_then(|at| self.ask(at, Call::Decisions, conn, &req, Carries::Decisions)),
             Some("skip_add") => match (m["file"].as_str(), m["line"].as_str()) {
                 (Some(file), Some(line)) => {
                     let call = Call::SkipAdd { file: file.into(), line: line.into() };
-                    self.skip(conn, m, &req, call)
+                    let at = self.project_named(m);
+                    at.and_then(|at| self.ask(at, call, conn, &req, Carries::Answer))
                 }
                 _ => Err(("bad_request", "skip_add names a file and a line".into())),
             },
@@ -144,8 +141,6 @@ impl Remote {
                     }
                     Carries::Settings => ok["settings"] = v,
                     Carries::Answer => ok["answer"] = v,
-                    Carries::Skip => ok["findings"] = v["findings"].clone(),
-                    Carries::Decisions => ok["decisions"] = v,
                     Carries::Sessions => {
                         let Some(open) = self.projects.get_mut(at).and_then(Option::as_mut) else {
                             return;
@@ -418,13 +413,6 @@ impl Remote {
             return Err(("not_allowed", "which program runs is set on the machine".into()));
         }
         self.ask(CONTROL, call, conn, req, Carries::Settings)
-    }
-
-    /// Which files an Eval should skip, checked again, or one line the
-    /// daemon's check proposed written: answered with the project's findings.
-    fn skip(&mut self, conn: u64, m: &Value, req: &Value, call: Call) -> Result<bool, Refusal> {
-        let at = self.project_named(m)?;
-        self.ask(at, call, conn, req, Carries::Skip)
     }
 
     /// The project a message names by `project`.

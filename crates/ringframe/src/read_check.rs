@@ -30,21 +30,19 @@ pub struct Fix {
 /// Something the readers would read that git could be told to skip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
-    /// `untracked_bulk`, `data_bulk`, `committed_media`, `committed_build`, `large_text` or
-    /// `sub_repo`.
+    /// `untracked_bulk`, `data_bulk`, `committed_media`, `committed_build` or `large_text`.
     pub kind: &'static str,
     /// The folder (with a trailing `/`, and `*` where siblings are taken
     /// together) or file, from the project's root.
     pub path: String,
-    /// How many files it holds; for a nested repository, how many have
-    /// uncommitted changes.
+    /// How many files it holds.
     pub files: usize,
     /// The text the readers would read of it, at least.
     pub bytes: u64,
     /// Its files by extension, the most first.
     pub kinds_of_files: Vec<(String, usize)>,
     /// None when no line can keep it out without hiding something a person
-    /// wrote, or when nothing to write would help (a nested repository).
+    /// wrote.
     pub fix: Option<Fix>,
 }
 
@@ -124,19 +122,10 @@ const WRITTEN: &[&str] = &[
     "proto", "graphql", "gql", "tex", "bib", "nix", "tf", "scss", "sass", "less", "ipynb",
 ];
 
-/// The findings for the project at `ws`. Empty outside Git, or when Git cannot
-/// be read.
-pub fn check(ws: &Workspace) -> Vec<Finding> {
-    let Some(project) = Project::read(&ws.root) else { return Vec::new() };
-    let mut found = project.outermost(|_| true);
-    found.extend(sub_repos(&ws.root, &project));
-    found
-}
-
 /// The findings a line can keep out among the `changed` files of one piece of
 /// work: measured on those files alone, while a line is still judged on all it
-/// would reach.
-pub fn check_changed(ws: &Workspace, changed: &[String]) -> Vec<Finding> {
+/// would reach. Empty outside Git, or when Git cannot be read.
+pub fn check(ws: &Workspace, changed: &[String]) -> Vec<Finding> {
     if changed.is_empty() {
         return Vec::new();
     }
@@ -232,16 +221,13 @@ enum Sort {
     Other,
 }
 
-/// The project as Git lists it: its files, its folders, which folders are
-/// wholly untracked, and the repositories inside it.
+/// The project as Git lists it: its files, and which folders are wholly
+/// untracked.
 struct Project {
     files: Vec<File>,
     /// Folders with no tracked file, as Git collapses them, nested
     /// repositories left out.
     untracked_dirs: Vec<String>,
-    /// Folders holding another repository: untracked, ignored or a
-    /// submodule.
-    nested: Vec<String>,
 }
 
 /// A folder or file that could be given a line.
@@ -266,8 +252,8 @@ impl Project {
                     .collect(),
             )
         };
-        // Four listings, each walking the worktree or the index, at once.
-        let (staged, untracked, open_dirs, ignored_dirs) = std::thread::scope(|s| {
+        // Three listings, each walking the worktree or the index, at once.
+        let (staged, untracked, open_dirs) = std::thread::scope(|s| {
             let staged = s.spawn(|| listed(&["ls-files", "-s", "-z"]));
             let untracked = s.spawn(|| listed(&["ls-files", "-o", "--exclude-standard", "-z"]));
             let open_dirs = s.spawn(|| {
@@ -280,33 +266,21 @@ impl Project {
                     "-z",
                 ])
             });
-            let ignored_dirs = s.spawn(|| {
-                listed(&["ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z"])
-            });
             let join =
                 |h: std::thread::ScopedJoinHandle<'_, Option<Vec<String>>>| h.join().ok().flatten();
-            (join(staged), join(untracked), join(open_dirs), join(ignored_dirs))
+            (join(staged), join(untracked), join(open_dirs))
         });
-        let (staged, untracked, open_dirs, ignored_dirs) =
-            (staged?, untracked?, open_dirs?, ignored_dirs?);
+        let (staged, untracked, open_dirs) = (staged?, untracked?, open_dirs?);
         let mut tracked = BTreeSet::new();
-        let mut nested = BTreeSet::new();
         for entry in &staged {
             let Some((meta, path)) = entry.split_once('\t') else { continue };
-            if meta.starts_with("160000") {
-                nested.insert(format!("{path}/"));
-            } else {
+            // A submodule is another repository.
+            if !meta.starts_with("160000") {
                 tracked.insert(path.to_string());
             }
         }
-        let mut untracked_dirs = Vec::new();
-        for d in open_dirs.iter().chain(&ignored_dirs).filter(|d| d.ends_with('/')) {
-            if root.join(d).join(".git").exists() {
-                nested.insert(d.clone());
-            } else if open_dirs.contains(d) {
-                untracked_dirs.push(d.clone());
-            }
-        }
+        let mut untracked_dirs = open_dirs;
+        untracked_dirs.retain(|d| d.ends_with('/') && !root.join(d).join(".git").exists());
 
         let paths: Vec<&str> = tracked.iter().chain(&untracked).map(String::as_str).collect();
         let attrs = attributes(root, &paths);
@@ -333,7 +307,7 @@ impl Project {
             };
             files.push(File { path: path.clone(), tracked: is_tracked, text, size, skipped });
         }
-        Some(Project { files, untracked_dirs, nested: nested.into_iter().collect() })
+        Some(Project { files, untracked_dirs })
     }
 
     /// Every folder or file that could be given a line, judged on the whole
@@ -546,49 +520,6 @@ impl Project {
     }
 }
 
-/// The nested repositories with uncommitted changes, which the project's own
-/// listings do not see.
-fn sub_repos(root: &Path, project: &Project) -> Vec<Finding> {
-    let mut found: Vec<Finding> = std::thread::scope(|s| {
-        let handles: Vec<_> = project
-            .nested
-            .iter()
-            .map(|d| {
-                s.spawn(move || {
-                    let dir = root.join(d);
-                    let status = git_bytes(
-                        &dir,
-                        &["-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z"],
-                        &[0],
-                    )
-                    .ok()?;
-                    let changed = changed_paths(&String::from_utf8_lossy(&status));
-                    if changed.is_empty() {
-                        return None;
-                    }
-                    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
-                    for p in &changed {
-                        *kinds.entry(ext_of(p)).or_default() += 1;
-                    }
-                    let mut kinds: Vec<(String, usize)> = kinds.into_iter().collect();
-                    kinds.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                    Some(Finding {
-                        kind: "sub_repo",
-                        path: d.clone(),
-                        files: changed.len(),
-                        bytes: 0,
-                        kinds_of_files: kinds,
-                        fix: None,
-                    })
-                })
-            })
-            .collect();
-        handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
-    });
-    found.sort_by(|a, b| a.path.cmp(&b.path));
-    found
-}
-
 /// What `.gitattributes` says of each path: marked generated or vendored,
 /// and whether it is diffed as text. The paths go on Git's input: a project
 /// can hold more of them than a command line takes.
@@ -682,23 +613,6 @@ fn under(path: &str, dir: &str) -> bool {
     names.len() > shape.len() && names.iter().zip(&shape).all(|(n, s)| *s == "*" || n == s)
 }
 
-/// The paths `git status --porcelain=v1 -z` names, each once: a rename's
-/// or copy's old path follows it and is not counted again.
-fn changed_paths(status: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut entries = status.split('\0');
-    while let Some(e) = entries.next() {
-        let (Some(xy), Some(path)) = (e.get(..2), e.get(3..)) else { continue };
-        if xy.starts_with(['R', 'C']) {
-            let _from = entries.next();
-        }
-        if !path.is_empty() {
-            out.push(path.to_string());
-        }
-    }
-    out
-}
-
 /// Whether a folder is of `shape`: as deep, each name the same but where
 /// the shape has `*`.
 fn matches_shape(dir: &str, shape: &str) -> bool {
@@ -723,7 +637,7 @@ fn marked_line(dir: &str) -> Option<Fix> {
 mod tests {
     use super::*;
     use crate::evaluate::git;
-    use crate::testing::{commit, repo, run, ws_for};
+    use crate::testing::{commit, repo, ws_for};
 
     /// About `bytes` of text in lines, as data or code would be.
     fn text(bytes: usize) -> String {
@@ -752,6 +666,12 @@ mod tests {
 
     /// Over the limit, spread over files that are each under it.
     const OVER: usize = PATCH_LIMIT / 30 + 1024;
+
+    /// The findings of a change to every file of the project.
+    fn whole(ws: &Workspace) -> Vec<Finding> {
+        let all = git(&ws.root, &["ls-files", "-co", "--exclude-standard"]).unwrap();
+        check(ws, &all.lines().map(str::to_string).collect::<Vec<_>>())
+    }
 
     fn lines(found: &[Finding]) -> Vec<(&str, &str)> {
         found
@@ -784,7 +704,7 @@ mod tests {
             ],
         );
         std::fs::write(r.path().join("notes.md"), "a note\n").unwrap();
-        assert_eq!(check(&ws), []);
+        assert_eq!(whole(&ws), []);
     }
 
     /// Code, prose and configuration a person wrote get no line, however
@@ -801,19 +721,7 @@ mod tests {
         files.push(("docs/big.md".into(), text(PATCH_LIMIT + 1)));
         commit_all(r.path(), &files);
         write_all(r.path(), &many("new/src/", "rs", 30, OVER));
-        let found = check(&ws);
-        assert_eq!(lines(&found), [], "{found:#?}");
-        // The two large files and the untracked code are said, with no line.
-        let mut said = kinds(&found);
-        said.sort();
-        assert_eq!(
-            said,
-            [
-                ("large_text", "docs/big.md"),
-                ("large_text", "src/huge.rs"),
-                ("untracked_bulk", "new/")
-            ]
-        );
+        assert_eq!(whole(&ws), []);
     }
 
     #[test]
@@ -822,7 +730,7 @@ mod tests {
         let ws = ws_for(r.path());
         commit_all(r.path(), &[("src/main.rs".into(), "fn main() {}\n".into())]);
         write_all(r.path(), &many("runs/a/", "log", 30, OVER));
-        let found = check(&ws);
+        let found = whole(&ws);
         assert_eq!(kinds(&found), [("untracked_bulk", "runs/")]);
         assert_eq!(found[0].files, 30);
         assert!(found[0].bytes > PATCH_LIMIT as u64);
@@ -831,7 +739,7 @@ mod tests {
         assert_eq!((fix.file.as_str(), fix.line.as_str()), (".gitignore", "/runs/"));
         apply(&ws, &fix).unwrap();
         assert!(git(r.path(), &["check-ignore", "runs/a/0.log"]).is_ok());
-        assert_eq!(check(&ws), [], "ignored, it is not said again");
+        assert_eq!(whole(&ws), [], "ignored, it is not said again");
     }
 
     #[test]
@@ -842,18 +750,17 @@ mod tests {
         files.push(("src/lib.rs".into(), text(PATCH_LIMIT + 1024)));
         commit_all(r.path(), &files);
         write_all(r.path(), &many("runs/", "log", 40, OVER));
-        assert_eq!(kinds(&check(&ws)).len(), 3);
 
         let runs = |n: usize| (0..n).map(|i| format!("runs/{i}.log")).collect::<Vec<_>>();
         let mut changed = runs(35);
         changed.push("src/lib.rs".into());
-        let found = check_changed(&ws, &changed);
+        let found = check(&ws, &changed);
         assert_eq!(lines(&found), [(".gitignore", "/runs/")], "source has no line to offer");
         assert_eq!(found[0].files, 35, "the change's own");
-        assert_eq!(check_changed(&ws, &runs(2)), [], "read whole, it needs no line");
-        assert_eq!(check_changed(&ws, &[]), []);
+        assert_eq!(check(&ws, &runs(2)), [], "read whole, it needs no line");
+        assert_eq!(check(&ws, &[]), []);
         apply(&ws, found[0].fix.as_ref().unwrap()).unwrap();
-        assert_eq!(check_changed(&ws, &changed), []);
+        assert_eq!(check(&ws, &changed), []);
     }
 
     #[test]
@@ -864,14 +771,14 @@ mod tests {
         files.push(("data/set/.gitkeep".into(), String::new()));
         files.push(("src/main.rs".into(), "fn main() {}\n".into()));
         commit_all(r.path(), &files);
-        let found = check(&ws);
+        let found = whole(&ws);
         assert_eq!(kinds(&found), [("data_bulk", "data/")], "{found:#?}");
         let fix = found[0].fix.clone().unwrap();
         assert_eq!(fix.line, "data/** linguist-generated=true");
         apply(&ws, &fix).unwrap();
         assert_eq!(attr(r.path(), "data/set/0.jsonl"), "true");
         assert_eq!(attr(r.path(), "src/main.rs"), "unspecified");
-        assert_eq!(check(&ws), [], "marked, it is not said again");
+        assert_eq!(whole(&ws), [], "marked, it is not said again");
     }
 
     /// Folders alike but for one name are taken together when every folder
@@ -885,7 +792,7 @@ mod tests {
         files.push(("papers/a/main.md".into(), "# A\n".into()));
         files.push(("papers/b/main.md".into(), "# B\n".into()));
         commit_all(r.path(), &files);
-        let found = check(&ws);
+        let found = whole(&ws);
         assert_eq!(
             lines(&found),
             [(".gitattributes", "papers/*/evidence/** linguist-generated=true")]
@@ -893,7 +800,7 @@ mod tests {
         assert_eq!(found[0].files, 30);
 
         commit_all(r.path(), &[("papers/c/evidence/notes.md".into(), "why\n".into())]);
-        let found = check(&ws);
+        let found = whole(&ws);
         assert_eq!(found, [], "neither half is over the limit alone: {found:#?}");
     }
 
@@ -905,7 +812,7 @@ mod tests {
         files.push(("web/dist/index.html".into(), "<html></html>\n".into()));
         files.push(("web/src/main.ts".into(), "export {}\n".into()));
         commit_all(r.path(), &files);
-        let found = check(&ws);
+        let found = whole(&ws);
         assert_eq!(kinds(&found), [("committed_build", "web/dist/")]);
         assert_eq!(lines(&found), [(".gitattributes", "web/dist/** linguist-generated=true")]);
 
@@ -913,7 +820,7 @@ mod tests {
         let r = repo();
         let ws = ws_for(r.path());
         commit_all(r.path(), &many("icons/", "svg", 30, OVER));
-        let found = check(&ws);
+        let found = whole(&ws);
         assert_eq!(kinds(&found), [("committed_media", "icons/")]);
         assert_eq!(lines(&found), [(".gitattributes", "icons/** linguist-generated=true")]);
     }
@@ -930,12 +837,12 @@ mod tests {
                 ("data/small.json".into(), text(1000)),
             ],
         );
-        let found = check(&ws);
+        let found = whole(&ws);
         assert_eq!(kinds(&found), [("large_text", "data/big.csv")]);
         assert_eq!(lines(&found), [(".gitattributes", "data/big.csv linguist-generated=true")]);
         apply(&ws, found[0].fix.as_ref().unwrap()).unwrap();
         assert_eq!(attr(r.path(), "data/small.json"), "unspecified");
-        assert_eq!(check(&ws), []);
+        assert_eq!(whole(&ws), []);
     }
 
     #[test]
@@ -948,41 +855,7 @@ mod tests {
         files.push(("img/big.bin".into(), "\0".repeat(2 * PATCH_LIMIT)));
         commit_all(r.path(), &files);
         write_all(r.path(), &many("out/", "log", 30, OVER));
-        assert_eq!(check(&ws), [], "ignored, marked, or not text");
-    }
-
-    #[test]
-    fn a_nested_repository_with_changes_is_said() {
-        let r = repo();
-        let ws = ws_for(r.path());
-        std::fs::write(r.path().join(".gitignore"), "/quiet/\n").unwrap();
-        commit_all(r.path(), &[("src/main.rs".into(), "fn main() {}\n".into())]);
-        for name in ["inner", "quiet", "clean"] {
-            let dir = r.path().join(name);
-            std::fs::create_dir_all(&dir).unwrap();
-            let d = dir.to_string_lossy().to_string();
-            run(&["git", "init", "-q", &d]);
-            std::fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
-            run(&["git", "-C", &d, "add", "-A"]);
-            run(&[
-                "git",
-                "-C",
-                &d,
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-qm",
-                "a",
-            ]);
-        }
-        std::fs::write(r.path().join("inner/a.rs"), "fn a() { 1; }\n").unwrap();
-        std::fs::write(r.path().join("inner/b.ts"), "export {}\n").unwrap();
-        std::fs::write(r.path().join("quiet/c.md"), "c\n").unwrap();
-        let found = check(&ws);
-        assert_eq!(kinds(&found), [("sub_repo", "inner/"), ("sub_repo", "quiet/")]);
-        assert_eq!((found[0].files, found[0].fix.clone()), (2, None));
+        assert_eq!(whole(&ws), [], "ignored, marked, or not text");
     }
 
     #[test]
@@ -1018,10 +891,6 @@ mod tests {
         assert!(under("p/x/1.json", "p/"));
         assert_eq!(ext_of("a/.gitignore"), "");
         assert_eq!(ext_of("a/B.JSON"), "json");
-        assert_eq!(
-            changed_paths(" M a.rs\0R  new.rs\0old.rs\0?? dir/\0"),
-            ["a.rs", "new.rs", "dir/"]
-        );
         assert!(!plain("my data/") && !plain("a[1]/") && plain("a-b_c.d/"));
     }
 }

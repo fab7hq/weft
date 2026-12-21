@@ -27,10 +27,6 @@ fn evidence() -> Value {
                    "line": "research/papers/*/evidence/** linguist-generated=true"}})
 }
 
-fn homepage() -> Value {
-    json!({"kind": "sub_repo", "path": "homepage/", "files": 12, "commits": 3})
-}
-
 /// Every element of a tree, depth first.
 fn every(el: &Element) -> Vec<&Element> {
     let mut out = vec![el];
@@ -69,7 +65,7 @@ fn drawn(screen: &Element) {
 fn the_dialog_offers_the_lines_that_skip_files_and_counts_again() {
     let (_tmp, mut app, mut wire) = talking(with(json!({"eval": {"is": "check", "files": 3}})));
     let mut read = review();
-    read["review"]["skip"] = json!([output(), evidence(), homepage()]);
+    read["review"]["skip"] = json!([output(), evidence()]);
     eval_asked(&mut app, &mut wire, Ok(read.clone()));
     app.dispatch(BarAct::EvalModel("haiku".into()));
     let dialog = |app: &WeftDesktopApp| app.render().find_layer("Eval dialog").unwrap().clone();
@@ -78,7 +74,6 @@ fn the_dialog_offers_the_lines_that_skip_files_and_counts_again() {
     let skips = shown.find_layer("eval skip").expect("Skip?");
     let said = skips.all_text();
     assert!(said.contains("14,037 files it may not need to read"), "{said}");
-    assert!(!said.contains("homepage/"), "never a nested repository");
     let finding = skips.find_layer("finding output/").unwrap();
     assert_eq!(finding.find_layer("line").unwrap().all_text(), "/output/");
     let other = skips.find_layer(&format!("finding {EVIDENCE}")).unwrap();

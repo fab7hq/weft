@@ -198,18 +198,8 @@ pub enum Call {
         version: String,
         program: String,
     },
-    /// The person's decisions in this project, as its settings list them:
-    /// answers with `weft_core::decisions::Decisions`.
-    Decisions,
-    /// Look again at which files an Eval of this project should skip
-    /// (`.gitignore`, `.gitattributes`). Answers with `{"findings": [..]}`,
-    /// the project's as `Event::Skip` says them, once the check is done.
-    SkipCheck,
-    /// Write one line a finding proposed into its file at the project's
-    /// root: only a line the daemon's latest check proposed, never another.
-    /// The check runs again; every client is told what it finds, and an
-    /// open Eval dialog is sent again with its reads. Answers as
-    /// [`Call::SkipCheck`] does.
+    /// Write a line that skips files into its file at the project's root:
+    /// only one the last Eval looked at offered, never another.
     SkipAdd {
         file: String,
         line: String,
@@ -702,12 +692,6 @@ pub enum Event {
         /// Its yes button, when not Send.
         go: Option<Go>,
     },
-    /// Which files an Eval of this project should skip, as the latest check
-    /// found them: each with the line that keeps it out. A nested
-    /// repository is said only in an Eval dialog's reads, never here.
-    Skip {
-        findings: Vec<weft_core::skip::Finding>,
-    },
     /// A job moved: began, went on a step or a count, or ended.
     Progress {
         job: Job,
@@ -982,8 +966,6 @@ impl Call {
                 p["pane"] = json!(pane);
                 ("session", p)
             }
-            Call::SkipCheck => ("skip.check", json!({})),
-            Call::Decisions => ("decisions.list", json!({})),
             Call::SkipAdd { file, line } => ("skip.add", json!({"file": file, "line": line})),
             Call::Update { version, program } => {
                 ("update", json!({"version": version, "program": program}))
@@ -1097,8 +1079,6 @@ impl Call {
             "detach" => Call::Detach,
             "project.dismiss" => Call::Dismiss,
             "project.prepare" => Call::Prepare,
-            "skip.check" => Call::SkipCheck,
-            "decisions.list" => Call::Decisions,
             "skip.add" => Call::SkipAdd { file: s("file")?, line: s("line")? },
             "update" => Call::Update { version: s("version")?, program: s("program")? },
             "shutdown" => Call::Shutdown,
@@ -1131,7 +1111,6 @@ impl Event {
                 ("pending.added", pending_json(id, *pane, what, why, payload, go.as_ref()))
             }
             Event::Progress { job } => ("progress", json!({"job": job})),
-            Event::Skip { findings } => ("skip", json!({"findings": findings})),
             Event::Resolved { id, yes } => ("pending.resolved", json!({"id": id, "yes": yes})),
             Event::Injected { pane, refusal, unrecorded } => {
                 ("injected", json!({"pane": pane, "refusal": refusal, "unrecorded": unrecorded}))
@@ -1206,9 +1185,6 @@ impl Event {
             },
             "progress" => {
                 Event::Progress { job: serde_json::from_value(p.get("job")?.clone()).ok()? }
-            }
-            "skip" => {
-                Event::Skip { findings: serde_json::from_value(p.get("findings")?.clone()).ok()? }
             }
             "pending.resolved" => Event::Resolved { id: s("id")?, yes: p.get("yes")?.as_bool()? },
             "presence" => Event::Presence { at: p.get("at")?.as_i64()? },
@@ -1837,8 +1813,6 @@ mod tests {
             Call::StartAtLogin { on: true, program: "/w/weft".into(), path: "/usr/bin".into() },
             Call::Dismiss,
             Call::Prepare,
-            Call::SkipCheck,
-            Call::Decisions,
             Call::SkipAdd { file: ".gitignore".into(), line: "/output/".into() },
             Call::Update { version: "0.2.1".into(), program: "/w/weft".into() },
             Call::Detach,
@@ -1871,21 +1845,6 @@ mod tests {
     #[test]
     fn every_event_survives_the_wire() {
         for event in [
-            Event::Skip {
-                findings: vec![weft_core::skip::Finding {
-                    kind: "untracked_bulk".into(),
-                    path: "output/".into(),
-                    files: 329,
-                    bytes: 4_000_000,
-                    commits: 0,
-                    kinds_of_files: vec![("html".into(), 300), ("css".into(), 29)],
-                    fix: Some(weft_core::skip::Fix {
-                        file: ".gitignore".into(),
-                        line: "/output/".into(),
-                    }),
-                }],
-            },
-            Event::Skip { findings: Vec::new() },
             Event::Panes {
                 panes: vec![
                     PaneInfo {

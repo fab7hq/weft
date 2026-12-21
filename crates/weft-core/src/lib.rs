@@ -13,7 +13,6 @@ pub mod ask;
 pub mod board;
 pub mod config;
 pub mod conversation;
-pub mod decisions;
 pub mod eval_line;
 pub mod eval_page;
 pub mod eval_stages;

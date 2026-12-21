@@ -197,18 +197,11 @@ pub use crate::evaluate::{OpenProgress, OpenStep};
 
 pub use crate::read_check::{Finding, Fix};
 
-/// What in the project the readers would read that `.gitignore` or
-/// `.gitattributes` could keep out; each with the line that does it, where one
-/// can without hiding a file a person wrote. Nothing is written. Empty outside
-/// Git.
-pub fn read_check(ws: &Workspace) -> Vec<Finding> {
-    crate::read_check::check(ws)
-}
-
-/// The same, of the `changed` files of one piece of work alone, and only what
-/// a line can keep out.
-pub fn read_check_changed(ws: &Workspace, changed: &[String]) -> Vec<Finding> {
-    crate::read_check::check_changed(ws, changed)
+/// What the readers would read of the `changed` files of one piece of work
+/// that a line in `.gitignore` or `.gitattributes` could keep out, each with
+/// that line. Nothing is written. Empty outside Git.
+pub fn read_check(ws: &Workspace, changed: &[String]) -> Vec<Finding> {
+    crate::read_check::check(ws, changed)
 }
 
 /// Add a finding's line to its file at the project's root, once.
