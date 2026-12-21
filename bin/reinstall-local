@@ -260,7 +260,7 @@ local)
         name="Weft Local"
         identity=$(local_identity)
         WEFT_APP_NAME="$name" WEFT_BUNDLE_ID=com.getfab7.weft.local \
-            WEFT_SIGN_IDENTITY="$identity" WEFT_HARDENED=0 \
+            WEFT_SIGN_IDENTITY="$identity" \
             "$root/bin/bundle" "$root/target/release" "$local_dir.new" "$fab7" >/dev/null
         programs="$local_dir/$name.app/Contents/MacOS"
         bundled="$local_dir/$name.app/Contents/Resources/fab7"

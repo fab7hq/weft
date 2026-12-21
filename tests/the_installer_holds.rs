@@ -207,9 +207,14 @@ fn linux_takes_the_gnu_build_and_an_intel_mac_a_musl_or_an_old_glibc_system_is_t
     let said = install_on("Linux", "x86_64", "musl libc (x86_64)");
     assert!(said.contains("Weft has no build for a musl system"), "{said}");
     assert!(!said.contains("Downloading"), "{said}");
-    let said = install_on("Linux", "aarch64", "ldd (Debian GLIBC 2.36-9+deb12u14) 2.36");
-    assert!(said.contains("Weft needs glibc 2.38 or later; this system has 2.36"), "{said}");
-    assert!(!said.contains("Downloading"), "{said}");
+    for (ldd, has) in
+        [("ldd (Debian GLIBC 2.36-9+deb12u14) 2.36", "2.36"), ("ldd (GNU libc) 2.38", "2.38")]
+    {
+        let said = install_on("Linux", "aarch64", ldd);
+        let refused = format!("Weft needs glibc 2.39 or later; this system has {has}");
+        assert!(said.contains(&refused), "{said}");
+        assert!(!said.contains("Downloading"), "{said}");
+    }
     let said = install_on("Darwin", "x86_64", "");
     assert!(said.contains("Weft has no build for an Intel Mac"), "{said}");
     assert!(!said.contains("Downloading"), "{said}");

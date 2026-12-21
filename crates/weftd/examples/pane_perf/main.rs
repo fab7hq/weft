@@ -6,8 +6,7 @@
 //!   cargo run --release -p weftd --example pane_perf -- --out <dir> [options]
 //!
 //! Each run starts the release `weft --serve` with a socket, a home and a
-//! project of its own, and nothing of the person's but a copy of their
-//! installed Sense bundle (`--sense none` leaves it out). Its network is an
+//! project of its own, and nothing of the person's. Its network is an
 //! unreachable proxy, so its release checks fail at once and nothing is
 //! fetched. A client named as the desktop opens the project with raw output
 //! and starts each pane as `/bin/sh fake_harness.sh <workload>`, in a harness
@@ -31,9 +30,8 @@
 //! `target/release/weft`), `--panes 1,4,8`, `--workloads idle,active`,
 //! `--reps 3`, `--duration 60`, `--settle 5`, `--quiet 5`, `--rate 100`
 //! (lines a second, active), `--width 100`, `--key-every-ms 250`,
-//! `--say-every-ms 10000`, `--loop-every-ms 250`, `--sense installed|none`
-//! (installed by default when there is one), `--allow-stale` (run a binary
-//! older than its sources).
+//! `--say-every-ms 10000`, `--loop-every-ms 250`, `--allow-stale` (run a
+//! binary older than its sources).
 //!
 //! It writes `<out>/<UTC time>/`: `session.json` (the machine, the binary,
 //! the source, the parameters and what is not measured), one

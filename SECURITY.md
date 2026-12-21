@@ -36,11 +36,7 @@ what an Eval will run before you start it. Host permissions remain responsible f
 effects. Neither an Eval verdict nor an accepted Seal guarantees correctness
 or authorizes deployment.
 
-Sense, Weft's model, runs on your machine. It reads the Ask you type and
-an agent's screen, and sends nothing anywhere. The daemon downloads its
-pinned bundle from Hugging Face (`fab7hq/sense-d`) and checks every file
-against the bundle's manifest before loading it. Weft learns nothing from
-your choices.
+Weft runs no model of its own and learns nothing from your choices.
 
 Weft types into agents only what can be said: a prompt or command read from
 a project's files that holds escape sequences or other control characters is

@@ -37,10 +37,3 @@ weft-term = { path = "crates/weft-term" }
 # spent 30 s listing them. Panics still name their file and line.
 [profile.dev]
 debug = false
-
-# Sense checks its 70 MB graph's SHA-256 on every load: 0.56 s unoptimized.
-[profile.dev.package.sha2]
-opt-level = 3
-
-
-

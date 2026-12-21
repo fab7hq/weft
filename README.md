@@ -26,10 +26,9 @@ research, content writing, sales prospecting). Teams are plain files in your
 repository, never seal, and learn from your Seals.
 
 Around the check, every agent is in one place, at your desk or on your
-phone. It has no cloud model of its own: Sense, a small model that runs
-on your machine, proposes each Ask's route and rules and reads an agent's
-screen where its hooks are silent. RingFrame is the warp, the fixed
-record; Weft is the thread carried across it.
+phone. Weft has no model of its own: it shows what each agent's harness
+reports. RingFrame is the warp, the fixed record; Weft is the thread
+carried across it.
 
 ## What is here
 

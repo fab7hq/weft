@@ -38,8 +38,7 @@ main() {
         *) fail "Unsupported architecture: $(uname -m)." ;;
     esac
 
-    # Sense runs on ONNX Runtime, which is built for Apple silicon and for
-    # Linux with glibc only.
+    # Releases are built for Apple silicon and for Linux with glibc only.
     if [ "$platform-$arch" = apple-darwin-x86_64 ]; then
         fail 'Weft has no build for an Intel Mac: it needs Apple silicon.'
     fi
@@ -48,16 +47,16 @@ main() {
         case "$libc" in
             *[Mm]usl*) fail 'Weft has no build for a musl system, such as Alpine: it needs glibc.' ;;
         esac
-        # ONNX Runtime's Linux build calls glibc 2.38's functions. A version
-        # ldd does not say is not refused.
+        # The glibc the released programs ask for, which their build checks. A
+        # version ldd does not say is not refused.
         glibc=${libc##* }
         case "$glibc" in
             [0-9]*.[0-9]*)
                 major=${glibc%%.*}
                 minor=${glibc#*.}
                 minor=${minor%%[!0-9]*}
-                if [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "${minor:-0}" -lt 38 ]; }; then
-                    fail "Weft needs glibc 2.38 or later; this system has $glibc."
+                if [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "${minor:-0}" -lt 39 ]; }; then
+                    fail "Weft needs glibc 2.39 or later; this system has $glibc."
                 fi
                 ;;
         esac

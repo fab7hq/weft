@@ -58,11 +58,7 @@ const UNSUPPORTED: &[(&str, &str)] = &[
         "Peak memory in the window is sampled every 100 ms; a shorter spike can be missed. \
          The kernel's lifetime peak footprint is exact but includes the daemon's start-up.",
     ),
-    (
-        "GPU and Neural Engine",
-        "Only CPU time is measured. Sense runs on the provider its bundle's GPU check chose; \
-         the run records it.",
-    ),
+    ("GPU and Neural Engine", "Only CPU time is measured."),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,8 +99,6 @@ struct Params {
     key_every_ms: u64,
     say_every_ms: u64,
     loop_every_ms: u64,
-    /// `None`: leave Sense out; else whether it was asked for by name.
-    sense: Option<bool>,
     allow_stale: bool,
 }
 
@@ -124,7 +118,6 @@ impl Params {
             key_every_ms: 250,
             say_every_ms: 10_000,
             loop_every_ms: 250,
-            sense: Some(false),
             allow_stale: false,
         };
         while let Some(flag) = args.next() {
@@ -158,13 +151,6 @@ impl Params {
                 "--key-every-ms" => p.key_every_ms = number()?,
                 "--say-every-ms" => p.say_every_ms = number()?,
                 "--loop-every-ms" => p.loop_every_ms = number()?,
-                "--sense" => {
-                    p.sense = match value.as_str() {
-                        "installed" => Some(true),
-                        "none" => None,
-                        other => bail!("--sense {other:?}: installed or none"),
-                    }
-                }
                 other => bail!("unknown option {other}"),
             }
         }
@@ -213,7 +199,6 @@ pub fn main() -> Result<()> {
         bail!("{} has a space in its path, which a pane's command cannot hold", fake.display());
     }
     let source = source_facts(&repo, &weft, p.allow_stale)?;
-    let sense = SenseSource::find(p.sense)?;
 
     let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ").to_string();
     let dir = p.out.join(&stamp);
@@ -233,7 +218,6 @@ pub fn main() -> Result<()> {
         "source": source,
         "fake_harness": {"path": fake, "sha256": sha256_file(&fake)},
         "tool_sha256": tool,
-        "sense": sense.as_ref().map(SenseSource::json),
         "isolation": {
             "home": "a new folder per run",
             "network": format!("every proxy variable set to {NO_NETWORK}, where nothing listens"),
@@ -256,8 +240,7 @@ pub fn main() -> Result<()> {
                 let name = format!("{}-p{panes}-r{rep}", workload.name());
                 eprintln!("pane_perf: {name}");
                 let log = dir.join(format!("{name}.weftd.log"));
-                let mut run = match run_one(&p, &weft, &fake, sense.as_ref(), workload, panes, &log)
-                {
+                let mut run = match run_one(&p, &weft, &fake, workload, panes, &log) {
                     Ok(v) => v,
                     Err(e) => {
                         eprintln!("pane_perf: {name} failed: {e:#}");
@@ -286,7 +269,6 @@ fn run_one(
     p: &Params,
     weft: &Path,
     fake: &Path,
-    sense: Option<&SenseSource>,
     workload: Workload,
     n: usize,
     log: &Path,
@@ -298,9 +280,6 @@ fn run_one(
         std::fs::create_dir_all(d)?;
     }
     std::fs::set_permissions(&rt, std::fs::Permissions::from_mode(0o700))?;
-    if let Some(s) = sense {
-        s.seed(&home)?;
-    }
     let socket = rt.join("weft").join("weft.sock");
     if socket.as_os_str().len() > 100 {
         bail!("{} is too long for a socket", socket.display());
@@ -1012,72 +991,6 @@ fn loadavg() -> Vec<f64> {
     // SAFETY: `l` holds the three values asked for.
     let n = unsafe { libc::getloadavg(l.as_mut_ptr(), 3) };
     l.iter().take(n.max(0) as usize).map(|v| round(*v, 2)).collect()
-}
-
-// --- Sense -------------------------------------------------------------------------------
-
-/// The person's installed Sense bundle, copied into each run's home.
-struct SenseSource {
-    version: String,
-    dir: PathBuf,
-    gpu: Option<PathBuf>,
-}
-
-impl SenseSource {
-    /// `None` when Sense is left out, or by default when none is installed.
-    fn find(wanted: Option<bool>) -> Result<Option<Self>> {
-        let Some(named) = wanted else { return Ok(None) };
-        let home = PathBuf::from(std::env::var_os("HOME").context("HOME")?);
-        let root = home.join(".fab7/weft/sense");
-        let found = (|| {
-            let current: Value =
-                serde_json::from_slice(&std::fs::read(root.join("current.json")).ok()?).ok()?;
-            let version = current["version"].as_str()?.to_string();
-            let mut dir = PathBuf::from(current["path"].as_str()?);
-            if !dir.is_absolute() {
-                dir = root.join(dir);
-            }
-            dir.join("manifest.json").is_file().then_some((version, dir))
-        })();
-        match found {
-            Some((version, dir)) => {
-                let gpu = Some(root.join("gpu.json")).filter(|g| g.is_file());
-                Ok(Some(SenseSource { version, dir, gpu }))
-            }
-            None if named => bail!("--sense installed, but {} holds no bundle", root.display()),
-            None => Ok(None),
-        }
-    }
-
-    fn seed(&self, home: &Path) -> Result<()> {
-        let root = home.join(".fab7/weft/sense");
-        let to = root.join("versions").join(&self.version);
-        std::fs::create_dir_all(to.parent().context("versions")?)?;
-        // A clone where the file system makes them, else a copy.
-        let cloned = Command::new("cp").arg("-Rc").arg(&self.dir).arg(&to).status()?.success();
-        if !cloned {
-            let _ = std::fs::remove_dir_all(&to);
-            if !Command::new("cp").arg("-R").arg(&self.dir).arg(&to).status()?.success() {
-                bail!("could not copy {}", self.dir.display());
-            }
-        }
-        let current =
-            json!({"version": self.version, "path": format!("versions/{}", self.version)});
-        std::fs::write(root.join("current.json"), current.to_string())?;
-        if let Some(gpu) = &self.gpu {
-            std::fs::copy(gpu, root.join("gpu.json"))?;
-        }
-        Ok(())
-    }
-
-    fn json(&self) -> Value {
-        let gpu = self.gpu.as_ref().and_then(|g| std::fs::read(g).ok());
-        json!({
-            "version": self.version,
-            "manifest_sha256": sha256_file(&self.dir.join("manifest.json")),
-            "gpu_check": gpu.and_then(|g| serde_json::from_slice::<Value>(&g).ok()),
-        })
-    }
 }
 
 // --- facts -------------------------------------------------------------------------------

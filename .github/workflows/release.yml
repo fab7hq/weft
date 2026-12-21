@@ -74,8 +74,7 @@ jobs:
         with:
           targets: ${{ matrix.target }},${{ matrix.desktop }}
       - name: Install the desktop app's libraries
-        # Linux builds link glibc, as ONNX Runtime, which Sense runs on, has
-        # no musl build; the app links the system's Wayland, X11 and Vulkan.
+        # The app links the system's Wayland, X11 and Vulkan.
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -120,6 +119,19 @@ jobs:
           "./target/$DESKTOP/release/weft-desktop" --version
           mkdir unpacked && tar -xzf "fab7-$TAG-$TARGET.tar.gz" -C unpacked
           if [ -d unpacked/Weft.app ]; then codesign --verify --deep --strict unpacked/Weft.app; fi
+
+      - name: Check the glibc install.sh asks for is the one the programs need
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+          DESKTOP: ${{ matrix.desktop }}
+        run: |
+          set -eu
+          need=$(objdump -T "target/$TARGET/release/weft" "target/$TARGET/release/ringframe" \
+              "target/$DESKTOP/release/weft-desktop" |
+              sed -n 's/.*GLIBC_\([0-9.]*\).*/\1/p' | sort -uV | tail -n 1)
+          grep -qF "glibc $need or later" install.sh ||
+              { echo "the programs need glibc $need, which install.sh does not say"; exit 1; }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

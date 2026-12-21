@@ -10,7 +10,7 @@
 # `brew install --cask fab7hq/tap/weft` installs Weft.app from the same
 # archives install.sh does, puts `weft` and `ringframe` on PATH, and takes
 # away the quarantine an ad hoc signed app would be stopped by. There is no
-# Intel build: Sense runs on ONNX Runtime, built for Apple silicon only.
+# Intel build.
 set -eu
 
 usage='usage: bin/cask <tag> <arm64-sha256>'
