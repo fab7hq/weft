@@ -79,7 +79,7 @@ fn sent(harness: &str, hook: &str, payload: &[u8], at: &Where) -> Option<weft_co
     }
     // A question asked without stopping the turn, read on every hook.
     sent.asking = signal.asking(&payload, &end);
-    // The agent's last reply, when this hook ended its turn: Sense reads it.
+    // The agent's last reply, when this hook ended its turn.
     // A native agent's end has its own, already read.
     sent.said = signal.said(hook, &payload, &end).or(sent.said.take());
     sent.goal_going = signal.goal_going(hook, &payload, &end);

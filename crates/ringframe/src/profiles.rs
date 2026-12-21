@@ -273,8 +273,8 @@ mod tests {
     }
 
     /// fab7's profiles load, one per harness, and say nothing a model reads
-    /// to raise a dialog or choose a route: Weft confirms, and Sense and the
-    /// person choose. The route table stays.
+    /// to raise a dialog or choose a route: Weft confirms, and the
+    /// person chooses. The route table stays.
     #[test]
     fn fab7s_profiles_load_and_raise_no_dialog() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

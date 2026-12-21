@@ -252,7 +252,7 @@ fn a_failed_update_is_said_until_its_app_reads_ready() {
     assert_eq!(row(&mut app), None, "ready: nothing failed to say");
 }
 
-/// Updates: RingFrame's steps on one line, Sense's MB counted; Agent apps:
+/// Updates: RingFrame's steps on one line; Agent apps:
 /// a harness's step of three; a failed update says why until run again.
 #[test]
 fn updates_show_each_updates_steps_and_count() {
@@ -263,9 +263,6 @@ fn updates_show_each_updates_steps_and_count() {
         configuration: "local → 0.8.0".into(),
         configuration_behind: true,
         latest: Some("0.8.0".into()),
-        sense: "0.1.3 → 0.1.4".into(),
-        sense_latest: Some("0.1.4".into()),
-        sense_behind: true,
         rows: vec![setup_row(
             "claude",
             "Claude Code",
@@ -282,15 +279,6 @@ fn updates_show_each_updates_steps_and_count() {
                                   step("step.installing", "next")],
                         "share": 0.45, "age_ms": 12_000})),
     });
-    let mut downloading = step("step.downloading", "now");
-    downloading["ms"] = json!(21_000);
-    downloading["done"] = json!(41_000_000);
-    downloading["total"] = json!(94_000_000);
-    downloading["unit"] = json!("bytes");
-    wire.event(Event::Progress {
-        job: job(json!({"id": "job_s", "kind": "update", "on": {"harness": "sense"},
-                        "steps": [downloading], "share": 0.44, "age_ms": 21_000})),
-    });
     let mut running = step("step.running", "now");
     running["ms"] = json!(5_000);
     running["args"] = json!({"command": "claude plugin install rf@fab7"});
@@ -300,7 +288,7 @@ fn updates_show_each_updates_steps_and_count() {
                                   step("step.installing", "next")],
                         "age_ms": 9_000})),
     });
-    pumped(&mut app, |a| a.clients[0].jobs.len() == 3);
+    pumped(&mut app, |a| a.clients[0].jobs.len() == 2);
     let sheet = app.render().find_layer("sheet Updates").unwrap().clone();
     let rf = sheet.find_layer("update row RingFrame").unwrap();
     assert!(rf.all_text().contains(words::word("wait.updating")), "{}", rf.all_text());
@@ -311,10 +299,6 @@ fn updates_show_each_updates_steps_and_count() {
     assert!(steps.find_layer("step now").unwrap().all_text().contains("Downloading"));
     assert!(steps.find_layer("step next").unwrap().all_text().contains("Installing"));
     assert_eq!(rf.find_layer("working time").unwrap().all_text(), "0:12");
-    let sense = sheet.find_layer("update row Sense").unwrap();
-    let said = sense.all_text();
-    assert!(said.contains("Downloading") && said.contains("41 of 94 MB"), "{said}");
-    assert_eq!(sense.find_layer("working time").unwrap().all_text(), "0:21", "its step's own");
     assert!(sheet.find_layer("update row Claude Code").is_none(), "a harness is Agent apps'");
     app.active_sheet = Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
     let apps = app.render();
@@ -329,12 +313,9 @@ fn updates_show_each_updates_steps_and_count() {
     let failed = job(json!({"id": "job_r", "kind": "update", "on": {"harness": "ringframe"},
                             "steps": [], "age_ms": 30_000,
                             "end": {"ok": false, "why": "the release could not be read"}}));
-    for id in ["job_s", "job_c"] {
-        wire.event(Event::Progress {
-            job: job(json!({"id": id, "kind": "update", "steps": [], "age_ms": 1,
-                            "end": {"ok": true}})),
-        });
-    }
+    let ended = json!({"id": "job_c", "kind": "update", "steps": [], "age_ms": 1,
+                       "end": {"ok": true}});
+    wire.event(Event::Progress { job: job(ended) });
     wire.event(Event::Progress { job: failed });
     pumped(&mut app, |a| a.clients[0].jobs.len() == 1 && a.updating().is_none());
     assert!(app.failed.is_none(), "said in its row, not the bar");

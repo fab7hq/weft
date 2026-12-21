@@ -43,17 +43,6 @@ fn take_chunk(
     number
 }
 
-/// The live screen as `weft-sense` reads it: the alternate screen or not,
-/// `(rows, cols)`, the cursor's `(row, col)`, the last non-blank lines, and
-/// the output sequence it was taken at.
-pub struct Surface {
-    pub alt: bool,
-    pub size: (u16, u16),
-    pub cursor: (u16, u16),
-    pub bottom: Vec<String>,
-    pub seq: u64,
-}
-
 pub struct Pane {
     pub title: String,
     term: Arc<Mutex<Term>>,
@@ -254,21 +243,6 @@ impl Pane {
 
     pub fn current_seq(&self) -> u64 {
         self.seq.load(Ordering::SeqCst)
-    }
-
-    /// Snapshot of the live screen for `weft-sense` Head 1.
-    pub fn surface_snapshot(&self) -> Surface {
-        let term = self.term.lock().expect("pane terminal");
-        let (rows, cols) = term.size();
-        let cursor = term.cursor();
-        let alt = term.alt_screen();
-        let mut lines: Vec<String> =
-            term.rows().into_iter().filter(|l| !l.trim().is_empty()).collect();
-        if lines.len() > 15 {
-            lines.drain(..lines.len() - 15);
-        }
-        let seq = self.seq.load(Ordering::SeqCst);
-        Surface { alt, size: (rows, cols), cursor, bottom: lines, seq }
     }
 
     /// The last `lines` of what the pane printed, scrollback then screen, as
@@ -686,45 +660,6 @@ mod tests {
         let text = pane.with_term(|t| t.contents());
         assert!(text.contains("home=unset pane=7;"), "screen was: {text:?}");
         pane.stop();
-    }
-
-    /// What Sense reads off a pane (the bottom rows, the cursor, the
-    /// alternate screen) is what vt100 showed for the same recorded output:
-    /// the model was trained on that text. Rows end at their last character.
-    #[test]
-    fn sense_sees_the_rows_it_was_trained_on() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/screens");
-        for (name, rows, cols) in [("claude", 30, 100), ("codex", 30, 100), ("less", 24, 80)] {
-            let golden: serde_json::Value = serde_json::from_str(
-                &std::fs::read_to_string(dir.join(format!("{name}.text.json"))).unwrap(),
-            )
-            .unwrap();
-            let want = golden["frames"].as_array().unwrap().last().unwrap();
-            // The recorded bytes exactly as recorded: no newline translation.
-            let script = format!(
-                "stty -opost -echo; cat '{}'; sleep 5",
-                dir.join(format!("{name}.bin")).display()
-            );
-            let mut pane =
-                Pane::spawn_args("test", "sh", &["-c", &script], "/tmp", &[], rows, cols)
-                    .expect("spawn");
-            std::thread::sleep(std::time::Duration::from_millis(1000));
-            let Surface { alt, cursor, bottom, .. } = pane.surface_snapshot();
-            let want_bottom: Vec<&str> = want["bottom"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|l| l.as_str().unwrap().trim_end_matches(' '))
-                .collect();
-            assert_eq!(bottom, want_bottom, "{name}");
-            assert_eq!(alt, want["alternate"].as_bool().unwrap(), "{name}");
-            assert_eq!(
-                [cursor.0 as u64, cursor.1 as u64],
-                [want["cursor"][0].as_u64().unwrap(), want["cursor"][1].as_u64().unwrap()],
-                "{name}"
-            );
-            pane.stop();
-        }
     }
 
     /// A harness asking what its terminal is (DA1) and what its background

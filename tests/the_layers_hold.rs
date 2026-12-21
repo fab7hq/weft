@@ -33,13 +33,6 @@ const ALLOWED: &[(&str, &[&str], &str)] = &[
         "the wire carries the rules' types and nothing else",
     ),
     (
-        "weft-sense",
-        &["anyhow", "ort", "serde", "serde_json", "sha2", "unicode-normalization"],
-        "sense-d normalizes screens and transcript entries, tokenizes them and an Ask's words, \
-         and runs its one graph on ONNX Runtime (ort); it never touches panes, the ledger, or \
-         the wire",
-    ),
-    (
         "weft-term",
         &["alacritty_terminal"],
         "the terminal emulates and writes escape codes; it reaches nothing",
@@ -57,13 +50,11 @@ const ALLOWED: &[(&str, &[&str], &str)] = &[
             "tungstenite",
             "weft-core",
             "weft-proto",
-            "weft-sense",
             "weft-term",
         ],
         "the daemon does: panes, files, processes (libc reads a hook's harness process), \
          records through RingFrame's API, \
-         listens to a harness's own stream (tungstenite frames it), refines turns/conversations \
-         with weft-sense, and gives the rules the machine's time zone (jiff)",
+         listens to a harness's own stream (tungstenite frames it), and gives the rules the machine's time zone (jiff)",
     ),
     (
         "weft-desktop",

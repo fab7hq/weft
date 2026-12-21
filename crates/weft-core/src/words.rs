@@ -148,7 +148,6 @@ pub const WORDS: &[(&str, &str)] = &[
     ("count.file", "1 file"),
     ("count.n_files", "{n} files"),
     ("count.files", "{done} of {total} files"),
-    ("count.mb", "{done} of {total} MB"),
     ("size.mb", "{n} MB"),
     ("count.read", "{done} of {total} read"),
     ("count.new", "{n} of them new"),

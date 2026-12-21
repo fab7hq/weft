@@ -21,7 +21,6 @@
   "composer.send": "Send",
   "count.file": "1 file",
   "count.files": "{done} of {total} files",
-  "count.mb": "{done} of {total} MB",
   "count.n_files": "{n} files",
   "count.new": "{n} of them new",
   "count.read": "{done} of {total} read",

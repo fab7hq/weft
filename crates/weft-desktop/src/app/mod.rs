@@ -888,9 +888,8 @@ impl WeftDesktopApp {
     }
 
     /// What Updates is doing while the daemon still owes its answer, and
-    /// since when: the row it runs on (RingFrame, Sense, a harness whose
-    /// program is checked), or `all`. Update all runs RingFrame, then Sense,
-    /// then the harnesses: the first of them still behind is the one running.
+    /// since when: the row it runs on (RingFrame, a harness whose program is
+    /// checked), or `all`. Update all is RingFrame's while that is behind.
     pub(crate) fn updating(&self) -> Option<(String, std::time::Instant)> {
         // The machine says which update runs, wherever it was asked.
         let job = self.machine_job(|j| j.kind == "update");
@@ -909,12 +908,8 @@ impl WeftDesktopApp {
         if act != "all" {
             return Some((target, since));
         }
-        let v = self.setup_view();
-        let first = match v {
-            Some(v) if v.configuration_behind => "ringframe",
-            Some(v) if v.sense_behind => "sense",
-            _ => "all",
-        };
+        let behind = self.setup_view().is_some_and(|v| v.configuration_behind);
+        let first = if behind { "ringframe" } else { "all" };
         Some((first.to_string(), since))
     }
 

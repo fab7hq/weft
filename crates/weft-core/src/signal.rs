@@ -57,8 +57,7 @@ pub struct Signal {
     #[serde(default)]
     pub native: Option<NativePaths>,
     pub on: Vec<Row>,
-    /// What the harness sends no hook for, each a move Sense may make on
-    /// its pane once the screen shows it (weftd's `turns::pane_turn`).
+    /// What the harness sends no hook for.
     #[serde(default)]
     pub gaps: Vec<Gap>,
 }

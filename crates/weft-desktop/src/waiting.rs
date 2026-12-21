@@ -183,13 +183,11 @@ pub fn step_said(step: &JobStep) -> String {
     fill(&step.key, &with)
 }
 
-/// What a step counts, when it says: "38 of 103 files", "41 of 94 MB".
+/// What a step counts, when it says: "38 of 103 files".
 pub fn count(step: &JobStep) -> Option<String> {
     let (done, total) = (step.done?, step.total?);
     let n = |v: u64| weft_core::words::count(v as usize);
-    let mb = |v: u64| n(v.saturating_add(500_000) / 1_000_000);
     let (key, done, total) = match step.unit.as_deref() {
-        Some("bytes") => ("count.mb", mb(done), mb(total)),
         Some("reads") => ("count.read", n(done), n(total)),
         Some("readers") => ("count.readers", n(done), n(total)),
         Some("steps") => ("count.steps", n(done), n(total)),

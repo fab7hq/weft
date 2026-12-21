@@ -334,7 +334,6 @@ fn updates_say_checking_and_updating_and_rest_the_others() {
     let pending = SetupView {
         weft: "0.8.0".into(),
         configuration: "local".into(),
-        sense: "0.1.3".into(),
         pending_release: true,
         rows: vec![row("grok", SetupState::Checking)],
         ..Default::default()
@@ -342,7 +341,7 @@ fn updates_say_checking_and_updating_and_rest_the_others() {
     app.clients[0].setup = Some(pending);
     app.active_sheet = Some(ActiveSheet::Updates);
     let sheet = app.render().find_layer("sheet Updates").unwrap().clone();
-    for name in ["Weft", "RingFrame", "Sense"] {
+    for name in ["Weft", "RingFrame"] {
         let r = sheet.find_layer(&format!("update row {name}")).unwrap().all_text();
         assert!(r.contains(words::word("wait.checking")), "{r}");
         assert!(!r.contains(words::word("desktop.updates.unknown")), "{r}");
@@ -355,9 +354,6 @@ fn updates_say_checking_and_updating_and_rest_the_others() {
         configuration: "local → 0.8.0".into(),
         configuration_behind: true,
         latest: Some("0.8.0".into()),
-        sense: "0.1.3 → 0.1.4".into(),
-        sense_latest: Some("0.1.4".into()),
-        sense_behind: true,
         rows: vec![row("claude", SetupState::Running("claude plugin install rf@fab7".into()))],
         ..Default::default()
     };
@@ -371,10 +367,6 @@ fn updates_say_checking_and_updating_and_rest_the_others() {
     assert!(rf.all_text().contains(words::word("wait.updating")), "{}", rf.all_text());
     assert!(rf.find_layer("working time").is_some() && rf.find_layer("moving bar").is_some());
     assert!(rf.find_layer("btn Update RingFrame").is_none(), "no button while it runs");
-    let sense = sheet.find_layer("update row Sense").unwrap();
-    let waits = words::fill("wait.waits_for", &[("name", "RingFrame")]);
-    assert!(sense.all_text().contains(&waits), "{}", sense.all_text());
-    assert!(sense.find_layer("btn Update Sense").unwrap().action.is_none(), "it rests");
     assert!(sheet.find_layer("btn Update all").unwrap().action.is_none(), "Update all waits");
     // In Agent apps, a harness's step runs as it goes, and its act rests.
     app.active_sheet = Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
@@ -384,7 +376,7 @@ fn updates_say_checking_and_updating_and_rest_the_others() {
     assert!(claude.find_layer("working time").is_some(), "{}", claude.all_text());
     app.active_sheet = Some(ActiveSheet::Updates);
     // Pressed again while it runs, nothing more is asked.
-    app.dispatch(SheetAct::SetupRun("sense".into()));
+    app.dispatch(SheetAct::SetupRun("claude".into()));
     assert!(wire.calls().iter().all(|(_, c)| !matches!(c, Call::Setup { .. })));
 
     // What is installed, said while it runs, does not end it: the answer does.
@@ -394,9 +386,6 @@ fn updates_say_checking_and_updating_and_rest_the_others() {
     assert!(app.updating().is_some(), "still owed");
     wire.answer(id, json!({}));
     pumped(&mut app, |a| a.updating().is_none());
-    let sheet = app.render().find_layer("sheet Updates").unwrap().clone();
-    let sense = sheet.find_layer("update row Sense").unwrap();
-    assert!(sense.find_layer("btn Update Sense").unwrap().action.is_some());
 }
 
 /// The header's "Connecting" breathes.

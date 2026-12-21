@@ -1,4 +1,4 @@
-//! Updates: Weft, RingFrame and Sense, each with its mark and what it needs,
+//! Updates: Weft and RingFrame, each with its mark and what it needs,
 //! as the daemon's setup view says. Each harness, and its plugin, is set up
 //! and updated in Settings › Agent apps.
 
@@ -16,10 +16,10 @@ use crate::ui::{
 };
 use crate::waiting::Progress;
 
-/// How many of Updates' rows are behind: Weft, RingFrame and Sense. A
+/// How many of Updates' rows are behind: Weft and RingFrame. A
 /// harness's plugin is Settings › Agent apps'.
 pub fn behind(view: &SetupView) -> usize {
-    [view.weft_behind, view.configuration_behind, view.sense_behind].iter().filter(|b| **b).count()
+    [view.weft_behind, view.configuration_behind].iter().filter(|b| **b).count()
 }
 
 fn mark_colour(mark: &str) -> &'static str {
@@ -211,7 +211,7 @@ fn with_version(version: &str, said: &str) -> String {
 }
 
 /// What is updating now, and since when, and the name of what an act
-/// elsewhere waits for meanwhile: Update all past RingFrame and Sense waits on
+/// elsewhere waits for meanwhile: Update all past RingFrame waits on
 /// the harness it runs.
 fn running_and_waits(
     props: &SheetProps,
@@ -220,7 +220,6 @@ fn running_and_waits(
     let running = props.updating.clone();
     let title_of = |name: &str| match name {
         "ringframe" => "RingFrame".to_string(),
-        "sense" => "Sense".to_string(),
         other => v.row(other).map_or_else(|| other.to_string(), |r| r.title.clone()),
     };
     let waits = running.as_ref().and_then(|(name, _)| match name.as_str() {
@@ -323,13 +322,6 @@ pub(super) fn render(props: &SheetProps) -> Element {
             v.configuration_mark(),
             v.configuration_behind
                 .then(|| update("RingFrame", SheetAct::SetupRun("ringframe".into()))),
-        ),
-        ours_row(
-            "sense",
-            "Sense",
-            &v.sense,
-            v.sense_mark(),
-            v.sense_behind.then(|| update("Sense", SheetAct::SetupRun("sense".into()))),
         ),
     ]);
 

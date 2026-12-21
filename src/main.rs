@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use weft::protocol;
 use weft::server;
@@ -105,18 +105,9 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    // Started by weftd to try Sense on this machine's GPU, which can abort
-    // the process that tries it: prints the golden Asks' trial.
-    if first.as_deref() == Some("--sense-gpu-check") {
-        let mut args = std::env::args().skip(2);
-        let dir = std::path::PathBuf::from(args.next().unwrap_or_default());
-        println!("{}", weftd::gpu::tried(&dir, &args.next().unwrap_or_default())?);
-        return Ok(());
-    }
-
     if first.as_deref() == Some("update") {
-        if std::env::args().nth(2).as_deref() == Some("--sense") {
-            return update_sense();
+        if let Some(more) = std::env::args().nth(2) {
+            anyhow::bail!("weft update takes no {more}. {UPDATE_WEFT}");
         }
         println!("{UPDATE_WEFT}");
         return Ok(());
@@ -140,7 +131,6 @@ fn main() -> Result<()> {
 const HELP: &str = "weft VERSION
 
 weft [project-dir]     open the Weft app, on that project if one is named
-weft update --sense    install the latest Sense model
 weft stop              end the session and its agents
 weft remote            Weft from another device (the session starts it)
 weft signal <harness> <hook>   what a harness's hooks run
@@ -258,24 +248,7 @@ fn start_program(
 
 /// Weft is updated the way it was installed, never by itself.
 const UPDATE_WEFT: &str = "Weft updates the way you installed it: brew upgrade --cask weft, \
-or the install.sh line again. weft update --sense installs the Sense model.";
-
-/// The latest Sense release, downloaded from its tag and checked; a running
-/// daemon picks it up when its Updates step ends.
-fn update_sense() -> Result<()> {
-    let home = std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
-    let weft_dir = std::path::PathBuf::from(home).join(".fab7/weft");
-    let out = weftd::outside::machine();
-    let latest = weftd::outside::Outside::sense_release(&*out, true)
-        .context("could not reach Sense's releases")?;
-    if !weftd::versions::sense_wanted(&weft_dir, Some(&latest)) {
-        println!("Sense {latest} is the latest, and installed");
-        return Ok(());
-    }
-    let current = weftd::versions::fetch_sense(&weft_dir, &*out, &latest)?;
-    println!("Sense {} installed", current.version);
-    Ok(())
-}
+or the install.sh line again.";
 
 #[cfg(test)]
 mod tests {

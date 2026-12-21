@@ -5,7 +5,6 @@
 //!
 //! vt100 kept the spaces a program wrote at the end of a row; an emulator
 //! cell does not know it was written, so rows end at their last character.
-//! Sense was trained on rows trimmed the same way.
 
 use std::path::{Path, PathBuf};
 

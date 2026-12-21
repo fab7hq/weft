@@ -105,28 +105,9 @@ pub fn configuration(check: Option<&Value>) -> (String, Option<Step>) {
 /// Where Weft's releases are published.
 pub const WEFT_REPO: &str = "fab7hq/weft";
 
-/// Where the Sense model's releases are published, on Hugging Face.
-pub const SENSE_REPO: &str = "fab7hq/sense-xs";
-
 /// The newest release among `tags`, by version: what Weft downloads and uses.
 pub fn newest_release<'a>(tags: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     tags.into_iter().filter_map(release_version).reduce(|a, b| if older(a, b) { b } else { a })
-}
-
-/// The releases among `tags`, newest first, by version.
-pub fn releases_newest_first<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
-    let mut found: Vec<&str> = tags.into_iter().filter_map(release_version).collect();
-    found.sort_by(|a, b| {
-        if older(a, b) {
-            std::cmp::Ordering::Greater
-        } else if older(b, a) {
-            std::cmp::Ordering::Less
-        } else {
-            std::cmp::Ordering::Equal
-        }
-    });
-    found.dedup();
-    found
 }
 
 /// A release tag's version: `v`, then numbers and dots, and nothing else.
@@ -156,24 +137,6 @@ pub fn older(have: &str, latest: &str) -> bool {
     parts(have) < parts(latest)
 }
 
-/// Sense bundle's line: where the installed `~/.fab7/weft/sense/current.json`
-/// bundle stands against the latest release, and the step that updates and
-/// hot-reloads it (`ADR-0003`, `D7.2`).
-pub fn sense(have: Option<&str>, latest: Option<&str>) -> (String, Option<Step>) {
-    let have = have.map(|s| s.trim_start_matches('v')).filter(|s| !s.is_empty());
-    let latest = latest.map(|s| s.trim_start_matches('v')).filter(|s| !s.is_empty());
-    match (have, latest) {
-        (Some(h), Some(l)) if older(h, l) => {
-            (format!("{h} → {l}"), Some(Step::new("weft", &["update", "--sense"])))
-        }
-        (None, Some(l)) => {
-            (format!("not installed → {l}"), Some(Step::new("weft", &["update", "--sense"])))
-        }
-        (Some(h), Some(_)) => (format!("{h} is the latest"), None),
-        (Some(h), None) => (format!("{h} is installed"), None),
-        (None, None) => ("could not reach the latest release".into(), None),
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,22 +192,6 @@ mod tests {
         assert!(!behind);
         assert_eq!(weft("0.2.1", Some("0.2.1"), false).0, "0.2.1 is the latest");
         assert_eq!(weft("0.2.1", None, false).0, "could not reach the latest release");
-    }
-
-    #[test]
-    fn sense_is_behind_current_or_uninstalled() {
-        let (line, step) = sense(Some("0.1.0"), Some("0.2.0"));
-        assert_eq!(
-            (line.as_str(), step.map(|s| s.line())),
-            ("0.1.0 → 0.2.0", Some("weft update --sense".into()))
-        );
-        assert_eq!(sense(Some("0.2.0"), Some("0.2.0")).0, "0.2.0 is the latest");
-        assert_eq!(sense(Some("0.2.0"), None).0, "0.2.0 is installed");
-        let (line, step) = sense(None, Some("0.2.0"));
-        assert_eq!(
-            (line.as_str(), step.map(|s| s.line())),
-            ("not installed → 0.2.0", Some("weft update --sense".into()))
-        );
     }
 
     #[test]

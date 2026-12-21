@@ -136,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn replicating_weft_directory_preserves_state_and_sense_bundle() {
+    fn replicating_weft_directory_preserves_its_state() {
         let tmp = tempfile::tempdir().unwrap();
         let src_weft = tmp.path().join("src_weft");
         let dst_weft = tmp.path().join("dst_weft");

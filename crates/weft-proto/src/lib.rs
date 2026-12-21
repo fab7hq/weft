@@ -548,7 +548,7 @@ pub struct Job {
     /// Unique for this daemon's run: `job_17`.
     pub id: String,
     /// What it is, as its words name it: `eval_open`, `readers`, `seal`,
-    /// `seal_check`, `send`, `ask`, `undo`, `update` (RingFrame, Sense or a
+    /// `seal_check`, `send`, `ask`, `undo`, `update` (RingFrame or a
     /// harness, named in `on.harness`), `remote`.
     pub kind: String,
     /// What it is about.

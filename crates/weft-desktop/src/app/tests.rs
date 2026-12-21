@@ -1054,11 +1054,9 @@ fn updates_says_each_state_with_cores_own_mark_and_words() {
         weft: "0.4.3 → 0.4.4".into(),
         weft_latest: Some("0.4.4".into()),
         weft_behind: true,
-        configuration: "0.4.4".into(),
+        configuration: "local → 0.4.4".into(),
+        configuration_behind: true,
         latest: Some("0.4.4".into()),
-        sense: "0.1.0 → 0.1.1".into(),
-        sense_latest: Some("0.1.1".into()),
-        sense_behind: true,
         rows: vec![
             row("claude", SetupState::Behind { have: "0.4.1".into(), latest: "0.4.4".into() }),
             row("codex", SetupState::NotFound),
@@ -1073,21 +1071,21 @@ fn updates_says_each_state_with_cores_own_mark_and_words() {
     let weft_row = upd.find_layer("update row Weft").unwrap().all_text();
     assert!(weft_row.contains("0.4.3 → 0.4.4 · update available"), "{weft_row}");
     assert!(!weft_row.contains("0.4.4 → 0.4.4"), "{weft_row}");
-    // Sense's row says where it stands, as Weft's does.
-    let sense_row = upd.find_layer("update row Sense").unwrap().all_text();
-    assert!(sense_row.contains("0.1.0 → 0.1.1 · update available"), "{sense_row}");
+    // RingFrame's row says where it stands, as Weft's does.
+    let rf_row = upd.find_layer("update row RingFrame").unwrap().all_text();
+    assert!(rf_row.contains("local → 0.4.4 · update available"), "{rf_row}");
     assert!(upd.find_layer("btn Update all").is_some());
     // Weft is updated the way it was installed: its row says so, with no act.
     assert!(upd.find_layer("btn Update Weft").is_none());
-    assert!(upd.find_layer("btn Update RingFrame").is_none(), "RingFrame is current");
+    assert!(upd.find_layer("btn Update RingFrame").is_some());
     // Only Weft's own versions: no harness is listed here.
     for name in ["claude", "codex", "grok", "agy"] {
         assert!(upd.find_layer(&format!("update row {name}")).is_none(), "{name}");
     }
     assert!(upd.find_layer("btn Find app… codex").is_none());
-    // The header counts Weft's rows behind: Weft and Sense, not a plugin.
+    // The header counts Weft's rows behind: Weft and RingFrame, not a plugin.
     assert_eq!(app.updates_available_count(), 2);
-    for forbidden in ["sha256:", "/Users/", ".onnx", "weft-sense"] {
+    for forbidden in ["sha256:", "/Users/"] {
         assert!(!upd.all_text().contains(forbidden), "{forbidden}");
     }
 

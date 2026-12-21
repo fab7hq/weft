@@ -229,7 +229,7 @@ pub struct Execution {
     pub harness: String,
     pub model: Option<String>,
     pub effort: Option<String>,
-    /// Left out, Sense picks, as in the Ask dialog.
+    /// Left out, it is `direct`.
     pub route: Option<Route>,
     /// Where it works, relative to the home repo or absolute; its pane
     /// starts in the first.

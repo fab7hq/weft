@@ -1,4 +1,4 @@
-//! The text of a screen: what Sense reads, what a pane's history is, and
+//! The text of a screen: what a pane's history is, and
 //! what the tests compare. Each row loses its trailing blanks and keeps its
 //! leading ones; the second half of a wide character is not a character.
 

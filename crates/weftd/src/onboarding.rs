@@ -65,66 +65,6 @@ fn ask_weft_release() -> Option<String> {
     weft_core::sync::release_version(tag).map(str::to_string)
 }
 
-static SENSE_CHECKED: std::sync::Mutex<Option<(Instant, Option<String>)>> =
-    std::sync::Mutex::new(None);
-
-/// The latest Sense release's version, or nothing when Hugging Face cannot
-/// be reached, kept for [`CHECK_EVERY`] like `weft_latest`.
-pub fn sense_latest(fresh: bool) -> Option<String> {
-    let mut kept = SENSE_CHECKED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, answer)) = kept.as_ref()
-        && !fresh
-        && at.elapsed() < CHECK_EVERY
-    {
-        return answer.clone();
-    }
-    let answer = ask_sense_release();
-    *kept = Some((Instant::now(), answer.clone()));
-    answer
-}
-
-/// The newest release of Sense's model repository this Weft reads: each tag's manifest is
-/// read, newest first, before anything is downloaded, and one of a schema this Weft does not
-/// read gives way to the next older.
-fn ask_sense_release() -> Option<String> {
-    let curl = |url: String| {
-        let out =
-            Command::new("curl").args(["-fsSL", "--max-time", "10"]).arg(url).output().ok()?;
-        out.status.success().then_some(out.stdout)
-    };
-    let refs: serde_json::Value = serde_json::from_slice(&curl(format!(
-        "https://huggingface.co/api/models/{}/refs",
-        weft_core::sync::SENSE_REPO
-    ))?)
-    .ok()?;
-    let tags: Vec<&str> =
-        refs["tags"].as_array()?.iter().filter_map(|t| t["name"].as_str()).collect();
-    first_readable(weft_core::sync::releases_newest_first(tags), |v| {
-        let manifest = curl(format!(
-            "https://huggingface.co/{}/resolve/v{v}/manifest.json",
-            weft_core::sync::SENSE_REPO
-        ))?;
-        let manifest: serde_json::Value = serde_json::from_slice(&manifest).ok()?;
-        manifest["schema"].as_str().map(str::to_string)
-    })
-}
-
-/// How many Sense releases are read before giving up on one this Weft reads.
-const SENSE_TRIED: usize = 12;
-
-/// The first of `versions` (newest first) whose manifest schema, as `schema_of` reads it, is
-/// the one this Weft's Sense reads.
-fn first_readable(
-    versions: Vec<&str>,
-    schema_of: impl Fn(&str) -> Option<String>,
-) -> Option<String> {
-    versions
-        .into_iter()
-        .take(SENSE_TRIED)
-        .find(|v| schema_of(v).as_deref() == Some(weft_sense::manifest::SCHEMA))
-        .map(str::to_string)
-}
-
 fn ask_check() -> Result<serde_json::Value, String> {
     // RingFrame says why, in its own words: the reason is the person's to read.
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
@@ -219,12 +159,6 @@ pub fn look_as_they_answer(
             .latest
             .as_deref()
             .is_some_and(|l| weft_core::sync::older(env!("CARGO_PKG_VERSION"), l));
-    let sense_have = text("sense_installed").or_else(crate::versions::default_sense_version);
-    let sense_latest = text("sense_latest").or_else(|| out.sense_release(false));
-    let (sense_line, sense_step) =
-        weft_core::sync::sense(sense_have.as_deref(), sense_latest.as_deref());
-    (view.sense, view.sense_behind, view.sense_latest) =
-        (sense_line, sense_step.is_some(), sense_latest);
     let mut states = Vec::new();
     std::thread::scope(|scope| {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -344,25 +278,6 @@ pub fn with(mut view: View, name: &str, state: State) -> View {
 
 #[cfg(test)]
 mod tests {
-    use super::first_readable;
-
-    /// Sense's newest release this Weft reads: one of another schema gives way to the older.
-    #[test]
-    fn the_newest_sense_this_weft_reads_is_taken() {
-        let schema = |v: &str| {
-            Some(
-                if v == "0.1.0" { "fab7.sense.xs/2" } else { weft_sense::manifest::SCHEMA }
-                    .to_string(),
-            )
-        };
-        assert_eq!(
-            first_readable(vec!["0.1.0", "0.0.2", "0.0.1"], schema).as_deref(),
-            Some("0.0.2")
-        );
-        assert_eq!(first_readable(vec!["0.1.0"], schema), None);
-        assert_eq!(first_readable(vec![], schema), None);
-    }
-
     use super::*;
     use crate::outside::Machine;
 
@@ -513,22 +428,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Sense's line stands against its latest release, whatever Weft's version.
-    #[test]
-    fn the_view_says_where_sense_stands_against_its_latest_release() {
-        use crate::outside::Fixed;
-        let check = Ok(serde_json::json!({"sense_installed": "0.0.2"}));
-        let look = |latest: Option<&str>| {
-            let out = Fixed::new().with_sense(latest).shared();
-            look(out.as_ref(), &Harnesses::default(), &check, &WeftCheck::default()).0
-        };
-        let behind = look(Some("0.0.3"));
-        assert_eq!((behind.sense.as_str(), behind.sense_behind), ("0.0.2 → 0.0.3", true));
-        assert_eq!(behind.sense_latest.as_deref(), Some("0.0.3"));
-        assert_eq!(look(Some("0.0.2")).sense, "0.0.2 is the latest");
-        assert_eq!(look(None).sense, "0.0.2 is installed");
-    }
-
     /// Weft's own line: behind, installed and waiting, or the latest.
     #[test]
     fn the_view_says_where_weft_stands() {
@@ -536,8 +435,7 @@ mod tests {
         let out = Fixed::new().shared();
         let look = |latest: Option<&str>, waiting: bool| {
             let weft = WeftCheck { latest: latest.map(str::to_string), waiting };
-            // Sense as the latest release, whatever this machine has installed.
-            let check = Ok(serde_json::json!({"sense_installed": "0.0.2"}));
+            let check = Ok(serde_json::json!({}));
             look(out.as_ref(), &Harnesses::default(), &check, &weft).0
         };
         let now = env!("CARGO_PKG_VERSION");

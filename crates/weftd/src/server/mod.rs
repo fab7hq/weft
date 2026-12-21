@@ -619,10 +619,6 @@ pub struct Session {
     /// The app's own login that runs, and how many have run.
     sign_in: Option<sign_in::SignIn>,
     sign_ins: u64,
-    /// Active `weft-sense` model bundle, hot-reloaded in place (`ADR-0003`).
-    sense: Arc<std::sync::RwLock<Option<weft_sense::SenseModel>>>,
-    /// This daemon's own version, held while it runs so it is never removed
-    /// from under it.
     _held: Option<crate::versions::Held>,
     /// What takes a while, told as it goes: made here, kept on the board.
     jobs: jobs::Jobs,
@@ -709,8 +705,6 @@ fn routing_json(routing: &weft_core::routing::Routing) -> serde_json::Value {
     })
 }
 
-type SenseModelCell = Arc<std::sync::RwLock<Option<weft_sense::SenseModel>>>;
-
 /// RingFrame set up here, as `ringframe init` would, the folder prepared
 /// first when it has no Git and `prepare` says so, or what it still needs;
 /// and why no Eval could be opened here. Both reach RingFrame: never on the
@@ -756,54 +750,6 @@ fn update_job(
     let job = jobs.begin("update", on, None, asked, steps.to_vec());
     job.now(0);
     job
-}
-
-/// Sense updated in place: from the bundle at `path` when one is named,
-/// else its newest release, downloaded with each file's bytes told; said
-/// as a job. Why it failed, when it did.
-fn update_sense(
-    weft_dir: &Path,
-    out: &dyn crate::outside::Outside,
-    slot: &SenseModelCell,
-    path: &str,
-    (jobs, asked): (&jobs::Jobs, Option<(u64, u64)>),
-) -> Option<String> {
-    use crate::versions::SenseStep;
-    let job = update_job(
-        jobs,
-        asked,
-        "sense",
-        &[
-            jobs::step("step.finding_release", &[], None),
-            jobs::step("step.downloading", &[], Some("bytes")),
-            jobs::step("step.installing", &[], None),
-        ],
-    );
-    let updated = if !path.is_empty() {
-        job.skip(0);
-        job.skip(1);
-        job.now(2);
-        crate::versions::hot_reload_sense(weft_dir, Path::new(path), slot).map(|_| ())
-    } else {
-        match out.sense_release(true) {
-            None => Err(anyhow::anyhow!("could not reach Sense's releases")),
-            Some(latest) if !crate::versions::sense_wanted(weft_dir, Some(&latest)) => Ok(()),
-            Some(latest) => {
-                let told = |s: SenseStep| match s {
-                    SenseStep::Downloading { done, total } => {
-                        job.now(1);
-                        job.count(done, total);
-                    }
-                    SenseStep::Installing => job.now(2),
-                };
-                crate::versions::hot_reload_from_hub(weft_dir, out, slot, &latest, &told)
-                    .map(|_| ())
-            }
-        }
-    };
-    let note = updated.err().map(|e| format!("Sense update failed: {e}"));
-    job.end(note.clone().map_or(Ok(()), Err));
-    note
 }
 
 /// What a client is told when RingFrame would not answer.
@@ -998,60 +944,7 @@ impl Session {
             }
         });
 
-        let weft_dir = config.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
-        // Sense loads in the background, as loading its graph takes a second;
-        // then the latest Sense release is downloaded when the bundle found is
-        // missing or older. Until then the one found reads, or none.
-        let sense = Arc::new(std::sync::RwLock::new(None));
-        let machine = harnesses.is_none();
-        let fetch = machine && fetches_sense(config, &crate::routing::file());
-        let (sense_dir, slot, out) = (weft_dir.clone(), sense.clone(), outside.clone());
-        let session_jobs = jobs::Jobs::new(tx.clone());
-        let startup_jobs = session_jobs.clone();
-        std::thread::spawn(move || {
-            {
-                // A Sense installed meanwhile stays, and none is loaded for nothing.
-                let _loading = crate::versions::loading();
-                if slot.read().is_ok_and(|guard| guard.is_none())
-                    && let Some(model) = crate::versions::load_sense(&sense_dir)
-                    && let Ok(mut guard) = slot.write()
-                {
-                    *guard = Some(model);
-                }
-            }
-            let latest = fetch.then(|| out.sense_release(true)).flatten();
-            if let Some(latest) =
-                latest.filter(|l| crate::versions::sense_wanted(&sense_dir, Some(l)))
-            {
-                let job = update_job(
-                    &startup_jobs,
-                    None,
-                    "sense",
-                    &[
-                        jobs::step("step.downloading", &[], Some("bytes")),
-                        jobs::step("step.installing", &[], None),
-                    ],
-                );
-                let told = |s: crate::versions::SenseStep| match s {
-                    crate::versions::SenseStep::Downloading { done, total } => {
-                        job.now(0);
-                        job.count(done, total);
-                    }
-                    crate::versions::SenseStep::Installing => job.now(1),
-                };
-                let installed =
-                    crate::versions::hot_reload_from_hub(&sense_dir, &*out, &slot, &latest, &told);
-                job.end(installed.as_ref().map(|_| ()).map_err(|e| e.to_string()));
-                match installed {
-                    Ok(current) => eprintln!("weft: Sense {} installed", current.version),
-                    Err(e) => eprintln!("weft: Sense not installed: {e}"),
-                }
-            }
-            // This machine's GPU is tried once per version, by this program.
-            if machine && let Ok(program) = std::env::current_exe() {
-                crate::versions::sense_on_gpu(&sense_dir, &slot, &program);
-            }
-        });
+        let jobs = jobs::Jobs::new(tx.clone());
         let mut session = Session {
             projects: Vec::new(),
             socket: socket.to_path_buf(),
@@ -1075,9 +968,8 @@ impl Session {
             update: None,
             sign_in: None,
             sign_ins: 0,
-            sense,
             _held: crate::versions::hold_own(),
-            jobs: session_jobs,
+            jobs,
             board: jobs::Board::default(),
             own: own::Own::new(config),
         };
@@ -1453,8 +1345,8 @@ impl Session {
     /// The RINGFRAME view: `look` at RingFrame's configuration and every
     /// harness file, `locate` one's program at `path`, `run` one's setup or
     /// update, or run `all` of Weft's own that is behind: RingFrame's
-    /// configuration first, then Sense. Off the run loop: asking a harness costs processes,
-    /// and its commands can take a minute. Every change goes to the clients as
+    /// configuration. Off the run loop: asking a harness costs processes, and
+    /// its commands can take a minute. Every change goes to the clients as
     /// `Event::Setup`, and each harness's readiness is told as it is asked.
     /// A client's call is answered once it is all done, so the client knows
     /// while it runs; one Weft asks of itself is answered by no one.
@@ -1466,7 +1358,6 @@ impl Session {
     ) -> Answer {
         let tx = self.tx.clone();
         let config_path = self.config.clone();
-        let sense_slot = Arc::clone(&self.sense);
         let harnesses = match to {
             Viewer::Project(at) => self.projects[at].harnesses.clone(),
             Viewer::Client(_) => self.harness_files(),
@@ -1477,12 +1368,12 @@ impl Session {
         let waits = self.update.as_ref().map(|u| u.version.clone());
         let jobs = self.jobs.clone();
         let changing = Arc::clone(&self.changing);
-        if !matches!(act.as_str(), "look" | "locate" | "run" | "all" | "sense") {
+        if !matches!(act.as_str(), "look" | "locate" | "run" | "all") {
             return Answer::No("unknown_act", format!("the RingFrame view has no {act}"));
         }
-        // Sense and RingFrame are Weft's own rows; Weft's has no act.
+        // RingFrame is Weft's own row; Weft's has no act.
         if (act == "locate" || act == "run")
-            && !(act == "run" && matches!(harness.as_str(), "sense" | "ringframe"))
+            && !(act == "run" && harness == "ringframe")
             && harnesses.find(&harness).is_none()
         {
             return Answer::No(
@@ -1492,7 +1383,6 @@ impl Session {
         }
         std::thread::spawn(move || {
             use crate::onboarding::{look, look_as_they_answer, pending, run, with};
-            let weft_dir = config_path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
             let show = |v: &weft_core::onboarding::View| {
                 let view = serde_json::to_value(v).unwrap_or_default();
                 let _ = tx.send(Wake::Setup { to, view });
@@ -1535,94 +1425,74 @@ impl Session {
                     }
                     Err(e) => note = Some(e),
                 },
-                "sense" => {
-                    note = update_sense(&weft_dir, out, &sense_slot, &path, (&jobs, asked));
-                }
                 "run" | "all" => {
-                    if act == "run" && harness == "sense" {
-                        note = update_sense(&weft_dir, out, &sense_slot, &path, (&jobs, asked));
-                    } else {
-                        // Weft is the person's to update, as they installed it.
-                        let (base, _) = look(out, &harnesses, &check, &weft);
-                        let sync_it = (act == "all" && base.configuration_behind)
-                            || (act == "run" && harness == "ringframe");
-                        if sync_it {
-                            let job = update_job(
-                                &jobs,
-                                asked,
-                                "ringframe",
-                                &[
-                                    jobs::step("step.finding_release", &[], None),
-                                    jobs::step("step.downloading", &[], None),
-                                    jobs::step("step.installing", &[], None),
-                                ],
-                            );
-                            let synced = out.sync(&|step| {
-                                use ringframe::api::SyncStep;
-                                job.now(match step {
-                                    SyncStep::Finding => 0,
-                                    SyncStep::Downloading => 1,
-                                    SyncStep::Installing => 2,
-                                })
-                            });
-                            match &synced {
-                                // The release's harness files run from now on.
-                                Ok(()) => {
-                                    harnesses = harness_files_at(&config_path, given.as_ref()).0;
-                                    let _ = tx.send(Wake::HarnessFiles);
+                    // Weft is the person's to update, as they installed it.
+                    let (base, _) = look(out, &harnesses, &check, &weft);
+                    let sync_it = (act == "all" && base.configuration_behind)
+                        || (act == "run" && harness == "ringframe");
+                    if sync_it {
+                        let job = update_job(
+                            &jobs,
+                            asked,
+                            "ringframe",
+                            &[
+                                jobs::step("step.finding_release", &[], None),
+                                jobs::step("step.downloading", &[], None),
+                                jobs::step("step.installing", &[], None),
+                            ],
+                        );
+                        let synced = out.sync(&|step| {
+                            use ringframe::api::SyncStep;
+                            job.now(match step {
+                                SyncStep::Finding => 0,
+                                SyncStep::Downloading => 1,
+                                SyncStep::Installing => 2,
+                            })
+                        });
+                        match &synced {
+                            // The release's harness files run from now on.
+                            Ok(()) => {
+                                harnesses = harness_files_at(&config_path, given.as_ref()).0;
+                                let _ = tx.send(Wake::HarnessFiles);
+                            }
+                            Err(said) => note = Some(format!("ringframe sync failed: {said}")),
+                        }
+                        job.end(synced);
+                        check = out.release(true);
+                    }
+                    let (base, _) = look(out, &harnesses, &check, &weft);
+                    // A harness is set up, or its plugin updated, from its
+                    // own row in Agent apps: Update all is Weft's versions.
+                    let todo: Vec<String> = base
+                        .rows
+                        .iter()
+                        .filter(|r| act == "run" && r.name == harness)
+                        .map(|r| r.name.clone())
+                        .collect();
+                    for name in todo {
+                        let h = harnesses.find(&name).cloned().expect("a row is a harness");
+                        let (latest, release) = (base.plugin.clone(), base.latest.clone());
+                        let step = jobs::step("step.running", &[("command", "")], Some("steps"));
+                        let job = update_job(&jobs, asked, &name, &[step]);
+                        let ran =
+                            run(out, &h, latest.as_deref(), release.as_deref(), |state, (i, n)| {
+                                if let weft_core::onboarding::State::Running(line) = &state {
+                                    job.now(0);
+                                    job.arg("command", line.clone());
+                                    job.count(i as u64, Some(n as u64));
                                 }
-                                Err(said) => note = Some(format!("ringframe sync failed: {said}")),
-                            }
-                            job.end(synced);
-                            check = out.release(true);
+                                show(&with(base.clone(), &name, state));
+                            });
+                        if let Some(state) = ran {
+                            let why = match &state {
+                                weft_core::onboarding::State::Failed { said, .. } => said.clone(),
+                                _ => String::new(),
+                            };
+                            job.end(Err(why));
+                            failed = Some((name, state));
+                            break;
                         }
-                        let (base, _) = look(out, &harnesses, &check, &weft);
-                        if act == "all" && base.sense_behind {
-                            note = update_sense(&weft_dir, out, &sense_slot, &path, (&jobs, asked))
-                                .or(note);
-                        }
-                        let (base, _) = look(out, &harnesses, &check, &weft);
-                        // A harness is set up, or its plugin updated, from its
-                        // own row in Agent apps: Update all is Weft's versions.
-                        let todo: Vec<String> = base
-                            .rows
-                            .iter()
-                            .filter(|r| act == "run" && r.name == harness)
-                            .map(|r| r.name.clone())
-                            .collect();
-                        for name in todo {
-                            let h = harnesses.find(&name).cloned().expect("a row is a harness");
-                            let (latest, release) = (base.plugin.clone(), base.latest.clone());
-                            let step =
-                                jobs::step("step.running", &[("command", "")], Some("steps"));
-                            let job = update_job(&jobs, asked, &name, &[step]);
-                            let ran = run(
-                                out,
-                                &h,
-                                latest.as_deref(),
-                                release.as_deref(),
-                                |state, (i, n)| {
-                                    if let weft_core::onboarding::State::Running(line) = &state {
-                                        job.now(0);
-                                        job.arg("command", line.clone());
-                                        job.count(i as u64, Some(n as u64));
-                                    }
-                                    show(&with(base.clone(), &name, state));
-                                },
-                            );
-                            if let Some(state) = ran {
-                                let why = match &state {
-                                    weft_core::onboarding::State::Failed { said, .. } => {
-                                        said.clone()
-                                    }
-                                    _ => String::new(),
-                                };
-                                job.end(Err(why));
-                                failed = Some((name, state));
-                                break;
-                            }
-                            job.end(Ok(()));
-                        }
+                        job.end(Ok(()));
                     }
                 }
                 _ => {}
@@ -1634,13 +1504,6 @@ impl Session {
                 v.note = note.clone();
                 show(&v);
             });
-            if let Some(ver) = crate::versions::sense_version(&weft_dir).or_else(|| {
-                sense_slot.read().ok().and_then(|g| g.as_ref().map(|m| m.version().to_string()))
-            }) {
-                let (line, step) = weft_core::sync::sense(Some(&ver), v.sense_latest.as_deref());
-                v.sense = line;
-                v.sense_behind = step.is_some();
-            }
             v.note = note;
             // A failed step stays on its row until the next look, unless the
             // app says it is ready now: its answer, not a command's, is the tick.
@@ -2566,13 +2429,6 @@ impl Session {
     }
 }
 
-/// Whether this daemon downloads Sense: only into Weft's own folder, the one
-/// `weft --serve` serves. A daemon on another config, as a test's, downloads
-/// nothing.
-fn fetches_sense(config: &Path, own: &Path) -> bool {
-    config == own
-}
-
 /// The harnesses Weft has a file for beside `config`, or those a test handed over, each at
 /// the program the person said it is; and the files that could not be read.
 fn harness_files_at(
@@ -2590,8 +2446,6 @@ fn harness_files_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use crate::versions::tests::stage_sense_bundle as stage_sense_bundle_at;
 
     /// RingFrame's update installs a fab7 release's harness files: a harness
     /// set up after it runs the new files' commands, not those the project
@@ -3026,208 +2880,5 @@ mod tests {
         let _ = UnixStream::connect(&sock).map(|mut s| {
             weft_proto::send(&mut s, &Line::Call { id: 1, call: Call::Shutdown }.encode())
         });
-    }
-
-    #[test]
-    fn sense_is_fetched_only_into_wefts_own_folder() {
-        let tmp = tempfile::tempdir().unwrap();
-        let own = tmp.path().join(".fab7/weft/config.toml");
-        let elsewhere = tmp.path().join("scratch/config.toml");
-        assert!(fetches_sense(&own, &own));
-        assert!(!fetches_sense(&elsewhere, &own));
-    }
-
-    #[test]
-    fn hot_reloading_sense_bundle_in_weftd_keeps_running_panes_alive() {
-        let tmp = tempfile::tempdir().unwrap();
-        let weft_dir = tmp.path().join("weft");
-        let proj_dir = tmp.path().join("proj");
-        std::fs::create_dir_all(&weft_dir).unwrap();
-        std::fs::create_dir_all(&proj_dir).unwrap();
-
-        let v1_src = tmp.path().join("sense_0.1.0");
-        let v2_src = tmp.path().join("sense_0.2.0");
-        stage_sense_bundle_at(&v1_src, "0.1.0");
-        stage_sense_bundle_at(&v2_src, "0.2.0");
-        crate::versions::install_sense_bundle(&weft_dir, &v1_src).unwrap();
-
-        let sock = weft_dir.join("weft.sock");
-        let cfg = weft_dir.join("config.toml");
-        std::fs::write(&cfg, "").unwrap();
-
-        let harnesses = weft_core::harness::fixture::harnesses();
-        let sock_srv = sock.clone();
-        let cfg_srv = cfg.clone();
-        // A world of its own: the release questions the setup view asks are
-        // answered here, never by the network.
-        let world = crate::outside::Fixed::new()
-            .with_release(Ok(serde_json::json!({"tag_name": "v0.5.0"})))
-            .with_weft(Some("0.5.0"))
-            .shared();
-        let srv = std::thread::spawn(move || {
-            let _ = Session::serve_in(&sock_srv, &cfg_srv, Some(harnesses), world);
-        });
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !weft_proto::is_live(&sock) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-
-        let stream = UnixStream::connect(&sock).unwrap();
-        let mut reader = Lines::new(stream.try_clone().unwrap());
-        let mut writer = stream;
-
-        weft_proto::send(
-            &mut writer,
-            &Line::Call { id: 1, call: Call::Hello { client: "test".into(), protocol: PROTOCOL } }
-                .encode(),
-        )
-        .unwrap();
-        let _ = reader.next().unwrap();
-
-        weft_proto::send(
-            &mut writer,
-            &Line::Call {
-                id: 2,
-                call: Call::Open {
-                    path: proj_dir.display().to_string(),
-                    rows: 24,
-                    cols: 80,
-                    raw: true,
-                },
-            }
-            .encode(),
-        )
-        .unwrap();
-        let _ = reader.next().unwrap();
-
-        // Verify state.json and projects.json were atomically written on project open
-        let saved_state = crate::state::load(&weft_dir);
-        assert_eq!(saved_state.open_projects, vec![proj_dir.clone()]);
-
-        // Start a persistent shell pane and print its PID before Sense hot-reload
-        weft_proto::send(
-            &mut writer,
-            &Line::Call {
-                id: 3,
-                call: Call::StartAgent {
-                    harness: "claude-code".into(),
-                    spec: "/bin/sh".into(),
-                    session: None,
-                },
-            }
-            .encode(),
-        )
-        .unwrap();
-        let mut pane_id = None;
-        while std::time::Instant::now() < deadline {
-            if let Ok(Some(Line::Result { id: 3, result })) = reader.next() {
-                pane_id = result["pane"].as_u64().map(|n| n as u32);
-                break;
-            }
-        }
-        let pane_id = pane_id.expect("started pane");
-        weft_proto::send(
-            &mut writer,
-            &Line::Call {
-                id: 4,
-                call: Call::Input { pane: pane_id, bytes: b"echo PID_BEFORE=$$\n".to_vec() },
-            }
-            .encode(),
-        )
-        .unwrap();
-
-        // Trigger Sense bundle hot-reload to 0.2.0 via Call::Setup
-        weft_proto::send(
-            &mut writer,
-            &Line::Call {
-                id: 5,
-                call: Call::Setup {
-                    act: "sense".into(),
-                    harness: "sense".into(),
-                    path: v2_src.display().to_string(),
-                },
-            }
-            .encode(),
-        )
-        .unwrap();
-
-        // Two Sense graphs are built in turn, the start's and this one: a
-        // slow runner takes seconds over each.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let mut updated_to_v2 = false;
-        while std::time::Instant::now() < deadline {
-            if let Ok(Some(Line::Event(Out::Setup { view }))) = reader.next()
-                && view["sense"].as_str().is_some_and(|s| s.contains("0.2.0"))
-            {
-                updated_to_v2 = true;
-                break;
-            }
-        }
-        assert!(updated_to_v2, "weftd hot-reloaded Sense 0.2.0 in place");
-        assert_eq!(crate::versions::sense_version(&weft_dir).as_deref(), Some("0.2.0"));
-
-        // Verify the running pane was never restarted and still has the exact same shell PID
-        weft_proto::send(
-            &mut writer,
-            &Line::Call {
-                id: 6,
-                call: Call::Input { pane: pane_id, bytes: b"echo PID_AFTER=$$\n".to_vec() },
-            }
-            .encode(),
-        )
-        .unwrap();
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut pid_before = None;
-        let mut pid_after = None;
-        while std::time::Instant::now() < deadline && (pid_before.is_none() || pid_after.is_none())
-        {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            weft_proto::send(
-                &mut writer,
-                &Line::Call {
-                    id: 7,
-                    call: Call::Read {
-                        what: "history".into(),
-                        unit: String::new(),
-                        pane: Some(pane_id),
-                        lines: Some(50),
-                        before: None,
-                        after: None,
-                        q: None,
-                    },
-                }
-                .encode(),
-            )
-            .unwrap();
-            while let Ok(Some(line)) = reader.next() {
-                if let Line::Result { id: 7, result } = line {
-                    let hist = result["text"].as_str().unwrap_or_default();
-                    for l in hist.lines() {
-                        // After a prompt, when it was typed before the shell drew one.
-                        if let Some((_, rest)) = l.split_once("PID_BEFORE=")
-                            && rest.chars().all(|c| c.is_ascii_digit())
-                            && !rest.is_empty()
-                        {
-                            pid_before = Some(rest.to_string());
-                        }
-                        if let Some((_, rest)) = l.split_once("PID_AFTER=")
-                            && rest.chars().all(|c| c.is_ascii_digit())
-                            && !rest.is_empty()
-                        {
-                            pid_after = Some(rest.to_string());
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-        assert!(pid_before.is_some(), "pane printed PID before hot-reload");
-        assert_eq!(pid_before, pid_after, "pane PID unchanged across Sense hot-reload");
-
-        weft_proto::send(&mut writer, &Line::Call { id: 8, call: Call::Shutdown }.encode())
-            .unwrap();
-        let _ = srv.join();
     }
 }
