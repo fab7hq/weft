@@ -9,7 +9,7 @@ use weft_proto::{Call, Event};
 use super::tests::{pumped, wired_app};
 use super::waiting_tests::{call_of, weft};
 use super::*;
-use crate::action::{SheetAct, TreeAct};
+use crate::action::SheetAct;
 use crate::gpui::Element;
 
 const EVIDENCE: &str = "research/papers/to-err-is-agentic/evidence/";
@@ -65,11 +65,11 @@ fn drawn(screen: &Element) {
     }
 }
 
-/// A project's settings list the files an Eval should skip, each with its
+/// The files an Eval should skip are listed, each with its
 /// line and button, never a nested repository; Check again looks again,
-/// and with none left they say every file to skip is already ignored.
+/// and with none left it says every file to skip is already ignored.
 #[test]
-fn a_projects_settings_list_the_files_to_skip_and_check_again() {
+fn the_files_to_skip_are_listed_written_and_checked_again() {
     let (_tmp, mut app, mut wire) = wired_app();
     let media = json!({"kind": "committed_media", "path": "marketing/weft/assets/final/",
                        "files": 24, "fix": {"file": ".gitattributes",
@@ -82,9 +82,9 @@ fn a_projects_settings_list_the_files_to_skip_and_check_again() {
     let findings = vec![output(false), evidence(), media, built, dump, homepage()];
     wire.event(Event::Skip { findings: serde_json::from_value(json!(findings)).unwrap() });
     pumped(&mut app, |a| !a.clients[0].skip.is_empty());
-    app.dispatch(TreeAct::OpenProjectSettings(weft()));
-    let sheet =
-        |app: &WeftDesktopApp| app.render().find_layer("sheet Project settings").unwrap().clone();
+    let sheet = |app: &WeftDesktopApp| {
+        crate::gpui::div().child(crate::skip_view::settings(&weft(), app.clients.first()))
+    };
     let s = sheet(&app);
     let section = s.find_layer("files to skip").expect("the section");
     drawn(section);
@@ -210,18 +210,16 @@ fn an_evals_details_say_what_it_did_not_read_by_kind_and_folder() {
     assert!(app.render().find_layer("not read").is_none());
 }
 
-/// A project's settings read the person's decisions each time they open,
-/// and list them under its settings, before the files to skip: each with its
-/// answer, day and files, a stale one with what changed and its tag. With
-/// none, or none read, there is no section.
+/// The person's decisions in a project are listed each with its answer, day
+/// and files, a stale one with what changed and its tag. With none, or none
+/// read, there is no list.
 #[test]
-fn a_projects_settings_list_your_decisions() {
+fn your_decisions_are_listed_with_what_changed_since() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.dispatch(TreeAct::OpenProjectSettings(weft()));
+    let listed = |app: &WeftDesktopApp| crate::decisions_view::settings(app.clients.first());
+    app.clients[0].decisions().unwrap();
     let (id, _) = call_of(&mut wire, |c| matches!(c, Call::Decisions));
-    let sheet =
-        |app: &WeftDesktopApp| app.render().find_layer("sheet Project settings").unwrap().clone();
-    assert!(sheet(&app).find_layer("your decisions").is_none(), "nothing until it is read");
+    assert!(listed(&app).is_none(), "nothing until it is read");
     let view = json!({"decisions": [
         {"id": "sel_2/d1", "behaviour": "The sign-in button is off while it sends.",
          "answer": "wanted", "date": "2026-11-10T10:00:00Z", "stale": false,
@@ -237,8 +235,7 @@ fn a_projects_settings_list_your_decisions() {
     wire.answer(id, serde_json::to_value(&decisions).unwrap());
     pumped(&mut app, |a| a.clients[0].read.contains_key(&crate::daemon::Then::Decisions));
 
-    let s = sheet(&app);
-    let section = s.find_layer("your decisions").expect("the section");
+    let section = &listed(&app).expect("the list");
     drawn(section);
     assert_eq!(
         section.find_layer("decisions head").unwrap().all_text(),
@@ -272,17 +269,10 @@ fn a_projects_settings_list_your_decisions() {
         "only the stale one is tagged"
     );
     assert!(every(section).iter().all(|e| e.action.is_none()), "nothing is pressable");
-    // Before the files to skip.
-    let text = s.all_text();
-    let at = |t: &str| text.find(t).unwrap_or_else(|| panic!("{t} in {text}"));
-    assert!(at("YOUR DECISIONS") < at(words::word("skip.title")), "{text}");
 
-    // Opened again, it is read again; none decided, no section.
-    app.dispatch(SheetAct::Close);
-    app.dispatch(TreeAct::OpenProjectSettings(weft()));
+    app.clients[0].decisions().unwrap();
     let (id, _) = call_of(&mut wire, |c| matches!(c, Call::Decisions));
     wire.answer(id, serde_json::to_value(weft_core::decisions::of_view(&json!({}))).unwrap());
     pumped(&mut app, |a| a.clients[0].read.contains_key(&crate::daemon::Then::Decisions));
-    assert!(sheet(&app).find_layer("your decisions").is_none());
-    assert!(sheet(&app).find_layer("files to skip").is_some());
+    assert!(listed(&app).is_none(), "none decided, no list");
 }

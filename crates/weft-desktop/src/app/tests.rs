@@ -3083,6 +3083,21 @@ fn eval_s_judges_look_as_hard_as_chosen_and_show_their_defaults() {
     );
 }
 
+/// A project's ⋯ holds one thing: closing it, which asks first.
+#[test]
+fn a_project_s_menu_only_closes_it() {
+    let (_tmp, mut app, _wire) = wired_app();
+    app.dispatch(TreeAct::ToggleProjectMenu(weft()));
+    let dom = app.render();
+    let menu = dom.find_layer("project menu").expect("the menu");
+    assert_eq!(menu.all_text(), "Close weft");
+    app.dispatch(menu.find_layer("project menu Close").unwrap().action.clone().unwrap());
+    assert!(
+        matches!(&app.bottom_bar, BottomBarState::CloseProjectConfirm { project } if *project == weft())
+    );
+    assert!(app.render().find_layer("project menu").is_none(), "closed once used");
+}
+
 #[test]
 fn a_shown_conversation_reads_what_its_file_added_each_second_one_read_at_a_time() {
     let (_tmp, mut app, mut wire) = wired_app();

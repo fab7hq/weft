@@ -2928,7 +2928,6 @@ mod tests {
                 ActiveSheet::Settings { tab: SettingsTab::General },
                 ActiveSheet::Settings { tab: SettingsTab::Eval },
                 ActiveSheet::Settings { tab: SettingsTab::Apps },
-                ActiveSheet::ProjectSettings { project: p() },
                 ActiveSheet::Unit { project: p(), unit: "ask_4".into() },
                 ActiveSheet::WorkDetail { project: p(), unit: "ask_4".into() },
                 ActiveSheet::EvalView { project: p(), eval: "evl_3".into(), at: Vec::new() },

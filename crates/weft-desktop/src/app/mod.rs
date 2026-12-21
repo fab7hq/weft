@@ -112,10 +112,6 @@ pub enum ActiveSheet {
     Settings {
         tab: crate::action::SettingsTab,
     },
-    /// A project's own settings: what differs from every project's.
-    ProjectSettings {
-        project: PathBuf,
-    },
     /// A unit of work's Details, by its root Ask.
     Unit {
         project: PathBuf,
@@ -606,28 +602,17 @@ impl WeftDesktopApp {
         }
     }
 
-    /// What an open settings page asks of the daemon: what judges must not do
-    /// as RingFrame says it, or a project's decisions.
+    /// What an open settings page asks of the daemon: what judges must not do,
+    /// as RingFrame says it.
     pub(crate) fn want_settings(&mut self) {
         use crate::action::SettingsTab;
-        match &self.active_sheet {
-            Some(ActiveSheet::Settings { tab: SettingsTab::Eval }) => {
-                let Some(c) = self.machine_link_mut() else { return };
-                let then = Then::Rules;
-                if !c.read.contains_key(&then) && !c.refused.contains_key(&then) {
-                    let _ = c.read("rules", "machine", None, then);
-                }
-            }
-            Some(ActiveSheet::ProjectSettings { project }) => {
-                let project = project.clone();
-                let Some(c) = self.client_mut(&project) else { return };
-                if !c.read.contains_key(&Then::Decisions)
-                    && !c.refused.contains_key(&Then::Decisions)
-                {
-                    let _ = c.decisions();
-                }
-            }
-            _ => {}
+        if self.active_sheet != Some(ActiveSheet::Settings { tab: SettingsTab::Eval }) {
+            return;
+        }
+        let Some(c) = self.machine_link_mut() else { return };
+        let then = Then::Rules;
+        if !c.read.contains_key(&then) && !c.refused.contains_key(&then) {
+            let _ = c.read("rules", "machine", None, then);
         }
     }
 

@@ -200,20 +200,6 @@ impl WeftDesktopApp {
                 self.project_menu =
                     if self.project_menu.as_ref() == Some(&p) { None } else { Some(p) };
             }
-            TreeAct::OpenProjectSettings(p) => {
-                self.project_menu = None;
-                self.choice = None;
-                self.active_sheet = Some(ActiveSheet::ProjectSettings { project: p.clone() });
-                self.clients
-                    .iter_mut()
-                    .chain(self.own_link.iter_mut())
-                    .for_each(|c| c.refused.retain(|t, _| !t.is_settings()));
-                // The decisions, read again each time: a file may have changed since.
-                if let Some(c) = self.clients.iter_mut().find(|c| c.root == p) {
-                    let _ = c.decisions();
-                }
-                self.want_settings();
-            }
             TreeAct::NewAgent(project) => {
                 let harnesses = self.harnesses();
                 let mut names = harnesses.iter().map(|h| h.name.as_str());

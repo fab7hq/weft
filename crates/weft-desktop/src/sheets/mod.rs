@@ -10,7 +10,6 @@ mod harnesses;
 mod make_team;
 mod making;
 mod menu;
-mod project;
 mod remote;
 mod ringframe;
 mod seal;
@@ -154,7 +153,6 @@ fn sheet_of(props: &SheetProps) -> Element {
             start::render(props, project, harness.as_deref())
         }
         ActiveSheet::Settings { tab } => settings::render(props, *tab),
-        ActiveSheet::ProjectSettings { project } => project::render(props, project),
         ActiveSheet::Team { project, weave } => team::render(props, project, weave),
         ActiveSheet::TeamWork { project, weave, item } => {
             team_work::render(props, project, weave, item)

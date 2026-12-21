@@ -88,9 +88,8 @@ pub enum TreeAct {
     CloseProject(PathBuf),
     /// Pick the agent app to start in this project.
     NewAgent(PathBuf),
-    /// A project row's ⋯: its settings, and closing it.
+    /// A project row's ⋯: closing it.
     ToggleProjectMenu(PathBuf),
-    OpenProjectSettings(PathBuf),
     StartAgent {
         project: PathBuf,
         harness: String,

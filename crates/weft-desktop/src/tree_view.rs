@@ -321,7 +321,7 @@ fn render_project_row(root: &Path, proj: &Project, selected: bool) -> Element {
         div()
             .layer(format!("more {}", proj.name))
             .role("button")
-            .aria_label(words::fill("desktop.project.menu_settings", &[("project", &proj.name)]))
+            .aria_label(words::fill("desktop.project.menu", &[("project", &proj.name)]))
             .on_click(TreeAct::ToggleProjectMenu(root.to_path_buf()))
             .flex_row()
             .pad(2, 7)
@@ -362,18 +362,15 @@ fn render_project_row(root: &Path, proj: &Project, selected: bool) -> Element {
     el
 }
 
-/// A project row's ⋯: its own settings, and closing it.
+/// A project row's ⋯: closing it.
 fn render_project_menu(root: &Path, name: &str) -> Element {
-    let item = |layer: &str, act: TreeAct, text: String| {
-        div()
-            .layer(layer)
-            .on_click(act)
-            .self_stretch()
-            .pad(9, 14)
-            .font_size(13)
-            .border_bottom(palette::LINE)
-            .text(text)
-    };
+    let close = div()
+        .layer("project menu Close")
+        .on_click(TreeAct::CloseProject(root.to_path_buf()))
+        .self_stretch()
+        .pad(9, 14)
+        .font_size(13)
+        .text(words::fill("desktop.project.menu_close", &[("project", name)]));
     div()
         .layer("project menu")
         .style("position", "absolute")
@@ -385,16 +382,7 @@ fn render_project_menu(root: &Path, name: &str) -> Element {
         .bg(palette::SURFACE_ALT)
         .border(palette::LINE)
         .panel_corners()
-        .child(item(
-            "project menu Settings",
-            TreeAct::OpenProjectSettings(root.to_path_buf()),
-            words::fill("desktop.project.menu_settings", &[("project", name)]),
-        ))
-        .child(item(
-            "project menu Close",
-            TreeAct::CloseProject(root.to_path_buf()),
-            words::fill("desktop.project.menu_close", &[("project", name)]),
-        ))
+        .child(close)
 }
 
 /// The folder being made ready, in the checklist's place.

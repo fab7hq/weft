@@ -816,9 +816,8 @@ pub const WORDS: &[(&str, &str)] = &[
     ("settings.apps.needs_setup", "1 needs setting up"),
     ("settings.apps.need", "{n} need you"),
     // What stands behind a project's row's ⋯.
-    ("desktop.project.menu_settings", "{project}'s settings…"),
+    ("desktop.project.menu", "{project}'s menu"),
     ("desktop.project.menu_close", "Close {project}"),
-    ("desktop.project.title", "{project}'s settings"),
     ("desktop.menu.remote_title", "Remote"),
     ("desktop.menu.updates", "Updates…"),
     ("desktop.menu.quit", "Quit Weft…"),
