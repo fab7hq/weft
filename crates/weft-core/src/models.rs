@@ -46,6 +46,13 @@ impl Offers {
         serde_json::from_value(config["models"].get(harness)?.clone()).ok()
     }
 
+    /// The effort a reader or a session has on `model`, none set for it:
+    /// known only for the model the app starts on.
+    pub fn effort_on(&self, model: &str) -> Option<&Named> {
+        let effort = self.effort.as_ref().filter(|_| model == self.model)?;
+        self.efforts(model)?.iter().find(|e| e.id == *effort)
+    }
+
     pub fn named(&self) -> Vec<Named> {
         self.models.iter().map(|m| Named { id: m.id.clone(), name: m.name.clone() }).collect()
     }

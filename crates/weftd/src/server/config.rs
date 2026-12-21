@@ -11,12 +11,7 @@ impl Session {
     /// what Weft did not read, what projects' own tables still say, and what
     /// each agent app offers to run on.
     pub(super) fn config_json(&self) -> serde_json::Value {
-        let text = std::fs::read_to_string(&self.config).unwrap_or_default();
-        let mut machine = text
-            .parse::<toml::Table>()
-            .ok()
-            .and_then(|t| serde_json::to_value(t).ok())
-            .unwrap_or_else(|| serde_json::json!({}));
+        let mut machine = tables(&std::fs::read_to_string(&self.config).unwrap_or_default());
         if let Some(tables) = machine.as_object_mut() {
             tables.remove("projects");
         }
@@ -179,21 +174,44 @@ impl Session {
         Answer::Later
     }
 
-    /// One key set, or taken out, then applied everywhere. Refused when Weft
-    /// would not read the result.
+    /// One key set, or taken out, with what it leaves outdated, then applied
+    /// everywhere. Refused when Weft would not read the result.
     pub(super) fn change_config(
         &mut self,
         key: &[String],
         value: Option<&serde_json::Value>,
     ) -> Answer {
         let known = self.harness_files();
-        let changed =
-            crate::routing::change(&self.config, |text| checked_edit(text, key, value, &known));
+        let changed = crate::routing::change(&self.config, |text| {
+            let mut out = checked_edit(text, key, value, &known)?;
+            for path in self.outdated(text, &out, key, &known) {
+                out = checked_edit(&out, &path, None, &known)?;
+            }
+            Ok(out)
+        });
         if let Err(why) = changed {
             return Answer::No("config", why);
         }
         self.reread_config();
         Answer::Ok(self.config_json())
+    }
+
+    /// What a change of the app or the model that reads an Eval leaves in the
+    /// settings of another one.
+    fn outdated(
+        &self,
+        was: &str,
+        now: &str,
+        key: &[String],
+        known: &weft_core::harness::Harnesses,
+    ) -> Vec<Vec<String>> {
+        let (was, now) = (tables(was), tables(now));
+        let key: Vec<&str> = key.iter().map(String::as_str).collect();
+        let reads = now["eval"]["debate"]["harness"].as_str().or(now["routing"]["eval"].as_str());
+        let offers = reads.and_then(|h| self.models.of(h)).filter(|o| !o.models.is_empty());
+        let file = reads.and_then(|h| known.find(h)?.eval.as_ref());
+        let efforts = file.map(|e| &e.efforts[..]).unwrap_or_default();
+        weft_core::eval_stages::outdated(&was, &now, &key, offers, efforts)
     }
 
     /// `config.toml` read again for every project, and every client told:
@@ -215,6 +233,11 @@ impl Session {
         }
         self.clients.broadcast_all(&Out::Config { config: self.config_json() });
     }
+}
+
+fn tables(text: &str) -> serde_json::Value {
+    let read = text.parse::<toml::Table>().ok().and_then(|t| serde_json::to_value(t).ok());
+    read.unwrap_or_else(|| serde_json::json!({}))
 }
 
 /// `text` with the value at `path` set or taken out, refused when Weft would

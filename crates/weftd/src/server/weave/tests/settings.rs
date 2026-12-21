@@ -36,6 +36,25 @@ impl Daemon {
     }
 }
 
+/// Another app to read: what the readers ran on in the one before goes, in the
+/// same change, and with the work's own app nothing is left of either.
+#[test]
+fn the_readers_follow_the_app_that_reads() {
+    let mut d = Daemon::with_weave(TEAM_MD);
+    let app = &["eval", "debate", "harness"];
+    d.set("machine", app, json!("codex")).unwrap();
+    d.set("machine", &["eval", "debate", "read", "model"], json!("sol")).unwrap();
+    d.set("machine", &["eval", "debate", "read", "effort"], json!("low")).unwrap();
+    let said = d.set("machine", app, json!("claude-code")).unwrap();
+    let debate = json!({"harness": "claude-code", "read": {"effort": "low"}});
+    assert_eq!(said["machine"]["eval"]["debate"], debate);
+
+    let key = app.map(String::from).to_vec();
+    let own = Call::ConfigSet { scope: "machine".into(), key, value: None };
+    let said = d.call(own).unwrap();
+    assert!(said["machine"]["eval"]["debate"]["read"].is_null(), "{}", said["machine"]);
+}
+
 #[test]
 fn a_setting_is_the_machines_and_a_projects_own_is_refused_before_anything_is_written() {
     let mut d = Daemon::with_weave(TEAM_MD);

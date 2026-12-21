@@ -482,8 +482,11 @@ fn eval(props: &SheetProps) -> Element {
         .flex_col()
         .child(row_of(&all[0], Some(("settings.eval.read_by", "settings.eval.read_by_what"))))
         .child(group(word("settings.eval.care"), None))
-        .child(care(props))
-        .child(
+        .child(care(props));
+    // The work's own app is another for each work: it reads as it starts.
+    let one_app = judges_harness(props).is_some();
+    if one_app {
+        body = body.child(
             line_row("setting Each reader", word("settings.eval.each"), None)
                 .on_click(SheetAct::EachReader)
                 .style("padding-top", "16px")
@@ -493,7 +496,8 @@ fn eval(props: &SheetProps) -> Element {
                     "▸"
                 })),
         );
-    if props.each_reader {
+    }
+    if one_app && props.each_reader {
         // Each reader on one row: its model and its effort.
         for (i, (_, name, key)) in ROLES.iter().enumerate() {
             let (model, effort) = (&all[1 + 2 * i], &all[2 + 2 * i]);
@@ -622,15 +626,15 @@ fn key_role<'a>(key: &[&'a str]) -> &'a str {
     key.get(2).copied().unwrap_or_default()
 }
 
-/// A judge's default effort, from its harness's `[eval]`.
-fn default_of<'a>(judge: &'a weft_core::harness::Eval, role: &str) -> Option<&'a str> {
-    let d = &judge.default;
-    match role {
-        "read" => Some(&d.read),
-        "question" => Some(&d.question),
-        _ => None,
+/// What a reader of `role` runs on with nothing set, where its app
+/// said it.
+fn starts_on(props: &SheetProps, kind: Kind, role: &str) -> Option<Named> {
+    let offers = offers(props)?;
+    if kind == Kind::Model {
+        return offers.named().into_iter().find(|m| m.id == offers.model);
     }
-    .map(String::as_str)
+    let set = now(props, &["eval", "debate", role, "model"]);
+    offers.effort_on(set.as_str().unwrap_or(&offers.model)).cloned()
 }
 
 /// What a value of `kind` (at `key`) reads as: a harness by its title, and
@@ -638,15 +642,8 @@ fn default_of<'a>(judge: &'a weft_core::harness::Eval, role: &str) -> Option<&'a
 fn shown(props: &SheetProps, kind: Kind, key: &[&str], v: &Value) -> String {
     match (kind, v.as_str()) {
         (Kind::DebateHarness, None) => word("desktop.settings.where_eval_runs").to_string(),
-        (Kind::Effort, None) => {
-            // The judge's default, by its value, where the harness says it.
-            let role = key_role(key);
-            match judge(props).and_then(|j| default_of(j, role)) {
-                Some(effort) => fill("desktop.settings.effort_default", &[("effort", effort)]),
-                None => word("desktop.settings.own_effort").to_string(),
-            }
-        }
-        (Kind::Model, None) => word("desktop.settings.own_model").to_string(),
+        (Kind::Effort | Kind::Model, None) => starts_on(props, kind, key_role(key))
+            .map_or(word("desktop.settings.default").to_string(), |n| n.name),
         (Kind::DebateHarness, Some(h)) => {
             props.harnesses.iter().find(|x| x.name == h).map_or(h.to_string(), |x| x.title.clone())
         }
@@ -662,7 +659,10 @@ fn shown(props: &SheetProps, kind: Kind, key: &[&str], v: &Value) -> String {
 /// its field.
 fn control(props: &SheetProps, e: &Entry) -> Element {
     let key: Vec<String> = e.key.iter().map(|k| k.to_string()).collect();
-    let v = now(props, e.key);
+    let v = match e.kind {
+        Kind::DebateHarness => judges_harness(props).map_or(Value::Null, |h| json!(h.name)),
+        _ => now(props, e.key),
+    };
     let editing = props.setting_editing.is_some_and(|k| *k == key);
     let boxed = div()
         .layer("setting value")
@@ -708,6 +708,12 @@ fn choices(props: &SheetProps, e: &Entry) -> Option<Element> {
     let judge = judge(props);
     let none = shown(props, e.kind, e.key, &Value::Null);
     let mut options: Vec<(String, Option<Value>)> = vec![(none, None)];
+    // Named already: what applies with nothing set.
+    let starts = match e.kind {
+        Kind::DebateHarness => None,
+        _ => starts_on(props, e.kind, key_role(e.key)),
+    };
+    let other = |id: &str| starts.as_ref().is_none_or(|s| s.id != id);
     match e.kind {
         Kind::DebateHarness => {
             options.extend(props.harnesses.iter().map(|h| (h.title.clone(), Some(json!(h.name)))))
@@ -716,7 +722,10 @@ fn choices(props: &SheetProps, e: &Entry) -> Option<Element> {
             let common = ["low", "medium", "high", "xhigh"].map(String::from);
             let efforts = judge.map_or(&common[..], |j| &j.efforts[..]);
             match efforts_said(props, key_role(e.key)) {
-                Some(said) => options.extend(said.into_iter().map(|n| (n.name, Some(json!(n.id))))),
+                Some(said) => {
+                    let said = said.into_iter().filter(|n| other(&n.id));
+                    options.extend(said.map(|n| (n.name, Some(json!(n.id)))))
+                }
                 None => options.extend(efforts.iter().map(|x| (x.clone(), Some(json!(x))))),
             }
         }
@@ -724,7 +733,8 @@ fn choices(props: &SheetProps, e: &Entry) -> Option<Element> {
             let models = judge.map(|j| &j.models[..]).unwrap_or_default();
             match offers(props) {
                 Some(said) => {
-                    options.extend(said.models.into_iter().map(|m| (m.name, Some(json!(m.id)))))
+                    let said = said.models.into_iter().filter(|m| other(&m.id));
+                    options.extend(said.map(|m| (m.name, Some(json!(m.id)))))
                 }
                 None => options.extend(models.iter().map(|x| (x.clone(), Some(json!(x))))),
             }

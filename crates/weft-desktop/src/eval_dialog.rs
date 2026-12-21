@@ -187,7 +187,7 @@ fn read_by(p: &Props) -> Element {
     };
     let model =
         r.model.as_ref().map(|m| pick("eval model", m, EvalMenu::Models, !r.models.is_empty()));
-    let default = Named { id: String::new(), name: word("desktop.settings.own_effort").into() };
+    let default = Named { id: String::new(), name: word("desktop.settings.default").into() };
     let effort = (!r.efforts.is_empty()).then(|| {
         let effort = r.effort.as_ref().unwrap_or(&default);
         pick("eval effort", effort, EvalMenu::Efforts, true).color(palette::MUTED)

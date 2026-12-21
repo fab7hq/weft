@@ -133,7 +133,9 @@ impl WeftDesktopApp {
         let role = stage.roles.iter().find(|(r, ..)| r == "read");
         let set = role.is_some();
         let (model, effort) = match role {
-            Some((_, model, effort)) => (model.clone(), effort.clone()),
+            Some((_, model, effort)) => {
+                (model.clone().or(Some(offers.model.clone())), effort.clone())
+            }
             None => (Some(starts.0), starts.1),
         };
         let model = ask.model.clone().or(model).filter(|m| !m.is_empty());

@@ -2935,7 +2935,7 @@ fn settings_opens_on_general_and_its_switches_set_the_machine_s_settings() {
 #[test]
 fn each_reader_s_model_and_effort_open_in_place() {
     let (_tmp, mut app, _wire) = wired_app();
-    app.clients[0].config = Some(json!({"machine": {}}));
+    app.clients[0].config = Some(json!({"machine": {"eval": {"debate": {"harness": "codex"}}}}));
     app.dispatch(WindowAct::OpenSettings);
     assert!(app.render().find_layer("setting Advanced settings").is_none());
     app.dispatch(SheetAct::SettingsTab(SettingsTab::Eval));
@@ -3120,10 +3120,10 @@ fn eval_s_judges_look_as_hard_as_chosen_and_show_their_defaults() {
     };
     let on = dom.find_layer("setting How hard").unwrap().find_layer("how hard on").unwrap();
     assert!(on.all_text().starts_with("Balanced"), "{}", on.all_text());
-    assert_eq!(value("setting Questions effort"), "medium · default ▾");
+    assert_eq!(value("setting Questions effort"), "Default ▾");
     assert_eq!(
         value("setting Read model"),
-        words::word("desktop.settings.own_model"),
+        words::word("desktop.settings.default"),
         "typed in Codex"
     );
 }
@@ -3161,6 +3161,20 @@ fn a_reader_s_model_and_effort_are_chosen_from_what_its_app_offers() {
     assert!(models.contains("GPT Sol") && models.contains("GPT Luna"), "{models}");
     let efforts = open("read", "effort");
     assert!(efforts.contains("low") && !efforts.contains("max"), "luna's alone: {efforts}");
+
+    // With nothing set, each reads as what its app starts on, listed once.
+    let debate = |d: serde_json::Value| json!({"eval": {"debate": d}});
+    app.clients[0].config.as_mut().unwrap()["machine"] = debate(json!({"harness": "codex"}));
+    assert_eq!(value(&mut app, "setting Read model"), "GPT Sol ▾");
+    assert_eq!(value(&mut app, "setting Read effort"), "high ▾");
+    let list = app.render().find_layer("choices eval.debate.read.effort").unwrap().all_text();
+    assert_eq!(list.matches("high").count(), 1, "{list}");
+
+    // The work's own app reads as it starts: there is nothing to choose.
+    app.clients[0].config.as_mut().unwrap()["machine"] = debate(json!({}));
+    let dom = app.render();
+    assert!(dom.find_layer("setting Each reader").is_none());
+    assert!(dom.find_layer("setting Read model").is_none());
 }
 
 /// A project's ⋯ holds one thing: closing it, which asks first.

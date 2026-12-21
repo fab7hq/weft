@@ -8,6 +8,8 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::models::Offers;
+
 /// The debate's roles, in the order they run: the whole reading of the
 /// change (with its re-reads and the requirements task), then the questions
 /// for the person.
@@ -51,15 +53,12 @@ pub const JUDGES: usize = 8;
 
 /// The debate for this project: its harness is `[eval.debate] harness`, else
 /// `routing.eval`, else `fallback`; each role is what `[eval.debate]` sets,
-/// its own `harness` included.
+/// its own `harness` included. A model is one app's: with no app set, only a
+/// role that names its own has one.
 pub fn resolve(stages: Option<&Value>, eval: Option<&str>, fallback: &str) -> Stage {
     let route = stages.and_then(|e| e.get("debate"));
-    let harness = route
-        .and_then(|r| r.get("harness"))
-        .and_then(Value::as_str)
-        .or(eval)
-        .unwrap_or(fallback)
-        .to_string();
+    let named = route.and_then(|r| r.get("harness")).and_then(Value::as_str).or(eval);
+    let harness = named.unwrap_or(fallback).to_string();
     let roles = DEBATE_ROLES
         .iter()
         .filter_map(|role| {
@@ -70,7 +69,8 @@ pub fn resolve(stages: Option<&Value>, eval: Option<&str>, fallback: &str) -> St
                     .filter(|v| !v.is_empty())
                     .map(str::to_string)
             };
-            let (model, effort) = (pick("model"), pick("effort"));
+            let of_an_app = named.is_some() || pick("harness").is_some();
+            let (model, effort) = (pick("model").filter(|_| of_an_app), pick("effort"));
             (model.is_some() || effort.is_some()).then(|| (role.to_string(), model, effort))
         })
         .collect();
@@ -92,6 +92,64 @@ pub fn reader(stages: Option<&Value>, eval: Option<&str>, work: &str) -> (String
     let debate = stages.and_then(|e| e.get("debate")).and_then(|r| r.get("harness"));
     let set = debate.and_then(Value::as_str).is_some() || eval.is_some();
     (resolve(stages, eval, work).harness, set)
+}
+
+/// The settings that go once `key` was changed, `was` being the machine's
+/// before and `now` after: a reader keeps no model that its app does not
+/// offer, and no effort that its model does not have. With the work's own app
+/// to read, each reader is as that app starts, however carefully it reads.
+/// `offers` is what the app that reads now said, and `efforts` those its
+/// harness file names, for one that has not said.
+pub fn outdated(
+    was: &Value,
+    now: &Value,
+    key: &[&str],
+    offers: Option<&Offers>,
+    efforts: &[String],
+) -> Vec<Vec<String>> {
+    let roles = match key {
+        ["eval", "debate", "harness"] => &DEBATE_ROLES[..],
+        ["eval", "debate", role, "model"] => std::slice::from_ref(role),
+        _ => return Vec::new(),
+    };
+    let app = key.len() == 3;
+    let of = |v: &Value| {
+        let own = v["eval"]["debate"]["harness"].as_str();
+        own.or(v["routing"]["eval"].as_str()).map(str::to_string)
+    };
+    let debate = &now["eval"]["debate"];
+    let mut out: Vec<Vec<String>> = Vec::new();
+    let mut go = |path: &[&str]| out.push(path.iter().map(|k| k.to_string()).collect());
+    let own_app = app && debate["harness"].is_null();
+    if own_app && !now["routing"]["eval"].is_null() {
+        go(&["routing", "eval"]);
+    }
+    let set = |role: &str, field: &str| debate[role][field].as_str();
+    let care = set(DEBATE_ROLES[0], "effort");
+    let care = care.filter(|c| ["low", "high"].contains(c));
+    let same = care.is_some() && DEBATE_ROLES.iter().all(|r| set(r, "effort") == care);
+    for role in roles.iter().filter(|r| set(r, "harness").is_none()) {
+        let mut model = set(role, "model");
+        let offered = |m: &str| match offers {
+            Some(o) => o.efforts(m).is_some(),
+            None => of(was) == of(now),
+        };
+        if app && model.is_some_and(|m| own_app || !offered(m)) {
+            go(&["eval", "debate", role, "model"]);
+            model = None;
+        }
+        let has = |effort: &str| {
+            let on = offers.and_then(|o| o.efforts(model.unwrap_or(&o.model)));
+            match on {
+                Some(on) => on.iter().any(|e| e.id == effort),
+                None => efforts.is_empty() || efforts.iter().any(|e| e == effort),
+            }
+        };
+        if set(role, "effort").is_some_and(|e| if own_app { !same } else { !has(e) }) {
+            go(&["eval", "debate", role, "effort"]);
+        }
+    }
+    out
 }
 
 /// The debate on the harness the person picked for this Eval. Another
@@ -192,6 +250,55 @@ mod tests {
         assert_eq!(reader(Some(&stages), Some("grok"), "codex"), ("claude-code".into(), true));
         let roles_only = json!({"debate": {"read": {"effort": "high"}}});
         assert_eq!(reader(Some(&roles_only), None, "codex"), ("codex".into(), false));
+    }
+
+    #[test]
+    fn a_reader_s_model_and_effort_follow_the_app_that_reads() {
+        use crate::models::Model;
+        use crate::session::Named;
+        let model = |id: &str, efforts: &[&str]| Model {
+            id: id.into(),
+            name: id.into(),
+            efforts: efforts.iter().map(|e| Named { id: (*e).into(), name: (*e).into() }).collect(),
+        };
+        let sol = Offers {
+            model: "sol".into(),
+            effort: Some("high".into()),
+            models: vec![model("sol", &["low", "high"]), model("luna", &["low"])],
+        };
+        let machine = |harness: Value, read: Value, question: Value| json!({"eval": {"debate": {"harness": harness, "read": read, "question": question}}});
+        let gone = |now: &Value, key: &str, offers: Option<&Offers>| -> Vec<String> {
+            let key: Vec<&str> = key.split('.').collect();
+            let was = machine(json!("grok"), json!({}), json!({}));
+            let efforts = ["low", "high"].map(String::from);
+            outdated(&was, now, &key, offers, &efforts).iter().map(|k| k.join(".")).collect()
+        };
+        let app = "eval.debate.harness";
+        let read = |field: &str| format!("eval.debate.read.{field}");
+
+        let on = |read: Value| machine(json!("codex"), read, json!({"effort": "low"}));
+        let from_grok = on(json!({"model": "grok-4", "effort": "max"}));
+        assert_eq!(gone(&from_grok, app, Some(&sol)), [read("model"), read("effort")]);
+        assert_eq!(gone(&from_grok, app, None), [read("model"), read("effort")], "not said yet");
+        let kept = on(json!({"model": "luna", "effort": "low"}));
+        assert!(gone(&kept, app, Some(&sol)).is_empty(), "offered there too");
+        let other = on(json!({"model": "luna", "effort": "high"}));
+        assert_eq!(gone(&other, &read("model"), Some(&sol)), [read("effort")], "luna has no high");
+        let own_place = on(json!({"harness": "grok", "model": "grok-4", "effort": "max"}));
+        assert!(gone(&own_place, app, Some(&sol)).is_empty(), "a reader with an app of its own");
+
+        // The work's own app: as it starts, and as carefully as was chosen.
+        let mut quick = machine(
+            json!(null),
+            json!({"model": "luna", "effort": "low"}),
+            json!({"effort": "low"}),
+        );
+        quick["routing"] = json!({"eval": "codex"});
+        assert_eq!(gone(&quick, app, None), ["routing.eval".to_string(), read("model")]);
+        let custom = machine(json!(null), json!({"effort": "low"}), json!({}));
+        assert_eq!(gone(&custom, app, None), [read("effort")]);
+        let stage = resolve(Some(&quick["eval"]), None, "claude-code");
+        assert_eq!(role(&stage, "read"), Some((None, Some("low".into()))), "a model is one app's");
     }
 
     #[test]
