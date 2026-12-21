@@ -1,20 +1,38 @@
-//! A Seal's record written to the project's Git, when asked for with it: a note
-//! on the sealed commit, under `refs/notes/ringframe`. A note never changes
+//! A Seal's record written to Git, when asked for with it: a note on the
+//! commit its work is in, under `refs/notes/ringframe`. A note never changes
 //! the commit it is on.
 
 use std::path::Path;
 
+use ringframe::api::Committed;
 use serde_json::Value;
 use weft_core::export;
 
-/// Write the note on the commit this receipt sealed. Answers with that
-/// `commit`, none when the work was not committed when it was sealed, and why
-/// the note `failed`, when it did.
-pub fn seal(root: &Path, receipt: &Value, judged_by: Option<&str>) -> Value {
-    let commit = export::sealed_commit(receipt);
-    let text = export::git_note(receipt, judged_by);
-    let failed = commit.and_then(|c| note(root, export::NOTE_REF, &text, c).err());
-    serde_json::json!({"commit": commit, "failed": failed})
+/// Write the note of the Seal of `title` where its work was committed.
+/// Answers with that `commit` and its `repo`, and why the note `failed`, when
+/// it did.
+pub fn seal(
+    work: Option<&Committed>,
+    receipt: &Value,
+    title: &str,
+    judged_by: Option<&str>,
+) -> Value {
+    let mut said = place(work);
+    let failed = match work {
+        None => Some("no commit holds the files as this Eval read them".into()),
+        Some(at) => {
+            let text = export::git_note(receipt, title, judged_by);
+            note(&at.root, export::NOTE_REF, &text, &at.commit).err()
+        }
+    };
+    said["failed"] = serde_json::json!(failed);
+    said
+}
+
+/// A commit as a client is told it: its id, and its repository by name.
+pub fn place(at: Option<&Committed>) -> Value {
+    let repo = at.and_then(|a| a.root.file_name()).map(|n| n.to_string_lossy());
+    serde_json::json!({"commit": at.map(|a| &a.commit), "repo": repo})
 }
 
 /// One note on `commit` under `refs/notes/<reference>`, replacing any.
@@ -57,12 +75,11 @@ mod tests {
         (tmp, run)
     }
 
-    fn receipt(commit: &str) -> Value {
+    fn receipt() -> Value {
         json!({
-            "seal_id": "sel_1", "asks": [{"ask_id": "ask_1", "title": "health endpoint"}],
+            "seal_id": "sel_1", "basis": {"unit": "session:s1"},
             "eval": {"eval_id": "evl_1", "report": {"faults": 0, "cannot_settle": 0, "declared": 0,
                      "against_decisions": 0}},
-            "subject": {"kind": "git_commit", "ref": commit},
             "disposition": "accepted",
             "authority": {"kind": "human", "id": "local-user"},
             "time": "2026-10-25T11:32:04Z",
@@ -75,19 +92,20 @@ mod tests {
         git(&["init", "-q"]);
         std::fs::write(tmp.path().join("a.rs"), "one\n").unwrap();
         git(&["add", "-A"]);
-        git(&["commit", "-q", "-m", "base"]);
-        std::fs::write(tmp.path().join("a.rs"), "one\ntwo\nthree\n").unwrap();
-        git(&["commit", "-q", "-am", "work"]);
+        git(&["commit", "-q", "-m", "work"]);
         let head = git(&["rev-parse", "HEAD"]);
+        let name = tmp.path().file_name().unwrap().to_string_lossy().into_owned();
+        let at = |commit: &str| Committed { root: tmp.path().into(), commit: commit.into() };
+        let seal = |at: Option<&Committed>| seal(at, &receipt(), "health endpoint", Some("codex"));
 
-        let written = json!({"commit": head, "failed": null});
-        assert_eq!(seal(tmp.path(), &receipt(&head), Some("codex")), written);
+        let written = json!({"commit": head, "repo": name, "failed": null});
+        assert_eq!(seal(Some(&at(&head))), written);
         assert_eq!(git(&["rev-parse", "HEAD"]), head, "the commit is unchanged");
         assert_eq!(git(&["status", "--porcelain"]), "", "nothing in the work tree");
         let note = git(&["notes", "--ref", "ringframe", "show", &head]);
         for said in [
             "RingFrame Seal sel_1",
-            "Ask: health endpoint",
+            "Work: health endpoint",
             "Eval: nothing found, read by codex",
             "Decision: accepted",
             "By: local-user",
@@ -95,19 +113,9 @@ mod tests {
         ] {
             assert!(note.contains(said), "{said} in {note}");
         }
-        // With nothing committed to note, nothing is written.
-        let (other, git) = repo();
-        git(&["init", "-q"]);
-        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
-        let head = git(&["rev-parse", "HEAD"]);
-        let mut dirty = receipt(&head);
-        dirty["subject"] = json!({"kind": "worktree", "ref": "/p"});
-        assert_eq!(seal(other.path(), &dirty, None), json!({"commit": null, "failed": null}));
-        assert_eq!(git(&["notes", "--ref", "ringframe", "list"]), "");
-        // Git's own reason, when it would not write it.
-        let gone = receipt("no-such-commit");
-        assert!(
-            seal(other.path(), &gone, None)["failed"].as_str().is_some_and(|why| !why.is_empty())
-        );
+        // In no commit, or refused by Git: said, with why.
+        let failed = |v: Value| v["failed"].as_str().is_some_and(|why| !why.is_empty());
+        assert!(failed(seal(None)));
+        assert!(failed(seal(Some(&at("no-such-commit")))));
     }
 }

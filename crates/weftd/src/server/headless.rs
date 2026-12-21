@@ -2095,6 +2095,49 @@ echo "headless ends" >> log
         }
     }
 
+    /// Asked for with a Seal, on the commit its dialog named; the next Seal's
+    /// is asked for again.
+    #[test]
+    fn a_seals_git_note_goes_on_the_commit_that_holds_the_work() {
+        crate::ringframe::tests::fixture_home();
+        let mut b = Bench::new(true);
+        b.git();
+        let unit = b.asked_and_made();
+        let git = |b: &Bench, args: &[&str]| {
+            let who = ["-c", "user.name=p", "-c", "user.email=p@x"];
+            let mut git = std::process::Command::new("git");
+            let out = git.current_dir(&b.root).args(who).args(args).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let seal = |b: &mut Bench, eval: &str, git_note| {
+            let draft = Some(weft_core::ask::Draft { git_note, ..Default::default() });
+            let (act, eval) = ("seal".into(), Some(eval.to_string()));
+            b.call(Call::Act { act, unit: None, text: None, eval, draft }).unwrap()["note"].clone()
+        };
+        let first = b.eval(&unit, "q1").unwrap();
+        b.readers_answer();
+        let nowhere = json!({"commit": null, "repo": null});
+        assert_eq!(b.read("questions", &first).unwrap()["git"], nowhere, "it is not committed");
+        git(&b, &["add", "made.txt"]);
+        git(&b, &["commit", "-qm", "made"]);
+        let head = git(&b, &["rev-parse", "HEAD"]);
+        let repo = b.root.file_name().unwrap().to_string_lossy().into_owned();
+        let place = json!({"commit": head, "repo": repo});
+        assert_eq!(b.read("questions", &first).unwrap()["git"], place);
+        assert_eq!(
+            seal(&mut b, &first, true),
+            json!({"commit": head, "repo": repo, "failed": null})
+        );
+        let kept = git(&b, &["notes", "--ref", "ringframe", "show", &head]);
+        assert!(kept.contains("Decision: accepted") && kept.contains("Work: "), "{kept}");
+
+        b.edit();
+        let second = b.eval(&unit, "q2").unwrap();
+        b.line(|l| l["is"] == "reading");
+        b.readers_answer();
+        assert_eq!(seal(&mut b, &second, false), Value::Null);
+    }
+
     #[test]
     fn history_lists_each_eval_with_its_decision_and_reads_a_session_no_pane_holds() {
         crate::ringframe::tests::fixture_home();

@@ -397,7 +397,7 @@ pub fn eval_record(ws: &Workspace, eval_id: &str) -> Result<Option<Value>, Error
 
 // ---- Reviews of a session or a team's item ------------------------------------------
 
-pub use crate::unit::{Kind, OwnFile, RanCheck, Said, Start, StartFile, Unit, tree};
+pub use crate::unit::{Committed, Kind, OwnFile, RanCheck, Said, Start, StartFile, Unit, tree};
 
 pub use crate::review::Request;
 
@@ -473,6 +473,13 @@ pub fn review_cancel(
     reason: &str,
 ) -> Result<(), Error> {
     Ok(review::cancel(ws, eval_id, revision, reason, &person(&[]))?)
+}
+
+/// The commit that holds the files of this review as it read them, for a Git
+/// note; none while they are not all committed.
+pub fn review_commit(ws: &Workspace, eval_id: &str) -> Result<Option<Committed>, Error> {
+    let brief = evaluate::load_brief(ws, eval_id)?;
+    Ok(crate::unit::committed(ws, &brief["unit"]))
 }
 
 pub struct ReviewSeal<'a> {

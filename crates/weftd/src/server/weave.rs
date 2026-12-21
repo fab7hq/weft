@@ -6867,8 +6867,8 @@ mod tests {
 
     /// Weft stopping while the team runs loses nothing that waits: a wake
     /// that fired and was not yet read by the lead, a step that waits for the
-    /// person's Send, a wake still to come and a coach's round still due all
-    /// go on once it runs again, and no id is given twice.
+    /// person's Send, a wake still to come and a coach's round they asked for
+    /// all go on once it runs again, and no id is given twice.
     #[test]
     fn what_waits_when_weft_stops_goes_on_once_the_team_runs_again() {
         let later = crate::turns::now_millis() + 3_600_000;
@@ -6882,7 +6882,7 @@ mod tests {
                         "text": "Deploy it.", "why": "needs_me", "at": 5, "read": false,
                         "build": null}],
             "wakes": [{"item": "ask_1", "at": later, "text": "Look again."}],
-            "coach": {"due": false, "at": 9, "reads_from": 0, "changes": [], "issues": []}});
+            "coach": {"due": true, "at": 9, "reads_from": 0, "changes": [], "issues": []}});
         let mut d = Daemon::start();
         // Each step to the helper waits for the person's Send.
         let helper =
@@ -6901,7 +6901,7 @@ mod tests {
         assert_eq!(state["staged"][0]["id"], "demo/st-4", "{state}");
         assert_eq!(state["staged"][0]["text"], "Deploy it.");
         assert_eq!(state["wakes"][0]["text"], "Look again.");
-        assert_eq!(state["coach"]["due"], false, "the round still due");
+        assert_eq!(state["coach"]["due"], true, "the round the person asked for");
         assert_eq!(state["unread"][0]["text"], "Check the deploy.", "{state}");
         let mail = d.root.join(".fab7/weft/weave/demo/mail.jsonl");
         read_when(&mail, |t| t.contains("Check the deploy.") && t.contains("\"queued\""));

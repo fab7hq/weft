@@ -215,6 +215,11 @@ pub fn eval_questions(project: &Path, eval_id: &str) -> Result<Vec<Value>, Error
     api::eval_questions(&workspace(project)?, eval_id).map_err(refused)
 }
 
+/// The commit that holds what this Eval read, for a Seal's Git note.
+pub fn review_commit(project: &Path, eval_id: &str) -> Result<Option<api::Committed>, Error> {
+    api::review_commit(&workspace(project)?, eval_id).map_err(refused)
+}
+
 /// One ready task of an open Eval for a judge in `harness`, of `role` when
 /// given, that reads nothing the judge's session has `read`; or that none is
 /// ready, or that the Eval has settled.

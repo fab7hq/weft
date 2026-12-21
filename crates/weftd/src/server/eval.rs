@@ -257,6 +257,33 @@ impl Session {
         Answer::Later
     }
 
+    /// The questions an Eval left for its Seal, which Eval it is, and the
+    /// commit a Git note of that Seal would go on. `unit` is the Eval, or an
+    /// Ask of the work it judged; work with no Eval to seal has none.
+    pub(super) fn questions(&mut self, call: (u64, u64), at: usize, unit: &str) -> Answer {
+        let (units, record) = (self.projects[at].ledger.units(), self.projects[at].ledger.record());
+        let work = weft_core::work::work(&units, &record);
+        let Some(eval) = work.eval_to_seal(unit).map(str::to_string) else {
+            let git = crate::export::place(None);
+            return Answer::Ok(serde_json::json!({"questions": [], "eval": null, "git": git}));
+        };
+        let (root, tx) = (self.projects[at].root.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let answer = match crate::ringframe::eval_questions(&root, &eval) {
+                Ok(questions) => {
+                    let work = crate::ringframe::review_commit(&root, &eval).ok().flatten();
+                    let git = crate::export::place(work.as_ref());
+                    let said =
+                        serde_json::json!({"questions": questions, "eval": eval, "git": git});
+                    Answer::Ok(said)
+                }
+                Err(e) => ringframe_error(e),
+            };
+            let _ = tx.send(Wake::Answer { client: call.0, call_id: call.1, answer });
+        });
+        Answer::Later
+    }
+
     /// The person's decision on an Eval, at the revision it read: accepted
     /// unless they picked another. RingFrame records it; nothing is sent.
     pub(super) fn seal(
@@ -278,6 +305,7 @@ impl Session {
         let reason = draft.and_then(|d| d.reason.clone());
         let answers = draft.and_then(|d| d.answers.clone());
         let git_note = draft.is_some_and(|d| d.git_note);
+        let title = self.unit_title(at, &of.unit);
         let (root, tx) = (self.projects[at].root.clone(), self.tx.clone());
         let on = weft_proto::JobOn {
             work: Some(of.unit.clone()),
@@ -301,7 +329,8 @@ impl Session {
                     // The Seal stands whether or not its note is written.
                     let note = git_note.then(|| {
                         job.now(1);
-                        crate::export::seal(&root, &receipt, e.judged_by.as_deref())
+                        let work = crate::ringframe::review_commit(&root, &e.id).ok().flatten();
+                        crate::export::seal(work.as_ref(), &receipt, &title, e.judged_by.as_deref())
                     });
                     job.end(Ok(()));
                     Answer::Ok(serde_json::json!({"receipt": receipt, "note": note}))

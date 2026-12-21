@@ -269,3 +269,37 @@ fn a_units_status_names_its_open_and_its_last_completed_review() {
         assert!(try_review(ws, &unit, "again").is_ok());
     });
 }
+
+/// A Git note goes on the commit that holds what was read, and on no other.
+#[test]
+fn a_review_names_the_commit_its_files_are_in_only_as_it_read_them() {
+    eval_bench(|ws| {
+        let at = |id: &str| crate::api::review_commit(ws, id).unwrap();
+        let mut unit = asked(ws, "s1", "Add log.txt, please.");
+        std::fs::write(ws.root.join("log.txt"), "a first line\n").unwrap();
+        unit.files.push(own("log.txt"));
+        let id = review(ws, &unit);
+        assert_eq!(at(&id), None, "nothing is committed");
+
+        let work = commit(&ws.root, &[], "the work");
+        assert_eq!(at(&id).map(|c| c.commit), Some(work.clone()));
+        commit(&ws.root, &[("other.txt", Some("someone else's\n"))], "not this work");
+        let found = at(&id).unwrap();
+        assert_eq!((found.commit, found.root), (work, ws.root.clone()));
+
+        std::fs::write(ws.root.join("log.txt"), "a second line\n").unwrap();
+        assert!(at(&id).is_some(), "what is sealed is still in that commit");
+        commit(&ws.root, &[], "moved on");
+        assert_eq!(at(&id), None, "HEAD holds another text");
+    });
+}
+
+#[test]
+fn a_review_of_words_alone_is_in_no_commit() {
+    eval_bench(|ws| {
+        let mut unit = asked(ws, "s1", "What does it do?");
+        unit.replies = vec![crate::testing::reply("It counts.")];
+        let id = review(ws, &unit);
+        assert_eq!(crate::api::review_commit(ws, &id).unwrap(), None);
+    });
+}

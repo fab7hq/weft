@@ -494,7 +494,8 @@ fn an_item_is_reviewed_by_what_it_is_for_and_a_decision_is_of_one_result() {
     let (act, text) = ("seal".into(), Some("rejected".into()));
     let draft = Some(weft_core::ask::Draft { git_note: true, ..Default::default() });
     let sealed = d.call(Call::Act { act, unit: None, text, eval: Some(eval), draft }).unwrap();
-    assert_eq!(sealed["note"], json!({"commit": null, "failed": null}), "nothing is committed");
+    assert_eq!(sealed["note"]["commit"], Value::Null, "nothing is committed");
+    assert!(sealed["note"]["failed"].is_string(), "{sealed}");
     d.wait_for("it is recorded", |d| d.ledger().iter().any(|e| e["type"] == "seal.created"));
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(d.item().1["state"], "done", "a decision closes nothing and asks for nothing");

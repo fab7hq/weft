@@ -237,6 +237,42 @@ pub(crate) fn changed_since(ws: &Workspace, unit: &Value) -> Vec<String> {
         .collect()
 }
 
+/// A commit, and the repository it is in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Committed {
+    pub root: PathBuf,
+    pub commit: String,
+}
+
+/// The last commit of the unit's own changes, when its repository's HEAD
+/// holds every one of its files as the Eval read it. None while any of them
+/// is not committed, when they are in several repositories, or when nothing
+/// changed.
+pub(crate) fn committed(ws: &Workspace, unit: &Value) -> Option<Committed> {
+    let files = array_of(unit, "files").iter().filter(|f| f["status"] != "unchanged");
+    let mut root: Option<PathBuf> = None;
+    let mut paths = Vec::new();
+    for file in files {
+        let full = ws.root.join(str_of(file, "path"));
+        let folder = full.ancestors().skip(1).find(|d| d.is_dir())?.canonicalize().ok()?;
+        let repo = evidence::git_root(&folder)?;
+        if root.get_or_insert_with(|| repo.clone()) != &repo {
+            return None;
+        }
+        let name = normal(&full).strip_prefix(&repo).ok()?.to_string_lossy().to_string();
+        let held = evidence::blob_bytes(&repo, &[format!("HEAD:{name}")]).pop().flatten();
+        if json!(held.as_deref().map(digest::sha256_bytes)) != file["sha256"] {
+            return None;
+        }
+        paths.push(name);
+    }
+    let root = root?;
+    let mut args = vec!["log", "-1", "--format=%H", "HEAD", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    let commit = git(&root, &args).ok()?.trim().to_string();
+    (!commit.is_empty()).then_some(Committed { root, commit })
+}
+
 fn said(all: &[Said]) -> Vec<Value> {
     all.iter().map(Said::to_json).collect()
 }
