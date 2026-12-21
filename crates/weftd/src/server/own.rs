@@ -337,9 +337,18 @@ impl Session {
             let (child, unit) = read.unwrap_or_default();
             let review = unit.map(|unit| crate::ringframe::review_status(&root, &unit));
             let answer = match review.transpose() {
-                Ok(review) => Answer::Ok(json!({
-                    "unit": id, "agent": agent, "works": works || child, "review": review,
-                })),
+                Ok(mut review) => {
+                    if let Some(review) = &mut review {
+                        let skip = crate::ringframe::skippable(&root, review);
+                        review["skip"] = json!(skip);
+                        // Said before the answer, so a line taken from it is known.
+                        let lines = skip.into_iter().filter_map(|f| f.fix).collect();
+                        let _ = tx.send(super::Wake::SkipOffered { project: at, lines });
+                    }
+                    Answer::Ok(json!({
+                        "unit": id, "agent": agent, "works": works || child, "review": review,
+                    }))
+                }
                 Err(e) => super::ringframe_error(e),
             };
             let _ = tx.send(super::Wake::Answer { client, call_id, answer });

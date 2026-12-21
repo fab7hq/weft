@@ -205,6 +205,12 @@ pub fn read_check(ws: &Workspace) -> Vec<Finding> {
     crate::read_check::check(ws)
 }
 
+/// The same, of the `changed` files of one piece of work alone, and only what
+/// a line can keep out.
+pub fn read_check_changed(ws: &Workspace, changed: &[String]) -> Vec<Finding> {
+    crate::read_check::check_changed(ws, changed)
+}
+
 /// Add a finding's line to its file at the project's root, once.
 pub fn apply_fix(ws: &Workspace, fix: &Fix) -> Result<(), Error> {
     Ok(crate::read_check::apply(ws, fix)?)

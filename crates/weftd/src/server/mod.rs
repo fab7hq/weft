@@ -487,6 +487,11 @@ enum Wake {
         checked: Vec<weft_core::skip::Finding>,
         call: Option<(u64, u64)>,
     },
+    /// The lines an Eval just looked at offered for its own files.
+    SkipOffered {
+        project: usize,
+        lines: Vec<weft_core::skip::Fix>,
+    },
     /// RingFrame was asked again to set a project up, and this is what it
     /// still needs, if anything, and why an Ask could not finish there.
     Workspace {
@@ -1108,6 +1113,7 @@ impl Session {
                 Wake::SkipChecked { project, check, checked, call } => {
                     self.skip_checked(project, check, checked, call)
                 }
+                Wake::SkipOffered { project, lines } => self.projects[project].skip.offered = lines,
                 Wake::Answer { client, call_id, answer } => {
                     self.clients.send_to(client, &answer.line(call_id))
                 }

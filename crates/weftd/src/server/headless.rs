@@ -1297,7 +1297,9 @@ while read -r line; do
     *stay*) ;;
     *edit*) echo "$id" > prompt
       echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"run","rawInput":{"command":"edit"}}}}'
-      sleep 0.1; echo "made by the edit tool $id" > proj/made.txt; sleep 0.1
+      sleep 0.1; echo "made by the edit tool $id" > proj/made.txt
+      case "$line" in *data*) mkdir -p proj/out; for i in $(seq 40); do
+        yes "a line of output" | head -c 40000 > "proj/out/$i.log"; done ;; esac; sleep 0.1
       echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}}}'
       echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
     *delegate*)
@@ -2219,6 +2221,29 @@ echo "headless ends" >> log
         assert_eq!(read["review"]["files"][0]["status"], json!("added"));
         assert_eq!(read["review"]["files"].as_array().unwrap().len(), 1);
         assert_eq!(read["review"]["unattributed"], json!([]));
+    }
+
+    #[test]
+    fn an_eval_offers_the_line_that_skips_the_sessions_own_data() {
+        let mut b = Bench::new(true);
+        b.git();
+        b.start(None);
+        b.until("headless", Some(false));
+        b.edit();
+        assert_eq!(b.review()["review"]["skip"], json!([]));
+
+        // Made since the project was last checked.
+        b.say("edit data");
+        b.until("headless", Some(true));
+        b.until("headless", Some(false));
+        let review = b.review()["review"].clone();
+        assert_eq!(review["to_read"]["files"], json!(41));
+        assert_eq!(review["skip"][0]["files"], json!(40), "{review}");
+        let line = Call::SkipAdd { file: ".gitignore".into(), line: "/out/".into() };
+        assert_eq!(review["skip"][0]["fix"], json!({"file": ".gitignore", "line": "/out/"}));
+        b.call(line).unwrap();
+        let review = b.review()["review"].clone();
+        assert_eq!((&review["to_read"]["files"], &review["skip"]), (&json!(1), &json!([])));
     }
 
     #[test]

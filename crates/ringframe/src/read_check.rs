@@ -128,15 +128,22 @@ const WRITTEN: &[&str] = &[
 /// be read.
 pub fn check(ws: &Workspace) -> Vec<Finding> {
     let Some(project) = Project::read(&ws.root) else { return Vec::new() };
-    let mut found = project.findings(&project.units());
-    // A file inside a folder already found is said with its folder.
-    let folders: Vec<String> =
-        found.iter().filter(|f| f.path.ends_with('/')).map(|f| f.path.clone()).collect();
-    found.retain(|f| f.path.ends_with('/') || !folders.iter().any(|d| under(&f.path, d)));
-    found.sort_by(|a, b| {
-        (std::cmp::Reverse(a.bytes), &a.path).cmp(&(std::cmp::Reverse(b.bytes), &b.path))
-    });
+    let mut found = project.outermost(|_| true);
     found.extend(sub_repos(&ws.root, &project));
+    found
+}
+
+/// The findings a line can keep out among the `changed` files of one piece of
+/// work: measured on those files alone, while a line is still judged on all it
+/// would reach.
+pub fn check_changed(ws: &Workspace, changed: &[String]) -> Vec<Finding> {
+    if changed.is_empty() {
+        return Vec::new();
+    }
+    let Some(project) = Project::read(&ws.root) else { return Vec::new() };
+    let changed: BTreeSet<&str> = changed.iter().map(String::as_str).collect();
+    let mut found = project.outermost(|f| changed.contains(f.path.as_str()));
+    found.retain(|f| f.fix.is_some());
     found
 }
 
@@ -471,12 +478,25 @@ impl Project {
         units
     }
 
-    /// The units over the bar.
-    fn findings(&self, units: &[Unit]) -> Vec<Finding> {
+    /// What the files `counted` holds make a finding of, the largest first. A
+    /// file inside a folder already found is said with its folder.
+    fn outermost(&self, counted: impl Fn(&File) -> bool) -> Vec<Finding> {
+        let mut found = self.findings(&self.units(), counted);
+        let folders: Vec<String> =
+            found.iter().filter(|f| f.path.ends_with('/')).map(|f| f.path.clone()).collect();
+        found.retain(|f| f.path.ends_with('/') || !folders.iter().any(|d| under(&f.path, d)));
+        found.sort_by(|a, b| {
+            (std::cmp::Reverse(a.bytes), &a.path).cmp(&(std::cmp::Reverse(b.bytes), &b.path))
+        });
+        found
+    }
+
+    /// The units over the bar, measured on the files `counted` holds.
+    fn findings(&self, units: &[Unit], counted: impl Fn(&File) -> bool) -> Vec<Finding> {
         let limit = PATCH_LIMIT as u64;
         // Per folder and file: its files, its cost, and its kinds of files.
         let mut per: HashMap<&str, (usize, u64, BTreeMap<String, usize>)> = HashMap::new();
-        for f in self.files.iter().filter(|f| !f.skipped) {
+        for f in self.files.iter().filter(|f| !f.skipped && counted(f)) {
             let cost = f.cost();
             for at in folders_of(&f.path).chain([f.path.as_str()]) {
                 let e = per.entry(at).or_default();
@@ -812,6 +832,28 @@ mod tests {
         apply(&ws, &fix).unwrap();
         assert!(git(r.path(), &["check-ignore", "runs/a/0.log"]).is_ok());
         assert_eq!(check(&ws), [], "ignored, it is not said again");
+    }
+
+    #[test]
+    fn a_change_is_given_lines_for_its_own_files_alone() {
+        let r = repo();
+        let ws = ws_for(r.path());
+        let mut files = many("old/", "json", 40, OVER);
+        files.push(("src/lib.rs".into(), text(PATCH_LIMIT + 1024)));
+        commit_all(r.path(), &files);
+        write_all(r.path(), &many("runs/", "log", 40, OVER));
+        assert_eq!(kinds(&check(&ws)).len(), 3);
+
+        let runs = |n: usize| (0..n).map(|i| format!("runs/{i}.log")).collect::<Vec<_>>();
+        let mut changed = runs(35);
+        changed.push("src/lib.rs".into());
+        let found = check_changed(&ws, &changed);
+        assert_eq!(lines(&found), [(".gitignore", "/runs/")], "source has no line to offer");
+        assert_eq!(found[0].files, 35, "the change's own");
+        assert_eq!(check_changed(&ws, &runs(2)), [], "read whole, it needs no line");
+        assert_eq!(check_changed(&ws, &[]), []);
+        apply(&ws, found[0].fix.as_ref().unwrap()).unwrap();
+        assert_eq!(check_changed(&ws, &changed), []);
     }
 
     #[test]

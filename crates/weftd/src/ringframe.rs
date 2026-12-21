@@ -191,7 +191,25 @@ pub fn decisions(project: &Path) -> Result<weft_core::decisions::Decisions, Erro
 /// to skip. Nothing is written; nothing found outside Git.
 pub fn read_check(project: &Path) -> Vec<weft_core::skip::Finding> {
     let Ok(ws) = workspace(project) else { return Vec::new() };
-    let finding = |f: api::Finding| weft_core::skip::Finding {
+    api::read_check(&ws).into_iter().map(finding).collect()
+}
+
+/// What an Eval that would read `review` could be told to skip, each with its
+/// line. Only the project's own files: a line goes in no other repository.
+pub fn skippable(project: &Path, review: &Value) -> Vec<weft_core::skip::Finding> {
+    let Ok(ws) = workspace(project) else { return Vec::new() };
+    let changed: Vec<String> = review["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["repo"] == "." && f["status"] != "unchanged")
+        .filter_map(|f| f["path"].as_str().map(str::to_string))
+        .collect();
+    api::read_check_changed(&ws, &changed).into_iter().map(finding).collect()
+}
+
+fn finding(f: api::Finding) -> weft_core::skip::Finding {
+    weft_core::skip::Finding {
         kind: f.kind.to_string(),
         path: f.path,
         files: f.files,
@@ -199,8 +217,7 @@ pub fn read_check(project: &Path) -> Vec<weft_core::skip::Finding> {
         commits: 0,
         kinds_of_files: f.kinds_of_files,
         fix: f.fix.map(|x| weft_core::skip::Fix { file: x.file, line: x.line }),
-    };
-    api::read_check(&ws).into_iter().map(finding).collect()
+    }
 }
 
 /// Write a finding's line into its file at the project's root, once.

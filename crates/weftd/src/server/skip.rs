@@ -18,6 +18,8 @@ pub(super) struct Skip {
     kept: u64,
     /// How many checks run now.
     running: usize,
+    /// The lines the last Eval looked at offered for its own files.
+    pub(super) offered: Vec<Fix>,
 }
 
 impl Skip {
@@ -26,9 +28,10 @@ impl Skip {
         self.findings.iter().filter(|f| f.in_settings()).cloned().collect()
     }
 
-    /// Whether the latest check of the project proposed this line.
+    /// Whether the latest check of the project, or of an Eval's own files,
+    /// proposed this line.
     fn proposes(&self, fix: &Fix) -> bool {
-        self.findings.iter().any(|f| f.fix.as_ref() == Some(fix))
+        self.findings.iter().any(|f| f.fix.as_ref() == Some(fix)) || self.offered.contains(fix)
     }
 
     /// A check begun now: its number.
