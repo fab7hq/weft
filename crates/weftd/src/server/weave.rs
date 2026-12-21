@@ -3297,13 +3297,14 @@ impl Session {
         for s in running.items[item].steps.iter_mut().filter(|s| s.pane == pane) {
             s.pane = new;
         }
-        keep(&p.root, running);
         if let Some((id, _)) = unsent.as_ref().filter(|_| unsure) {
             p.due.retain(|d| !d.is(id));
             let why = "its agent exited before saying it received it";
+            // Kept with its new pane, in one write.
             self.weave_step_received(at, id, Err(why.into()));
             return;
         }
+        keep(&p.root, running);
         if let Some((id, (payload, how))) = unsent.filter(|_| new != pane) {
             self.projects[at].starting.retain(|s| !s.is(&id));
             let mut send = typed_into(new, "", "");
