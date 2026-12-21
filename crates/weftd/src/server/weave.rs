@@ -4041,13 +4041,14 @@ fn not_the_coach() -> Answer {
     Answer::No("not_the_coach", "only the team's coach, in the pane Weft started it in, may".into())
 }
 
-/// The coach as the team kept it.
+/// The coach as the team kept it. A round due is kept when the person asked
+/// for it: what went wrong is counted again for one of the coach's own.
 fn kept_coach(root: &Path, name: &str) -> Coach {
     let c = &kept_state(root, name)["coach"];
     let list = |k: &str| c[k].as_array().cloned().unwrap_or_default();
     let ms = |k: &str| c[k].as_i64().unwrap_or(0);
     Coach {
-        due: c["due"].as_bool(),
+        due: c["due"].as_bool().filter(|persons| *persons),
         at: ms("at"),
         reads_from: ms("reads_from"),
         changes: list("changes"),
@@ -5464,6 +5465,7 @@ mod tests {
     mod headless;
     mod replay;
     mod settings;
+    mod upgrade;
 
     /// The item of this id, or the one a step of this id is in.
     fn item_in(state: &serde_json::Value, id: impl AsRef<str>) -> serde_json::Value {
@@ -10818,10 +10820,6 @@ mod tests {
         std::fs::read_to_string(path).unwrap()
     }
 
-    /// The person's Coach starts a round at the lead's idle; the coach reads
-    /// what went wrong, and its change waits for Save, which commits it;
-    /// Undo puts the team back. A change to the person's settings is put
-    /// back and refused, and the second in a row goes on the bell.
     /// A home repo that ignores `.fab7/` still keeps its teams: the coach's
     /// change, a new file among them, is taken, put back, and saved.
     #[test]
@@ -10847,6 +10845,10 @@ mod tests {
         assert!(files.contains(".fab7/weaves/demo/notes.md"), "{files}");
     }
 
+    /// The person's Coach starts a round at the lead's idle; the coach reads
+    /// what went wrong, and its change waits for Save, which commits it;
+    /// Undo puts the team back. A change to the person's settings is put
+    /// back and refused, and the second in a row goes on the bell.
     #[test]
     fn the_persons_coach_round_waits_for_the_leads_idle_and_its_change_for_save() {
         let mut d = coached(TEAM_MD);
@@ -11224,9 +11226,6 @@ mod tests {
         assert!(d.state()["coach"]["pane"].is_null(), "{}", d.state()["coach"]);
     }
 
-    /// Two Undos in a row of the coach's changes turn `auto_coach` off, with
-    /// one card on the bell. The person's own round waits for Save, even
-    /// with `auto_coach` on.
     /// The coach's own changes: one an hour, six a day.
     #[test]
     fn the_coach_changes_once_an_hour_and_six_times_a_day() {
@@ -11242,6 +11241,8 @@ mod tests {
         assert!(super::coach_may_change(&older, now), "the sixth was over a day ago");
     }
 
+    /// Two Undos in a row of the coach's changes turn `auto_coach` off, with
+    /// one card on the bell.
     #[test]
     fn two_undos_in_a_row_turn_auto_coach_off_with_one_card() {
         let team_md =
