@@ -368,8 +368,6 @@ pub const WORDS: &[(&str, &str)] = &[
     ("session.asks_this", "asks: {question}"),
     ("session.starting", "starting"),
     ("session.terminal", "in its terminal"),
-    ("session.running", "running"),
-    ("session.idle", "idle"),
     ("session.unknown", "unknown"),
     ("session.heard", "Last heard from at {at}"),
     ("session.heard_what", "What happened since is not shown yet. Your draft stays here."),

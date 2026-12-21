@@ -210,8 +210,8 @@ impl Session {
                 _ => said(Mark::Idle, "session.terminal"),
             },
             Runs::Headless => match self.turn {
-                Some(true) => said(Mark::Works, "session.running"),
-                Some(false) => said(Mark::Idle, "session.idle"),
+                Some(true) => said(Mark::Works, "turn.working"),
+                Some(false) => said(Mark::Idle, "turn.ready"),
                 None => said(Mark::Unknown, "session.unknown"),
             },
         };
@@ -248,14 +248,14 @@ mod tests {
         let held = Session { inbox: vec![message], ..headless.clone() };
         let asking = Session { asks: vec![ask], turn: Some(true), ..held.clone() };
         for (s, mark, said) in [
-            (headless.clone(), Mark::Idle, "idle"),
-            (with(|s| s.turn = Some(true)), Mark::Works, "running"),
+            (headless.clone(), Mark::Idle, "ready"),
+            (with(|s| s.turn = Some(true)), Mark::Works, "working"),
             (with(|s| s.turn = None), Mark::Unknown, "unknown"),
             (with(|s| s.runs = Runs::Untrusted), Mark::Needs, "asks about the folder"),
             (with(|s| s.signed_out = true), Mark::Needs, "signed out"),
             (with(|s| s.hooks_to_review = 2), Mark::Needs, "hooks to review"),
             (with(|s| s.servers_to_review = 1), Mark::Needs, "MCP servers to review"),
-            (with(|s| (s.hooks_to_review, s.turn) = (2, Some(true))), Mark::Works, "running"),
+            (with(|s| (s.hooks_to_review, s.turn) = (2, Some(true))), Mark::Works, "working"),
             (with(|s| s.runs = Runs::Terminal), Mark::Idle, "in its terminal"),
             (with(|s| s.runs = Runs::Ended), Mark::Ended, "ended"),
             (with(|s| (s.runs, s.stopped) = (Runs::Ended, Some(1))), Mark::Ended, "stopped"),

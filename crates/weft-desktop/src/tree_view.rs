@@ -540,7 +540,7 @@ pub fn shape(mark: Mark) -> (&'static str, &'static str) {
     match mark {
         Mark::Works => ("●", palette::TEAL),
         Mark::Needs => ("■", palette::AMBER),
-        Mark::Idle => ("○", palette::DIM),
+        Mark::Idle => ("○", palette::TEAL),
         Mark::Ended => ("□", palette::DIM),
         Mark::Unknown => ("?", palette::DIM),
     }
