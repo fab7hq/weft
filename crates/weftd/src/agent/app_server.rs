@@ -182,11 +182,15 @@ impl AppServer {
     fn told(&mut self, method: &str, params: &Value) -> Option<Event> {
         let child = self.child(params);
         match method {
-            "turn/started" if child.is_none() => {
+            // A subagent is a thread of its own, and works by its turns.
+            "turn/started" | "turn/completed" if child.is_some() => {
+                child.map(|id| Event::Child { id, works: method == "turn/started" })
+            }
+            "turn/started" => {
                 self.turn = Some(text(&params["turn"]["id"]));
                 None
             }
-            "turn/completed" if child.is_none() => {
+            "turn/completed" => {
                 self.turn = None;
                 Some(Event::Ended(match params["turn"]["status"].as_str() {
                     Some("interrupted") => End::Cancelled,

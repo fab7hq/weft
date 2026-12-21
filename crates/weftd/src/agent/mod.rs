@@ -78,6 +78,12 @@ pub enum Event {
     Refused(String),
     /// The harness is gone, and the last it said of an error.
     Gone(String),
+    /// A subagent began its work, or ended it: it may go on after the turn
+    /// that started it.
+    Child {
+        id: String,
+        works: bool,
+    },
 }
 
 /// What a session runs on and what it can change to, all in the harness's own

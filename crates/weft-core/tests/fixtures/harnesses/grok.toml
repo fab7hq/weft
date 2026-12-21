@@ -30,6 +30,7 @@ signed_in = "/_meta/defaultAuthMethodId"   # in its first answer: null when nobo
 review = "/review"
 child = "/toolCall/_meta/x.ai~1requestingSessionId"
 queue = { method = "_x.ai/queue/changed", waiting = "entries", running = "runningText" }
+subagents = { method = "_x.ai/session_notification", began = "subagent_spawned", ended = "subagent_finished", id = "subagent_id" }
 
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = "trusted_folders.toml"

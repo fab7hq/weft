@@ -222,6 +222,16 @@ impl Protocol for StreamJson {
                 }
             }
             "result" => events.extend(self.ended(message)),
+            // A subagent's work, by the call that started it, as its words are.
+            "system"
+                if message["subtype"] == "task_started"
+                    && message["task_type"] == "local_agent" =>
+            {
+                events.push(Event::Child { id: text(&message["tool_use_id"]), works: true });
+            }
+            "system" if message["subtype"] == "task_notification" => {
+                events.push(Event::Child { id: text(&message["tool_use_id"]), works: false });
+            }
             _ => {}
         }
         Heard { events, send }

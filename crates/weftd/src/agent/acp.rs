@@ -206,6 +206,16 @@ impl Acp {
         }
         Heard { events, send: Vec::new() }
     }
+
+    /// A subagent began its work or ended it, as the harness says beside the
+    /// protocol.
+    fn subagent(&self, message: &Value) -> Option<Event> {
+        let how = self.how.subagents.as_ref().filter(|s| message["method"] == *s.method)?;
+        let update = &message["params"]["update"];
+        let kind = update["sessionUpdate"].as_str()?;
+        let works = (kind == how.began).then_some(true).or((kind == how.ended).then_some(false))?;
+        Some(Event::Child { id: text(&update[&how.id]), works })
+    }
 }
 
 fn update(update: &Value, child: Option<String>) -> Option<Event> {
@@ -312,7 +322,11 @@ impl Protocol for Acp {
                     _ => update(&params["update"], child).into(),
                 }
             }
-            (Some(_), None) => self.arrived(message),
+            (Some(_), None) => {
+                let mut heard = self.arrived(message);
+                heard.events.extend(self.subagent(message));
+                heard
+            }
             (None, _) => self.answered(message),
         }
     }

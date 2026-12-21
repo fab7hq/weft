@@ -122,6 +122,8 @@ fn told(events: &[Event]) -> Vec<String> {
             Event::SignedOut => "signed out".into(),
             Event::HooksToReview(n) => format!("{n} hooks to review"),
             Event::Gone(_) => "gone".into(),
+            Event::Child { works: true, .. } => "child works".into(),
+            Event::Child { works: false, .. } => "child rests".into(),
         };
         talking = matches!(e, Event::Words { .. });
         told.push(line);
@@ -264,6 +266,38 @@ fn what_a_subagent_does_is_told_apart_and_its_request_says_so() {
         assert!(count(&told, "child runs") >= 1, "{harness}: {told:#?}");
         assert!(told.iter().any(|t| t.contains("says: LEAD HEARD")), "{harness}: {told:#?}");
     }
+}
+
+/// Every event of what the harness said in a recording.
+fn heard(harness: &str, op: &str) -> Vec<Event> {
+    let mut p = speaking(harness, PathBuf::new());
+    recording(harness, op).iter().flat_map(|l| p.hear(&l["v"]).events).collect()
+}
+
+#[test]
+fn a_subagent_is_at_work_from_its_start_to_its_end() {
+    for harness in ["claude-code", "codex", "grok"] {
+        let told = told(&heard(harness, "subagent"));
+        let at = |line: &str| told.iter().position(|t| t == line);
+        let (works, rests) = (at("child works"), at("child rests"));
+        assert!(works.is_some() && works < rests, "{harness}: {told:#?}");
+        assert_eq!((count(&told, "child works"), count(&told, "child rests")), (1, 1), "{harness}");
+    }
+    // Claude Code ends the lead's turn while its subagent still works.
+    let claude = told(&heard("claude-code", "subagent"));
+    let at = |line: &str| claude.iter().position(|t| t == line).unwrap();
+    let meanwhile = &claude[at("child works")..at("child rests")];
+    assert!(meanwhile.contains(&"ended Done".to_string()), "{claude:#?}");
+    // Antigravity answers the prompt only once its subagent is done, so its
+    // turn holds the subagent's work; it says nothing more of it.
+    let lines = recording("antigravity", "subagent");
+    let child = |l: &Value| {
+        l["v"]["params"]["update"]["toolCallId"].as_str().is_some_and(|id| id.contains(':'))
+    };
+    let last_child = lines.iter().rposition(child);
+    let answered = lines.iter().rposition(|l| l["v"]["result"]["stopReason"].is_string());
+    assert!(last_child.is_some() && last_child < answered);
+    assert_eq!(count(&told(&heard("antigravity", "subagent")), "child works"), 0);
 }
 
 /// Codex, its thread open, then told each of `messages`.

@@ -35,6 +35,10 @@ pub struct Headless {
     /// How it says which prompts it holds, beside the protocol.
     #[serde(default)]
     pub queue: Option<Queue>,
+    /// How it says that a subagent began its work or ended it, beside the
+    /// protocol.
+    #[serde(default)]
+    pub subagents: Option<Subagents>,
     /// Where the person's settings name their model, for a harness that starts
     /// a session with no terminal on another one.
     #[serde(default)]
@@ -115,6 +119,17 @@ pub struct Queue {
     pub waiting: String,
     /// The text of the one that runs.
     pub running: String,
+}
+
+/// A message whose update is of the kind that says a subagent began or
+/// ended, and names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subagents {
+    pub method: String,
+    pub began: String,
+    pub ended: String,
+    /// Where the update names the subagent.
+    pub id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

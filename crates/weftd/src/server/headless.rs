@@ -37,6 +37,9 @@ pub(super) struct Agent {
     begun: bool,
     /// Whether a turn runs; none when nothing tells.
     turn: Option<bool>,
+    /// Its subagents at work, by the harness's ids: they may go on after the
+    /// turn that started them.
+    children: std::collections::BTreeSet<String>,
     /// The harness has worked in this folder, whatever its record says.
     works: bool,
     asks: Vec<(u64, Ask)>,
@@ -188,6 +191,7 @@ impl Agent {
             begun: session.is_some(),
             session,
             turn: Some(false),
+            children: Default::default(),
             works: false,
             asks: Vec::new(),
             asked: now_millis() as u64,
@@ -337,6 +341,7 @@ impl Agent {
             session: self.session.clone(),
             runs,
             turn: self.turn,
+            children: self.children.len(),
             asks: self.asks.iter().map(|(id, ask)| self.asked(*id, ask)).collect(),
             model: self.models.model.clone(),
             models: self.models.models.clone(),
@@ -428,6 +433,7 @@ impl Agent {
                 self.stopped = (self.turn == Some(true)).then(now_millis);
                 self.turn = Some(false);
                 self.asks.clear();
+                self.children.clear();
                 self.stops_taking();
                 self.error = Some(why);
             }
@@ -455,6 +461,8 @@ impl Agent {
             Event::ToolEnded { id, ok, child } => {
                 return Some(json!({"tool_ended": id, "ok": ok, "child": child}));
             }
+            Event::Child { id, works: true } => _ = self.children.insert(id),
+            Event::Child { id, works: false } => _ = self.children.remove(&id),
         }
         None
     }
@@ -756,6 +764,7 @@ impl Session {
         let Some(a) = self.agent(at, pane) else { return };
         a.run += 1;
         (a.turn, a.turbo) = (Some(false), turbo);
+        a.children.clear();
         a.hooks = 0;
         a.servers.clear();
         a.runs = if !a.works && crate::trust::asks(&h, &a.folder) {
@@ -814,6 +823,7 @@ impl Session {
         let process = std::mem::replace(&mut a.runs, Runs::Handing(next));
         a.run += 1;
         a.asks.clear();
+        a.children.clear();
         a.stops_taking();
         let run = a.run;
         std::thread::spawn(move || {
@@ -1290,6 +1300,11 @@ while read -r line; do
       sleep 0.1; echo "made by the edit tool $id" > proj/made.txt; sleep 0.1
       echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}}}'
       echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+    *delegate*)
+      echo '{"method":"_x.ai/session_notification","params":{"sessionId":"s1","update":{"sessionUpdate":"subagent_spawned","subagent_id":"c1"}}}'
+      echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
+      (while [ ! -e child-done ]; do sleep 0.05; done
+       echo '{"method":"_x.ai/session_notification","params":{"sessionId":"s1","update":{"sessionUpdate":"subagent_finished","subagent_id":"c1"}}}') & ;;
     *die*) exit ;;
     *'"session/cancel"'*) ;;
     *'"session/prompt"'*)
@@ -1535,6 +1550,23 @@ echo "headless ends" >> log
         assert_eq!(b.verb(yes), Err("no_ask".into()), "one answer each");
         let answered = b.log().into_iter().find(|l| l.starts_with("answered")).unwrap();
         assert!(answered.contains("\"y\""), "{answered}");
+    }
+
+    #[test]
+    fn an_agent_works_while_its_subagent_does_after_its_turn() {
+        let mut b = Bench::new(true);
+        b.start(None);
+        b.until("headless", Some(false));
+        b.say("delegate");
+        b.until("headless", Some(true));
+        while b.state["turn"] != json!(false) || b.state["children"] != json!(1) {
+            b.next();
+        }
+        std::fs::write(b.dir.path().join("child-done"), "").unwrap();
+        while b.state["children"] != json!(0) {
+            b.next();
+        }
+        assert_eq!(b.state["turn"], json!(false));
     }
 
     #[test]

@@ -95,6 +95,8 @@ pub struct Session {
     pub runs: Runs,
     /// A turn runs. None where that is not known.
     pub turn: Option<bool>,
+    /// Its subagents at work: they may go on after the turn that started them.
+    pub children: usize,
     pub asks: Vec<Ask>,
     /// The model in effect: an id of `models`, or a name not among them.
     pub model: String,
@@ -211,6 +213,7 @@ impl Session {
             },
             Runs::Headless => match self.turn {
                 Some(true) => said(Mark::Works, "turn.working"),
+                Some(false) if self.children > 0 => said(Mark::Works, "turn.working"),
                 Some(false) => said(Mark::Idle, "turn.ready"),
                 None => said(Mark::Unknown, "session.unknown"),
             },
@@ -250,6 +253,7 @@ mod tests {
         for (s, mark, said) in [
             (headless.clone(), Mark::Idle, "ready"),
             (with(|s| s.turn = Some(true)), Mark::Works, "working"),
+            (with(|s| s.children = 1), Mark::Works, "working"),
             (with(|s| s.turn = None), Mark::Unknown, "unknown"),
             (with(|s| s.runs = Runs::Untrusted), Mark::Needs, "asks about the folder"),
             (with(|s| s.signed_out = true), Mark::Needs, "signed out"),
