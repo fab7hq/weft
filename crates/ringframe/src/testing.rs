@@ -504,3 +504,21 @@ pub fn change_of(ws: &Workspace, eval_id: &str) -> std::collections::BTreeMap<St
     }
     out
 }
+
+/// The change between two commits as an Eval keeps it: each changed file, at
+/// the start and after, in a folder inside the repository's own `.git`.
+pub fn kept_between(root: &Path, from: &str, to: &str) -> crate::evidence::Repo {
+    let git = |args: &[&str]| crate::evaluate::git_bytes(root, args, &[0]);
+    let kept = root.join(".git").join(format!("kept-{from}-{to}"));
+    let changed = git(&["diff", "--no-renames", "--name-only", "-z", from, to]).unwrap();
+    for (side, at) in [("a", from), ("b", to)] {
+        std::fs::create_dir_all(kept.join(side)).unwrap();
+        for path in String::from_utf8(changed.clone()).unwrap().split_terminator('\0') {
+            let Ok(bytes) = git(&["cat-file", "blob", &format!("{at}:{path}")]) else { continue };
+            let file = kept.join(side).join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
+        }
+    }
+    crate::evidence::Repo { name: ".".into(), root: root.to_path_buf(), anchor: from.into(), kept }
+}

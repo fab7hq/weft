@@ -98,44 +98,6 @@ pub fn in_force<'a>(files: &'a [String], changed: &str) -> Vec<&'a String> {
     out
 }
 
-/// The Markdown files a document links by relative path inside an `adr/` or
-/// `spec/` folder, resolved against the document's own folder.
-pub fn linked(doc_path: &str, text: &str) -> Vec<String> {
-    let mut out = BTreeSet::new();
-    let mut rest = text;
-    while let Some(i) = rest.find("](") {
-        rest = &rest[i + 2..];
-        let Some(end) = rest.find(')') else { break };
-        let target = rest[..end].split('#').next().unwrap_or("").trim();
-        rest = &rest[end..];
-        if target.is_empty() || target.contains("://") || target.starts_with('/') {
-            continue;
-        }
-        if !target.ends_with(".md") {
-            continue;
-        }
-        let Some(path) = resolve(folder(doc_path), target) else { continue };
-        if path.split('/').any(|seg| seg == "adr" || seg == "spec") {
-            out.insert(path);
-        }
-    }
-    out.into_iter().collect()
-}
-
-fn resolve(base: &str, target: &str) -> Option<String> {
-    let mut parts: Vec<&str> = base.split('/').filter(|s| !s.is_empty()).collect();
-    for seg in target.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            s => parts.push(s),
-        }
-    }
-    Some(parts.join("/"))
-}
-
 /// One rule in force, read at `commit`.
 fn rule(root: &Path, repo: &str, commit: &str, path: &str, kind: &str) -> Option<Value> {
     let sha256 = content_sha256(root, commit, path)?;
@@ -143,14 +105,12 @@ fn rule(root: &Path, repo: &str, commit: &str, path: &str, kind: &str) -> Option
 }
 
 /// The rules in force for an Eval's changed files in one repository: the
-/// instruction files above each, then each plan document and the decision
-/// records and specifications it links. Read at `anchor`, each once.
+/// instruction files above each. Read at `anchor`, each once.
 pub fn rules_for(
     root: &Path,
     repo: &str,
     anchor: &str,
     changed: &[String],
-    plans: &[String],
     names: &[String],
 ) -> Vec<Value> {
     let files = instruction_files(root, anchor, names);
@@ -160,23 +120,6 @@ pub fn rules_for(
         for f in in_force(&files, c) {
             if seen.insert(f.clone())
                 && let Some(r) = rule(root, repo, anchor, f, "instruction")
-            {
-                out.push(r);
-            }
-        }
-    }
-    for plan in plans {
-        let Some(text) = git_text(root, &["cat-file", "blob", &format!("{anchor}:{plan}")]) else {
-            continue;
-        };
-        if seen.insert(plan.clone())
-            && let Some(r) = rule(root, repo, anchor, plan, "plan")
-        {
-            out.push(r);
-        }
-        for l in linked(plan, &text) {
-            if seen.insert(l.clone())
-                && let Some(r) = rule(root, repo, anchor, &l, "linked")
             {
                 out.push(r);
             }
@@ -394,13 +337,13 @@ pub fn stale_files_each(
 }
 
 /// The pins of a decision: the files of its windows, as the Eval's change
-/// had them at its subject. `changes` is the Eval's change view.
+/// kept them. `changes` is the Eval's change view.
 pub fn pins_for(ws: &Workspace, changes: &Value, windows: &[String]) -> Vec<Value> {
-    let repos: BTreeMap<String, &Value> = changes["repos"]
+    let kept: BTreeMap<String, &str> = changes["repos"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|r| Some((r["name"].as_str()?.to_string(), r)))
+        .filter_map(|r| Some((r["name"].as_str()?.to_string(), r["subject"]["ref"].as_str()?)))
         .collect();
     let mut files = BTreeSet::new();
     for u in changes["units"].as_array().into_iter().flatten() {
@@ -417,29 +360,17 @@ pub fn pins_for(ws: &Workspace, changes: &Value, windows: &[String]) -> Vec<Valu
         .into_iter()
         .filter_map(|(repo, path)| {
             let root = repo_root(ws, &repo);
-            let subject = repos.get(&repo).map(|r| &r["subject"]);
-            if let Some(s) = subject.filter(|s| s["kind"] == crate::evidence::KEPT) {
-                let kept = Path::new(s["ref"].as_str()?).join("b").join(&path);
-                let sha256 = digest::sha256_bytes(&std::fs::read(kept).ok()?);
-                let commit = commit_of(&root, "HEAD")?;
-                return Some(
-                    json!({"repo": repo, "path": path, "commit": commit, "sha256": sha256}),
-                );
-            }
-            let commit = match subject {
-                Some(s) if s["kind"] == "git_commit" => {
-                    s["ref"].as_str().and_then(|r| commit_of(&root, r))
-                }
-                _ => None,
-            };
-            pin(&root, &repo, commit.as_deref(), &path)
+            let kept = Path::new(kept.get(&repo)?).join("b").join(&path);
+            let sha256 = digest::sha256_bytes(&std::fs::read(kept).ok()?);
+            let commit = commit_of(&root, "HEAD")?;
+            Some(json!({"repo": repo, "path": path, "commit": commit, "sha256": sha256}))
         })
         .collect()
 }
 
 /// The pins of a decision about requirements: the plan document each comes
-/// from, as the Eval's change had it at its subject. A requirement from an
-/// Ask's own words has no document and no pin.
+/// from, as it is on disk. A requirement from the person's own words has no
+/// document and no pin.
 pub fn pins_for_requirements(ws: &Workspace, changes: &Value, ids: &[String]) -> Vec<Value> {
     let mut names: Vec<&str> = changes["repos"]
         .as_array()
@@ -448,7 +379,6 @@ pub fn pins_for_requirements(ws: &Workspace, changes: &Value, ids: &[String]) ->
         .filter_map(|r| r["name"].as_str())
         .collect();
     names.sort_by_key(|r| std::cmp::Reverse(r.len()));
-    let subjects = subjects(ws, changes);
     let mut files = BTreeSet::new();
     for r in changes["requirements"].as_array().into_iter().flatten() {
         if !ids.iter().any(|i| r["id"].as_str() == Some(i)) {
@@ -466,33 +396,12 @@ pub fn pins_for_requirements(ws: &Workspace, changes: &Value, ids: &[String]) ->
         .into_iter()
         .filter_map(|(repo, path)| {
             let root = repo_root(ws, &repo);
-            let commit = subjects.get(&repo).cloned().flatten();
-            pin(&root, &repo, commit.as_deref(), &path)
+            pin(&root, &repo, None, &path)
         })
         .collect()
 }
 
 // ---- what an Eval is given ---------------------------------------------------
-
-/// Each repository of an Eval's change with the commit its subject is read at:
-/// a commit, or `None` for a worktree read as it is on disk.
-fn subjects(ws: &Workspace, changes: &Value) -> BTreeMap<String, Option<String>> {
-    changes["repos"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|r| {
-            let name = r["name"].as_str()?.to_string();
-            let at = match r["subject"]["kind"].as_str() {
-                Some("git_commit") => {
-                    r["subject"]["ref"].as_str().and_then(|s| commit_of(&repo_root(ws, &name), s))
-                }
-                _ => None,
-            };
-            Some((name, at))
-        })
-        .collect()
-}
 
 /// The files of the change, by repository.
 fn changed_files(changes: &Value) -> BTreeMap<String, BTreeSet<String>> {
@@ -505,7 +414,7 @@ fn changed_files(changes: &Value) -> BTreeMap<String, BTreeSet<String>> {
     out
 }
 
-/// The standing decisions, split three ways at the Eval's subject: those that
+/// The standing decisions, split three ways as the Eval opens: those that
 /// stand; those stale on a file this change touches, to be asked again; and
 /// those stale on files it does not touch, left out without a question.
 pub fn split_decisions(
@@ -513,24 +422,29 @@ pub fn split_decisions(
     standing: Vec<Value>,
     changes: &Value,
 ) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
-    let at = subjects(ws, changes);
+    let named: BTreeSet<&str> = changes["repos"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["name"].as_str())
+        .collect();
     let touched = changed_files(changes);
     let pins_of: Vec<Vec<Value>> =
         standing.iter().map(|d| d["pins"].as_array().cloned().unwrap_or_default()).collect();
     let all: Vec<&Value> = pins_of.iter().flatten().collect();
     let heads: std::cell::RefCell<BTreeMap<String, Option<String>>> = Default::default();
-    // A repository the change names is read at its subject (the worktree when
-    // it has none); any other at its HEAD.
+    // A repository the change names is read as it is on disk; any other at its
+    // HEAD.
     let read_at = |repo: &str| -> Option<Option<String>> {
-        match at.get(repo) {
-            Some(c) => Some(c.clone()),
-            None => heads
-                .borrow_mut()
-                .entry(repo.to_string())
-                .or_insert_with(|| commit_of(&repo_root(ws, repo), "HEAD"))
-                .clone()
-                .map(Some),
+        if named.contains(repo) {
+            return Some(None);
         }
+        heads
+            .borrow_mut()
+            .entry(repo.to_string())
+            .or_insert_with(|| commit_of(&repo_root(ws, repo), "HEAD"))
+            .clone()
+            .map(Some)
     };
     let mut found = states(ws, &all, &read_at).into_iter();
     let (mut fresh, mut again, mut left) = (Vec::new(), Vec::new(), Vec::new());
@@ -604,14 +518,12 @@ pub fn on_the_change(decisions: Vec<Value>, changes: &Value, unit: &str) -> Vec<
 
 /// What an Eval's reader is shown of the product: for each repository of the
 /// change, read-only copies before and after it, and the rules in force for
-/// its changed files (with the plan documents the Asks named that live in
-/// it). A copy that cannot be made is named in `problems`; the Eval goes on.
-pub fn product_for(ws: &Workspace, eval: &str, changes: &Value, plans: &[String]) -> Value {
+/// its changed files. A copy that cannot be made is named in `problems`; the
+/// Eval goes on.
+pub fn product_for(ws: &Workspace, eval: &str, changes: &Value) -> Value {
     product_with(
         ws,
-        eval,
         changes,
-        plans,
         &instruction_names(),
         &|root, commit| crate::snapshots::at_commit(ws, root, commit, eval),
         &|root| crate::snapshots::of_worktree(ws, root, eval),
@@ -623,9 +535,7 @@ type Tree<'a> = &'a dyn Fn(&Path) -> Result<PathBuf, String>;
 
 fn product_with(
     ws: &Workspace,
-    _eval: &str,
     changes: &Value,
-    plans: &[String],
     names: &[String],
     snap: Snap<'_>,
     tree: Tree<'_>,
@@ -634,8 +544,7 @@ fn product_with(
     let mut snapshots = Vec::new();
     let mut rules = Vec::new();
     let mut problems = Vec::new();
-    let repos: Vec<&Value> = changes["repos"].as_array().into_iter().flatten().collect();
-    for r in &repos {
+    for r in changes["repos"].as_array().into_iter().flatten() {
         let Some(name) = r["name"].as_str() else { continue };
         let root = repo_root(ws, name);
         let Some(anchor) = r["anchor"].as_str().and_then(|a| commit_of(&root, a)) else {
@@ -643,15 +552,7 @@ fn product_with(
             continue;
         };
         let before = snap(&root, &anchor);
-        let after = match r["subject"]["kind"].as_str() {
-            Some("git_commit") => {
-                match r["subject"]["ref"].as_str().and_then(|s| commit_of(&root, s)) {
-                    Some(c) => snap(&root, &c),
-                    None => Err("its subject is not a commit".to_string()),
-                }
-            }
-            _ => tree(&root),
-        };
+        let after = tree(&root);
         match (before, after) {
             (Ok(b), Ok(a)) => snapshots.push(json!({"repo": name, "anchor": anchor,
                 "before": b.to_string_lossy(), "after": a.to_string_lossy()})),
@@ -659,21 +560,7 @@ fn product_with(
         }
         let mine: Vec<String> =
             touched.get(name).map(|s| s.iter().cloned().collect()).unwrap_or_default();
-        let own_plans: Vec<String> = plans
-            .iter()
-            .filter_map(|p| {
-                if name == "." {
-                    let other = repos
-                        .iter()
-                        .filter_map(|x| x["name"].as_str())
-                        .any(|n| n != "." && p.starts_with(&format!("{n}/")));
-                    (!other).then(|| p.clone())
-                } else {
-                    p.strip_prefix(&format!("{name}/")).map(str::to_string)
-                }
-            })
-            .collect();
-        rules.extend(rules_for(&root, name, &anchor, &mine, &own_plans, names));
+        rules.extend(rules_for(&root, name, &anchor, &mine, names));
     }
     json!({"snapshots": snapshots, "rules": rules, "problems": problems})
 }
@@ -1029,17 +916,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_links_its_decision_records_and_specifications() {
-        let text = "See [ADR-1](adr/0001-x.md), [spec](../shared/spec/api.md#auth), \
-                    [notes](notes.md), [site](https://x.dev/adr/a.md) and [img](adr/fig.png).";
-        assert_eq!(
-            linked("plans/app/plan.md", text),
-            ["plans/app/adr/0001-x.md", "plans/shared/spec/api.md"]
-        );
-    }
-
-    #[test]
-    fn rules_for_a_change_are_its_instruction_files_then_its_plan_and_links() {
+    fn rules_for_a_change_are_its_instruction_files() {
         let dir = repo();
         let root = dir.path();
         let anchor = commit(
@@ -1048,32 +925,15 @@ mod tests {
                 ("AGENTS.md", Some("be careful\n")),
                 ("src/CLAUDE.md", Some("small functions\n")),
                 ("other/AGENTS.md", Some("not here\n")),
-                ("plans/app/plan.md", Some("Follow [ADR-1](adr/0001-x.md).\n")),
-                ("plans/app/adr/0001-x.md", Some("No globals.\n")),
             ],
             "base",
         );
-        let got = rules_for(
-            root,
-            ".",
-            &anchor,
-            &["src/a.rs".into()],
-            &["plans/app/plan.md".into()],
-            &names(),
-        );
+        let got = rules_for(root, ".", &anchor, &["src/a.rs".into()], &names());
         let paths: Vec<(&str, &str)> = got
             .iter()
             .map(|r| (r["path"].as_str().unwrap(), r["kind"].as_str().unwrap()))
             .collect();
-        assert_eq!(
-            paths,
-            [
-                ("src/CLAUDE.md", "instruction"),
-                ("AGENTS.md", "instruction"),
-                ("plans/app/plan.md", "plan"),
-                ("plans/app/adr/0001-x.md", "linked")
-            ]
-        );
+        assert_eq!(paths, [("src/CLAUDE.md", "instruction"), ("AGENTS.md", "instruction")]);
         assert!(got.iter().all(|r| r["commit"] == json!(anchor) && r["repo"] == json!(".")));
     }
 
@@ -1110,9 +970,11 @@ mod tests {
         let ws = ws_for(project.path());
         let name = format!("../{}", other.path().file_name().unwrap().to_string_lossy());
         let lib = other.path();
+        let before = crate::testing::head(lib);
         let at = commit(lib, &[("src/x.js", Some("one\n"))], "lib");
+        let kept = crate::testing::kept_between(lib, &before, &at);
         let changes = json!({
-            "repos": [{"name": name, "subject": {"kind": "git_commit", "ref": at}}],
+            "repos": [{"name": name, "subject": kept.subject()}],
             "units": [{"repo": name, "path": format!("{name}/src/x.js"), "windows": ["w1"]}],
         });
         let pins = pins_for(&ws, &changes, &["w1".to_string()]);
@@ -1195,7 +1057,7 @@ mod tests {
     #[test]
     fn an_eval_is_given_the_decisions_on_its_change_and_every_refusal() {
         let changes = json!({
-            "repos": [{"name": ".", "subject": {"kind": "git_commit", "ref": "c"}}],
+            "repos": [{"name": "."}],
             "units": [{"repo": ".", "path": "src/a.js", "windows": ["w1"]}],
             "requirements": [{"id": "r1", "part": "plans/plan.md#step-1"}],
         });

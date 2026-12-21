@@ -288,14 +288,12 @@ pub enum OpenStep {
 }
 
 /// How far opening an Eval is: its step, and while the change is read, how
-/// many of its files are read (`done` of `total`), of which `untracked` are
-/// files Git does not track.
+/// many of its files are read (`done` of `total`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenProgress {
     pub step: OpenStep,
     pub done: usize,
     pub total: usize,
-    pub untracked: usize,
 }
 
 /// The Eval's published view of its change; null when it has none.
@@ -336,7 +334,7 @@ pub(crate) fn known(
     unit: &str,
     limitations: &mut Vec<String>,
 ) -> Known {
-    let product = crate::knowledge::product_for(ws, eval_id, view, &[]);
+    let product = crate::knowledge::product_for(ws, eval_id, view);
     for p in array_of(&product, "problems") {
         limitations.push(format!("a copy of the product could not be made: {}", str_of_value(p)));
     }
@@ -366,15 +364,6 @@ pub fn load_record(ws: &Workspace, eval_id: &str) -> Result<Option<Value>, EvalE
 
 /// The brief of an Eval of a unit of work.
 pub const UNIT_BRIEF_SCHEMA: &str = "ringframe.eval-brief/2";
-
-/// An untracked file that is not read as text, as git writes a new binary
-/// file: named, never encoded.
-pub(crate) fn binary_added(name: &str) -> Vec<u8> {
-    format!(
-        "diff --git a/{name} b/{name}\nnew file mode 100644\nBinary files /dev/null and b/{name} differ\n"
-    )
-    .into_bytes()
-}
 
 /// Refuses to write to an Eval of Asks, which is only read, or to one a later
 /// RingFrame opened.

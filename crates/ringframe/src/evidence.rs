@@ -641,22 +641,22 @@ fn integrity(windows: &[Window]) -> Vec<Value> {
 
 // ---- repositories -----------------------------------------------------------
 
-/// The subject of a repository read from the content a unit's Eval keeps, not
-/// with Git: its reference is the folder that holds `a`, the start, and `b`.
-pub(crate) const KEPT: &str = "files";
-
-/// One repository the Eval reads: the workspace's own, or one the work touched.
+/// One repository the Eval reads: the project's own, or one the work touched.
 #[derive(Clone, Debug)]
 pub struct Repo {
     pub name: String,
     pub root: PathBuf,
+    /// The commit the work started at, where it is known.
     pub anchor: String,
-    pub anchor_from: &'static str,
-    pub subject_kind: String,
-    pub subject_ref: String,
-    /// When the work began here, in milliseconds since the epoch: untracked
-    /// files older than that are not part of the change. None reads them all.
-    pub since: Option<i64>,
+    /// The folder of the content the Eval keeps: `a`, the start, and `b`.
+    pub kept: PathBuf,
+}
+
+impl Repo {
+    /// What an Eval's records say it read of this repository.
+    pub(crate) fn subject(&self) -> Value {
+        json!({"kind": "files", "ref": self.kept.to_string_lossy()})
+    }
 }
 
 /// `to` relative to `from`, both absolute: `../fab7`.
@@ -816,64 +816,18 @@ pub(crate) fn is_definition(text: &str, path: &str) -> bool {
     }
 }
 
-/// The change in one repository, with one line of context: `git diff` from
-/// its anchor to its commit, or to what is on disk plus untracked files.
-fn repo_patch(r: &Repo, relative_to_workspace: bool) -> Result<(String, usize), EvalError> {
-    repo_patch_with(r, relative_to_workspace, "-U1")
-}
-
 /// The drivers `FUNCTION_NAMES` names that git does not ship.
 const DRIVERS: [&str; 2] =
     ["diff.ringframe-top.xfuncname=^\\b$", "diff.ringframe-toml.xfuncname=^\\[[^]]+\\]"];
 
-/// The change, and how many of its files Git does not track.
-fn repo_patch_with(
-    r: &Repo,
-    relative_to_workspace: bool,
-    context: &str,
-) -> Result<(String, usize), EvalError> {
+/// The change in one repository, from the start to the content the Eval keeps.
+fn repo_patch(r: &Repo, context: &str) -> Result<String, EvalError> {
     let attrs = format!("core.attributesFile={}", function_names_file().display());
-    let config = ["-c", attrs.as_str(), "-c", DRIVERS[0], "-c", DRIVERS[1]];
-    if r.subject_kind == KEPT {
-        let mut args = config.to_vec();
-        args.extend(["-c", "core.quotePath=false", "diff", context, "--no-color", "--no-ext-diff"]);
-        args.extend(["--no-renames", "--no-index", "--no-prefix", "a", "b"]);
-        let out = git_bytes(Path::new(&r.subject_ref), &args, &[0, 1])?;
-        return Ok((String::from_utf8_lossy(&out).to_string(), 0));
-    }
-    let mut args = config.to_vec();
-    // Readers read text: a binary file is named as changed, not encoded.
-    args.extend(["diff", context, "--no-color", "--no-ext-diff"]);
-    if relative_to_workspace {
-        args.push("--relative");
-    }
-    args.push(&r.anchor);
-    if r.subject_kind == "git_commit" {
-        args.push(&r.subject_ref);
-    }
-    args.extend(["--", "."]);
-    let root = r.root_for_diff(relative_to_workspace);
-    let mut out = git_bytes(&root, &args, &[0])?;
-    let mut untracked = 0;
-    if r.subject_kind == "worktree" {
-        let names = crate::untracked::listed(&root, r.since)?;
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        untracked = names.len();
-        out.extend(crate::untracked::diffs(&root, &names, &config, Some(context), None)?);
-    }
-    Ok((String::from_utf8_lossy(&out).to_string(), untracked))
-}
-
-impl Repo {
-    /// The workspace's own repository is read from the workspace directory, so
-    /// its paths stay the workspace's (`--relative`); another from its root.
-    pub(crate) fn root_for_diff(&self, workspace: bool) -> PathBuf {
-        if workspace && self.subject_kind == "worktree" {
-            PathBuf::from(&self.subject_ref)
-        } else {
-            self.root.clone()
-        }
-    }
+    let mut args = vec!["-c", attrs.as_str(), "-c", DRIVERS[0], "-c", DRIVERS[1]];
+    args.extend(["-c", "core.quotePath=false", "diff", context, "--no-color", "--no-ext-diff"]);
+    args.extend(["--no-renames", "--no-index", "--no-prefix", "a", "b"]);
+    let out = git_bytes(&r.kept, &args, &[0, 1])?;
+    Ok(String::from_utf8_lossy(&out).to_string())
 }
 
 fn generated_paths(root: &Path, paths: &[String]) -> BTreeSet<String> {
@@ -899,31 +853,23 @@ pub struct Evidence {
     pub repos: Vec<Repo>,
     pub integrity: Vec<Value>,
     pub moves: usize,
-    /// How many of the change's files Git does not track.
-    pub untracked: usize,
     /// The parsed patch, which the change DAG is built from.
     pub(crate) files: Vec<FileDiff>,
 }
 
 /// Read every repository's change and cut it into classified windows.
-pub fn gather(repos: &[Repo], workspace_repo: usize) -> Result<Evidence, EvalError> {
-    gather_with(repos, workspace_repo, &|_| {})
+pub fn gather(repos: &[Repo]) -> Result<Evidence, EvalError> {
+    gather_with(repos, &|_| {})
 }
 
 /// As `gather`, telling `progress` how far it is.
-pub fn gather_with(
-    repos: &[Repo],
-    workspace_repo: usize,
-    progress: &dyn Fn(OpenProgress),
-) -> Result<Evidence, EvalError> {
+pub fn gather_with(repos: &[Repo], progress: &dyn Fn(OpenProgress)) -> Result<Evidence, EvalError> {
     let mut files = Vec::new();
     let mut raw_paths: Vec<(usize, Vec<String>)> = Vec::new();
-    let mut untracked = 0;
     for (i, r) in repos.iter().enumerate() {
-        let (patch, not_tracked) = repo_patch(r, i == workspace_repo)?;
-        untracked += not_tracked;
-        let mut parsed = parse(&patch, &r.name);
-        let zero = parse(&repo_patch_with(r, i == workspace_repo, "-U0")?.0, &r.name);
+        // One line of context, for what a reader sees.
+        let mut parsed = parse(&repo_patch(r, "-U1")?, &r.name);
+        let zero = parse(&repo_patch(r, "-U0")?, &r.name);
         name_items(&mut parsed, &zero);
         let strip = |p: &str| -> String {
             if r.name == "." { p.to_string() } else { p[r.name.len() + 1..].to_string() }
@@ -932,7 +878,7 @@ pub fn gather_with(
         files.extend(parsed);
     }
     let total = files.len();
-    let at = |step: OpenStep, done: usize| OpenProgress { step, done, total, untracked };
+    let at = |step: OpenStep, done: usize| OpenProgress { step, done, total };
     progress(at(OpenStep::Changes, 0));
     let mut done = 0;
     let mut told = std::time::Instant::now();
@@ -940,7 +886,6 @@ pub fn gather_with(
         let ours: Vec<usize> = (0..files.len())
             .filter(|&i| repos.iter().position(|x| x.name == files[i].repo) == Some(r))
             .collect();
-        let dir = repo.root_for_diff(r == workspace_repo);
         let rel_of = |f: &FileDiff| -> String {
             if repo.name == "." {
                 f.path.clone()
@@ -951,8 +896,7 @@ pub fn gather_with(
         // Where a test module starts matters only for a file with hunks on
         // both sides. An added or deleted file's whole text is in its hunks,
         // where the marker line itself opens the test region; a binary file
-        // has no lines. So only a changed text file is read, at the anchor
-        // and at the subject, and Git is asked once for all of them.
+        // has no lines. So only a changed text file is read, at both ends.
         let read: Vec<usize> = ours
             .iter()
             .copied()
@@ -962,7 +906,7 @@ pub fn gather_with(
             })
             .collect();
         let rels: Vec<String> = read.iter().map(|&i| rel_of(&files[i])).collect();
-        for (&i, (old, new)) in read.iter().zip(both_sides(repo, &dir, &rels)) {
+        for (&i, (old, new)) in read.iter().zip(both_sides(repo, &rels)) {
             files[i].test_from = (test_start(old.as_deref()), test_start(new.as_deref()));
         }
         for _ in &ours {
@@ -978,8 +922,7 @@ pub fn gather_with(
     let mut generated: BTreeSet<String> = BTreeSet::new();
     for (i, paths) in &raw_paths {
         let r = &repos[*i];
-        let dir = r.root_for_diff(*i == workspace_repo);
-        for p in generated_paths(&dir, paths) {
+        for p in generated_paths(&r.root, paths) {
             generated.insert(prefixed(&r.name, &p));
         }
     }
@@ -993,30 +936,13 @@ pub fn gather_with(
         }
     }
     let integrity = integrity(&windows);
-    Ok(Evidence { windows, repos: repos.to_vec(), integrity, moves: moves.len(), untracked, files })
+    Ok(Evidence { windows, repos: repos.to_vec(), integrity, moves: moves.len(), files })
 }
 
 /// Each file's text before the change and after it.
-fn both_sides(repo: &Repo, dir: &Path, rels: &[String]) -> Vec<(Option<String>, Option<String>)> {
-    let on_disk = |dir: &Path| -> Vec<Option<String>> {
-        rels.iter().map(|rel| std::fs::read_to_string(dir.join(rel)).ok()).collect()
-    };
-    let at = |commit: &str| {
-        blobs(dir, &rels.iter().map(|rel| format!("{commit}:./{rel}")).collect::<Vec<_>>())
-    };
-    let kept = Path::new(&repo.subject_ref);
-    let (old, new) = match repo.subject_kind.as_str() {
-        KEPT => (on_disk(&kept.join("a")), on_disk(&kept.join("b"))),
-        "git_commit" => (at(&repo.anchor), at(&repo.subject_ref)),
-        _ => (at(&repo.anchor), on_disk(dir)),
-    };
-    old.into_iter().zip(new).collect()
-}
-
-/// Each `<rev>:<path>`'s text, as [`blob_bytes`] reads it.
-fn blobs(dir: &Path, wanted: &[String]) -> Vec<Option<String>> {
-    let text = |b: Vec<u8>| String::from_utf8_lossy(&b).to_string();
-    blob_bytes(dir, wanted).into_iter().map(|b| b.map(text)).collect()
+fn both_sides(repo: &Repo, rels: &[String]) -> Vec<(Option<String>, Option<String>)> {
+    let read = |side: &str, rel: &str| std::fs::read_to_string(repo.kept.join(side).join(rel)).ok();
+    rels.iter().map(|rel| (read("a", rel), read("b", rel))).collect()
 }
 
 /// Each `<rev>:<path>`'s content, read by one `git cat-file --batch`. A path
@@ -1069,13 +995,8 @@ pub(crate) fn publish_change(
     limitations: &mut Vec<String>,
     progress: &dyn Fn(OpenProgress),
 ) -> Result<(Value, Value), EvalError> {
-    let ev = gather_with(repos, 0, progress)?;
-    progress(OpenProgress {
-        step: OpenStep::Brief,
-        done: ev.files.len(),
-        total: ev.files.len(),
-        untracked: ev.untracked,
-    });
+    let ev = gather_with(repos, progress)?;
+    progress(OpenProgress { step: OpenStep::Brief, done: ev.files.len(), total: ev.files.len() });
     let (docs, obligations) = crate::documents::read(ws, &said.prompts, limitations);
     let pairs: Vec<(String, BTreeSet<String>)> = obligations
         .iter()
@@ -1103,8 +1024,8 @@ pub(crate) fn publish_change(
         "schema": "ringframe.eval-evidence/1",
         "repos": ev.repos.iter().map(|r| json!({
             "name": r.name, "root": r.root.to_string_lossy(),
-            "anchor": {"ref": r.anchor, "from": r.anchor_from},
-            "subject": {"kind": r.subject_kind, "ref": r.subject_ref},
+            "anchor": {"ref": r.anchor, "from": "unit"},
+            "subject": r.subject(),
         })).collect::<Vec<_>>(),
         "windows": ev.windows.iter().map(window_index).collect::<Vec<_>>(),
         "moves": ev.moves,
@@ -1497,8 +1418,8 @@ mod tests {
         assert_eq!(ws[0].class, "code", "no test module: not test code");
     }
 
-    /// A changed file is read at both ends for where its test module starts,
-    /// from the commit or from disk; a file the change adds is not read.
+    /// A changed file is read at both ends for where its test module starts;
+    /// a file the change adds is not read.
     #[test]
     fn a_changed_file_is_read_at_both_ends_for_its_test_module() {
         let repo = crate::testing::repo();
@@ -1515,22 +1436,10 @@ mod tests {
             &[("src/lib.rs", Some(&body(2))), ("src/new.rs", Some("fn n() {}\n"))],
             "work",
         );
-        let here = root.to_string_lossy().to_string();
-        for (kind, reference) in [("git_commit", work.as_str()), ("worktree", here.as_str())] {
-            let r = Repo {
-                name: ".".into(),
-                root: root.to_path_buf(),
-                anchor: base.clone(),
-                anchor_from: "workspace",
-                subject_kind: kind.into(),
-                subject_ref: reference.into(),
-                since: None,
-            };
-            let ev = gather(&[r], 0).unwrap();
-            let of = |p: &str| ev.files.iter().find(|f| f.path == p).unwrap().test_from;
-            assert_eq!(of("src/lib.rs"), (Some(3), Some(3)), "{kind}");
-            assert_eq!(of("src/new.rs"), (None, None), "{kind}");
-        }
+        let ev = gather(&[crate::testing::kept_between(root, &base, &work)]).unwrap();
+        let of = |p: &str| ev.files.iter().find(|f| f.path == p).unwrap().test_from;
+        assert_eq!(of("src/lib.rs"), (Some(3), Some(3)));
+        assert_eq!(of("src/new.rs"), (None, None));
     }
 
     #[test]

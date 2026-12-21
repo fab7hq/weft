@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::evaluate::{EvalError, array_of, git, ledger, need, str_of};
+use crate::evaluate::{EvalError, array_of, ledger, need, str_of};
 use crate::workspace::Workspace;
 use crate::{sessions, store};
 
@@ -261,13 +261,9 @@ impl Ctx {
     }
 
     /// What the agent said of its work, where a reader looks for a declared
-    /// departure: its replies, as the harness recorded them, and its commit
-    /// messages.
+    /// departure: its replies, as the harness recorded them.
     fn statements(&self) -> Vec<String> {
-        let mut out: Vec<String> =
-            array_of(&self.brief, "statements").iter().map(|s| str_of(s, "text")).collect();
-        out.extend(commits(&self.ws, &self.eval_id).unwrap_or_default().into_values());
-        out
+        array_of(&self.brief, "statements").iter().map(|s| str_of(s, "text")).collect()
     }
 }
 
@@ -938,9 +934,6 @@ fn brief(
         };
         let _ = writeln!(b, "=== {head}\n{}\n", str_of(s, "text").trim_end());
     }
-    for (repo, log) in commits(&ctx.ws, &ctx.eval_id).unwrap_or_default() {
-        let _ = writeln!(b, "=== commits, {repo}\n{}\n", log.trim_end());
-    }
     b.push_str(
         "## The units\n\nEvery unit of the change; a mechanical one is listed and not asked.\n\n",
     );
@@ -1103,7 +1096,7 @@ fn answer_words(a: &Value) -> String {
         } else if let Some(r) = c["reply"].as_str() {
             format!("reply {r}")
         } else {
-            format!("commits {}", str_of(c, "commits"))
+            String::new()
         };
         match c["quote"].as_str().filter(|x| !x.is_empty()) {
             Some(quote) => parts.push(format!("cites `{piece}` {}", q(quote))),
@@ -1169,9 +1162,6 @@ fn question_brief(ctx: &Ctx, t: &Task, b: &mut String) {
     b.push_str("\n## What the agent said\n\n");
     for s in array_of(&ctx.brief, "statements") {
         let _ = writeln!(b, "=== last message\n{}\n", str_of(s, "text").trim_end());
-    }
-    for (repo, log) in commits(&ctx.ws, &ctx.eval_id).unwrap_or_default() {
-        let _ = writeln!(b, "=== commits, {repo}\n{}\n", log.trim_end());
     }
     let standing = array_of(&ctx.brief, "decisions");
     if !standing.is_empty() {
@@ -1512,38 +1502,6 @@ pub fn log_read(ws: &Workspace, task: &str, window: &str) -> Result<(), EvalErro
     Ok(())
 }
 
-/// Each repository's commits over the change.
-pub fn commits(ws: &Workspace, eval_id: &str) -> Result<BTreeMap<String, String>, EvalError> {
-    let evidence = read_json(&ws.rf_dir().join(format!("evals/{eval_id}/evidence.json")))
-        .ok_or_else(|| ledger("eval.no_evidence", format!("{eval_id} has no evidence")))?;
-    let mut out = BTreeMap::new();
-    for r in array_of(&evidence, "repos") {
-        // Which commits are a unit's own, Git cannot say.
-        if r["subject"]["kind"] == crate::evidence::KEPT {
-            continue;
-        }
-        let root = PathBuf::from(str_of(r, "root"));
-        let anchor = str_of(&r["anchor"], "ref");
-        let to = if r["subject"]["kind"] == "git_commit" {
-            str_of(&r["subject"], "ref")
-        } else {
-            "HEAD".into()
-        };
-        let range = format!("{anchor}..{to}");
-        let mut log = git(&root, &["log", "--format=commit %H%nAuthor: %an <%ae>%n%n%B", &range])
-            .unwrap_or_default();
-        if log.len() > crate::evidence::BUDGET {
-            let mut end = crate::evidence::BUDGET;
-            while !log.is_char_boundary(end) {
-                end -= 1;
-            }
-            log.truncate(end);
-        }
-        out.insert(str_of(r, "name"), log);
-    }
-    Ok(out)
-}
-
 // ---- checks -----------------------------------------------------------------------
 
 /// The line of `source` that shares the most words with `quote`, when one
@@ -1587,7 +1545,6 @@ struct Checker<'a> {
     ctx: &'a Ctx,
     task: &'a Task,
     facts: BTreeMap<String, Value>,
-    commit_logs: Option<BTreeMap<String, String>>,
     errors: Vec<Value>,
     fabrications: Vec<Value>,
 }
@@ -1697,22 +1654,6 @@ impl Checker<'_> {
                 return true;
             }
             self.fabricated(at, claim, c, text);
-            return false;
-        }
-        if let Some(repo) = c.get("commits").and_then(Value::as_str) {
-            if self.commit_logs.is_none() {
-                self.commit_logs =
-                    Some(commits(&self.ctx.ws, &self.ctx.eval_id).unwrap_or_default());
-            }
-            let log = self.commit_logs.as_ref().and_then(|l| l.get(repo)).cloned();
-            let Some(log) = log else {
-                self.error(at, format!("{repo} is not a repository of this Eval"));
-                return false;
-            };
-            if squash(&log).contains(&q) {
-                return true;
-            }
-            self.fabricated(at, claim, c, log);
             return false;
         }
         self.error(at, "a citation names a unit (\"window\") and quotes it");
@@ -2207,7 +2148,6 @@ fn check_and_record(
         ctx: &ctx,
         task: &t,
         facts: ctx.facts().into_iter().map(|f| (str_of(&f, "id"), f)).collect(),
-        commit_logs: None,
         errors: Vec::new(),
         fabrications: Vec::new(),
     };
@@ -3939,7 +3879,6 @@ mod tests {
                     ctx: &ctx,
                     task: &t,
                     facts: BTreeMap::new(),
-                    commit_logs: None,
                     errors: Vec::new(),
                     fabrications: Vec::new(),
                 };

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::evaluate::{
     EvalError, OpenProgress, OpenStep, UNIT_BRIEF_SCHEMA, array_of, event, ledger, need, str_of,
 };
-use crate::evidence::{KEPT, Repo, Words};
+use crate::evidence::{Repo, Words};
 use crate::seal as seals;
 use crate::unit::{self, Last, Unit};
 use crate::workspace::Workspace;
@@ -308,7 +308,7 @@ fn prepare(
     last: Option<&Last>,
     progress: &dyn Fn(OpenProgress),
 ) -> Result<Prepared, EvalError> {
-    progress(OpenProgress { step: OpenStep::Changes, done: 0, total: 0, untracked: 0 });
+    progress(OpenProgress { step: OpenStep::Changes, done: 0, total: 0 });
     let unit::Read { unit, repos, contents } = unit::read(ws, args.unit, last)?;
     let key = str_of(&unit, "key");
     let mut kept = Vec::new();
@@ -454,15 +454,7 @@ fn kept_repos(
             std::fs::create_dir_all(dir.join(side))?;
         }
         let commit = anchor.as_str().filter(|_| name == ".").unwrap_or_default();
-        out.push(Repo {
-            name,
-            root,
-            anchor: commit.to_string(),
-            anchor_from: "unit",
-            subject_kind: KEPT.into(),
-            subject_ref: dir.to_string_lossy().to_string(),
-            since: None,
-        });
+        out.push(Repo { name, root, anchor: commit.to_string(), kept: dir.to_path_buf() });
     }
     Ok(out)
 }

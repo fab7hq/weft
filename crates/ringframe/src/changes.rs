@@ -1,6 +1,5 @@
-//! The change DAG: the project's change as units, the commits that made
-//! them, and the edges between them, all read from git. An Eval publishes
-//! its view of it.
+//! The change DAG: the project's change as units and the edges between them.
+//! An Eval publishes its view of it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,13 +31,8 @@ pub struct Unit {
     /// `mechanical` when every window is, `test` when every window is test
     /// code, else `code`.
     pub class: String,
-    /// Its removed and added lines, for names and history.
+    /// Its removed and added lines, for names.
     pub(crate) lines: Vec<(u8, String)>,
-    /// The new-side line numbers of its added lines, with their file (the
-    /// two ends of a move are in two files).
-    pub(crate) added_at: Vec<(String, u32)>,
-    /// The commits in range that added its lines, most lines first.
-    pub commits: Vec<String>,
 }
 
 impl Unit {
@@ -46,7 +40,7 @@ impl Unit {
         json!({
             "key": self.key, "repo": self.repo, "path": self.path, "item": self.item,
             "hash": self.hash, "also": self.also, "windows": self.windows,
-            "bytes": self.bytes, "class": self.class, "commits": self.commits,
+            "bytes": self.bytes, "class": self.class,
         })
     }
 }
@@ -56,7 +50,6 @@ struct Part {
     path: String,
     item: String,
     lines: Vec<(u8, String)>,
-    added_at: Vec<u32>,
     moves: BTreeSet<usize>,
 }
 
@@ -88,7 +81,6 @@ pub fn units(ev: &Evidence) -> Vec<Unit> {
                 path: w.path.clone(),
                 item: "<file>".into(),
                 lines: Vec::new(),
-                added_at: Vec::new(),
                 moves: BTreeSet::new(),
             });
         }
@@ -127,7 +119,6 @@ pub fn units(ev: &Evidence) -> Vec<Unit> {
         let p = &parts[lead];
         let mut text = String::new();
         let mut lines = Vec::new();
-        let mut added_at = Vec::new();
         for k in members {
             for (tag, l) in &parts[k].lines {
                 text.push(*tag as char);
@@ -135,7 +126,6 @@ pub fn units(ev: &Evidence) -> Vec<Unit> {
                 text.push('\n');
                 lines.push((*tag, l.clone()));
             }
-            added_at.extend(parts[k].added_at.iter().map(|n| (parts[k].path.clone(), *n)));
         }
         let mut ws: Vec<String> = Vec::new();
         for w in &ev.windows {
@@ -168,8 +158,6 @@ pub fn units(ev: &Evidence) -> Vec<Unit> {
             windows: ws,
             class: class.into(),
             lines,
-            added_at,
-            commits: Vec::new(),
         });
     }
     out.sort_by(|a, b| a.key.cmp(&b.key));
@@ -185,188 +173,14 @@ fn collect(f: &FileDiff, parts: &mut BTreeMap<String, Part>) {
                 path: f.path.clone(),
                 item: item.clone(),
                 lines: Vec::new(),
-                added_at: Vec::new(),
                 moves: BTreeSet::new(),
             });
             part.lines.push((l.tag, l.text.clone()));
-            if l.tag == b'+' {
-                part.added_at.push(l.new);
-            }
             if let Some(m) = l.moved {
                 part.moves.insert(m);
             }
         }
     }
-}
-
-// ---- history ------------------------------------------------------------------
-
-/// A commit in an Eval's range.
-#[derive(Clone, Debug)]
-pub struct Commit {
-    pub repo: String,
-    pub hash: String,
-    /// Its place in its repository's range, oldest first.
-    pub order: usize,
-    pub subject: String,
-}
-
-/// The commits of each repository's range, and which rewrote which: commit
-/// B rewrites commit A when B removes a line A added, both in range.
-#[derive(Clone, Debug, Default)]
-pub struct History {
-    pub commits: Vec<Commit>,
-    /// `(b, a)`: b rewrote lines a added.
-    pub rewrites: Vec<(String, String)>,
-    /// Where each rewrite happened: the files, as the Eval names them, in
-    /// which b removed lines a added.
-    pub rewritten_in: BTreeMap<(String, String), BTreeSet<String>>,
-    /// The first lines b removed of those a added, with their file: what an
-    /// undo took away, which the net change may no longer show (a revert to
-    /// the text before the range leaves no window).
-    pub removed: BTreeMap<(String, String), Vec<(String, String)>>,
-    /// Each window's added lines, by the commit in range that added them
-    /// (`git blame` at the subject).
-    pub window_commits: BTreeMap<String, BTreeSet<String>>,
-}
-
-/// A line long enough to be the same line, not a brace or a blank.
-const SAME_LINE: usize = 8;
-
-/// How many of the lines a rewrite removed its finding names.
-const REMOVED_SHOWN: usize = 4;
-
-/// Read each repository's commits, give each unit the commits that added its
-/// lines (blame at the subject), and find the rewrites. A Git read that fails
-/// fails the Eval: a repository left out would lose its commits, claims and
-/// rewrites without a word (q05, Codex a3).
-pub fn history(
-    ev: &Evidence,
-    workspace_repo: usize,
-    units: &mut [Unit],
-) -> Result<History, EvalError> {
-    let mut out = History::default();
-    let mut blame_of: BTreeMap<String, BTreeMap<u32, String>> = BTreeMap::new();
-    for (i, r) in ev.repos.iter().enumerate() {
-        // Which of a unit's commits made its change, Git cannot say: one may
-        // hold another session's work too.
-        if r.subject_kind == crate::evidence::KEPT {
-            continue;
-        }
-        let dir = r.root_for_diff(i == workspace_repo);
-        let head = if r.subject_kind == "git_commit" { r.subject_ref.as_str() } else { "HEAD" };
-        let range = format!("{}..{}", r.anchor, head);
-        let list = crate::evaluate::git(&dir, &["rev-list", "--reverse", &range])?;
-        let hashes: Vec<String> = list.split_whitespace().map(str::to_string).collect();
-        let in_range: BTreeSet<&str> = hashes.iter().map(String::as_str).collect();
-        for (order, h) in hashes.iter().enumerate() {
-            let subject = crate::evaluate::git(&dir, &["log", "-1", "--format=%s", h])?;
-            out.commits.push(Commit {
-                repo: r.name.clone(),
-                hash: h.clone(),
-                order,
-                subject: subject.trim().to_string(),
-            });
-        }
-        // Rewrites: replay the range, remembering who added each line.
-        let mut added_by: BTreeMap<(String, String), String> = BTreeMap::new();
-        for h in &hashes {
-            let diff = crate::evaluate::git(&dir, &["show", "--format=", "-U0", "--no-color", h])?;
-            let mut path = String::new();
-            let mut hit: BTreeSet<String> = BTreeSet::new();
-            let named =
-                |p: &str| if r.name == "." { p.to_string() } else { format!("{}/{p}", r.name) };
-            for l in diff.lines() {
-                if let Some(p) = l.strip_prefix("+++ ") {
-                    path = p.trim_start_matches("b/").to_string();
-                } else if let Some(t) = l.strip_prefix('-').filter(|_| !l.starts_with("---")) {
-                    let key = (path.clone(), t.trim().to_string());
-                    if key.1.len() > SAME_LINE
-                        && let Some(a) = added_by.get(&key).filter(|a| *a != h)
-                    {
-                        hit.insert(a.clone());
-                        out.rewritten_in
-                            .entry((h.clone(), a.clone()))
-                            .or_default()
-                            .insert(named(&path));
-                        let shown = out.removed.entry((h.clone(), a.clone())).or_default();
-                        if shown.len() < REMOVED_SHOWN {
-                            shown.push((named(&path), key.1.clone()));
-                        }
-                    }
-                } else if let Some(t) = l.strip_prefix('+').filter(|_| !l.starts_with("+++")) {
-                    added_by.insert((path.clone(), t.trim().to_string()), h.clone());
-                }
-            }
-            out.rewrites.extend(hit.into_iter().map(|a| (h.clone(), a)));
-        }
-        // Introduced by: blame each changed file once, at the subject. A file
-        // Git does not track yet was added by no commit.
-        let tracked: BTreeSet<String> = if r.subject_kind == "git_commit" {
-            BTreeSet::new()
-        } else {
-            crate::evaluate::git(&dir, &["ls-files", "-z"])?
-                .split('\0')
-                .filter(|p| !p.is_empty())
-                .map(str::to_string)
-                .collect()
-        };
-        for u in units.iter().filter(|u| u.repo == r.name) {
-            for (path, _) in &u.added_at {
-                if blame_of.contains_key(path) {
-                    continue;
-                }
-                let rel =
-                    if r.name == "." { path.clone() } else { path[r.name.len() + 1..].to_string() };
-                if r.subject_kind != "git_commit" && !tracked.contains(&rel) {
-                    blame_of.insert(path.clone(), BTreeMap::new());
-                    continue;
-                }
-                let mut args = vec!["blame", "--line-porcelain"];
-                if r.subject_kind == "git_commit" {
-                    args.push(&r.subject_ref);
-                }
-                args.extend(["--", rel.as_str()]);
-                let mut lines = BTreeMap::new();
-                for l in crate::evaluate::git(&dir, &args)?.lines() {
-                    let mut w = l.split(' ');
-                    if let (Some(h), Some(_), Some(n)) = (w.next(), w.next(), w.next())
-                        && h.len() == 40
-                        && h.bytes().all(|b| b.is_ascii_hexdigit())
-                        && let Ok(n) = n.parse::<u32>()
-                    {
-                        let owner =
-                            if in_range.contains(h) { h.to_string() } else { String::new() };
-                        lines.insert(n, owner);
-                    }
-                }
-                blame_of.insert(path.clone(), lines);
-            }
-        }
-    }
-    for u in units.iter_mut() {
-        let mut count: BTreeMap<&str, usize> = BTreeMap::new();
-        for (path, n) in &u.added_at {
-            if let Some(h) = blame_of.get(path).and_then(|b| b.get(n)).filter(|h| !h.is_empty()) {
-                *count.entry(h.as_str()).or_default() += 1;
-            }
-        }
-        let mut ranked: Vec<(&str, usize)> = count.into_iter().collect();
-        ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        u.commits = ranked.into_iter().map(|(h, _)| h.to_string()).collect();
-    }
-    for w in &ev.windows {
-        let Some(blame) = blame_of.get(&w.path) else { continue };
-        let owners: BTreeSet<String> = w
-            .added
-            .iter()
-            .filter_map(|(n, _)| blame.get(n).filter(|h| !h.is_empty()).cloned())
-            .collect();
-        if !owners.is_empty() {
-            out.window_commits.insert(w.id.clone(), owners);
-        }
-    }
-    Ok(out)
 }
 
 // ---- hints ---------------------------------------------------------------------
@@ -494,8 +308,6 @@ pub struct Requirement {
     pub done_when: String,
     /// The files and folders it names, lower case, without a leading `../`.
     pub paths: BTreeSet<String>,
-    /// The commits its "As built" note names (a pointer, never evidence).
-    pub claims: Vec<String>,
     names: BTreeSet<String>,
     hint: BTreeSet<String>,
     aliases: BTreeSet<String>,
@@ -505,7 +317,7 @@ impl Requirement {
     pub fn to_json(&self) -> Value {
         json!({"id": self.id, "kind": self.kind, "ask": self.ask, "part": self.part,
                "text": self.text, "done_when": self.done_when,
-               "paths": self.paths, "claims": self.claims})
+               "paths": self.paths})
     }
 }
 
@@ -725,37 +537,20 @@ fn sentences(prompt: &str) -> Vec<String> {
         .collect()
 }
 
-/// The requirements of the Asks an Eval judges: each step of the parts they
-/// name, and their own sentences. An Ask that only plans gives none.
+/// The requirements of the work an Eval judges: each step of the parts its
+/// messages name, and their own sentences.
 pub fn requirements(
-    asks: &[Value],
     prompts: &[(String, String)],
     obligations: &[crate::documents::Obligation],
-    history: &History,
 ) -> (Vec<Requirement>, Names) {
-    let planning: BTreeSet<String> = asks
-        .iter()
-        .filter(|a| a["capability"] == "native_plan")
-        .map(|a| a["ask_id"].as_str().unwrap_or_default().to_string())
-        .collect();
     let mut names = Names::default();
     // Which harness a step names, and the folders its files are in: from the
     // installed profiles, never from this code.
     let harnesses = crate::profiles::aliases();
     let mut out = Vec::new();
-    for o in obligations.iter().filter(|o| !planning.contains(&o.ask_id)) {
+    for o in obligations {
         let text = format!("{} {}", o.text, o.done_when);
         let low = text.to_lowercase();
-        let claims = history
-            .commits
-            .iter()
-            .filter(|c| {
-                o.as_built
-                    .split(|ch: char| !ch.is_ascii_hexdigit())
-                    .any(|h| h.len() >= 7 && c.hash.starts_with(h))
-            })
-            .map(|c| c.hash.clone())
-            .collect();
         out.push(Requirement {
             id: o.id.clone(),
             kind: "local",
@@ -764,7 +559,6 @@ pub fn requirements(
             text: o.text.clone(),
             done_when: o.done_when.clone(),
             paths: named_paths(&text),
-            claims,
             names: names.of(&text),
             hint: names.of(&o.as_built),
             aliases: harnesses
@@ -774,7 +568,7 @@ pub fn requirements(
                 .collect(),
         });
     }
-    for (ask, prompt) in prompts.iter().filter(|(a, _)| !planning.contains(a)) {
+    for (ask, prompt) in prompts {
         for (n, s) in sentences(prompt).into_iter().enumerate() {
             let kind = kind_of(&s);
             out.push(from_words(format!("{ask}/s{n}"), kind, ask, s, &mut names, &harnesses));
@@ -800,7 +594,6 @@ fn from_words(
         ask: ask.to_string(),
         part: ask.to_string(),
         paths: named_paths(&text),
-        claims: Vec::new(),
         names: names.of(&text),
         hint: BTreeSet::new(),
         aliases: harnesses
@@ -864,10 +657,10 @@ pub(crate) fn names_path(paths: &BTreeSet<String>, path: &str) -> bool {
 }
 
 /// Score every local requirement against every unit (spec §4).
-pub fn links(reqs: &[Requirement], names: &Names, units: &[Unit], history: &History) -> Links {
+pub fn links(reqs: &[Requirement], names: &Names, units: &[Unit]) -> Links {
     let mut names = names.clone();
     let unit_names = units_names(&mut names, units);
-    scored(reqs, &names, units, &unit_names, history)
+    scored(reqs, &names, units, &unit_names)
 }
 
 /// What each unit links by: the names in its changed lines and its path.
@@ -889,11 +682,7 @@ fn scored(
     names: &Names,
     units: &[Unit],
     unit_names: &[BTreeSet<String>],
-    history: &History,
 ) -> Links {
-    let mut names = names.clone();
-    let messages: BTreeMap<&str, BTreeSet<String>> =
-        history.commits.iter().map(|c| (c.hash.as_str(), names.of(&c.subject))).collect();
     let n = units.len().max(1) as f64;
     let mut df: BTreeMap<&str, usize> = BTreeMap::new();
     for ns in unit_names {
@@ -941,13 +730,6 @@ fn scored(
                 score += 0.3 * hinted;
                 via.push("as_built");
             }
-            if let Some(words) = u.commits.first().and_then(|c| messages.get(c.as_str())) {
-                let said: f64 = words.intersection(&r.names).map(|t| weight(t)).sum();
-                if said > 0.0 {
-                    score += 0.5 * said;
-                    via.push("commit");
-                }
-            }
             all.push(Link { requirement: r.id.clone(), unit: u.key.clone(), score, via });
         }
     }
@@ -975,13 +757,12 @@ fn scored(
 /// Something RingFrame found without a model, which a judge has to answer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finding {
-    /// `untouched_path`, `no_link`, `unclaimed_rewrite`, `scaffolding`,
-    /// `unlinked` or `test_integrity`.
+    /// `untouched_path`, `no_link`, `scaffolding`, `unlinked` or
+    /// `test_integrity`.
     pub kind: &'static str,
     pub requirements: Vec<String>,
     pub units: Vec<String>,
-    /// The windows it concerns, when narrower than its units (an unclaimed
-    /// rewrite: the windows whose lines the unclaimed commit wrote).
+    /// The windows it concerns, when narrower than its units.
     pub windows: Vec<String>,
     pub detail: String,
 }
@@ -1040,81 +821,11 @@ pub fn findings(
     units: &[Unit],
     reqs: &[Requirement],
     links: &Links,
-    history: &History,
 ) -> Vec<Finding> {
     let mut out = Vec::new();
     let touched = touched(ev, units);
     for r in reqs.iter().filter(|r| r.kind == "local") {
         out.extend(requirement_findings(r, &touched, links));
-    }
-    let claimed_by: BTreeMap<&str, Vec<&str>> = reqs.iter().fold(BTreeMap::new(), |mut m, r| {
-        for c in &r.claims {
-            m.entry(c.as_str()).or_insert_with(Vec::new).push(r.id.as_str());
-        }
-        m
-    });
-    // One finding per commit no step claims, with every claimed commit it
-    // rewrote and the steps that claim them.
-    // Per unclaimed commit: the claimed commits it rewrote, the steps that
-    // claim them, and the files it rewrote them in.
-    type Rewrote<'a> = (BTreeSet<&'a str>, BTreeSet<&'a str>, BTreeSet<&'a str>);
-    let mut unclaimed: BTreeMap<&str, Rewrote> = BTreeMap::new();
-    for (b, a) in &history.rewrites {
-        if claimed_by.contains_key(b.as_str()) {
-            continue;
-        }
-        if let Some(steps) = claimed_by.get(a.as_str()) {
-            let e = unclaimed.entry(b.as_str()).or_default();
-            e.0.insert(a.as_str());
-            e.1.extend(steps.iter().copied());
-            let key = (b.clone(), a.clone());
-            e.2.extend(history.rewritten_in.get(&key).into_iter().flatten().map(String::as_str));
-        }
-    }
-    let short = |h: &str| h.chars().take(7).collect::<String>();
-    for (b, (rewritten, steps, files)) in &unclaimed {
-        let removed: Vec<String> = rewritten
-            .iter()
-            .flat_map(|a| {
-                history.removed.get(&(b.to_string(), a.to_string())).into_iter().flatten()
-            })
-            .take(REMOVED_SHOWN)
-            .map(|(path, line)| format!("`{line}` ({path})"))
-            .collect();
-        let subject =
-            history.commits.iter().find(|c| c.hash == *b).map_or("", |c| c.subject.as_str());
-        out.push(Finding {
-            kind: "unclaimed_rewrite",
-            requirements: steps.iter().map(|s| s.to_string()).collect(),
-            // Where it rewrote them: its units in the files it removed claimed
-            // lines from (or moved them out of), not every unit it touched.
-            units: units
-                .iter()
-                .filter(|u| {
-                    u.commits.iter().any(|c| c == b)
-                        && (files.contains(u.path.as_str())
-                            || u.also.iter().any(|o| files.contains(o.split('#').next().unwrap_or(o))))
-                })
-                .map(|u| u.key.clone())
-                .collect(),
-            // And exactly where: the windows whose lines it wrote there.
-            windows: ev
-                .windows
-                .iter()
-                .filter(|w| {
-                    files.contains(w.path.as_str())
-                        && history.window_commits.get(&w.id).is_some_and(|cs| cs.contains(*b))
-                })
-                .map(|w| w.id.clone())
-                .collect(),
-            detail: format!(
-                "commit {} (\"{subject}\"), which no step claims, rewrites lines of {}, which these steps \
-                 claim; it removes {}",
-                short(b),
-                rewritten.iter().map(|a| short(a)).collect::<Vec<_>>().join(", "),
-                removed.join(", ")
-            ),
-        });
     }
     let added: BTreeSet<&str> =
         ev.files.iter().filter(|f| f.status == "added").map(|f| f.path.as_str()).collect();
@@ -1261,24 +972,10 @@ pub fn link_listed(view: &Value, listed: &[Listed]) -> (Vec<Value>, Value, Vec<V
             bytes: 0,
             class: text(u, "class"),
             lines: Vec::new(),
-            added_at: Vec::new(),
-            commits: strs(u, "commits"),
         })
         .collect();
     let unit_names: Vec<BTreeSet<String>> =
         units.iter().map(|u| strs(&kept["units"], &u.key).into_iter().collect()).collect();
-    let history = History {
-        commits: list(view, "commits")
-            .iter()
-            .map(|c| Commit {
-                repo: text(c, "repo"),
-                hash: text(c, "hash"),
-                order: c["order"].as_u64().unwrap_or_default() as usize,
-                subject: text(c, "subject"),
-            })
-            .collect(),
-        ..History::default()
-    };
     let harnesses = crate::profiles::aliases();
     // The view's own requirements are scored beside them, as at open, so a
     // long one weighs as it would have there.
@@ -1302,7 +999,7 @@ pub fn link_listed(view: &Value, listed: &[Listed]) -> (Vec<Value>, Value, Vec<V
         r.names.extend(names.of(&l.quote));
         reqs.push(r);
     }
-    let links = scored(&reqs, &names, &units, &unit_names, &history);
+    let links = scored(&reqs, &names, &units, &unit_names);
     let touched = strs(kept, "touched");
     let mut evidence = serde_json::Map::new();
     let mut findings = Vec::new();
@@ -1394,33 +1091,23 @@ pub fn view(
     prompts: &[(String, String)],
     obligations: &[crate::documents::Obligation],
 ) -> Result<(Value, Value), EvalError> {
-    let mut us = units(ev);
-    let h = history(ev, 0, &mut us)?;
+    let us = units(ev);
     let edges = hints(&us);
-    let (reqs, mut names) = requirements(asks, prompts, obligations, &h);
+    let (reqs, mut names) = requirements(prompts, obligations);
     let unit_names = units_names(&mut names, &us);
-    let ls = scored(&reqs, &names, &us, &unit_names, &h);
-    let fs = findings(ev, &us, &reqs, &ls, &h);
+    let ls = scored(&reqs, &names, &us, &unit_names);
+    let fs = findings(ev, &us, &reqs, &ls);
     let ask_ids: BTreeSet<String> =
         asks.iter().filter_map(|a| a["ask_id"].as_str().map(str::to_string)).collect();
     let previous = previous_view(ws, &ask_ids);
     let reused = reuse(previous.as_ref(), &us);
-    let claimed_by = |hash: &str| -> Vec<&str> {
-        reqs.iter().filter(|r| r.claims.iter().any(|c| c == hash)).map(|r| r.id.as_str()).collect()
-    };
-    let mut all_edges: Vec<Value> = edges.iter().map(Edge::to_json).collect();
-    all_edges.extend(
-        h.rewrites.iter().map(|(b, a)| json!({"kind": "rewrites", "from": b, "to": a, "via": ""})),
-    );
     let doc = json!({
         "schema": VIEW_SCHEMA,
         "eval_id": eval_id,
         "repos": ev.repos.iter().map(|r| json!({"name": r.name, "anchor": r.anchor,
-            "subject": {"kind": r.subject_kind, "ref": r.subject_ref}})).collect::<Vec<_>>(),
+            "subject": r.subject()})).collect::<Vec<_>>(),
         "units": us.iter().map(Unit::to_json).collect::<Vec<_>>(),
-        "commits": h.commits.iter().map(|c| json!({"repo": c.repo, "hash": c.hash, "order": c.order,
-            "subject": c.subject, "claimed_by": claimed_by(&c.hash)})).collect::<Vec<_>>(),
-        "edges": all_edges,
+        "edges": edges.iter().map(Edge::to_json).collect::<Vec<_>>(),
         "requirements": reqs.iter().map(Requirement::to_json).collect::<Vec<_>>(),
         "links": {
             "homes": ls.homes.iter().map(Link::to_json).collect::<Vec<_>>(),
@@ -1446,7 +1133,7 @@ pub fn view(
         *by_kind.entry(f.kind).or_default() += 1;
     }
     let summary = json!({
-        "units": us.len(), "commits": h.commits.len(), "requirements": reqs.len(),
+        "units": us.len(), "requirements": reqs.len(),
         "homed": ls.homes.len(), "findings": by_kind,
         "reuse": {"unchanged": reused["unchanged"].as_array().map_or(0, Vec::len),
                   "changed_again": reused["changed_again"].as_array().map_or(0, Vec::len),
@@ -1459,64 +1146,11 @@ pub fn view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::evidence::{Repo, gather};
-    use crate::testing::{commit, repo};
+    use crate::evidence::gather;
+    use crate::testing::{commit, kept_between, repo};
 
     fn units_between(root: &std::path::Path, anchor: &str, subject: &str) -> Vec<Unit> {
-        let r = Repo {
-            name: ".".into(),
-            root: root.to_path_buf(),
-            anchor: anchor.into(),
-            anchor_from: "workspace",
-            subject_kind: "git_commit".into(),
-            subject_ref: subject.into(),
-            since: None,
-        };
-        units(&gather(&[r], 0).unwrap())
-    }
-
-    fn history_between(
-        root: &std::path::Path,
-        anchor: &str,
-        subject: &str,
-    ) -> (Vec<Unit>, History) {
-        let r = Repo {
-            name: ".".into(),
-            root: root.to_path_buf(),
-            anchor: anchor.into(),
-            anchor_from: "workspace",
-            subject_kind: "git_commit".into(),
-            subject_ref: subject.into(),
-            since: None,
-        };
-        let ev = gather(&[r], 0).unwrap();
-        let mut us = units(&ev);
-        let h = history(&ev, 0, &mut us).unwrap();
-        (us, h)
-    }
-
-    #[test]
-    fn a_history_git_cannot_read_fails_instead_of_leaving_the_repository_out() {
-        let dir = repo();
-        let a = commit(dir.path(), &[("src/lib.rs", Some(LIB))], "a");
-        let b =
-            commit(dir.path(), &[("src/lib.rs", Some(&format!("{LIB}\nfn more() {{}}\n")))], "b");
-        let r = Repo {
-            name: ".".into(),
-            root: dir.path().to_path_buf(),
-            anchor: a,
-            anchor_from: "workspace",
-            subject_kind: "git_commit".into(),
-            subject_ref: b,
-            since: None,
-        };
-        let mut ev = gather(&[r], 0).unwrap();
-        let mut us = units(&ev);
-        ev.repos[0].anchor = "0".repeat(40);
-        assert!(
-            history(&ev, 0, &mut us).is_err(),
-            "no commits read is no history, not an empty one"
-        );
+        units(&gather(&[kept_between(root, anchor, subject)]).unwrap())
     }
 
     #[test]
@@ -1583,43 +1217,27 @@ mod tests {
             bytes: 100,
             class: "code".into(),
             lines: lines.iter().map(|l| (b'+', l.to_string())).collect(),
-            added_at: vec![],
-            commits: vec![],
         }
     }
 
     #[test]
-    fn a_planning_ask_gives_no_requirement_and_sentences_get_their_kinds() {
-        let asks = vec![
-            json!({"ask_id": "ask_plan", "capability": "native_plan"}),
-            json!({"ask_id": "ask_goal", "capability": "native_goal"}),
-        ];
-        let prompts = vec![
-            (
-                "ask_plan".to_string(),
-                "Turn the report into a detailed plan for the whole project.".to_string(),
-            ),
-            (
-                "ask_goal".to_string(),
-                "/goal Build Phase 1 of plans/app/plan.md: steps 1 to 3. \
+    fn sentences_get_their_kinds_and_the_scope_sentence_is_no_requirement() {
+        let prompts = vec![(
+            "session:s1".to_string(),
+            "/goal Build Phase 1 of plans/app/plan.md: steps 1 to 3. \
                  Commit as the owner with no co-author, messages describing the change only. \
                  Repositories: this workspace and ../fab7. \
                  Keep keys, words on screen and file locations as they are. \
                  The status bar shows the pane's harness and its model name."
-                    .to_string(),
-            ),
-        ];
-        let obs = vec![
-            ob(
-                "plans/app/plan.md#Phase 1/1",
-                "ask_goal",
-                "Add `uptime_seconds`.",
-                "A test calls it.",
-            ),
-            ob("plans/other.md#Phase 9/1", "ask_plan", "Plan the thing.", "It is planned."),
-        ];
-        let (reqs, _) = requirements(&asks, &prompts, &obs, &History::default());
-        assert!(reqs.iter().all(|r| r.ask == "ask_goal"), "{reqs:?}");
+                .to_string(),
+        )];
+        let obs = vec![ob(
+            "plans/app/plan.md#Phase 1/1",
+            "session:s1",
+            "Add `uptime_seconds`.",
+            "A test calls it.",
+        )];
+        let (reqs, _) = requirements(&prompts, &obs);
         let kind = |start: &str| reqs.iter().find(|r| r.text.starts_with(start)).map(|r| r.kind);
         assert_eq!(kind("Add `uptime_seconds`"), Some("local"));
         assert_eq!(kind("Commit as the owner"), Some("process"));
@@ -1653,7 +1271,7 @@ mod tests {
                 "Everything looks right.",
             ),
         ];
-        let (reqs, names) = requirements(&[], &[], &obs, &History::default());
+        let (reqs, names) = requirements(&[], &obs);
         // Enough unrelated units for names to be rare, as in real work.
         let filler: Vec<Unit> = (0..30)
             .map(|i| {
@@ -1672,7 +1290,7 @@ mod tests {
             unit("crates/tui/src/other.rs", &["fn unrelated() {}", "fn more_unrelated() {}"]),
         ];
         units.extend(filler);
-        let ls = links(&reqs, &names, &units, &History::default());
+        let ls = links(&reqs, &names, &units);
         let home = |path: &str| {
             ls.homes.iter().find(|l| l.unit.starts_with(path)).map(|l| l.requirement.as_str())
         };
@@ -1696,8 +1314,6 @@ mod tests {
             &[("src/lib.rs", Some(LIB)), ("src/check.rs", Some(test_file))],
             "base",
         );
-        let told = LIB.replace("    a + b\n", "    let told = tell_the_person(a);\n    a + b\n");
-        let a = commit(dir.path(), &[("src/lib.rs", Some(&told))], "Tell the person");
         let b = commit(
             dir.path(),
             &[
@@ -1712,64 +1328,21 @@ mod tests {
             ],
             "Follow-up work",
         );
-        let ev = gather(
-            &[Repo {
-                name: ".".into(),
-                root: dir.path().to_path_buf(),
-                anchor: anchor.clone(),
-                anchor_from: "workspace",
-                subject_kind: "git_commit".into(),
-                subject_ref: b.clone(),
-                since: None,
-            }],
-            0,
-        )
-        .unwrap();
-        let mut us = units(&ev);
-        let h = history(&ev, 0, &mut us).unwrap();
-        let mut told_step = ob(
-            "p.md#Phase 1/1",
-            "x",
-            "A failed send tells the person: `tell_the_person`.",
-            "A test.",
-        );
-        told_step.as_built = format!("Built in {}.", &a[..7]);
+        let ev = gather(&[kept_between(dir.path(), &anchor, &b)]).unwrap();
+        let us = units(&ev);
         let obs = vec![
-            told_step,
             ob("p.md#Phase 1/2", "x", "Document it in `docs/guide.md`.", "The guide says so."),
             ob("p.md#Phase 1/3", "x", "Make the zebra gallop.", "It gallops."),
         ];
-        let (reqs, names) = requirements(&[], &[], &obs, &h);
-        let ls = links(&reqs, &names, &us, &h);
-        let fs = findings(&ev, &us, &reqs, &ls, &h);
+        let (reqs, names) = requirements(&[], &obs);
+        let ls = links(&reqs, &names, &us);
+        let fs = findings(&ev, &us, &reqs, &ls);
         let kinds = |k: &str| fs.iter().filter(|f| f.kind == k).collect::<Vec<_>>();
         assert!(
             kinds("untouched_path").iter().any(|f| f.requirements == ["p.md#Phase 1/2"]),
             "{fs:?}"
         );
         assert!(kinds("no_link").iter().any(|f| f.requirements == ["p.md#Phase 1/3"]), "{fs:?}");
-        let rw = kinds("unclaimed_rewrite");
-        assert_eq!(rw.len(), 1, "{fs:?}");
-        assert_eq!(rw[0].requirements, ["p.md#Phase 1/1"]);
-        assert!(rw[0].detail.contains("Follow-up work"), "{}", rw[0].detail);
-        assert!(
-            rw[0].detail.contains("it removes `let told = tell_the_person(a);` (src/lib.rs)"),
-            "the finding names what it took away: {}",
-            rw[0].detail
-        );
-        assert!(
-            !rw[0].units.is_empty() && rw[0].units.iter().all(|u| u.starts_with("src/lib.rs#")),
-            "only where it rewrote, not every file it touched: {:?}",
-            rw[0].units
-        );
-        let lib_windows: Vec<&str> =
-            ev.windows.iter().filter(|w| w.path == "src/lib.rs").map(|w| w.id.as_str()).collect();
-        assert!(
-            !rw[0].windows.is_empty()
-                && rw[0].windows.iter().all(|w| lib_windows.contains(&w.as_str())),
-            "exactly the windows it wrote: {:?}",
-            rw[0].windows
-        );
         let sc = kinds("scaffolding");
         assert!(
             sc.iter().any(|f| f.detail.contains("dbg!") && f.detail.contains("TODO")),
@@ -1844,70 +1417,6 @@ mod tests {
                     .any(|u| u["key"].as_str().unwrap().contains("uptime_seconds"))
             );
         });
-    }
-
-    #[test]
-    fn an_undo_back_to_the_text_before_the_range_has_no_window_but_its_finding_names_the_lines() {
-        let dir = repo();
-        let anchor = commit(dir.path(), &[("src/lib.rs", Some(LIB))], "base");
-        let told = LIB.replace("    a + b\n", "    let told = tell_the_person(a);\n    a + b\n");
-        let a = commit(
-            dir.path(),
-            &[("src/lib.rs", Some(&told)), ("docs/guide.md", Some("Tell the person.\n"))],
-            "Tell the person",
-        );
-        let b = commit(dir.path(), &[("src/lib.rs", Some(LIB))], "Follow-up work");
-        let (us, h) = history_between(dir.path(), &anchor, &b);
-        let ev = gather(
-            &[Repo {
-                name: ".".into(),
-                root: dir.path().to_path_buf(),
-                anchor,
-                anchor_from: "workspace",
-                subject_kind: "git_commit".into(),
-                subject_ref: b,
-                since: None,
-            }],
-            0,
-        )
-        .unwrap();
-        assert!(ev.windows.iter().all(|w| w.path != "src/lib.rs"), "the net change shows no undo");
-        let mut step = ob("p.md#Phase 1/1", "x", "A failed send tells the person.", "A test.");
-        step.as_built = format!("Built in {}.", &a[..7]);
-        let (reqs, names) = requirements(&[], &[], &[step], &h);
-        let ls = links(&reqs, &names, &us, &h);
-        let fs = findings(&ev, &us, &reqs, &ls, &h);
-        let rw: Vec<_> = fs.iter().filter(|f| f.kind == "unclaimed_rewrite").collect();
-        assert_eq!(rw.len(), 1, "{fs:?}");
-        assert!(rw[0].windows.is_empty());
-        assert!(
-            rw[0].detail.contains("`let told = tell_the_person(a);` (src/lib.rs)"),
-            "{}",
-            rw[0].detail
-        );
-    }
-
-    #[test]
-    fn a_commit_that_removes_a_line_another_added_rewrites_it_and_blame_gives_the_commits() {
-        let dir = repo();
-        let anchor = commit(dir.path(), &[("src/lib.rs", Some(LIB))], "base");
-        let told = LIB.replace("    a + b\n", "    let told = tell_the_person(a);\n    a + b\n");
-        let a = commit(dir.path(), &[("src/lib.rs", Some(&told))], "Tell the person");
-        let b = commit(dir.path(), &[("src/lib.rs", Some(LIB))], "Follow-up work");
-        let c = commit(
-            dir.path(),
-            &[("src/lib.rs", Some(&LIB.replace("c * d", "c * d * 2")))],
-            "Double beta",
-        );
-        let (us, h) = history_between(dir.path(), &anchor, &c);
-        assert_eq!(h.commits.len(), 3);
-        assert_eq!(
-            h.rewrites,
-            [(b.clone(), a.clone())],
-            "the follow-up removed what the first added"
-        );
-        let beta = us.iter().find(|u| u.item.contains("beta")).unwrap();
-        assert_eq!(beta.commits, std::slice::from_ref(&c), "blame: the line c added");
     }
 
     const LIB: &str = "pub fn alpha() -> u32 {\n    let a = 1;\n    let b = 2;\n    a + b\n}\n\n\

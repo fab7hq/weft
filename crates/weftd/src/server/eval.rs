@@ -325,9 +325,6 @@ fn open_told(job: &jobs::Handle, p: api::OpenProgress) {
             job.to("step.reading_change");
             if p.total > 0 {
                 job.count(p.done as u64, Some(p.total as u64));
-                if p.untracked > 0 {
-                    job.arg("new", p.untracked.to_string());
-                }
             }
         }
         OpenStep::Windows => job.to("step.dividing"),

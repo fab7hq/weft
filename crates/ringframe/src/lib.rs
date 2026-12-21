@@ -28,7 +28,6 @@ pub mod snapshots;
 pub mod store;
 pub mod tasks;
 pub mod unit;
-mod untracked;
 pub mod workspace;
 
 #[cfg(test)]
