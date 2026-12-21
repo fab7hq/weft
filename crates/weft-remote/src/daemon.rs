@@ -149,9 +149,11 @@ pub fn allowed(call: &Call) -> bool {
         Call::Available => true,
         // Every setting but which program runs, for a harness or the tunnel:
         // that is set on the machine only (weft-after-desktop ADR-0003 D6).
-        Call::ConfigGet => true,
-        Call::ConfigSet { key, .. } => {
-            !matches!(key.first().map(String::as_str), Some("harnesses" | "remote"))
+        // Settings are the machine's: a project has none.
+        Call::ConfigGet | Call::ConfigRetire => true,
+        Call::ConfigSet { scope, key, .. } => {
+            let first = key.first().map(String::as_str);
+            scope == "machine" && !matches!(first, Some("harnesses" | "remote" | "projects"))
         }
         // A fresh agent, or a session resumed, as the daemon's harness file
         // starts it: never a command line or a folder a device sent.
@@ -259,6 +261,11 @@ mod tests {
     /// list is refused before it is written.
     #[test]
     fn only_the_calls_remote_md_allows_are_made() {
+        let set = |scope: &str, key: &[&str]| Call::ConfigSet {
+            scope: scope.into(),
+            key: key.iter().map(|k| k.to_string()).collect(),
+            value: None,
+        };
         let never = [
             Call::CloseAgent { pane: 0 },
             Call::Stage {
@@ -317,11 +324,17 @@ mod tests {
             Call::Session { pane: 0, verb: SessionVerb::Back },
             Call::StartSession { harness: "sh".into(), session: None, folder: Some("/".into()) },
             Call::Act { act: "ask".into(), unit: None, text: None, eval: None, draft: None },
+            set("project", &["routing", "eval"]),
+            set("machine", &["projects", "/p", "routing", "eval"]),
+            set("machine", &["harnesses", "codex", "program"]),
+            set("machine", &["remote", "program"]),
         ];
         for call in never {
             assert!(!allowed(&call), "{call:?}");
         }
         let may = [
+            set("machine", &["routing", "eval"]),
+            Call::ConfigRetire,
             Call::Weave {
                 pane: None,
                 token: None,

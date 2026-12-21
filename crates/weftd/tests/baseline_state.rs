@@ -1,7 +1,8 @@
 //! The project states under `tests/fixtures/baseline/state` hold together: each
 //! archive holds exactly the files its digests name (Sense's model left out),
 //! the two builds made the same Asks and teams, and each build reopened its
-//! settled state with its Asks and teams unchanged.
+//! settled state with its Asks and teams unchanged. Each state's settings are
+//! this Weft's too, once its projects' own are taken out.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -133,5 +134,53 @@ fn each_build_reopened_its_settled_state_unchanged() {
             serde_json::json!([]),
             "{build}: nothing in the home"
         );
+    }
+}
+
+/// Two projects that disagree, one with a Git note on each Seal, among lines
+/// the person wrote.
+const OWN_SETTINGS: &str = "\n# kept: mine\n[projects.\"/tmp/one\"]\n\
+    routing = { eval = \"codex\" }\nexport = { git_note = true }\n\
+    \n[projects.\"/tmp/two\".ringframe.eval]\ndeny = [\"Open .env files.\"]\n";
+
+#[test]
+fn each_builds_settings_go_on_without_projects_own_and_come_back_byte_for_byte() {
+    for build in BUILDS {
+        let state = unpack(&root().join(build).join("settled/state.tar.gz"));
+        let weft = state.path().join("home/.fab7/weft");
+        let config = weft.join("config.toml");
+        let known = weftd::harness::installed(&weft.join("harnesses")).0;
+        let read = || weftd::routing::read_at(&config, &known);
+        let shipped = std::fs::read_to_string(&config).unwrap();
+        let machine = read();
+        assert!(machine.retired.is_empty() && machine.ignored.is_empty(), "{build}: {machine:?}");
+        assert!(machine.routing().eval_stages.is_some(), "{build}: its judge is still set");
+
+        let old = shipped.replacen("[routing]", &format!("{OWN_SETTINGS}\n[routing]"), 1);
+        std::fs::write(&config, &old).unwrap();
+        let before = digests(state.path());
+        let held = read();
+        assert_eq!(held.retired.len(), 2, "{build}");
+        assert_eq!(held.routing(), machine.routing(), "{build}: neither project's applies");
+        assert_eq!(held.ringframe_override(), machine.ringframe_override(), "{build}");
+
+        weftd::routing::keep_copy(&config).unwrap();
+        weftd::routing::change(&config, weft_core::config::without_projects).unwrap();
+        assert_eq!(read(), machine, "{build}");
+        let lines = |text: &str| -> Vec<String> {
+            text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect()
+        };
+        let now = std::fs::read_to_string(&config).unwrap();
+        let kept = shipped.replacen("[routing]", "# kept: mine\n[routing]", 1);
+        assert_eq!(lines(&now), lines(&kept), "{build}: every other line as it was");
+
+        let after = digests(state.path());
+        let moved: Vec<&String> =
+            after.keys().filter(|f| before.get(*f) != after.get(*f)).collect();
+        let [settings, copy] = moved[..] else { panic!("{build}: {moved:?}") };
+        assert_eq!(settings, "home/.fab7/weft/config.toml");
+        assert_eq!(before.get(settings), after.get(copy), "{build}: the copy is the original");
+        std::fs::rename(state.path().join(copy), &config).unwrap();
+        assert_eq!(digests(state.path()), before, "{build}: back as it was");
     }
 }

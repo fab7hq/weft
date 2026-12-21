@@ -1,25 +1,20 @@
-//! A Seal's record written to the project's Git, as its settings ask: a note
+//! A Seal's record written to the project's Git, when asked for with it: a note
 //! on the sealed commit, under `refs/notes/ringframe`. A note never changes
 //! the commit it is on.
 
 use std::path::Path;
 
 use serde_json::Value;
-use weft_core::export::{self, Export};
+use weft_core::export;
 
-/// Write the note `on` asks for; nothing when the work was not committed
-/// when it was sealed.
-pub fn seal(
-    root: &Path,
-    receipt: &Value,
-    on: Export,
-    judged_by: Option<&str>,
-) -> Result<(), String> {
-    let Some(commit) = export::sealed_commit(receipt) else { return Ok(()) };
-    if on.git_note {
-        note(root, export::NOTE_REF, &export::git_note(receipt, judged_by), commit)?;
-    }
-    Ok(())
+/// Write the note on the commit this receipt sealed. Answers with that
+/// `commit`, none when the work was not committed when it was sealed, and why
+/// the note `failed`, when it did.
+pub fn seal(root: &Path, receipt: &Value, judged_by: Option<&str>) -> Value {
+    let commit = export::sealed_commit(receipt);
+    let text = export::git_note(receipt, judged_by);
+    let failed = commit.and_then(|c| note(root, export::NOTE_REF, &text, c).err());
+    serde_json::json!({"commit": commit, "failed": failed})
 }
 
 /// One note on `commit` under `refs/notes/<reference>`, replacing any.
@@ -85,8 +80,8 @@ mod tests {
         git(&["commit", "-q", "-am", "work"]);
         let head = git(&["rev-parse", "HEAD"]);
 
-        let on = Export { git_note: true };
-        seal(tmp.path(), &receipt(&head), on, Some("codex")).expect("written");
+        let written = json!({"commit": head, "failed": null});
+        assert_eq!(seal(tmp.path(), &receipt(&head), Some("codex")), written);
         assert_eq!(git(&["rev-parse", "HEAD"]), head, "the commit is unchanged");
         assert_eq!(git(&["status", "--porcelain"]), "", "nothing in the work tree");
         let note = git(&["notes", "--ref", "ringframe", "show", &head]);
@@ -100,15 +95,19 @@ mod tests {
         ] {
             assert!(note.contains(said), "{said} in {note}");
         }
-        // Off, or with nothing committed to note, nothing is written.
+        // With nothing committed to note, nothing is written.
         let (other, git) = repo();
         git(&["init", "-q"]);
         git(&["commit", "-q", "--allow-empty", "-m", "base"]);
         let head = git(&["rev-parse", "HEAD"]);
-        seal(other.path(), &receipt(&head), Export::default(), None).unwrap();
         let mut dirty = receipt(&head);
         dirty["subject"] = json!({"kind": "worktree", "ref": "/p"});
-        seal(other.path(), &dirty, on, None).unwrap();
+        assert_eq!(seal(other.path(), &dirty, None), json!({"commit": null, "failed": null}));
         assert_eq!(git(&["notes", "--ref", "ringframe", "list"]), "");
+        // Git's own reason, when it would not write it.
+        let gone = receipt("no-such-commit");
+        assert!(
+            seal(other.path(), &gone, None)["failed"].as_str().is_some_and(|why| !why.is_empty())
+        );
     }
 }

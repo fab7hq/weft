@@ -485,14 +485,6 @@ impl Project {
         self.starts = starts;
         changed
     }
-
-    /// This project's rows of the `harnesses` message: what can be started.
-    /// Every harness this Weft supports, for Settings: its title, its own
-    /// version and the one it was verified with, how it stands, as a code
-    /// with why it is not offered, and what an Eval judge there takes.
-    pub fn supported(&self) -> Value {
-        supported(&self.files, &self.standing)
-    }
 }
 
 /// Each harness Weft has a file for, and how it stands as the machine's
@@ -1077,9 +1069,9 @@ mod tests {
         let files = weft_core::harness::fixture::harnesses();
         let mut codex = serde_json::to_value(files.find("codex").unwrap()).unwrap();
         codex["eval"] = Value::Null;
-        let answer = json!({"harnesses": [
-            serde_json::to_value(files.find("claude-code").unwrap()).unwrap(), codex]});
-        let rows = Project::opened(Path::new("/work/weft"), &answer).supported();
+        let claude = serde_json::to_value(files.find("claude-code").unwrap()).unwrap();
+        let files = serde_json::from_value(json!([claude, codex])).unwrap();
+        let rows = supported(&files, &Value::Null);
         assert_eq!(rows[0]["eval"]["effort"], "model");
         assert_eq!(rows[0]["eval"]["default"]["read"], "medium");
         assert_eq!(rows[1]["eval"], Value::Null);

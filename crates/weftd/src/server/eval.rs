@@ -48,6 +48,9 @@ impl Session {
         if let Some(e) = record.evals.iter().find(asked) {
             return Answer::Ok(serde_json::json!({"eval": e.id}));
         }
+        if let Some(held) = self.settings_hold() {
+            return held;
+        }
         let routing = &self.projects[at].routing;
         let stage = eval_stages::resolve(routing.eval_stages.as_ref(), routing.get("eval"), &own);
         let stage = eval_stages::picked(stage, want.harness.as_deref());
@@ -272,10 +275,8 @@ impl Session {
         };
         let reason = draft.and_then(|d| d.reason.clone());
         let answers = draft.and_then(|d| d.answers.clone());
-        let project = &self.projects[at];
-        let (root, tx) = (project.root.clone(), self.tx.clone());
-        // What the project records of it in Git, when it says.
-        let export = crate::routing::read_at(&self.config, &project.harnesses).export(&root);
+        let git_note = draft.is_some_and(|d| d.git_note);
+        let (root, tx) = (self.projects[at].root.clone(), self.tx.clone());
         let on = weft_proto::JobOn {
             work: Some(of.unit.clone()),
             eval: Some(e.id.clone()),
@@ -286,7 +287,7 @@ impl Session {
             jobs::step("step.noting_git", &[], None),
         ];
         let job = self.jobs.begin("seal", on, Some(at), Some((client, call_id)), steps);
-        if !export.git_note {
+        if !git_note {
             job.skip(1);
         }
         job.now(0);
@@ -295,15 +296,13 @@ impl Session {
             let sealed = crate::ringframe::review_seal(&root, (&e.id, &of.revision), decided);
             let answer = match sealed {
                 Ok(receipt) => {
-                    if export.git_note {
+                    // The Seal stands whether or not its note is written.
+                    let note = git_note.then(|| {
                         job.now(1);
-                    }
-                    let by = e.judged_by.as_deref();
-                    if let Err(e) = crate::export::seal(&root, &receipt, export, by) {
-                        eprintln!("weft: the Seal's record was not written to Git: {e}");
-                    }
+                        crate::export::seal(&root, &receipt, e.judged_by.as_deref())
+                    });
                     job.end(Ok(()));
-                    Answer::Ok(serde_json::json!({"receipt": receipt}))
+                    Answer::Ok(serde_json::json!({"receipt": receipt, "note": note}))
                 }
                 Err(e) => {
                     let crate::ringframe::Error::Refused { message, .. } = &e;

@@ -7,6 +7,7 @@ use weft_proto::{Call, Event, SessionVerb};
 
 use super::{Asked, Carries, Gather, Gathering, PANES, Part, Remote};
 use crate::agents;
+use crate::daemon::CONTROL;
 
 /// Why a request was refused, for the app.
 use crate::agents::Refusal;
@@ -31,6 +32,7 @@ impl Remote {
             Some("read") => self.read(conn, m, &req),
             Some("settings") => self.settings(conn, m, &req),
             Some("set") => self.set(conn, m, &req),
+            Some("retire") => self.ask(CONTROL, Call::ConfigRetire, conn, &req, Carries::Settings),
             Some("skip_check") => self.skip(conn, m, &req, Call::SkipCheck),
             Some("decisions") => self
                 .project_named(m)
@@ -71,7 +73,7 @@ impl Remote {
     /// project is gone or the call is not allowed.
     pub(super) fn call(&mut self, at: usize, call: Call) -> Option<u64> {
         // The machine's own link: Settings with no project open.
-        if at == crate::daemon::CONTROL {
+        if at == CONTROL {
             return self.control.call(call).ok();
         }
         let open = self.projects.get_mut(at)?.as_mut()?;
@@ -367,30 +369,23 @@ impl Remote {
         }
     }
 
-    /// The project a message names by `project`.
-    /// The machine's settings, as the project's daemon client has them; with
-    /// `what`, what Settings reads of RingFrame through the daemon: `rules`,
-    /// a `preview` or a harness's `profile`, by `unit`.
+    /// The machine's settings, over its own link: no project need be open.
+    /// With `what`, what else Settings shows: the `rules` an Eval's readers
+    /// keep, as RingFrame says them, or the `harnesses` Weft supports.
     fn settings(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
-        let at = self.settings_of(m)?;
         let call = match m["what"].as_str() {
             None => Call::ConfigGet,
             // What the remote holds itself: no call to make.
-            Some("harnesses") if at == crate::daemon::CONTROL => {
+            Some("harnesses") => {
                 let files = serde_json::from_value(self.control.opened["harnesses"].clone())
                     .unwrap_or_default();
                 let supported = agents::supported(&files, &self.control_standing);
                 self.send(conn, json!({"type": "ok", "req": req, "settings": supported}));
                 return Ok(true);
             }
-            Some("harnesses") => {
-                let supported = self.projects[at].as_ref().map(|o| o.agents.supported());
-                self.send(conn, json!({"type": "ok", "req": req, "settings": supported}));
-                return Ok(true);
-            }
             Some("rules") => Call::Read {
                 what: "rules".into(),
-                unit: m["unit"].as_str().unwrap_or_default().to_string(),
+                unit: String::new(),
                 pane: None,
                 lines: None,
                 before: None,
@@ -401,24 +396,25 @@ impl Remote {
                 return Err(("bad_request", "settings reads the rules or the harnesses".into()));
             }
         };
-        self.ask(at, call, conn, req, Carries::Settings)
+        self.ask(CONTROL, call, conn, req, Carries::Settings)
     }
 
     /// One setting changed, as the desktop changes it (weft-after-desktop
     /// ADR-0003 D6); every device is told what follows.
     fn set(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
-        let at = self.settings_of(m)?;
-        let scope = m["scope"].as_str().ok_or(("bad_request", "set names a scope".to_string()))?;
+        if m["scope"] != "machine" {
+            return Err(("scope", "settings are this machine's, for every project".into()));
+        }
         let key = m["key"]
             .as_array()
             .and_then(|k| k.iter().map(|p| p.as_str().map(str::to_string)).collect::<Option<_>>())
             .ok_or(("bad_request", "set names a key, as a list of names".to_string()))?;
         let value = m.get("value").filter(|v| !v.is_null()).cloned();
-        let call = Call::ConfigSet { scope: scope.to_string(), key, value };
+        let call = Call::ConfigSet { scope: "machine".into(), key, value };
         if !crate::daemon::allowed(&call) {
             return Err(("not_allowed", "which program runs is set on the machine".into()));
         }
-        self.ask(at, call, conn, req, Carries::Settings)
+        self.ask(CONTROL, call, conn, req, Carries::Settings)
     }
 
     /// Which files an Eval should skip, checked again, or one line the
@@ -428,15 +424,7 @@ impl Remote {
         self.ask(at, call, conn, req, Carries::Skip)
     }
 
-    /// Where Settings goes: the project a message names, or with none named
-    /// (`""`), the machine's own link, which needs no project open.
-    fn settings_of(&self, m: &Value) -> Result<usize, Refusal> {
-        match m["project"].as_str() {
-            None | Some("") => Ok(crate::daemon::CONTROL),
-            Some(_) => self.project_named(m),
-        }
-    }
-
+    /// The project a message names by `project`.
     fn project_named(&self, m: &Value) -> Result<usize, Refusal> {
         let project = m["project"].as_str().ok_or(("bad_request", "no project".to_string()))?;
         let at =

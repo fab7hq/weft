@@ -1,12 +1,13 @@
 //! `~/.fab7/weft/config.toml`: where each RingFrame act goes, how an Eval is
 //! split across harnesses, and RingFrame's overrides.
 //!
-//! The top-level tables hold for every project; `[projects."<path>"]` holds
-//! the same tables for one, and wins key by key. Weft ships no model tiers:
-//! a role Weft sets nothing for runs on its plugin's own.
+//! One set for the machine: every project on it uses these. Weft ships no
+//! model tiers: a role Weft sets nothing for runs on its plugin's own.
+//!
+//! A project could have tables of its own once (`[projects."<path>"]`). None
+//! is applied; [`Config::retired`] says what each held.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use serde_json::{Map, Value};
 
@@ -40,7 +41,7 @@ pub const STARTING: &str = r#"# Weft: where each RingFrame act goes, how an Eval
 # keep_days = 7                # an ended session quiet this many days is archived,
 #                              # unless its work is not sealed; 0 keeps them all
 
-[routing]                      # every project; each act optional
+[routing]                      # each act optional
 # ask  = "<harness>"          # a harness, as its harness file is named
 # eval = "<harness>"
 # seal = "<harness>"
@@ -55,22 +56,7 @@ pub const STARTING: &str = r#"# Weft: where each RingFrame act goes, how an Eval
 # ...
 # [ringframe.eval]             # what an Eval's readers must not do; replaces
 # deny = ["Push to any remote."]   # RingFrame's own list whole, [] denies nothing
-
-# [projects."/Users/me/work/thing"]      # one project: the same tables
-# routing = { eval = "<harness>" }
 "#;
-
-/// The tables one scope holds, keeping only names Weft knows.
-#[derive(Debug, Clone, Default, PartialEq)]
-struct Tables {
-    routing: Map<String, Value>,
-    eval: Map<String, Value>,
-    ringframe: Map<String, Value>,
-    /// `turbo = true | false`, when this scope says.
-    turbo: Option<bool>,
-    /// `[export]`: what a project records of each Seal in its Git.
-    export: crate::export::Export,
-}
 
 /// What the person said about one harness on this machine: where its
 /// program is, when it is not on `PATH`.
@@ -90,13 +76,33 @@ pub struct Remote {
     pub program: Option<String>,
 }
 
+/// What one project's own tables said, from when a project had some.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct Retired {
+    pub project: String,
+    /// The harnesses that read its Evals, when it named any.
+    pub readers: Vec<String>,
+    /// What its Evals' readers must not do, when it said.
+    pub deny: Option<Vec<String>>,
+    /// Each of its Seals was noted in its Git.
+    pub git_note: bool,
+    /// Every other key it set, by its path.
+    pub other: Vec<String>,
+}
+
 /// The file as read.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Config {
     /// `[harnesses.<id>]`, for this machine only.
     harnesses: BTreeMap<String, Choice>,
-    machine: Tables,
-    projects: BTreeMap<String, Tables>,
+    routing: Map<String, Value>,
+    eval: Map<String, Value>,
+    ringframe: Map<String, Value>,
+    turbo: bool,
+    /// Projects' own tables still in the file. None is applied.
+    pub retired: Vec<Retired>,
+    /// There is a file, and it could not be read: nothing in it applies.
+    pub unreadable: bool,
     /// Harness names Weft does not know. What names one is not routed.
     pub unknown: Vec<String>,
     /// Tables, acts, stages, roles and keys Weft does not know.
@@ -124,21 +130,102 @@ pub fn read(text: &str, known: &crate::harness::Harnesses) -> Config {
     let known: Vec<&str> = known.iter().map(|h| h.name.as_str()).collect();
     let mut c = Config::default();
     let parsed = text.parse::<toml::Table>().ok().and_then(|t| serde_json::to_value(t).ok());
-    let Some(Value::Object(file)) = parsed else { return c };
-    c.machine = c.tables(&file, "", &known);
+    let Some(Value::Object(file)) = parsed else {
+        c.unreadable = true;
+        return c;
+    };
+    c.tables(&file, &known);
     for (path, t) in file.get("projects").and_then(Value::as_object).into_iter().flatten() {
-        let at = format!("projects.\"{path}\".");
         match t.as_object() {
-            Some(t) => {
-                let tables = c.tables(t, &at, &known);
-                c.projects.insert(path.clone(), tables);
-            }
-            None => c.ignored.push(at.trim_end_matches('.').to_string()),
+            Some(t) => c.retired.push(retired(path, t)),
+            None => c.ignored.push(format!("projects.\"{path}\"")),
         }
     }
     c.unknown.sort();
     c.ignored.sort();
     c
+}
+
+/// What a project's own tables said, sorted for the person to read.
+fn retired(project: &str, tables: &Map<String, Value>) -> Retired {
+    let mut out = Retired { project: project.to_string(), ..Default::default() };
+    let mut routed = None;
+    for (path, value) in leaves("", tables) {
+        let role = path.strip_prefix("eval.debate.").and_then(|r| r.strip_suffix(".harness"));
+        match (path.as_str(), value) {
+            ("routing.eval", Value::String(h)) => routed = Some(h.clone()),
+            ("eval.debate.harness", Value::String(h)) => out.readers.insert(0, h.clone()),
+            (_, Value::String(h)) if role.is_some() => out.readers.push(h.clone()),
+            ("ringframe.eval.deny", Value::Array(rules)) => {
+                let rules = rules.iter().filter_map(|r| r.as_str().map(str::to_string));
+                out.deny = Some(rules.collect());
+            }
+            ("export.git_note", Value::Bool(on)) => out.git_note = *on,
+            _ => out.other.push(path),
+        }
+    }
+    // The debate's own harness wins over the act's.
+    let debate = tables.get("eval").and_then(|e| e["debate"]["harness"].as_str());
+    out.readers.splice(0..0, routed.filter(|_| debate.is_none()));
+    out.readers.dedup();
+    out
+}
+
+/// Every key that holds a value, by its path through the tables.
+fn leaves<'a>(at: &str, tables: &'a Map<String, Value>) -> Vec<(String, &'a Value)> {
+    let each = tables.iter().flat_map(|(key, value)| match value {
+        Value::Object(inner) => leaves(&format!("{at}{key}."), inner),
+        _ => vec![(format!("{at}{key}"), value)],
+    });
+    each.collect()
+}
+
+/// `config.toml` without any project's own tables, the rest as it was, with
+/// the comments above and below them.
+pub fn without_projects(text: &str) -> Result<String, String> {
+    let doc = toml_edit::Document::parse(text)
+        .map_err(|e| format!("config.toml could not be read: {e}"))?;
+    let mut spans = Vec::new();
+    if let Some(projects) = doc.get("projects") {
+        headed(projects, &mut spans);
+    }
+    spans.sort_by_key(|s| std::cmp::Reverse(s.start));
+    let mut out = text.to_string();
+    for span in spans {
+        let line_end = out[span.end..].find('\n').map_or(out.len(), |n| span.end + n + 1);
+        out.replace_range(span.start..line_end, "");
+    }
+    // One written with no header of its own.
+    let out = edit(&out, &["projects"], None)?;
+    let rest = |text: &str| {
+        let mut table: toml::Table = text.parse().ok()?;
+        table.remove("projects");
+        Some(table)
+    };
+    if rest(&out) != rest(text) {
+        return Err("config.toml could not be edited safely: take out `projects` by hand".into());
+    }
+    Ok(out)
+}
+
+/// Where each table with a header of its own is in the text: from its header
+/// to its last value.
+fn headed(item: &toml_edit::Item, out: &mut Vec<std::ops::Range<usize>>) {
+    let Some(table) = item.as_table() else { return };
+    if let Some(header) = table.span().filter(|_| !table.is_implicit() && !table.is_dotted()) {
+        out.push(header.start..header.end.max(last_value(table)));
+    }
+    table.iter().for_each(|(_, inner)| headed(inner, out));
+}
+
+/// Where the last value under this table's own header ends.
+fn last_value(table: &toml_edit::Table) -> usize {
+    let ends = table.iter().map(|(_, item)| match item.as_table() {
+        Some(inner) if inner.is_dotted() => last_value(inner),
+        Some(_) => 0,
+        None => item.span().map_or(0, |s| s.end),
+    });
+    ends.max().unwrap_or(0)
 }
 
 impl Config {
@@ -333,23 +420,16 @@ impl Config {
         self.name.as_deref()
     }
 
-    /// Whether agents Weft starts run in turbo mode: the machine's `turbo`
-    /// line, for every project, else off.
-    /// What this project records of each Seal in its Git: nothing unless
-    /// it says.
-    pub fn export(&self, root: &Path) -> crate::export::Export {
-        self.project(root).map(|p| p.export).unwrap_or_default()
-    }
-
+    /// Whether agents Weft starts run in turbo mode: off unless one line
+    /// turns it on.
     pub fn turbo(&self) -> bool {
-        self.machine.turbo.unwrap_or(false)
+        self.turbo
     }
 
-    /// One scope's tables, keeping what Weft knows and reporting the rest.
-    fn tables(&mut self, t: &Map<String, Value>, at: &str, known: &[&str]) -> Tables {
-        let mut out = Tables::default();
+    /// The file's tables, keeping what Weft knows and reporting the rest.
+    fn tables(&mut self, t: &Map<String, Value>, known: &[&str]) {
         for (key, value) in t {
-            let here = format!("{at}{key}");
+            let here = key.clone();
             match (key.as_str(), value) {
                 ("routing", Value::Object(acts)) => {
                     for (act, name) in acts {
@@ -357,7 +437,7 @@ impl Config {
                         if !ACTS.contains(&act.as_str()) {
                             self.ignored.push(path);
                         } else if let Some(h) = harness(name, &path, known, self) {
-                            out.routing.insert(act.clone(), Value::from(h));
+                            self.routing.insert(act.clone(), Value::from(h));
                         }
                     }
                 }
@@ -374,29 +454,18 @@ impl Config {
                         };
                         let kept = self.stage(body, roles, &path, known);
                         if !kept.is_empty() {
-                            out.eval.insert(stage.clone(), Value::Object(kept));
+                            self.eval.insert(stage.clone(), Value::Object(kept));
                         }
                     }
                 }
-                ("ringframe", Value::Object(r)) => out.ringframe = r.clone(),
-                // A project's own: never every project's.
-                ("export", Value::Object(e)) if !at.is_empty() => {
-                    for (k, v) in e {
-                        match (k.as_str(), v) {
-                            ("git_note", Value::Bool(on)) => out.export.git_note = *on,
-                            _ => self.ignored.push(format!("{here}.{k}")),
-                        }
-                    }
-                }
-                ("notify", Value::Bool(on)) if at.is_empty() => self.quiet = !on,
-                ("name", Value::String(n)) if at.is_empty() => {
+                ("ringframe", Value::Object(r)) => self.ringframe = r.clone(),
+                ("notify", Value::Bool(on)) => self.quiet = !on,
+                ("name", Value::String(n)) => {
                     self.name = Some(n.trim().to_string()).filter(|n| !n.is_empty())
                 }
-                // Every project's only (weft-after-desktop ADR-0003 D4): a
-                // project's own line is reported and not read.
-                ("turbo", Value::Bool(on)) if at.is_empty() => out.turbo = Some(*on),
-                ("projects", _) if at.is_empty() => {}
-                ("remote", Value::Object(r)) if at.is_empty() => {
+                ("turbo", Value::Bool(on)) => self.turbo = *on,
+                ("projects", Value::Object(_)) => {}
+                ("remote", Value::Object(r)) => {
                     for (k, v) in r {
                         match (k.as_str(), v) {
                             ("enabled", Value::Bool(on)) => self.remote.enabled = *on,
@@ -411,7 +480,7 @@ impl Config {
                         }
                     }
                 }
-                ("sessions", Value::Object(t)) if at.is_empty() => {
+                ("sessions", Value::Object(t)) => {
                     for (k, v) in t {
                         match (k.as_str(), v.as_u64()) {
                             ("keep_days", Some(days)) => self.keep_days = Some(days),
@@ -419,7 +488,7 @@ impl Config {
                         }
                     }
                 }
-                ("service", Value::Object(t)) if at.is_empty() => {
+                ("service", Value::Object(t)) => {
                     for (k, v) in t {
                         match (k.as_str(), v) {
                             ("start_at_login", Value::Bool(on)) => self.start_at_login = *on,
@@ -427,7 +496,7 @@ impl Config {
                         }
                     }
                 }
-                ("harnesses", Value::Object(hs)) if at.is_empty() => {
+                ("harnesses", Value::Object(hs)) => {
                     for (name, body) in hs {
                         let path = format!("{here}.{name}");
                         if !known.contains(&name.as_str()) {
@@ -449,7 +518,6 @@ impl Config {
                 _ => self.ignored.push(here),
             }
         }
-        out
     }
 
     /// A stage's `harness` and each of its roles' `harness`, `model` and
@@ -503,75 +571,26 @@ impl Config {
         kept
     }
 
-    fn project(&self, root: &Path) -> Option<&Tables> {
-        self.projects.get(root.to_string_lossy().as_ref())
-    }
-
-    /// Routing and Eval delegation for the project at `root`.
-    pub fn routing(&self, root: &Path) -> Routing {
-        self.routing_with(self.project(root))
-    }
-
-    /// Routing and Eval delegation before any project's own: every project's.
-    pub fn machine_routing(&self) -> Routing {
-        self.routing_with(None)
-    }
-
-    fn routing_with(&self, project: Option<&Tables>) -> Routing {
-        let mut acts = self.machine.routing.clone();
-        let mut eval = self.machine.eval.clone();
-        if let Some(p) = project {
-            merge(&mut acts, &p.routing);
-            merge(&mut eval, &p.eval);
-        }
+    /// Routing and Eval delegation.
+    pub fn routing(&self) -> Routing {
+        let by_act = self.routing.iter();
         Routing {
-            by_act: acts
-                .into_iter()
-                .filter_map(|(act, h)| Some((act, h.as_str()?.to_string())))
+            by_act: by_act
+                .filter_map(|(act, h)| Some((act.clone(), h.as_str()?.to_string())))
                 .collect(),
             unknown: self.unknown.clone(),
             ignored: self.ignored.clone(),
             leftover: self.leftover.clone(),
-            eval_stages: (!eval.is_empty()).then_some(Value::Object(eval)),
+            eval_stages: (!self.eval.is_empty()).then(|| Value::Object(self.eval.clone())),
         }
     }
 
-    /// The configuration layers RingFrame reads here, as `--override` takes them, or `None`
-    /// when neither layer overrides anything: the machine's `[ringframe]`,
-    /// then the project's, each as it stands. A `'` is written as JSON's
+    /// The configuration layer RingFrame reads, as `--override` takes it, or
+    /// `None` when nothing is overridden. A `'` is written as JSON's
     /// `\u0027`, so the value is always one single-quoted shell word.
-    pub fn ringframe_override(&self, root: &Path) -> Option<String> {
-        self.override_of(self.project(root).map(|p| &p.ringframe))
-    }
-
-    /// The machine's layer alone: what every project gets, before any
-    /// project's own.
-    pub fn machine_ringframe_override(&self) -> Option<String> {
-        self.override_of(None)
-    }
-
-    fn override_of(&self, project: Option<&Map<String, Value>>) -> Option<String> {
-        let layers: Vec<Value> =
-            [("weft", Some(&self.machine.ringframe)), ("weft-project", project)]
-                .into_iter()
-                .filter_map(|(name, r)| {
-                    r.filter(|r| !r.is_empty())
-                        .map(|r| serde_json::json!({"layer": name, "ringframe": r}))
-                })
-                .collect();
-        (!layers.is_empty()).then(|| Value::Array(layers).to_string().replace('\'', "\\u0027"))
-    }
-}
-
-/// `over`'s keys over `base`'s, table by table.
-fn merge(base: &mut Map<String, Value>, over: &Map<String, Value>) {
-    for (key, value) in over {
-        match (base.get_mut(key), value) {
-            (Some(Value::Object(b)), Value::Object(o)) => merge(b, o),
-            _ => {
-                base.insert(key.clone(), value.clone());
-            }
-        }
+    pub fn ringframe_override(&self) -> Option<String> {
+        let layer = serde_json::json!([{"layer": "weft", "ringframe": self.ringframe}]);
+        (!self.ringframe.is_empty()).then(|| layer.to_string().replace('\'', "\\u0027"))
     }
 }
 
@@ -584,28 +603,71 @@ mod tests {
     }
     use serde_json::json;
 
-    const HERE: &str = "/work/thing";
-
     fn at(text: &str) -> Routing {
-        read_(text).routing(Path::new(HERE))
+        read_(text).routing()
+    }
+
+    /// A project's own tables, from an earlier Weft: said, and none applied.
+    #[test]
+    fn a_projects_own_tables_are_said_and_never_applied() {
+        let machine = "[routing]\neval = \"claude-code\"\n\n[ringframe.eval]\ndeny = [\"Push.\"]\n";
+        let text = format!(
+            "{machine}\n[projects.\"/w/a\"]\nturbo = true\nrouting = {{ ask = \"codex\", eval = \"codex\" }}\n\
+             export = {{ git_note = true }}\n\n[projects.\"/w/a\".ringframe.eval]\ndeny = []\n\n\
+             [projects.\"/w/b\"]\nrouting = {{ eval = \"codex\" }}\n\n[projects.\"/w/b\".eval.debate]\n\
+             harness = \"grok\"\nread = {{ harness = \"codex\", effort = \"high\" }}\n"
+        );
+        let c = read_(&text);
+        assert_eq!(c.routing(), read_(machine).routing());
+        assert_eq!(c.ringframe_override(), read_(machine).ringframe_override());
+        assert!(!c.turbo());
+        assert_eq!(
+            c.retired,
+            [
+                Retired {
+                    project: "/w/a".into(),
+                    readers: vec!["codex".into()],
+                    deny: Some(vec![]),
+                    git_note: true,
+                    other: vec!["routing.ask".into(), "turbo".into()],
+                },
+                Retired {
+                    project: "/w/b".into(),
+                    readers: vec!["grok".into(), "codex".into()],
+                    other: vec!["eval.debate.read.effort".into()],
+                    ..Default::default()
+                },
+            ]
+        );
+        assert_eq!(read_("projects = 3\n").ignored, ["projects"]);
     }
 
     #[test]
-    fn a_project_records_its_seals_in_git_only_when_it_says_so() {
-        let text = "[export]\ngit_note = true\n\n[projects.\"/w/a\".export]\ngit_note = true\n\
-                    agent_trace = true\nzip = true\n";
-        let c = read_(text);
-        use crate::export::Export;
-        assert_eq!(c.export(Path::new("/w/a")), Export { git_note: true });
-        assert_eq!(
-            c.export(Path::new("/w/b")),
-            Export::default(),
-            "per project, never the machine's"
-        );
-        assert!(c.ignored.contains(&"export".to_string()), "{:?}", c.ignored);
-        assert!(c.ignored.contains(&"projects.\"/w/a\".export.zip".to_string()), "{:?}", c.ignored);
-        let later = "projects.\"/w/a\".export.agent_trace".to_string();
-        assert!(c.ignored.contains(&later), "Agent Trace is not a Seal's: {:?}", c.ignored);
+    fn taking_out_the_projects_tables_leaves_every_other_byte() {
+        let before =
+            "# mine\nturbo = true   # all\n\n[projects.\"/w/a\".routing]\neval = \"codex\"\n\n";
+        let after = "[routing]   # who\neval = \"codex\"\nstrange = 1\n";
+        let out = without_projects(&format!("{before}{after}")).unwrap();
+        assert_eq!(out, format!("# mine\nturbo = true   # all\n\n\n{after}"));
+        assert_eq!(without_projects(after).unwrap(), after);
+        assert!(without_projects("not = toml = here").is_err());
+
+        let commented =
+            "# above\n[projects.\"/w/a\"]   # a\nturbo = true   # on\n\n# below\n[routing]\n";
+        assert_eq!(without_projects(commented).unwrap(), "# above\n\n# below\n[routing]\n");
+        let nested = "[projects.\"/w/a\".eval.debate]\nread = {\n  effort = \"low\" }\n[projects.\"/w/a\"]\n\
+                      turbo = true\n[routing]\n[projects.\"/w/b\"]\n# last\n";
+        assert_eq!(without_projects(nested).unwrap(), "[routing]\n# last\n");
+        let dotted = "[projects.\"/w/a\"]\neval.debate.judges = 2\nturbo = true\n[routing]\n";
+        assert_eq!(without_projects(dotted).unwrap(), "[routing]\n");
+        let inline = "projects.\"/w/a\".turbo = true\nturbo = true\n";
+        assert_eq!(without_projects(inline).unwrap(), "turbo = true\n");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_says_so() {
+        assert!(read_("not = toml = here").unreadable);
+        assert!(!read_("").unreadable && !read_(STARTING).unreadable);
     }
 
     #[test]
@@ -632,7 +694,7 @@ mod tests {
         assert_eq!(again.matches("program =").count(), 1);
         let added = set_harness(text, "claude-code", "program", &json!("/x/claude")).unwrap();
         assert!(added.ends_with("\n[harnesses.claude-code]\nprogram = \"/x/claude\"\n"), "{added}");
-        assert_eq!(read_(&added).routing(Path::new(HERE)), read_(text).routing(Path::new(HERE)));
+        assert_eq!(read_(&added).routing(), read_(text).routing());
         // A harness written inline is edited where it is; one that is not a
         // table at all is the person's to edit.
         let inline = "harnesses = { codex = { program = \"/x\" } }\n";
@@ -643,7 +705,7 @@ mod tests {
     }
 
     /// `[service] start_at_login`: Weft's own option, off
-    /// unless turned on, and not a key of a project's; Remote never sets it.
+    /// unless turned on; Remote never sets it.
     #[test]
     fn start_at_login_is_off_unless_turned_on() {
         assert!(!read_(STARTING).start_at_login(), "off in the starting file");
@@ -656,10 +718,6 @@ mod tests {
         assert!(!read_(&set_start_at_login(&on, false).unwrap()).start_at_login());
         assert!(!read_(&set_remote(STARTING, true).unwrap()).start_at_login());
         assert_eq!(read_("[service]\nat_boot = true\n").ignored, ["service.at_boot"]);
-        assert_eq!(
-            read_("[projects.\"/p\".service]\nstart_at_login = true\n").ignored,
-            ["projects.\"/p\".service"]
-        );
     }
 
     /// `[remote]`: off unless turned on, the tunnel chosen and where its
@@ -679,10 +737,6 @@ mod tests {
         assert_eq!(c.remote().tunnel.as_deref(), Some("cloudflared"));
         assert_eq!(c.remote().program.as_deref(), Some("/opt/cf"));
         assert_eq!(c.ignored, ["remote.relay"]);
-        assert_eq!(
-            read_("[projects.\"/p\".remote]\nenabled = true\n").ignored,
-            ["projects.\"/p\".remote"]
-        );
 
         let on = set_remote(STARTING, true).unwrap();
         assert!(read_(&on).remote().enabled);
@@ -730,20 +784,13 @@ mod tests {
     }
 
     #[test]
-    fn a_project_s_ringframe_table_is_written_nested_and_read_back() {
+    fn ringframe_s_table_is_written_nested_and_read_back() {
         let entries = json!([{"id": "practice.kiss", "enabled": false, "tier": "situational"}]);
-        let path = [
-            "projects",
-            "/work/thing",
-            "ringframe",
-            "deltas",
-            "practices/software-development",
-            "entries",
-        ];
+        let path = ["ringframe", "deltas", "practices/software-development", "entries"];
         let out = edit(STARTING, &path, Some(&entries)).unwrap();
         // The entry's keys keep serde_json's order, which a build may preserve.
         assert!(
-            out.contains("\n[projects.\"/work/thing\".ringframe.deltas.\"practices/software-development\"]\nentries = [{ "),
+            out.contains("\n[ringframe.deltas.\"practices/software-development\"]\nentries = [{ "),
             "{out}"
         );
         let added: Vec<&str> = out.lines().filter(|l| !STARTING.lines().any(|s| s == *l)).collect();
@@ -752,33 +799,22 @@ mod tests {
         let starting: Vec<&str> = STARTING.lines().filter(|l| !l.is_empty()).collect();
         assert_eq!(kept, starting, "every line of the starting file, in its order");
         let layers: Value =
-            serde_json::from_str(&read_(&out).ringframe_override(Path::new(HERE)).unwrap())
-                .unwrap();
-        assert_eq!(layers[0]["layer"], "weft-project");
+            serde_json::from_str(&read_(&out).ringframe_override().unwrap()).unwrap();
+        assert_eq!(layers[0]["layer"], "weft");
         assert_eq!(
             layers[0]["ringframe"]["deltas"]["practices/software-development"]["entries"],
             entries
-        );
-        let cap = edit(
-            &out,
-            &["ringframe", "deltas", "practices/software-development", "render", "core_cap"],
-            Some(&json!(3)),
-        )
-        .unwrap();
-        assert_eq!(
-            read_(&cap).ringframe_override(Path::new("/elsewhere")).unwrap(),
-            r#"[{"layer":"weft","ringframe":{"deltas":{"practices/software-development":{"render":{"core_cap":3}}}}}]"#
         );
     }
 
     #[test]
     fn taking_out_the_last_key_takes_out_the_tables_it_empties_but_not_a_commented_one() {
-        let text = "[routing]   # who does what\n\n[projects.\"/p\".routing]\neval = \"codex\"\n";
-        let out = edit(text, &["projects", "/p", "routing", "eval"], None).unwrap();
+        let text = "[routing]   # who does what\n\n[harnesses.codex]\nprogram = \"/x\"\n";
+        let out = edit(text, &["harnesses", "codex", "program"], None).unwrap();
         assert_eq!(out, "[routing]   # who does what\n");
         assert_eq!(edit(text, &["routing", "nothing"], None).unwrap(), text, "nothing to take out");
-        let inline = "[projects.\"/p\"]\nrouting = { eval = \"codex\" }\n";
-        assert_eq!(edit(inline, &["projects", "/p", "routing", "eval"], None).unwrap(), "");
+        let inline = "[harnesses]\ncodex = { program = \"/x\" }\n";
+        assert_eq!(edit(inline, &["harnesses", "codex", "program"], None).unwrap(), "");
     }
 
     #[test]
@@ -791,7 +827,7 @@ mod tests {
     #[test]
     fn the_starting_file_sets_nothing() {
         assert_eq!(read_(STARTING), Config::default());
-        assert_eq!(read_(STARTING).ringframe_override(Path::new(HERE)), None);
+        assert_eq!(read_(STARTING).ringframe_override(), None);
     }
 
     /// One line turns notifications off; absent, they are on.
@@ -821,21 +857,15 @@ mod tests {
                 (7, &["sessions.keep_days".into()][..])
             );
         }
-        let c = read_(&format!("[projects.\"{HERE}\".sessions]\nkeep_days = 1\n"));
-        assert_eq!(c.keep_days(), 7, "a project's own line is not read");
-        assert_eq!(c.ignored, [format!("projects.\"{HERE}\".sessions")]);
     }
 
     #[test]
-    fn the_machine_s_name_is_the_machine_s_only_and_unset_until_named() {
+    fn the_machine_s_name_is_unset_until_named() {
         assert_eq!(read_(STARTING).name(), None, "the system's own name until set");
         assert_eq!(read_("name = \"Studio\"\n").name(), Some("Studio"));
         assert_eq!(read_("name = \"  \"\n").name(), None, "an empty name is none");
         let c = read_("name = 7\n");
         assert_eq!((c.name(), c.ignored.as_slice()), (None, &["name".to_string()][..]));
-        let c = read_(&format!("[projects.\"{HERE}\"]\nname = \"Mine\"\n"));
-        assert_eq!(c.name(), None, "a project's own line is not read");
-        assert_eq!(c.ignored, [format!("projects.\"{HERE}\".name")]);
     }
 
     #[test]
@@ -844,44 +874,21 @@ mod tests {
         assert_eq!(read_("suggest = false\n").ignored, ["suggest"]);
     }
 
-    /// Turbo mode: off unless turned on, for every project; a project's own
-    /// line is reported and not read.
     #[test]
-    fn turbo_is_off_unless_turned_on_and_is_the_machine_s_only() {
+    fn turbo_is_off_unless_turned_on() {
         assert!(!read_(STARTING).turbo(), "off in the starting file");
         let uncommented = STARTING.replace("# turbo = true", "turbo = true");
         assert!(read_(&uncommented).turbo(), "its own line works uncommented");
-        let text = format!("turbo = true\n\n[projects.\"{HERE}\"]\nturbo = false\n");
-        assert!(read_(&text).turbo(), "a project's own line is not read");
-        assert_eq!(read_(&text).ignored, [format!("projects.\"{HERE}\".turbo")]);
         let c = read_("turbo = \"yes\"\n");
         assert!(!c.turbo(), "anything but a yes or a no changes nothing");
         assert_eq!(c.ignored, ["turbo"]);
     }
 
     #[test]
-    fn the_machine_default_applies_to_every_project() {
+    fn routing_says_only_the_acts_it_sets() {
         let r = at("[routing]\nask = \"codex\"\neval = \"claude-code\"\n");
         assert_eq!(r.each(), vec![("ask", "codex"), ("eval", "claude-code")]);
         assert_eq!(r.get("seal"), None);
-    }
-
-    #[test]
-    fn a_project_overrides_one_act_and_keeps_the_rest() {
-        let text = r#"
-[routing]
-ask = "codex"
-eval = "claude-code"
-
-[projects."/work/thing"]
-routing = { eval = "codex" }
-
-[projects."/work/other"]
-routing = { ask = "claude-code" }
-"#;
-        assert_eq!(at(text).each(), vec![("ask", "codex"), ("eval", "codex")]);
-        let other = read_(text).routing(Path::new("/work/other"));
-        assert_eq!(other.each(), vec![("ask", "claude-code"), ("eval", "claude-code")]);
     }
 
     #[test]
@@ -899,7 +906,7 @@ routing = { ask = "claude-code" }
             "[eval.gather]\nharness = \"codex\"\n\n[eval.debate]\nmap = { effort = \"high\" }\nread = { effort = \"low\" }\n",
         );
         assert_eq!(c.ignored, ["eval.debate.map", "eval.gather"]);
-        let r = c.routing(Path::new(HERE));
+        let r = c.routing();
         assert_eq!(r.eval_stages, Some(json!({"debate": {"read": {"effort": "low"}}})));
     }
 
@@ -909,14 +916,10 @@ routing = { ask = "claude-code" }
     fn the_debate_says_how_many_judges_run_at_once() {
         let r = at("[eval.debate]\njudges = 3\n");
         assert_eq!(r.eval_stages, Some(json!({"debate": {"judges": 3}})));
-        let c = read_(
-            "[eval.debate]\njudges = 0\n\n[projects.\"/work/thing\".eval.debate]\njudges = \"four\"\n",
-        );
-        assert_eq!(
-            c.ignored,
-            ["eval.debate.judges", "projects.\"/work/thing\".eval.debate.judges"]
-        );
-        assert_eq!(c.routing(Path::new(HERE)).eval_stages, None);
+        let c = read_("[eval.debate]\njudges = 0\n");
+        assert_eq!(c.ignored, ["eval.debate.judges"]);
+        assert_eq!(c.routing().eval_stages, None);
+        assert_eq!(read_("[eval.debate]\njudges = \"four\"\n").ignored, ["eval.debate.judges"]);
     }
 
     /// A role may name a harness of its own; one Weft has no harness file
@@ -932,29 +935,9 @@ routing = { ask = "claude-code" }
         assert_eq!(c.unknown, ["eval.debate.question.harness: aider"]);
         assert!(c.ignored.is_empty(), "{:?}", c.ignored);
         assert_eq!(
-            c.routing(Path::new(HERE)).eval_stages,
+            c.routing().eval_stages,
             Some(json!({"debate": {"harness": "claude-code",
                 "read": {"harness": "codex", "effort": "low"},
-                "question": {"effort": "high"}}}))
-        );
-    }
-
-    #[test]
-    fn a_project_role_key_overrides_the_machines_key_by_key() {
-        let text = r#"
-[eval.debate]
-harness = "claude-code"
-read = { model = "claude-opus-5-5", effort = "high" }
-question = { effort = "high" }
-
-[projects."/work/thing".eval.debate]
-read = { effort = "xhigh" }
-"#;
-        assert_eq!(
-            at(text).eval_stages,
-            Some(json!({"debate": {
-                "harness": "claude-code",
-                "read": {"model": "claude-opus-5-5", "effort": "xhigh"},
                 "question": {"effort": "high"}}}))
         );
     }
@@ -977,19 +960,9 @@ harness = "codex"
 harness = "aider"
 judge = { model = "x" }
 read = { effort = "high", temperature = "1" }
-
-[projects."/work/thing".routing]
-eval = "loom"
 "#,
         );
-        assert_eq!(
-            c.unknown,
-            [
-                "eval.debate.harness: aider",
-                "projects.\"/work/thing\".routing.eval: loom",
-                "routing.ask: aider"
-            ]
-        );
+        assert_eq!(c.unknown, ["eval.debate.harness: aider", "routing.ask: aider"]);
         assert_eq!(
             c.ignored,
             [
@@ -1000,7 +973,7 @@ eval = "loom"
                 "routing.send"
             ]
         );
-        let r = c.routing(Path::new(HERE));
+        let r = c.routing();
         assert_eq!(r.each(), vec![("seal", "codex")], "and the rest still stands");
         assert_eq!(r.eval_stages, Some(json!({"debate": {"read": {"effort": "high"}}})));
         assert_eq!(r.unknown, c.unknown);
@@ -1011,8 +984,8 @@ eval = "loom"
     fn nothing_readable_sets_nothing_rather_than_failing() {
         for text in ["", "not toml", "routing = \"codex\"", "[[routing]]\nask = \"codex\"\n"] {
             let c = read_(text);
-            assert!(c.routing(Path::new(HERE)).is_empty(), "{text:?}");
-            assert_eq!(c.ringframe_override(Path::new(HERE)), None, "{text:?}");
+            assert!(c.routing().is_empty(), "{text:?}");
+            assert_eq!(c.ringframe_override(), None, "{text:?}");
         }
     }
 
@@ -1020,27 +993,16 @@ eval = "loom"
 [ringframe.deltas."practices/software-development"]
 entries = [{ id = "practice.kiss", text = "Keep it plain." }]
 "#;
-    const MINE: &str = r#"
-[projects."/work/thing".ringframe.deltas.codex]
-entries = [{ id = "codex.native_plan.hand_back", status = "qualified" }]
-"#;
-
     #[test]
-    fn the_override_is_the_machine_layer_then_the_project_layer_byte_for_byte() {
-        let machine = r#"[{"layer":"weft","ringframe":{"deltas":{"practices/software-development":{"entries":[{"id":"practice.kiss","text":"Keep it plain."}]}}}}]"#;
-        let project = r#"[{"layer":"weft-project","ringframe":{"deltas":{"codex":{"entries":[{"id":"codex.native_plan.hand_back","status":"qualified"}]}}}}]"#;
-        let here = Path::new(HERE);
-        assert_eq!(read_(KISS).ringframe_override(here).as_deref(), Some(machine));
-        assert_eq!(read_(MINE).ringframe_override(here).as_deref(), Some(project));
-        let both = format!("{},{}", &machine[..machine.len() - 1], &project[1..]);
-        assert_eq!(read_(&format!("{KISS}{MINE}")).ringframe_override(here), Some(both));
-        assert_eq!(read_(MINE).ringframe_override(Path::new("/work/other")), None);
+    fn the_override_is_one_layer_byte_for_byte() {
+        let layer = r#"[{"layer":"weft","ringframe":{"deltas":{"practices/software-development":{"entries":[{"id":"practice.kiss","text":"Keep it plain."}]}}}}]"#;
+        assert_eq!(read_(KISS).ringframe_override().as_deref(), Some(layer));
     }
 
     #[test]
     fn a_quote_in_an_override_cannot_end_the_shell_word() {
         let c = read_("[ringframe.deltas.codex]\nwhy = \"it's\"\n");
-        let typed = c.ringframe_override(Path::new(HERE)).unwrap();
+        let typed = c.ringframe_override().unwrap();
         assert!(!typed.contains('\''), "{typed}");
         let back: Value = serde_json::from_str(&typed).unwrap();
         assert_eq!(back[0]["ringframe"]["deltas"]["codex"]["why"], "it's");

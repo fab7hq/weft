@@ -1640,7 +1640,11 @@ impl ProjectClient {
             unit: None,
             text: Some(disposition.to_string()),
             eval: Some(eval.to_string()),
-            draft: Some(weft_core::ask::Draft { reason: reason.map(str::to_string), answers }),
+            draft: Some(weft_core::ask::Draft {
+                reason: reason.map(str::to_string),
+                answers,
+                git_note: false,
+            }),
         };
         self.tell(call, Then::Refusal)
     }

@@ -204,7 +204,7 @@ fn every_req_gets_ok_or_error() {
 
 /// With no project open, a device's Settings go through the machine's own
 /// link: its settings read and changed, every device told, each harness Weft
-/// has a file for listed, and RingFrame asked; only a project's own needs one.
+/// has a file for listed, and RingFrame asked.
 #[test]
 fn a_device_s_settings_need_no_project_open() {
     let mut h = Harness::with("bare-settings", |dir| {
@@ -214,23 +214,32 @@ fn a_device_s_settings_need_no_project_open() {
     });
     let (mut d, _) = h.allowed("d_1");
     let (mut other, _) = h.allowed("d_2");
-    d.send(json!({"type": "settings", "project": "", "req": 1}));
+    d.send(json!({"type": "settings", "req": 1}));
     let got = d.answer(1);
     assert_eq!(got["type"], "ok", "{got}");
-    assert_eq!(got["settings"]["project"], Value::Null);
     assert_eq!(got["settings"]["effective"]["turbo"], false);
-    d.send(json!({"type": "set", "project": "", "scope": "machine", "key": ["turbo"],
+    d.send(json!({"type": "set", "scope": "machine", "key": ["turbo"],
                   "value": true, "req": 2}));
     assert_eq!(d.answer(2)["settings"]["effective"]["turbo"], true);
     let told = other.next_of("settings");
-    assert_eq!(
-        (told["project"].as_str(), &told["settings"]["machine"]["turbo"]),
-        (Some(""), &json!(true))
-    );
-    d.send(json!({"type": "set", "project": "", "scope": "project", "key": ["export"],
-                  "value": true, "req": 3}));
-    assert_eq!(d.answer(3)["code"], "no_project", "a project's own needs it open");
-    d.send(json!({"type": "settings", "project": "", "what": "harnesses", "req": 4}));
+    assert_eq!(told["settings"]["machine"]["turbo"], json!(true));
+    // A device that still speaks of a project's own settings changes none.
+    for (req, scope, code) in [
+        (30, json!("project"), "scope"),
+        (31, Value::Null, "scope"),
+        (32, json!("machine"), "not_allowed"),
+    ] {
+        let key = if req == 32 { json!(["projects", "/p", "turbo"]) } else { json!(["turbo"]) };
+        d.send(json!({"type": "set", "project": "", "scope": scope, "key": key, "value": false,
+                      "req": req}));
+        assert_eq!(d.answer(req)["code"], code);
+    }
+    d.send(json!({"type": "settings", "req": 33}));
+    let kept = d.answer(33)["settings"]["machine"].clone();
+    assert_eq!((&kept["turbo"], &kept["projects"]), (&json!(true), &Value::Null));
+    d.send(json!({"type": "retire", "req": 34}));
+    assert_eq!(d.answer(34)["settings"]["retired"], json!([]));
+    d.send(json!({"type": "settings", "what": "harnesses", "req": 4}));
     let listed = d.answer(4);
     let names: Vec<&str> = listed["settings"]
         .as_array()
@@ -239,9 +248,7 @@ fn a_device_s_settings_need_no_project_open() {
         .filter_map(|h| h["harness"].as_str())
         .collect();
     assert_eq!(names, ["grok"], "{listed}");
-    d.send(
-        json!({"type": "settings", "project": "", "what": "rules", "unit": "machine", "req": 20}),
-    );
+    d.send(json!({"type": "settings", "what": "rules", "req": 20}));
     assert_eq!(d.answer(20)["type"], "ok");
 }
 
@@ -259,28 +266,26 @@ fn a_device_reads_and_changes_the_machine_s_settings() {
     d.agents(1);
     let (mut other, _) = h.allowed("d_2");
     other.agents(1);
-    d.send(json!({"type": "settings", "project": "work", "req": 1}));
+    d.send(json!({"type": "settings", "req": 1}));
     let got = d.answer(1);
     assert_eq!(got["type"], "ok", "{got}");
     assert_eq!(got["settings"]["effective"]["turbo"], false);
-    let set = json!({"type": "set", "project": "work", "scope": "machine", "key": ["turbo"],
+    let set = json!({"type": "set", "scope": "machine", "key": ["turbo"],
                      "value": true, "req": 2});
     d.send(set);
     let changed = d.answer(2);
     assert_eq!(changed["settings"]["effective"]["turbo"], true, "{changed}");
     let told = other.next_of("settings");
-    assert_eq!(told["project"], "work");
     assert_eq!(told["settings"]["machine"]["turbo"], true);
-    d.send(json!({"type": "set", "project": "work", "scope": "machine", "key": ["turbo"],
+    d.send(json!({"type": "set", "scope": "machine", "key": ["turbo"],
                   "value": "yes", "req": 3}));
     assert_eq!(d.answer(3)["type"], "error", "what Weft would not read is refused");
     // RingFrame's rules reach the daemon too, which asks RingFrame.
-    d.send(json!({"type": "settings", "project": "work", "what": "rules", "unit": "machine",
-                  "req": 20}));
+    d.send(json!({"type": "settings", "what": "rules", "req": 20}));
     assert_eq!(d.answer(20)["type"], "ok");
     // Every harness this Weft supports, each with how it stands as the
     // machine last said it: answered by the remote from what it holds.
-    d.send(json!({"type": "settings", "project": "work", "what": "harnesses", "req": 30}));
+    d.send(json!({"type": "settings", "what": "harnesses", "req": 30}));
     let listed = d.answer(30);
     let grok = &listed["settings"][0];
     assert_eq!(
@@ -299,7 +304,7 @@ fn a_device_reads_and_changes_the_machine_s_settings() {
             .enumerate()
     {
         let req = 10 + n as i64;
-        d.send(json!({"type": "set", "project": "work", "scope": "machine", "key": key,
+        d.send(json!({"type": "set", "scope": "machine", "key": key,
                       "value": "/tmp/anything", "req": req}));
         let answer = d.answer(req);
         assert_eq!(answer["code"], "not_allowed", "{key}: {answer}");

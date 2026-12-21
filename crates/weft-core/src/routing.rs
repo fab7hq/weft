@@ -116,13 +116,13 @@ mod tests {
              [eval.debate]\nharness = \"claude-code\"\n",
             &crate::harness::fixture::harnesses(),
         )
-        .routing(std::path::Path::new("/p"));
+        .routing();
         assert_eq!(r.harnesses(), ["claude-code"], "a gather harness is no longer read");
         let r = crate::config::read(
             "[eval.debate]\nharness = \"claude-code\"\nquestion = { harness = \"codex\" }\n",
             &crate::harness::fixture::harnesses(),
         )
-        .routing(std::path::Path::new("/p"));
+        .routing();
         assert_eq!(r.harnesses(), ["claude-code", "codex"], "and a role's own");
         assert!(Routing::default().harnesses().is_empty());
     }

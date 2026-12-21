@@ -506,8 +506,6 @@ enum Wake {
     ConfigChecked {
         client: u64,
         call_id: u64,
-        project: Option<usize>,
-        scope: String,
         key: Vec<String>,
         value: Option<serde_json::Value>,
     },
@@ -1088,11 +1086,9 @@ impl Session {
                         self.tell_readiness(at);
                     }
                 }
-                // What the machine's apps have is told to every project.
+                // What the machine's apps have is told to every client.
                 Wake::Setup { to: Viewer::Project(_), view } => {
-                    for at in 0..self.projects.len() {
-                        self.clients.broadcast(at, &Out::Setup { view: view.clone() })
-                    }
+                    self.clients.broadcast_all(&Out::Setup { view })
                 }
                 Wake::Setup { to: Viewer::Client(id), view } => {
                     self.clients.send_to(id, &Line::Event(Out::Setup { view }))
@@ -1117,8 +1113,8 @@ impl Session {
                 Wake::Answer { client, call_id, answer } => {
                     self.clients.send_to(client, &answer.line(call_id))
                 }
-                Wake::ConfigChecked { client, call_id, project, scope, key, value } => {
-                    let answer = self.change_config(project, &scope, &key, value.as_ref());
+                Wake::ConfigChecked { client, call_id, key, value } => {
+                    let answer = self.change_config(&key, value.as_ref());
                     self.clients.send_to(client, &answer.line(call_id));
                 }
                 Wake::Opened { client, call_id, project, raw, setup, gap } => {
@@ -1209,18 +1205,10 @@ impl Session {
         }
     }
 
-    /// What Eval's readers must not do, for Settings: through every project's layer (`unit`
-    /// `machine`) or a project's too (`project`). With no project open,
-    /// through the machine's layers alone.
-    fn rules(&mut self, (client, call_id): (u64, u64), at: Option<usize>, unit: &str) -> Answer {
-        if unit == "project" && at.is_none() {
-            return Answer::no_project();
-        }
-        let config = crate::routing::read_at(&self.config, &self.harnesses_at(at));
-        let layers = match at.filter(|_| unit == "project") {
-            Some(at) => config.ringframe_override(&self.projects[at].root),
-            None => config.machine_ringframe_override(),
-        };
+    /// What Eval's readers must not do, for Settings.
+    fn rules(&mut self, (client, call_id): (u64, u64)) -> Answer {
+        let config = crate::routing::read_at(&self.config, &Default::default());
+        let layers = config.ringframe_override();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let answer =
@@ -1869,8 +1857,8 @@ impl Session {
                 let unseated = judges::benched(&root);
                 self.projects.push(Project {
                     opened: crate::turns::now_millis(),
-                    routing: config.routing(&root),
-                    ringframe: config.ringframe_override(&root),
+                    routing: config.routing(),
+                    ringframe: config.ringframe_override(),
                     notify: config.notify(),
                     turbo: config.turbo(),
                     root,
@@ -2218,8 +2206,7 @@ impl Session {
             Call::Read { what, unit, pane, lines, before, after, q } => {
                 // RingFrame's rules need no project open.
                 if what == "rules" {
-                    let at = self.project_of(client);
-                    return Ok(self.rules((client, call_id), at, &unit));
+                    return Ok(self.rules((client, call_id)));
                 }
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
                 if what == "history" {
@@ -2293,14 +2280,11 @@ impl Session {
                 // Every project's `turbo` in `config.toml`, the only one;
                 // every client is told, a device's tree among them. No
                 // project need be open.
-                let at = self.project_of(client);
                 let key = ["turbo".to_string()];
-                return Ok(
-                    match self.change_config(at, "machine", &key, Some(&serde_json::json!(on))) {
-                        Answer::Ok(_) => Answer::Ok(serde_json::json!({"turbo": on})),
-                        other => other,
-                    },
-                );
+                return Ok(match self.change_config(&key, Some(&serde_json::json!(on))) {
+                    Answer::Ok(_) => Answer::Ok(serde_json::json!({"turbo": on})),
+                    other => other,
+                });
             }
             Call::SkipCheck => {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
@@ -2330,15 +2314,11 @@ impl Session {
                     weft_core::skip::Fix { file, line },
                 ));
             }
-            // With no project open, the machine's settings: a project's own
-            // need it open.
-            Call::ConfigGet => {
-                return Ok(Answer::Ok(self.config_json(self.project_of(client))));
-            }
+            Call::ConfigGet => return Ok(Answer::Ok(self.config_json())),
             Call::ConfigSet { scope, key, value } => {
-                let at = self.project_of(client);
-                return Ok(self.set_config(client, call_id, at, scope, key, value));
+                return Ok(self.set_config((client, call_id), &scope, key, value));
             }
+            Call::ConfigRetire => return Ok(self.retire_projects()),
             Call::RemoteView { view } => {
                 if !self.clients.named(client, "weft-remote") {
                     return Ok(Answer::No("not_remote", "only weft remote has a view".into()));
@@ -2732,15 +2712,6 @@ mod tests {
             assert_eq!(said["effective"]["name"], system.as_str());
             assert!(!std::fs::read_to_string(&cfg).unwrap().contains("name"), "the key went");
         }
-        let refused = ask(
-            9,
-            Call::ConfigSet {
-                scope: "project".into(),
-                key: vec!["name".into()],
-                value: Some(serde_json::json!("Mine")),
-            },
-        );
-        assert!(refused.is_err(), "the name is the machine's");
         assert!(ask(10, set(Some(serde_json::json!(7)))).is_err(), "a name is words");
         let _ = UnixStream::connect(&sock).map(|mut s| {
             weft_proto::send(&mut s, &Line::Call { id: 1, call: Call::Shutdown }.encode())
@@ -2803,7 +2774,7 @@ mod tests {
 
     /// Settings answer a window with no project open: the machine's harness
     /// files, its settings, a machine setting changed, and RingFrame's own
-    /// reads; only a project's own setting needs one open.
+    /// reads.
     #[test]
     fn settings_answer_with_no_project_open() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2848,7 +2819,6 @@ mod tests {
         assert_eq!(said, names, "the machine's harness files");
 
         let config = ask(2, Call::ConfigGet).unwrap();
-        assert_eq!(config["project"], serde_json::Value::Null);
         assert_eq!(config["effective"]["turbo"], false);
         let set = Call::ConfigSet {
             scope: "machine".into(),
@@ -2858,12 +2828,6 @@ mod tests {
         let config = ask(3, set).unwrap();
         assert_eq!(config["effective"]["turbo"], true);
         assert!(std::fs::read_to_string(&cfg).unwrap().contains("turbo = true"));
-        let own = Call::ConfigSet {
-            scope: "project".into(),
-            key: vec!["export".into()],
-            value: Some(serde_json::json!(true)),
-        };
-        assert_eq!(ask(4, own), Err("no_project".to_string()), "a project's own needs it open");
 
         let read = |what: &str, unit: &str| Call::Read {
             what: what.into(),
@@ -2876,7 +2840,6 @@ mod tests {
         };
         // RingFrame answers, or refuses in its own words: never for want of a project.
         assert_ne!(ask(5, read("rules", "machine")).err().as_deref(), Some("no_project"));
-        assert_eq!(ask(8, read("rules", "project")).err().as_deref(), Some("no_project"));
         let _ = UnixStream::connect(&sock).map(|mut s| {
             weft_proto::send(&mut s, &Line::Call { id: 1, call: Call::Shutdown }.encode())
         });

@@ -1,69 +1,44 @@
-//! `config.get` and `config.set`: Weft's settings read and changed from any
-//! client. A change is written to `config.toml` and applied to every open
-//! project at once; what Weft would not read is refused, and nothing written.
-//! A RingFrame setting is also RingFrame's to read: it is asked first.
+//! `config.get`, `config.set` and `config.retire`: this machine's settings,
+//! read and changed from any client. A change is written to `config.toml` and
+//! applied to every open project at once; what Weft would not read is
+//! refused, and nothing written. A RingFrame setting is also RingFrame's to
+//! read: it is asked first.
 
 use super::*;
 
-/// Keys only the machine has: a project's would be ignored. Turbo is every
-/// project's only (weft-after-desktop ADR-0003 D4), and the name and how long
-/// ended sessions are kept are the machine's own.
-const MACHINE_ONLY: [&str; 7] =
-    ["notify", "service", "remote", "harnesses", "turbo", "name", "sessions"];
-
 impl Session {
-    /// A project's settings, or with none open the machine's: the file's
-    /// machine tables and the project's as written, what applies there, and
-    /// what Weft did not read.
-    pub(super) fn config_json(&self, at: Option<usize>) -> serde_json::Value {
+    /// This machine's settings: the file's tables as written, what applies,
+    /// what Weft did not read, and what projects' own tables still say.
+    pub(super) fn config_json(&self) -> serde_json::Value {
         let text = std::fs::read_to_string(&self.config).unwrap_or_default();
-        let p = at.map(|at| &self.projects[at]);
         let mut machine = text
             .parse::<toml::Table>()
             .ok()
             .and_then(|t| serde_json::to_value(t).ok())
             .unwrap_or_else(|| serde_json::json!({}));
-        let project =
-            p.and_then(|p| machine["projects"].get(p.root.to_string_lossy().as_ref()).cloned());
         if let Some(tables) = machine.as_object_mut() {
             tables.remove("projects");
         }
-        let read = crate::routing::read_at(&self.config, &self.harnesses_at(at));
-        let ringframe = match p {
-            Some(p) => p.ringframe.clone(),
-            None => read.machine_ringframe_override(),
-        };
-        let ringframe =
-            ringframe.as_deref().and_then(|o| serde_json::from_str::<serde_json::Value>(o).ok());
-        let routing = match p {
-            Some(p) => routing_json(&p.routing),
-            None => routing_json(&read.machine_routing()),
-        };
+        let read = crate::routing::read_at(&self.config, &self.harness_files());
+        let ringframe = read
+            .ringframe_override()
+            .and_then(|o| serde_json::from_str::<serde_json::Value>(&o).ok());
         serde_json::json!({
             "machine": machine,
-            "project": project,
             "effective": {
                 "name": weft_core::machine::effective(read.name(), &crate::machine::system_name()),
-                "routing": routing,
-                "turbo": p.map_or_else(|| read.turbo(), |p| p.turbo),
-                "notify": p.map_or_else(|| read.notify(), |p| p.notify),
+                "routing": routing_json(&read.routing()),
+                "turbo": read.turbo(),
+                "notify": read.notify(),
                 "ringframe": ringframe,
-                "export": p.map(|p| read.export(&p.root)),
                 "keep_days": read.keep_days(),
             },
             "unknown": read.unknown,
             "ignored": read.ignored,
             "leftover": read.leftover,
+            "retired": read.retired,
+            "unreadable": read.unreadable,
         })
-    }
-
-    /// The harness files a project read when it opened, or with none the
-    /// machine's as they are now.
-    pub(super) fn harnesses_at(&self, at: Option<usize>) -> weft_core::harness::Harnesses {
-        match at {
-            Some(at) => self.projects[at].harnesses.clone(),
-            None => self.harness_files(),
-        }
     }
 
     /// What Weft and the person's devices call this machine: the name set in
@@ -73,20 +48,53 @@ impl Session {
         weft_core::machine::effective(read.name(), &crate::machine::system_name())
     }
 
+    /// Why no Eval starts under these settings: the file cannot be read, or
+    /// projects' own settings stopped and the person has not looked at what
+    /// that changes. Either could send work to another reader, or allow a
+    /// reader more.
+    pub(super) fn settings_hold(&self) -> Option<Answer> {
+        let read = crate::routing::read_at(&self.config, &Default::default());
+        if read.unreadable {
+            let why = "config.toml cannot be read: no Eval starts until it is mended";
+            return Some(Answer::No("settings_unreadable", why.into()));
+        }
+        (!read.retired.is_empty()).then(|| {
+            let why = "projects have no settings of their own now: look at Settings first";
+            Answer::No("settings_review", why.into())
+        })
+    }
+
+    /// The person has seen what stops with projects' own settings: their
+    /// tables are taken out, and the file as it was is kept beside it.
+    pub(super) fn retire_projects(&mut self) -> Answer {
+        let retired = crate::routing::keep_copy(&self.config).and_then(|()| {
+            crate::routing::change(&self.config, weft_core::config::without_projects)
+        });
+        if let Err(why) = retired {
+            return Answer::No("config", why);
+        }
+        self.reread_config();
+        Answer::Ok(self.config_json())
+    }
+
     /// `config.set`: a `ringframe` key is asked of RingFrame first, off the
     /// run loop; any other is changed at once.
     pub(super) fn set_config(
         &mut self,
-        client: u64,
-        call_id: u64,
-        at: Option<usize>,
-        scope: String,
+        (client, call_id): (u64, u64),
+        scope: &str,
         key: Vec<String>,
         value: Option<serde_json::Value>,
     ) -> Answer {
+        if scope != "machine" || key.first().is_some_and(|k| k == "projects") {
+            return Answer::No("scope", "settings are this machine's, for every project".into());
+        }
+        if key.is_empty() {
+            return Answer::No("config", "which setting: the key is empty".into());
+        }
         // The login service is written with the option, as ☰'s switch does,
         // for the weft running here and the PATH it was started with.
-        if scope == "machine" && key == ["service", "start_at_login"] {
+        if key == ["service", "start_at_login"] {
             let Some(on) = value.as_ref().and_then(serde_json::Value::as_bool) else {
                 return Answer::No("config", "start_at_login is on or off".into());
             };
@@ -95,14 +103,14 @@ impl Session {
             return match self.turn_start_at_login(on, &program.to_string_lossy(), &path) {
                 Answer::Ok(_) => {
                     self.reread_config();
-                    Answer::Ok(self.config_json(at))
+                    Answer::Ok(self.config_json())
                 }
                 other => other,
             };
         }
         // The name is kept only while it differs from the system's own:
         // emptied, or set to the system's again, it goes.
-        if scope == "machine" && key == ["name"] {
+        if key == ["name"] {
             let value = match &value {
                 None => None,
                 Some(serde_json::Value::String(typed)) => {
@@ -111,33 +119,26 @@ impl Session {
                 }
                 Some(_) => return Answer::No("config", "a machine's name is words".into()),
             };
-            return self.change_config(at, &scope, &key, value.as_ref());
+            return self.change_config(&key, value.as_ref());
         }
-        if key.first().map(String::as_str) != Some("ringframe") {
-            return self.change_config(at, &scope, &key, value.as_ref());
+        if key[0] != "ringframe" {
+            return self.change_config(&key, value.as_ref());
         }
-        let path = match self.path_of(at, &scope, &key) {
-            Ok(path) => path,
-            Err(no) => return no,
-        };
-        let text = std::fs::read_to_string(&self.config).unwrap_or_default();
-        let known = self.harnesses_at(at);
-        let candidate = match checked_edit(&text, &path, value.as_ref(), &known) {
+        let known = self.harness_files();
+        let candidate = crate::routing::text(&self.config)
+            .and_then(|text| checked_edit(&text, &key, value.as_ref(), &known));
+        let candidate = match candidate {
             Ok(candidate) => candidate,
             Err(why) => return Answer::No("config", why),
         };
-        let read = weft_core::config::read(&candidate, &known);
-        let layers = match at {
-            Some(at) => read.ringframe_override(&self.projects[at].root),
-            None => read.machine_ringframe_override(),
-        };
+        let layers = weft_core::config::read(&candidate, &known).ringframe_override();
         let Some(layers) = layers else {
-            return self.change_config(at, &scope, &key, value.as_ref());
+            return self.change_config(&key, value.as_ref());
         };
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let wake = match crate::ringframe::reads_overrides(&layers) {
-                Ok(()) => Wake::ConfigChecked { client, call_id, project: at, scope, key, value },
+                Ok(()) => Wake::ConfigChecked { client, call_id, key, value },
                 Err(e) => {
                     Wake::Answer { client, call_id, answer: Answer::No("config", refusal(e)) }
                 }
@@ -147,73 +148,31 @@ impl Session {
         Answer::Later
     }
 
-    /// One key set, or taken out, in `scope` (`machine` or `project`), then
-    /// applied everywhere. Refused when Weft would not read the result.
+    /// One key set, or taken out, then applied everywhere. Refused when Weft
+    /// would not read the result.
     pub(super) fn change_config(
         &mut self,
-        at: Option<usize>,
-        scope: &str,
         key: &[String],
         value: Option<&serde_json::Value>,
     ) -> Answer {
-        let path = match self.path_of(at, scope, key) {
-            Ok(path) => path,
-            Err(no) => return no,
-        };
-        let known = self.harnesses_at(at);
+        let known = self.harness_files();
         let changed =
-            crate::routing::change(&self.config, |text| checked_edit(text, &path, value, &known));
+            crate::routing::change(&self.config, |text| checked_edit(text, key, value, &known));
         if let Err(why) = changed {
             return Answer::No("config", why);
         }
         self.reread_config();
-        Answer::Ok(self.config_json(at))
+        Answer::Ok(self.config_json())
     }
 
-    /// Where `key` lives in `config.toml` for `scope`.
-    fn path_of(
-        &self,
-        at: Option<usize>,
-        scope: &str,
-        key: &[String],
-    ) -> Result<Vec<String>, Answer> {
-        let Some(first) = key.first() else {
-            return Err(Answer::No("config", "which setting: the key is empty".into()));
-        };
-        let mut path = match scope {
-            "machine" => Vec::new(),
-            "project" if MACHINE_ONLY.contains(&first.as_str()) => {
-                return Err(Answer::No(
-                    "config",
-                    format!("{first} is this machine's: set it for every project"),
-                ));
-            }
-            "project" => match at {
-                Some(at) => vec![
-                    "projects".to_string(),
-                    self.projects[at].root.to_string_lossy().into_owned(),
-                ],
-                None => return Err(Answer::no_project()),
-            },
-            other => {
-                return Err(Answer::No(
-                    "config",
-                    format!("{other}: the scope is machine or project"),
-                ));
-            }
-        };
-        path.extend(key.iter().cloned());
-        Ok(path)
-    }
-
-    /// `config.toml` read again for every project, and each project's clients
-    /// told: its settings, and its turbo when that moved.
+    /// `config.toml` read again for every project, and every client told:
+    /// the settings, and turbo when that moved.
     fn reread_config(&mut self) {
         for at in 0..self.projects.len() {
             let p = &mut self.projects[at];
             let config = crate::routing::read_at(&self.config, &p.harnesses);
-            p.routing = config.routing(&p.root);
-            p.ringframe = config.ringframe_override(&p.root);
+            p.routing = config.routing();
+            p.ringframe = config.ringframe_override();
             p.notify = config.notify();
             // How long ended sessions are kept may have moved: looked at again.
             p.archived = None;
@@ -223,21 +182,8 @@ impl Session {
             if moved {
                 self.clients.broadcast(at, &Out::Turbo { on: turbo });
             }
-            let body = self.config_json(Some(at));
-            self.clients.broadcast(at, &Out::Config { config: body });
         }
-        // A window with no project open holds the machine's settings.
-        let body = self.config_json(None);
-        let unwatched: Vec<u64> = self
-            .clients
-            .sinks
-            .keys()
-            .filter(|c| !self.clients.watching.contains_key(c))
-            .copied()
-            .collect();
-        for c in unwatched {
-            self.clients.send_to(c, &Line::Event(Out::Config { config: body.clone() }));
-        }
+        self.clients.broadcast_all(&Out::Config { config: self.config_json() });
     }
 }
 

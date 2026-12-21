@@ -528,14 +528,12 @@ impl Remote {
             Heard::Event(CONTROL, Event::Setup { view }) => {
                 self.control_standing = view["rows"].clone()
             }
-            // The machine's settings, changed: told as Settings with no
-            // project while none is open; an open project's tells them else.
+            // Every link is told of the machine's settings; its own tells
+            // the devices, once.
             Heard::Event(CONTROL, Event::Config { config }) => {
-                if self.projects.iter().all(Option::is_none) {
-                    let told = json!({"type": "settings", "project": "", "settings": config});
-                    self.to_devices(&told);
-                }
+                self.to_devices(&json!({"type": "settings", "settings": config}));
             }
+            Heard::Event(_, Event::Config { .. }) => {}
             Heard::Event(_, Event::Update { version }) => {
                 if version != self.update {
                     self.update = version;
@@ -550,14 +548,6 @@ impl Remote {
                     open.skip = serde_json::to_value(findings).unwrap_or_default();
                     let told = open.skip_message();
                     self.to_devices(&told);
-                }
-            }
-            Heard::Event(at, Event::Config { config }) => {
-                if let Some(open) = self.projects.get(at).and_then(Option::as_ref) {
-                    let project = open.agents.name.clone();
-                    self.to_devices(
-                        &json!({"type": "settings", "project": project, "settings": config}),
-                    );
                 }
             }
             Heard::Answer(at, id, answer) => self.answered(at, id, answer),

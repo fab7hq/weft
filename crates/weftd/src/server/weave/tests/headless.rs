@@ -59,7 +59,7 @@ done
 impl Daemon {
     /// Grok and Claude Code are both the script, with no terminal; the team's
     /// two agents run on Grok.
-    fn headless(trusted: bool) -> Self {
+    pub(super) fn headless(trusted: bool) -> Self {
         Self::headless_but(trusted, None)
     }
 
@@ -97,7 +97,7 @@ impl Daemon {
     }
 
     /// Start the team and have its lead ask the helper this; the step's id.
-    fn asked(&mut self, text: &str) -> (u32, String) {
+    pub(super) fn asked(&mut self, text: &str) -> (u32, String) {
         self.open();
         let lead = self.start_demo();
         self.wait_for("the lead is at rest", |d| d.state()["lead"]["received"] == true);
@@ -118,7 +118,7 @@ impl Daemon {
         item.map(|i| i["steps"][0].clone()).unwrap_or_default()
     }
 
-    fn step_is(&mut self, state: &str) -> Value {
+    pub(super) fn step_is(&mut self, state: &str) -> Value {
         self.wait_for(&format!("the step is {state}"), |d| d.step()["state"] == state);
         self.step()
     }
@@ -147,7 +147,7 @@ impl Daemon {
     }
 
     /// The team's one item: its id and how it stands.
-    fn item(&self) -> (String, Value) {
+    pub(super) fn item(&self) -> (String, Value) {
         let items = self.state()["items"].as_object().cloned().unwrap_or_default();
         items.into_iter().next().unwrap()
     }
@@ -159,7 +159,7 @@ impl Daemon {
         self.call(Call::Read { what, unit, pane, lines, before, after, q }).unwrap()
     }
 
-    fn eval(&mut self, unit: &str, request: &str) -> Result<String, String> {
+    pub(super) fn eval(&mut self, unit: &str, request: &str) -> Result<String, String> {
         let (unit, request) = (unit.into(), request.into());
         let (harness, model, effort) = (None, None, None);
         let opened = self.call(Call::EvalOpen { unit, request, harness, model, effort })?;
@@ -491,8 +491,9 @@ fn an_item_is_reviewed_by_what_it_is_for_and_sealed_until_it_goes_on() {
     assert_eq!(d.item().1["state"], "ready", "an Eval decides nothing");
 
     let (act, text) = ("seal".into(), Some("rejected".into()));
-    let seal = Call::Act { act, unit: None, text, eval: Some(eval), draft: None };
-    d.call(seal).unwrap();
+    let draft = Some(weft_core::ask::Draft { git_note: true, ..Default::default() });
+    let sealed = d.call(Call::Act { act, unit: None, text, eval: Some(eval), draft }).unwrap();
+    assert_eq!(sealed["note"], json!({"commit": null, "failed": null}), "nothing is committed");
     d.wait_for("it is sealed", |d| d.item().1["state"] == "sealed");
 
     d.lead_verb(lead, ask(Some(item.clone()), "Say it once more.")).unwrap();

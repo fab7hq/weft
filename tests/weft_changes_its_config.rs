@@ -140,7 +140,6 @@ fn a_set_from_one_client_reaches_every_open_project_and_every_client_at_once() {
 
     let got = one.answer(Call::ConfigGet).unwrap();
     assert_eq!(got["machine"]["routing"], json!({"ask": "codex"}));
-    assert_eq!(got["project"], Value::Null, "nothing set for this project yet");
     assert_eq!(got["effective"]["routing"]["acts"], json!({"ask": "codex"}));
 
     // The machine's: every project.
@@ -167,36 +166,21 @@ fn a_set_from_one_client_reaches_every_open_project_and_every_client_at_once() {
     assert_eq!(two.told().unwrap()["effective"]["turbo"], true);
     assert!(one.heard.iter().any(|e| matches!(e, Event::Turbo { on: true })), "{:?}", one.heard);
 
-    // One project's: that project only.
-    let mine = one.set("project", &["routing", "eval"], Some(json!("codex"))).unwrap();
-    assert_eq!(mine["effective"]["routing"]["acts"]["eval"], "codex");
-    assert_eq!(mine["project"]["routing"]["eval"], "codex");
-    let other = two.answer(Call::ConfigGet).unwrap();
-    assert_eq!(
-        other["effective"]["routing"]["acts"]["eval"], "claude-code",
-        "the other keeps every project's"
-    );
-
-    // Taken out again: every project's applies, and the project's table goes.
-    let back = one.set("project", &["routing", "eval"], None).unwrap();
-    assert_eq!(back["effective"]["routing"]["acts"]["eval"], "claude-code");
-    assert!(!w.text().contains("[projects."), "{}", w.text());
+    // Told once for each change, and the same everywhere.
+    assert!(!two.heard.iter().any(|e| matches!(e, Event::Config { .. })), "{:?}", two.heard);
+    let config = one.answer(Call::ConfigGet).unwrap();
+    assert_eq!(two.answer(Call::ConfigGet).unwrap(), config);
     drop(two);
     one.answer(Call::Shutdown).ok();
 }
 
-/// Turbo is every project's only: the turbo switch writes the machine's, and
-/// a project's own is refused.
 #[test]
-fn turbo_is_every_project_s_only() {
+fn the_turbo_switch_writes_the_machines_turbo() {
     let w = World::new("turbo", "");
     let (mut one, _) = Client::open(&w.socket, &w.root.join("one"));
     assert_eq!(one.answer(Call::Turbo { on: true }).unwrap()["turbo"], true);
     assert_eq!(w.text(), "turbo = true\n");
     assert_eq!(one.answer(Call::ConfigGet).unwrap()["effective"]["turbo"], true);
-    let why = one.set("project", &["turbo"], Some(json!(false))).unwrap_err();
-    assert!(why.contains("turbo"), "{why}");
-    assert_eq!(w.text(), "turbo = true\n", "nothing written");
     one.answer(Call::Shutdown).ok();
 }
 
@@ -205,13 +189,10 @@ fn what_weft_would_not_read_is_refused_and_nothing_is_written() {
     let start = "[routing]\nask = \"codex\"\n";
     let w = World::new("refused", start);
     let (mut one, _) = Client::open(&w.socket, &w.root.join("one"));
-    let why = one.set("project", &["notify"], Some(json!(false))).unwrap_err();
-    assert!(why.contains("notify"), "{why}");
     let why = one.set("machine", &["turbo"], Some(json!("yes"))).unwrap_err();
     assert!(why.contains("turbo"), "{why}");
     let why = one.set("machine", &["routing", "ask"], Some(json!("aider"))).unwrap_err();
     assert!(why.contains("aider"), "{why}");
-    assert!(one.set("everywhere", &["turbo"], Some(json!(true))).is_err());
     assert!(one.set("machine", &[], Some(json!(true))).is_err());
     assert_eq!(w.text(), start, "nothing written");
     one.answer(Call::Shutdown).ok();
@@ -226,7 +207,7 @@ fn a_ringframe_setting_is_checked_by_ringframe_before_it_is_written() {
     let w = World::new("rf-no", "");
     let (mut one, _) = Client::open(&w.socket, &w.root.join("one"));
     let key = ["ringframe", "eval", "deny"];
-    let why = one.set("project", &key, Some(json!([" "]))).unwrap_err();
+    let why = one.set("machine", &key, Some(json!([" "]))).unwrap_err();
     assert!(why.contains("each eval.deny rule is text"), "{why}");
     assert_eq!(w.text(), "", "nothing written");
     one.answer(Call::Shutdown).ok();
@@ -234,9 +215,9 @@ fn a_ringframe_setting_is_checked_by_ringframe_before_it_is_written() {
     let w = World::new("rf-yes", "");
     let (mut one, _) = Client::open(&w.socket, &w.root.join("one"));
     let rule = json!(["Push."]);
-    let got = one.set("project", &key, Some(rule.clone())).unwrap();
+    let got = one.set("machine", &key, Some(rule.clone())).unwrap();
     let layers = &got["effective"]["ringframe"];
-    assert_eq!(layers[0]["layer"], "weft-project");
+    assert_eq!(layers[0]["layer"], "weft");
     assert_eq!(layers[0]["ringframe"]["eval"]["deny"], rule);
     one.answer(Call::Shutdown).ok();
 }
@@ -275,7 +256,7 @@ fn settings_reads_what_readers_never_do_through_the_daemon() {
     let (mut one, _) = Client::open(&w.socket, &w.root.join("one"));
     let read = || Call::Read {
         what: "rules".into(),
-        unit: "machine".into(),
+        unit: String::new(),
         pane: None,
         lines: None,
         before: None,

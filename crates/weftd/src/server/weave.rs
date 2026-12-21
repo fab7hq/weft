@@ -5496,6 +5496,7 @@ mod tests {
 
     mod headless;
     mod replay;
+    mod settings;
 
     /// The item of this id, or the one a step of this id is in.
     fn item_in(state: &serde_json::Value, id: impl AsRef<str>) -> serde_json::Value {

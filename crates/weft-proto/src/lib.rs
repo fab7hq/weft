@@ -140,13 +140,17 @@ pub enum Call {
     Turbo {
         on: bool,
     },
-    /// Weft's settings for this project: `config.toml`'s machine tables, this
-    /// project's, what applies here, and what Weft did not read.
+    /// This machine's settings: `config.toml`'s tables, what applies, what
+    /// Weft did not read, and what projects' own tables still say.
     ConfigGet,
+    /// The person has seen what stops with projects' own settings: their
+    /// tables are taken out of `config.toml`, a copy of it kept. Answers as
+    /// [`Call::ConfigGet`] does.
+    ConfigRetire,
     /// One key of `config.toml` set, or taken out when `value` is `None`:
-    /// `scope` is `machine` (every project) or `project` (this one), `key` the
-    /// path inside it. Applied to every open project at once, and every client
-    /// is told (`Event::Config`). Answers as [`Call::ConfigGet`] does.
+    /// `scope` is `machine`, the only one there is, and `key` the path in the
+    /// file. Applied to every open project at once, and every client is told
+    /// (`Event::Config`). Answers as [`Call::ConfigGet`] does.
     ConfigSet {
         scope: String,
         key: Vec<String>,
@@ -935,6 +939,7 @@ impl Call {
             Call::Available => ("agents.available", json!({})),
             Call::Turbo { on } => ("project.turbo", json!({"on": on})),
             Call::ConfigGet => ("config.get", json!({})),
+            Call::ConfigRetire => ("config.retire", json!({})),
             Call::ConfigSet { scope, key, value } => {
                 ("config.set", json!({"scope": scope, "key": key, "value": value}))
             }
@@ -1046,6 +1051,7 @@ impl Call {
             "agents.available" => Call::Available,
             "project.turbo" => Call::Turbo { on: p.get("on")?.as_bool()? },
             "config.get" => Call::ConfigGet,
+            "config.retire" => Call::ConfigRetire,
             "config.set" => Call::ConfigSet {
                 scope: s("scope")?,
                 key: p
@@ -1650,8 +1656,9 @@ mod tests {
             Call::Available,
             Call::Turbo { on: true },
             Call::ConfigGet,
+            Call::ConfigRetire,
             Call::ConfigSet {
-                scope: "project".into(),
+                scope: "machine".into(),
                 key: vec!["routing".into(), "eval".into()],
                 value: Some(json!("codex")),
             },

@@ -1,5 +1,5 @@
-//! A Seal's record kept in the project's Git, when the person turned it on
-//! for the project: a short note on the sealed commit under
+//! A Seal's record kept in the project's Git, when the person asked for it
+//! with that Seal: a short note on the sealed commit under
 //! `refs/notes/ringframe`. A note never changes a commit, and RingFrame's
 //! ledger stays ignored by Git.
 
@@ -7,12 +7,6 @@ use serde_json::Value;
 
 /// The notes ref a Seal's note is kept under.
 pub const NOTE_REF: &str = "ringframe";
-
-/// What the project records, as its settings say.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
-pub struct Export {
-    pub git_note: bool,
-}
 
 /// The commit a Seal sealed, when the work was committed: a receipt's
 /// subject is a commit only when nothing was left uncommitted.

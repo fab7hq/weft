@@ -16,14 +16,32 @@ pub fn file() -> PathBuf {
     home.join(".fab7").join("weft").join("config.toml")
 }
 
+/// The text of `config.toml`, empty when there is none. One that is there and
+/// cannot be read is an error: it is never taken for an empty one.
+pub fn text(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("config.toml could not be read: {e}"))
+        }
+        read => Ok(read.unwrap_or_default()),
+    }
+}
+
+/// `config.toml` copied as it is to a file of its own beside it.
+pub fn keep_copy(path: &Path) -> Result<(), String> {
+    let kept = |e: std::io::Error| format!("config.toml was not copied: {e}");
+    let bytes = std::fs::read(path).map_err(kept)?;
+    let name = format!("config.toml.before-{}", crate::turns::now_millis());
+    std::fs::write(path.with_file_name(name), bytes).map_err(kept)
+}
+
 /// `config.toml` changed by `change`, which gets its text (empty when there is
 /// none) and returns the new text; written whole or not at all.
 pub fn change(
     path: &Path,
     change: impl FnOnce(&str) -> Result<String, String>,
 ) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let out = change(&text)?;
+    let out = change(&text(path)?)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("config.toml was not written: {e}"))?;
     }
@@ -39,8 +57,9 @@ const REPLACED: [&str; 2] = ["routing.json", "eval.json"];
 /// The configuration at `path`, with any file it replaced reported. A harness
 /// name is known when a profile defines it.
 pub fn read_at(path: &Path, known: &weft_core::harness::Harnesses) -> Config {
-    let mut config =
-        weft_core::config::read(&std::fs::read_to_string(path).unwrap_or_default(), known);
+    let text = text(path);
+    let mut config = weft_core::config::read(text.as_deref().unwrap_or_default(), known);
+    config.unreadable |= text.is_err();
     config.leftover = REPLACED
         .iter()
         .filter(|f| path.with_file_name(f).exists())
@@ -68,7 +87,7 @@ mod tests {
         std::fs::write(&path, "[routing]\nask = \"codex\"\n").unwrap();
         let config = read_at(&path, &weft_core::harness::fixture::harnesses());
         assert_eq!(config.leftover, ["routing.json", "eval.json"]);
-        let routing = config.routing(Path::new("/p"));
+        let routing = config.routing();
         assert_eq!(routing.each(), vec![("ask", "codex")], "routing.json is not read");
         assert_eq!(routing.leftover, ["routing.json", "eval.json"]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -94,5 +113,20 @@ mod tests {
             .collect();
         assert_eq!(names, ["config.toml"], "nothing left beside it");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file Weft cannot read is said, and never written over.
+    #[test]
+    fn an_unreadable_file_is_left_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for bytes in [&b"\xff\xfe"[..], b"not = toml = here"] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(read_at(&path, &Default::default()).unreadable);
+            let turbo = Some(serde_json::json!(true));
+            let set = |t: &str| weft_core::config::edit(t, &["turbo"], turbo.as_ref());
+            assert!(change(&path, set).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
     }
 }
