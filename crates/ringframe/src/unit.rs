@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::evaluate::{EvalError, array_of, commit_of, git, need, str_of};
+use crate::evaluate::{EvalError, array_of, commit_of, git, git_bytes, need, str_of};
 use crate::workspace::Workspace;
 use crate::{digest, evidence, store};
 
@@ -521,6 +521,8 @@ struct Files {
     found: BTreeMap<String, Value>,
     repos: Vec<(String, PathBuf)>,
     contents: Vec<(String, Vec<u8>)>,
+    /// What Git ignores in each repository, by its root.
+    ignored: BTreeMap<PathBuf, Vec<String>>,
 }
 
 impl Files {
@@ -529,6 +531,7 @@ impl Files {
             found: BTreeMap::new(),
             repos: vec![(".".into(), ws.root.clone())],
             contents: Vec::new(),
+            ignored: BTreeMap::new(),
         };
         for own in &unit.files {
             if let Err(why) = files.add(own, ws, start, gaps) {
@@ -549,6 +552,9 @@ impl Files {
         let shown = place.shown();
         // RingFrame's own records are never the work.
         if self.found.contains_key(&shown) || place.rel.starts_with(".fab7/rf/") {
+            return Ok(());
+        }
+        if self.ignores(&place) {
             return Ok(());
         }
         let now = read_now(&place.root.join(&place.rel))
@@ -581,6 +587,18 @@ impl Files {
             self.contents.push((path, bytes));
         }
         Ok(())
+    }
+
+    /// Whether Git ignores the file by now, which makes it nobody's work. It
+    /// never ignores one it tracks.
+    fn ignores(&mut self, place: &Place) -> bool {
+        let ignored = self.ignored.entry(place.root.clone()).or_insert_with(|| {
+            let args = ["ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z"];
+            let listed = git_bytes(&place.root, &args, &[0]).unwrap_or_default();
+            let listed = String::from_utf8_lossy(&listed).into_owned();
+            listed.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect()
+        });
+        ignored.iter().any(|p| place.rel == *p || (p.ends_with('/') && place.rel.starts_with(p)))
     }
 
     fn repo(&mut self, place: &Place) -> usize {
@@ -624,6 +642,28 @@ mod tests {
         assert_eq!(first, revision(&ws, &unit));
         unit.replies.push(reply("And a README."));
         assert_ne!(first, revision(&ws, &unit));
+    }
+
+    #[test]
+    fn a_file_git_ignores_by_now_is_nobodys_work() {
+        eval_bench(|ws| {
+            commit(&ws.root, &[("kept.log", Some("one\n"))], "tracked");
+            for path in ["kept.log", "out/a.log", "notes.txt"] {
+                let path = ws.root.join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "two\n").unwrap();
+            }
+            let mut unit = session("s1");
+            let own = |path: &str| OwnFile { path: path.into(), shared: false };
+            unit.files = vec![own("kept.log"), own("out/a.log"), own("notes.txt")];
+            let paths = |unit: &Unit| -> Vec<String> {
+                let read = read(ws, unit, None).unwrap().unit;
+                array_of(&read, "files").iter().map(|f| str_of(f, "path")).collect()
+            };
+            assert_eq!(paths(&unit), ["kept.log", "notes.txt", "out/a.log"]);
+            std::fs::write(ws.root.join(".gitignore"), "*.log\n").unwrap();
+            assert_eq!(paths(&unit), ["kept.log", "notes.txt"], "a tracked file is still read");
+        });
     }
 
     #[test]
