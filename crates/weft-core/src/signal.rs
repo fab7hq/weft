@@ -125,18 +125,18 @@ pub struct NativeStart {
     pub child: String,
 }
 
-/// A move a harness's hooks never report.
+/// What a harness's hooks do not say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Gap {
-    /// The person's interrupt: an idle screen ends the turn.
+    /// Anything before its first prompt.
+    Start,
+    /// The person's interrupt.
     Interrupt,
-    /// A permission prompt or a question: the pane waits for the person.
+    /// A permission prompt.
     Permission,
-    /// A failed model call: an error on screen ends the turn.
-    Error,
     /// A dialog of its own after it said it is ready (a hooks review, a
-    /// folder's trust, a server's approval): the pane waits for the person.
+    /// folder's trust, a server's approval): its start proves no readiness.
     Dialog,
     /// A gap a later Weft names: read, and never acted on.
     #[serde(other)]
@@ -1060,15 +1060,14 @@ mod tests {
 
     /// Any harness can show a dialog of its own after it said it is ready.
     #[test]
-    fn every_harness_names_the_dialog_it_may_show_after_saying_ready() {
-        for name in ["claude-code", "codex", "antigravity", "grok"] {
-            assert!(signal(name).gaps.contains(&Gap::Dialog), "{name}");
-        }
-    }
-
-    #[test]
-    fn a_harness_names_its_gaps_and_one_this_weft_does_not_know_is_read_as_none() {
-        assert_eq!(signal("claude-code").gaps, [Gap::Dialog], "its hooks report every move");
+    fn a_harness_names_what_it_does_not_say_and_a_gap_this_weft_does_not_know_is_read_as_none() {
+        assert_eq!(signal("claude-code").gaps, [Gap::Dialog]);
+        assert_eq!(signal("codex").gaps, [Gap::Dialog]);
+        assert_eq!(signal("grok").gaps, [Gap::Interrupt, Gap::Dialog]);
+        assert_eq!(
+            signal("antigravity").gaps,
+            [Gap::Start, Gap::Interrupt, Gap::Permission, Gap::Dialog]
+        );
         let mut table = file("claude-code")["signal"].clone();
         table["gaps"] = json!(["interrupt", "permission", "someday"]);
         let s = Signal::of(&table).expect("an unknown gap leaves the table readable");

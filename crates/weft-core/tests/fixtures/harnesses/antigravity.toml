@@ -79,15 +79,11 @@ root = "rootConversationId"
 # with manage_subagents (`Action` `kill`, `ConversationIds`), and no hook of the
 # subagent's follows (agy 1.5.30). Of several killed in one call, the first is read.
 native = { agent = "toolCall.args.TypeName", prompt = "toolCall.args.Prompt", start = { hook = "PostToolUse", tool = "invoke_subagent", agent = "toolCall.args.TypeName", child = "result" }, follow = { target = "toolCall.args.Recipient", prompt = "toolCall.args.Message" }, report = { target = "toolCall.args.Recipient", prompt = "toolCall.args.Message" }, stop = { target = "toolCall.args.ConversationIds" }, reads = ["toolCall.args.Path", "toolCall.args.CommandLine"] }
-# What it sends no hook for, each a move Sense may make on its pane once the
-# screen shows it (weft-rf-next ADR-0005; sense-d 0.1.1 reads its screens at
-# 0.975): Esc, which interrupts with no Stop; its permission prompt. Before its
-# first hook (SessionStart, once a session is up), Sense's reading is its state, as
-# for every harness.
-# `dialog`: it can show a dialog of its own after it says it is ready (a hooks
-# review, a folder's trust, a server's approval); Sense reading one there
-# makes the pane wait for its person.
-gaps = ["interrupt", "permission", "dialog"]
+# What its hooks do not say. `start`: anything before its first prompt, as its
+# first hook comes once a session is up. `interrupt`: Esc, which sends no Stop.
+# `permission`: its permission prompt. `dialog`: a dialog of its own after it
+# says it is ready (a hooks review, a folder's trust, a server's approval).
+gaps = ["start", "interrupt", "permission", "dialog"]
 # The prompt: hooks carry the person's message as `lastUserInput` (Antigravity
 # 2.28, 2026-10-27); an older one has it only in the transcript the payload
 # names, whose last line is that prompt when PreInvocation follows a typed one
@@ -114,9 +110,7 @@ on = [
 ]
 
 # Its own transcript, `brain/<session>/.system_generated/logs/transcript.jsonl`
-# (agy 1.3.5, recorded in HostLab). User prompts are wrapped in `<USER_REQUEST>`;
-# free-text `GENERIC` / `TOOL_RESPONSE` step outcomes and `<SYSTEM_MESSAGE>`
-# entries are refined by `weft-sense` Head 2.
+# (agy 1.3.5, recorded in HostLab). User prompts are wrapped in `<USER_REQUEST>`.
 [conversation]
 verified = "agy 1.5.5"
 path = "transcriptPath"

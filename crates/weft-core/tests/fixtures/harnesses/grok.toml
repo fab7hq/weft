@@ -79,13 +79,10 @@ session = "session_id"
 # A hook that ends a turn has the agent's last reply.
 said = "last_assistant_message"
 workspace = "cwd"
-# What it sends no hook for, each a move Sense may make on its pane once the
-# screen shows it (weft-rf-next ADR-0005; sense-d 0.1.1 reads its screens at
-# 0.995): Ctrl+C before the model's first token, which sends no
-# StopCancelled (grok 1.0.70, weft-turns-q04).
-# `dialog`: it can show a dialog of its own after it says it is ready (a hooks
-# review, a folder's trust, a server's approval); Sense reading one there
-# makes the pane wait for its person.
+# What its hooks do not say. `interrupt`: Ctrl+C before the model's first token,
+# which sends no StopCancelled (grok 1.0.70). `dialog`: a dialog of its own
+# after it says it is ready (a hooks review, a folder's trust, a server's
+# approval).
 gaps = ["interrupt", "dialog"]
 prompt = [
   "prompt",

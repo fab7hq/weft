@@ -99,9 +99,8 @@ session = "session_id"
 # A hook that ends a turn has the agent's last reply.
 said = "answer"
 workspace = "cwd"
-# `dialog`: it can show a dialog of its own after it says it is ready (a hooks
-# review, a folder's trust, a server's approval); Sense reading one there
-# makes the pane wait for its person.
+# What its hooks do not say. `dialog`: a dialog of its own after it says it is
+# ready (a hooks review, a folder's trust, a server's approval).
 gaps = ["dialog"]
 prompt = [
   "prompt",
