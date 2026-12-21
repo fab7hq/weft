@@ -8,6 +8,7 @@ use super::{
     Answer, Ask, End, Event, Heard, Models, Pick, Protocol, Start, What, cannot_show, client,
     command_done, levels, list, named, not_shown, picked, questions, text, to_plan,
 };
+use crate::turns::now_millis;
 
 pub struct AppServer {
     start: Start,
@@ -15,6 +16,9 @@ pub struct AppServer {
     turn: Option<String>,
     /// The one that ended last.
     ended: Option<String>,
+    /// When each thread last began a turn or was done with a step of one: a
+    /// command is told of only once it runs, and a quick one is over by then.
+    steps: HashMap<String, u64>,
     /// The changes to files that started and are not done, by their item: a
     /// request about one names the item and holds nothing of the change.
     changes: HashMap<String, Value>,
@@ -49,6 +53,7 @@ impl AppServer {
             thread: None,
             turn: None,
             ended: None,
+            steps: HashMap::new(),
             changes: HashMap::new(),
             models: Value::Null,
             runs: Default::default(),
@@ -224,7 +229,13 @@ impl AppServer {
                         self.changes.remove(&id);
                     }
                 }
-                told_of(item, method == "item/started", child)
+                let mut told = told_of(item, method == "item/started", child);
+                if let Some(Event::Tool { since, .. }) = &mut told
+                    && item["type"] == "commandExecution"
+                {
+                    *since = self.steps.get(&text(&params["threadId"])).copied();
+                }
+                told
             }
             _ => None,
         }
@@ -295,7 +306,7 @@ fn told_of(item: &Value, starts: bool, child: Option<String>) -> Option<Event> {
         "userMessage" | "agentMessage" | "reasoning" => None,
         name if starts => {
             let input = item.get("command").unwrap_or(item).clone();
-            Some(Event::Tool { id, name: name.into(), input, child })
+            Some(Event::Tool { id, name: name.into(), input, child, since: None })
         }
         _ => {
             let exit = item["exitCode"].as_i64().unwrap_or(0);
@@ -316,6 +327,9 @@ impl Protocol for AppServer {
             (Some(method), None) => {
                 let params = &message["params"];
                 let mut heard = Heard::from(self.told(method, params));
+                if matches!(method, "turn/started" | "item/completed") {
+                    self.steps.insert(text(&params["threadId"]), now_millis() as u64);
+                }
                 if method == "turn/completed" && unauthorized(&params["turn"]["error"]) {
                     heard.events.insert(0, Event::SignedOut);
                 }

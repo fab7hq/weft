@@ -322,6 +322,32 @@ fn a_turn_the_harness_begins_itself_as_a_subagent_ends_is_over_when_it_says_so()
     assert_eq!(told.last().unwrap(), "ended Done", "{told:#?}");
 }
 
+#[test]
+fn a_codex_command_may_have_run_since_the_step_before_it() {
+    use crate::turns::now_millis;
+    let mut codex = speaking("codex", "/w".into());
+    let pass = || std::thread::sleep(std::time::Duration::from_millis(5));
+    let of = |thread: &str, method: &str, item: Value| {
+        let params = json!({"threadId": thread, "turnId": "u", "item": item});
+        json!({"method": method, "params": params})
+    };
+    codex.hear(&json!({"id": 2, "result": {"thread": {"id": "t"}}}));
+    codex
+        .hear(&json!({"method": "turn/started", "params": {"threadId": "t", "turn": {"id": "u"}}}));
+    pass();
+    let before = now_millis() as u64;
+    codex.hear(&of("t", "item/completed", json!({"type": "reasoning", "id": "r"})));
+    let after = now_millis() as u64;
+    pass();
+    // Neither another agent's step nor a count of tokens is one of its own.
+    codex.hear(&of("other", "item/completed", json!({"type": "reasoning", "id": "r2"})));
+    codex.hear(&json!({"method": "thread/tokenUsage/updated", "params": {"threadId": "t"}}));
+    let ran = json!({"type": "commandExecution", "id": "c", "command": "printf made > a"});
+    let heard = codex.hear(&of("t", "item/started", ran));
+    let [Event::Tool { since: Some(since), .. }] = heard.events[..] else { panic!("{heard:?}") };
+    assert!((before..=after).contains(&since), "{before} {since} {after}");
+}
+
 /// Codex, its thread open, then told each of `messages`.
 fn codex(messages: &[Value]) -> Heard {
     let mut codex = speaking("codex", "/w".into());

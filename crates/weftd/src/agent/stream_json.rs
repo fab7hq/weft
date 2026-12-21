@@ -145,6 +145,7 @@ impl StreamJson {
                     name: text(&b["name"]),
                     input: b["input"].clone(),
                     child: child.clone(),
+                    since: None,
                 }),
                 "tool_result" => Some(Event::ToolEnded {
                     id: text(&b["tool_use_id"]),

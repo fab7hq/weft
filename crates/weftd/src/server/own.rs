@@ -242,13 +242,13 @@ impl Session {
         };
         let Some(turn) = turn else { return };
         match event {
-            Event::Tool { id, input, child, .. } => {
+            Event::Tool { id, input, child, since, .. } => {
                 let Some(who) = self.who(at, pane) else { return };
                 let unit = child.as_ref().and_then(|_| self.native_item_at(at, pane));
                 let (unit, of) = (unit.unwrap_or(turn.clone()), child.as_ref().map(|_| turn));
-                let (id, input) = (call(pane, id), input.clone());
+                let (id, input, from) = (call(pane, id), input.clone(), since.unwrap_or(now));
                 self.own.watch.tell(move |units| {
-                    units.call(&unit, &who.folder, &id, &input, of, now);
+                    units.call(&unit, &who.folder, &id, &input, of, from);
                 });
             }
             Event::ToolEnded { id, .. } => {

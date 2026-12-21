@@ -55,6 +55,9 @@ pub enum Event {
         name: String,
         input: Value,
         child: Option<String>,
+        /// When it may have started, where the harness tells of it only once
+        /// it runs; else now.
+        since: Option<u64>,
     },
     ToolEnded {
         id: String,

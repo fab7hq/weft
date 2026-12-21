@@ -239,6 +239,7 @@ fn update(update: &Value, child: Option<String>) -> Option<Event> {
             name: text(update.get("name").unwrap_or(&update["title"])),
             input: update["rawInput"].clone(),
             child,
+            since: None,
         }),
         "tool_call_update" => {
             let ok = update["status"] == "completed";

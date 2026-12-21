@@ -453,7 +453,7 @@ impl Agent {
                 }
                 return Some(json!({"words": text, "child": child}));
             }
-            Event::Tool { id, name, input, child } => {
+            Event::Tool { id, name, input, child, .. } => {
                 self.works_on(&child);
                 self.goes_on &= child.is_some();
                 return Some(json!({"tool": name, "id": id, "input": input, "child": child}));
