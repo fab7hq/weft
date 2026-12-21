@@ -113,9 +113,6 @@ pub struct Row {
     pub pane: Option<u32>,
     /// It held a conversation, so there is something to resume.
     pub resumable: bool,
-    /// Its turn ended with a reply that asks its person.
-    #[serde(default)]
-    pub asked: bool,
 }
 
 impl Row {
@@ -132,7 +129,6 @@ impl Row {
             asks: 0,
             pane: None,
             resumable: true,
-            asked: false,
         }
     }
 }
@@ -190,7 +186,6 @@ pub fn index(
             asks: 0,
             pane: None,
             resumable: used.is_some(),
-            asked: s.asked,
         });
     }
     // A Weft pane bound to a session is a fact about it: running while the
@@ -390,16 +385,7 @@ mod tests {
 
     fn turns(first: i64, latest: Turn, at: i64) -> Session {
         let used = !matches!(latest, Turn::Ready | Turn::Ended);
-        Session {
-            harness: "codex".into(),
-            id: "s".into(),
-            first,
-            latest,
-            at,
-            asked: false,
-            failed: false,
-            used,
-        }
+        Session { harness: "codex".into(), id: "s".into(), first, latest, at, failed: false, used }
     }
 
     #[test]
@@ -520,7 +506,6 @@ mod tests {
                 asks: 2,
                 pane: None,
                 resumable: true,
-                asked: false,
             }]
         );
         assert!(index(&[], &[], &units, &alive).is_empty(), "no receipt, no pane: no row");
@@ -603,7 +588,6 @@ mod tests {
                 asks: 0,
                 pane: Some(5),
                 resumable: false,
-                asked: false,
             }]
         );
         let rows = index(&[], &[fresh(5, false)], &[], DEAD);

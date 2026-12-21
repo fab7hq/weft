@@ -585,9 +585,7 @@ fn agent_row(
         let (mark, key) = match a.state {
             State::Ended => (Mark::Ended, "state.ended"),
             State::Running if lost => (Mark::Unknown, "session.unknown"),
-            State::Running if weft_core::turns::needs_you(a.turn, a.asked) => {
-                (Mark::Needs, "turn.waiting")
-            }
+            State::Running if weft_core::turns::is_asking(a.turn) => (Mark::Needs, "turn.waiting"),
             State::Running => (Mark::Works, "state.running"),
             _ => (Mark::Unknown, "session.unknown"),
         };

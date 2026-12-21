@@ -986,12 +986,9 @@ impl ProjectClient {
         let (mark, said) = match (self.agent(pane), self.view(pane)) {
             (Some(s), _) => s.stands(),
             (_, Some(p)) => {
-                let asked = self.sessions.iter().any(|s| s.pane == Some(pane) && s.asked);
                 let (mark, key) = match p.running {
                     false => (Mark::Ended, "state.ended"),
-                    _ if weft_core::turns::needs_you(p.turn, asked) => {
-                        (Mark::Needs, "turn.waiting")
-                    }
+                    _ if weft_core::turns::is_asking(p.turn) => (Mark::Needs, "turn.waiting"),
                     _ => (Mark::Works, "state.running"),
                 };
                 (mark, weft_core::words::word(key).to_string())

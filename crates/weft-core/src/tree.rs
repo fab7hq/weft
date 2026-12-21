@@ -59,9 +59,6 @@ pub struct Agent {
     pub harness: String,
     pub state: State,
     pub turn: Option<Turn>,
-    /// Its turn ended with a reply asking its person: NEEDS YOU.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub asked: bool,
     /// Its latest Ask's title; none reads "no Ask yet".
     pub title: Option<String>,
     /// When it was last used, in milliseconds since the epoch.
@@ -147,7 +144,7 @@ pub fn project(f: &Facts, folded: bool) -> Project {
             .sessions
             .iter()
             .filter(running)
-            .filter(|s| crate::turns::needs_you(turn_now(f, s), s.asked))
+            .filter(|s| crate::turns::is_asking(turn_now(f, s)))
             .count(),
         setup: f.setup,
         folded,
@@ -161,8 +158,7 @@ pub fn project(f: &Facts, folded: bool) -> Project {
 }
 
 /// A session's turn as the daemon reads it now: in a pane, the pane's (its
-/// hook's word, or what Weft read from its screen when the hook said
-/// nothing); else its hook's last word.
+/// hook's word); else its hook's last word.
 fn turn_now(f: &Facts, s: &crate::sessions::Row) -> Option<Turn> {
     let at = s.pane.and_then(|p| f.panes.iter().position(|i| i.pane == p));
     at.and_then(|i| f.agents.get(i).copied().flatten()).or(s.turn)
@@ -176,7 +172,6 @@ fn agent(f: &Facts, s: &crate::sessions::Row) -> Agent {
         harness: s.harness.clone(),
         state: s.state,
         turn,
-        asked: s.asked && turn == Some(Turn::TurnEnded),
         title: s.title.clone(),
         at: s.last,
         asks: s.asks,
@@ -294,20 +289,6 @@ mod tests {
         let t = build(&w, false);
         assert_eq!(t.agents.rows[0].turn, Some(Turn::Waiting));
         assert_eq!(t.needs, 2, "k1 and c1");
-    }
-
-    /// A turn that ended with a reply asking its person is NEEDS YOU, and
-    /// says so on its row; once its turn moves on, it is not.
-    #[test]
-    fn a_turn_that_ended_asking_needs_you() {
-        let mut w = weft();
-        w.2[2].asked = true;
-        let t = build(&w, false);
-        assert_eq!(t.needs, 2, "k1 and c2");
-        let c2 = t.agents.rows.iter().find(|r| r.session == "c2").unwrap();
-        assert_eq!((c2.turn, c2.asked), (Some(Turn::TurnEnded), true));
-        w.2[2].turn = Some(Turn::Working);
-        assert_eq!(build(&w, false).needs, 1, "answered: only k1");
     }
 
     #[test]

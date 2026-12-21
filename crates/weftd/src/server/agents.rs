@@ -890,16 +890,7 @@ impl Session {
         if let Some(at) = at {
             self.listen(at, &sent.harness);
         }
-        // A turn that ended: whether its last reply asks the person, by Sense
-        // from its end.
         let said = sent.said.take();
-        let turn_end = sent.forward.as_deref() != Some("native_report");
-        if let Some(said) = said.as_ref().filter(|_| turn_end) {
-            let skip = said.chars().count().saturating_sub(weft_core::signal::SAID_CHARS);
-            let end: String = said.chars().skip(skip).collect();
-            let model = self.sense.read().ok();
-            sent.asked = model.as_ref().and_then(|m| m.as_ref()?.turn_end(&end)).map(|t| t.asks);
-        }
         self.write_receipt(&root, &sent);
         // A shared server's open stream speaks of every session it holds,
         // this one too, even if its turn began before the stream opened.
@@ -953,33 +944,14 @@ impl Session {
 }
 
 impl Session {
-    /// The person typed into a pane: what asked them there, a turn that ended
-    /// asking them or what Weft typed and its agent never took, is being
-    /// answered, so it no longer needs them.
+    /// The person typed into a pane: what Weft typed that its agent never
+    /// took is theirs now, and its opening is over.
     pub(super) fn answered(&mut self, at: usize, pane: u32) {
         if let Some(slot) = self.projects[at].slot(pane)
             && (slot.untaken.take().is_some() | slot.opened.take().is_some())
         {
             self.tell_agents(at);
         }
-        let p = &self.projects[at];
-        let Some(slot) = p.panes.iter().find(|s| s.map.pane == pane) else { return };
-        let Some(bound) = slot.map.session.as_ref() else { return };
-        let (harness, session) = (slot.map.harness.clone(), bound.session.clone());
-        let asked = p.turns.session(&harness, &session).is_some_and(|s| s.asked);
-        if !asked {
-            return;
-        }
-        let sent = weft_core::signal::Sent {
-            harness,
-            hook: "typed".into(),
-            session,
-            asked: Some(false),
-            ..Default::default()
-        };
-        let root = p.root.clone();
-        self.write_receipt(&root, &sent);
-        self.tell_agents(at);
     }
 
     /// Record a signal in Weft's receipts and, when it added a line, in the

@@ -1328,6 +1328,9 @@ echo "headless ends" >> log
         said: Vec<Value>,
         /// The last state told of each reader of an Eval, by its pane.
         readers: std::collections::BTreeMap<u64, Value>,
+        /// How often clients were told that the agent began to wait for its
+        /// person.
+        waits: usize,
     }
 
     fn serve(dir: &Path, h: Harness) -> (std::thread::JoinHandle<()>, UnixStream) {
@@ -1370,9 +1373,19 @@ echo "headless ends" >> log
             std::fs::create_dir_all(dir.path().join("weft")).unwrap();
             let (daemon, writer) = serve(dir.path(), h.clone());
             let lines = Lines::new(writer.try_clone().unwrap());
-            let (state, said, readers) = (Value::Null, Vec::new(), Default::default());
-            let mut b =
-                Bench { dir, root, h, daemon, writer, lines, calls: 0, state, said, readers };
+            let mut b = Bench {
+                dir,
+                root,
+                h,
+                daemon,
+                writer,
+                lines,
+                calls: 0,
+                state: Value::Null,
+                said: Vec::new(),
+                readers: Default::default(),
+                waits: 0,
+            };
             if trusted {
                 b.trust();
             }
@@ -1384,6 +1397,24 @@ echo "headless ends" >> log
             self.call(Call::Hello { client: client.into(), protocol: PROTOCOL }).unwrap();
             let path = self.root.display().to_string();
             self.call(Call::Open { path, rows: 24, cols: 80, raw: true }).unwrap();
+        }
+
+        /// What another client is answered as it opens the project.
+        fn opened_again(&self, to: &mut UnixStream) -> Value {
+            use std::io::Write as _;
+            let path = self.root.display().to_string();
+            for (id, call) in [
+                (1, Call::Hello { client: "weft-desktop".into(), protocol: PROTOCOL }),
+                (2, Call::Open { path, rows: 24, cols: 80, raw: true }),
+            ] {
+                to.write_all(&Line::Call { id, call }.encode()).unwrap();
+            }
+            let mut lines = Lines::new(to.try_clone().unwrap());
+            loop {
+                if let Line::Result { id: 2, result } = lines.next().unwrap().unwrap() {
+                    return result;
+                }
+            }
         }
 
         fn trust(&self) {
@@ -1427,7 +1458,14 @@ echo "headless ends" >> log
                 Line::Event(Out::Session { state }) if state["pane"] != json!(0) => {
                     self.readers.insert(state["pane"].as_u64().unwrap(), state.clone());
                 }
-                Line::Event(Out::Session { state }) => self.state = state.clone(),
+                Line::Event(Out::Session { state }) => {
+                    let waits = |state: &Value| {
+                        let shown = serde_json::from_value::<session::Session>(state.clone());
+                        shown.is_ok_and(|s| s.turn_now() == Some(Turn::Waiting))
+                    };
+                    self.waits += usize::from(waits(state) && !waits(&self.state));
+                    self.state = state.clone();
+                }
                 Line::Event(Out::Said { said, .. }) => self.said.push(said.clone()),
                 _ => {}
             }
@@ -1550,6 +1588,92 @@ echo "headless ends" >> log
         assert_eq!(b.verb(yes), Err("no_ask".into()), "one answer each");
         let answered = b.log().into_iter().find(|l| l.starts_with("answered")).unwrap();
         assert!(answered.contains("\"y\""), "{answered}");
+    }
+
+    /// An app that says what `harness` was recorded to say, each time once
+    /// Weft has said what it was told then. What Weft asks about the app
+    /// itself is no part of the recording. How many prompts it takes.
+    fn recorded(dir: &Path, harness: &str, op: &str) -> usize {
+        let from = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/agent");
+        let text = std::fs::read_to_string(format!("{from}/{harness}-{op}.jsonl")).unwrap();
+        let mut app = String::from(
+            r#"heard() {
+  while read -r l; do
+    case "$l" in
+      *'"id":"models"'*|*'"id":"account"'*|*'"id":"hooks"'*|*'"request_id":"settings"'*) ;;
+      *) return ;;
+    esac
+  done
+  exit
+}
+"#,
+        );
+        // It names a prompt by the id it came with.
+        let mut prompt = "none".to_string();
+        for line in text.lines() {
+            let line: Value = serde_json::from_str(line).unwrap();
+            if line["way"] == "out" {
+                app += "heard\n";
+                if let Some(id) = line["v"]["uuid"].as_str() {
+                    app += r#"id=$(echo "$l" | sed 's/.*"uuid":"\([^"]*\)".*/\1/')"#;
+                    app += "\n";
+                    prompt = id.to_string();
+                }
+            } else {
+                let said = line["v"].to_string().replace('\'', r"'\''");
+                let said = said.replace(&prompt, r#"'"$id"'"#);
+                app += &format!("printf '%s\\n' '{said}'\n");
+            }
+        }
+        std::fs::write(dir.join("app.sh"), app + "cat > /dev/null\n").unwrap();
+        let prompts = |l: &&str| l.starts_with(r#"{"way":"out""#) && l.contains("Please do it.");
+        text.lines().filter(prompts).count()
+    }
+
+    /// Each interface, by the recordings of the harnesses that speak it: the
+    /// person is told once of each request, and a client that connects while
+    /// one waits is shown the same one and tells no one again.
+    #[test]
+    fn a_request_is_told_once_and_a_client_that_connects_adds_none() {
+        for harness in ["claude-code", "codex", "grok", "antigravity"] {
+            for (op, answers) in
+                [("permission", vec![false, true, false]), ("question", vec![true])]
+            {
+                let mut b = Bench::made(true, |h| {
+                    let mut how = Harness::of(harness, &file(harness)).unwrap().headless.unwrap();
+                    how.command = vec!["headless".into()];
+                    how.own_model = None;
+                    h.headless = Some(how);
+                });
+                let prompts = recorded(b.dir.path(), harness, op);
+                b.start(None);
+                b.until("headless", Some(false));
+                let mut answers = answers.into_iter();
+                let (mut asked, mut seen) = (0, Vec::new());
+                for _ in 0..prompts {
+                    b.say("Please do it.");
+                    b.until("headless", Some(true));
+                    while b.state["asks"] == json!([]) && b.state["turn"] == json!(true) {
+                        b.next();
+                    }
+                    let Some(ask) = b.state["asks"].get(0).cloned() else { continue };
+                    asked += 1;
+                    assert!(!seen.contains(&ask["id"]), "{harness} {op}: another request");
+                    seen.push(ask["id"].clone());
+                    let mut to = UnixStream::connect(b.dir.path().join("s")).unwrap();
+                    let opened = b.opened_again(&mut to);
+                    assert_eq!(opened["sessions"][0]["asks"], json!([ask]), "{harness} {op}");
+                    let (id, allow) = (ask["id"].as_u64().unwrap(), answers.next().unwrap());
+                    let picked = vec![vec!["Amber".into()]];
+                    let answer = SessionVerb::Answer { ask: id, allow, for_session: false, picked };
+                    b.verb(answer).unwrap();
+                    b.until("headless", Some(false));
+                    assert_eq!(b.state["asks"], json!([]), "{harness} {op}");
+                }
+                assert_eq!(answers.next(), None, "{harness} {op}: every request came");
+                assert_eq!(b.waits, asked, "{harness} {op}: told once each");
+            }
+        }
     }
 
     #[test]

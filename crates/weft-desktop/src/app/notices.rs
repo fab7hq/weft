@@ -24,10 +24,12 @@ impl WeftDesktopApp {
         for listed in projects {
             let Some(client) = self.client(&listed.root) else { continue };
             let zone = client.zone;
-            let waiting =
-                listed.project.agents.rows.iter().filter(|a| {
-                    a.state == SessionState::Running && turns::needs_you(a.turn, a.asked)
-                });
+            let waiting = listed
+                .project
+                .agents
+                .rows
+                .iter()
+                .filter(|a| a.state == SessionState::Running && turns::is_asking(a.turn));
             for a in waiting {
                 let Some(pane) = a.pane else { continue };
                 // A team's agent is named by its team: its app asks its person.

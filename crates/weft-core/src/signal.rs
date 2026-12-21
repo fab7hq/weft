@@ -404,20 +404,14 @@ pub struct Sent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<String>,
     /// The agent's last reply, whole, when this hook ended a turn: a team's
-    /// step's report, and its end read by weftd's Sense; never recorded.
+    /// step's report; never recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
     /// Whether a `/goal` goes on past this turn's end, where the harness
     /// can tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_going: Option<bool>,
-    /// Whether that reply asks its person: weftd's, from Sense.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asked: Option<bool>,
 }
-
-/// How much of a reply's end Sense reads.
-pub const SAID_CHARS: usize = 1200;
 
 impl Signal {
     /// A harness file's `[signal]`, when it has one that reads.

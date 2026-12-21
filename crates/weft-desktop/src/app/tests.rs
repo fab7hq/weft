@@ -2290,6 +2290,34 @@ fn an_agent_that_starts_waiting_off_screen_is_told_once() {
     assert!(app.take_notices().is_empty());
 }
 
+/// A window that lost the daemon and has it back tells nothing again of an
+/// agent that waited all along.
+#[test]
+fn an_agent_still_waiting_as_the_window_connects_again_is_not_told_again() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    app.state.panes.groups.clear();
+    let first = start(&mut app, &mut wire, "claude");
+    start(&mut app, &mut wire, "codex");
+    wire.event(Event::Agents {
+        panes: vec![Some(Turn::Waiting), None],
+        changed: Vec::new(),
+        gone: Vec::new(),
+        earlier: 0,
+        zone: 0,
+    });
+    pumped(&mut app, |a| a.clients[0].view(first).is_some_and(|v| v.turn == Some(Turn::Waiting)));
+    assert_eq!(app.take_notices().len(), 1);
+    wire.hang_up();
+    pumped(&mut app, |a| !a.clients[0].is_connected());
+    let mut again = ProjectClient::disconnected(weft(), "weft");
+    let _wire = Wire::on(&mut again);
+    again.panes = std::mem::take(&mut app.clients[0].panes);
+    app.integrate_connected_client(again);
+    app.pump();
+    assert!(app.clients[0].is_connected());
+    assert!(app.take_notices().is_empty(), "told once while it waits");
+}
+
 #[test]
 fn a_project_that_will_not_open_is_told_once_with_why() {
     let (_tmp, mut app, wire) = wired_app();
@@ -2682,29 +2710,6 @@ fn the_bell_says_what_an_agent_asks() {
     s.signed_out = true;
     app.clients[0].panes.iter_mut().find(|p| p.id == a).unwrap().session = Some(s);
     assert_eq!(app.notices()[0].title, "Signed out", "what stops it first");
-}
-
-#[test]
-fn an_agent_whose_reply_asked_its_person_is_in_the_bell() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    app.state.panes.groups.clear();
-    let (a, b) = (start(&mut app, &mut wire, "claude"), start(&mut app, &mut wire, "codex"));
-    // A plain question in its reply, no question tool: the turn ended asking.
-    let mut asked = Row::of("claude", "s-a", State::Running, Some(Turn::TurnEnded), 1);
-    (asked.pane, asked.asked, asked.title) = (Some(a), true, Some("fix login".into()));
-    let gone = app.clients[0].sessions.iter().map(Row::key).collect();
-    wire.event(Event::Agents {
-        panes: vec![Some(Turn::TurnEnded), Some(Turn::Working)],
-        changed: vec![asked],
-        gone,
-        earlier: 0,
-        zone: 0,
-    });
-    pumped(&mut app, |a| a.clients[0].sessions.len() == 1);
-    assert_eq!(listed(&app), ["weft · claude · fix login"]);
-    assert_eq!(app.active_tab().map(|t| t.pane), Some(b));
-    app.dispatch(WindowAct::OpenNotice(Notified::Agent { project: weft(), pane: a }));
-    assert_eq!(app.active_tab().map(|t| t.pane), Some(a), "the one that asked, in front");
 }
 
 #[test]

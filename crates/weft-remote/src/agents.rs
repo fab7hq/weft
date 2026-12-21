@@ -395,11 +395,8 @@ impl Project {
             return "ended";
         }
         let turn = self.turns.get(i).copied().flatten();
-        let asked = weft_core::turns::asked_panes(&self.panes[i..=i], &self.sessions)[0];
         match turn {
-            // A turn that ended with a reply asking its person needs them too.
             Some(Turn::Waiting) => "waiting",
-            _ if weft_core::turns::needs_you(turn, asked) => "waiting",
             Some(Turn::Working) => "working",
             Some(Turn::TurnEnded | Turn::Ended) => "ended",
             // Started and heard nothing yet, or said it is at its input.
@@ -620,7 +617,6 @@ impl Project {
             harness: r.harness.clone(),
             state: r.state,
             turn: r.turn,
-            asked: r.asked && r.turn == Some(Turn::TurnEnded),
             title: r.title.clone(),
             at: r.last,
             asks: r.asks,

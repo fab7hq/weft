@@ -75,9 +75,6 @@ pub struct Session {
     pub latest: Turn,
     /// The latest event's time, in milliseconds since the epoch.
     pub at: i64,
-    /// The turn ended with a reply that asks its person: NEEDS YOU, though
-    /// Weft may still type (sense-harden ADR-0002).
-    pub asked: bool,
     /// The turn ended on an error, by its harness's own word.
     pub failed: bool,
     /// Something was said in it: it did more than start and end.
@@ -99,7 +96,6 @@ pub fn read(harness: &str, id: &str, text: &str) -> Option<Session> {
         // harness is asking its person, whatever its turn is doing.
         let asking = v.get("asking") == Some(&Value::Bool(true));
         let turn = if asking && turn != Turn::Ended { Turn::Waiting } else { turn };
-        let asked = turn == Turn::TurnEnded && v.get("asked") == Some(&Value::Bool(true));
         let failed = turn == Turn::TurnEnded && v.get("failed") == Some(&Value::Bool(true));
         let used = !matches!(turn, Turn::Ready | Turn::Ended);
         match &mut out {
@@ -110,7 +106,6 @@ pub fn read(harness: &str, id: &str, text: &str) -> Option<Session> {
                     first: at,
                     latest: turn,
                     at,
-                    asked,
                     failed,
                     used,
                 })
@@ -121,7 +116,6 @@ pub fn read(harness: &str, id: &str, text: &str) -> Option<Session> {
                 if at >= s.at {
                     s.latest = turn;
                     s.at = at;
-                    s.asked = asked;
                     s.failed = failed;
                 }
             }
@@ -136,33 +130,6 @@ pub fn read(harness: &str, id: &str, text: &str) -> Option<Session> {
 /// choose, and a finished turn says nothing about whether the work is done.
 pub fn is_asking(state: Option<Turn>) -> bool {
     state == Some(Turn::Waiting)
-}
-
-/// NEEDS YOU: an agent asking for input, or a turn that ended with a reply
-/// asking its person (`asked`). Weft may still type into the second.
-pub fn needs_you(state: Option<Turn>, asked: bool) -> bool {
-    is_asking(state) || (asked && state == Some(Turn::TurnEnded))
-}
-
-/// Whether each pane's session ended its turn asking, by the session rows.
-pub fn asked_panes(panes: &[crate::board::PaneInfo], rows: &[crate::sessions::Row]) -> Vec<bool> {
-    panes.iter().map(|p| rows.iter().any(|r| r.pane == Some(p.pane) && r.asked)).collect()
-}
-
-/// NEEDS YOU: how many of these panes' agents need their person, of one
-/// harness or of all. `states` and `asked` are one per pane, in order.
-pub fn asking(
-    panes: &[crate::board::PaneInfo],
-    states: &[Option<Turn>],
-    asked: &[bool],
-    harness: Option<&str>,
-) -> usize {
-    let asked = |i: usize| asked.get(i).copied().unwrap_or(false);
-    (0..panes.len().min(states.len()))
-        .filter(|&i| {
-            needs_you(states[i], asked(i)) && harness.is_none_or(|h| panes[i].harness == h)
-        })
-        .count()
 }
 
 /// OPEN: the agents running, which is the harnesses the person has open,
@@ -389,7 +356,6 @@ mod tests {
             first,
             latest,
             at: first,
-            asked: false,
             failed: false,
             used: true,
         }
@@ -485,7 +451,6 @@ mod tests {
             first: at,
             latest,
             at,
-            asked: false,
             failed: false,
             used: true,
         }
@@ -589,35 +554,28 @@ mod tests {
 
     #[test]
     fn needs_you_is_an_agent_asking_and_open_is_an_agent_running() {
-        let pane = |harness: &str, running| crate::board::PaneInfo {
+        let pane = |running| crate::board::PaneInfo {
             pane: 0,
-            harness: harness.into(),
+            harness: "codex".into(),
             spec: String::new(),
             running,
             turbo: false,
             judge: None,
         };
-        let panes = [pane("codex", true), pane("claude-code", true), pane("codex", false)];
-        let states = [Some(Turn::Waiting), Some(Turn::TurnEnded), Some(Turn::Waiting)];
-        assert_eq!(asking(&panes, &states, &[], None), 2);
-        assert_eq!(asking(&panes, &states, &[], Some("codex")), 2);
-        assert_eq!(
-            asking(&panes, &states, &[], Some("claude-code")),
-            0,
-            "a turn that ended asks nothing"
-        );
-        let asked = [false, true, false];
-        assert_eq!(
-            asking(&panes, &states, &asked, Some("claude-code")),
-            1,
-            "unless its reply asks"
-        );
-        assert!(may_type(Some(Turn::TurnEnded)).is_ok(), "and Weft may still type into it");
-        assert!(!needs_you(Some(Turn::Working), true), "a turn that started again asks nothing");
-        assert_eq!(open(&panes), 2);
-        assert!(
-            is_asking(Some(Turn::Waiting)) && !is_asking(None) && !is_asking(Some(Turn::Ready))
-        );
+        assert_eq!(open(&[pane(true), pane(true), pane(false)]), 2);
+        assert!(is_asking(Some(Turn::Waiting)));
+        for other in [None, Some(Turn::Ready), Some(Turn::Working), Some(Turn::TurnEnded)] {
+            assert!(!is_asking(other), "{other:?}");
+        }
+    }
+
+    /// Weft 0.8 wrote `asked` for a turn whose reply ended in a question.
+    #[test]
+    fn an_older_receipt_of_a_reply_that_asked_is_a_turn_that_ended() {
+        let old = r#"{"event":"turn_ended","session":"s1","time":"2026-09-27T10:00:00.000Z","asked":true}"#;
+        let read = read("claude-code", "s1", old).unwrap();
+        assert_eq!(read.latest, Turn::TurnEnded);
+        assert!(!is_asking(Some(read.latest)) && may_type(Some(read.latest)).is_ok());
     }
 
     #[test]
