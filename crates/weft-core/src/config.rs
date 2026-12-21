@@ -171,6 +171,44 @@ fn retired(project: &str, tables: &Map<String, Value>) -> Retired {
     out
 }
 
+/// What changes for each project whose own settings stop, as a person reads
+/// it: a row's name and its sentence. `reads` and `never` are the machine's,
+/// and `title` a harness's name in words.
+pub fn what_stops(
+    retired: &[Retired],
+    reads: Option<&str>,
+    never: &[String],
+    title: &dyn Fn(&str) -> String,
+) -> Vec<(String, String)> {
+    use crate::words::{fill, word};
+    let reads_now = reads.map_or(word("desktop.settings.where_eval_runs").to_string(), title);
+    let mut rows = Vec::new();
+    for r in retired {
+        let project = r.project.rsplit('/').next().unwrap_or(&r.project);
+        let mut row = |name: &str, said: &str, with: &[(&str, &str)]| {
+            let with = [&[("project", project)], with].concat();
+            rows.push((word(name).to_string(), fill(said, &with)));
+        };
+        if r.readers.iter().any(|h| Some(h.as_str()) != reads) {
+            let from = r.readers.iter().map(|h| title(h)).collect::<Vec<_>>().join(", ");
+            let with = [("from", from.as_str()), ("to", &reads_now)];
+            row("settings.eval.read_by", "settings.review.reads", &with);
+        }
+        let own = r.deny.iter().flatten().filter(|rule| !never.contains(rule));
+        let own: Vec<String> = own.map(|rule| format!("“{rule}”")).collect();
+        if !own.is_empty() {
+            row("settings.review.never", "settings.review.had", &[("rules", &own.join(", "))]);
+        }
+        if r.git_note {
+            row("settings.review.notes", "settings.review.noted", &[]);
+        }
+        if !r.other.is_empty() {
+            row("settings.review.other", "settings.review.set", &[("keys", &r.other.join(", "))]);
+        }
+    }
+    rows
+}
+
 /// Every key that holds a value, by its path through the tables.
 fn leaves<'a>(at: &str, tables: &'a Map<String, Value>) -> Vec<(String, &'a Value)> {
     let each = tables.iter().flat_map(|(key, value)| match value {
@@ -640,6 +678,41 @@ mod tests {
             ]
         );
         assert_eq!(read_("projects = 3\n").ignored, ["projects"]);
+    }
+
+    #[test]
+    fn a_person_is_told_what_stops_with_each_projects_own_settings() {
+        let docs = Retired {
+            project: "/w/docs".into(),
+            readers: vec!["codex".into()],
+            deny: Some(vec!["Changes a file".into(), "Opens .env files".into()]),
+            other: vec!["eval.debate.read.effort".into()],
+            ..Default::default()
+        };
+        let weft = Retired {
+            project: "/w/weft".into(),
+            readers: vec!["claude".into()],
+            git_note: true,
+            ..Default::default()
+        };
+        let title = |h: &str| if h == "codex" { "Codex" } else { "Claude Code" }.to_string();
+        let never = ["Changes a file".to_string()];
+        let rows = what_stops(&[docs.clone(), weft], Some("claude"), &never, &title);
+        let rows: Vec<(&str, &str)> = rows.iter().map(|(n, s)| (n.as_str(), s.as_str())).collect();
+        assert_eq!(
+            rows,
+            [
+                ("Read by", "docs was read by Codex. Claude Code reads it now."),
+                (
+                    "Eval never",
+                    "docs had “Opens .env files”. Add it above to keep it, for every project."
+                ),
+                ("Also stopped", "docs set eval.debate.read.effort."),
+                ("Git notes", "weft added one to every Seal. Now you tick it on each Seal."),
+            ]
+        );
+        let own = what_stops(&[docs], None, &never, &title);
+        assert_eq!(own[0].1, "docs was read by Codex. The agent’s own app reads it now.");
     }
 
     #[test]

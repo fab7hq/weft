@@ -491,7 +491,7 @@ pub(super) fn render_settings(props: &SheetProps, project: &Path, weave: &str) -
             TeamAct::Switch(setting),
             label,
             about,
-            super::settings::toggle(on, false),
+            super::settings::toggle(on),
         )
         .style("padding", "11px 0")
         .border_bottom(palette::LINE)

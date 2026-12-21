@@ -1788,7 +1788,7 @@ fn the_machine_is_named_by_the_daemon_once_it_answers() {
     assert_eq!(app.machine_name(), "Lab", "as its settings say now");
 }
 
-/// Settings › General names the machine: its title and the Name field say
+/// Settings › General names the machine: the Name field says
 /// what the daemon calls it; the field starts as that name, and what is
 /// typed is set through the daemon, emptied as nothing set.
 #[test]
@@ -1800,7 +1800,6 @@ fn settings_name_the_machine_and_its_name_is_set_through_the_daemon() {
     let dom = app.render();
     let sheet = dom.find_layer("sheet Settings").expect("the Settings sheet");
     assert!(sheet.find_layer("settings sections").unwrap().all_text().starts_with("Settings"));
-    assert!(sheet.all_text().contains(&long.to_uppercase()), "General's group names it");
     let row = sheet.find_layer("setting Name").expect("the Name row");
     assert_eq!(row.find_layer("setting value").unwrap().all_text(), long);
 
@@ -2906,7 +2905,7 @@ fn settings_opens_on_general_and_its_switches_set_the_machine_s_settings() {
         assert!(sheet.find_layer(&format!("settings tab {tab}")).is_some(), "{tab}");
     }
     let on = |row: &str| switched(sheet.find_layer(row).unwrap_or_else(|| panic!("{row}")));
-    assert!(!on("setting Turbo"));
+    assert!(sheet.find_layer("setting Turbo").is_none(), "it is in ☰ and where an agent starts");
     assert!(!on("setting Start at login"));
     assert!(on("setting Notifications"), "on until turned off");
     assert!(sheet.find_layer("setting Suggestions").is_none(), "no prompt suggestions");
@@ -2930,28 +2929,73 @@ fn settings_opens_on_general_and_its_switches_set_the_machine_s_settings() {
     assert!(!switched(sheet.find_layer("setting Notifications").unwrap()));
 }
 
-/// Advanced settings: off at first; on, Settings carries its badge, each
-/// section shows its expert controls, and it is kept for the next time.
+/// Each reader's model and effort open in place, under how carefully both
+/// read; nothing else in Settings is kept back.
 #[test]
-fn advanced_settings_show_the_expert_controls_and_are_kept() {
+fn each_reader_s_model_and_effort_open_in_place() {
     let (_tmp, mut app, _wire) = wired_app();
     app.clients[0].config = Some(json!({"machine": {}}));
     app.dispatch(WindowAct::OpenSettings);
+    assert!(app.render().find_layer("setting Advanced settings").is_none());
     app.dispatch(SheetAct::SettingsTab(SettingsTab::Eval));
     let dom = app.render();
-    assert!(!switched(dom.find_layer("setting Advanced settings").unwrap()));
-    assert!(dom.find_layer("advanced mark").is_none());
-    assert!(dom.find_layer("setting Read effort").is_none(), "each reader is advanced");
-    assert!(dom.find_layer("setting Readers run in").is_some(), "Read by is for everyone");
-    app.dispatch(SheetAct::Advanced);
-    let dom = app.render();
-    assert!(switched(dom.find_layer("setting Advanced settings").unwrap()));
-    assert_eq!(dom.find_layer("advanced mark").unwrap().all_text(), "ADVANCED");
-    assert!(dom.find_layer("setting Read effort").is_some());
-    assert!(saved(&mut app).settings.advanced, "kept");
+    assert!(dom.find_layer("setting Readers run in").is_some());
+    assert!(dom.find_layer("setting Read effort").is_none());
+    let readers = dom.find_layer("setting Each reader").unwrap().action.clone().unwrap();
+    app.dispatch(readers.clone());
+    assert!(app.render().find_layer("setting Read effort").is_some());
+    app.dispatch(readers);
+    assert!(app.render().find_layer("setting Read effort").is_none());
 }
 
-/// Eval, with Advanced settings: the app that reads and each reader, every
+/// Projects' own settings that stop are said once, over Settings: nothing is
+/// taken out before Proceed, and Close leaves them as they are.
+#[test]
+fn what_stops_with_projects_own_settings_waits_for_the_person() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    let stops = json!([{"name": "Git notes", "said": "weft added one to every Seal."}]);
+    let config = json!({"machine": {}, "retired": [{"project": "/w/weft"}], "what_stops": stops});
+    app.clients[0].config = Some(config);
+    app.dispatch(WindowAct::OpenSettings);
+    let dom = app.render();
+    let bar = dom.find_layer("project settings stop").expect("said").all_text();
+    assert!(bar.contains("weft added one to every Seal."), "{bar}");
+    assert!(dom.find_layer("settings sections").is_none(), "one thing at a time");
+    app.dispatch(dom.find_layer("btn Close").unwrap().action.clone().unwrap());
+    assert!(app.active_sheet.is_none());
+
+    app.dispatch(WindowAct::OpenSettings);
+    let go = app.render().find_layer("btn Proceed").unwrap().action.clone().unwrap();
+    app.dispatch(go);
+    let call = loop {
+        match wire.call().1 {
+            Call::Read { .. } => continue,
+            call => break call,
+        }
+    };
+    assert_eq!(call, Call::ConfigRetire);
+    wire.event(Event::Config { config: json!({"machine": {}, "retired": []}) });
+    pumped(&mut app, |a| a.clients[0].config.as_ref().unwrap()["retired"] == json!([]));
+    let dom = app.render();
+    assert!(dom.find_layer("project settings stop").is_none());
+    assert!(dom.find_layer("settings sections").is_some());
+}
+
+/// An Eval refused until that is seen opens it.
+#[test]
+fn an_eval_held_by_projects_own_settings_opens_what_stops() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    let call = Call::ConfigGet;
+    let working =
+        crate::daemon::Working { doing: Doing::Opening, about: String::new(), work: None };
+    app.client_mut(&weft()).unwrap().tell(call, Then::Working(working)).unwrap();
+    let (id, _) = wire.call();
+    wire.refuse_as(id, "settings_review", "look at Settings first");
+    pumped(&mut app, |a| a.active_sheet.is_some());
+    assert_eq!(app.active_sheet, Some(ActiveSheet::Settings { tab: SettingsTab::Eval }));
+}
+
+/// Eval: the app that reads and each reader, every
 /// project's; a choice lists "The agent’s own app" and each harness; a
 /// reader's model is typed and kept on Enter.
 #[test]
@@ -2963,7 +3007,7 @@ fn eval_sets_every_project_s_readers() {
     app.dispatch(SheetAct::SettingsTab(SettingsTab::Eval));
     let (_, call) = wire.call();
     assert!(matches!(call, Call::Read { what, .. } if what == "rules"), "what Eval never does");
-    app.dispatch(SheetAct::Advanced);
+    app.dispatch(SheetAct::EachReader);
     let dom = app.render();
     let sheet = dom.find_layer("sheet Settings").unwrap();
     let value = |row: &str| {
@@ -3048,7 +3092,7 @@ fn eval_s_judges_look_as_hard_as_chosen_and_show_their_defaults() {
     let dom = app.render();
     let hard = dom.find_layer("setting How hard").expect("how hard");
     assert!(hard.find_layer("how hard on").unwrap().all_text().starts_with("Quick"));
-    assert!(dom.find_layer("setting Read effort").is_none(), "each reader is advanced");
+    assert!(dom.find_layer("setting Read effort").is_none(), "folded at first");
 
     app.dispatch(SheetAct::HowHard("thorough".into()));
     for role in ["read", "question"] {
@@ -3064,7 +3108,7 @@ fn eval_s_judges_look_as_hard_as_chosen_and_show_their_defaults() {
     assert!(matches!(call, Call::ConfigSet { value: None, .. }), "Balanced takes them out");
 
     app.clients[0].config = Some(json!({"machine": {"eval": {"debate": {"harness": "codex"}}}}));
-    app.dispatch(SheetAct::Advanced);
+    app.dispatch(SheetAct::EachReader);
     let dom = app.render();
     let value = |row: &str| {
         dom.find_layer(row)

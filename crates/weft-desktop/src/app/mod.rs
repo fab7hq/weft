@@ -264,9 +264,8 @@ pub struct WeftDesktopApp {
     pub(crate) project_menu: Option<PathBuf>,
     /// Keep finished sessions shows Custom, once picked, whatever the days.
     pub(crate) keep_custom: bool,
-    /// The agent app open in Settings › Agent apps, with Advanced settings
-    /// on (empty: none).
-    pub(crate) harness_shown: String,
+    /// Each reader's model and effort are open in Settings › Eval.
+    pub(crate) each_reader: bool,
     pub menu_open: bool,
     /// The bell's Notifications are open.
     pub notices_open: bool,
@@ -376,7 +375,7 @@ impl WeftDesktopApp {
             project_menu: None,
             // No host picked yet: the first harness Weft has.
             keep_custom: false,
-            harness_shown: String::new(),
+            each_reader: false,
             menu_open: false,
             notices_open: false,
             layout_menu_pane: None,
@@ -1115,6 +1114,14 @@ impl WeftDesktopApp {
     /// What an answer was for, done now it has come.
     fn take_answer(&mut self, root: &Path, a: Answered) {
         let refused_by_ringframe = a.code == "refused";
+        // No Eval starts until the person has seen what stops with projects'
+        // own settings: Settings says it.
+        if a.code == "settings_review" {
+            self.active_sheet =
+                Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Eval });
+            self.want_settings();
+            return;
+        }
         match (a.then, a.answer) {
             (Then::Started { .. }, Ok(v)) => {
                 if let Some(pane) = v["pane"].as_u64() {
@@ -1758,7 +1765,6 @@ impl WeftDesktopApp {
             });
         }
 
-        let harness = self.harness_shown.clone();
         let not_ready = |h: &str| self.not_ready(h);
         let making = self.making_panes();
         let panes = PanesProps {
@@ -1799,9 +1805,8 @@ impl WeftDesktopApp {
                 choice: self.choice.as_deref(),
                 setting_editing: self.setting_editing.as_ref(),
                 setting_text: self.setting_field.text(),
-                harness: &harness,
                 keep_custom: self.keep_custom,
-                advanced: self.state.settings.advanced,
+                each_reader: self.each_reader,
                 machine: &machine,
                 updating: self.updating(),
                 running_since: &self.running_since,

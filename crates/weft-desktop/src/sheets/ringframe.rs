@@ -77,11 +77,11 @@ pub(super) fn eval_never(props: &SheetProps) -> Element {
     let deny_add = key(&["ringframe", "eval", "deny", "+"]);
     let add =
         link("add deny", SheetAct::EditSetting(deny_add.clone()), word("desktop.settings.add"));
-    let mut el = div().layer("eval never").self_stretch().flex_col().child(group(
-        word("settings.eval.never"),
-        false,
-        Some(add),
-    ));
+    let mut el = div()
+        .layer("eval never")
+        .self_stretch()
+        .flex_col()
+        .child(group(word("settings.eval.never"), Some(add)));
     let Some(rules) = rules_read(props) else {
         return el.child(rules_waiting(props));
     };

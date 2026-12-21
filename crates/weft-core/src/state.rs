@@ -71,14 +71,11 @@ pub struct WeftSettings {
     pub sidebar_open: bool,
     #[serde(default)]
     pub window_bounds: Option<WindowBounds>,
-    /// Settings shows every section's expert controls in place.
-    #[serde(default)]
-    pub advanced: bool,
 }
 
 impl Default for WeftSettings {
     fn default() -> Self {
-        Self { start_at_login: false, sidebar_open: true, window_bounds: None, advanced: false }
+        Self { start_at_login: false, sidebar_open: true, window_bounds: None }
     }
 }
 
@@ -238,7 +235,6 @@ mod tests {
                     width: 1440.0,
                     height: 900.0,
                 }),
-                advanced: true,
             },
             panes: SavedPanesLayout {
                 layout: SplitLayout::TwoColumns,

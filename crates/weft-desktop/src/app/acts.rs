@@ -591,22 +591,20 @@ impl WeftDesktopApp {
                 }
                 self.want_settings();
             }
-            SheetAct::Advanced => {
-                self.state.settings.advanced = !self.state.settings.advanced;
-                let _ = self.save_state();
+            SheetAct::EachReader => {
+                self.each_reader = !self.each_reader;
                 self.choice = None;
-                self.want_settings();
+            }
+            SheetAct::RetireProjects => {
+                if let Some(c) = self.machine_link_mut() {
+                    let _ = c.tell(weft_proto::Call::ConfigRetire, Then::Refusal);
+                }
             }
             SheetAct::KeepCustom => {
                 self.keep_custom = true;
                 self.choice = None;
                 let key = vec!["sessions".to_string(), "keep_days".to_string()];
                 self.sheet_act(SheetAct::EditSetting(key));
-            }
-            SheetAct::ShowHarness(name) => {
-                self.harness_shown = if self.harness_shown == name { String::new() } else { name };
-                self.choice = None;
-                self.want_settings();
             }
             SheetAct::HowHard(how) => {
                 let effort = match how.as_str() {

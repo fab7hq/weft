@@ -1,16 +1,17 @@
 //! Settings: the machine's, for every project, in sections listed beside the
 //! one shown. General holds the machine's name, Start Weft at login, Notify
-//! me, how long finished sessions are kept, and Turbo; Eval how carefully it
-//! reads and who reads; Rules and Agent apps their own files. Advanced
-//! settings shows each section's expert controls in place. Each is set through the daemon and shows what it last said.
+//! me and how long finished sessions are kept; Eval who reads, how carefully,
+//! and what it never does; Agent apps how each stands. Each is set through the
+//! daemon and shows what it last said. While projects' own settings stop, what
+//! that changes stands under Eval's until the person proceeds.
 
 use serde_json::{Value, json};
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
 use crate::action::{Action, Focus, Setting, SettingsTab, SheetAct, WindowAct};
-use crate::gpui::{Element, div, input_el, palette};
-use crate::ui::section_label;
+use crate::gpui::{Element, div, edge_bar, input_el, palette};
+use crate::ui::{Size, Tone, button, section_label};
 
 /// What a setting takes.
 #[derive(Clone, Copy, PartialEq)]
@@ -77,6 +78,8 @@ fn entries() -> Vec<Entry> {
 }
 
 pub(super) fn render(props: &SheetProps, tab: SettingsTab) -> Element {
+    let stops = what_stops(props);
+    let tab = if stops.is_some() { SettingsTab::Eval } else { tab };
     let body = match tab {
         SettingsTab::General => general(props),
         SettingsTab::Eval => eval(props),
@@ -87,15 +90,7 @@ pub(super) fn render(props: &SheetProps, tab: SettingsTab) -> Element {
         .layer(format!("settings section {title}"))
         .w(600)
         .flex_col()
-        .child(
-            div()
-                .self_stretch()
-                .flex_row()
-                .gap(10)
-                .items_center()
-                .child(div().font_weight(600).font_size(17).text(title.to_string()))
-                .children(props.advanced.then(advanced_mark)),
-        )
+        .child(div().font_weight(600).font_size(17).text(title.to_string()))
         .child(body);
     let page = div()
         .layer("sheet body")
@@ -106,7 +101,7 @@ pub(super) fn render(props: &SheetProps, tab: SettingsTab) -> Element {
         .gap(48)
         .style("padding", "32px 16px 20px")
         .style("min-height", "0px")
-        .child(nav(props, tab))
+        .children(stops.is_none().then(|| nav(props, tab)))
         .child(
             div()
                 .layer("settings shown")
@@ -122,6 +117,69 @@ pub(super) fn render(props: &SheetProps, tab: SettingsTab) -> Element {
         .flex_col()
         .child(page)
         .children(super::harnesses::login(props))
+        .children(stops)
+}
+
+/// What stops with projects' own settings, as the daemon says it, until the
+/// person proceeds: their old tables are then taken out.
+fn what_stops(props: &SheetProps) -> Option<Element> {
+    let config = props.links().find_map(|c| c.config.as_ref())?;
+    config["retired"].as_array().filter(|r| !r.is_empty())?;
+    let row = |r: &Value| {
+        let said = |key: &str| r[key].as_str().unwrap_or_default().to_string();
+        div()
+            .self_stretch()
+            .flex_row()
+            .gap(12)
+            .pad(9, 0)
+            .border_top(palette::LINE)
+            .font_size(13)
+            .child(div().w(154).shrink_0().color(palette::MUTED).text(said("name")))
+            .child(div().flex_1().style("min-width", "0").text(said("said")))
+    };
+    let every = fill("settings.review.every", &[("machine", props.machine)]);
+    let head = div()
+        .self_stretch()
+        .flex_row()
+        .items_baseline()
+        .gap(8)
+        .style("padding-bottom", "8px")
+        .child(div().font_weight(600).font_size(15).text(word("settings.review.title")))
+        .child(div().font_size(13).color(palette::MUTED).text(every));
+    let close = button("btn Close", word("act.close"), SheetAct::Close, Tone::Plain, Size::Sheet);
+    let proceed = SheetAct::RetireProjects;
+    let proceed = button("btn Proceed", word("act.proceed"), proceed, Tone::Primary, Size::Sheet);
+    let why = word("settings.review.why");
+    Some(
+        div()
+            .layer("project settings stop")
+            .self_stretch()
+            .shrink_0()
+            .flex_col()
+            .style("position", "relative")
+            .style("padding", "14px 20px")
+            .bg(palette::SURFACE_ALT)
+            .child(edge_bar("top", 2, palette::BLUE_BORDER))
+            .child(head)
+            .child(
+                div()
+                    .self_stretch()
+                    .flex_col()
+                    .style("max-height", "240px")
+                    .style("overflow-y", "auto")
+                    .children(config["what_stops"].as_array().into_iter().flatten().map(row)),
+            )
+            .child(
+                div()
+                    .self_stretch()
+                    .flex_row()
+                    .items_center()
+                    .gap(10)
+                    .child(div().flex_1().font_size(13).color(palette::MUTED).text(why))
+                    .child(close)
+                    .child(proceed),
+            ),
+    )
 }
 
 /// The sections, in their order: each by its name in a layer, and its word.
@@ -131,21 +189,7 @@ const SECTIONS: [(SettingsTab, &str, &str); 3] = [
     (SettingsTab::Apps, "Agent apps", "settings.apps"),
 ];
 
-/// The badge Settings carries while Advanced settings is on.
-fn advanced_mark() -> Element {
-    div()
-        .layer("advanced mark")
-        .pad(2, 7)
-        .bg(palette::BLUE_BORDER)
-        .color(palette::CANVAS)
-        .font_mono()
-        .font_size(10)
-        .font_weight(700)
-        .text(word("settings.advanced_mark"))
-}
-
-/// The sections listed beside the one shown, and Advanced settings' switch at
-/// their foot.
+/// The sections listed beside the one shown.
 fn nav(props: &SheetProps, shown: SettingsTab) -> Element {
     let needing = super::harnesses::needing(props);
     let mut list =
@@ -187,31 +231,12 @@ fn nav(props: &SheetProps, shown: SettingsTab) -> Element {
         }
         list = list.child(item);
     }
-    list.child(div().flex_1()).child(
-        div()
-            .layer("setting Advanced settings")
-            .on_click(SheetAct::Advanced)
-            .self_stretch()
-            .flex_row()
-            .items_center()
-            .gap(10)
-            .style("padding", "12px 10px 0")
-            .border_top(palette::LINE)
-            .child(
-                div().flex_1().font_size(13).color(palette::MUTED).text(word("settings.advanced")),
-            )
-            .child(toggle(props.advanced, false)),
-    )
+    list
 }
 
 /// A switch, as the cards draw it: a track, its knob at the right when on.
-/// Turbo's is amber.
-pub(super) fn toggle(on: bool, amber: bool) -> Element {
-    let track = match (on, amber) {
-        (false, _) => palette::LINE,
-        (true, false) => palette::BLUE,
-        (true, true) => "#b07b16",
-    };
+pub(super) fn toggle(on: bool) -> Element {
+    let track = if on { palette::BLUE } else { palette::LINE };
     let knob = div()
         .layer(if on { "switch on" } else { "switch off" })
         .w(14)
@@ -235,27 +260,15 @@ pub(super) fn toggle(on: bool, amber: bool) -> Element {
     el
 }
 
-/// A section's group of rows: its name in the eyebrow's capitals, marked when
-/// only Advanced settings shows it, and its one act on the right.
-pub(super) fn group(name: impl Into<String>, more: bool, act: Option<Element>) -> Element {
-    let mut label = div().flex_1().flex_row().items_center().gap(8).child(section_label(name));
-    if more {
-        label = label.child(
-            div()
-                .pad(1, 5)
-                .border(palette::BLUE_BORDER)
-                .font_mono()
-                .font_size(9)
-                .color(palette::BLUE_BORDER)
-                .text(word("settings.advanced_mark")),
-        );
-    }
+/// A section's group of rows: its name in the eyebrow's capitals, and its one
+/// act on the right.
+pub(super) fn group(name: impl Into<String>, act: Option<Element>) -> Element {
     div()
         .self_stretch()
         .flex_row()
         .items_center()
         .style("padding", "20px 0 6px")
-        .child(label)
+        .child(div().flex_1().child(section_label(name)))
         .children(act)
 }
 
@@ -283,48 +296,33 @@ pub(super) fn link(layer: &str, act: impl Into<Action>, text: &str) -> Element {
 }
 
 /// General: the machine's name, Start Weft at login, Notify me, how long
-/// finished sessions stay, and Turbo.
+/// finished sessions stay.
 fn general(props: &SheetProps) -> Element {
     let config = props.links().find_map(|c| c.config.as_ref());
-    let machine = |key: &str| config.and_then(|c| c["machine"][key].as_bool());
+    let notify = config.and_then(|c| c["machine"]["notify"].as_bool());
     let start_at_login = props.links().any(|c| c.start_at_login);
-    let login_what = fill("settings.login_what", &[("machine", props.machine)]);
-    let switched = |name: &str, act: Action, label: &str, what: &str, on: bool, amber: bool| {
-        line_row(format!("setting {name}"), label, Some(what))
-            .on_click(act)
-            .child(toggle(on, amber))
+    let switched = |name: &str, act: Action, label: &str, what: &str, on: bool| {
+        line_row(format!("setting {name}"), label, Some(what)).on_click(act).child(toggle(on))
     };
     div()
         .self_stretch()
         .flex_col()
-        .child(group(props.machine, false, None))
         .child(name_row(props))
         .child(switched(
             "Start at login",
             WindowAct::ToggleStartAtLogin.into(),
             word("settings.login"),
-            &login_what,
+            word("settings.login_what"),
             start_at_login,
-            false,
         ))
         .child(switched(
             "Notifications",
             SheetAct::Toggle(Setting::Notify).into(),
             word("settings.notify"),
             word("settings.notify_what"),
-            machine("notify") != Some(false),
-            false,
+            notify != Some(false),
         ))
         .child(keep_row(props))
-        .child(group(word("settings.agents"), false, None))
-        .child(switched(
-            "Turbo",
-            WindowAct::ToggleTurbo.into(),
-            word("desktop.menu.turbo"),
-            word("settings.turbo_what"),
-            machine("turbo") == Some(true),
-            true,
-        ))
 }
 
 /// A setting's value in its box: a field while it is typed, else what it
@@ -460,8 +458,8 @@ fn label_col(label: &str, what: Option<&str>) -> Element {
     col
 }
 
-/// Eval: how carefully it reads, which agent app reads, and what it never
-/// does; Advanced settings adds each reader and who runs each step.
+/// Eval: which agent app reads, how carefully, each reader's own model and
+/// effort when they are opened, and what it never does.
 fn eval(props: &SheetProps) -> Element {
     let all = entries();
     let row_of = |e: &Entry, named: Option<(&str, &str)>| {
@@ -480,12 +478,20 @@ fn eval(props: &SheetProps) -> Element {
     let mut body = div()
         .self_stretch()
         .flex_col()
-        .child(group(word("settings.eval.care"), false, None))
+        .child(row_of(&all[0], Some(("settings.eval.read_by", "settings.eval.read_by_what"))))
+        .child(group(word("settings.eval.care"), None))
         .child(care(props))
-        .child(group(word("settings.eval.who"), false, None))
-        .child(row_of(&all[0], Some(("settings.eval.read_by", "settings.eval.read_by_what"))));
-    if props.advanced {
-        body = body.child(group(word("settings.eval.each"), true, None));
+        .child(
+            line_row("setting Each reader", word("settings.eval.each"), None)
+                .on_click(SheetAct::EachReader)
+                .style("padding-top", "16px")
+                .child(div().font_size(11).color(palette::MUTED).text(if props.each_reader {
+                    "▾"
+                } else {
+                    "▸"
+                })),
+        );
+    if props.each_reader {
         // Each reader on one row: its model and its effort.
         for (i, (_, name, key)) in ROLES.iter().enumerate() {
             let (model, effort) = (&all[1 + 2 * i], &all[2 + 2 * i]);

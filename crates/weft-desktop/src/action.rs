@@ -216,9 +216,10 @@ pub enum SheetAct {
     EndSignIn,
     /// Settings shows another of its sections.
     SettingsTab(SettingsTab),
-    /// Advanced settings turned on or off: every section shows its expert
-    /// controls in place.
-    Advanced,
+    /// Each reader's model and effort opened in Settings › Eval, or folded.
+    EachReader,
+    /// What stops with projects' own settings was read: take them out.
+    RetireProjects,
     /// Keep finished sessions' Custom picked: its field of days takes the
     /// keyboard.
     KeepCustom,
@@ -238,9 +239,6 @@ pub enum SheetAct {
     /// How hard Eval's judges look: `quick`, `balanced` or `thorough`, which
     /// sets all three judges' efforts.
     HowHard(String),
-    /// An agent app opened in Settings › Agent apps, by its name, or closed
-    /// again.
-    ShowHarness(String),
     /// Seal this Eval: the disposition bar opens.
     Seal {
         project: PathBuf,

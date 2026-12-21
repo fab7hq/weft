@@ -23,6 +23,7 @@ impl Session {
         let ringframe = read
             .ringframe_override()
             .and_then(|o| serde_json::from_str::<serde_json::Value>(&o).ok());
+        let what_stops = self.what_stops(&read, &machine);
         serde_json::json!({
             "machine": machine,
             "effective": {
@@ -37,8 +38,35 @@ impl Session {
             "ignored": read.ignored,
             "leftover": read.leftover,
             "retired": read.retired,
+            "what_stops": what_stops,
             "unreadable": read.unreadable,
         })
+    }
+
+    /// What changes for each project whose own settings stop, in the words
+    /// every client shows.
+    fn what_stops(
+        &self,
+        read: &weft_core::config::Config,
+        machine: &serde_json::Value,
+    ) -> Vec<serde_json::Value> {
+        if read.retired.is_empty() {
+            return Vec::new();
+        }
+        let harnesses = self.harness_files();
+        let title = |name: &str| {
+            let known = harnesses.iter().find(|h| h.name == name);
+            known.map_or(name.to_string(), |h| h.title.clone())
+        };
+        let reads = machine["eval"]["debate"]["harness"].as_str();
+        let reads = reads.or(machine["routing"]["eval"].as_str());
+        let rules = crate::ringframe::rules(read.ringframe_override().as_deref());
+        let never = rules.ok().map(|r| r["judges"]["deny"].clone());
+        let never = never.and_then(|n| serde_json::from_value::<Vec<String>>(n).ok());
+        let rows =
+            weft_core::config::what_stops(&read.retired, reads, &never.unwrap_or_default(), &title);
+        let said = |(name, said)| serde_json::json!({"name": name, "said": said});
+        rows.into_iter().map(said).collect()
     }
 
     /// What Weft and the person's devices call this machine: the name set in

@@ -1,15 +1,12 @@
 //! Settings › Agent apps: inspect, set up and tune, never add. Each harness
 //! this Weft supports and how it stands, in plain words, with its act when it
 //! needs one: find its program, set Weft's plugin up in it, or update the
-//! plugin, each step shown as it runs. With Advanced settings on, one opens
-//! in place: its version and the one Weft was verified with, where its
-//! program is, how Weft asks it, and its own rules.
+//! plugin, each step shown as it runs.
 
 use weft_core::onboarding::{Next, State};
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
-use super::settings::{group, line_row, link};
 use crate::action::SheetAct;
 use crate::gpui::{Element, div, palette};
 use crate::ui::{Size, Tone, button};
@@ -73,19 +70,7 @@ pub(super) fn needing(props: &SheetProps) -> usize {
 
 pub(super) fn render(props: &SheetProps) -> Element {
     let machine = [("machine", props.machine)];
-    let mut body = div()
-        .layer("harnesses")
-        .self_stretch()
-        .flex_col()
-        .child(
-            div()
-                .font_size(13)
-                .style("line-height", "19px")
-                .style("padding", "4px 0 0")
-                .color(palette::MUTED)
-                .text(word("settings.apps_what")),
-        )
-        .child(group(word("settings.apps.on"), false, None));
+    let mut body = div().layer("harnesses").self_stretch().flex_col();
     for h in props.harnesses.iter() {
         let state = state_of(props, &h.name);
         if props.signing_in.is_some_and(|(_, p)| p.harness == h.name) {
@@ -98,26 +83,7 @@ pub(super) fn render(props: &SheetProps) -> Element {
             continue;
         }
         let st = standing(state.as_ref());
-        let open = props.advanced && props.harness == h.name;
-        let version = props
-            .setup
-            .and_then(|v| v.rows.iter().find(|r| r.name == h.name))
-            .and_then(|r| r.version.clone());
-        let verified = h
-            .conversation
-            .as_ref()
-            .map(|c| fill("desktop.harness.verified", &[("version", &c.verified)]));
-        let said: Vec<String> = version.into_iter().chain(verified).collect();
-        let mut title = div()
-            .flex_row()
-            .gap(8)
-            .items_baseline()
-            .child(div().font_size(16).text(h.title.clone()));
-        if props.advanced && !said.is_empty() {
-            title = title.child(
-                div().font_mono().font_size(11).color(palette::MUTED).text(said.join(" · ")),
-            );
-        }
+        let title = div().font_size(16).text(h.title.clone());
         let mut label = div().flex_1().flex_col().gap(2).style("min-width", "0px").child(title);
         if let Some(what) = st.what {
             label =
@@ -127,7 +93,7 @@ pub(super) fn render(props: &SheetProps) -> Element {
         // What it needs is in its line, and its button says what is done.
         let act = state.as_ref().and_then(|s| act(props, &h.name, s));
         let chip = !(st.word.is_empty() || st.needs && act.is_some());
-        let mut row = div()
+        let row = div()
             .layer(format!("harness {}", h.title))
             .self_stretch()
             .flex_row()
@@ -135,7 +101,6 @@ pub(super) fn render(props: &SheetProps) -> Element {
             .pad(14, 0)
             .items_center()
             .border_bottom(palette::LINE)
-            .bg(if open { palette::SELECTED_BG } else { "transparent" })
             .child(
                 div().w(16).style("text-align", "center").font_size(13).color(text).text(st.mark),
             )
@@ -152,19 +117,7 @@ pub(super) fn render(props: &SheetProps) -> Element {
                     .text(st.word.clone())
             }))
             .children(act);
-        if props.advanced {
-            row = row.on_click(SheetAct::ShowHarness(h.name.clone())).child(
-                div().font_mono().font_size(11).color(palette::DIM).text(if open {
-                    "⌄"
-                } else {
-                    "›"
-                }),
-            );
-        }
         body = body.child(row).children(failed(props, &h.name, state.as_ref()));
-        if open {
-            body = body.child(detail(&h.name, state.as_ref()));
-        }
     }
     body
 }
@@ -271,21 +224,4 @@ fn failed(props: &SheetProps, name: &str, state: Option<&State>) -> Option<Eleme
         Some(State::Ready { .. }) => None,
         _ => props.machine_job("update", Some(name)).and_then(super::updates::job_failed),
     }
-}
-
-/// An agent app opened: where its program is.
-fn detail(host: &str, state: Option<&State>) -> Element {
-    let found = !matches!(state, Some(State::NotFound));
-    div().layer("harness detail").self_stretch().flex_col().style("padding-left", "22px").child(
-        line_row(
-            "harness program",
-            word("desktop.harness.program"),
-            Some(word(if found { "desktop.harness.found" } else { "desktop.harness.not_found" })),
-        )
-        .child(link(
-            "harness find",
-            SheetAct::Locate(host.to_string()),
-            word("desktop.updates.locate"),
-        )),
-    )
 }

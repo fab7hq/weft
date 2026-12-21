@@ -59,12 +59,10 @@ pub struct SheetProps<'a> {
     /// The setting being typed, and its text.
     pub setting_editing: Option<&'a Vec<String>>,
     pub setting_text: &'a str,
-    /// The agent app open in Settings › Agent apps (empty: none).
-    pub harness: &'a str,
     /// Keep finished sessions shows Custom, whatever the days.
     pub keep_custom: bool,
-    /// Advanced settings is on: every section shows its expert controls.
-    pub advanced: bool,
+    /// Each reader's model and effort are open in Settings › Eval.
+    pub each_reader: bool,
     /// What Weft and the person's devices call this machine.
     pub machine: &'a str,
     /// What Updates is running, by its row, and since when.

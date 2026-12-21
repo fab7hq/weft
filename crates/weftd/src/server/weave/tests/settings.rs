@@ -75,6 +75,13 @@ fn projects_old_settings_apply_nowhere_and_hold_every_eval_until_the_person_has_
     assert_eq!(config["effective"]["ringframe"], Value::Null);
     let retired = config["retired"].as_array().unwrap();
     assert_eq!(retired.len(), 2, "{retired:?}");
+    let stops: Vec<&str> = config["what_stops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(stops, ["Read by", "Git notes", "Eval never"]);
     assert_eq!(std::fs::read_to_string(d.config()).unwrap(), before, "looked at only");
 
     // Each project's work is held, and one setting changed lets none go.

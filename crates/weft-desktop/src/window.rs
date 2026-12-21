@@ -2972,7 +2972,7 @@ mod tests {
             let (_tmp, shared, _view, _wire, cx) = opened_view(cx);
             {
                 let mut g = shared.lock().unwrap();
-                g.app.state.settings.advanced = true;
+                g.app.each_reader = true;
                 g.app.active_sheet = Some(ActiveSheet::Settings { tab: SettingsTab::Eval });
                 g.dirty = true;
             }
