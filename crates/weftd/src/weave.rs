@@ -35,7 +35,7 @@ pub fn run(args: &[String], at: &Where, here: &Path, out: &mut impl Write) -> i3
 
 const USAGE: &str = "weft ask <agent> [--from SRC] [--after ITEM [--build PLAN]] [TEXT] | \
                      weft unask STEP | weft wake ITEM HH:MM[Z]|30m TEXT | weft unwake ITEM HH:MM[Z] | \
-                     weft ready --item ITEM [--not-done] TEXT | \
+                     weft ready --item ITEM [--not-done | --without AGENT ...] TEXT | \
                      weft weave [--item ITEM | --step STEP | making | coach NAME | \
                      learned [--weft] TEXT | \
                      start|stop|check|test|status NAME | new NAME [--template T | --self] [--yes]]";
@@ -108,13 +108,21 @@ fn parse(args: &[String], here: &Path) -> Result<WeaveVerb, (String, String)> {
             text: text(rest).ok_or_else(usage)?,
         },
         ["ready", "--item", item, rest @ ..] => {
-            let (not_done, rest) = match rest {
+            let (not_done, mut rest) = match rest {
                 ["--not-done", rest @ ..] => (true, rest),
                 rest => (false, rest),
             };
+            let mut without = Vec::new();
+            while let ["--without", agent, more @ ..] = rest
+                && !not_done
+            {
+                without.push(agent.to_string());
+                rest = more;
+            }
             WeaveVerb::Ready {
                 item: item.to_string(),
                 text: text(rest).ok_or_else(usage)?,
+                without,
                 not_done,
             }
         }
@@ -227,12 +235,17 @@ mod tests {
         let status = parsed(&["weave", "status", "demo"]);
         assert_eq!(status, Ok(WeaveVerb::Status { folder: "/work".into(), name: "demo".into() }));
         let ready = parsed(&["ready", "--item", "ask_1", "Done."]);
-        let want = WeaveVerb::Ready { item: "ask_1".into(), text: "Done.".into(), not_done: false };
-        assert_eq!(ready, Ok(want));
+        let want = |text: &str, without: &[&str], not_done| WeaveVerb::Ready {
+            item: "ask_1".into(),
+            text: text.into(),
+            without: without.iter().map(|a| a.to_string()).collect(),
+            not_done,
+        };
+        assert_eq!(ready, Ok(want("Done.", &[], false)));
+        let given_up = ["ready", "--item", "ask_1", "--without", "a", "--without", "b", "Done."];
+        assert_eq!(parsed(&given_up), Ok(want("Done.", &["a", "b"], false)));
         let gave_up = parsed(&["ready", "--item", "ask_1", "--not-done", "No", "access."]);
-        let want =
-            WeaveVerb::Ready { item: "ask_1".into(), text: "No access.".into(), not_done: true };
-        assert_eq!(gave_up, Ok(want));
+        assert_eq!(gave_up, Ok(want("No access.", &[], true)));
         let coach = parsed(&["weave", "coach", "demo"]);
         assert_eq!(coach, Ok(WeaveVerb::Coach { name: "demo".into() }));
         let learned = parsed(&["weave", "learned", "helper", "replies", "in", "a", "line"]);
@@ -264,6 +277,7 @@ mod tests {
         for wrong in [
             &["ask", "helper"][..],
             &["ready", "ask_1", "x"],
+            &["ready", "--item", "ask_1", "--without", "a"],
             &["weave", "go"],
             &["ask"],
             no_item,

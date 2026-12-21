@@ -232,9 +232,9 @@ impl<'a> Now<'a> {
     }
 }
 
-/// A run still going: not ready, done, stopped or sealed.
+/// A run still going: not ended, one way or another.
 fn open(item: &Value) -> bool {
-    !["ready", "done", "stopped", "sealed"].iter().any(|s| item["state"] == *s)
+    !["ready", "done", "not_done", "stopped", "sealed"].iter().any(|s| item["state"] == *s)
 }
 
 /// A step its agent is at work on.
@@ -326,7 +326,7 @@ impl<'a> Runs<'a> {
 /// "assigned"}`.
 ///
 /// `state` is one of `trial`, `review` (ready, waiting for the person),
-/// `done`, `stopped`, `held`, `needs_you`, `pending` (set for a time, `wake`)
+/// `done`, `not_done`, `stopped`, `held`, `needs_you`, `pending` (set for a time, `wake`)
 /// or `working`; `needs` counts what is unread on it. `stage` is its steps in
 /// the order sent, a list of groups one after the other, each group the steps
 /// sent while one of them was still at work, an agent's copies one entry
@@ -349,6 +349,7 @@ pub fn work(view: &Value) -> Vec<Value> {
             "ready" if i["trial"] == true => "trial",
             "ready" => "review",
             "done" => "done",
+            "not_done" => "not_done",
             "stopped" => "stopped",
             _ if held => "held",
             _ if needs > 0 => "needs_you",

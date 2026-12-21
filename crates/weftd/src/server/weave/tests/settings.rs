@@ -27,8 +27,11 @@ impl Daemon {
         let (lead, _) = self.asked("XEDIT Write it.");
         self.step_is("reported");
         let (item, text) = (self.item().0, "Written.".into());
-        self.lead_verb(lead, WeaveVerb::Ready { item: item.clone(), text, not_done: false })
-            .unwrap();
+        self.lead_verb(
+            lead,
+            WeaveVerb::Ready { item: item.clone(), text, without: vec![], not_done: false },
+        )
+        .unwrap();
         format!("item:{item}")
     }
 }

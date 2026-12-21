@@ -467,17 +467,18 @@ fn an_item_is_reviewed_by_what_it_is_for_and_sealed_until_it_goes_on() {
     d.step_is("reported");
     let (item, _) = d.item();
     let unit = format!("item:{item}");
-    assert_eq!(d.review(&unit)["review"], Value::Null, "not ready yet");
+    assert_eq!(d.review(&unit)["review"], Value::Null, "not done yet");
     assert_eq!(d.eval(&unit, "q0"), Err("nothing".into()));
     let ready = |item: &str| WeaveVerb::Ready {
         item: item.into(),
         text: "The greeting is there.".into(),
+        without: vec![],
         not_done: false,
     };
-    assert_eq!(d.lead_verb(lead, ready(&item)).unwrap()["state"], "ready");
+    assert_eq!(d.lead_verb(lead, ready(&item)).unwrap()["state"], "done");
     let review = d.review(&unit)["review"].clone();
     assert_eq!(review["files"][0]["path"], "made.txt", "{review}");
-    // With auto_eval off, what is ready is the person's to review.
+    // With auto_eval off, what is done is the person's to review.
     assert_eq!((&review["open"], &review["completed"]), (&Value::Null, &Value::Null));
 
     let eval = d.eval(&unit, "q1").unwrap();
@@ -488,7 +489,7 @@ fn an_item_is_reviewed_by_what_it_is_for_and_sealed_until_it_goes_on() {
     assert!(said.contains(&"The greeting is there.".into()), "{said:?}");
     let read = d.readers_answer(&unit);
     assert_eq!(read["review"]["completed"]["eval_id"], json!(eval));
-    assert_eq!(d.item().1["state"], "ready", "an Eval decides nothing");
+    assert_eq!(d.item().1["state"], "done", "an Eval decides nothing");
 
     let (act, text) = ("seal".into(), Some("rejected".into()));
     let draft = Some(weft_core::ask::Draft { git_note: true, ..Default::default() });
@@ -503,9 +504,9 @@ fn an_item_is_reviewed_by_what_it_is_for_and_sealed_until_it_goes_on() {
     });
     assert_eq!(d.review(&unit)["review"], Value::Null);
     std::thread::sleep(Duration::from_millis(1100));
-    assert_eq!(d.lead_verb(lead, ready(&item)).unwrap()["state"], "ready");
+    assert_eq!(d.lead_verb(lead, ready(&item)).unwrap()["state"], "done");
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(d.item().1["state"], "ready", "that Seal was of what it was");
+    assert_eq!(d.item().1["state"], "done", "that Seal was of what it was");
     let now = d.review(&unit)["review"]["completed"]["current"].clone();
     assert_eq!(now, json!(false));
 }

@@ -363,9 +363,10 @@ pub enum WeaveVerb {
     Wake { item: String, at: String, text: String },
     /// Take back `item`'s wakes at the clock time `at` ("HH:MM" or "HH:MMZ").
     Unwake { item: String, at: String },
-    /// The item is ready for the person; `not_done`, it ends without what
-    /// it was for, and that is noted as something that went wrong.
-    Ready { item: String, text: String, not_done: bool },
+    /// The item is done, `without` the agents whose steps will not come;
+    /// `not_done`, it ends without what it was for, and that is noted as
+    /// something that went wrong.
+    Ready { item: String, text: String, without: Vec<String>, not_done: bool },
     /// The weave's state; an item's steps; a step's whole last reply.
     State { item: Option<String>, step: Option<String> },
     /// What the team's coach reads for its round: what went wrong since its
@@ -423,8 +424,9 @@ impl WeaveVerb {
                 json!({"verb": "wake", "item": item, "at": at, "text": text})
             }
             WeaveVerb::Unwake { item, at } => json!({"verb": "unwake", "item": item, "at": at}),
-            WeaveVerb::Ready { item, text, not_done } => {
-                json!({"verb": "ready", "item": item, "text": text, "not_done": not_done})
+            WeaveVerb::Ready { item, text, without, not_done } => {
+                json!({"verb": "ready", "item": item, "text": text, "without": without,
+                    "not_done": not_done})
             }
             WeaveVerb::State { item, step } => json!({"verb": "state", "item": item, "step": step}),
             WeaveVerb::Coach { name } => json!({"verb": "coach", "name": name}),
@@ -484,6 +486,10 @@ impl WeaveVerb {
             "ready" => WeaveVerb::Ready {
                 item: s("item")?,
                 text: s("text")?,
+                without: p
+                    .get("without")
+                    .and_then(|w| serde_json::from_value(w.clone()).ok())
+                    .unwrap_or_default(),
                 not_done: p.get("not_done").and_then(Value::as_bool).unwrap_or(false),
             },
             "state" => WeaveVerb::State { item: s("item"), step: s("step") },
@@ -1694,6 +1700,7 @@ mod tests {
                 verb: WeaveVerb::Ready {
                     item: "ask_1".into(),
                     text: "done".into(),
+                    without: vec!["helper".into()],
                     not_done: true,
                 },
             },

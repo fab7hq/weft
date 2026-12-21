@@ -35,10 +35,9 @@ impl Folder {
         self.agents.iter().filter(|a| a.role.is_none())
     }
 
-    /// A run whose steps went to `agents` ends done at the lead's ready, with
-    /// nothing to review: every one of them is an agent of the team that
-    /// changes nothing. A run of no steps proves nothing, so it waits.
-    pub fn ends_done(&self, agents: &[&str]) -> bool {
+    /// Whether every one of these agents, of a run's steps, is one of the
+    /// team that changes nothing. A run of no steps proves nothing.
+    pub fn changes_nothing(&self, agents: &[&str]) -> bool {
         let read_only =
             |n: &&str| self.agents.iter().any(|a| a.name == *n && a.execution.read_only);
         !agents.is_empty() && agents.iter().all(read_only)
@@ -1224,7 +1223,10 @@ mod tests {
         let reviewer = &folder.agents[3];
         assert_eq!(reviewer.execution.harness, "codex", "its own");
         assert!(reviewer.execution.read_only && !builder.execution.read_only, "the reviewer reads");
-        assert!(!folder.ends_done(&["builder", "reviewer"]) && folder.ends_done(&["reviewer"]));
+        assert!(
+            !folder.changes_nothing(&["builder", "reviewer"])
+                && folder.changes_nothing(&["reviewer"])
+        );
     }
 
     /// The templates for work beyond software: each on one harness, the
@@ -1879,13 +1881,13 @@ mod tests {
         let files =
             [("lead.md", lead.as_str()), ("watcher.md", &watcher), ("builder.md", &builder)];
         let folder = read("w", ONE, &files, &HARNESSES).unwrap();
-        assert!(folder.ends_done(&["watcher", "watcher"]));
-        assert!(!folder.ends_done(&["watcher", "builder"]));
+        assert!(folder.changes_nothing(&["watcher", "watcher"]));
+        assert!(!folder.changes_nothing(&["watcher", "builder"]));
         assert!(
-            !folder.ends_done(&["gone"]),
+            !folder.changes_nothing(&["gone"]),
             "an agent no longer in the team may have changed things"
         );
-        assert!(!folder.ends_done(&[]), "no step, no proof it changed nothing");
+        assert!(!folder.changes_nothing(&[]), "no step, no proof it changed nothing");
     }
 
     #[test]
