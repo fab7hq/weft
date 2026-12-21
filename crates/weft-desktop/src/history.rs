@@ -1,6 +1,5 @@
-//! History in the tree's place: a project's ended sessions, each Eval with
-//! what was decided on it, and the work recorded before 0.9, which is only
-//! read.
+//! History in the tree's place: a project's ended sessions, and each Eval with
+//! what was decided on it.
 
 use std::path::Path;
 
@@ -30,7 +29,7 @@ pub fn render(p: &HistoryProps) -> Element {
     let past = read.clone().unwrap_or_default();
     // An ended session stands in the list the daemon sends, or in its pages.
     let carried: Vec<_> = c.sessions.iter().filter(|r| r.state != State::Running).collect();
-    let total = carried.len() + c.earlier + past.reviewed.len() + past.before.len();
+    let total = carried.len() + c.earlier + past.evals.len();
     let head = row("history head", 40, 16, false)
         .child(
             span(format!("‹ {}", c.name))
@@ -80,27 +79,23 @@ pub fn render(p: &HistoryProps) -> Element {
         }
     }
 
-    let groups = [(&past.reviewed, "past.reviewed", true), (&past.before, "past.before", false)];
-    for (rows, label, reviewed) in groups {
-        let rows: Vec<_> = rows.iter().filter(|r| past::matches(r, q)).collect();
-        if rows.is_empty() {
-            continue;
-        }
+    let evals: Vec<_> = past.evals.iter().filter(|r| past::matches(r, q)).collect();
+    if !evals.is_empty() {
         any = true;
-        el = el.child(section(label, word(label)));
-        for r in rows {
-            let (project, id) = (c.root.clone(), r.id.clone());
-            let open = match p.shown {
-                Some(ActiveSheet::EvalView { eval, .. }) => reviewed && *eval == r.id,
-                Some(ActiveSheet::Unit { unit, .. }) => !reviewed && *unit == r.id,
-                _ => false,
-            };
-            let to = match reviewed {
-                true => TreeAct::SelectEval { project, eval: id },
-                false => TreeAct::SelectWork { project, unit: id },
-            };
-            el = el.child(one(&r.title, &r.by, &when(r.at), said(r), open).on_click(to));
-        }
+        el = el.child(section("section EVALS", word("past.evals")));
+    }
+    for r in evals {
+        let (project, id) = (c.root.clone(), r.id.clone());
+        let open = match p.shown {
+            Some(ActiveSheet::EvalView { eval, .. }) => *eval == r.id,
+            Some(ActiveSheet::Unit { unit, .. }) => *unit == r.id,
+            _ => false,
+        };
+        let to = match r.earlier {
+            true => TreeAct::SelectWork { project, unit: id },
+            false => TreeAct::SelectEval { project, eval: id },
+        };
+        el = el.child(one(&r.title, &r.by, &when(r.at), said(r), open).on_click(to));
     }
 
     if let Some(why) = c.refused.get(&Then::Past) {

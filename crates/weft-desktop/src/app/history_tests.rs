@@ -33,13 +33,14 @@ fn opened() -> (tempfile::TempDir, WeftDesktopApp, Wire) {
     wire.calls();
     app.dispatch(TreeAct::History(weft()));
     let (id, _) = reads(&mut wire, "past");
-    let reviewed = [
+    let mut old = row("ask_3", "health endpoint", "codex", "rejected · broke something", "1 found");
+    old["earlier"] = json!(true);
+    let evals = [
         row("evl_3", "login redirect", "claude", "accepted", "nothing found"),
         row("evl_9", "Round · Nov 28", "game research", "no decision", "1 found"),
+        old,
     ];
-    let before =
-        [row("ask_3", "health endpoint", "codex", "rejected · broke something", "1 found")];
-    wire.answer(id, json!({"reviewed": reviewed, "before": before}));
+    wire.answer(id, json!({"evals": evals}));
     pumped(&mut app, |a| !a.clients[0].read.is_empty());
     (tmp, app, wire)
 }
@@ -54,21 +55,20 @@ fn chosen(side: &Element, layer: &str) -> bool {
 }
 
 #[test]
-fn history_lists_the_ended_sessions_the_reviews_and_the_work_from_before() {
+fn history_lists_the_ended_sessions_and_the_evals() {
     let (_tmp, mut app, mut wire) = opened();
     let shown = side(&app).all_text();
     for said in [
         "‹ weft",
         "History",
-        // One ended session carried, 14 earlier ones, two reviews, one record.
+        // One ended session carried, 14 earlier ones, three Evals.
         "18",
         "SESSIONS",
         "readme fix",
-        "REVIEWED",
+        "EVALS",
         "login redirect",
         "Round · Nov 28",
         "· game research",
-        "BEFORE 0.9, READ ONLY",
         "rejected · broke something",
     ] {
         assert!(shown.contains(said), "{said} in {shown}");
@@ -105,7 +105,7 @@ fn a_row_opens_beside_history_and_back_leaves_both() {
 
     app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_3".into() });
     let shown = app.render().find_layer("sheet Unit").expect("the record").clone();
-    assert!(shown.all_text().contains("recorded before 0.9, read only"), "{}", shown.all_text());
+    assert!(shown.all_text().contains(words::word("unit.earlier")), "{}", shown.all_text());
     assert!(shown.find_layer("btn Close").is_none(), "it stands beside its row");
     assert!(chosen(&side(&app), "row past health endpoint"));
     assert!(!chosen(&side(&app), "row past login redirect"));

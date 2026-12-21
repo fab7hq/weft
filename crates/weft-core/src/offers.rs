@@ -353,12 +353,6 @@ pub fn unit_detail(
         steps.push(Step::NotSealed);
     }
     let harness = root.map(|r| r.harness.clone()).unwrap_or_default();
-    let n = u.asks.len();
-    let asks = if n == 1 {
-        word("unit.one_ask").to_string()
-    } else {
-        fill("unit.asks", &[("n", &n.to_string())])
-    };
     let since = root
         .and_then(|r| at(&r.asked_at))
         .map(|at| crate::sessions::day(at, now, zone))
@@ -366,7 +360,7 @@ pub fn unit_detail(
     UnitDetail {
         unit: u.root.clone(),
         title: root.map(|r| r.title.clone()).unwrap_or_default(),
-        aside: fill("unit.aside", &[("asks", &asks), ("harness", &harness), ("day", &since)]),
+        aside: fill("unit.aside", &[("harness", &harness), ("day", &since)]),
         harness,
         status: u.status.clone(),
         steps,
@@ -623,10 +617,7 @@ mod tests {
         let health = work.of_ask("ask_h").unwrap();
         let now = crate::turns::millis(&units[0].asked_at).unwrap();
         let d = unit_detail(health, &units, &work.record, &judges, (now, 0));
-        assert_eq!(
-            (d.title.as_str(), d.aside.as_str()),
-            ("health endpoint", "2 Asks · claude · Today · recorded before 0.9, read only")
-        );
+        assert_eq!((d.title.as_str(), d.aside.as_str()), ("health endpoint", "claude · Today"));
         assert_eq!(
             d.steps,
             [
@@ -653,7 +644,7 @@ mod tests {
         );
         let readme = work.of_ask("ask_r").unwrap();
         let d = unit_detail(readme, &units, &work.record, &|_| None, (0, 0));
-        assert_eq!(d.aside, "1 Ask · claude · Today · recorded before 0.9, read only");
+        assert_eq!(d.aside, "claude · Today");
         assert_eq!(
             d.steps.last(),
             Some(&Step::Seal {

@@ -2064,9 +2064,14 @@ echo "headless ends" >> log
             assert_eq!(past(&mut b), kept.1, "{state}");
             b.on_eval("seal", &second).unwrap();
             let now = past(&mut b);
-            assert_eq!(now["before"], before["before"], "{state}: the old work stands");
-            let decided: Vec<_> =
-                now["reviewed"].as_array().unwrap().iter().map(|r| &r["decided"]).collect();
+            let (old_ones, own): (Vec<Value>, Vec<Value>) = now["evals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .cloned()
+                .partition(|r| r["earlier"] == true);
+            assert_eq!(json!(old_ones), before["evals"], "{state}: the old work stands");
+            let decided: Vec<_> = own.iter().map(|r| &r["decided"]).collect();
             assert_eq!(decided[1], "rejected");
             assert_ne!(decided[0], "no decision", "each result has its own Seal");
             assert!(std::fs::read(&ledger).unwrap().starts_with(&old));
@@ -2147,14 +2152,14 @@ echo "headless ends" >> log
         b.git();
         let unit = b.asked_and_made();
         let eval = b.eval(&unit, "q1").unwrap();
-        assert_eq!(b.read("past", "").unwrap()["reviewed"], json!([]), "it reads still");
+        assert_eq!(b.read("past", "").unwrap()["evals"], json!([]), "it reads still");
         b.readers_answer();
-        let listed = b.read("past", "").unwrap()["reviewed"].clone();
+        let listed = b.read("past", "").unwrap()["evals"].clone();
         let row = &listed[0];
         assert_eq!((&row["id"], &row["by"]), (&json!(eval), &json!("app")), "{listed}");
         assert_eq!(row["decided"], json!("no decision"));
         b.on_eval_with("seal", &eval, Some("rejected")).unwrap();
-        assert_eq!(b.read("past", "").unwrap()["reviewed"][0]["decided"], json!("rejected"));
+        assert_eq!(b.read("past", "").unwrap()["evals"][0]["decided"], json!("rejected"));
 
         let call = |before| Call::Read {
             what: "conversation".into(),

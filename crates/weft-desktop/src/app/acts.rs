@@ -759,11 +759,6 @@ impl WeftDesktopApp {
                 }
             }
             SheetAct::TryAgain { project, then } => self.try_again(&project, then),
-            SheetAct::SkipCheck(project) => {
-                if let Some(c) = self.client_mut(&project) {
-                    let _ = c.skip_check();
-                }
-            }
             SheetAct::SkipAdd { project, file, line } => {
                 if let Some(c) = self.client_mut(&project) {
                     let _ = c.skip_add(&file, &line);

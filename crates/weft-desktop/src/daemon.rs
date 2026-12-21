@@ -324,15 +324,11 @@ pub enum Then {
     Draft {
         pane: u32,
     },
-    /// Which files an Eval of the project should skip, looked at again.
-    SkipCheck,
     /// A line a finding proposed, written into its file.
     SkipAdd {
         file: String,
         line: String,
     },
-    /// The person's decisions in the project, as its settings list them.
-    Decisions,
     /// The project's files, for the message field's `@`.
     Files,
     /// What judges must not do, as RingFrame says it.
@@ -373,7 +369,7 @@ impl Then {
     /// What Settings asks RingFrame: asked again
     /// each time they open, so a refusal of them is forgotten then.
     pub fn is_settings(&self) -> bool {
-        matches!(self, Then::Rules | Then::Decisions)
+        matches!(self, Then::Rules)
     }
 
     /// A read whose answer is kept in [`ProjectClient::read`], or its
@@ -557,10 +553,7 @@ pub struct ProjectClient {
     pub gap: Option<String>,
     pub needs: Option<weft_core::workspace::Needs>,
     pub waiting: Vec<Staged>,
-    /// Which files an Eval of the project should skip, as the daemon's
-    /// latest check found them: never a nested repository.
-    pub skip: Vec<weft_core::skip::Finding>,
-    /// Why the last line asked for was not written, or the check not run.
+    /// Why the last line asked for was not written.
     pub skip_refused: Option<String>,
     /// The sessions the daemon carries as they are (the running, those
     /// panes hold, and the newest ended), how many earlier ones it
@@ -656,7 +649,6 @@ impl ProjectClient {
             gap: None,
             needs: None,
             waiting: Vec::new(),
-            skip: Vec::new(),
             skip_refused: None,
             sessions: Vec::new(),
             earlier: 0,
@@ -878,9 +870,6 @@ impl ProjectClient {
         for job in jobs {
             self.take_job(job);
         }
-        if let Some(skip) = opened.get("skip") {
-            self.take_skip(serde_json::from_value(skip.clone()).unwrap_or_default());
-        }
         for p in opened.get("pendings").and_then(|v| v.as_array()).into_iter().flatten() {
             if let Some(Event::Pending { id, pane, what, why, payload, go }) =
                 weft_proto::pending_of(p)
@@ -943,29 +932,6 @@ impl ProjectClient {
             Some(w) => *w = staged,
             None => self.waiting.push(staged),
         }
-    }
-
-    /// What the daemon's latest check found an Eval should skip.
-    fn take_skip(&mut self, mut findings: Vec<weft_core::skip::Finding>) {
-        findings.retain(weft_core::skip::Finding::in_settings);
-        self.skip = findings;
-    }
-
-    /// Look again at which files an Eval of the project should skip.
-    pub fn skip_check(&mut self) -> Result<u64> {
-        self.skip_refused = None;
-        self.tell(Call::SkipCheck, Then::SkipCheck)
-    }
-
-    /// Read the person's decisions in the project again, as its settings
-    /// open; once while it is being read.
-    pub fn decisions(&mut self) -> Result<()> {
-        if self.owes(&Then::Decisions) {
-            return Ok(());
-        }
-        self.read.remove(&Then::Decisions);
-        self.refused.remove(&Then::Decisions);
-        self.tell(Call::Decisions, Then::Decisions).map(|_| ())
     }
 
     /// Write the line a finding proposed; once while it is being written.
@@ -1356,12 +1322,6 @@ impl ProjectClient {
                     self.read_sessions(q, after);
                     return None;
                 }
-                if matches!(then, Then::SkipCheck | Then::SkipAdd { .. }) {
-                    self.take_skip(
-                        serde_json::from_value(result["findings"].clone()).unwrap_or_default(),
-                    );
-                    return None;
-                }
                 self.refused.remove(&then);
                 if then.is_kept() {
                     self.read.insert(then, result);
@@ -1371,7 +1331,7 @@ impl ProjectClient {
             }
             Line::Error { id, message, code } => {
                 let (then, _) = self.owed.remove(&id)?;
-                if matches!(then, Then::SkipCheck | Then::SkipAdd { .. }) {
+                if matches!(then, Then::SkipAdd { .. }) {
                     self.skip_refused = Some(message);
                     return None;
                 }
@@ -1459,7 +1419,6 @@ impl ProjectClient {
             Event::Pending { id, pane, what, why, payload, go } => {
                 self.stage(Staged { id, pane, what, why, payload, go });
             }
-            Event::Skip { findings } => self.take_skip(findings),
             Event::Progress { job } => self.take_job(job),
             Event::Resolved { id, .. } => self.waiting.retain(|w| w.id != id),
             Event::Injected { refusal, unrecorded, .. } => {
@@ -1999,23 +1958,11 @@ mod tests {
         assert_eq!(c.waiting[1].payload, b"x");
     }
 
-    /// What an Eval should skip comes as the project opens and as the
-    /// daemon says it again; a nested repository is never kept here. A line
-    /// refused says why until another is asked for.
+    /// A line is asked for once while it is written, and one refused says why
+    /// until another is asked for.
     #[test]
-    fn the_findings_come_as_the_project_opens_and_as_they_move() {
-        let finding = |kind: &str, path: &str| {
-            serde_json::json!({"kind": kind, "path": path, "files": 3,
-                               "fix": {"file": ".gitignore", "line": format!("/{path}")}})
-        };
+    fn a_line_refused_says_why() {
         let mut c = ProjectClient::disconnected("/work/weft", "weft");
-        c.take_opened(&serde_json::json!({
-            "skip": [finding("untracked_bulk", "output/"), finding("sub_repo", "site/")],
-        }));
-        let paths: Vec<&str> = c.skip.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(paths, ["output/"]);
-        c.take(Line::Event(Event::Skip { findings: Vec::new() }));
-        assert!(c.skip.is_empty());
         c.owed.insert(
             7,
             (Then::SkipAdd { file: ".gitignore".into(), line: "/a/".into() }, Instant::now()),

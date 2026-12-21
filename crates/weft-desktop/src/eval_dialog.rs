@@ -9,7 +9,7 @@ use weft_core::session::Named;
 use weft_core::words::{fill, word};
 
 use crate::action::{BarAct, SheetAct};
-use crate::daemon::Then;
+use crate::daemon::{ProjectClient, Then};
 use crate::gpui::{Element, div, edge_bar, palette, span};
 use crate::ui::{PickRow, Size, Tone, button, pick_list};
 
@@ -76,6 +76,7 @@ pub struct Choice {
 
 pub struct Props<'a> {
     pub ask: &'a EvalAsk,
+    pub client: &'a ProjectClient,
     /// What its project is called, and its agent.
     pub project: &'a str,
     pub agent: &'a str,
@@ -96,7 +97,7 @@ fn strings(v: &Value) -> Vec<String> {
 }
 
 /// One row: its name, then what stands out and the rest of its sentence.
-fn row(name: &str, strong: Element, rest: String, faint: Option<String>) -> Element {
+pub(crate) fn row(name: &str, strong: Element, rest: String) -> Element {
     div()
         .layer(format!("eval {name}"))
         .self_stretch()
@@ -114,8 +115,7 @@ fn row(name: &str, strong: Element, rest: String, faint: Option<String>) -> Elem
                 .style("min-width", "0")
                 .style("flex-wrap", "wrap")
                 .child(strong)
-                .children((!rest.is_empty()).then(|| span(rest).color(palette::MUTED)))
-                .children(faint.map(|f| span(f).font_size(12).color(palette::DIM))),
+                .children((!rest.is_empty()).then(|| span(rest).color(palette::MUTED))),
         )
 }
 
@@ -130,14 +130,11 @@ fn rows(p: &Props, read: &Value) -> Vec<Element> {
         (_, true) => "dialog.eval.since_item",
         _ => "dialog.eval.since_began",
     };
-    let skipped = count(&review["to_read"]["not_read"]);
     let files = weft_core::eval_page::files(count(&review["to_read"]["files"]) as usize);
-    let mut out = vec![row(
-        "dialog.eval.reads",
-        span(files).font_mono(),
-        fill(since, &[("at", &at)]),
-        (skipped > 0).then(|| format!("· {}", n("dialog.eval.skipped", skipped))),
-    )];
+    let mut out =
+        vec![row("dialog.eval.reads", span(files).font_mono(), fill(since, &[("at", &at)]))];
+    let skip = serde_json::from_value(review["skip"].clone()).unwrap_or_default();
+    out.extend(crate::skip_view::offered(&p.ask.project, &p.ask.unit, p.client, skip));
     let (messages, decisions) = (count(&review["messages"]), count(&review["decisions"]));
     let said = match messages {
         0 => word("dialog.eval.no_messages").to_string(),
@@ -148,7 +145,7 @@ fn rows(p: &Props, read: &Value) -> Vec<Element> {
             if decisions == 1 { "dialog.eval.decisions_one" } else { "dialog.eval.decisions" };
         fill(key, &[("n", &decisions.to_string()), ("project", p.project)])
     });
-    out.push(row("dialog.eval.against", span(said), earlier.unwrap_or_default(), None));
+    out.push(row("dialog.eval.against", span(said), earlier.unwrap_or_default()));
     let nobody: Vec<String> = strings(&review["unattributed"]);
     let mut cant: Vec<(String, String)> =
         strings(&review["gaps"]).into_iter().map(|g| (g, String::new())).collect();
@@ -157,7 +154,7 @@ fn rows(p: &Props, read: &Value) -> Vec<Element> {
     }
     let many = cant.len();
     for (i, (what, why)) in cant.into_iter().enumerate() {
-        let row = row("dialog.eval.cant", span(what), why, None);
+        let row = row("dialog.eval.cant", span(what), why);
         out.push(if i == 0 { row } else { row.layer(format!("eval cant {} of {many}", i + 1)) });
     }
     out

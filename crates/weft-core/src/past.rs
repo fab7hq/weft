@@ -1,6 +1,6 @@
-//! What History lists beside the ended sessions: each Eval of a session's or
-//! an item's work with what the person decided on it, and the work recorded
-//! before 0.9. Newest first, found by title, agent, decision or reason.
+//! What History lists beside the ended sessions: each Eval with what the
+//! person decided on it, or that it was stopped, those an earlier Weft made
+//! among them. Newest first, found by title, agent, decision or reason.
 
 use serde::{Deserialize, Serialize};
 
@@ -10,25 +10,26 @@ use crate::work::{Eval, Seal, Work};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Past {
-    pub reviewed: Vec<Row>,
-    /// Asks and what came of them: there to be read.
-    pub before: Vec<Row>,
+    pub evals: Vec<Row>,
 }
 
 /// One row, in the words a person reads.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Row {
-    /// The Eval reviewed, or the first Ask of the work from before.
+    /// The Eval, or the first Ask of the work an earlier Weft's read.
     pub id: String,
+    /// An earlier Weft made it: its work is there to be read.
+    #[serde(default)]
+    pub earlier: bool,
     pub title: String,
     /// The harness whose work it is, or the team.
     pub by: String,
     /// When it was decided, else read, else asked, in milliseconds since the
     /// epoch.
     pub at: i64,
-    /// `rejected · broke something`, or `no decision`.
+    /// `rejected · broke something`, `no decision` or `stopped`.
     pub decided: String,
-    /// `1 found`, or `nothing found`; none when nothing read it.
+    /// `1 found`, or `nothing found`; none when it was stopped.
     #[serde(default)]
     pub found: Option<String>,
     /// It was read and nothing was found.
@@ -64,15 +65,21 @@ fn found(e: Option<&Eval>) -> (Option<String>, bool) {
 pub fn past(work: &Work, units: &[Unit], named: &dyn Fn(&str) -> (String, String)) -> Past {
     let at = |t: &str| crate::turns::millis(t).unwrap_or_default();
     let (evals, seals) = (&work.record.evals, &work.record.seals);
-    let reviewed = evals.iter().filter(|e| e.completed() && !e.voided).filter_map(|e| {
+    let own = evals.iter().filter(|e| e.completed() || e.voided).filter_map(|e| {
         let (title, by) = named(&e.of.as_ref()?.unit);
+        let (id, earlier) = (e.id.clone(), false);
+        if e.voided {
+            let at = e.voided_at.as_deref().map(at).unwrap_or_default();
+            let decided = word("eval.stopped").to_string();
+            return Some(Row { id, earlier, title, by, at, decided, found: None, clean: false });
+        }
         let seal = seals.iter().rev().find(|s| s.eval.as_deref() == Some(e.id.as_str()));
         let when = seal.map(|s| at(&s.at)).or(e.completed_at.as_deref().map(at));
         let (found, clean) = found(Some(e));
-        let (id, at) = (e.id.clone(), when.unwrap_or_default());
-        Some(Row { id, title, by, at, decided: decided(seal), found, clean })
+        let at = when.unwrap_or_default();
+        Some(Row { id, earlier, title, by, at, decided: decided(seal), found, clean })
     });
-    let before = work.units.iter().filter_map(|u| {
+    let earlier = work.units.iter().filter_map(|u| {
         let root = units.iter().find(|a| a.ask_id == u.root)?;
         let seal = u.seals.last().and_then(|id| seals.iter().find(|s| &s.id == id));
         let read = match seal {
@@ -80,23 +87,24 @@ pub fn past(work: &Work, units: &[Unit], named: &dyn Fn(&str) -> (String, String
             None => u.evals.last().map(String::as_str),
         };
         let eval = read.and_then(|id| evals.iter().find(|e| e.id == id));
-        let when = seal.map(|s| at(&s.at)).or(eval.and_then(|e| e.completed_at.as_deref()).map(at));
+        // Asked and never read to its end, or decided on: no Eval to list.
+        let read_at = eval.and_then(|e| e.completed_at.as_deref()).map(at);
+        let at = seal.map(|s| at(&s.at)).or(read_at)?;
         let (found, clean) = found(eval);
         Some(Row {
             id: u.root.clone(),
+            earlier: true,
             title: root.title.clone(),
             by: root.harness.clone(),
-            at: when.unwrap_or_else(|| at(&root.asked_at)),
+            at,
             decided: decided(seal),
             found,
             clean,
         })
     });
-    let newest = |mut rows: Vec<Row>| {
-        rows.sort_by_key(|r| std::cmp::Reverse(r.at));
-        rows
-    };
-    Past { reviewed: newest(reviewed.collect()), before: newest(before.collect()) }
+    let mut evals: Vec<Row> = own.chain(earlier).collect();
+    evals.sort_by_key(|r| std::cmp::Reverse(r.at));
+    Past { evals }
 }
 
 /// Whether a row holds every word of `q`, ignoring case, in its title, its
@@ -168,6 +176,11 @@ mod tests {
         events.extend(read("evl_41", 41, "item:i1", json!({"faults": 0})));
         events.push(json!({"type": "eval.opened", "id": "evl_42", "time": at(42),
                            "data": {"basis": of("session:s1")}}));
+        let stopped = json!({"basis": of("session:s1")});
+        events
+            .push(json!({"type": "eval.opened", "id": "evl_43", "time": at(43), "data": stopped}));
+        events.push(json!({"type": "eval.voided", "id": "evl_43", "time": at(44),
+                           "data": {"reason": "stopped"}}));
         events.push(json!({"type": "seal.created", "id": "sel_41", "time": at(45),
                            "links": [{"rel": "seals", "id": "evl_41"}],
                            "data": {"disposition": "accepted"}}));
@@ -180,41 +193,37 @@ mod tests {
     }
 
     #[test]
-    fn each_eval_is_listed_with_its_decision_and_the_work_from_before_apart() {
-        let p = rows();
-        let said = |rows: &[Row]| -> Vec<String> {
-            let one = |r: &Row| {
+    fn each_eval_is_listed_with_its_decision_an_earlier_weft_s_among_them() {
+        let evals = rows().evals;
+        let said: Vec<String> = evals
+            .iter()
+            .map(|r| {
                 let found = r.found.as_deref().unwrap_or("-");
                 format!("{} · {}: {} · {found}", r.title, r.by, r.decided)
-            };
-            rows.iter().map(one).collect()
-        };
+            })
+            .collect();
         assert_eq!(
-            said(&p.reviewed),
+            said,
             [
                 "Round · Nov 28 · game research: accepted · nothing found",
+                "retry the upload · codex: stopped · -",
                 "retry the upload · codex: no decision · 2 found · 1 not checked",
-            ],
-            "one that still reads is on its session's line"
-        );
-        assert_eq!(
-            said(&p.before),
-            [
                 "build number · codex: accepted · nothing found",
                 "readme fix · codex: parked · waiting on something · nothing found",
                 "health endpoint · codex: rejected · broke something · 1 found",
-                "still open · codex: no decision · -",
-            ]
+            ],
+            "one that still reads is on its session's line, and an Ask nothing read is no Eval"
         );
-        assert!(p.reviewed[0].clean && !p.reviewed[1].clean && !p.before[3].clean);
+        let earlier: Vec<bool> = evals.iter().map(|r| r.earlier).collect();
+        assert_eq!(earlier, [false, false, false, true, true, true]);
+        assert!(evals[0].clean && !evals[1].clean && !evals[2].clean);
     }
 
     #[test]
     fn a_row_is_found_by_its_title_agent_decision_or_reason() {
         let p = rows();
         let found = |q: &str| -> Vec<String> {
-            let all = p.reviewed.iter().chain(&p.before);
-            all.filter(|r| matches(r, q)).map(|r| r.title.clone()).collect()
+            p.evals.iter().filter(|r| matches(r, q)).map(|r| r.title.clone()).collect()
         };
         assert_eq!(found("Broke"), ["health endpoint"], "by reason");
         assert_eq!(found("parked"), ["readme fix"], "by decision");

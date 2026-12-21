@@ -1,21 +1,18 @@
-//! Files an Eval should skip, as a project's settings show them, each with
-//! the line that keeps it out; and what an Eval counted and did not read, on
-//! its page.
+//! Files an Eval should skip, in its dialog, each with the line that keeps it
+//! out; and what an Eval counted and did not read, on its page.
 
 use std::path::Path;
 
-use weft_core::skip::{Finding, NotRead};
+use weft_core::skip::{Finding, Fix, NotRead};
 use weft_core::words::{count, fill, word};
 
 use crate::action::SheetAct;
 use crate::daemon::{ProjectClient, Then};
-use crate::gpui::{Element, Run, div, palette, rich};
-
-/// The file of a line that keeps a folder out of Git altogether.
-const IGNORE: &str = ".gitignore";
+use crate::gpui::{Element, Run, div, palette, rich, span};
+use crate::ui::{Size, Tone, button};
 
 /// Text on one line, cut with an ellipsis where it does not fit.
-pub fn one_line(e: Element) -> Element {
+fn one_line(e: Element) -> Element {
     e.style("min-width", "0")
         .style("white-space", "nowrap")
         .style("overflow", "hidden")
@@ -29,8 +26,8 @@ fn size(bytes: u64) -> String {
 }
 
 /// What a finding holds, said after its path: "329 files Git does not
-/// track", "13,708 data files (json)", "is its own repository: …".
-pub fn what(f: &Finding) -> String {
+/// track", "13,708 data files (json)".
+fn what(f: &Finding) -> String {
     let n = count(f.files);
     match f.kind.as_str() {
         "untracked_bulk" => fill("skip.untracked", &[("n", &n)]),
@@ -42,187 +39,111 @@ pub fn what(f: &Finding) -> String {
         "committed_build" => fill("skip.built", &[("n", &n)]),
         "committed_media" => fill("skip.media", &[("n", &n)]),
         "large_text" => fill("skip.large_text", &[("size", &size(f.bytes))]),
-        "sub_repo" => match (f.files, f.commits) {
-            (1, _) => word("skip.sub_repo_one").to_string(),
-            (0, 1) => word("skip.sub_repo_commit").to_string(),
-            (0, c) => fill("skip.sub_repo_commits", &[("n", &count(c))]),
-            _ => fill("skip.sub_repo", &[("n", &n)]),
-        },
-        _ if f.files == 1 => word("reads.one_file").to_string(),
-        _ => fill("reads.files", &[("n", &n)]),
+        _ => files(f.files),
     }
 }
 
-/// Its button: the line goes into `.gitignore`, or marks it generated.
-pub fn button_said(file: &str) -> &'static str {
-    word(if file == IGNORE { "skip.add_ignore" } else { "skip.mark_generated" })
+fn files(n: usize) -> String {
+    if n == 1 { word("reads.one_file").into() } else { fill("reads.files", &[("n", &count(n))]) }
 }
 
-/// One finding: its mark, its path and what it holds, the line that keeps
-/// it out, and the button that writes it. A
-/// nested repository is a muted line with no button.
-fn finding_row(project: &Path, f: &Finding, writing: bool) -> Element {
-    let nested = f.kind == "sub_repo";
-    let mark = div().layer("mark").w(14).shrink_0().style("text-align", "center").font_mono();
-    let mark = if nested {
-        mark.font_size(11).color(palette::DIM).text("○")
-    } else {
-        mark.font_size(11).color(palette::AMBER).text("■")
+/// The Eval dialog's "Skip?": the files this work may not need read, each
+/// finding with its line and the button that writes it. None with none.
+pub fn offered(
+    project: &Path,
+    unit: &str,
+    client: &ProjectClient,
+    mut findings: Vec<Finding>,
+) -> Option<Element> {
+    findings.retain(|f| f.fix.is_some());
+    if findings.is_empty() {
+        return None;
+    }
+    let total = findings.iter().map(|f| f.files).sum();
+    let head = crate::eval_dialog::row(
+        "dialog.eval.skip",
+        span(files(total)),
+        word("dialog.eval.skip_what").to_string(),
+    );
+    // Written, it is read again: its button waits for both.
+    let reading = client.owes(&Then::Review { unit: unit.to_string() });
+    let writing = |fix: &Fix| {
+        reading || client.owes(&Then::SkipAdd { file: fix.file.clone(), line: fix.line.clone() })
     };
-    let mono = |colour| Run { mono: true, color: Some(colour), ..Run::default() };
+    let rows = findings.iter().filter_map(|f| {
+        let fix = f.fix.as_ref()?;
+        Some(finding_row(project, f, fix, writing(fix)))
+    });
+    let refused = client
+        .skip_refused
+        .clone()
+        .map(|why| div().layer("skip refused").font_size(13).color(palette::AMBER).text(why));
+    let list = div()
+        .self_stretch()
+        .flex_col()
+        .style("padding", "0 0 0 92px")
+        .children(rows)
+        .children(refused);
+    Some(div().layer("eval skip").self_stretch().flex_col().child(head).child(list))
+}
+
+/// One finding: its mark, its path and what it holds, the line that keeps it
+/// out, and the button that writes it, named for the file it goes in.
+fn finding_row(project: &Path, f: &Finding, fix: &Fix, writing: bool) -> Element {
+    let text = format!("{} {}", f.path, what(f));
+    let path = Run { mono: true, color: Some(palette::TEXT), ..Run::default() };
     let muted = Run { color: Some(palette::MUTED), ..Run::default() };
-    let (text, runs) = if nested {
-        let text = format!("{} {}", f.path, what(f));
-        let dim = Run { color: Some(palette::DIM), ..Run::default() };
-        (text.clone(), vec![(0..f.path.len(), mono(palette::DIM)), (f.path.len()..text.len(), dim)])
+    let runs = vec![(0..f.path.len(), path), (f.path.len()..text.len(), muted)];
+    let line = div()
+        .layer("finding line")
+        .self_stretch()
+        .flex_row()
+        .gap(10)
+        .items_baseline()
+        .font_size(12)
+        .child(div().w(104).shrink_0().font_mono().color(palette::DIM).text(fix.file.clone()))
+        .child(one_line(
+            div()
+                .layer("line")
+                .font_mono()
+                .color(palette::TEXT)
+                .bg(palette::TERMINAL_BG)
+                .pad(1, 6)
+                .style("border-radius", format!("{}px", palette::RADIUS_CONTROL))
+                .text(fix.line.clone()),
+        ));
+    let act = if writing {
+        div().layer("writing").shrink_0().child(crate::waiting::dot())
     } else {
-        let text = format!("{} — {}", f.path, what(f));
-        (
-            text.clone(),
-            vec![(0..f.path.len(), mono(palette::TEXT)), (f.path.len()..text.len(), muted)],
-        )
+        let ignores = fix.file == ".gitignore";
+        let said = word(if ignores { "skip.add_ignore" } else { "skip.add_attributes" });
+        let add = SheetAct::SkipAdd {
+            project: project.to_path_buf(),
+            file: fix.file.clone(),
+            line: fix.line.clone(),
+        };
+        button(format!("btn {said}"), said, add, Tone::Plain, Size::Row).shrink_0()
     };
-    let said = one_line(rich(text, runs).layer("finding said").self_stretch());
-    let line = f.fix.as_ref().filter(|_| !nested).map(|fix| {
-        div()
-            .layer("finding line")
-            .self_stretch()
-            .flex_row()
-            .gap(10)
-            .items_baseline()
-            .font_size(12)
-            .child(div().w(104).shrink_0().font_mono().color(palette::DIM).text(fix.file.clone()))
-            .child(one_line(
-                div()
-                    .layer("line")
-                    .font_mono()
-                    .color(palette::TEXT)
-                    .bg(palette::TERMINAL_BG)
-                    .pad(1, 6)
-                    .style("border-radius", format!("{}px", palette::RADIUS_CONTROL))
-                    .text(fix.line.clone()),
-            ))
-    });
-    let body = div().flex_1().flex_col().gap(4).child(said).children(line);
-    let act = f.fix.as_ref().filter(|_| !nested).map(|fix| {
-        if writing {
-            return div()
-                .layer("writing")
-                .w(30)
-                .shrink_0()
-                .flex_row()
-                .justify_center()
-                .child(crate::waiting::dot());
-        }
-        let said = button_said(&fix.file);
-        div()
-            .layer(format!("btn {said}"))
-            .on_click(SheetAct::SkipAdd {
-                project: project.to_path_buf(),
-                file: fix.file.clone(),
-                line: fix.line.clone(),
-            })
-            .shrink_0()
-            .h(30)
-            .pad(0, 14)
-            .flex_row()
-            .items_center()
-            .bg(palette::SURFACE)
-            .border(palette::TEAL)
-            .font_size(13)
-            .font_weight(600)
-            .color(palette::TEAL)
-            .style("white-space", "nowrap")
-            .text(said)
-    });
+    let mark = div().layer("mark").w(14).shrink_0().style("text-align", "center").font_mono();
     div()
         .layer(format!("finding {}", f.path))
         .self_stretch()
         .flex_row()
         .gap(12)
         .items_center()
-        .pad(11, 0)
-        .font_size(14)
-        .style("line-height", "20px")
-        .child(mark)
-        .child(body)
-        .children(act)
-}
-
-/// Whether the line a finding proposed is being written.
-fn writing(client: Option<&ProjectClient>, f: &Finding) -> bool {
-    let (Some(c), Some(fix)) = (client, f.fix.as_ref()) else { return false };
-    c.owes(&Then::SkipAdd { file: fix.file.clone(), line: fix.line.clone() })
-}
-
-/// Why the last line asked for was not written, in amber.
-fn refused(client: Option<&ProjectClient>) -> Option<Element> {
-    let why = client?.skip_refused.clone()?;
-    Some(div().layer("skip refused").self_stretch().font_size(13).color(palette::AMBER).text(why))
-}
-
-/// A project's "FILES AN EVAL SHOULD SKIP", with Check again: each finding
-/// with its line and button, never a nested repository; with none, that
-/// every file to skip is already ignored.
-pub fn settings(project: &Path, client: Option<&ProjectClient>) -> Element {
-    let checking = client.is_some_and(|c| c.owes(&Then::SkipCheck));
-    let again =
-        div().flex_row().gap(8).items_center().children(checking.then(crate::waiting::dot)).child(
-            div()
-                .layer("check again")
-                .on_click(SheetAct::SkipCheck(project.to_path_buf()))
-                .font_size(13)
-                .color(palette::BLUE_BORDER)
-                .text(word("skip.check_again")),
-        );
-    let head = div()
-        .layer("skip head")
-        .self_stretch()
-        .flex_row()
-        .justify_between()
-        .items_center()
-        .style("padding", "14px 0 8px 0")
-        .border_bottom(palette::LINE)
+        .pad(8, 0)
+        .font_size(13)
+        .child(mark.font_size(11).color(palette::AMBER).text("■"))
         .child(
             div()
-                .font_mono()
-                .font_weight(600)
-                .font_size(11)
-                .color(palette::DIM)
-                .text(word("skip.title")),
+                .flex_1()
+                .style("min-width", "0")
+                .flex_col()
+                .gap(4)
+                .child(one_line(rich(text, runs).layer("finding said").self_stretch()))
+                .child(line),
         )
-        .child(again);
-    let findings: Vec<&Finding> =
-        client.map(|c| c.skip.iter().filter(|f| f.in_settings()).collect()).unwrap_or_default();
-    let mut section = div().layer("files to skip").self_stretch().flex_col().child(head);
-    if findings.is_empty() {
-        section = section.child(
-            div()
-                .layer("skip none")
-                .self_stretch()
-                .flex_row()
-                .gap(12)
-                .items_center()
-                .pad(12, 0)
-                .font_size(14)
-                .child(
-                    div()
-                        .w(14)
-                        .shrink_0()
-                        .style("text-align", "center")
-                        .font_mono()
-                        .font_weight(700)
-                        .color(palette::TEAL)
-                        .text("✓"),
-                )
-                .child(one_line(div().flex_1().color(palette::MUTED).text(word("skip.none")))),
-        );
-    }
-    for f in findings {
-        let row = finding_row(project, f, writing(client, f));
-        section = section.child(row.border_bottom(palette::LINE));
-    }
-    section.children(refused(client))
+        .child(act)
 }
 
 /// Where the files of one kind are: one folder, a few files side by side,

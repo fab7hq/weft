@@ -38,13 +38,17 @@ impl WeftDesktopApp {
             menu: None,
         };
         self.bottom_bar = BottomBarState::EvalAsk(Box::new(ask));
+        if let Some(c) = self.client_mut(&project) {
+            c.skip_refused = None;
+        }
         self.read_for_eval(&project, &unit);
     }
 
     /// What an Eval of `unit` would read, read now.
     pub(super) fn read_for_eval(&mut self, project: &Path, unit: &str) {
         if let Some(ask) = self.eval_ask_mut() {
-            ask.reads = None;
+            // What it said before stands until it is read again.
+            ask.reads = ask.reads.take().filter(Result::is_ok);
         }
         let then = Then::Review { unit: unit.to_string() };
         let sent = self.client_mut(project).map(|c| c.read("review", unit, None, then));
@@ -149,6 +153,7 @@ impl WeftDesktopApp {
         });
         Some(crate::eval_dialog::render(&Props {
             ask,
+            client: c,
             project: &c.name,
             agent: &own,
             reader: self.reader(ask)?,

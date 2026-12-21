@@ -593,7 +593,6 @@ fn the_eval_dialog_says_what_is_read_and_proceed_sends_what_it_showed() {
         "claude’s work to",
         "3 files",
         "changed since the session began",
-        "1 more is generated or binary",
         "your 2 messages here",
         "and 2 earlier decisions in weft",
         "No test covers the sign-in page.",

@@ -1193,6 +1193,15 @@ impl WeftDesktopApp {
             (Then::Older { pane }, Ok(v)) => {
                 self.take_conversation(root, pane, true, &v["conversation"]);
             }
+            // A line written: what the open dialog would read, read again.
+            (Then::SkipAdd { .. }, Ok(_)) => {
+                if let BottomBarState::EvalAsk(ask) = &self.bottom_bar
+                    && ask.project == root
+                {
+                    let unit = ask.unit.clone();
+                    self.read_for_eval(root, &unit);
+                }
+            }
             (Then::Review { unit }, answer) => self.read_for_eval_answered(root, &unit, answer),
             // RingFrame's own refusal says it could not open the Eval; the
             // daemon's (already opening, no such harness) says itself.

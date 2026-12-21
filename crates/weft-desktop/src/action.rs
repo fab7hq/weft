@@ -302,10 +302,7 @@ pub enum SheetAct {
         name: String,
     },
     RemoveDevice(String),
-    /// Look again at which files an Eval of the project should skip.
-    SkipCheck(PathBuf),
-    /// Write the line a finding proposed into its file: from the project's
-    /// settings or from the Eval dialog.
+    /// Write the line a finding in the Eval dialog proposed into its file.
     SkipAdd {
         project: PathBuf,
         file: String,

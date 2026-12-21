@@ -84,6 +84,7 @@ impl Wire {
 }
 
 /// Take what the daemon sent until `done` holds.
+#[track_caller]
 pub(crate) fn pumped(app: &mut WeftDesktopApp, done: impl Fn(&WeftDesktopApp) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -651,7 +652,7 @@ fn work_from_before_opens_as_its_workflow_and_offers_nothing() {
     let dom = app.render();
     let sheet = dom.find_layer("sheet Unit").expect("the unit's Details");
     let text = sheet.all_text();
-    for said in ["health endpoint", "1 Ask · codex · ", "WORKFLOW", "EVAL 2", "not sealed yet"] {
+    for said in ["health endpoint", "codex · ", "EVAL 2", "not sealed yet"] {
         assert!(text.contains(said), "{said} in {text}");
     }
     assert!(sheet.find_layer("step 3").is_some(), "Ask, Eval, not sealed");

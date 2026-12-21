@@ -1,4 +1,4 @@
-//! Work recorded before 0.9, read only: its workflow in order, each step
+//! An Eval an earlier Weft made, read only: its work in order, each step
 //! opening its own Details.
 
 use std::path::Path;
@@ -132,7 +132,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, unit: &str) -> Element 
     let body = sheet_body()
         .gap(14)
         .style("padding", "12px 20px")
-        .child(section_label(word("unit.workflow")))
+        .child(note(format!("■ {}", word("unit.earlier")), palette::AMBER))
         .child(row_list(steps));
 
     sheet("sheet Unit", head, body, div())
