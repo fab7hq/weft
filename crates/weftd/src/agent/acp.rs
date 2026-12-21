@@ -216,6 +216,16 @@ impl Acp {
         let works = (kind == how.began).then_some(true).or((kind == how.ended).then_some(false))?;
         Some(Event::Child { id: text(&update[&how.id]), works })
     }
+
+    /// A turn the harness began itself is over. One of a prompt ends with that
+    /// prompt's answer.
+    fn own_turn(&self, message: &Value) -> Option<Event> {
+        let how = self.how.own_turn.as_ref().filter(|t| message["method"] == *t.method)?;
+        let params = &message["params"];
+        let over = params["update"]["sessionUpdate"] == *how.ended;
+        let own = self.prompts.is_empty() && self.child(params).is_none();
+        (over && own).then(|| Event::Ended(stopped(&params["update"][&how.how])))
+    }
 }
 
 fn update(update: &Value, child: Option<String>) -> Option<Event> {
@@ -242,7 +252,11 @@ fn end(message: &Value) -> End {
     if let Some(error) = message.get("error") {
         return End::Failed(refusal(error));
     }
-    match message["result"]["stopReason"].as_str().unwrap_or_default() {
+    stopped(&message["result"]["stopReason"])
+}
+
+fn stopped(why: &Value) -> End {
+    match why.as_str().unwrap_or_default() {
         "end_turn" => End::Done,
         "cancelled" => End::Cancelled,
         why => End::Failed(why.replace('_', " ")),
@@ -325,6 +339,7 @@ impl Protocol for Acp {
             (Some(_), None) => {
                 let mut heard = self.arrived(message);
                 heard.events.extend(self.subagent(message));
+                heard.events.extend(self.own_turn(message));
                 heard
             }
             (None, _) => self.answered(message),

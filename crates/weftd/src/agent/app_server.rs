@@ -13,6 +13,8 @@ pub struct AppServer {
     start: Start,
     thread: Option<String>,
     turn: Option<String>,
+    /// The one that ended last.
+    ended: Option<String>,
     /// The changes to files that started and are not done, by their item: a
     /// request about one names the item and holds nothing of the change.
     changes: HashMap<String, Value>,
@@ -46,6 +48,7 @@ impl AppServer {
             start,
             thread: None,
             turn: None,
+            ended: None,
             changes: HashMap::new(),
             models: Value::Null,
             runs: Default::default(),
@@ -186,12 +189,20 @@ impl AppServer {
             "turn/started" | "turn/completed" if child.is_some() => {
                 child.map(|id| Event::Child { id, works: method == "turn/started" })
             }
+            // Told of a turn that is over, as a subagent's end is: nothing
+            // starts with it.
+            "item/started"
+                if self.ended.is_some() && params["turnId"].as_str() == self.ended.as_deref() =>
+            {
+                None
+            }
             "turn/started" => {
                 self.turn = Some(text(&params["turn"]["id"]));
                 None
             }
             "turn/completed" => {
                 self.turn = None;
+                self.ended = params["turn"]["id"].as_str().map(str::to_string);
                 Some(Event::Ended(match params["turn"]["status"].as_str() {
                     Some("interrupted") => End::Cancelled,
                     Some("failed") => End::Failed(text(&params["turn"]["error"]["message"])),

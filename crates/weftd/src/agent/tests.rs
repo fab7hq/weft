@@ -300,6 +300,28 @@ fn a_subagent_is_at_work_from_its_start_to_its_end() {
     assert_eq!(count(&told(&heard("antigravity", "subagent")), "child works"), 0);
 }
 
+#[test]
+fn a_subagents_end_told_after_its_leads_turn_starts_no_turn() {
+    let told = told(&heard("codex", "leaves"));
+    let at = |line: &str| told.iter().position(|t| t == line).unwrap();
+    assert!(at("ended Done") < at("child rests"), "{told:#?}");
+    assert_eq!(count(&told[at("ended Done")..], "runs"), 0, "{told:#?}");
+}
+
+#[test]
+fn a_turn_the_harness_begins_itself_as_a_subagent_ends_is_over_when_it_says_so() {
+    let mut p = speaking("grok", PathBuf::new());
+    p.open();
+    let lines = recording("grok", "leaves");
+    let (opened, rest) = lines.split_at(2);
+    opened.iter().for_each(|l| drop(p.hear(&l["v"])));
+    p.prompt("one", "Start one and leave. CASE:lead-leaves");
+    let events: Vec<Event> = rest.iter().flat_map(|l| p.hear(&l["v"]).events).collect();
+    let told = told(&events);
+    assert_eq!(count(&told, "ended Done"), 2, "each turn of its own once: {told:#?}");
+    assert_eq!(told.last().unwrap(), "ended Done", "{told:#?}");
+}
+
 /// Codex, its thread open, then told each of `messages`.
 fn codex(messages: &[Value]) -> Heard {
     let mut codex = speaking("codex", "/w".into());

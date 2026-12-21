@@ -39,6 +39,10 @@ pub struct Headless {
     /// protocol.
     #[serde(default)]
     pub subagents: Option<Subagents>,
+    /// How it says that a turn is over, beside the protocol: the only word of
+    /// one it began itself, as when a subagent's end wakes it.
+    #[serde(default)]
+    pub own_turn: Option<OwnTurn>,
     /// Where the person's settings name their model, for a harness that starts
     /// a session with no terminal on another one.
     #[serde(default)]
@@ -130,6 +134,15 @@ pub struct Subagents {
     pub ended: String,
     /// Where the update names the subagent.
     pub id: String,
+}
+
+/// A message whose update is of the kind that says a turn is over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnTurn {
+    pub method: String,
+    pub ended: String,
+    /// Where the update says how, in the protocol's words.
+    pub how: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
