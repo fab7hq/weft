@@ -2008,7 +2008,7 @@ fn the_eval_view_lists_its_items_and_shows_the_one_picked_in_plain_prose() {
         "‹ fix login",
         "To look at",
         "Settled",
-        "3 other changes your Ask explains",
+        "3 other changes your messages explain",
         "the reads differ",
     ] {
         assert!(text.contains(said), "{said} in {text}");

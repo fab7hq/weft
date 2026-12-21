@@ -131,6 +131,13 @@ pub struct Rule {
     pub quote: String,
 }
 
+/// The changes cited, by window id, with the words quoted from each. A
+/// command, a reply or a file may be cited instead: no change shows those.
+fn cited(of: &Value) -> impl Iterator<Item = (String, String)> {
+    let windows = list(of, "citations").iter().filter(|c| c["window"].is_string());
+    windows.map(|c| (s(c, "window"), s(c, "quote")))
+}
+
 /// A rule's file as the person reads it: `./AGENTS.md@3f2a…` is `AGENTS.md`,
 /// `api/docs/rules.md@…` stays `api/docs/rules.md`.
 fn rule_file(source: &str) -> String {
@@ -494,9 +501,7 @@ impl Read1 {
             if self.unit {
                 out.push((self.id().to_string(), s(a, "quote")));
             }
-            for c in list(a, "citations") {
-                out.push((s(c, "window"), s(c, "quote")));
-            }
+            out.extend(cited(a));
         }
         if self.unit && out.is_empty() {
             out.push((self.id().to_string(), String::new()));
@@ -593,11 +598,11 @@ fn items_of(reads: &[Read1], rep: &Report<'_>) -> (Vec<Item>, Vec<(String, Strin
         let big = first_sentence(big);
         let why = [if unit { String::new() } else { reason.clone() }, s(f, "why")];
         let mut windows: Vec<String> = Vec::new();
-        for c in list(f, "citations") {
-            quoted.push((s(c, "window"), s(c, "quote")));
-            if !windows.contains(&s(c, "window")) {
-                windows.push(s(c, "window"));
+        for (w, q) in cited(f) {
+            if !windows.contains(&w) {
+                windows.push(w.clone());
             }
+            quoted.push((w, q));
         }
         items.push(Item {
             key: format!("e|{}", s(f, "id")),
@@ -1454,7 +1459,7 @@ mod tests {
                 (Kind::Look, "Staying signed in on this device is not in the change.".into()),
                 (Kind::Unsettled, "“show an error” — the reads differ".into()),
                 (Kind::Settled, "The sign-in button is off while it sends.".into()),
-                (Kind::Settled, "3 other changes your Ask explains".into()),
+                (Kind::Settled, "3 other changes your messages explain".into()),
             ]
         );
         assert_eq!(v.headline(), "5 things to look at · 4 settled");
@@ -1608,6 +1613,22 @@ mod tests {
         .checks_passed);
     }
 
+    #[test]
+    fn what_a_command_or_a_reply_proves_has_no_lines_to_show() {
+        let met = |citations: Value| json!([{"kind": "read", "answer": {"vote": "met", "reason": "It is there.", "citations": citations}}]);
+        let of = |id: &str, citations: Value| json!({"id": id, "text": id, "result": "met", "agreed": 1, "readings": met(citations)});
+        let v = EvalView::of_record(
+            "e",
+            &json!({"requirements": [
+                of("r1", json!([{"fact": "ran_1"}, {"reply": "a1", "quote": "Created it"}])),
+                of("r2", json!([{"fact": "ran_1"}, {"window": "w_1", "quote": "hello"}])),
+            ]}),
+        );
+        assert_eq!(v.item("r|r1").unwrap().windows, [] as [&str; 0]);
+        assert_eq!(v.item("r|r2").unwrap().windows, ["w_1"]);
+        assert!(v.windows.iter().all(|w| w.id == "w_1"), "{:?}", v.windows);
+    }
+
     // ---- while it runs --------------------------------------------------------------
 
     fn evidence() -> Value {
@@ -1694,7 +1715,7 @@ mod tests {
                 (Kind::Look, "Sessions end after an hour.".into()),
                 (Kind::Unchecked, "A wrong password shows an error.".into()),
                 (Kind::Settled, "The button is off while it sends.".into()),
-                (Kind::Settled, "2 other changes your Ask explains".into()),
+                (Kind::Settled, "2 other changes your messages explain".into()),
             ]
         );
         let again: Vec<&str> = v.items.iter().filter(|i| i.again).map(|i| i.key.as_str()).collect();
