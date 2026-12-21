@@ -198,8 +198,6 @@ struct Project {
     /// Which harness takes which act here, and what each harness answers
     /// about itself. Both are the machine's, so both are asked here.
     routing: weft_core::routing::Routing,
-    /// The configuration layers RingFrame reads here, if any.
-    ringframe: Option<String>,
     /// Whether clients tell the person when an agent needs them.
     notify: bool,
     /// Whether agents started here get their harness's turbo flags.
@@ -1858,7 +1856,6 @@ impl Session {
                 self.projects.push(Project {
                     opened: crate::turns::now_millis(),
                     routing: config.routing(),
-                    ringframe: config.ringframe_override(),
                     notify: config.notify(),
                     turbo: config.turbo(),
                     root,

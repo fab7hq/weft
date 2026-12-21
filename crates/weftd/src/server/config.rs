@@ -48,20 +48,21 @@ impl Session {
         weft_core::machine::effective(read.name(), &crate::machine::system_name())
     }
 
-    /// Why no Eval starts under these settings: the file cannot be read, or
-    /// projects' own settings stopped and the person has not looked at what
-    /// that changes. Either could send work to another reader, or allow a
-    /// reader more.
-    pub(super) fn settings_hold(&self) -> Option<Answer> {
-        let read = crate::routing::read_at(&self.config, &Default::default());
+    /// The settings an Eval opened now takes, read from the file as it is.
+    /// Refused while the file cannot be read, or while projects' own settings
+    /// stopped and the person has not looked at what that changes: either
+    /// could send work to another reader, or allow a reader more.
+    pub(super) fn settings_for_eval(&self, at: usize) -> Result<weft_core::config::Config, Answer> {
+        let read = crate::routing::read_at(&self.config, &self.projects[at].harnesses);
         if read.unreadable {
             let why = "config.toml cannot be read: no Eval starts until it is mended";
-            return Some(Answer::No("settings_unreadable", why.into()));
+            return Err(Answer::No("settings_unreadable", why.into()));
         }
-        (!read.retired.is_empty()).then(|| {
+        if !read.retired.is_empty() {
             let why = "projects have no settings of their own now: look at Settings first";
-            Answer::No("settings_review", why.into())
-        })
+            return Err(Answer::No("settings_review", why.into()));
+        }
+        Ok(read)
     }
 
     /// The person has seen what stops with projects' own settings: their
@@ -172,7 +173,6 @@ impl Session {
             let p = &mut self.projects[at];
             let config = crate::routing::read_at(&self.config, &p.harnesses);
             p.routing = config.routing();
-            p.ringframe = config.ringframe_override();
             p.notify = config.notify();
             // How long ended sessions are kept may have moved: looked at again.
             p.archived = None;

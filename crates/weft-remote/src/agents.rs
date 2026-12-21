@@ -1096,6 +1096,19 @@ mod tests {
         assert_eq!(unsaid[0]["state"], "unknown", "an app not asked yet is not known to stand");
     }
 
+    /// A Git note is asked for with one Seal, and never said of the next.
+    #[test]
+    fn a_seals_git_note_is_only_what_the_device_asked_with_it() {
+        let noted = |draft: Value| {
+            let m = json!({"act": "seal", "eval": "evl_1", "text": "accepted", "draft": draft});
+            let Ok(Call::Act { draft, .. }) = act(&m) else { panic!("a Seal is allowed") };
+            draft.is_some_and(|d| d.git_note)
+        };
+        assert!(noted(json!({"git_note": true})));
+        assert!(!noted(json!({"reason": "not_needed"})));
+        assert!(!noted(Value::Null));
+    }
+
     /// The header's ⚡ turbo (M2.9): the project's switch, as opened and as
     /// switched since, from the desktop app or another window.
     #[test]

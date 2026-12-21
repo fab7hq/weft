@@ -131,7 +131,9 @@ struct Asked {
 #[derive(Clone, PartialEq)]
 enum Carries {
     Nothing,
-    Pending,
+    /// An act on an Eval: the dialog a stop puts up, or how the Git note
+    /// asked for with a Seal went.
+    Acted,
     /// The agent `start` made, by its id.
     Agent,
     /// What can be started: the machine's own call, answered to no device.

@@ -101,4 +101,13 @@ fn a_settings_file_that_cannot_be_read_holds_every_eval_and_is_left_alone() {
     assert_eq!(d.set("machine", &["turbo"], json!(true)), Err("config".into()));
     assert_eq!(d.call(Call::ConfigRetire), Err("config".into()));
     assert_eq!(std::fs::read_to_string(d.config()).unwrap(), "not = toml = here");
+
+    // Mended by hand, the next Eval keeps to what the file says now.
+    std::fs::write(d.config(), "[ringframe.eval]\ndeny = [\"Push to main.\"]\n").unwrap();
+    let eval = d.eval(&work, "q1").unwrap();
+    let brief = d.root.join(format!(".fab7/rf/evals/{eval}"));
+    let kept = std::fs::read_dir(brief).unwrap().flatten().any(|f| {
+        std::fs::read_to_string(f.path()).is_ok_and(|text| text.contains("Push to main."))
+    });
+    assert!(kept, "its readers are told");
 }

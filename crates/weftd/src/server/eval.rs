@@ -48,10 +48,11 @@ impl Session {
         if let Some(e) = record.evals.iter().find(asked) {
             return Answer::Ok(serde_json::json!({"eval": e.id}));
         }
-        if let Some(held) = self.settings_hold() {
-            return held;
-        }
-        let routing = &self.projects[at].routing;
+        let settings = match self.settings_for_eval(at) {
+            Ok(settings) => settings,
+            Err(held) => return held,
+        };
+        let routing = settings.routing();
         let stage = eval_stages::resolve(routing.eval_stages.as_ref(), routing.get("eval"), &own);
         let stage = eval_stages::picked(stage, want.harness.as_deref());
         let stage = eval_stages::on(stage, want.model.as_deref(), want.effort.as_deref());
@@ -84,7 +85,8 @@ impl Session {
         job.to("step.reading_change");
         let opening = Opening { call, unit: want.unit, stage, job };
         let project = &self.projects[at];
-        let (root, over, tx) = (project.root.clone(), project.ringframe.clone(), self.tx.clone());
+        let (root, over, tx) =
+            (project.root.clone(), settings.ringframe_override(), self.tx.clone());
         let (watch, transcripts) = (self.own.watch.clone(), self.transcripts(at));
         std::thread::spawn(move || {
             // RingFrame runs in this thread: should it panic, the open still

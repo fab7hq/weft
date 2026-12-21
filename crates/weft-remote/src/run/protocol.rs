@@ -125,7 +125,10 @@ impl Remote {
                 let mut ok = json!({"type": "ok", "req": asked.req});
                 match asked.carries {
                     Carries::Nothing => {}
-                    Carries::Pending => ok["pending"] = v["pending"].clone(),
+                    Carries::Acted => {
+                        ok["pending"] = v["pending"].clone();
+                        ok["note"] = v["note"].clone();
+                    }
                     Carries::Agent => {
                         let pane = v["pane"].as_u64().unwrap_or_default() as u32;
                         ok["agent"] = self.agent_id(at, pane).into();
@@ -291,7 +294,7 @@ impl Remote {
         }
         let call = agents::act(m)?;
         let at = self.project_named(m)?;
-        self.ask(at, call, conn, req, Carries::Pending)
+        self.ask(at, call, conn, req, Carries::Acted)
     }
 
     /// The person's weave verb, as the desktop sends it, in the project the
