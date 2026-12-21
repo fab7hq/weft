@@ -67,22 +67,12 @@ pub struct TextRule {
     pub when: Map<String, Value>,
     /// The path of its text: a string, or a list of blocks whose `type` is `text`.
     pub text: String,
-    /// Optional open/close envelope markers around the message body.
+    /// The marks the harness puts around it: a text without them is not drawn.
     #[serde(default)]
     pub between: Option<[String; 2]>,
     /// Tags the harness wraps parts of the text in.
     #[serde(default)]
     pub unwrap: crate::wrapped::Chain,
-}
-
-/// Semantic entry classification from `weft-sense` Head 2.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClassifiedEntry {
-    PersonMessage,
-    AgentReply,
-    ToolOk,
-    ToolErr,
-    InternalSkip,
 }
 
 /// A tool step: an entry, or each block of a list in it.
@@ -123,9 +113,34 @@ pub struct OutcomeRule {
     pub call: String,
     #[serde(default)]
     pub failed: Option<Map<String, Value>>,
-    /// Optional path of free-text outcome content (classified by Head 2 or exit-code text).
+    /// The one line that holds a command's exit code, for a harness with no
+    /// field for it.
     #[serde(default)]
-    pub text: Option<String>,
+    pub exit: Option<ExitLine>,
+}
+
+/// The line of an outcome's text that says how a command exited: the first
+/// that is neither blank nor starts as one of its `head`. What the command
+/// printed comes after it and is not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExitLine {
+    pub text: String,
+    #[serde(default)]
+    pub head: Vec<String>,
+    /// What comes before the code in that line, one per wording.
+    pub code: Vec<String>,
+}
+
+impl ExitLine {
+    /// Whether it says that the command failed.
+    fn failed(&self, outcome: &Value) -> bool {
+        let text = path(outcome, &self.text).map(text_of).unwrap_or_default();
+        let is_head = |l: &str| self.head.iter().any(|h| l.starts_with(h.as_str()));
+        let line = text.lines().find(|l| !l.trim().is_empty() && !is_head(l)).unwrap_or_default();
+        let code = self.code.iter().find_map(|c| line.strip_prefix(c.as_str()));
+        code.is_some_and(|c| c.starts_with(|c: char| c.is_ascii_digit() && c != '0'))
+    }
 }
 
 /// One thing drawn, as a device receives it.
@@ -219,19 +234,6 @@ impl Conversation {
 
     /// The items of `bytes`, which start at `offset` in the file.
     pub fn read(&self, bytes: &[u8], offset: u64) -> Result<Read, Unreadable> {
-        self.read_with_classifier(bytes, offset, |_, _| None)
-    }
-
-    /// The items of `bytes`, refined by a semantic entry classifier (`weft-sense` Head 2).
-    pub fn read_with_classifier<F>(
-        &self,
-        bytes: &[u8],
-        offset: u64,
-        mut classify: F,
-    ) -> Result<Read, Unreadable>
-    where
-        F: FnMut(&str, &str) -> Option<ClassifiedEntry>,
-    {
         let mut items = Vec::new();
         let mut start = 0;
         while let Some(n) = bytes[start..].iter().position(|&b| b == b'\n') {
@@ -243,7 +245,7 @@ impl Conversation {
             }
             let entry: Value = serde_json::from_slice(line).map_err(|_| Unreadable)?;
             let before = items.len();
-            self.entry(&entry, &mut items, &mut classify);
+            self.entry(&entry, &mut items);
             for (n, item) in items[before..].iter_mut().enumerate() {
                 item.id = format!("{at}.{n}");
             }
@@ -253,18 +255,10 @@ impl Conversation {
 
     /// One entry's items, in order: a message or reply, its steps, then the
     /// outcomes it holds.
-    fn entry<F>(&self, entry: &Value, items: &mut Vec<Item>, classify: &mut F)
-    where
-        F: FnMut(&str, &str) -> Option<ClassifiedEntry>,
-    {
+    fn entry(&self, entry: &Value, items: &mut Vec<Item>) {
         if self.skip.iter().any(|p| path(entry, p) == Some(&Value::Bool(true))) {
             return;
         }
-        let entry_type = entry
-            .get("type")
-            .or_else(|| entry.get("role"))
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
         let at = path(entry, &self.time).and_then(time);
         let item = |kind| Item {
             id: String::new(),
@@ -282,22 +276,10 @@ impl Conversation {
         for (kind, rules) in [(Kind::Person, &self.person), (Kind::Agent, &self.agent)] {
             let said = rules.list().iter().find(|r| fields(entry, &r.when)).and_then(|r| {
                 let raw = path(entry, &r.text).map(text_of)?;
-                if kind == Kind::Person {
-                    if raw.contains("<SYSTEM_MESSAGE>") || raw.contains("<user-prompt-submit-hook>")
-                    {
-                        return None;
-                    }
-                    if r.between.is_some()
-                        && matches!(classify(entry_type, &raw), Some(ClassifiedEntry::InternalSkip))
-                    {
-                        return None;
-                    }
-                }
                 let said = match &r.between {
-                    Some([open, close]) => between_markers(&raw, open, close)
-                        .or_else(|| (!raw.trim_start().starts_with('<')).then_some(raw)),
-                    None => Some(raw),
-                }?;
+                    Some([open, close]) => between_markers(&raw, open, close)?,
+                    None => raw,
+                };
                 Some(r.unwrap.plain(said))
             });
             if let Some(said) = said.filter(|s| !s.is_empty()) {
@@ -337,29 +319,8 @@ impl Conversation {
         for rule in self.outcomes.iter().flat_map(Rules::list).filter(|r| fields(entry, &r.when)) {
             for block in blocks(entry, rule.within.as_deref(), rule.kind.as_deref()) {
                 let Some(call) = string(block, &rule.call) else { continue };
-                let field_failed = rule.failed.as_ref().is_some_and(|f| fields(block, f));
-                let failed = if field_failed {
-                    true
-                } else if let Some(text_path) = rule.text.as_deref() {
-                    let snippet = path(block, text_path).map(text_of).unwrap_or_default();
-                    if let Some(explicit) = explicit_exit_failure(&snippet) {
-                        explicit
-                    } else {
-                        let outcome_type = if rule.within.is_some() {
-                            rule.kind.as_deref().unwrap_or(entry_type)
-                        } else {
-                            entry_type
-                        };
-                        match classify(outcome_type, &snippet) {
-                            Some(ClassifiedEntry::ToolErr) => true,
-                            Some(ClassifiedEntry::ToolOk) => false,
-                            Some(ClassifiedEntry::InternalSkip) => continue,
-                            _ => text_indicates_failure(&snippet),
-                        }
-                    }
-                } else {
-                    false
-                };
+                let failed = rule.failed.as_ref().is_some_and(|f| fields(block, f))
+                    || rule.exit.as_ref().is_some_and(|exit| exit.failed(block));
                 items.push(Item { call: Some(call), failed: Some(failed), ..item(Kind::Outcome) });
             }
         }
@@ -399,26 +360,6 @@ impl Conversation {
 fn between_markers(text: &str, open: &str, close: &str) -> Option<String> {
     let rest = text.split_once(open)?.1;
     Some(rest.rsplit_once(close)?.0.to_string())
-}
-
-fn explicit_exit_failure(snippet: &str) -> Option<bool> {
-    for prefix in ["exited with code ", "Exit code: ", "exit code ", "status "] {
-        if let Some(rest) = snippet.split(prefix).nth(1)
-            && let Some(first) = rest.trim_start().chars().next()
-            && first.is_ascii_digit()
-        {
-            return Some(first != '0');
-        }
-    }
-    None
-}
-
-fn text_indicates_failure(snippet: &str) -> bool {
-    explicit_exit_failure(snippet).unwrap_or_else(|| {
-        snippet.contains("Encountered error in ")
-            || snippet.contains("Command failed")
-            || snippet.contains("Permission denied")
-    })
 }
 
 /// The value at a dotted path: a number steps into a list, and `-1` is its
@@ -658,28 +599,12 @@ mod tests {
     }
 
     /// Antigravity 1.3.5's `transcript.jsonl`, recorded in HostLab on the local
-    /// model, with `<USER_REQUEST>` envelopes stripped, `<SYSTEM_MESSAGE>` turns
-    /// skipped, and free-text `GENERIC` / `TOOL_RESPONSE` step outcomes settled
-    /// as `✓` / `✗` (and refined by `read_with_classifier`).
+    /// model: the person's words out of their envelope, no entry of the
+    /// system's, and a command settled by the line that holds its exit code.
     #[test]
     fn antigravity_reads_as_its_messages_replies_and_steps() {
         let text = include_str!("../tests/fixtures/conversation/antigravity.jsonl");
-        let read = mapping("antigravity")
-            .read_with_classifier(text.as_bytes(), 0, |entry_type, snippet| {
-                if entry_type == "USER_INPUT" && snippet.contains("<SYSTEM_MESSAGE>") {
-                    return Some(ClassifiedEntry::InternalSkip);
-                }
-                if matches!(entry_type, "GENERIC" | "TOOL_RESPONSE") {
-                    if snippet.contains("exited with code 1") {
-                        return Some(ClassifiedEntry::ToolErr);
-                    }
-                    if snippet.contains("exited with code 0") {
-                        return Some(ClassifiedEntry::ToolOk);
-                    }
-                }
-                None
-            })
-            .expect("readable");
+        let read = mapping("antigravity").read(text.as_bytes(), 0).expect("readable");
         assert_eq!(
             drawn(&read.items),
             [
@@ -705,6 +630,38 @@ mod tests {
             !format!("{:?}", read.items).contains("ADDITIONAL_METADATA"),
             "<ADDITIONAL_METADATA> is never drawn"
         );
+    }
+
+    /// Antigravity says `DONE` for a command that failed: one line above its
+    /// output holds the exit code, and nothing in the output counts.
+    #[test]
+    fn a_step_fails_by_its_exit_line_and_never_by_its_output() {
+        let failed = |status: &str, content: &str| {
+            let line = serde_json::json!({
+                "step_index": 4, "type": "GENERIC", "status": status,
+                "created_at": "2026-10-14T09:27:23Z", "content": content,
+            });
+            let read = mapping("antigravity").read(format!("{line}\n").as_bytes(), 0).unwrap();
+            read.items[0].failed
+        };
+        let head = "Created At: 2026-10-14T09:27:23Z\nCompleted At: 2026-10-14T09:27:23Z\n";
+        for (content, fails) in [
+            ("\nThe command exited with code 0.\nOutput:\nok\n", false),
+            ("\nThe command exited with code 127.\nOutput:\n", true),
+            // As 1.3 wrote it, its head once or twice.
+            ("Command exited with code 1.\n\nNo output from the command.", true),
+            (&format!("{head}Command exited with code 0.\n\nCommand output:\nok"), false),
+            (
+                "\nThe command exited with code 0.\nOutput:\nThe command exited with code 1.\n",
+                false,
+            ),
+            ("\nThe command exited with code 0.\nOutput:\ncat: x: Permission denied\n", false),
+            ("File Path: `file:///w/a.txt`\nThe command exited with code 1.\nexit code 1", false),
+            ("Permission denied, exit code 1, Command failed, status 1", false),
+        ] {
+            assert_eq!(failed("DONE", &format!("{head}{content}")), Some(fails), "{content:?}");
+        }
+        assert_eq!(failed("ERROR", "Encountered error in step execution"), Some(true));
     }
 
     #[test]

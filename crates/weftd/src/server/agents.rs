@@ -1249,11 +1249,9 @@ impl Session {
             return Answer::Ok(c::Answer::Unreadable.json());
         };
         let path = session.and_then(|s| c::file(mapping, &h.config_home(), s, transcript));
-        let sense_guard = self.sense.read().ok();
-        let sense = sense_guard.as_ref().and_then(|g| g.as_ref());
         let mut read = match after {
-            Some(after) => c::after_with_sense(mapping, harness, path.as_deref(), after, sense),
-            None => c::page_with_sense(mapping, harness, path.as_deref(), before, sense),
+            Some(after) => c::after(mapping, path.as_deref(), after),
+            None => c::page(mapping, path.as_deref(), before),
         };
         if let c::Answer::Page { items, .. } | c::Answer::Grown { items, .. } = &mut read {
             let home = std::env::var_os("HOME").map(PathBuf::from);

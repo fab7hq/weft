@@ -125,7 +125,8 @@ time = "created_at"
 person = { when = { type = "USER_INPUT", source = "USER_EXPLICIT" }, text = "content", between = ["<USER_REQUEST>\n", "\n</USER_REQUEST>"] }
 agent = { when = { type = "PLANNER_RESPONSE" }, text = "content" }
 steps = { when = { type = "PLANNER_RESPONSE" }, in = "tool_calls", tool = "name", input = "args", call = "step_index" }
-outcomes = { when = { type = ["GENERIC", "TOOL_RESPONSE"] }, call = "step_index", text = "content", failed = { status = "ERROR" } }
+# A command that failed is `DONE` too: one line above its output says how it exited.
+outcomes = { when = { type = ["GENERIC", "TOOL_RESPONSE"] }, call = "step_index", failed = { status = "ERROR" }, exit = { text = "content", head = ["Created At: ", "Completed At: "], code = ["The command exited with code ", "Command exited with code "] } }
 argument = { run_command = "CommandLine", view_file = "AbsolutePath", write_file = "Path", write_to_file = "TargetFile", replace_file_content = "TargetFile", ask_question = "questions.0.question", search_web = "query", read_url_content = "Url" }
 commands = ["run_command"]
 names = { run_command = "Run", view_file = "Read", write_file = "Write", write_to_file = "Write", replace_file_content = "Update", ask_question = "Ask" }

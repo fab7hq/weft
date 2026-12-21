@@ -117,25 +117,6 @@ fn identity(meta: &std::fs::Metadata) -> u64 {
     meta.ino()
 }
 
-fn classify_with_sense(
-    sense: Option<&weft_sense::SenseModel>,
-    harness: &str,
-    entry_type: &str,
-    snippet: &str,
-) -> Option<weft_core::conversation::ClassifiedEntry> {
-    use weft_core::conversation::ClassifiedEntry;
-    use weft_sense::{ConversationEntry, TranscriptSnippet};
-    let reading =
-        sense?.classify_conversation_entry(&TranscriptSnippet { harness, entry_type, snippet })?;
-    Some(match reading.kind {
-        ConversationEntry::PersonMessage => ClassifiedEntry::PersonMessage,
-        ConversationEntry::AgentReply => ClassifiedEntry::AgentReply,
-        ConversationEntry::ToolOk => ClassifiedEntry::ToolOk,
-        ConversationEntry::ToolErr => ClassifiedEntry::ToolErr,
-        ConversationEntry::InternalSkip => ClassifiedEntry::InternalSkip,
-    })
-}
-
 /// What the agent said last in a transcript: the text of its newest reply,
 /// read back page by page from the end. None when it said nothing, or the
 /// file cannot be read.
@@ -171,17 +152,6 @@ pub fn first_said<T>(
 
 /// The newest page, or the page that ends where `before` starts.
 pub fn page(c: &Conversation, path: Option<&Path>, before: Option<Cursor>) -> Answer {
-    page_with_sense(c, "unknown", path, before, None)
-}
-
-/// The newest page, refined by `weft-sense` Head 2 when available.
-pub fn page_with_sense(
-    c: &Conversation,
-    harness: &str,
-    path: Option<&Path>,
-    before: Option<Cursor>,
-    sense: Option<&weft_sense::SenseModel>,
-) -> Answer {
     let Some(mut f) = path.and_then(|p| std::fs::File::open(p).ok()) else {
         return Answer::Unreadable;
     };
@@ -212,9 +182,7 @@ pub fn page_with_sense(
                 continue;
             }
         };
-        let Ok(read) = c.read_with_classifier(&bytes[start..], from + start as u64, |et, snip| {
-            classify_with_sense(sense, harness, et, snip)
-        }) else {
+        let Ok(read) = c.read(&bytes[start..], from + start as u64) else {
             return Answer::Unreadable;
         };
         items.splice(0..0, read.items);
@@ -245,17 +213,6 @@ pub fn page_with_sense(
 
 /// What was added after a cursor.
 pub fn after(c: &Conversation, path: Option<&Path>, after: Cursor) -> Answer {
-    after_with_sense(c, "unknown", path, after, None)
-}
-
-/// What was added after a cursor, refined by `weft-sense` Head 2 when available.
-pub fn after_with_sense(
-    c: &Conversation,
-    harness: &str,
-    path: Option<&Path>,
-    after: Cursor,
-    sense: Option<&weft_sense::SenseModel>,
-) -> Answer {
     let Some(mut f) = path.and_then(|p| std::fs::File::open(p).ok()) else {
         return Answer::Unreadable;
     };
@@ -270,9 +227,7 @@ pub fn after_with_sense(
     if f.seek(SeekFrom::Start(after.at)).and_then(|_| f.read_to_end(&mut bytes)).is_err() {
         return Answer::Unreadable;
     }
-    match c.read_with_classifier(&bytes, after.at, |et, snip| {
-        classify_with_sense(sense, harness, et, snip)
-    }) {
+    match c.read(&bytes, after.at) {
         Err(_) => Answer::Unreadable,
         Ok(read) if read.end == 0 => Answer::Same,
         Ok(read) => Answer::Grown {
@@ -477,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_conversation_reads_with_sense_head2() {
+    fn a_transcript_is_found_and_its_steps_settled() {
         let agy = Conversation::of(&harness_file("antigravity")["conversation"]).unwrap();
         let agy_fixture =
             include_str!("../../weft-core/tests/fixtures/conversation/antigravity.jsonl");
@@ -490,13 +445,8 @@ mod tests {
         let found = file(&agy, home.path(), "s-agy", None).expect("found by brain/{session} find");
         assert_eq!(found, path.canonicalize().unwrap());
 
-        let pinned = crate::versions::tests::TESTED_SHA256;
-        let bundle = weft_sense::manifest::bundle_for_tests(pinned).unwrap();
-        let sense = weft_sense::SenseModel::load(&bundle).ok();
-        let Answer::Page { items, .. } =
-            page_with_sense(&agy, "antigravity", Some(&found), None, sense.as_ref())
-        else {
-            panic!("expected readable Antigravity conversation page");
+        let Answer::Page { items, .. } = page(&agy, Some(&found), None) else {
+            panic!("a page");
         };
         let outcomes: Vec<Option<bool>> =
             items.iter().filter(|i| i.kind == Kind::Outcome).map(|i| i.failed).collect();
