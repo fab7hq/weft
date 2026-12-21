@@ -202,7 +202,8 @@ impl Session {
         Some(id)
     }
 
-    /// Read the first prompts of the sessions listed here, at
+    /// Read the first prompts of the sessions listed here and of those
+    /// reviewed, which History names after they are gone, at
     /// most every few seconds and never while it is still reading: a prompt
     /// typed now names its agent soon enough. It reads off the run loop, as
     /// a read can block (a system prompt over the folder), and nothing here
@@ -215,12 +216,18 @@ impl Session {
         }
         let Some(mut reader) = p.first_prompts.reader.take() else { return };
         p.first_prompts.asked = Some(std::time::Instant::now());
+        let record = p.ledger.record();
+        let reviewed = record.evals.iter().filter_map(|e| e.of.as_ref()?.unit.split_once(':'));
+        let reviewed = reviewed.flat_map(|(_, id)| self.own.sessions_of(id).cloned());
         let listed: Vec<(String, String)> = p
             .index
             .rows
             .iter()
             .filter(|r| weft_core::sessions::is_id(&r.id))
             .map(|r| (r.harness.clone(), r.id.clone()))
+            .chain(reviewed)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
             .collect();
         let (tx, root, harnesses) = (self.tx.clone(), p.root.clone(), p.harnesses.clone());
         std::thread::spawn(move || {

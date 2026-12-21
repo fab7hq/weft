@@ -1875,6 +1875,78 @@ echo "headless ends" >> log
         assert_eq!(b.line(|l| l["is"] == "stopped")["files"], json!(1));
     }
 
+    /// A project an earlier release kept its Asks, Evals and Seals in, with
+    /// none of its panes or teams.
+    fn recorded_in(root: &Path, state: &str) {
+        let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/baseline/state")
+            .join(state)
+            .join("state.tar.gz");
+        let tar = std::process::Command::new("tar")
+            .args(["--strip-components=1", "--exclude=ws/.fab7/weft", "--exclude=ws/.fab7/weaves"])
+            .args(["-xzf".as_ref(), archive.as_os_str(), "-C".as_ref(), root.as_os_str()])
+            .arg("ws")
+            .status()
+            .unwrap();
+        assert!(tar.success());
+    }
+
+    /// Beside the Asks of an earlier release, work in a session is reviewed
+    /// and decided on its own, each result apart: the old records stay as they
+    /// were, open or sealed, and all of it reads the same once Weft restarts.
+    #[test]
+    fn a_session_is_reviewed_beside_old_asks_and_all_of_it_outlives_a_restart() {
+        crate::ringframe::tests::fixture_home();
+        for state in ["v0.8.5/active", "v0.8.5/settled"] {
+            let b = Bench::new(true);
+            recorded_in(&b.root, state);
+            let (mut b, _) = b.restart();
+            let ledger = b.root.join(".fab7/rf/ledger.jsonl");
+            let old = std::fs::read(&ledger).unwrap();
+            let past = |b: &mut Bench| b.read("past", "").unwrap();
+            let before = past(&mut b);
+            let unit = b.asked_and_made();
+            assert!(std::fs::read(&ledger).unwrap() == old, "a message records nothing");
+
+            let first = b.eval(&unit, "q1").unwrap();
+            b.readers_answer();
+            for theirs in String::from_utf8(old.clone()).unwrap().lines() {
+                let e: Value = serde_json::from_str(theirs).unwrap();
+                if e["type"] == "eval.opened" {
+                    let id = e["id"].as_str().unwrap();
+                    assert!(b.on_eval("seal", id).is_err() && b.on_eval("stop", id).is_err());
+                }
+            }
+            b.on_eval_with("seal", &first, Some("rejected")).unwrap();
+            assert_eq!(b.on_eval("seal", &first), Err("refused".into()), "decided already");
+            b.edit();
+            let second = b.eval(&unit, "q2").unwrap();
+            assert_eq!(b.eval(&unit, "q3"), Err("refused".into()), "one at a time");
+            b.line(|l| l["is"] == "reading");
+            b.readers_answer();
+            let open = b.review()["review"]["completed"].clone();
+            assert_eq!((&open["eval_id"], &open["seal"]), (&json!(second), &Value::Null));
+
+            let kept = (std::fs::read(&ledger).unwrap(), past(&mut b));
+            let (mut b, _) = b.restart();
+            assert!(std::fs::read(&ledger).unwrap() == kept.0, "{state}: a restart writes nothing");
+            // What a session is called is read again from its app's own file.
+            let until = Instant::now() + Duration::from_secs(10);
+            while past(&mut b) != kept.1 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(past(&mut b), kept.1, "{state}");
+            b.on_eval("seal", &second).unwrap();
+            let now = past(&mut b);
+            assert_eq!(now["before"], before["before"], "{state}: the old work stands");
+            let decided: Vec<_> =
+                now["reviewed"].as_array().unwrap().iter().map(|r| &r["decided"]).collect();
+            assert_eq!(decided[1], "rejected");
+            assert_ne!(decided[0], "no decision", "each result has its own Seal");
+            assert!(std::fs::read(&ledger).unwrap().starts_with(&old));
+        }
+    }
+
     #[test]
     fn rejected_work_can_be_put_back_by_the_session_that_did_it() {
         crate::ringframe::tests::fixture_home();

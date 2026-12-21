@@ -156,6 +156,57 @@ fn a_seal_covers_the_latest_completed_review_at_its_revision_only() {
     });
 }
 
+/// Turned down, left for later or dropped, with why: the choice is kept as it
+/// was made, on the result it was made on, and the next result has its own.
+#[test]
+fn each_result_keeps_the_decision_made_on_it() {
+    eval_bench(|ws| {
+        crate::testing::recorded_ask(ws, "ask_old", "Fix login.\n", &[]);
+        let mut unit = worked(ws, "s1", "Add log.txt, please.", "log.txt");
+        let choices = [
+            ("rejected", Some("wrong_approach")),
+            ("deferred", Some("finish_later")),
+            ("abandoned", Some("not_needed")),
+            ("accepted", None),
+        ];
+        let mut kept: Vec<(std::path::PathBuf, Vec<u8>)> = Vec::new();
+        for (n, (disposition, reason)) in choices.into_iter().enumerate() {
+            commit(&ws.root, &[("log.txt", Some(&format!("version {n}\n")))], "more");
+            let id = review(ws, &unit);
+            settled(ws, &id, true);
+            let revision = revision_of(ws, &id);
+            let before = store::events(ws).unwrap().len();
+            let choice = crate::api::ReviewSeal {
+                eval_id: &id,
+                revision: &revision,
+                disposition,
+                reason,
+                note: Some("as I said"),
+                answers: None,
+                actor_detail: Vec::new(),
+            };
+            let sealed = crate::api::review_seal(ws, choice).unwrap().receipt;
+            assert_eq!(sealed["disposition"], disposition);
+            assert_eq!(sealed["reason"].as_str(), reason);
+            let events = store::events(ws).unwrap();
+            assert_eq!(events.len(), before + 1, "one decision, and nothing else follows it");
+            assert_eq!(events[before]["type"], "seal.created");
+            assert_eq!(events[before]["data"]["disposition"], disposition);
+            assert_eq!(status(ws, &unit).unwrap()["completed"]["seal"]["disposition"], disposition);
+
+            let at = ws.rf_dir().join(format!("seals/{}.json", str_of(&sealed, "seal_id")));
+            kept.push((at.clone(), std::fs::read(at).unwrap()));
+            for (at, bytes) in &kept {
+                assert_eq!(&std::fs::read(at).unwrap(), bytes, "an earlier decision stands");
+            }
+            unit.messages.push(message("Once more, please."));
+        }
+        let open = crate::ask::open_asks(ws).unwrap();
+        assert!(open.iter().any(|a| a["ask_id"] == "ask_old"), "no decision here is of it");
+        assert_eq!(store::verify(ws).unwrap(), Vec::<Value>::new());
+    });
+}
+
 #[test]
 fn only_a_person_seals_a_review() {
     eval_bench(|ws| {
