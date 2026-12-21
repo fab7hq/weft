@@ -678,7 +678,6 @@
   "team.held": "held",
   "team.held_need_n": "held · {n} need you",
   "team.hours": "{n} h",
-  "team.idle": "idle",
   "team.kind_failed": "{agent}'s step failed",
   "team.kind_not_done": "ready, not done",
   "team.kind_not_started": "{agent}'s step never started",

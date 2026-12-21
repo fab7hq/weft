@@ -1135,9 +1135,9 @@ fn rows_of(
                 (Kind::Lead, Some("working")) => {
                     Some((format!("● {}", word("team.deciding")), Tone::Teal))
                 }
-                // Between its turns, the lead of a running team is idle.
+                // Between its turns, the lead of a running team is ready.
                 (Kind::Lead, None) if running && !trial && view["making"].is_null() => {
-                    Some((format!("○ {}", word("team.idle")), Tone::Faint))
+                    Some((format!("○ {}", word("turn.ready")), Tone::Teal))
                 }
                 (_, Some("working")) => Some((format!("● {}", word("team.working")), Tone::Teal)),
                 (_, Some("needs_you")) => Some((format!("■ {}", needs_word(&agent)), Tone::Amber)),
@@ -1147,12 +1147,12 @@ fn rows_of(
                 }
                 // The coach takes no steps: it is never asked one.
                 (Kind::Coach, Some("not_asked")) => {
-                    Some((format!("○ {}", word("team.idle")), Tone::Faint))
+                    Some((format!("○ {}", word("turn.ready")), Tone::Teal))
                 }
                 (_, Some("not_asked")) => {
                     Some((format!("○ {}", word("team.not_asked")), Tone::Faint))
                 }
-                (_, Some("idle")) => Some((format!("○ {}", word("team.idle")), Tone::Faint)),
+                (_, Some("idle")) => Some((format!("○ {}", word("turn.ready")), Tone::Teal)),
                 _ => None,
             };
             // What it is on: the work its steps are at, each with how long;
@@ -1271,7 +1271,7 @@ fn rows_of(
             let state = match p["mark"].as_str()? {
                 "working" => (format!("● {}", word("team.working")), Tone::Teal),
                 "reported" => (format!("✓ {}", word("team.reported")), Tone::Faint),
-                "idle" => (format!("○ {}", word("team.idle")), Tone::Faint),
+                "idle" => (format!("○ {}", word("turn.ready")), Tone::Teal),
                 needs => (format!("■ {}", needs_said(Some(needs), silent)), Tone::Amber),
             };
             Some(AgentPane {
@@ -1702,7 +1702,7 @@ mod tests {
         let mut quiet = game_research();
         quiet["cards"] = json!([]);
         let team = Team::of(&quiet, &game_titles, NOON, 0);
-        assert_eq!(team.rows.lines[9].state, Some(("○ idle".into(), Tone::Faint)), "never asked");
+        assert_eq!(team.rows.lines[9].state, Some(("○ ready".into(), Tone::Teal)), "never asked");
         assert_eq!((team.rows.lines[9].kind, team.review), (Kind::Coach, 2));
     }
 
@@ -1896,13 +1896,13 @@ mod tests {
                 (Dot::Square, None)
             ]
         );
-        // Between its turns the lead of a running team is idle, still with no dot.
+        // Between its turns the lead of a running team is ready, still with no dot.
         let mut idle = delivery();
         idle["agents"][0]["state"] = "idle".into();
         let lead = &Team::of(&told(idle), &titles, NOON, 0).rows.lines[0];
         assert_eq!(
             (lead.state.as_ref().map(|s| s.0.as_str()), lead.dot),
-            (Some("○ idle"), Dot::None)
+            (Some("○ ready"), Dot::None)
         );
         let back: Vec<(usize, usize)> =
             team.rows.edges.iter().filter(|e| e.back).map(|e| (e.from, e.to)).collect();

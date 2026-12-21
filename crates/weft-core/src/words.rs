@@ -983,7 +983,6 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.n_failed", "{n} failed"),
     ("team.stopped", "stopped"),
     ("team.waits", "waits for you"),
-    ("team.idle", "idle"),
     ("team.needs_you", "needs you"),
     ("team.done", "done"),
     ("team.stop", "Stop"),
