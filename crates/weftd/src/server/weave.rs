@@ -139,12 +139,8 @@ pub(super) struct Coach {
     /// A round runs: until its turn ends.
     pub round: bool,
     /// A round waits for the lead's idle; `true` when the person asked for
-    /// it, so its change waits for their Save.
+    /// it, else it also waits while the team changed lately.
     pub due: Option<bool>,
-    /// What the coach changes now waits for the person's Save: in their own
-    /// round, outside any round, and once its round of `auto_coach`'s made
-    /// its one change.
-    pub persons: bool,
     /// When the latest round started, and what it reads from: the round
     /// before's start, or all of it the first time.
     pub at: i64,
@@ -235,36 +231,6 @@ impl Item {
     pub fn title(&self) -> Option<&str> {
         let first = self.steps.first().map(|s| s.title.as_str()).filter(|t| !t.is_empty());
         first.or(self.said.as_deref())
-    }
-}
-
-/// Whether the person sealed an item as it stands: on an Eval of it opened
-/// since it was last said ready. One from before Evals read items goes by its
-/// steps' Asks, until a step that is none follows them.
-struct Sealed {
-    record: std::sync::Arc<weft_core::work::Record>,
-    asks: Vec<String>,
-}
-
-impl Sealed {
-    fn read(ledger: &crate::ledger::Ledger) -> Self {
-        let units = ledger.units();
-        let sealed = units.iter().filter(|u| u.sealed.is_some());
-        Sealed { record: ledger.record(), asks: sealed.map(|u| u.ask_id.clone()).collect() }
-    }
-
-    fn has(&self, id: &str, state: &str, ready_at: Option<i64>, asks: &[Option<&str>]) -> bool {
-        // A Seal is of what its Eval read: one opened before the item was
-        // ready again says nothing of what it is now.
-        let eval = self.record.seal_of(&format!("item:{id}")).and_then(|s| s.eval.as_ref());
-        let eval = self.record.evals.iter().find(|e| Some(&e.id) == eval);
-        let read = eval.and_then(|e| weft_core::turns::millis(&e.opened_at));
-        let now = matches!(state, "ready" | "done");
-        now && ready_at.zip(read).is_some_and(|(ready, read)| read >= ready)
-            || asks.iter().all(Option::is_some)
-                && asks
-                    .first()
-                    .is_some_and(|first| self.asks.iter().any(|a| Some(a.as_str()) == *first))
     }
 }
 
@@ -2529,30 +2495,6 @@ impl Session {
         self.deliver(at, w);
     }
 
-    /// Only the person's Seal closes work: an item they sealed is sealed.
-    /// With `auto_coach`, a Seal starts the coach's round.
-    pub(super) fn read_seals(&mut self, at: usize) {
-        let sealed = Sealed::read(&self.projects[at].ledger);
-        let p = &mut self.projects[at];
-        for running in &mut p.weaves {
-            let mut any = false;
-            let sealed = |i: &Item| {
-                let asks: Vec<_> = i.steps.iter().map(|s| s.ask.as_deref()).collect();
-                i.state != "sealed" && sealed.has(&i.id, i.state, i.ready_at, &asks)
-            };
-            for item in running.items.iter_mut().filter(|i| sealed(i)) {
-                item.state = "sealed";
-                any = true;
-            }
-            if any {
-                if running.folder.team.auto_coach && running.coach.due.is_none() {
-                    running.coach.due = Some(false);
-                }
-                keep(&p.root, running);
-            }
-        }
-    }
-
     /// The coach's change, waiting for the person: Save checks it, commits
     /// it and reloads the team; Drop lets it go.
     fn proposal_act(
@@ -2673,7 +2615,7 @@ impl Session {
     }
 
     /// The person opened the coach's screen of the team `name`: a round
-    /// starts at the lead's idle, its change waiting for their Save.
+    /// starts at the lead's idle, unless a change already waits for them.
     fn coach_asked(&mut self, at: usize, name: Option<&str>) -> Answer {
         let weaves = &self.projects[at].weaves;
         let Some(weave) = weaves.iter().position(|w| Some(w.name.as_str()) == name) else {
@@ -2687,7 +2629,7 @@ impl Session {
             let why = "the team has no coach: an agent with role: coach";
             return Answer::No("no_coach", why.into());
         }
-        if !running.coach.round {
+        if !running.coach.round && !proposal_waits(running) {
             running.coach.due = Some(true);
             keep(&self.projects[at].root, &self.projects[at].weaves[weave]);
         }
@@ -2733,8 +2675,9 @@ impl Session {
         }
     }
 
-    /// Start the round due, at the lead's idle; one of the coach's own waits
-    /// while the team made a change in the last hour, or six in a day.
+    /// Start the round due, at the lead's idle and once no earlier change
+    /// waits for the person; one of the coach's own waits while the team made
+    /// a change in the last hour, or six in a day.
     fn coach_round(&mut self, at: usize, weave: usize) {
         let running = &self.projects[at].weaves[weave];
         let (Some(persons), Some(lead), Some(a)) =
@@ -2743,6 +2686,9 @@ impl Session {
             return;
         };
         if running.coach.round || running.trial || running.held || running.stopping {
+            return;
+        }
+        if proposal_waits(running) {
             return;
         }
         let now = now_ms();
@@ -2761,7 +2707,7 @@ impl Session {
         let message = format!("weave {name}: as it was before its coach's round");
         let _ = git_in(&root, &["commit", "-q", "-m", &message, "--", &folder], None);
         let c = &mut running.coach;
-        (c.due, c.round, c.persons) = (None, true, persons);
+        (c.due, c.round) = (None, true);
         (c.reads_from, c.at) = (c.at, now);
         let pane = c.pane;
         keep(&root, running);
@@ -2786,8 +2732,8 @@ impl Session {
     }
 
     /// What the coach reads for its round: what went wrong since the round
-    /// before, grouped, the largest first; the Seals and the Evals' findings
-    /// of the runs sealed since; its changes, each with what went wrong of
+    /// before, grouped, the largest first; what the person decided since, each
+    /// Seal with what its Eval found; its changes, each with what went wrong of
     /// each kind before and after it; Weft's defects it named.
     fn coach_reads(&self, at: usize, weave: usize) -> Answer {
         let p = &self.projects[at];
@@ -2795,20 +2741,14 @@ impl Session {
         let view = state_value(&running.name, Some(running));
         let since = running.coach.reads_from;
         let changes = weft_core::weave::rows::changes(&view);
-        let touched = |i: &Item| {
-            i.at >= since || i.steps.iter().any(|s| s.reported_at.is_some_and(|r| r >= since))
-        };
         let record = p.ledger.record();
         let seals: Vec<serde_json::Value> = running
             .items
             .iter()
-            .filter(|i| i.state == "sealed" && touched(i))
-            .filter_map(|i| {
-                let asks = i.steps.iter().filter_map(|s| s.ask.clone());
-                let eval = record.seal_of(&format!("item:{}", i.id)).and_then(|s| s.eval.clone());
-                let of: Vec<String> = asks.chain(eval).collect();
+            .flat_map(|i| seals_since(&record, i, since).into_iter().map(move |s| (i, s)))
+            .filter_map(|(i, (of, revision))| {
                 let sealed = crate::ringframe::seal_evidence(&p.root, &of)?;
-                Some(serde_json::json!({"item": i.id, "said": i.said,
+                Some(serde_json::json!({"item": i.id, "said": i.said, "revision": revision,
                                         "seal": seal_lines(&sealed)}))
             })
             .collect();
@@ -2825,9 +2765,8 @@ impl Session {
 
     /// The coach's change to the team's folder is made: Weft reads it from
     /// the working tree and puts the folder back. Checked, it waits for the
-    /// person's Save, or, in a round of `auto_coach`'s, is committed at
-    /// once. One refused is told to the coach; a second in a row goes on
-    /// the bell. With `weft`, the line is a defect of Weft's own, kept for
+    /// person's Test, Save or Drop, and no other takes its place until then.
+    /// One refused is told to the coach; a second in a row goes on the bell. With `weft`, the line is a defect of Weft's own, kept for
     /// the person.
     fn learned(&mut self, at: usize, weave: usize, line: String, weft: bool) -> Answer {
         let p = &mut self.projects[at];
@@ -2846,29 +2785,17 @@ impl Session {
             Ok(diff) => diff,
             Err(why) => return Answer::No("unreadable", why),
         };
+        if proposal_waits(running) {
+            let why = "a change waits for the person's Save or Drop: the folder is as it was";
+            return Answer::No("proposal_waits", why.into());
+        }
         let checked = check_diff(&diff, &name).and_then(|_| {
             let applies = git_in(&p.root, &["apply", "--check", "-"], Some(&diff));
             applies.map(|_| ()).map_err(|why| ("does_not_apply", why))
         });
-        let landed = match checked {
-            Err(e) => Err(e),
-            Ok(())
-                if running.folder.team.auto_coach
-                    && running.coach.round
-                    && !running.coach.persons =>
-            {
-                running.coach.persons = true;
-                self.land_change(at, weave, &diff, &line).map(|_| None)
-            }
-            Ok(()) => Ok(Some(())),
-        };
-        let p = &mut self.projects[at];
-        let running = &mut p.weaves[weave];
-        let answer = match landed {
-            Ok(None) => Answer::Ok(serde_json::json!({"changed": true})),
-            Ok(Some(())) => {
+        let answer = match checked {
+            Ok(()) => {
                 running.coach.bad = 0;
-                running.cards.retain(|c| c["kind"] != "proposal");
                 let card = card_id(running);
                 let files: Vec<String> = diff
                     .lines()
@@ -3555,7 +3482,6 @@ impl Session {
                 }
             };
         let p = &self.projects[at];
-        let sealed = Sealed::read(&p.ledger);
         let mut names: Vec<&String> = p.weave_shown.folders.keys().collect();
         names.extend(p.weaves.iter().map(|w| &w.name));
         names.sort();
@@ -3575,17 +3501,10 @@ impl Session {
                         }
                     }
                 }
-                // Work stands as the ledger and the team say: sealed once
-                // the person sealed it, running or not; stopped with its team.
+                // Work still going stopped with its team.
                 let items = v["items"].as_object_mut().into_iter().flatten();
-                for (id, item) in items {
-                    let state = item["state"].as_str().unwrap_or_default();
-                    let steps = item["steps"].as_array().into_iter().flatten();
-                    let asks: Vec<_> = steps.map(|s| s["ask"].as_str()).collect();
-                    let ready = item["ready_at"].as_i64();
-                    if state != "sealed" && sealed.has(id, state, ready, &asks) {
-                        item["state"] = "sealed".into();
-                    } else if running.is_none() && matches!(state, "open" | "working") {
+                for (_, item) in items.filter(|_| running.is_none()) {
+                    if matches!(item["state"].as_str(), Some("open" | "working")) {
                         item["state"] = "stopped".into();
                     }
                 }
@@ -4042,6 +3961,35 @@ fn seal_lines(s: &crate::ringframe::SealEvidence) -> Vec<String> {
         }
     }
     lines
+}
+
+/// What the person sealed of an item since: for each result, the Eval they
+/// sealed and the revision it read. An item sealed before Evals read items
+/// has the one Seal on its steps' Asks.
+fn seals_since(
+    record: &weft_core::work::Record,
+    item: &Item,
+    since: i64,
+) -> Vec<(Vec<String>, Option<String>)> {
+    let unit = format!("item:{}", item.id);
+    let mut found: Vec<(Vec<String>, Option<String>)> = Vec::new();
+    for e in &record.evals {
+        let Some(of) = e.of.as_ref().filter(|of| of.unit == unit) else { continue };
+        let seal = record.seals.iter().rfind(|s| s.eval.as_ref() == Some(&e.id));
+        if seal.and_then(|s| weft_core::turns::millis(&s.at)).is_some_and(|at| at >= since) {
+            found.push((vec![e.id.clone()], Some(of.revision.clone())));
+        }
+    }
+    let asks: Vec<String> = item.steps.iter().filter_map(|s| s.ask.clone()).collect();
+    if item.state == "sealed" && item.ready_at.unwrap_or(item.at) >= since && !asks.is_empty() {
+        found.push((asks, None));
+    }
+    found
+}
+
+/// Whether a change of the coach's waits for the person's Test, Save or Drop.
+fn proposal_waits(running: &Running) -> bool {
+    running.cards.iter().any(|c| c["kind"] == "proposal")
 }
 
 /// What went wrong that starts a round of `auto_coach`'s.
@@ -5463,28 +5411,6 @@ pub(super) fn keep(root: &Path, running: &Running) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_seal_is_of_the_result_that_its_eval_read() {
-        use serde_json::json;
-        let time = |at: i64| weft_core::turns::stamp(at);
-        let data = json!({"basis": {"unit": "item:i", "revision": "r"}});
-        let events = [
-            json!({"type": "eval.opened", "id": "evl_1", "time": time(2000), "data": data}),
-            json!({"type": "seal.created", "id": "sel_1", "time": time(9000),
-                   "data": {"disposition": "accepted"}, "links": [{"rel": "seals", "id": "evl_1"}]}),
-        ];
-        let record = weft_core::work::record(&events).into();
-        let sealed = super::Sealed { record, asks: Vec::new() };
-        assert!(sealed.has("i", "ready", Some(1000), &[None]));
-        assert!(!sealed.has("i", "ready", Some(5000), &[None]), "sealed after it was ready again");
-        assert!(!sealed.has("i", "working", Some(1000), &[None]));
-        assert!(!sealed.has("i", "ready", None, &[None]), "when it was ready is not known");
-        let of_asks = super::Sealed { record: Default::default(), asks: vec!["a".into()] };
-        assert!(of_asks.has("a", "ready", None, &[Some("a"), Some("b")]));
-        assert!(!of_asks.has("a", "ready", None, &[Some("a"), None]), "a step after it");
-        assert!(!of_asks.has("a", "ready", None, &[]));
-    }
-
-    #[test]
     fn only_the_command_of_a_steps_route_is_typed_and_a_mode_is_confirmed() {
         use super::{Handoff, Route, sent_as};
         let shown = |_: &str| Some("Plan mode".to_string());
@@ -6852,10 +6778,10 @@ mod tests {
         assert_eq!(more["state"], "sent", "the run goes on: {more}");
     }
 
-    /// A stopped team's work says so: work it was on reads stopped, work
-    /// ready stays ready, and once the person seals it, it reads sealed.
+    /// A stopped team's work says so: work it was on reads stopped, and work
+    /// done stays done, whatever the person decides on it.
     #[test]
-    fn a_stopped_teams_work_reads_stopped_and_sealed_once_the_person_seals_it() {
+    fn a_stopped_teams_open_work_reads_stopped_and_what_is_done_stays_done() {
         let mut d = Daemon::with_weave(TEAM_MD);
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
@@ -6890,15 +6816,8 @@ mod tests {
         assert_eq!(item_in(&stopped, &done)["state"], "done");
 
         seal(&d, &done, "rejected", ("finish_later", "misses a line"));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let sealed = loop {
-            let v = status(&mut d);
-            if item_in(&v, &done)["state"] == "sealed" || Instant::now() > deadline {
-                break v;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        assert_eq!(item_in(&sealed, &done)["state"], "sealed", "{sealed}");
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(item_in(&status(&mut d), &done)["state"], "done", "a decision closes nothing");
     }
 
     /// A team that ran when Weft stopped runs again once its project opens,
@@ -11119,11 +11038,12 @@ mod tests {
         serde_json::Value::Null
     }
 
-    /// With `auto_coach`, a Seal starts a round whose change lands without
-    /// the person; the coach reads the Seal and the Eval; three things gone
-    /// wrong since would start one more, but one change an hour holds it.
+    /// With `auto_coach`, three things gone wrong start a round. The coach
+    /// reads each decision with the revision it was made on; its change waits
+    /// for the person's Save, no other takes its place, and none of its own
+    /// rounds starts until then, nor within the hour after.
     #[test]
-    fn with_auto_coach_a_seal_starts_a_round_and_one_change_lands_an_hour() {
+    fn a_round_of_the_coachs_own_proposes_one_change_and_waits_for_the_person() {
         let team_md =
             TEAM_MD.replace("starts_work: true\n", "starts_work: true\nauto_coach: true\n");
         let mut d = coached(&team_md);
@@ -11137,6 +11057,11 @@ mod tests {
             text: "Fix it.".into(),
             build: None,
         };
+        let go_wrong = |d: &mut Daemon| {
+            for _ in 0..3 {
+                assert_eq!(d.lead_verb(lead, ask("nobody")), Err("unknown_agent".into()));
+            }
+        };
         let item = d.lead_verb(lead, ask("helper")).unwrap()["item"].as_str().unwrap().to_string();
         d.settles(&item);
         let ready = WeaveVerb::Ready {
@@ -11147,37 +11072,41 @@ mod tests {
         };
         assert_eq!(d.lead_verb(lead, ready).unwrap()["state"], "done");
         seal(&d, &item, "rejected", ("broke_something", "adds no entry to CHANGES.md"));
+        go_wrong(&mut d);
 
         let coach = coach_pane(&mut d);
         d.wait_for("its round", |d| rounds(d, coach) == 1);
         let reads = d.lead_verb(coach, WeaveVerb::Coach { name: "demo".into() }).unwrap();
+        assert_eq!(reads["seals"][0]["revision"], "r", "{reads}");
         let seal = reads["seals"][0]["seal"].to_string();
         assert!(seal.contains("Seal: rejected, because: broke something"), "{reads}");
         assert!(seal.contains("the Eval found: \\\"adds no entry to CHANGES.md"), "{reads}");
         let helper = helper_says(&d, "Add an entry to CHANGES.md.\n");
-        let landed = d.lead_verb(coach, learned("helper adds a CHANGES.md entry")).unwrap();
-        assert_eq!(landed, serde_json::json!({"changed": true}));
-        assert!(read(&helper).ends_with("Add an entry to CHANGES.md.\n"));
-        assert_eq!(git(&d.root, &["status", "--porcelain", ".fab7/weaves"]), "", "committed");
-        helper_says(&d, "Add an entry to CHANGES.md.\nAnd one more.\n");
-        let second = d.lead_verb(coach, learned("one more")).unwrap();
-        assert!(second["card"].is_string(), "one change a round: {second}");
+        let card = d.lead_verb(coach, learned("a CHANGES.md entry")).unwrap()["card"].clone();
+        assert_eq!(read(&helper), HELPER_MD, "nothing changes before Save");
+        helper_says(&d, "And one more.\n");
+        assert_eq!(d.lead_verb(coach, learned("one more")), Err("proposal_waits".into()));
+        assert_eq!(read(&helper), HELPER_MD, "put back");
+        assert_eq!(cards_of(&d, "proposal").len(), 1);
+        assert_eq!(cards_of(&d, "proposal")[0]["line"], "a CHANGES.md entry", "as it was");
         d.signal(d.hook(coach, "coach-1", "turn_ended"));
         d.wait_for("the round ended", |d| d.state()["coach"]["round"] == false);
 
-        for _ in 0..3 {
-            assert_eq!(d.lead_verb(lead, ask("nobody")), Err("unknown_agent".into()));
-        }
+        go_wrong(&mut d);
         d.wait_for("a round due", |d| d.state()["coach"]["due"] == false);
+        d.call(act("weave.coach", &"demo".into(), None)).unwrap();
+        let later = Instant::now() + Duration::from_millis(1500);
+        d.wait_for("a while", |_| Instant::now() > later);
+        assert_eq!(rounds(&d, coach), 1, "a change waits");
+        let kept = super::super::weave::kept_state(&d.root, "demo");
+        assert_eq!(kept["coach"]["due"], false, "the round due is kept: {kept}");
+
+        d.call(act("weave.accept", &card, None)).unwrap();
+        assert!(read(&helper).ends_with("Add an entry to CHANGES.md.\n"));
+        assert_eq!(git(&d.root, &["status", "--porcelain", ".fab7/weaves"]), "", "committed");
         let later = Instant::now() + Duration::from_millis(1500);
         d.wait_for("a while", |_| Instant::now() > later);
         assert_eq!(rounds(&d, coach), 1, "one change an hour");
-        assert_eq!(d.state()["coach"]["round"], false);
-        let kept = super::super::weave::kept_state(&d.root, "demo");
-        assert_eq!(kept["coach"]["due"], false, "the round due is kept: {kept}");
-        helper_says(&d, "Add an entry to CHANGES.md.\nOutside a round.\n");
-        let outside = d.lead_verb(coach, learned("outside a round")).unwrap();
-        assert!(outside["card"].is_string(), "outside a round it waits for Save: {outside}");
     }
 
     /// The lines of RingFrame's ledger these events are.
@@ -11195,19 +11124,14 @@ mod tests {
         }
     }
 
-    /// With `auto_coach`, an Eval that opens, ends or is cancelled starts no
-    /// round, nor does a Seal of a session, of an Ask or of what the item was
-    /// before it was ready again: only the person's Seal of the item does.
+    /// With `auto_coach`, no Eval and no Seal starts a round, reopens work or
+    /// closes it: a rejection stands on the result, and the work stays done.
     #[test]
-    fn only_the_persons_seal_of_an_item_as_it_stands_starts_a_coachs_round() {
+    fn a_decision_starts_no_round_and_leaves_the_work_done() {
         use serde_json::json;
         let team_md =
             TEAM_MD.replace("starts_work: true\n", "starts_work: true\nauto_coach: true\n");
         let mut d = coached(&team_md);
-        let opened = |id: &str, unit: &str| {
-            json!({"type": "eval.opened", "id": id, "links": [],
-                   "data": {"basis": {"unit": unit, "revision": "r"}}})
-        };
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
         d.signal(d.hook(lead, "lead-1", "turn_ended"));
@@ -11220,8 +11144,6 @@ mod tests {
         };
         let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
         let unit = format!("item:{item}");
-        record(&d, &[opened("evl_before", &unit)]);
-        std::thread::sleep(Duration::from_millis(1100));
         d.settles(&item);
         let ready = WeaveVerb::Ready {
             item: item.clone(),
@@ -11230,38 +11152,24 @@ mod tests {
             not_done: false,
         };
         assert_eq!(d.lead_verb(lead, ready).unwrap()["state"], "done");
-        let sealed = |id: &str, eval: &str| {
-            json!({"type": "seal.created", "id": id, "links": [{"rel": "seals", "id": eval}],
-                   "data": {"disposition": "rejected", "eval": {"eval_id": eval}}})
+        let opened = |id: &str| {
+            json!({"type": "eval.opened", "id": id, "links": [],
+                   "data": {"basis": {"unit": unit, "revision": "r"}}})
         };
-        let of_asks = json!({"type": "seal.created", "id": "sel_asks", "links": [],
-                             "data": {"disposition": "rejected", "basis": {"asks": ["ask_1"]}}});
-        let done = json!({"type": "eval.completed", "id": "evl_read", "links": [],
-                          "data": {"basis": {"unit": unit}, "report": {"faults": 1}}});
         let voided = json!({"type": "eval.voided", "id": "evl_cancelled", "links": [],
                             "data": {"reason": "not now"}});
-        record(
-            &d,
-            &[
-                sealed("sel_before", "evl_before"),
-                opened("evl_session", "session:s1"),
-                sealed("sel_session", "evl_session"),
-                of_asks,
-                opened("evl_cancelled", &unit),
-                voided,
-                opened("evl_read", &unit),
-                done,
-            ],
-        );
+        let done = json!({"type": "eval.completed", "id": "evl_read", "links": [],
+                          "data": {"basis": {"unit": unit}, "report": {"faults": 1}}});
+        let sealed = json!({"type": "seal.created", "id": "sel_read",
+                            "links": [{"rel": "seals", "id": "evl_read"}],
+                            "data": {"disposition": "rejected", "eval": {"eval_id": "evl_read"}}});
+        record(&d, &[opened("evl_cancelled"), voided, opened("evl_read"), done, sealed]);
         let later = Instant::now() + Duration::from_millis(1500);
         d.wait_for("a while", |_| Instant::now() > later);
-        assert_eq!(item_in(&d.state(), &item)["state"], "done");
-        assert!(d.state()["coach"]["pane"].is_null(), "{}", d.state()["coach"]);
-
-        record(&d, &[sealed("sel_read", "evl_read")]);
-        let coach = coach_pane(&mut d);
-        d.wait_for("its round", |d| rounds(d, coach) == 1);
-        assert_eq!(item_in(&d.state(), &item)["state"], "sealed");
+        let state = d.state();
+        assert_eq!(item_in(&state, &item)["state"], "done");
+        assert_eq!(item_in(&state, &item)["steps"].as_array().unwrap().len(), 1, "no rework");
+        assert_eq!((&state["coach"]["pane"], &state["coach"]["due"]), (&json_null(), &json_null()));
     }
 
     /// Work an earlier release sealed by its Asks goes on as any other: that

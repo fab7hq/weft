@@ -1569,7 +1569,6 @@ impl Session {
             if std::mem::take(&mut self.projects[at].resume) {
                 self.resume_weaves(at);
             }
-            self.read_seals(at);
             self.coach_rounds(at);
             self.read_making(at);
             self.tell_weaves(at);

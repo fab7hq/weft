@@ -207,7 +207,14 @@ fn a_teams_setting_opens_one_eval_of_a_revision() {
         settled(ws, &first, true);
         assert_eq!(open(&item), first);
         write(ws, "plan.txt", "B\n");
-        assert_ne!(open(&item), first);
+        // One the person asked for is that result's, though they stopped it.
+        let theirs = try_review(ws, &item, "req_1").unwrap();
+        assert_eq!(open(&item), theirs);
+        let revision = str_of(&brief_of(ws, &theirs)["unit"], "revision");
+        let person = json!({"kind": "human", "id": "local"});
+        super::cancel(ws, &theirs, &revision, "not now", &person).unwrap();
+        assert_eq!(open(&item), theirs, "a stopped one is not started again");
+        assert_ne!(try_review(ws, &item, "req_2").unwrap(), theirs, "the person may");
     });
 }
 

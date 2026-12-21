@@ -24,7 +24,8 @@ pub enum Request<'a> {
     /// The person, with a reference of the caller's own for this one request.
     /// Sent again as it was, it is answered with the Eval it opened.
     Person(&'a str),
-    /// A team's setting: at most one Eval of a revision.
+    /// A team's setting: opens one only of a revision that has none, whoever
+    /// asked for it and however it ended.
     Automatic,
 }
 
@@ -134,9 +135,7 @@ impl Ledger {
     fn answered(&self, args: &Open, revision: Option<&str>) -> Result<Option<&Value>, EvalError> {
         if args.request == Request::Automatic {
             let basis = json!({"unit": args.unit.key(), "revision": revision});
-            return Ok(self.opened().find(|e| {
-                e["data"]["basis"] == basis && e["data"]["request"]["automatic"] == true
-            }));
+            return Ok(self.opened().rfind(|e| e["data"]["basis"] == basis));
         }
         let mut theirs = self.opened().filter(|e| e["data"]["request"]["automatic"] == false);
         let Some(found) = theirs.find(|e| e["data"]["request"]["ref"] == args.request.reference())

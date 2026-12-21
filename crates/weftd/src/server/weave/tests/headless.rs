@@ -447,7 +447,7 @@ fn a_step_kept_from_an_earlier_weft_still_waits_on_its_team() {
 }
 
 #[test]
-fn an_item_is_reviewed_by_what_it_is_for_and_sealed_until_it_goes_on() {
+fn an_item_is_reviewed_by_what_it_is_for_and_a_decision_is_of_one_result() {
     crate::ringframe::tests::fixture_home();
     let mut d = Daemon::headless(true);
     d.open();
@@ -495,7 +495,9 @@ fn an_item_is_reviewed_by_what_it_is_for_and_sealed_until_it_goes_on() {
     let draft = Some(weft_core::ask::Draft { git_note: true, ..Default::default() });
     let sealed = d.call(Call::Act { act, unit: None, text, eval: Some(eval), draft }).unwrap();
     assert_eq!(sealed["note"], json!({"commit": null, "failed": null}), "nothing is committed");
-    d.wait_for("it is sealed", |d| d.item().1["state"] == "sealed");
+    d.wait_for("it is recorded", |d| d.ledger().iter().any(|e| e["type"] == "seal.created"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(d.item().1["state"], "done", "a decision closes nothing and asks for nothing");
 
     d.lead_verb(lead, ask(Some(item.clone()), "Say it once more.")).unwrap();
     d.wait_for("it goes on", |d| {
