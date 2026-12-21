@@ -514,6 +514,13 @@ fn a_session_says_what_it_runs_on_and_changes_for_itself() {
         assert_eq!((on.model.as_str(), on.effort.as_deref()), ("one", Some("low")), "{harness}");
         assert!(on.models.contains(&Named { id: "two".into(), name: "Two".into() }), "{harness}");
         assert_eq!(ids(&on.efforts), ["low"], "{harness}");
+        // Where it lists each model's efforts, they are had with none picked.
+        if let Some(able) = p.able() {
+            let two = able.iter().find(|m| m.id == "two").expect("two");
+            assert_eq!((two.name.as_str(), ids(&two.efforts)), ("Two", vec!["low", "high"]));
+        } else {
+            assert!(["grok", "antigravity"].contains(&harness), "{harness}");
+        }
 
         let change = p.pick(&picks[0]);
         assert!(change[0].to_string().contains("\"two\""), "{harness}");

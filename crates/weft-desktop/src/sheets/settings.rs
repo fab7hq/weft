@@ -6,6 +6,8 @@
 //! that changes stands under Eval's until the person proceeds.
 
 use serde_json::{Value, json};
+use weft_core::models::Offers;
+use weft_core::session::Named;
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
@@ -590,6 +592,21 @@ fn judge<'a>(props: &'a SheetProps) -> Option<&'a weft_core::harness::Eval> {
     judges_harness(props)?.eval.as_ref()
 }
 
+/// What that harness's app says a judge can run on; None until it has said.
+fn offers(props: &SheetProps) -> Option<Offers> {
+    let harness = judges_harness(props)?;
+    let config = props.links().find_map(|c| c.config.as_ref())?;
+    Offers::of(config, &harness.name).filter(|o| !o.models.is_empty())
+}
+
+/// The efforts of the model a judge is set to, else of the one its app starts
+/// on, where the app said them.
+fn efforts_said(props: &SheetProps, role: &str) -> Option<Vec<Named>> {
+    let offers = offers(props)?;
+    let set = now(props, &["eval", "debate", role, "model"]);
+    offers.efforts(set.as_str().unwrap_or(&offers.model)).map(<[_]>::to_vec)
+}
+
 /// A setting of the machine's, as the daemon last said it.
 fn now(props: &SheetProps, key: &[&str]) -> Value {
     let config = props.links().find_map(|c| c.config.as_ref());
@@ -633,7 +650,11 @@ fn shown(props: &SheetProps, kind: Kind, key: &[&str], v: &Value) -> String {
         (Kind::DebateHarness, Some(h)) => {
             props.harnesses.iter().find(|x| x.name == h).map_or(h.to_string(), |x| x.title.clone())
         }
-        (_, Some(s)) => s.to_string(),
+        (Kind::Model, Some(id)) => {
+            let models = offers(props).map(|o| o.named()).unwrap_or_default();
+            models.into_iter().find(|m| m.id == id).map_or(id.to_string(), |m| m.name)
+        }
+        (Kind::Effort, Some(s)) => s.to_string(),
     }
 }
 
@@ -649,10 +670,14 @@ fn control(props: &SheetProps, e: &Entry) -> Element {
         .pad(6, 10)
         .bg(palette::SURFACE_ALT)
         .border(palette::LINE)
-        .font_size(13);
+        .font_size(13)
+        .style("white-space", "nowrap")
+        .style("overflow", "hidden")
+        .style("text-overflow", "ellipsis");
     let judge = judge(props);
-    let typed = judge.is_none_or(|j| j.model_typed);
-    if e.kind == Kind::Model && !typed && judge.is_some_and(|j| j.models.is_empty()) {
+    let said = offers(props).is_some();
+    let typed = !said && judge.is_none_or(|j| j.model_typed);
+    if e.kind == Kind::Model && !typed && !said && judge.is_some_and(|j| j.models.is_empty()) {
         // A judge here always runs on the session's model.
         return boxed.color(palette::DIM).text(shown(props, e.kind, e.key, &v));
     }
@@ -690,11 +715,19 @@ fn choices(props: &SheetProps, e: &Entry) -> Option<Element> {
         Kind::Effort => {
             let common = ["low", "medium", "high", "xhigh"].map(String::from);
             let efforts = judge.map_or(&common[..], |j| &j.efforts[..]);
-            options.extend(efforts.iter().map(|x| (x.clone(), Some(json!(x)))))
+            match efforts_said(props, key_role(e.key)) {
+                Some(said) => options.extend(said.into_iter().map(|n| (n.name, Some(json!(n.id))))),
+                None => options.extend(efforts.iter().map(|x| (x.clone(), Some(json!(x))))),
+            }
         }
         Kind::Model => {
             let models = judge.map(|j| &j.models[..]).unwrap_or_default();
-            options.extend(models.iter().map(|x| (x.clone(), Some(json!(x)))))
+            match offers(props) {
+                Some(said) => {
+                    options.extend(said.models.into_iter().map(|m| (m.name, Some(json!(m.id)))))
+                }
+                None => options.extend(models.iter().map(|x| (x.clone(), Some(json!(x))))),
+            }
         }
     }
     let key: Vec<String> = e.key.iter().map(|k| k.to_string()).collect();

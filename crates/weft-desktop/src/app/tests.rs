@@ -3128,6 +3128,41 @@ fn eval_s_judges_look_as_hard_as_chosen_and_show_their_defaults() {
     );
 }
 
+/// Once the app has said what it offers, a reader's model is one of its own,
+/// by name, and its efforts are that model's.
+#[test]
+fn a_reader_s_model_and_effort_are_chosen_from_what_its_app_offers() {
+    let (_tmp, mut app, _wire) = wired_app();
+    let level = |id: &str| json!({"id": id, "name": id});
+    app.clients[0].config = Some(json!({
+        "machine": {"eval": {"debate": {"harness": "codex",
+            "read": {"model": "luna"}, "question": {"model": "gone"}}}},
+        "models": {"codex": {"model": "sol", "effort": "high", "models": [
+            {"id": "sol", "name": "GPT Sol", "efforts": [level("high"), level("max")]},
+            {"id": "luna", "name": "GPT Luna", "efforts": [level("low")]},
+        ]}},
+    }));
+    app.dispatch(WindowAct::OpenSettings);
+    app.dispatch(SheetAct::SettingsTab(SettingsTab::Eval));
+    app.dispatch(SheetAct::EachReader);
+    let value = |app: &mut WeftDesktopApp, row: &str| {
+        app.render().find_layer(row).unwrap().find_layer("setting value").unwrap().all_text()
+    };
+    assert_eq!(value(&mut app, "setting Read model"), "GPT Luna ▾");
+    assert_eq!(value(&mut app, "setting Questions model"), "gone ▾", "set, and not offered now");
+
+    let mut open = |role: &str, field: &str| {
+        let key = ["eval", "debate", role, field].map(String::from).to_vec();
+        let layer = format!("choices {}", key.join("."));
+        app.dispatch(SheetAct::OpenChoice(key));
+        app.render().find_layer(&layer).expect("the choices").all_text()
+    };
+    let models = open("read", "model");
+    assert!(models.contains("GPT Sol") && models.contains("GPT Luna"), "{models}");
+    let efforts = open("read", "effort");
+    assert!(efforts.contains("low") && !efforts.contains("max"), "luna's alone: {efforts}");
+}
+
 /// A project's ⋯ holds one thing: closing it, which asks first.
 #[test]
 fn a_project_s_menu_only_closes_it() {

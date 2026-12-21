@@ -143,10 +143,10 @@ fn every_yes_that_waits_says_what_it_does_until_answered() {
     wire.answer(id, json!({"pane": 40}));
     pumped(&mut app, |a| a.working().is_none());
 
-    // A setting saved.
+    // A setting is saved as it is changed: only a refusal is said.
     app.dispatch(crate::action::WindowAct::ToggleTurbo);
     let id = call_of(&mut wire, |c| matches!(c, Call::ConfigSet { .. })).0;
-    assert!(working_bar(&app).unwrap().contains(words::word("wait.saving")));
+    assert!(working_bar(&app).is_none());
     wire.refuse(id, "RingFrame refused the rule");
     fails_until_acted(&mut app, "RingFrame refused the rule");
 }

@@ -551,17 +551,17 @@ impl Session {
         bench.seen.insert(task.role.clone(), launch.clone());
         let (client, eval_id) = (bench.client, bench.eval_id.clone());
         let (harness, model, effort) = launch.clone();
-        for value in [&model, &effort].into_iter().flatten() {
-            if !weft_core::harness::launch_word(value) {
-                eprintln!(
-                    "weft: a judge of {eval_id} starts without '{value}': not one word its \
-                     harness can take, so it runs on {harness}'s own"
-                );
-            }
-        }
         let pane = if self.projects[at].headless(&harness) {
             self.start_reader(at, &harness, (model, effort), eval_id)
         } else {
+            for value in [&model, &effort].into_iter().flatten() {
+                if !weft_core::harness::launch_word(value) {
+                    eprintln!(
+                        "weft: a judge of {eval_id} starts without '{value}': not one word its \
+                         harness can take, so it runs on {harness}'s own"
+                    );
+                }
+            }
             let h = self.projects[at].harnesses.find(&harness);
             let spec = h.map(|h| h.spec_on(model.as_deref(), effort.as_deref()));
             let pane = spec.and_then(|spec| self.spawn(client, at, &harness, &spec, None));

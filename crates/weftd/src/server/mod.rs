@@ -31,6 +31,7 @@ mod headless;
 mod jobs;
 mod judges;
 mod login;
+mod models;
 mod offers;
 mod own;
 mod prepare;
@@ -444,6 +445,8 @@ enum Wake {
         works: bool,
         files: Option<usize>,
     },
+    /// About what each agent app offers to run on.
+    Models(models::Did),
     /// Time to look at the ledgers again.
     Tick,
     /// Ten times a second: time to frame a pane resized without printing.
@@ -608,6 +611,8 @@ pub struct Session {
     dismissed: Option<usize>,
     /// A newer Weft a window said is installed: started on once no agent runs.
     update: Option<Newer>,
+    /// What each agent app last said it offers to run on.
+    models: models::Kept,
     /// The app's own login that runs, and how many have run.
     sign_in: Option<sign_in::SignIn>,
     sign_ins: u64,
@@ -958,6 +963,7 @@ impl Session {
             supervisor: Default::default(),
             dismissed: None,
             update: None,
+            models: models::Kept::read(config),
             sign_in: None,
             sign_ins: 0,
             _held: crate::versions::hold_own(),
@@ -981,6 +987,7 @@ impl Session {
         // the list is empty. After an update nothing ended: they are open.
         session.reopen(!updated);
         session.remote_from_config();
+        session.ask_models(false);
         // What an earlier Weft kept of what the person sent, for prompt
         // suggestions and for learning, which are gone: nothing reads it.
         for kept in ["suggest", "labels"] {
@@ -1087,6 +1094,7 @@ impl Session {
                 Wake::Setup { to: Viewer::Client(id), view } => {
                     self.clients.send_to(id, &Line::Event(Out::Setup { view }))
                 }
+                Wake::Models(did) => self.models_did(did),
                 Wake::SignIn { run, did } => self.sign_in_did(run, did),
                 Wake::HarnessFiles => {
                     let (harnesses, unread) = self.harness_files_read();
@@ -1485,6 +1493,8 @@ impl Session {
             show(&v);
             if let Some((client, call_id)) = asked {
                 let _ = tx.send(Wake::Answer { client, call_id, answer: Answer::nothing() });
+                let changed = act != "look";
+                let _ = tx.send(Wake::Models(models::Did::Looked { changed }));
             }
         });
         if asked.is_some() { Answer::Later } else { Answer::nothing() }

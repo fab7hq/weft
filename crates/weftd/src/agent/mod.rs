@@ -9,6 +9,7 @@ mod account;
 mod acp;
 mod app_server;
 mod left;
+mod offers;
 mod session;
 mod stream_json;
 mod terminal;
@@ -17,10 +18,12 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use weft_core::headless::{Headless, Speaks};
+use weft_core::models::Model;
 pub use weft_core::session::{Choice, Named, Question};
 
 pub use account::{sign_in, signed_in};
 pub use left::end_all;
+pub use offers::offers;
 pub use session::Session;
 pub use terminal::Terminal;
 
@@ -181,6 +184,11 @@ pub trait Protocol: Send {
     fn answer(&mut self, ask: &Ask, answer: &Answer) -> Value;
     /// For this session alone. [`Event::Models`] says what came of it.
     fn pick(&mut self, pick: &Pick) -> Vec<Value>;
+    /// Every model with its efforts, where the harness lists them so; None
+    /// where it tells only those of the model in effect.
+    fn able(&self) -> Option<Vec<Model>> {
+        None
+    }
 }
 
 /// `own_model` is the model the person's settings name, where the harness does
@@ -236,6 +244,13 @@ fn questions(v: &Value) -> Vec<Question> {
 /// Each of a list's things by its id and its name, under these keys.
 fn named(v: &Value, id: &str, name: &str) -> Vec<Named> {
     list(v).iter().map(|o| Named { id: text(&o[id]), name: text(&o[name]) }).collect()
+}
+
+/// Each model of a harness's list with its efforts, under these keys.
+fn able(models: &Value, id: &str, efforts: impl Fn(&Value) -> Vec<Named>) -> Vec<Model> {
+    let one =
+        |m: &Value| Model { id: text(&m[id]), name: text(&m["displayName"]), efforts: efforts(m) };
+    list(models).iter().map(one).collect()
 }
 
 /// Levels that have no name but their id.

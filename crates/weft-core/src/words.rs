@@ -196,7 +196,6 @@ pub const WORDS: &[(&str, &str)] = &[
     ("wait.could_not_check_receipt", "The receipt could not be checked: {why}"),
     ("wait.could_not_read", "This could not be read: {why}"),
     ("wait.preparing", "Preparing…"),
-    ("wait.saving", "Saving…"),
     ("wait.no_start", "Weft could not find the commit this work started from."),
     // A project RingFrame is not set up in yet: what it still needs.
     ("tree.not_set_up", "RingFrame is not set up here yet."),

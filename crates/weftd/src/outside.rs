@@ -42,6 +42,14 @@ pub trait Outside: Send + Sync {
     /// Whether the person is signed in to it, by its own answer; none when it
     /// does not say.
     fn signed_in(&self, h: &crate::harness::Harness) -> Option<bool>;
+    /// The models `h` offers, asked of a session of it in `folder` that is sent
+    /// no prompt, its processes kept under `kept`; none when it does not say.
+    fn offers(
+        &self,
+        h: &crate::harness::Harness,
+        folder: &Path,
+        kept: &Path,
+    ) -> Option<weft_core::models::Offers>;
     /// Whether a harness's program is on this machine: on `PATH`, or where
     /// the person said it is (an absolute path).
     fn on_path(&self, program: &str) -> bool;
@@ -153,6 +161,15 @@ impl Outside for Machine {
         crate::agent::signed_in(h)
     }
 
+    fn offers(
+        &self,
+        h: &crate::harness::Harness,
+        folder: &Path,
+        kept: &Path,
+    ) -> Option<weft_core::models::Offers> {
+        crate::agent::offers(h, folder, &format!("models-{}", std::process::id()), kept)
+    }
+
     fn on_path(&self, program: &str) -> bool {
         if program.contains('/') {
             return runnable(Path::new(program));
@@ -240,6 +257,8 @@ pub struct Fixed {
     changes: Vec<Change>,
     /// The programs nobody is signed in to, when this world says it.
     signed_out: Option<Arc<std::sync::Mutex<Vec<String>>>>,
+    /// What the harnesses that say it offer to run on.
+    offers: Arc<std::sync::Mutex<weft_core::models::Models>>,
     /// Every call made in this world, as `program word word…`.
     calls: Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -269,6 +288,7 @@ impl Default for Fixed {
             installs: Vec::new(),
             changes: Vec::new(),
             signed_out: None,
+            offers: Arc::default(),
             calls: Arc::default(),
         }
     }
@@ -323,6 +343,12 @@ impl Fixed {
     /// `program` exists and every call to it fails: installed, and nothing more.
     pub fn exists(mut self, program: &str) -> Self {
         self.programs.entry(program.to_string()).or_default();
+        self
+    }
+
+    /// What each harness offers to run on, by its name, as it stands when asked.
+    pub fn with_offers(mut self, offers: Arc<std::sync::Mutex<weft_core::models::Models>>) -> Self {
+        self.offers = offers;
         self
     }
 
@@ -433,6 +459,15 @@ impl Outside for Fixed {
     fn signed_in(&self, h: &crate::harness::Harness) -> Option<bool> {
         let out = self.signed_out.as_ref()?.lock().expect("signed out");
         Some(!out.contains(&h.program))
+    }
+
+    fn offers(
+        &self,
+        h: &crate::harness::Harness,
+        _folder: &Path,
+        _kept: &Path,
+    ) -> Option<weft_core::models::Offers> {
+        self.offers.lock().expect("offers").get(&h.name).cloned()
     }
 
     fn on_path(&self, program: &str) -> bool {

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use weft_core::models::Model;
 
 use super::left::{MARK, Seen};
 use super::{Answer, Ask, Event, Pick, Protocol, Start, protocol};
@@ -144,6 +145,12 @@ impl Session {
     pub fn pick(&self, pick: &Pick) {
         let messages = self.protocol.lock().expect("protocol").pick(pick);
         self.send(messages);
+    }
+
+    /// Every model with its efforts, once [`Event::Models`] came, where the
+    /// harness lists them so.
+    pub fn able(&self) -> Option<Vec<Model>> {
+        self.protocol.lock().expect("protocol").able()
     }
 
     fn send(&self, messages: impl IntoIterator<Item = Value>) {

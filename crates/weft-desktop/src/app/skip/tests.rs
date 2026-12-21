@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use weft_core::skip::NotRead;
 use weft_proto::Call;
 
-use super::session_tests::{eval_asked, review, talking, with};
+use super::session_tests::{eval_asked, offered, review, talking, with};
 use super::tests::{pumped, wired_app};
 use super::waiting_tests::call_of;
 use super::*;
@@ -64,6 +64,7 @@ fn drawn(screen: &Element) {
 #[test]
 fn the_dialog_offers_the_lines_that_skip_files_and_counts_again() {
     let (_tmp, mut app, mut wire) = talking(with(json!({"eval": {"is": "check", "files": 3}})));
+    offered(&mut app);
     let mut read = review();
     read["review"]["skip"] = json!([output(), evidence()]);
     eval_asked(&mut app, &mut wire, Ok(read.clone()));

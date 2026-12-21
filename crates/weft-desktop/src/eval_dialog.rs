@@ -187,9 +187,11 @@ fn read_by(p: &Props) -> Element {
     };
     let model =
         r.model.as_ref().map(|m| pick("eval model", m, EvalMenu::Models, !r.models.is_empty()));
-    let effort = r.effort.as_ref().filter(|_| !r.efforts.is_empty());
-    let effort =
-        effort.map(|e| pick("eval effort", e, EvalMenu::Efforts, true).color(palette::MUTED));
+    let default = Named { id: String::new(), name: word("desktop.settings.own_effort").into() };
+    let effort = (!r.efforts.is_empty()).then(|| {
+        let effort = r.effort.as_ref().unwrap_or(&default);
+        pick("eval effort", effort, EvalMenu::Efforts, true).color(palette::MUTED)
+    });
     let list = menu.map(|m| {
         let named = |all: &[Named], now: &Option<Named>, act: fn(String) -> BarAct| {
             all.iter()

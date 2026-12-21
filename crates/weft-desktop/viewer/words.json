@@ -789,7 +789,6 @@
   "wait.preparing": "Preparing…",
   "wait.reading": "{harness} is reading",
   "wait.resuming": "Resuming…",
-  "wait.saving": "Saving…",
   "wait.sealing": "Sealing…",
   "wait.sending": "Sending…",
   "wait.starting": "Starting {harness}…",

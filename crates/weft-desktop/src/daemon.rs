@@ -400,7 +400,6 @@ pub enum Doing {
     Sending,
     Stopping,
     Undoing,
-    Saving,
 }
 
 impl Doing {
@@ -412,7 +411,6 @@ impl Doing {
             Doing::Sending => "wait.sending",
             Doing::Stopping => "wait.stopping_eval",
             Doing::Undoing => "wait.undoing",
-            Doing::Saving => "wait.saving",
         })
     }
 
@@ -422,7 +420,7 @@ impl Doing {
             Doing::Opening => Some("eval_open"),
             Doing::Sending => Some("send"),
             Doing::Undoing => Some("undo"),
-            Doing::Preparing | Doing::Stopping | Doing::Saving => None,
+            Doing::Preparing | Doing::Stopping => None,
         }
     }
 }

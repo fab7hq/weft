@@ -46,6 +46,17 @@ pub(super) fn talking(state: Value) -> (tempfile::TempDir, WeftDesktopApp, Wire)
     (tmp, app, wire)
 }
 
+/// What claude's app offers to run on.
+pub(super) fn offered(app: &mut WeftDesktopApp) {
+    let model = |id: &str, name: &str, efforts: [&str; 2]| json!({"id": id, "name": name, "efforts": efforts.map(|e| json!({"id": e, "name": e}))});
+    let models = [
+        model("opus", "Opus 5.5", ["low", "high"]),
+        model("haiku", "Haiku 5.5", ["low", "medium"]),
+    ];
+    let claude = json!({"model": "haiku", "effort": null, "models": models});
+    app.clients[0].config = Some(json!({"models": {"claude": claude}}));
+}
+
 pub(super) fn told(app: &mut WeftDesktopApp, wire: &mut Wire, state: Value) {
     let now: weft_core::session::Session = serde_json::from_value(state.clone()).unwrap();
     wire.event(Event::Session { state });
@@ -578,6 +589,7 @@ pub(super) fn eval_asked(app: &mut WeftDesktopApp, wire: &mut Wire, read: Result
 fn the_eval_dialog_says_what_is_read_and_proceed_sends_what_it_showed() {
     let ready = with(json!({"eval": {"is": "check", "files": 3}}));
     let (_tmp, mut app, mut wire) = talking(ready);
+    offered(&mut app);
     app.message_field().set_text("a draft");
     does(&mut app, SessionAct::Eval);
     let dialog = app.render().find_layer("Eval dialog").unwrap().clone();
@@ -611,7 +623,10 @@ fn the_eval_dialog_says_what_is_read_and_proceed_sends_what_it_showed() {
     app.dispatch(BarAct::EvalModel("haiku".into()));
     let dialog = app.render().find_layer("Eval dialog").unwrap().clone();
     assert!(dialog.all_text().contains("Haiku 5.5"));
-    assert!(dialog.find_layer("eval effort").is_none(), "the levels of haiku are not known");
+    assert_eq!(text(&dialog, "eval effort"), "Default", "haiku has no high");
+    app.dispatch(BarAct::EvalMenu(EvalMenu::Efforts));
+    assert!(text(&app.render(), "pick list").contains("medium"), "the efforts are haiku's");
+    app.dispatch(BarAct::EvalEffort("medium".into()));
     app.dispatch(BarAct::EvalProceed);
     let sent = eval_calls(&mut wire);
     let [Call::EvalOpen { unit, harness, model, effort, .. }] = &sent[..] else {
@@ -619,7 +634,7 @@ fn the_eval_dialog_says_what_is_read_and_proceed_sends_what_it_showed() {
     };
     assert_eq!(
         (unit.as_str(), harness.as_deref(), model.as_deref(), effort.as_deref()),
-        ("session:s7", Some("claude"), Some("haiku"), None)
+        ("session:s7", Some("claude"), Some("haiku"), Some("medium"))
     );
     let tree = app.render();
     assert!(tree.find_layer("Eval dialog").is_none());

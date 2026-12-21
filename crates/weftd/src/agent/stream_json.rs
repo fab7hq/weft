@@ -4,10 +4,11 @@
 use serde_json::{Map, Value, json};
 
 use weft_core::headless::Headless;
+use weft_core::models::Model;
 
 use super::{
-    Answer, Ask, End, Event, Heard, Models, Pick, Protocol, Start, What, cannot_show, command_done,
-    levels, list, named, picked, questions, text, to_plan,
+    Answer, Ask, End, Event, Heard, Models, Named, Pick, Protocol, Start, What, able, cannot_show,
+    command_done, levels, list, named, picked, questions, text, to_plan,
 };
 
 pub struct StreamJson {
@@ -107,7 +108,7 @@ impl StreamJson {
             model: model.map_or(runs, |m| text(&m["value"])),
             models: named(&self.models, "value", "displayName"),
             effort: applied["effort"].as_str().map(str::to_string),
-            efforts: levels(model.iter().flat_map(|m| list(&m["supportedEffortLevels"]))),
+            efforts: model.map(efforts).unwrap_or_default(),
         })
     }
 
@@ -181,7 +182,16 @@ impl StreamJson {
     }
 }
 
+/// The efforts of an entry of its list of models.
+fn efforts(model: &Value) -> Vec<Named> {
+    levels(list(&model["supportedEffortLevels"]).iter())
+}
+
 impl Protocol for StreamJson {
+    fn able(&self) -> Option<Vec<Model>> {
+        Some(able(&self.models, "value", efforts))
+    }
+
     fn open(&mut self) -> Vec<Value> {
         vec![self.control(json!({"subtype": "initialize", "hooks": null}))]
     }

@@ -8,7 +8,8 @@ use super::*;
 
 impl Session {
     /// This machine's settings: the file's tables as written, what applies,
-    /// what Weft did not read, and what projects' own tables still say.
+    /// what Weft did not read, what projects' own tables still say, and what
+    /// each agent app offers to run on.
     pub(super) fn config_json(&self) -> serde_json::Value {
         let text = std::fs::read_to_string(&self.config).unwrap_or_default();
         let mut machine = text
@@ -40,6 +41,7 @@ impl Session {
             "retired": read.retired,
             "what_stops": what_stops,
             "unreadable": read.unreadable,
+            "models": self.models.said,
         })
     }
 

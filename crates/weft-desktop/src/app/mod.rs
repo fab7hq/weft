@@ -503,9 +503,7 @@ impl WeftDesktopApp {
         if let Some(c) = self.machine_link_mut()
             && let Ok(id) = c.set_config(&key, value)
         {
-            let saving =
-                crate::daemon::Working { doing: Doing::Saving, about: String::new(), work: None };
-            c.owed_for(id, Then::Working(saving));
+            c.owed_for(id, Then::Refusal);
         }
     }
 

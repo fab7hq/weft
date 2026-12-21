@@ -27,6 +27,7 @@ pub mod ledger;
 pub mod listen;
 pub mod machine;
 pub mod markdown;
+pub mod models;
 pub mod offers;
 pub mod onboarding;
 pub mod own;

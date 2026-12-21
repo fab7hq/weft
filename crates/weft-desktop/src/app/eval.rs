@@ -7,6 +7,7 @@ use weft_core::eval_line::EvalLine;
 use weft_core::eval_page::{Head, agent, head};
 use weft_core::eval_stages;
 use weft_core::eval_view::EvalView;
+use weft_core::models::Offers;
 use weft_core::session::{Named, Session};
 use weft_core::words::word;
 
@@ -93,6 +94,11 @@ impl WeftDesktopApp {
         }
     }
 
+    /// What an agent app on this machine offers to run on.
+    fn offers(&self, harness: &str) -> Option<Offers> {
+        self.links().find_map(|c| Offers::of(c.config.as_ref()?, harness))
+    }
+
     /// Whose work the dialog is about, by its harness's name.
     fn agent_asked(&self, ask: &EvalAsk) -> String {
         let read = ask.reads.as_ref().and_then(|r| r.as_ref().ok());
@@ -114,22 +120,29 @@ impl WeftDesktopApp {
             let known = all.iter().find(|n| n.id == id).cloned();
             known.unwrap_or_else(|| Named { id: id.into(), name: id.into() })
         };
-        // What an app offers is what a session of it has said.
-        let of = |s: &&Session| s.harness == harness && !s.models.is_empty();
-        let all = || self.clients.iter().flat_map(|c| &c.panes).filter_map(|p| p.session.as_ref());
-        let said = self.session_of(&ask.project, &ask.unit).filter(of).or_else(|| all().find(of));
-        let models = said.map(|s| s.models.clone()).unwrap_or_default();
+        let offers = self.offers(&harness).unwrap_or_default();
+        let models = offers.named();
+        // The work's own app reads on what its session runs on; another on
+        // what it starts on.
+        let session = self.session_of(&ask.project, &ask.unit);
+        let session = session.filter(|s| s.harness == harness && !s.model.is_empty());
+        let starts = match session {
+            Some(s) => (s.model.clone(), s.effort.clone()),
+            None => (offers.model.clone(), offers.effort.clone()),
+        };
         let role = stage.roles.iter().find(|(r, ..)| r == "read");
         let set = role.is_some();
         let (model, effort) = match role {
             Some((_, model, effort)) => (model.clone(), effort.clone()),
-            None => (said.map(|s| s.model.clone()), said.and_then(|s| s.effort.clone())),
+            None => (Some(starts.0), starts.1),
         };
         let model = ask.model.clone().or(model).filter(|m| !m.is_empty());
-        // The efforts said are of the model that session is on.
-        let efforts = said.filter(|s| model.as_deref() == Some(s.model.as_str()));
-        let efforts = efforts.map(|s| s.efforts.clone()).unwrap_or_default();
-        let effort = ask.effort.clone().or(effort.filter(|_| set || !efforts.is_empty()));
+        let efforts = model.as_deref().and_then(|m| offers.efforts(m));
+        let efforts = efforts.unwrap_or_default().to_vec();
+        // Another model may not take the effort of the one before.
+        let takes = |e: &String| efforts.iter().any(|n| n.id == *e);
+        let effort = effort.filter(|e| (set && ask.model.is_none()) || takes(e));
+        let effort = ask.effort.clone().or(effort);
         Some(Reader {
             harness,
             title,

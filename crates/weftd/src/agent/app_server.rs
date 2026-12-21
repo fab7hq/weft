@@ -3,10 +3,11 @@
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
+use weft_core::models::Model;
 
 use super::{
-    Answer, Ask, End, Event, Heard, Models, Pick, Protocol, Start, What, cannot_show, client,
-    command_done, levels, list, named, not_shown, picked, questions, text, to_plan,
+    Answer, Ask, End, Event, Heard, Models, Named, Pick, Protocol, Start, What, able, cannot_show,
+    client, command_done, levels, list, named, not_shown, picked, questions, text, to_plan,
 };
 use crate::turns::now_millis;
 
@@ -151,9 +152,8 @@ impl AppServer {
     fn in_effect(&self) -> Event {
         let (model, effort) = self.runs.clone();
         let entry = list(&self.models).iter().find(|m| m["model"] == *model);
-        let able = entry.iter().flat_map(|m| list(&m["supportedReasoningEfforts"]));
         Event::Models(Models {
-            efforts: levels(able.map(|e| &e["reasoningEffort"])),
+            efforts: entry.map(efforts).unwrap_or_default(),
             models: named(&self.models, "model", "displayName"),
             model,
             effort,
@@ -315,7 +315,16 @@ fn told_of(item: &Value, starts: bool, child: Option<String>) -> Option<Event> {
     }
 }
 
+/// The efforts of an entry of its list of models.
+fn efforts(model: &Value) -> Vec<Named> {
+    levels(list(&model["supportedReasoningEfforts"]).iter().map(|e| &e["reasoningEffort"]))
+}
+
 impl Protocol for AppServer {
+    fn able(&self) -> Option<Vec<Model>> {
+        Some(able(&self.models, "model", efforts))
+    }
+
     fn open(&mut self) -> Vec<Value> {
         let hello = json!({"clientInfo": client(), "capabilities": {"experimentalApi": true}});
         vec![self.call("initialize", hello)]

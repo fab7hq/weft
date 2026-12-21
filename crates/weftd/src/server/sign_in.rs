@@ -77,6 +77,7 @@ impl Session {
         let to = self.project_of(s.client).map_or(Viewer::Client(s.client), Viewer::Project);
         self.setup(to, ("look", "", ""), None);
         self.signed_in_again(&s.harness);
+        self.ask_models(true);
     }
 
     /// The person left: the login has nobody to go through it.

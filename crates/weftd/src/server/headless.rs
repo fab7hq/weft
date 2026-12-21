@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use weft_core::headless::Headless;
+use weft_core::models::Offers;
 use weft_core::queue::{Kept, Message, Queue, State};
 use weft_core::session;
 use weft_core::signal::Sent;
@@ -63,7 +64,8 @@ pub(super) struct Agent {
     kept: PathBuf,
     /// Whether its harness names a message as it takes it.
     signs_at_once: bool,
-    /// What its team's file says it runs on, until the person picks.
+    /// What it runs on once it runs: as its team's file says, or as the
+    /// person picked while it started.
     picks: Vec<Pick>,
     /// It was started with Weft saying yes to what it asks to do, as the
     /// person set it: for as long as that is still set.
@@ -395,6 +397,23 @@ impl Agent {
         before || (self.turbo && turbo && !plan)
     }
 
+    /// What it runs on until it says so itself: what its app last said a new
+    /// session starts on, and what was picked.
+    fn starts_on(&mut self, offers: &Offers) {
+        let (mut model, mut effort) = match self.models.model.as_str() {
+            "" => (offers.model.clone(), offers.effort.clone()),
+            _ => (self.models.model.clone(), self.models.effort.clone()),
+        };
+        for pick in &self.picks {
+            match pick {
+                Pick::Model(id) => (model, effort) = (id.clone(), None),
+                Pick::Effort(id) => effort = Some(id.clone()),
+            }
+        }
+        let efforts = offers.efforts(&model).unwrap_or_default().to_vec();
+        self.models = Models { model, models: offers.named(), effort, efforts };
+    }
+
     /// What its session said, and what of that streams to clients as it came.
     fn heard(&mut self, event: Event) -> Option<Value> {
         match event {
@@ -704,6 +723,10 @@ impl Session {
             return Err(no("not_started", "the system gave no randomness for the agent's token"));
         };
         (agent.picks, agent.judge) = (picks, judge);
+        // One gone on with runs on what it ran on, which only it can say.
+        if let Some(offers) = self.models.said.get(harness).filter(|_| !agent.begun) {
+            agent.starts_on(offers);
+        }
         let pane = agent.pane;
         project.next_pane += 1;
         project.agents.push(agent);
@@ -1144,10 +1167,27 @@ impl Session {
                 process.cancel();
             }
             SessionVerb::Pick { model, effort } => {
-                let Runs::Headless { process, ready: true } = &a.runs else { return no_process() };
-                a.picks.clear();
                 let picks = [model.map(Pick::Model), effort.map(Pick::Effort)];
-                picks.into_iter().flatten().for_each(|p| process.pick(&p));
+                let Runs::Headless { process, ready } = &a.runs else { return no_process() };
+                if *ready {
+                    a.picks.clear();
+                    picks.into_iter().flatten().for_each(|p| process.pick(&p));
+                    return Answer::nothing();
+                }
+                // Until it runs, the last pick of each is kept: an effort is
+                // its model's.
+                for pick in picks.into_iter().flatten() {
+                    let effort = matches!(pick, Pick::Effort(_));
+                    a.picks.retain(|p| effort && matches!(p, Pick::Model(_)));
+                    a.picks.push(pick);
+                }
+                let harness = a.harness.clone();
+                if let Some(offers) = self.models.said.get(&harness).cloned()
+                    && let Some(a) = self.agent(at, pane)
+                {
+                    a.starts_on(&offers);
+                }
+                self.tell_agent(at, pane);
             }
         }
         Answer::nothing()
@@ -1285,7 +1325,8 @@ while read -r line; do
   id=$(echo "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
   case "$line" in
     *'"initialize"'*) echo "{\"id\":$id,\"result\":{\"agentCapabilities\":{}}}" ;;
-    *'"session/new"'*) if mkdir first 2> /dev/null; then s=s1; else s=s$$; fi
+    *'"session/set_config_option"'*) echo "picked $line" >> log ;;
+    *'"session/new"'*) while [ -e slow ]; do sleep 0.05; done; if mkdir first 2> /dev/null; then s=s1; else s=s$$; fi
       echo "{\"id\":$id,\"result\":{\"sessionId\":\"$s\"}}" ;;
     *'"session/load"'*) echo "loads" >> log; echo "{\"id\":$id,\"result\":{}}" ;;
     *'Eval task'*) task=$(echo "$line" | sed 's/.*Eval task \([^:]*\):.*/\1/')
@@ -1563,6 +1604,44 @@ echo "headless ends" >> log
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
+    }
+
+    #[test]
+    fn a_new_session_offers_the_apps_models_while_it_starts_and_runs_on_the_one_picked() {
+        let b = Bench::new(true);
+        let model = |id: &str, efforts: &[&str]| {
+            let named = |id: &&str| json!({"id": id, "name": id});
+            let efforts: Vec<Value> = efforts.iter().map(named).collect();
+            json!({"id": id, "name": id.to_uppercase(), "efforts": efforts})
+        };
+        let models = [model("big", &["low", "max"]), model("small", &["low"])];
+        let kept = json!({"app": {"model": "big", "effort": "max", "models": models}});
+        std::fs::write(b.dir.path().join("weft/models.json"), kept.to_string()).unwrap();
+        let (mut b, _) = b.restart();
+
+        std::fs::write(b.dir.path().join("slow"), "").unwrap();
+        b.start(None);
+        b.until("starting", Some(false));
+        assert_eq!((&b.state["model"], &b.state["effort"]), (&json!("big"), &json!("max")));
+        assert_eq!(b.state["models"][1], json!({"id": "small", "name": "SMALL"}));
+        let pick = |model: Option<&str>, effort: Option<&str>| SessionVerb::Pick {
+            model: model.map(str::to_string),
+            effort: effort.map(str::to_string),
+        };
+        b.verb(pick(None, Some("max"))).unwrap();
+        b.verb(pick(Some("small"), None)).unwrap();
+        b.verb(pick(None, Some("low"))).unwrap();
+        assert_eq!((&b.state["model"], &b.state["effort"]), (&json!("small"), &json!("low")));
+        assert_eq!(b.state["efforts"], json!([{"id": "low", "name": "low"}]));
+
+        std::fs::remove_file(b.dir.path().join("slow")).unwrap();
+        b.until("headless", Some(false));
+        let picked = || b.log().iter().filter(|l| l.starts_with("picked")).count();
+        while picked() < 2 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let said: Vec<String> = b.log().into_iter().filter(|l| l.starts_with("picked")).collect();
+        assert!(said[0].contains("\"small\"") && said[1].contains("\"low\""), "{said:?}");
     }
 
     #[test]
