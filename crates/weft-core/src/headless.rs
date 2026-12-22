@@ -52,7 +52,8 @@ pub struct Headless {
     #[serde(default)]
     pub plan_mode: Option<String>,
     /// The tool whose request for permission asks the person to approve a
-    /// plan: a decision of theirs, whatever they allow without asking.
+    /// plan, or a request beside the protocol's that asks it: a decision of
+    /// theirs, whatever they allow without asking.
     #[serde(default)]
     pub plan_ready: Option<String>,
     /// Where its first answer names who is signed in, for a harness that says

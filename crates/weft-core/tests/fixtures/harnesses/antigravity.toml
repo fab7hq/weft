@@ -7,12 +7,6 @@ title = "Antigravity"
 program = "agy"
 # How a recorded conversation is opened again; the id is appended.
 resume = ["--conversation"]
-# Resuming a conversation another program runs joins it from its transcript.
-resume_joins = true
-# No `transcript` key is documented for the TUI.
-# Turbo mode, when Weft's config.toml turns it on: every tool permission approved
-# without asking.
-turbo = ["--dangerously-skip-permissions"]
 
 [config]   # no variable moves it (none documented); where it keeps its configuration
 default = ".gemini/antigravity-cli"
@@ -80,11 +74,6 @@ root = "rootConversationId"
 # with manage_subagents (`Action` `kill`, `ConversationIds`), and no hook of the
 # subagent's follows (agy 1.5.30). Of several killed in one call, the first is read.
 native = { agent = "toolCall.args.TypeName", prompt = "toolCall.args.Prompt", start = { hook = "PostToolUse", tool = "invoke_subagent", agent = "toolCall.args.TypeName", child = "result" }, follow = { target = "toolCall.args.Recipient", prompt = "toolCall.args.Message" }, report = { target = "toolCall.args.Recipient", prompt = "toolCall.args.Message" }, stop = { target = "toolCall.args.ConversationIds" }, reads = ["toolCall.args.Path", "toolCall.args.CommandLine"] }
-# What its hooks do not say. `start`: anything before its first prompt, as its
-# first hook comes once a session is up. `interrupt`: Esc, which sends no Stop.
-# `permission`: its permission prompt. `dialog`: a dialog of its own after it
-# says it is ready (a hooks review, a folder's trust, a server's approval).
-gaps = ["start", "interrupt", "permission", "dialog"]
 # The prompt: hooks carry the person's message as `lastUserInput` (Antigravity
 # 2.28, 2026-10-27); an older one has it only in the transcript the payload
 # names, whose last line is that prompt when PreInvocation follows a typed one
@@ -135,10 +124,6 @@ efforts = ["low", "medium", "high"]
 effort = "model"
 model_typed = true
 default = { read = "medium", question = "medium" }
-
-[eval.launch]
-model = ["--model", "{model}"]
-effort = ["--effort", "{effort}"]
 
 [skills]   # how a step names a skill
 invoke = "/{name}"

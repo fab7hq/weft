@@ -794,3 +794,15 @@ fn a_typed_plan_is_the_harnesss_own_mode() {
     let mut p = speaking("antigravity", "/w".into());
     assert!(p.prompt("p1", "/plan")[0].to_string().contains("\"/plan\""));
 }
+
+/// Grok asks for a plan's approval by a request of its own: the person's yes
+/// lets it out of plan mode, and a no keeps it planning.
+#[test]
+fn a_plan_asked_for_by_a_request_beside_the_protocol_waits_for_the_persons_yes() {
+    let (mut p, ask) = first_request("grok", "plan");
+    let asks_it =
+        matches!(&ask.what, What::Permission { tool, .. } if tool == "_x.ai/exit_plan_mode");
+    assert!(asks_it, "{ask:?}");
+    assert_eq!(p.answer(&ask, &Answer::Allow)["result"], json!({"outcome": "approved"}));
+    assert_eq!(p.answer(&ask, &Answer::Deny)["result"], json!({"outcome": "rejected"}));
+}

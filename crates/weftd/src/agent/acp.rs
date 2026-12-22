@@ -211,6 +211,9 @@ impl Acp {
             method if self.how.question.as_deref() == Some(method) => {
                 What::Questions(questions(&params["questions"]))
             }
+            method if self.how.plan_ready.as_deref() == Some(method) => {
+                What::Permission { tool: method.into(), input: params.clone() }
+            }
             method => return not_shown(message, method),
         };
         let child = self.child(params);
@@ -425,6 +428,10 @@ impl Protocol for Acp {
     fn answer(&mut self, ask: &Ask, answer: &Answer) -> Value {
         let raw = &ask.raw;
         let result = match &ask.what {
+            What::Permission { tool, .. } if self.how.plan_ready.as_ref() == Some(tool) => {
+                let yes = *answer == Answer::Allow;
+                json!({"outcome": if yes { "approved" } else { "rejected" }})
+            }
             What::Permission { .. } => permitted(&raw["options"], *answer == Answer::Allow),
             What::Questions(_) if *answer == Answer::Deny => match raw.get("requestedSchema") {
                 Some(_) => json!({"action": "decline"}),

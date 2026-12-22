@@ -8,9 +8,6 @@ title = "Grok Build"
 program = "grok"
 # How a recorded session is opened again; the id is appended. It keeps its id.
 resume = ["--resume"]
-# No `transcript`: its full-screen TUI scrolls its own history.
-# Turbo mode, when Weft's config.toml turns it on: every tool approved without asking.
-turbo = ["--always-approve"]
 
 [config]   # where it keeps its configuration
 env = "GROK_HOME"
@@ -26,6 +23,7 @@ question = "_x.ai/ask_user_question"
 request = { command = "command", about = ["description"] }   # in a request, the command it asks for, and what is only said of it
 no_ends_turn = true   # and drops a prompt that comes just then
 plan_mode = "plan"   # a typed /plan reaches its model as words here
+plan_ready = "_x.ai/exit_plan_mode"   # its request for the person's yes to a plan
 signed_in = "/_meta/defaultAuthMethodId"   # in its first answer: null when nobody is
 lists = { at = "/_meta/modelState", efforts = "/_meta/reasoningEfforts", effort = "/_meta/reasoningEffort" }   # its models, there as well
 review = "/review"   # what a person types for its own review
@@ -80,11 +78,6 @@ session = "session_id"
 # A hook that ends a turn has the agent's last reply.
 said = "last_assistant_message"
 workspace = "cwd"
-# What its hooks do not say. `interrupt`: Ctrl+C before the model's first token,
-# which sends no StopCancelled (grok 1.0.70). `dialog`: a dialog of its own
-# after it says it is ready (a hooks review, a folder's trust, a server's
-# approval).
-gaps = ["interrupt", "dialog"]
 prompt = [
   "prompt",
   { file = "transcript_path", newest = true, last = { method = "_x.ai/session/update", "params.update.sessionUpdate" = "goal_updated" }, field = "params.update.objective" },
@@ -152,10 +145,6 @@ exit_plan_mode = "Plan"
 efforts = ["low", "medium", "high", "xhigh"]
 effort = "model"
 default = { read = "medium", question = "medium" }
-
-[eval.launch]
-model = ["-m", "{model}"]
-effort = ["--effort", "{effort}"]
 
 [skills]   # how a step names a skill
 invoke = "/{name}"

@@ -7,10 +7,6 @@ title = "Claude Code"
 program = "claude"
 # How a recorded session is opened again; the id is appended.
 resume = ["--resume"]
-# No `transcript`: it prints inline, so the terminal keeps its history.
-# Turbo mode, when Weft's config.toml turns it on: every permission granted and no
-# question asked, for a person who wants the agent to run on its own.
-turbo = ["--dangerously-skip-permissions"]
 # What an agent's pane does not inherit from Weft's daemon: the marks of a Claude
 # Code session the daemon was started from. Inherited, they make Claude a child
 # session that saves no transcript, so it cannot be resumed.
@@ -99,9 +95,6 @@ session = "session_id"
 # A hook that ends a turn has the agent's last reply.
 said = "answer"
 workspace = "cwd"
-# What its hooks do not say. `dialog`: a dialog of its own after it says it is
-# ready (a hooks review, a folder's trust, a server's approval).
-gaps = ["dialog"]
 prompt = [
   "prompt",
   { file = "transcript_path", newest = true, last = { type = "attachment", "attachment.type" = "goal_status" }, field = "attachment.condition" },
@@ -176,10 +169,6 @@ efforts = ["low", "medium", "high", "xhigh", "max"]
 effort = "model"
 models = ["haiku", "sonnet", "opus", "fable"]
 default = { read = "medium", question = "medium" }
-
-[eval.launch]
-model = ["--model", "{model}"]
-effort = ["--effort", "{effort}"]
 
 [skills]   # how a step names a skill
 invoke = "/{name}"
