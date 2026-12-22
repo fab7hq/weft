@@ -2930,6 +2930,26 @@ fn settings_opens_on_general_and_its_switches_set_the_machine_s_settings() {
     assert!(!switched(sheet.find_layer("setting Notifications").unwrap()));
 }
 
+/// Appearance is this device's own: chosen in General, it is kept in the
+/// desktop's state and says which is chosen.
+#[test]
+fn appearance_is_kept_on_this_device() {
+    use weft_core::state::Appearance;
+    let (_tmp, mut app, _wire) = wired_app();
+    app.dispatch(WindowAct::OpenSettings);
+    let shown = |app: &mut WeftDesktopApp, name: &str| {
+        app.render().find_layer(&format!("appearance {name}")).and_then(|e| e.aria_selected)
+    };
+    assert_eq!(shown(&mut app, "System"), Some(true), "System at first");
+    let light = app.render().find_layer("appearance Light").unwrap().action.clone().unwrap();
+    app.dispatch(light);
+    assert_eq!(app.state.settings.appearance, Appearance::Light);
+    assert_eq!(shown(&mut app, "Light"), Some(true));
+    assert_eq!(shown(&mut app, "System"), Some(false));
+    let (_, kept) = app.unsaved_state().expect("written");
+    assert_eq!(kept.settings.appearance, Appearance::Light);
+}
+
 /// Each reader's model and effort open in place, under how carefully both
 /// read; nothing else in Settings is kept back.
 #[test]

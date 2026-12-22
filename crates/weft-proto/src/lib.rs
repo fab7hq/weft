@@ -130,6 +130,8 @@ pub enum Call {
         act: String,
         harness: String,
         path: String,
+        /// A terminal it opens is drawn on the light sheet.
+        light: bool,
     },
     /// The agents that could be started here: fresh, or picking up a session
     /// RingFrame has a receipt for.
@@ -272,10 +274,12 @@ pub enum SessionVerb {
         model: Option<String>,
         effort: Option<String>,
     },
-    /// Open the app's own terminal on the session, in place of it.
+    /// Open the app's own terminal on the session, in place of it, drawn on
+    /// the light sheet when `light`.
     Terminal {
         rows: u16,
         cols: u16,
+        light: bool,
     },
     /// Close that terminal and take the session again.
     Back,
@@ -299,8 +303,8 @@ impl SessionVerb {
             SessionVerb::Pick { model, effort } => {
                 json!({"verb": "pick", "model": model, "effort": effort})
             }
-            SessionVerb::Terminal { rows, cols } => {
-                json!({"verb": "terminal", "rows": rows, "cols": cols})
+            SessionVerb::Terminal { rows, cols, light } => {
+                json!({"verb": "terminal", "rows": rows, "cols": cols, "light": light})
             }
             SessionVerb::Back => json!({"verb": "back"}),
             SessionVerb::Resume => json!({"verb": "resume"}),
@@ -323,9 +327,11 @@ impl SessionVerb {
             "inbox" => SessionVerb::Inbox { id: s("id")?, act: s("act")? },
             "cancel" => SessionVerb::Cancel,
             "pick" => SessionVerb::Pick { model: s("model"), effort: s("effort") },
-            "terminal" => {
-                SessionVerb::Terminal { rows: n("rows")? as u16, cols: n("cols")? as u16 }
-            }
+            "terminal" => SessionVerb::Terminal {
+                rows: n("rows")? as u16,
+                cols: n("cols")? as u16,
+                light: p.get("light").and_then(Value::as_bool).unwrap_or(false),
+            },
             "back" => SessionVerb::Back,
             "resume" => SessionVerb::Resume,
             "end" => SessionVerb::End,
@@ -923,8 +929,8 @@ impl Call {
                 json!({"what": what, "unit": unit, "pane": pane, "lines": lines,
                        "before": before, "after": after, "q": q}),
             ),
-            Call::Setup { act, harness, path } => {
-                ("setup", json!({"act": act, "harness": harness, "path": path}))
+            Call::Setup { act, harness, path, light } => {
+                ("setup", json!({"act": act, "harness": harness, "path": path, "light": light}))
             }
             Call::Available => ("agents.available", json!({})),
             Call::Turbo { on } => ("project.turbo", json!({"on": on})),
@@ -1035,6 +1041,7 @@ impl Call {
                 act: s("act")?,
                 harness: s("harness").unwrap_or_default(),
                 path: s("path").unwrap_or_default(),
+                light: p.get("light").and_then(Value::as_bool).unwrap_or(false),
             },
             "agents.available" => Call::Available,
             "project.turbo" => Call::Turbo { on: p.get("on")?.as_bool()? },
@@ -1556,7 +1563,10 @@ mod tests {
                 pane: 3,
                 verb: SessionVerb::Pick { model: None, effort: Some("low".into()) },
             },
-            Call::Session { pane: 3, verb: SessionVerb::Terminal { rows: 24, cols: 80 } },
+            Call::Session {
+                pane: 3,
+                verb: SessionVerb::Terminal { rows: 24, cols: 80, light: true },
+            },
             Call::Session { pane: 3, verb: SessionVerb::Back },
             Call::Session { pane: 3, verb: SessionVerb::Resume },
             Call::Session { pane: 3, verb: SessionVerb::End },
@@ -1634,6 +1644,7 @@ mod tests {
                 act: "locate".into(),
                 harness: "codex".into(),
                 path: "/opt/codex".into(),
+                light: false,
             },
             Call::Available,
             Call::Turbo { on: true },

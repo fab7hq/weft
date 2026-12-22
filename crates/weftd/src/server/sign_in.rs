@@ -21,8 +21,15 @@ pub(super) enum Did {
 }
 
 impl Session {
-    /// Open it; the call is answered once the login is over.
-    pub(super) fn sign_in(&mut self, client: u64, call_id: u64, harness: &str) -> Answer {
+    /// Open it, on the light sheet when `light`; the call is answered once
+    /// the login is over.
+    pub(super) fn sign_in(
+        &mut self,
+        client: u64,
+        call_id: u64,
+        harness: &str,
+        light: bool,
+    ) -> Answer {
         if self.clients.named(client, "weft-remote") {
             return Answer::No("not_here", "sign in on the machine itself".into());
         }
@@ -37,7 +44,7 @@ impl Session {
             );
         };
         let size = self.clients.sizes.get(&client).copied().unwrap_or((24, 80));
-        let (pane, printed) = match agent::sign_in(h, size) {
+        let (pane, printed) = match agent::sign_in(h, size, light) {
             Ok(opened) => opened,
             Err(e) => return Answer::No("sign_in", e.to_string()),
         };

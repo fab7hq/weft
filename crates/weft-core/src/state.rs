@@ -61,6 +61,16 @@ impl Default for WeftState {
     }
 }
 
+/// Theme preference stored per device (`DESIGN.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WeftSettings {
     /// When true, com.fab7.weft launchd service starts Weft at login.
@@ -71,11 +81,19 @@ pub struct WeftSettings {
     pub sidebar_open: bool,
     #[serde(default)]
     pub window_bounds: Option<WindowBounds>,
+    /// Per-device Light / Dark / System theme preference.
+    #[serde(default)]
+    pub appearance: Appearance,
 }
 
 impl Default for WeftSettings {
     fn default() -> Self {
-        Self { start_at_login: false, sidebar_open: true, window_bounds: None }
+        Self {
+            start_at_login: false,
+            sidebar_open: true,
+            window_bounds: None,
+            appearance: Appearance::System,
+        }
     }
 }
 
@@ -235,6 +253,7 @@ mod tests {
                     width: 1440.0,
                     height: 900.0,
                 }),
+                appearance: Appearance::Light,
             },
             panes: SavedPanesLayout {
                 layout: SplitLayout::TwoColumns,

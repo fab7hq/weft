@@ -2224,11 +2224,11 @@ impl Session {
                 }
                 return Ok(self.read(client, call_id, at, &what, &unit));
             }
-            Call::Setup { act, harness, .. } if act == "sign_in" => {
-                return Ok(self.sign_in(client, call_id, &harness));
+            Call::Setup { act, harness, light, .. } if act == "sign_in" => {
+                return Ok(self.sign_in(client, call_id, &harness, light));
             }
             Call::Setup { act, .. } if act == "sign_in_close" => self.sign_in_left(client),
-            Call::Setup { act, harness, path } => {
+            Call::Setup { act, harness, path, .. } => {
                 // What is installed is the machine's: no project is needed.
                 let to = self.project_of(client).map_or(Viewer::Client(client), Viewer::Project);
                 return Ok(self.setup(to, (&act, &harness, &path), Some((client, call_id))));
@@ -2426,6 +2426,7 @@ mod tests {
             act: "run".into(),
             harness: harness.into(),
             path: String::new(),
+            light: false,
         };
         call(3, run("ringframe"));
         while !matches!(reader.next(), Ok(Some(Line::Result { id: 3, .. })) | Ok(None) | Err(_)) {}
@@ -2505,6 +2506,7 @@ mod tests {
                 act: "run".into(),
                 harness: "antigravity".into(),
                 path: String::new(),
+                light: false,
             };
             weft_proto::send(&mut writer, &Line::Call { id, call }.encode()).unwrap();
         }
@@ -2569,6 +2571,7 @@ mod tests {
             act: "run".into(),
             harness: harness.into(),
             path: String::new(),
+            light: false,
         };
         call(3, run("weft"));
         call(4, run("ringframe"));
@@ -2701,7 +2704,15 @@ mod tests {
             weft_proto::send(&mut writer, &Line::Call { id, call }.encode()).unwrap();
         };
         call(1, Call::Hello { client: "test".into(), protocol: PROTOCOL });
-        call(2, Call::Setup { act: "look".into(), harness: String::new(), path: String::new() });
+        call(
+            2,
+            Call::Setup {
+                act: "look".into(),
+                harness: String::new(),
+                path: String::new(),
+                light: false,
+            },
+        );
 
         let (mut refused, mut rows) = (None, Vec::new());
         while std::time::Instant::now() < deadline && refused.is_none() && rows.is_empty() {

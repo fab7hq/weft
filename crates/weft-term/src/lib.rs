@@ -49,6 +49,8 @@ pub struct Term {
     /// The window title the program last set. The emulator raises nothing
     /// when a full reset clears its own, so this keeps the last one set.
     title: Option<String>,
+    /// It is drawn on the light sheet: a program that asks its colours is told so.
+    light: bool,
 }
 
 /// Where a terminal's answers go.
@@ -106,7 +108,15 @@ impl Term {
             update_since: None,
             tail: Vec::new(),
             title: None,
+            light: false,
         }
+    }
+
+    /// The same, drawn on the light sheet: a program that asks its
+    /// background is told it is light.
+    pub fn on_light(mut self, light: bool) -> Term {
+        self.light = light;
+        self
     }
 
     /// Take what the program printed.
@@ -306,7 +316,8 @@ impl Term {
                 }
                 Event::PtyWrite(text) => text,
                 Event::ColorRequest(index, format) => format(
-                    self.term.colors()[index].unwrap_or_else(|| palette::color(index).into()),
+                    self.term.colors()[index]
+                        .unwrap_or_else(|| palette::color_on(index, self.light).into()),
                 ),
                 Event::TextAreaSizeRequest(format) => {
                     let (rows, cols) = self.size();

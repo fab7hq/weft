@@ -27,6 +27,11 @@ pub const FOREGROUND: Rgb = rgb(0xf1f3f7);
 pub const CURSOR: Rgb = rgb(0xf1f3f7);
 pub const SELECTION: Rgb = rgb(0x2e4c76);
 
+/// The same on the light sheet.
+pub const LIGHT_BACKGROUND: Rgb = rgb(0xffffff);
+pub const LIGHT_FOREGROUND: Rgb = rgb(0x0f172a);
+pub const LIGHT_SELECTION: Rgb = rgb(0xc7dbff);
+
 /// Black, red, green, yellow, blue, magenta, cyan, white, then the bright
 /// eight.
 pub const ANSI: [Rgb; 16] = [
@@ -72,6 +77,16 @@ pub fn color(index: usize) -> Rgb {
     }
 }
 
+/// The same, on the light sheet when `light`: its own foreground,
+/// background and cursor.
+pub fn color_on(index: usize, light: bool) -> Rgb {
+    match index {
+        256 | 258 if light => LIGHT_FOREGROUND,
+        257.. if light => LIGHT_BACKGROUND,
+        _ => color(index),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,5 +99,8 @@ mod tests {
         assert_eq!(color(232), rgb(0x080808));
         assert_eq!(color(256), FOREGROUND);
         assert_eq!(color(257), BACKGROUND);
+        assert_eq!(color_on(257, true), LIGHT_BACKGROUND);
+        assert_eq!(color_on(256, true), LIGHT_FOREGROUND);
+        assert_eq!(color_on(1, true), color(1));
     }
 }

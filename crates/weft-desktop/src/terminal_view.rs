@@ -10,7 +10,7 @@ use gpui::{
     Render, Rgba, SharedString, StrikethroughStyle, Styled, TextAlign, TextRun, UnderlineStyle,
     Window, canvas, fill, font, point, px, size,
 };
-use weft_term::palette;
+use weft_term::palette::{self, Rgb};
 
 use crate::window::SharedState;
 
@@ -107,14 +107,15 @@ fn paint(
     let at = |row: usize, col: usize| {
         point(bounds.origin.x + px(col as f32 * cw), bounds.origin.y + px(row as f32 * LINE_HEIGHT))
     };
+    let light = crate::gpui::palette::light();
     for (r, row) in cells.iter().enumerate() {
         let cursor_col = cursor.filter(|c| c.0 as usize == r).map(|c| c.1 as usize);
         // Backgrounds: one rectangle per run of the same colour.
         let mut c = 0;
         while c < row.len() {
-            let colour = background(&row[c]);
+            let colour = background(&row[c], light);
             let start = c;
-            while c < row.len() && background(&row[c]) == colour {
+            while c < row.len() && background(&row[c], light) == colour {
                 c += 1;
             }
             if let Some(colour) = colour {
@@ -125,15 +126,17 @@ fn paint(
         if let Some(col) = cursor_col {
             let width = if row.get(col).is_some_and(|cell| cell.wide) { 2.0 } else { 1.0 };
             let area = size(px(width * cw), px(LINE_HEIGHT));
-            window
-                .paint_quad(fill(Bounds { origin: at(r, col), size: area }, hsla(palette::CURSOR)));
+            window.paint_quad(fill(
+                Bounds { origin: at(r, col), size: area },
+                hsla(on_sheet(palette::CURSOR, light)),
+            ));
         }
         // Text: runs of one style, each placed at its own column so a glyph
         // of another width never moves the ones after it.
         let mut c = 0;
         while c < row.len() {
             let start = c;
-            let style = Style::of(&row[c], cursor_col == Some(c));
+            let style = Style::of(&row[c], cursor_col == Some(c), light);
             let mut text = String::new();
             loop {
                 let cell = &row[c];
@@ -145,7 +148,7 @@ fn paint(
                     || !row[c].text.is_ascii()
                     || row[c].text.is_empty()
                     || cursor_col == Some(c)
-                    || Style::of(&row[c], false) != style
+                    || Style::of(&row[c], false, light) != style
                 {
                     break;
                 }
@@ -165,13 +168,57 @@ fn paint(
     }
 }
 
-fn background(cell: &weft_term::Cell) -> Option<weft_term::palette::Rgb> {
-    if cell.selected { Some(palette::SELECTION) } else { cell.bg }
+fn background(cell: &weft_term::Cell, light: bool) -> Option<Rgb> {
+    let bg = if cell.selected { Some(palette::SELECTION) } else { cell.bg };
+    bg.map(|c| on_sheet(c, light))
+}
+
+/// A colour of the terminal's own as the sheet draws it: on the light sheet,
+/// its light foreground, background and selection.
+fn on_sheet(c: Rgb, light: bool) -> Rgb {
+    match c {
+        _ if !light => c,
+        palette::FOREGROUND => palette::LIGHT_FOREGROUND,
+        palette::BACKGROUND => palette::LIGHT_BACKGROUND,
+        palette::SELECTION => palette::LIGHT_SELECTION,
+        _ => c,
+    }
+}
+
+/// Text that reads on `bg`: a program that coloured it for a dark ground
+/// keeps its colour, taken darker (or, on a dark cell, lighter) until it
+/// stands out as body text must, at 4.5:1.
+fn readable(fg: Rgb, bg: Rgb) -> Rgb {
+    let toward = if luminance(bg) > 0.18 { 0.0 } else { 255.0 };
+    let mut c = fg;
+    for step in 1..=10 {
+        if contrast(c, bg) >= 4.5 {
+            break;
+        }
+        let k = step as f32 / 10.0;
+        let mix = |v: u8| (v as f32 + (toward - v as f32) * k).round() as u8;
+        c = Rgb { r: mix(fg.r), g: mix(fg.g), b: mix(fg.b) };
+    }
+    c
+}
+
+/// How light a colour looks, 0 to 1, as WCAG measures it.
+fn luminance(c: Rgb) -> f32 {
+    let lin = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+fn contrast(a: Rgb, b: Rgb) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 #[derive(Clone, Copy, PartialEq)]
 struct Style {
-    fg: weft_term::palette::Rgb,
+    fg: Rgb,
     bold: bool,
     italic: bool,
     underline: bool,
@@ -179,10 +226,18 @@ struct Style {
 }
 
 impl Style {
-    /// A cell's style; under the cursor its text takes the background.
-    fn of(cell: &weft_term::Cell, under_cursor: bool) -> Style {
+    /// A cell's style; under the cursor its text takes the background. On
+    /// the light sheet its text is made to read on its ground.
+    fn of(cell: &weft_term::Cell, under_cursor: bool, light: bool) -> Style {
+        let fg = match background(cell, light) {
+            _ if under_cursor => on_sheet(palette::BACKGROUND, light),
+            _ if !light => cell.fg,
+            ground => {
+                readable(on_sheet(cell.fg, true), ground.unwrap_or(palette::LIGHT_BACKGROUND))
+            }
+        };
         Style {
-            fg: if under_cursor { palette::BACKGROUND } else { cell.fg },
+            fg,
             bold: cell.bold,
             italic: cell.italic,
             underline: cell.underline,
@@ -216,13 +271,37 @@ impl Style {
     }
 }
 
-fn hsla(c: weft_term::palette::Rgb) -> Hsla {
+fn hsla(c: Rgb) -> Hsla {
     Rgba { r: c.r as f32 / 255.0, g: c.g as f32 / 255.0, b: c.b as f32 / 255.0, a: 1.0 }.into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On the light sheet, the terminal's own text is dark, and text a
+    /// program coloured for a dark ground is darkened until it reads; on
+    /// the dark sheet nothing changes.
+    #[test]
+    fn text_reads_on_the_light_sheet() {
+        let cell = |fg| weft_term::Cell {
+            text: "a".into(),
+            fg,
+            bg: None,
+            bold: false,
+            italic: false,
+            underline: false,
+            strike: false,
+            wide: false,
+            selected: false,
+        };
+        let own = Style::of(&cell(palette::FOREGROUND), false, true);
+        assert_eq!(own.fg, palette::LIGHT_FOREGROUND);
+        let white = Rgb { r: 255, g: 255, b: 255 };
+        let faint = Style::of(&cell(white), false, true).fg;
+        assert!(contrast(faint, palette::LIGHT_BACKGROUND) >= 4.5, "{faint:?}");
+        assert_eq!(Style::of(&cell(white), false, false).fg, white);
+    }
 
     #[test]
     fn the_grid_draws_each_character_in_its_own_cell_without_ligatures() {

@@ -243,7 +243,7 @@ pub(super) fn toggle(on: bool) -> Element {
         .layer(if on { "switch on" } else { "switch off" })
         .w(14)
         .h(14)
-        .bg(palette::TEXT)
+        .bg("#ffffff")
         .style("border-radius", format!("{}px", palette::RADIUS_CONTROL));
     let mut el = div()
         .layer("setting switch")
@@ -297,8 +297,8 @@ pub(super) fn link(layer: &str, act: impl Into<Action>, text: &str) -> Element {
         .text(text.to_string())
 }
 
-/// General: the machine's name, Start Weft at login, Notify me, how long
-/// finished sessions stay.
+/// General: appearance, the machine's name, Start Weft at login, Notify me,
+/// how long finished sessions stay.
 fn general(props: &SheetProps) -> Element {
     let config = props.links().find_map(|c| c.config.as_ref());
     let notify = config.and_then(|c| c["machine"]["notify"].as_bool());
@@ -309,6 +309,7 @@ fn general(props: &SheetProps) -> Element {
     div()
         .self_stretch()
         .flex_col()
+        .child(appearance_row(props))
         .child(name_row(props))
         .child(switched(
             "Start at login",
@@ -325,6 +326,52 @@ fn general(props: &SheetProps) -> Element {
             notify != Some(false),
         ))
         .child(keep_row(props))
+}
+
+/// Appearance: System, Light or Dark, stored on this device only.
+fn appearance_row(props: &SheetProps) -> Element {
+    use weft_core::state::Appearance;
+    let choices = [
+        (Appearance::System, "settings.appearance.system"),
+        (Appearance::Light, "settings.appearance.light"),
+        (Appearance::Dark, "settings.appearance.dark"),
+    ];
+    let mut seg = div()
+        .layer("setting appearance options")
+        .role("radiogroup")
+        .aria_label(word("settings.appearance"))
+        .shrink_0()
+        .flex_row()
+        .style("overflow", "hidden")
+        .bg(palette::SURFACE)
+        .border(palette::LINE);
+    for (i, (choice, key)) in choices.into_iter().enumerate() {
+        let on = props.appearance == choice;
+        let mut opt = div()
+            .layer(format!("appearance {}", word(key)))
+            .role("radio")
+            .aria_selected(on)
+            .on_click(WindowAct::SetAppearance(choice))
+            .h(34)
+            .pad(0, 13)
+            .flex_row()
+            .items_center()
+            .font_size(13)
+            .font_weight(if on { 600 } else { 400 })
+            .bg(if on { palette::SELECTED_BG } else { "transparent" })
+            .color(if on { palette::BLUE_BORDER } else { palette::MUTED })
+            .text(word(key));
+        if i > 0 {
+            opt = opt.style("border-left", format!("1px solid {}", palette::LINE));
+        }
+        seg = seg.child(opt);
+    }
+    line_row(
+        "setting Appearance",
+        word("settings.appearance"),
+        Some(word("settings.appearance_what")),
+    )
+    .child(seg)
 }
 
 /// A setting's value in its box: a field while it is typed, else what it

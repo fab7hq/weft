@@ -43,6 +43,8 @@ pub enum WindowAct {
     ClosePopovers,
     ToggleTurbo,
     ToggleStartAtLogin,
+    /// Per-device appearance: System, Light or Dark.
+    SetAppearance(weft_core::state::Appearance),
     /// Pick a folder to open as a project.
     OpenProject,
     OpenUpdates,

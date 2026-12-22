@@ -106,6 +106,7 @@ mod tests {
                     width: 1440.0,
                     height: 900.0,
                 }),
+                appearance: Default::default(),
             },
             panes: SavedPanesLayout {
                 layout: SplitLayout::FourGrid,

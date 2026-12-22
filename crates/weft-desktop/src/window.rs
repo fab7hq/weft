@@ -137,6 +137,11 @@ struct GpuiDesktopView {
     /// The divider being dragged: where the pointer started, and the
     /// conversation's width then.
     resizing: Option<(f32, f32)>,
+    /// The window is drawn on the light sheet.
+    light: bool,
+    /// The appearance the system was last told to draw its own parts in.
+    #[cfg(target_os = "macos")]
+    told: Option<weft_core::state::Appearance>,
 }
 
 /// A conversation's list: where it is scrolled and each block's height, the
@@ -175,7 +180,10 @@ impl Render for Part {
         self.drawn += 1;
         let Some(desktop) = self.desktop.upgrade() else { return gpui_div().into_any_element() };
         let (el, text, path) = (&self.el, self.text, &self.path);
-        desktop.update(cx, |view, cx| view.build_gpui_element(el, text, false, path, None, cx))
+        desktop.update(cx, |view, cx| {
+            palette::set_light(view.light);
+            view.build_gpui_element(el, text, false, path, None, cx)
+        })
     }
 }
 
@@ -507,6 +515,13 @@ pub fn run_interactive(mut app: WeftDesktopApp) -> Result<()> {
                     })
                     .detach();
 
+                    // The system's appearance changed: with System chosen, so does Weft's.
+                    cx.observe_window_appearance(window, |this: &mut GpuiDesktopView, _, cx| {
+                        this.stale = true;
+                        cx.notify();
+                    })
+                    .detach();
+
                     // Leaving: each project's queued calls are written before the window goes.
                     cx.on_app_quit(|this: &mut GpuiDesktopView, _cx| {
                         let mut clients = match this.shared.lock() {
@@ -655,6 +670,9 @@ impl GpuiDesktopView {
             #[cfg(target_os = "macos")]
             viewers: RefCell::default(),
             resizing: None,
+            light: false,
+            #[cfg(target_os = "macos")]
+            told: None,
         }
     }
 
@@ -1572,7 +1590,8 @@ impl GpuiDesktopView {
                         guard.dirty = true;
                     }
                 };
-                let view = cx.new(|_| ViewerView::new(&page, file, asked));
+                let light = palette::light();
+                let view = cx.new(|_| ViewerView::new(&page, file, asked, light));
                 self.viewers.borrow_mut().insert(id, view.clone());
                 view
             }
@@ -2197,9 +2216,33 @@ impl EntityInputHandler for GpuiDesktopView {
 
 impl Render for GpuiDesktopView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The window is needed only for the file pages, which only macOS draws.
-        #[cfg(not(target_os = "macos"))]
-        let _ = &window;
+        use weft_core::state::Appearance;
+        let appearance =
+            self.shared.lock().map(|g| g.app.state.settings.appearance).unwrap_or_default();
+        // The title bar, menus and a file's page are the system's: told the
+        // person's choice, they draw in it too.
+        #[cfg(target_os = "macos")]
+        if self.told != Some(appearance) {
+            self.told = Some(appearance);
+            crate::viewer::draw_system_parts(appearance);
+        }
+        let light = match appearance {
+            Appearance::Light => true,
+            Appearance::Dark => false,
+            Appearance::System => matches!(
+                window.appearance(),
+                ::gpui::WindowAppearance::Light | ::gpui::WindowAppearance::VibrantLight
+            ),
+        };
+        if light != self.light {
+            self.light = light;
+            self.parts.borrow_mut().clear();
+            self.stale = true;
+            if let Ok(mut guard) = self.shared.lock() {
+                guard.app.light = light;
+            }
+        }
+        palette::set_light(light);
         // Drawn for terminals' output alone, the tree and its parts are as
         // they were; told anything else, both are built again.
         let output_only = std::mem::take(&mut self.output_only);
@@ -2277,12 +2320,26 @@ impl Render for GpuiDesktopView {
 /// One of Weft's own pictures, drawn from its SVG at the size its styles give.
 fn picture(el: &Element) -> AnyElement {
     let named = |k: &str| el.attrs.iter().chain(&el.styles).find(|(n, _)| n == k).map(|(_, v)| v);
-    let bytes = match named("svg") {
+    let owned: Option<String>;
+    let bytes: &[u8] = match named("svg") {
+        Some(svg) if palette::light() => {
+            owned = Some(palette::theme_svg(svg));
+            owned.as_deref().unwrap().as_bytes()
+        }
         Some(svg) => svg.as_bytes(),
-        None => match named("src").and_then(|n| crate::gpui::asset(n)) {
-            Some(bytes) => bytes,
-            None => return gpui_div().into_any_element(),
-        },
+        None => {
+            let src = named("src").map(|n| {
+                if n == "weft-banner" && palette::light() {
+                    "weft-banner-light"
+                } else {
+                    n.as_str()
+                }
+            });
+            match src.and_then(crate::gpui::asset) {
+                Some(bytes) => bytes,
+                None => return gpui_div().into_any_element(),
+            }
+        }
     };
     let image = Arc::new(::gpui::Image::from_bytes(::gpui::ImageFormat::Svg, bytes.to_vec()));
     let mut picture = ::gpui::img(image).flex_none();
@@ -2356,7 +2413,7 @@ fn parse_border_color(s: &str) -> Option<Rgba> {
 }
 
 fn parse_color(s: &str) -> Rgba {
-    let s = s.trim();
+    let s = palette::shown(s);
     if let Some(hex) = s.strip_prefix('#') {
         if hex.len() == 6
             && let Ok(val) = u32::from_str_radix(hex, 16)

@@ -200,10 +200,28 @@ fn http_date(secs: u64) -> String {
     )
 }
 
-/// The canvas's colour, behind the page while it loads.
+/// The canvas's colour on the sheet shown, behind the page while it loads.
 fn canvas_color() -> (u8, u8, u8) {
-    let hex = |at: usize| u8::from_str_radix(&palette::CANVAS[at..at + 2], 16).unwrap_or(0);
+    let canvas = palette::shown(palette::CANVAS);
+    let hex = |at: usize| u8::from_str_radix(&canvas[at..at + 2], 16).unwrap_or(0);
     (hex(1), hex(3), hex(5))
+}
+
+/// The system's own parts, the title bar, menus and a file's page among
+/// them, drawn in the person's choice: the system's own with System.
+pub fn draw_system_parts(appearance: weft_core::state::Appearance) {
+    use objc2_app_kit::{
+        NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
+    };
+    use weft_core::state::Appearance;
+    let Some(main) = objc2::MainThreadMarker::new() else { return };
+    let named = match appearance {
+        Appearance::System => None,
+        // SAFETY: the system's own names for its appearances.
+        Appearance::Light => NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua }),
+        Appearance::Dark => NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }),
+    };
+    NSApplication::sharedApplication(main).setAppearance(named.as_deref());
 }
 
 /// What a viewer's WebView is made from, until the window first draws it.
@@ -221,6 +239,10 @@ pub struct ViewerView {
     webview: Option<Rc<WebView>>,
     /// Something is drawn over the box, which the WebView would hide.
     pub covered: bool,
+    /// The window is drawn on the light sheet: so is the page.
+    pub light: bool,
+    /// The sheet the page was last told.
+    told_light: Option<bool>,
     /// Where the WebView was last put, and whether it showed: told to it
     /// again only when that changes, so a scroll beside it does not make
     /// WebKit lay its page out each frame.
@@ -231,11 +253,20 @@ pub struct ViewerView {
 type Placed = Option<(Bounds<Pixels>, bool)>;
 
 impl ViewerView {
-    /// The view loading `page`, serving `file`; what the page asks goes to
-    /// `asked`.
-    pub fn new(page: &str, file: PathBuf, asked: impl Fn(Ask) + 'static) -> Self {
-        let making = Making { page: page.to_string(), file, asked: Box::new(asked) };
-        ViewerView { making: Some(making), webview: None, covered: false, placed: Rc::default() }
+    /// The view loading `page`, serving `file`, on the light sheet when
+    /// `light`; what the page asks goes to `asked`.
+    pub fn new(page: &str, file: PathBuf, asked: impl Fn(Ask) + 'static, light: bool) -> Self {
+        let sheet = if light { "light" } else { "dark" };
+        let page = format!("{page}&theme={sheet}");
+        let making = Making { page, file, asked: Box::new(asked) };
+        ViewerView {
+            making: Some(making),
+            webview: None,
+            covered: false,
+            light,
+            told_light: Some(light),
+            placed: Rc::default(),
+        }
     }
 
     /// The WebView in `window`, made the first time it is drawn.
@@ -316,6 +347,12 @@ pub fn take_keys(window: &Window) {
 impl Render for ViewerView {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let webview = self.made(window);
+        if let Some(page) = webview.as_ref().filter(|_| self.told_light != Some(self.light)) {
+            self.told_light = Some(self.light);
+            let sheet = if self.light { "light" } else { "dark" };
+            let _ = page
+                .evaluate_script(&format!("document.documentElement.dataset.theme = '{sheet}'"));
+        }
         let (covered, placed) = (self.covered, Rc::clone(&self.placed));
         let (r, g, b) = canvas_color();
         let bg: Rgba = rgb(u32::from_be_bytes([0, r, g, b]));

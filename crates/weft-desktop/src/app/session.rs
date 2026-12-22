@@ -229,7 +229,7 @@ impl WeftDesktopApp {
     /// The app's own terminal, the size its place on screen last had.
     fn terminal_of(&self, project: &Path, pane: u32) -> SessionVerb {
         let (rows, cols) = self.pane_view(project, pane).map_or((24, 80), |v| v.size());
-        SessionVerb::Terminal { rows, cols }
+        SessionVerb::Terminal { rows, cols, light: self.light }
     }
 
     fn session_verb(&mut self, project: &Path, pane: u32, verb: SessionVerb) {

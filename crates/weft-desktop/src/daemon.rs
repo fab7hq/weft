@@ -1682,18 +1682,20 @@ impl ProjectClient {
             act: act.to_string(),
             harness: harness.to_string(),
             path: path.to_string(),
+            light: false,
         };
         let then = Then::Setup { act: act.to_string(), target: harness.to_string() };
         self.tell(call, then).map(|_| ())
     }
 
     /// Open `harness`'s own login: what it prints, and what the person types,
-    /// go through a pane of its own.
-    pub fn sign_in(&mut self, harness: &str) -> Result<()> {
+    /// go through a pane of its own, on the light sheet when `light`.
+    pub fn sign_in(&mut self, harness: &str, light: bool) -> Result<()> {
         let call = Call::Setup {
             act: "sign_in".to_string(),
             harness: harness.to_string(),
             path: String::new(),
+            light,
         };
         self.told.remove(&SIGN_IN);
         self.tell(call, Then::SignIn)?;
@@ -1703,7 +1705,7 @@ impl ProjectClient {
 
     pub fn end_sign_in(&mut self) -> Result<()> {
         let act = "sign_in_close".to_string();
-        let call = Call::Setup { act, harness: String::new(), path: String::new() };
+        let call = Call::Setup { act, harness: String::new(), path: String::new(), light: false };
         self.sign_in = None;
         self.tell(call, Then::Refusal).map(|_| ())
     }

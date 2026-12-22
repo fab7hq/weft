@@ -77,7 +77,7 @@ impl Pane {
         rows: u16,
         cols: u16,
     ) -> Result<Self> {
-        Self::spawn_args(title, program, &[], cwd, &[], rows, cols)
+        Self::spawn_args(title, program, &[], cwd, &[], (rows, cols), false)
     }
 
     pub fn spawn_args(
@@ -86,8 +86,8 @@ impl Pane {
         args: &[&str],
         cwd: &str,
         env: &[(&str, Option<String>)],
-        rows: u16,
-        cols: u16,
+        (rows, cols): (u16, u16),
+        light: bool,
     ) -> Result<Self> {
         let pair =
             native_pty_system().openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
@@ -111,11 +111,12 @@ impl Pane {
         // answers; the reader writes them (`take_chunk`).
         let answers: Answers = Arc::new(Mutex::new(Vec::new()));
         let asked = Arc::clone(&answers);
-        let term = Arc::new(Mutex::new(Term::new(rows, cols, 10_000, move |reply| {
+        let term = Term::new(rows, cols, 10_000, move |reply| {
             if let Ok(mut a) = asked.lock() {
                 a.push(reply.to_vec());
             }
-        })));
+        });
+        let term = Arc::new(Mutex::new(term.on_light(light)));
         let answer = Arc::clone(&writer);
         let seq = Arc::new(AtomicU64::new(0));
         let (prints, printed) = channel();
@@ -628,7 +629,8 @@ mod tests {
         let script =
             "printf 'abc\\033[6n'; IFS= read -r -t 3 -d R reply; printf ' got=%s;' \"${reply#*[}\"";
         let mut pane =
-            Pane::spawn_args("test", "bash", &["-c", script], "/tmp", &[], 24, 80).expect("spawn");
+            Pane::spawn_args("test", "bash", &["-c", script], "/tmp", &[], (24, 80), false)
+                .expect("spawn");
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let text = pane.with_term(|t| t.contents());
         assert!(text.contains("got=1;4;"), "the cursor sat after `abc`, row 1 column 4: {text:?}");
@@ -640,7 +642,8 @@ mod tests {
         let script = "printf 'home=%s pane=%s;' \"${HOME-unset}\" \"$WEFT_PANE\"";
         let env = [("HOME", None), ("WEFT_PANE", Some("7".to_string()))];
         let mut pane =
-            Pane::spawn_args("test", "bash", &["-c", script], "/tmp", &env, 24, 80).expect("spawn");
+            Pane::spawn_args("test", "bash", &["-c", script], "/tmp", &env, (24, 80), false)
+                .expect("spawn");
         std::thread::sleep(std::time::Duration::from_millis(500));
         let text = pane.with_term(|t| t.contents());
         assert!(text.contains("home=unset pane=7;"), "screen was: {text:?}");
@@ -656,12 +659,27 @@ mod tests {
              IFS= read -r -t 1 -n 1 more; \
              printf ' da=%s; bg=%s; more=%d;' \"${da#*[}\" \"${bg#*;}\" \"${#more}\"";
         let mut pane =
-            Pane::spawn_args("test", "bash", &["-c", script], "/tmp", &[], 24, 200).expect("spawn");
+            Pane::spawn_args("test", "bash", &["-c", script], "/tmp", &[], (24, 200), false)
+                .expect("spawn");
         std::thread::sleep(std::time::Duration::from_millis(2500));
         let text = pane.with_term(|t| t.contents());
         assert!(text.contains("da=?6;"), "a VT102's identity: {text:?}");
         assert!(text.contains("bg=rgb:0505/0808/0f0f;"), "the Atlas background: {text:?}");
         assert!(text.contains("more=0;"), "one answer each: {text:?}");
+        pane.stop();
+    }
+
+    /// Drawn on the light sheet, a pane says its background is light.
+    #[test]
+    fn a_pane_on_the_light_sheet_says_its_background_is_light() {
+        let script = "stty -echo; printf '\\033]11;?\\007'; IFS= read -r -t 3 -d $'\\a' bg; \
+             printf ' bg=%s;' \"${bg#*;}\"";
+        let args = ["-c", script];
+        let mut pane =
+            Pane::spawn_args("test", "bash", &args, "/tmp", &[], (24, 200), true).expect("spawn");
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let text = pane.with_term(|t| t.contents());
+        assert!(text.contains("bg=rgb:ffff/ffff/ffff;"), "white: {text:?}");
         pane.stop();
     }
 
@@ -689,7 +707,8 @@ mod tests {
     fn a_mode_named_by_the_popup_is_not_taken_for_the_mode_entered() {
         let host = HOST_DROPPING_EARLY_INPUT;
         let mut pane =
-            Pane::spawn_args("test", "python3", &["-c", host], "/tmp", &[], 24, 80).expect("spawn");
+            Pane::spawn_args("test", "python3", &["-c", host], "/tmp", &[], (24, 80), false)
+                .expect("spawn");
         std::thread::sleep(std::time::Duration::from_millis(800));
         let how = Handoff::EnterMode {
             command: "/plan".into(),
@@ -722,7 +741,8 @@ while True:
         os.write(1, c.encode())
 "#;
         let mut pane =
-            Pane::spawn_args("test", "python3", &["-c", host], "/tmp", &[], 24, 80).expect("spawn");
+            Pane::spawn_args("test", "python3", &["-c", host], "/tmp", &[], (24, 80), false)
+                .expect("spawn");
         std::thread::sleep(std::time::Duration::from_millis(800));
         let how = Handoff::TypeCommand { command: "/clear".into(), at: "/clear".len() };
         pane.inject_as(b"/clear", &how).expect("typed");
@@ -830,8 +850,8 @@ while True:
         let dir = tempfile::tempdir().expect("dir");
         let out = dir.path().join("took");
         let args = ["-c", COMPOSER, style, out.to_str().expect("path")];
-        let mut pane =
-            Pane::spawn_args("test", "python3", &args, "/tmp", &[], 24, 80).expect("spawn");
+        let mut pane = Pane::spawn_args("test", "python3", &args, "/tmp", &[], (24, 80), false)
+            .expect("spawn");
         std::thread::sleep(std::time::Duration::from_millis(600));
         let attempt = pane.inject_as(payload, how).expect("allowed");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -897,7 +917,8 @@ while True:
         buf += c
 "#;
         let mut pane =
-            Pane::spawn_args("test", "python3", &["-c", host], "/tmp", &[], 24, 80).expect("spawn");
+            Pane::spawn_args("test", "python3", &["-c", host], "/tmp", &[], (24, 80), false)
+                .expect("spawn");
         let shows = |pane: &Pane, what: &str| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             loop {
@@ -956,7 +977,8 @@ while True:
     #[test]
     fn what_a_pane_printed_before_it_was_streamed_is_streamed_too() {
         let args = ["-c", "echo first; echo last"];
-        let mut pane = Pane::spawn_args("test", "/bin/sh", &args, "/tmp", &[], 24, 80).unwrap();
+        let mut pane =
+            Pane::spawn_args("test", "/bin/sh", &args, "/tmp", &[], (24, 80), false).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !pane.with_term(|t| t.contents()).contains("last") {
             assert!(std::time::Instant::now() < deadline, "it printed nothing");

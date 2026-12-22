@@ -33,6 +33,83 @@ pub mod palette {
     /// Corners: a boxed control's, and a menu's, popover's or sheet's.
     pub const RADIUS_CONTROL: u32 = 4;
     pub const RADIUS_PANEL: u32 = 6;
+
+    thread_local! {
+        static LIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The window is drawn on the light sheet from now on, or not.
+    pub fn set_light(light: bool) {
+        LIGHT.set(light);
+    }
+
+    /// Whether the window is drawn on the light sheet.
+    pub fn light() -> bool {
+        LIGHT.get()
+    }
+
+    /// A colour as the sheet shown draws it.
+    pub fn shown(hex: &str) -> &str {
+        if light() { light_color(hex) } else { hex.trim() }
+    }
+
+    /// A colour of the dark sheet as the light sheet draws it.
+    pub fn light_color(hex: &str) -> &str {
+        match hex.trim() {
+            TERMINAL_BG => "#ffffff",
+            CANVAS => "#f5f7fa",
+            SURFACE_ALT => "#edf1f7",
+            SURFACE => "#ffffff",
+            SELECTED_BG => "#e2eaf5",
+            TITLEBAR_BG => "#e8eef5",
+            SCRIM => "#0f172a52",
+            LINE => "#d5dde9",
+            LINE_HOVER => "#b8c5d9",
+            TEXT => "#0f172a",
+            MUTED => "#475569",
+            DIM => "#64748b",
+            BLUE_BORDER | BLUE => "#1d5fd6",
+            TEAL => "#0d857e",
+            TEAL_BG => "#e6f4f3",
+            AMBER_BORDER => "#b37409",
+            AMBER => "#9a6106",
+            AMBER_BG => "#fdf5e6",
+            ORANGE => "#c2590a",
+            RED => "#c82829",
+            RED_BG => "#fceaea",
+            "#388bfd55" => "#1d5fd633",
+            // The hairline grid, Next before an answer, and a ready app's line.
+            "#25355038" => "#0f172a0f",
+            "#1f4882" | "#2e5483" => "#94b3ea",
+            "#1f6f69" => "#9ed8d3",
+            other => other,
+        }
+    }
+
+    /// An SVG of the dark sheet as the light sheet draws it.
+    pub fn theme_svg(svg: &str) -> String {
+        let mut out = svg.to_string();
+        for &(dark, light) in &[
+            (TEXT, "#0f172a"),
+            (MUTED, "#475569"),
+            (DIM, "#64748b"),
+            (BLUE_BORDER, "#1d5fd6"),
+            (BLUE, "#1d5fd6"),
+            (TEAL, "#0d857e"),
+            (AMBER, "#9a6106"),
+            (AMBER_BORDER, "#b37409"),
+            (ORANGE, "#c2590a"),
+            (RED, "#c82829"),
+            (LINE, "#d5dde9"),
+            (CANVAS, "#f5f7fa"),
+            (SURFACE, "#ffffff"),
+        ] {
+            if out.contains(dark) {
+                out = out.replace(dark, light);
+            }
+        }
+        out
+    }
 }
 
 /// Declarative GPUI element node.
@@ -165,6 +242,7 @@ pub fn svg_el(svg: String) -> Element {
 pub fn asset(name: &str) -> Option<&'static [u8]> {
     match name {
         "weft-banner" => Some(include_bytes!("../../../assets/weft-banner-dark.svg")),
+        "weft-banner-light" => Some(include_bytes!("../../../assets/weft-banner-light.svg")),
         // A short arc that sweeps round a running Eval's ring.
         "weft-sweep" => Some(include_bytes!("../../../assets/weft-sweep.svg")),
         _ => None,

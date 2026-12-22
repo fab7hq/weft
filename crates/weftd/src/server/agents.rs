@@ -689,7 +689,7 @@ impl Session {
             ("WEFT_PANE_TOKEN", Some(token.clone())),
             ("WEFT_SOCKET", Some(self.socket.to_string_lossy().into_owned())),
         ]);
-        match Pane::spawn_args(harness, &program, &argv, &cwd, &env, size.0, size.1) {
+        match Pane::spawn_args(harness, &program, &argv, &cwd, &env, size, false) {
             Ok(mut pane) => {
                 // Every byte a pane prints goes to the session, which forwards
                 // it, numbered, to whoever is attached.

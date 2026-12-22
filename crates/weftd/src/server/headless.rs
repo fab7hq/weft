@@ -159,8 +159,8 @@ enum Runs {
 #[derive(Clone, Copy)]
 enum Next {
     Headless,
-    /// Its size, in rows and columns.
-    Terminal((u16, u16)),
+    /// Its size, in rows and columns, and whether it is drawn on the light sheet.
+    Terminal((u16, u16), bool),
     Nothing,
     /// Gone from the project, but for what its inbox still holds.
     Closed,
@@ -336,7 +336,7 @@ impl Agent {
                 session::Runs::Starting
             }
             Runs::Terminal { .. } => session::Runs::Terminal,
-            Runs::Handing(Next::Terminal(_)) => session::Runs::Opening,
+            Runs::Handing(Next::Terminal(..)) => session::Runs::Opening,
             Runs::Handing(Next::Nothing | Next::Closed) | Runs::Ended => session::Runs::Ended,
         };
         let (inbox, sending) = self.queue.0.iter().cloned().partition(|m| m.in_inbox());
@@ -847,7 +847,7 @@ impl Session {
         let tx = self.tx.clone();
         let Some(a) = self.agent(at, pane) else { return };
         // In its terminal the person's own choice of model holds.
-        if matches!(next, Next::Terminal(_)) {
+        if matches!(next, Next::Terminal(..)) {
             a.picks.clear();
         }
         let process = std::mem::replace(&mut a.runs, Runs::Handing(next));
@@ -908,7 +908,7 @@ impl Session {
         self.tell_agents(at);
     }
 
-    fn open_terminal(&mut self, at: usize, pane: u32, size: (u16, u16)) {
+    fn open_terminal(&mut self, at: usize, pane: u32, size: (u16, u16), light: bool) {
         let Some((h, start, kept)) = self.starting(at, pane) else { return };
         let tx = self.tx.clone();
         // Its hooks tell its turns: not while some wait to be reviewed, and
@@ -916,7 +916,7 @@ impl Session {
         let told = h.signal.is_some();
         let Some(a) = self.agent(at, pane) else { return };
         let mark = new_token().unwrap_or_else(|| a.token[..16].into());
-        match Terminal::open(&h, &start, &mark, &kept, size) {
+        match Terminal::open(&h, &start, &mark, &kept, size, light) {
             Ok((process, printed)) => {
                 a.run += 1;
                 a.turn = (told && !a.asks_first() && a.hooks == 0).then_some(false);
@@ -1040,7 +1040,9 @@ impl Session {
             Did::Left => self.hand_over(at, pane, Next::Headless),
             Did::Free => match a.runs {
                 Runs::Handing(Next::Headless) => self.go(at, pane),
-                Runs::Handing(Next::Terminal(size)) => self.open_terminal(at, pane, size),
+                Runs::Handing(Next::Terminal(size, light)) => {
+                    self.open_terminal(at, pane, size, light)
+                }
                 Runs::Handing(Next::Closed) => self.agent_closed(at, pane),
                 _ => {
                     a.runs = Runs::Ended;
@@ -1150,10 +1152,12 @@ impl Session {
             SessionVerb::Terminal { .. } if away => {
                 return no("at_the_machine", "the app's terminal opens at the machine only");
             }
-            SessionVerb::Terminal { rows, cols } => match &a.runs {
+            SessionVerb::Terminal { rows, cols, light } => match &a.runs {
                 Runs::Headless { .. } if !a.rests() => return turn_runs(),
-                Runs::Headless { .. } => self.hand_over(at, pane, Next::Terminal((rows, cols))),
-                Runs::Untrusted | Runs::Ended => self.open_terminal(at, pane, (rows, cols)),
+                Runs::Headless { .. } => {
+                    self.hand_over(at, pane, Next::Terminal((rows, cols), light))
+                }
+                Runs::Untrusted | Runs::Ended => self.open_terminal(at, pane, (rows, cols), light),
                 Runs::Terminal { .. } => {}
                 _ => return no("not_running", "the agent does not run"),
             },
@@ -1591,7 +1595,7 @@ echo "headless ends" >> log
         }
 
         fn terminal(&mut self) {
-            self.verb(SessionVerb::Terminal { rows: 24, cols: 80 }).unwrap();
+            self.verb(SessionVerb::Terminal { rows: 24, cols: 80, light: false }).unwrap();
         }
 
         fn types(&mut self, line: &str) {
@@ -2488,7 +2492,7 @@ echo "headless ends" >> log
         b.until("headless", Some(false));
         b.say("stay");
         b.until("headless", Some(true));
-        let open = SessionVerb::Terminal { rows: 24, cols: 80 };
+        let open = SessionVerb::Terminal { rows: 24, cols: 80, light: false };
         assert_eq!(b.verb(open.clone()), Err("turn_runs".into()));
         b.hello("weft-remote/1");
         assert_eq!(b.verb(open), Err("at_the_machine".into()));
@@ -2570,6 +2574,7 @@ echo "headless ends" >> log
             act: act.into(),
             harness: harness.into(),
             path: String::new(),
+            light: false,
         };
         assert_eq!(b.call(setup("sign_in", "nobody")), Err("unknown_harness".into()));
 
@@ -2604,8 +2609,12 @@ echo "headless ends" >> log
         });
         // SAFETY: nextest runs each test in a process of its own.
         unsafe { std::env::set_var("HOME", b.dir.path()) };
-        let setup =
-            |act: &str| Call::Setup { act: act.into(), harness: "app".into(), path: String::new() };
+        let setup = |act: &str| Call::Setup {
+            act: act.into(),
+            harness: "app".into(),
+            path: String::new(),
+            light: false,
+        };
         b.calls += 1;
         let asked = b.calls;
         b.send(asked, setup("sign_in"));

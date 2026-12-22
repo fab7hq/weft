@@ -133,8 +133,11 @@ fn a_dialog_the_person_opens_has_the_keyboard_on_what_changes_nothing() {
 #[test]
 fn the_terminal_s_shortcut_opens_and_closes_it_and_it_takes_every_other_key() {
     let (_tmp, mut app, mut wire) = talking(with(json!({})));
+    // Drawn on the light sheet, the terminal is told so.
+    app.light = true;
     app.shortcut(Shortcut::Terminal);
-    assert!(matches!(asked(&mut wire).as_slice(), [SessionVerb::Terminal { .. }]));
+    let opened = asked(&mut wire);
+    assert!(matches!(opened.as_slice(), [SessionVerb::Terminal { light: true, .. }]), "{opened:?}");
     told(&mut app, &mut wire, with(json!({"runs": "terminal"})));
     assert_eq!(app.focus, Focus::Terminal);
     for key in ["tab", "enter", "escape", "up"] {

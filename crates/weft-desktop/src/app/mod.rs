@@ -264,6 +264,8 @@ pub struct FilePick {
 
 pub struct WeftDesktopApp {
     pub home: PathBuf,
+    /// The window is drawn on the light sheet: so is a terminal it opens.
+    pub light: bool,
     /// What the machine is called until the daemon says.
     pub machine: String,
     pub state: WeftState,
@@ -393,6 +395,7 @@ impl WeftDesktopApp {
             project_menu: None,
             // No host picked yet: the first harness Weft has.
             keep_custom: false,
+            light: false,
             each_reader: false,
             menu_open: false,
             notices_open: false,
@@ -1836,6 +1839,7 @@ impl WeftDesktopApp {
                 keep_custom: self.keep_custom,
                 each_reader: self.each_reader,
                 machine: &machine,
+                appearance: self.state.settings.appearance,
                 updating: self.updating(),
                 running_since: &self.running_since,
                 remote_asked: self.remote_asked.is_some(),

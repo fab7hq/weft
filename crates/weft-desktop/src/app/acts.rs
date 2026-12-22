@@ -130,6 +130,10 @@ impl WeftDesktopApp {
                     .for_each(|c| c.refused.retain(|t, _| !t.is_settings()));
                 self.keep_custom = false;
             }
+            WindowAct::SetAppearance(appearance) => {
+                self.state.settings.appearance = appearance;
+                let _ = self.save_state();
+            }
             WindowAct::ToggleStartAtLogin => {
                 // The daemon's own setting is what is turned, whatever was saved here.
                 let next = !self.links().any(|c| c.start_at_login);
@@ -873,7 +877,8 @@ impl WeftDesktopApp {
     pub(super) fn sign_in(&mut self, harness: &str) {
         self.active_sheet = Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
         self.focus = Focus::Terminal;
-        let asked = self.setup_link_mut().map(|c| c.sign_in(harness));
+        let light = self.light;
+        let asked = self.setup_link_mut().map(|c| c.sign_in(harness, light));
         if let Some(Err(e)) = asked {
             self.fail(e.to_string());
         }

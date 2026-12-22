@@ -67,6 +67,8 @@ pub struct SheetProps<'a> {
     pub each_reader: bool,
     /// What Weft and the person's devices call this machine.
     pub machine: &'a str,
+    /// Per-device Light / Dark / System theme preference.
+    pub appearance: weft_core::state::Appearance,
     /// What Updates is running, by its row, and since when.
     pub updating: Option<(String, std::time::Instant)>,
     /// Since when each harness's setup step has been running.

@@ -200,7 +200,7 @@ mod tests {
 
         fn look(&mut self) {
             let (harness, path) = Default::default();
-            self.call(Call::Setup { act: "look".into(), harness, path });
+            self.call(Call::Setup { act: "look".into(), harness, path, light: false });
         }
     }
 

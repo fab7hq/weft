@@ -273,7 +273,12 @@ mod tests {
                 what: String::new(),
                 why: String::new(),
             },
-            Call::Setup { act: "run".into(), harness: String::new(), path: String::new() },
+            Call::Setup {
+                act: "run".into(),
+                harness: String::new(),
+                path: String::new(),
+                light: false,
+            },
             Call::Turbo { on: true },
             Call::Shutdown,
             Call::Read {
@@ -318,7 +323,10 @@ mod tests {
             Call::Attach { pane: 0, form: "screen".into() },
             Call::Input { pane: 0, bytes: b"1".to_vec() },
             Call::Resize { pane: 0, rows: 40, cols: 50 },
-            Call::Session { pane: 0, verb: SessionVerb::Terminal { rows: 24, cols: 80 } },
+            Call::Session {
+                pane: 0,
+                verb: SessionVerb::Terminal { rows: 24, cols: 80, light: false },
+            },
             Call::Session { pane: 0, verb: SessionVerb::Back },
             Call::StartSession { harness: "sh".into(), session: None, folder: Some("/".into()) },
             Call::Act { act: "ask".into(), unit: None, text: None, eval: None, draft: None },

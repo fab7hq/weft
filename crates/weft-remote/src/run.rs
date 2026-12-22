@@ -385,7 +385,12 @@ impl Remote {
         };
         remote.open_projects();
         // How each harness stands, for Settings with no project open.
-        let look = Call::Setup { act: "look".into(), harness: String::new(), path: String::new() };
+        let look = Call::Setup {
+            act: "look".into(),
+            harness: String::new(),
+            path: String::new(),
+            light: false,
+        };
         let _ = remote.control.call(look);
         remote.look();
         remote.publish();

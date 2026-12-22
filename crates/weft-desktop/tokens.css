@@ -48,6 +48,38 @@
   --weft-step-ease: 100ms steps(2, end);
 }
 
+/* The light sheet: the same tokens, on white. */
+[data-theme="light"] {
+  color-scheme: light;
+
+  --weft-board: #e8eef5;
+  --fab7-void: #ffffff;
+  --fab7-canvas: #f5f7fa;
+  --fab7-panel: #edf1f7;
+  --fab7-surface: #ffffff;
+  --fab7-selected: #e2eaf5;
+  --fab7-titlebar: #e8eef5;
+
+  --fab7-line: #d5dde9;
+  --fab7-line-hover: #b8c5d9;
+  --fab7-grid-hairline: rgba(15, 23, 42, 0.06);
+
+  --fab7-text: #0f172a;
+  --fab7-muted: #475569;
+  --fab7-faint: #64748b;
+
+  --fab7-accent: #1d5fd6;
+  --fab7-button: #1d5fd6;
+  --fab7-teal: #0d857e;
+  --fab7-teal-bg: #e6f4f3;
+  --fab7-amber: #b37409;
+  --fab7-amber-text: #9a6106;
+  --fab7-amber-bg: #fdf5e6;
+  --fab7-orange: #c2590a;
+  --fab7-danger: #c82829;
+  --fab7-danger-bg: #fceaea;
+}
+
 * {
   box-sizing: border-box;
   -webkit-font-smoothing: antialiased;

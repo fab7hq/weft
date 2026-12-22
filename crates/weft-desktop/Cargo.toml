@@ -23,9 +23,10 @@ weft-term = { path = "../weft-term" }
 [target.'cfg(target_os = "macos")'.dependencies]
 # The viewer's page, in a WebView inside a GPUI window.
 wry = { version = "=0.57.3", default-features = false }
-# Whether the viewer's page has the keyboard: asked of the window.
+# Whether the viewer's page has the keyboard: asked of the window; the
+# appearance the system draws its own parts in.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSAppearance", "NSApplication"] }
 raw-window-handle = "0.6"
 
 

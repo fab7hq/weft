@@ -218,7 +218,7 @@ fn an_agent_with_no_terminal_is_talked_with_through_the_link() {
     assert_eq!(c.view(0).unwrap().landed[0].text, "remove it", "shown until its record has it");
 
     // Its own terminal is a screen of its own, new each time it opens.
-    c.session_act(0, SessionVerb::Terminal { rows: 24, cols: 80 }).expect("opened");
+    c.session_act(0, SessionVerb::Terminal { rows: 24, cols: 80, light: false }).expect("opened");
     until(&mut c, |c, _| c.view(0).unwrap().contents().contains("the app's own screen"));
     c.session_act(0, SessionVerb::Back).expect("closed");
     until(&mut c, rests);

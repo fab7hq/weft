@@ -41,14 +41,15 @@ pub fn signed_in(h: &Harness) -> Option<bool> {
     })
 }
 
-/// `h`'s login of `size` (rows, columns), for the person to go through.
-pub fn sign_in(h: &Harness, size: (u16, u16)) -> anyhow::Result<(Pane, Printed)> {
+/// `h`'s login of `size` (rows, columns), for the person to go through, on
+/// the light sheet when `light`.
+pub fn sign_in(h: &Harness, size: (u16, u16), light: bool) -> anyhow::Result<(Pane, Printed)> {
     let words = h.sign_in.iter().flat_map(|s| &s.command);
     let args: Vec<&str> = words.map(String::as_str).collect();
     anyhow::ensure!(!args.is_empty(), "{} names no login", h.title);
     let env: Vec<_> = h.unset_env.iter().map(|name| (name.as_str(), None)).collect();
     let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
-    let mut pane = Pane::spawn_args(&h.title, &h.program, &args, &home, &env, size.0, size.1)?;
+    let mut pane = Pane::spawn_args(&h.title, &h.program, &args, &home, &env, size, light)?;
     let printed = pane.stream_output();
     Ok((pane, printed))
 }

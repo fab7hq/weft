@@ -21,14 +21,16 @@ pub struct Terminal {
 
 impl Terminal {
     /// Open `h`'s terminal of `size` (rows, columns) in `start.folder`, its
-    /// processes marked and kept as a [`Session`](super::Session)'s are. What
-    /// it prints comes out of the receiver, which closes once it is gone.
+    /// processes marked and kept as a [`Session`](super::Session)'s are, on
+    /// the light sheet when `light`. What it prints comes out of the
+    /// receiver, which closes once it is gone.
     pub fn open(
         h: &Harness,
         start: &Start,
         mark: &str,
         kept: &Path,
         size: (u16, u16),
+        light: bool,
     ) -> anyhow::Result<(Terminal, Printed)> {
         let args = words(h, start.resume.as_deref());
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -36,8 +38,7 @@ impl Terminal {
         let set = start.env.iter().map(|(name, value)| (name.as_str(), Some(value.clone())));
         let env: Vec<_> = unset.chain(set).chain([(MARK, Some(mark.to_string()))]).collect();
         let folder = start.folder.to_string_lossy();
-        let mut pane =
-            Pane::spawn_args(&h.title, &h.program, &args, &folder, &env, size.0, size.1)?;
+        let mut pane = Pane::spawn_args(&h.title, &h.program, &args, &folder, &env, size, light)?;
         let seen = Arc::new(Mutex::new(Seen::new(pane.id().unwrap_or(0), mark, kept)));
         watch(Arc::downgrade(&seen));
         let printed = pane.stream_output();
