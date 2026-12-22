@@ -117,12 +117,14 @@ fn a_team_left_at_work_starts_nothing_and_its_waiting_report_is_told_once() {
         left_by(build, "active", &d.root);
         let kept = d.root.join(".fab7/weft/weave");
         let ledger = d.root.join(".fab7/rf/ledger.jsonl");
-        let files = |d: &Daemon| {
+        let files = || {
             ["active/state.json", "active/mail.jsonl", "native/state.json"]
                 .map(|f| bytes(&kept.join(f)))
                 .to_vec()
         };
-        let (was, old_ledger) = (files(&d), bytes(&ledger));
+        let (was, old_ledger) = (files(), bytes(&ledger));
+        let waiting = state_of(&kept.join("active/state.json"))["unread"][0]["id"].clone();
+        assert!(waiting.is_string(), "{build}: a report waits");
         let child = |state: &Value| {
             let items = state["items"].as_object().unwrap().values();
             items.flat_map(|i| i["steps"].as_array().unwrap().clone()).next().unwrap()["child"]
@@ -141,8 +143,10 @@ fn a_team_left_at_work_starts_nothing_and_its_waiting_report_is_told_once() {
         let steps = &of("active")["work"][0]["assigned"];
         assert_eq!(steps[0]["said"], "An early report.", "{build}: its report shows");
         assert_eq!(child(&of("native")), left_child, "{build}: its subagent");
-        assert!(!d.dir.path().join("typed-1").exists(), "{build}: no agent started");
-        assert_eq!(files(&d), was, "{build}: its team as it was left");
+        let started = std::fs::read_dir(d.dir.path()).unwrap().flatten();
+        let pids = started.filter(|e| e.file_name().to_string_lossy().starts_with("pid-"));
+        assert_eq!(pids.count(), 0, "{build}: no agent started");
+        assert_eq!(files(), was, "{build}: its team as it was left");
         assert!(bytes(&ledger) == old_ledger, "{build}: nothing recorded");
 
         let folder = d.folder();
@@ -162,8 +166,13 @@ fn a_team_left_at_work_starts_nothing_and_its_waiting_report_is_told_once() {
         let later = Instant::now() + Duration::from_millis(2000);
         d.wait_for("a while", |_| Instant::now() > later);
         assert_eq!(told(&typed), 1, "{build}: told once");
+        // Its harness names the batch it took: nothing waits unread.
         let unread = &state_of(&kept.join("active/state.json"))["unread"];
-        assert_eq!(unread[0]["state"], "typed", "{build}: handed over, its receipt awaited");
+        assert_eq!(unread, &json!([]), "{build}: handed over and received");
+        let mail = std::fs::read_to_string(kept.join("active/mail.jsonl")).unwrap();
+        let mut rows = mail.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
+        let last = rows.rfind(|m| m["id"] == waiting).unwrap();
+        assert_eq!(last["state"], "received", "{build}: {mail}");
         assert!(bytes(&ledger).starts_with(&old_ledger), "{build}: the old records stand");
     }
 }

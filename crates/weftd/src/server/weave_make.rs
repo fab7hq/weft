@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::typing::Typing;
 use super::weave::{home_of, read_folder_problems};
 use super::{Answer, Session};
 
@@ -45,12 +44,11 @@ impl Making {
 }
 
 impl Session {
-    /// `weave make`: the person's agent on `harness`, in a new pane, typed
+    /// `weave make`: the person's agent on `harness`, a new session handed
     /// the `weave` skill as that harness names a skill. Its first prompt is
     /// the skill alone, so the person's first line names the pane.
     pub(super) fn make_weave(
         &mut self,
-        client: u64,
         folder: &Path,
         harness: &str,
         change: Option<String>,
@@ -83,12 +81,19 @@ impl Session {
                 (n, files)
             })
             .collect();
-        let Some(pane) = self.start_for(client, at, harness) else {
-            return Answer::No("not_started", format!("Weft could not start {harness}"));
+        let pane = match self.agent_start(at, harness, None, &root, (Vec::new(), None)) {
+            Ok(pane) => pane,
+            Err(no) => return no,
         };
-        let mut send = super::weave::typed_into(pane, "make", &skill);
-        (send.id, send.what) = (format!("weave-make-{pane}"), "weave: the weave skill".into());
-        self.type_it(at, send, Typing::Started);
+        let Some(id) = super::headless::new_id() else {
+            return Answer::No(
+                "failed",
+                "the system gave no randomness for the message's id".into(),
+            );
+        };
+        if let Err(e) = self.send_to(at, pane, (id, skill), false) {
+            return Answer::No("not_kept", format!("the skill's prompt cannot be kept: {e}"));
+        }
         let read = std::time::Instant::now();
         let making = Making { pane, change: change.clone(), before, read, stopped: false };
         self.projects[at].making.push(making);
@@ -111,7 +116,7 @@ impl Session {
     fn making_by(&self, pane: Option<u32>, token: Option<&str>) -> Option<&Making> {
         pane.zip(token.filter(|t| !t.is_empty())).and_then(|(pane, token)| {
             self.projects.iter().filter(|p| !p.closed).find_map(|p| {
-                p.panes.iter().find(|s| s.map.pane == pane && s.token == token)?;
+                p.agents.iter().find(|a| a.is(pane, token))?;
                 p.making.iter().find(|m| m.pane == pane)
             })
         })

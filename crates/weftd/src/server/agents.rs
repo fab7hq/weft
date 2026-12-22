@@ -143,27 +143,6 @@ impl Firsts {
 }
 
 impl Session {
-    /// Start a pane of this harness for an act, on its own command: never
-    /// another pane's, which may be resuming someone else's session.
-    pub(super) fn start_for(&mut self, client: u64, at: usize, harness: &str) -> Option<u32> {
-        let root = self.projects[at].root.clone();
-        self.start_for_in(client, at, harness, &root)
-    }
-
-    /// The same, working in `folder`: its hooks still record in the project.
-    pub(super) fn start_for_in(
-        &mut self,
-        client: u64,
-        at: usize,
-        harness: &str,
-        folder: &Path,
-    ) -> Option<u32> {
-        let spec = self.projects[at].harnesses.find(harness)?.spec();
-        let id = self.spawn_in(client, at, harness, &spec, None, folder)?;
-        self.look_at(at, harness);
-        Some(id)
-    }
-
     /// A team's agent's pane, in `folder`, on the model and effort its file
     /// names.
     pub(super) fn start_agent_in(

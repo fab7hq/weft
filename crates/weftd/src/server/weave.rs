@@ -383,7 +383,7 @@ impl Session {
                 )
             }
             (WeaveVerb::Make { folder, harness, name }, _) => {
-                self.make_weave(client, Path::new(&folder), &harness, name)
+                self.make_weave(Path::new(&folder), &harness, name)
             }
             (WeaveVerb::Apply { folder, pane }, _) => {
                 self.apply_making(client, Path::new(&folder), pane)
@@ -5514,77 +5514,125 @@ mod tests {
                              execution:\n  harness: claude-code\noutput:\n  expect: OK\n---\n\
                              Answer in one word.\n";
 
-    /// A harness whose start says its input is ready: it names no dialog it
-    /// may still show.
-    fn no_dialog(table: &mut toml::Table) {
-        if let Some(gaps) = table["signal"].get_mut("gaps").and_then(|g| g.as_array_mut()) {
-            gaps.retain(|g| g.as_str() != Some("dialog"));
-        }
-    }
-
     /// A daemon of its own, with one project holding the weave `demo`, a Git
     /// repository RingFrame records in. Its harness is a script that keeps
     /// its pane's token and what it is typed, by pane.
     struct Daemon {
         dir: tempfile::TempDir,
-        /// Codex's home, short enough for its server's socket path.
-        codex: tempfile::TempDir,
+        /// Codex's home, so that no test reaches the machine's own.
+        _codex: tempfile::TempDir,
         root: PathBuf,
         writer: UnixStream,
-        reader: Lines<UnixStream>,
+        reader: Answers,
         next: u64,
-        /// Whether each agent the script starts says it is ready, as a
-        /// harness's start hook does.
-        says_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
-    /// Each agent the script starts says it is ready once, as a harness's
-    /// start hook does, while `on` holds: its pane's token, once written,
-    /// names a new agent.
-    fn say_ready(dir: PathBuf, sock: PathBuf, on: std::sync::Arc<std::sync::atomic::AtomicBool>) {
-        std::thread::spawn(move || {
-            let mut told = std::collections::BTreeSet::new();
-            while dir.exists() {
-                for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    let Some(pane) = name.strip_prefix("token-").and_then(|p| p.parse().ok())
-                    else {
-                        continue;
-                    };
-                    let token = std::fs::read_to_string(entry.path()).unwrap_or_default();
-                    // A pane's id may come again; its token is new each start.
-                    if token.is_empty()
-                        || told.contains(&token)
-                        || !on.load(std::sync::atomic::Ordering::SeqCst)
-                    {
-                        continue;
-                    }
-                    told.insert(token.clone());
-                    let harness = harness_of(&dir, pane).unwrap_or("claude-code".into());
-                    let sent = weft_core::signal::Sent {
-                        pane: Some(pane),
-                        token: Some(token),
-                        harness,
-                        session: format!("start-{pane}"),
-                        state: Some("ready".into()),
-                        ..Default::default()
-                    };
-                    let line = Line::Event(Event::Signal(Box::new(sent))).encode();
-                    if let Ok(mut s) = UnixStream::connect(&sock) {
-                        let _ = weft_proto::send(&mut s, &line);
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        });
+    /// Speaks ACP for every harness, by pane: keeps where it started, its
+    /// arguments, its pid and token, and each prompt it was handed, whole in
+    /// `prompts-<pane>` and as words in `typed-<pane>`, and its other calls in
+    /// `calls-<pane>`. A turn
+    /// goes on until the test writes how it ends, `@ID@` its request and
+    /// `@SID@` its session (`agent-<pane>`, or what the test wrote in
+    /// `id-<pane>`); a prompt that comes meanwhile answers the open
+    /// one's request, the turn going on. A turn takes its end only once its
+    /// prompt was named as running, as a harness names it first. What the
+    /// test writes in
+    /// `say-<pane>` it says at once, in a turn or not.
+    const AGENT: &str = r#"#!/bin/sh
+at=$(dirname "$0"); me=$WEFT_PANE
+pwd > "$at/cwd-$me"
+printf '%s' "$*" > "$at/args-$me"
+echo $$ > "$at/pid-$me"
+printf '%s' "$WEFT_PANE_TOKEN" > "$at/token-$me"
+cd "$at" || exit 1
+main=$$
+cat "id-$me" > "sid-$me" 2>/dev/null || echo "agent-$me" > "sid-$me"
+( while kill -0 $main 2>/dev/null; do
+    if [ -e "end-$me" ] && [ -s "turn-$me" ]; then
+      id=$(cat "turn-$me"); : > "turn-$me"; sid=$(cat "sid-$me"); mv "end-$me" "ends-$me"
+      sed -e "s/@ID@/$id/g" -e "s/@SID@/$sid/g" "ends-$me"
+    fi
+    if [ -e "say-$me" ]; then
+      mv "say-$me" "says-$me"; sed -e "s/@SID@/$(cat "sid-$me")/g" "says-$me"
+    fi
+    sleep 0.02
+  done ) &
+while read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"agentCapabilities\":{\"loadSession\":true}}}" ;;
+    *'"method":"session/new"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"$(cat "sid-$me")\",\"configOptions\":[{\"id\":\"m\",\"category\":\"model\",\"currentValue\":\"a\",\"options\":[]},{\"id\":\"e\",\"category\":\"thought_level\",\"currentValue\":\"low\",\"options\":[]}]}}" ;;
+    *'"method":"session/load"'*) printf '%s\n' "$line" | sed 's/.*"sessionId":"\([^"]*\)".*/\1/' > "sid-$me"
+      echo loads >> "log-$me"; echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
+    *'"method":"session/cancel"'*) t=$(cat "turn-$me"); : > "turn-$me"
+      [ -n "$t" ] && echo "{\"jsonrpc\":\"2.0\",\"id\":$t,\"result\":{\"stopReason\":\"cancelled\"}}" ;;
+    *'"method":"session/prompt"'*) printf '%s\n' "$line" >> "prompts-$me"
+      t=$(cat "turn-$me" 2>/dev/null)
+      [ -n "$t" ] && echo "{\"jsonrpc\":\"2.0\",\"id\":$t,\"result\":{\"stopReason\":\"end_turn\"}}"
+      text=$(printf '%s\n' "$line" | sed 's/.*"text":"\(.*\)","type":"text"}\].*/\1/')
+      printf '%b\n' "$(printf '%s' "$text" | sed 's/\\"/"/g')" >> "typed-$me"
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"_x.ai/queue/changed\",\"params\":{\"sessionId\":\"$(cat "sid-$me")\",\"entries\":[],\"runningText\":\"$text\"}}"
+      echo "$id" > "turn-$me" ;;
+    *'"method":"session/'*) printf '%s\n' "$line" >> "calls-$me"
+      [ -n "$id" ] && echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
+  esac
+done
+"#;
+
+    /// How the stand-in ends a turn well, `@ID@` the turn's request.
+    const END: &str = r#"{"jsonrpc":"2.0","id":@ID@,"result":{"stopReason":"end_turn"}}"#;
+
+    /// A harness that runs with no terminal on the test's stand-in, which
+    /// speaks as Grok Build does. Its settings are Claude Code's place in the
+    /// test's folder, where the person turned asking about folders off.
+    fn stand_in(table: &mut toml::Table) {
+        let grok: toml::Table = weft_core::harness::fixture::text("grok").parse().unwrap();
+        let mut how = grok["headless"].as_table().unwrap().clone();
+        how.insert("command".into(), toml::Value::Array(Vec::new()));
+        table.insert("headless".into(), toml::Value::Table(how));
+        let settings = "env = \"CLAUDE_CONFIG_DIR\"\ndefault = \".claude\"\n";
+        table.insert("config".into(), toml::Value::Table(settings.parse().unwrap()));
+        let trust = "file = \"trusted.toml\"\nfolders = \"folders\"\nyes = { trusted = true }\n\
+                     covers = \"repository\"\noff = { file = \"stand-in.toml\", key = \"asks\", is = false }\n";
+        table.insert("trust".into(), toml::Value::Table(trust.parse().unwrap()));
     }
 
-    /// The harness a pane of the test's project runs, by Weft's pane map.
-    fn harness_of(dir: &Path, pane: u32) -> Option<String> {
-        let map = std::fs::read_to_string(dir.join("proj/.fab7/weft/panes.json")).ok()?;
-        let map: serde_json::Value = serde_json::from_str(&map).ok()?;
-        let mine = map["panes"].as_array()?.iter().find(|p| p["pane"] == pane)?;
-        Some(mine["harness"].as_str()?.to_string())
+    /// An agent asks its person whether it may run this, as ACP asks.
+    fn permission(title: &str) -> serde_json::Value {
+        serde_json::json!({"jsonrpc": "2.0", "id": "q1", "method": "session/request_permission",
+            "params": {"sessionId": "@SID@", "toolCall": {"title": title, "rawInput": {}},
+            "options": [{"optionId": "y", "kind": "allow_once"}]}})
+    }
+
+    /// An update of the agent's session, as it says it.
+    fn say(update: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": "@SID@", "update": update}})
+    }
+
+    /// A turn the agent began itself is over, as Grok Build says it.
+    fn own_turn_over() -> serde_json::Value {
+        serde_json::json!({"jsonrpc": "2.0", "method": "_x.ai/session_notification",
+            "params": {"sessionId": "@SID@", "update": {"sessionUpdate": "turn_completed",
+            "stop_reason": "end_turn"}}})
+    }
+
+    /// Words an agent says, as an update of its session.
+    fn words(text: &str) -> serde_json::Value {
+        serde_json::json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text}})
+    }
+
+    /// The last reply of a Claude Code transcript.
+    fn last_reply(file: &str) -> String {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        let last = text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .next_back();
+        let said =
+            last.and_then(|v| v["message"]["content"][0]["text"].as_str().map(str::to_string));
+        said.unwrap_or_default()
     }
 
     impl Daemon {
@@ -5610,10 +5658,7 @@ mod tests {
         /// `scripted` are the harnesses whose program is the test's script,
         /// each in a terminal and ready once started.
         fn with_programs(team_md: &str, installed: &[&str], scripted: &[&str]) -> Self {
-            Self::with_files(team_md, installed, scripted, |_, table| {
-                table.remove("headless");
-                no_dialog(table);
-            })
+            Self::with_files(team_md, installed, scripted, |_, table| stand_in(table))
         }
 
         /// The same, each harness's file changed first.
@@ -5647,15 +5692,9 @@ mod tests {
                 assert!(ok.unwrap().success(), "git {args:?}");
             }
             let script = dir.path().join("agent.sh");
-            let at = dir.path().display();
-            let body = format!(
-                "#!/bin/sh\npwd > '{at}/cwd-'\"$WEFT_PANE\"\n\
-                 printf '%s' \"$*\" > '{at}/args-'\"$WEFT_PANE\"\n\
-                 echo $$ > '{at}/pid-'\"$WEFT_PANE\"\n\
-                 printf '%s' \"$WEFT_PANE_TOKEN\" > '{at}/token-'\"$WEFT_PANE\"\n\
-                 printf 'ready\\n'\nexec tee -a '{at}/typed-'\"$WEFT_PANE\" > /dev/null\n"
-            );
-            std::fs::write(&script, body).unwrap();
+            std::fs::write(&script, AGENT).unwrap();
+            std::fs::create_dir_all(dir.path().join("claude")).unwrap();
+            std::fs::write(dir.path().join("claude/stand-in.toml"), "asks = false\n").unwrap();
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
             let (sock, cfg) = (weft_dir.join("weft.sock"), weft_dir.join("config.toml"));
@@ -5693,18 +5732,13 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
             let stream = UnixStream::connect(&sock).unwrap();
-            // A loaded machine answers late, not never.
-            stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-            let says_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-            say_ready(dir.path().to_path_buf(), sock.clone(), says_ready.clone());
             let mut d = Daemon {
                 dir,
-                codex,
+                _codex: codex,
                 root,
-                reader: Lines::new(stream.try_clone().unwrap()),
+                reader: Answers::new(stream.try_clone().unwrap(), an_answer),
                 writer: stream,
                 next: 1,
-                says_ready,
             };
             d.call(Call::Hello { client: "test".into(), protocol: PROTOCOL }).unwrap();
             d
@@ -5728,16 +5762,13 @@ mod tests {
             }
         }
 
-        /// Wait until `holds`, reading the events that come meanwhile, as a
-        /// window does: a client that stops reading is let go.
+        /// Wait until `holds`.
         fn wait_for(&mut self, what: &str, holds: impl Fn(&Daemon) -> bool) {
             let deadline = Instant::now() + Duration::from_secs(40);
-            self.writer.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
             while !holds(self) {
                 assert!(Instant::now() < deadline, "{what}: {}", self.state());
-                while let Ok(Some(_)) = self.reader.next() {}
+                std::thread::sleep(Duration::from_millis(20));
             }
-            self.writer.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         }
 
         fn verb(&mut self, verb: WeaveVerb) -> Result<serde_json::Value, String> {
@@ -5758,9 +5789,88 @@ mod tests {
             read_when(&self.dir.path().join(format!("token-{pane}")), |t| !t.is_empty())
         }
 
-        /// What the pane's script was typed, once it holds `done`.
+        /// What the pane's agent was handed, once it holds `done`.
         fn typed(&self, pane: u32, done: &str) -> String {
             read_when(&self.dir.path().join(format!("typed-{pane}")), |t| t.contains(done))
+        }
+
+        /// The pane's agent ends its turn, as its harness says it: with
+        /// `said` its last words, or failed, `said` why.
+        fn ends_turn(&self, pane: u32, said: &str, outcome: Option<&str>) {
+            if outcome == Some("failed") {
+                let why = if said.is_empty() { "overloaded" } else { said };
+                let error = serde_json::json!({"code": -1, "message": why});
+                return self.ends_with(
+                    pane,
+                    format!("{{\"jsonrpc\":\"2.0\",\"id\":@ID@,\"error\":{error}}}\n"),
+                );
+            }
+            let words: Vec<_> =
+                Some(said).filter(|s| !s.is_empty()).map(words).into_iter().collect();
+            self.says_then_ends(pane, &words);
+        }
+
+        /// The pane's agent says these updates in its open turn, then ends it
+        /// well.
+        fn says_then_ends(&self, pane: u32, updates: &[serde_json::Value]) {
+            let mut lines = String::new();
+            for update in updates {
+                lines += &format!("{}\n", say(update.clone()));
+            }
+            self.ends_with(pane, format!("{lines}{END}\n"));
+        }
+
+        /// What the pane's agent says once its turn is open, `@ID@` the turn's
+        /// request.
+        /// Where its turn is open, it returns once Weft has heard it end.
+        fn ends_with(&self, pane: u32, lines: String) {
+            let at = |name: &str| self.dir.path().join(format!("{name}-{pane}"));
+            let open = std::fs::read_to_string(at("turn")).is_ok_and(|t| !t.trim().is_empty());
+            let handed = self.handed(pane);
+            std::fs::write(at("end.part"), lines).unwrap();
+            std::fs::rename(at("end.part"), at("end")).unwrap();
+            if !open {
+                return;
+            }
+            until("its turn ends", || !at("end").exists());
+            until("Weft hears it", || {
+                self.session_of(pane)["turn"] != true || self.handed(pane) > handed
+            });
+        }
+
+        /// The pane's agent says these lines at once, `@SID@` its session.
+        fn says(&self, pane: u32, lines: &[serde_json::Value]) {
+            let at = |name: &str| self.dir.path().join(format!("{name}-{pane}"));
+            let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+            std::fs::write(at("say.part"), text).unwrap();
+            std::fs::rename(at("say.part"), at("say")).unwrap();
+            until("it says them", || !at("say").exists());
+        }
+
+        /// Whether the pane's agent began a session of its own, none loaded.
+        fn new_session(&self, pane: u32) -> bool {
+            let at = |name: &str| self.dir.path().join(format!("{name}-{pane}"));
+            let sid = std::fs::read_to_string(at("sid")).unwrap_or_default();
+            sid.trim() == format!("agent-{pane}") && !at("log").exists()
+        }
+
+        /// How many prompts the pane's agent was handed.
+        fn handed(&self, pane: u32) -> usize {
+            let file = self.dir.path().join(format!("prompts-{pane}"));
+            std::fs::read_to_string(file).unwrap_or_default().lines().count()
+        }
+
+        /// The session of the agent in this pane, as a window that opens is
+        /// told it: null where none runs.
+        fn session_of(&self, pane: u32) -> serde_json::Value {
+            let opened = self.watcher().opened;
+            let sessions = opened["sessions"].as_array().cloned().unwrap_or_default();
+            sessions.into_iter().find(|s| s["pane"] == pane).unwrap_or_default()
+        }
+
+        /// Whether an agent runs in this pane.
+        fn runs(&self, pane: u32) -> bool {
+            !self.session_of(pane).is_null()
         }
 
         /// A Claude Code transcript whose last reply is `said`.
@@ -5883,7 +5993,26 @@ mod tests {
                 .unwrap_or_default()
         }
 
-        fn signal(&mut self, sent: weft_core::signal::Sent) {
+        /// A hook. Its harness's own stream gives an agent's turn: a hook of a
+        /// pane's own turn is what the stand-in says, and only the rest of
+        /// it is sent.
+        fn signal(&mut self, mut sent: weft_core::signal::Sent) {
+            if let (Some(pane), None) = (sent.pane, &sent.child) {
+                match sent.state.take().as_deref() {
+                    Some("turn_ended") => {
+                        // What its hooks said before its turn ended is heard first.
+                        let _ = self.call(Call::ConfigGet);
+                        let kept = sent.transcript.as_deref().map(last_reply);
+                        let said = sent.said.clone().or(kept).unwrap_or_default();
+                        self.ends_turn(pane, &said, sent.outcome.as_deref());
+                    }
+                    Some(other) => sent.state = Some(other.into()),
+                    None => {}
+                }
+                if sent.forward.as_deref() == Some("prompt") {
+                    return;
+                }
+            }
             let line = Line::Event(Event::Signal(Box::new(sent))).encode();
             weft_proto::send(&mut self.writer, &line).unwrap();
         }
@@ -5903,37 +6032,12 @@ mod tests {
             other.canonicalize().unwrap()
         }
 
-        /// Codex's server, as its harness file says where and how it speaks:
-        /// it answers the hello, then says each message sent here.
-        fn codex_stream(&self) -> std::sync::mpsc::Sender<serde_json::Value> {
-            let dir = self.codex.path().join("app-server-control");
-            std::fs::create_dir_all(&dir).unwrap();
-            let server =
-                std::os::unix::net::UnixListener::bind(dir.join("app-server-control.sock"))
-                    .unwrap();
-            let (tx, rx) = std::sync::mpsc::channel::<serde_json::Value>();
-            std::thread::spawn(move || {
-                let (stream, _) = server.accept().unwrap();
-                let mut ws = tungstenite::accept(stream).unwrap();
-                let hello: serde_json::Value =
-                    serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
-                let answer = serde_json::json!({"id": hello["id"], "result": {}});
-                ws.send(tungstenite::Message::text(answer.to_string())).unwrap();
-                let _initialized = ws.read();
-                for said in rx {
-                    ws.send(tungstenite::Message::text(said.to_string())).unwrap();
-                }
-            });
-            tx
-        }
-
         /// A client of its own that opened the project, as a window does.
         fn watcher(&self) -> Watcher {
             let stream = UnixStream::connect(self.dir.path().join("weft/weft.sock")).unwrap();
-            stream.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
             let mut w = Watcher {
-                reader: Lines::new(stream.try_clone().unwrap()),
-                writer: stream,
+                reader: Answers::new(stream.try_clone().unwrap(), |_| true),
+                writer: Closing(stream),
                 next: 1,
                 opened: serde_json::Value::Null,
             };
@@ -5969,10 +6073,48 @@ mod tests {
         }
     }
 
+    /// What Weft sends a client, read as it comes, as a window reads what it
+    /// is sent: a client that stops reading is let go. `keep` says which
+    /// lines the test reads.
+    struct Answers(std::sync::mpsc::Receiver<Line>);
+
+    impl Answers {
+        fn new(stream: UnixStream, keep: fn(&Line) -> bool) -> Self {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut lines = Lines::new(stream);
+                while let Ok(Some(line)) = lines.next() {
+                    if keep(&line) && tx.send(line).is_err() {
+                        return;
+                    }
+                }
+            });
+            Answers(rx)
+        }
+
+        /// The next line; a loaded machine answers late, not never.
+        fn next(&mut self) -> std::io::Result<Option<Line>> {
+            self.within(Duration::from_secs(30))
+        }
+
+        fn within(&mut self, wait: Duration) -> std::io::Result<Option<Line>> {
+            use std::sync::mpsc::RecvTimeoutError;
+            match self.0.recv_timeout(wait) {
+                Ok(line) => Ok(Some(line)),
+                Err(RecvTimeoutError::Timeout) => Err(std::io::ErrorKind::TimedOut.into()),
+                Err(RecvTimeoutError::Disconnected) => Ok(None),
+            }
+        }
+    }
+
+    fn an_answer(line: &Line) -> bool {
+        matches!(line, Line::Result { .. } | Line::Error { .. })
+    }
+
     /// A client watching the project: what it was told of its weaves.
     struct Watcher {
-        reader: Lines<UnixStream>,
-        writer: UnixStream,
+        reader: Answers,
+        writer: Closing,
         next: u64,
         opened: serde_json::Value,
     }
@@ -5981,10 +6123,11 @@ mod tests {
         fn call(&mut self, call: Call) -> serde_json::Value {
             let id = self.next;
             self.next += 1;
-            weft_proto::send(&mut self.writer, &Line::Call { id, call }.encode()).unwrap();
+            weft_proto::send(&mut self.writer.0, &Line::Call { id, call }.encode()).unwrap();
             let deadline = Instant::now() + Duration::from_secs(30);
             while Instant::now() < deadline {
-                if let Ok(Some(Line::Result { id: got, result })) = self.reader.next()
+                if let Ok(Some(Line::Result { id: got, result })) =
+                    self.reader.within(Duration::from_millis(200))
                     && got == id
                 {
                     return result;
@@ -6010,7 +6153,8 @@ mod tests {
         ) -> serde_json::Value {
             let deadline = Instant::now() + Duration::from_secs(40);
             while Instant::now() < deadline {
-                if let Ok(Some(Line::Event(Event::Weave { state }))) = self.reader.next()
+                if let Ok(Some(Line::Event(Event::Weave { state }))) =
+                    self.reader.within(Duration::from_millis(200))
                     && state["weave"] == weave
                     && holds(&state)
                 {
@@ -6018,6 +6162,16 @@ mod tests {
                 }
             }
             panic!("never told {what}");
+        }
+    }
+
+    /// A client's end of its connection, closed with it, so that what reads
+    /// it stops too.
+    struct Closing(UnixStream);
+
+    impl Drop for Closing {
+        fn drop(&mut self) {
+            let _ = self.0.shutdown(std::net::Shutdown::Both);
         }
     }
 
@@ -6065,65 +6219,18 @@ mod tests {
             build: None,
         };
         let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
-        let open = w.told("the item", |v| item_in(v, &step)["state"] == "open");
-        let pane = item_in(&open, &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
-        assert_eq!(agent(&open, "helper")["state"], "working", "a step at work");
-        let prompt = d.prompt_of(&step);
-        d.typed(pane, "Reply OK.");
-        d.signal(weft_core::signal::Sent {
-            forward: Some("prompt".into()),
-            prompt: Some(prompt.trim_end().into()),
-            ..d.hook(pane, "helper-1", "working")
-        });
+        // Its harness names the prompt it took: the item is at work.
         let working = w.told("the item at work", |v| item_in(v, &step)["state"] == "working");
+        assert_eq!(agent(&working, "helper")["state"], "working", "a step at work");
         assert_eq!(item_in(&working, &step)["steps"][0]["state"], "delivered");
+        let pane = item_in(&working, &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(pane, "Reply OK.");
         assert_eq!(agent(&working, "helper")["panes"], serde_json::json!([pane]));
         assert_eq!(item_in(&working, &step)["steps"][0]["mark"], "working", "its pane stands");
 
         d.stop_now();
         let stopped = w.told("it stopped", |v| v["running"] == false);
         assert_eq!(agent(&stopped, "lead")["state"], "stopped");
-    }
-
-    #[test]
-    fn a_step_typed_into_a_dialog_of_its_agent_is_never_typed_again() {
-        let mut d = Daemon::start();
-        let lead = d.start_demo();
-        d.typed(lead, "then wait for what wakes you.");
-        // The agents started from now on first show a dialog of their own,
-        // which takes every line typed until the person answers `trust`.
-        let at = d.dir.path().display().to_string();
-        let script = d.dir.path().join("agent.sh");
-        let body = format!(
-            "#!/bin/sh\nprintf '%s' \"$WEFT_PANE_TOKEN\" > '{at}/token-'\"$WEFT_PANE\"\n\
-             stty -echo; printf 'Review hooks? Type trust\\n'\n\
-             while read l; do [ \"$l\" = trust ] && break; printf '%s\\n' \"$l\" >> '{at}/dialog-'\"$WEFT_PANE\"; done\n\
-             stty echo; printf 'ready\\n'\nexec tee -a '{at}/typed-'\"$WEFT_PANE\" > /dev/null\n"
-        );
-        std::fs::write(&script, body).unwrap();
-        let verb = WeaveVerb::Ask {
-            agent: "helper".into(),
-            from: None,
-            after: None,
-            text: "Reply OK.".into(),
-            build: None,
-        };
-        let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
-        let pane = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
-        let swallowed =
-            read_when(&d.dir.path().join(format!("dialog-{pane}")), |t| t.contains("Reply OK."));
-        assert!(swallowed.contains("Reply OK."), "{swallowed}");
-
-        // The person answers the dialog and the agent is ready at its input,
-        // the prompt nowhere on it: sending again is theirs.
-        let path = d.root.display().to_string();
-        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
-        d.call(Call::Input { pane, bytes: b"trust\r".to_vec() }).unwrap();
-        d.signal(d.hook(pane, "helper-1", "ready"));
-        std::thread::sleep(Duration::from_secs(25));
-        let typed = std::fs::read_to_string(d.dir.path().join(format!("typed-{pane}")));
-        assert!(!typed.unwrap_or_default().contains("Reply OK."), "typed again");
-        assert_eq!(item_in(&d.state(), &step)["steps"][0]["state"], "sending");
     }
 
     #[test]
@@ -6315,19 +6422,14 @@ mod tests {
         assert_eq!(d.save("agents/helper.md", &terse, Some(&agent)).unwrap()["saved"], true);
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(d.state()["lead"]["pane"], lead, "a working lead is not replaced");
-        let open = |d: &Daemon, pane: u32| {
-            let panes = std::fs::read_to_string(d.root.join(".fab7/weft/panes.json")).unwrap();
-            let panes: serde_json::Value = serde_json::from_str(&panes).unwrap();
-            panes["panes"].as_array().unwrap().iter().any(|p| p["pane"] == pane)
-        };
-        assert!(open(&d, helper), "a working agent finishes its step");
+        assert!(d.runs(helper), "a working agent finishes its step");
 
         let ended = weft_core::signal::Sent {
             transcript: Some(d.transcript("helper-0", "First done.")),
             ..d.hook(helper, "helper-0", "turn_ended")
         };
         d.signal(ended);
-        until("its pane closes after its step", || !open(&d, helper));
+        d.wait_for("its pane closes after its step", |d| !d.runs(helper));
 
         d.signal(d.hook(lead, "lead-1", "turn_ended"));
         until("the lead is replaced at its idle", || d.state()["lead"]["pane"] != lead);
@@ -6335,7 +6437,7 @@ mod tests {
         let told = d.typed(new, "then wait for what wakes you.");
         assert!(told.contains("reply OK twice."), "its playbook as saved: {told}");
         assert!(told.contains("The team was changed"), "and the team's state: {told}");
-        until("the old lead's pane closes", || !open(&d, lead));
+        d.wait_for("the old lead's pane closes", |d| !d.runs(lead));
         let received = weft_core::signal::Sent {
             forward: Some("prompt".into()),
             prompt: Some(told.trim().into()),
@@ -6349,9 +6451,7 @@ mod tests {
         let second = item_in(&d.state(), &next)["steps"][0]["pane"].as_u64().unwrap() as u32;
         assert_ne!(second, helper);
         assert!(d.typed(second, "Answer in one short word.").contains("Second."));
-        let args = std::fs::read_to_string(d.dir.path().join(format!("args-{second}")));
-        let args = args.unwrap_or_default();
-        assert!(!args.contains("--resume"), "a new pane, not the old session: {args}");
+        assert!(d.new_session(second), "a new pane, not the old session");
     }
 
     #[test]
@@ -6375,22 +6475,17 @@ mod tests {
         };
         d.signal(ended);
         until("reported", || d.mail_states().len() == 1);
-        let open = |d: &Daemon, pane: u32| {
-            let panes = std::fs::read_to_string(d.root.join(".fab7/weft/panes.json")).unwrap();
-            let panes: serde_json::Value = serde_json::from_str(&panes).unwrap();
-            panes["panes"].as_array().unwrap().iter().any(|p| p["pane"] == pane)
-        };
         let w = d.watcher();
         let lead_md = file(&w.opened["weaves"][0], "agents/lead.md")["hash"].clone();
         let lead_words = LEAD_MD.replace("Say when it is done.", "Say when it is done, briefly.");
         assert_eq!(d.save("agents/lead.md", &lead_words, Some(&lead_md)).unwrap()["saved"], true);
         std::thread::sleep(Duration::from_millis(500));
-        assert!(open(&d, helper), "the helper's prompt did not change");
+        assert!(d.runs(helper), "the helper's prompt did not change");
 
         let agent = file(&w.opened["weaves"][0], "agents/helper.md")["hash"].clone();
         let terse = HELPER_MD.replace("Answer in one word.", "Answer in one short word.");
         assert_eq!(d.save("agents/helper.md", &terse, Some(&agent)).unwrap()["saved"], true);
-        until("an idle pane under the old prompt closes at once", || !open(&d, helper));
+        d.wait_for("an idle pane under the old prompt closes at once", |d| !d.runs(helper));
     }
 
     #[test]
@@ -6481,7 +6576,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lead_starts_and_is_typed_its_playbook_once_with_a_receipt() {
+    fn the_lead_starts_and_is_handed_its_playbook_once_with_a_receipt() {
         let mut d = Daemon::start();
         let lead = d.start_demo();
         let typed = d.typed(lead, "then wait for what wakes you.");
@@ -6521,24 +6616,9 @@ mod tests {
         ] {
             assert!(!typed.contains(rule), "the playbook's, not Weft's: {rule}: {typed}");
         }
-        assert_eq!(
-            (&d.state()["lead"]["pane"], &d.state()["lead"]["received"]),
-            (&lead.into(), &false.into())
-        );
-
-        // The lead's prompt hook reports the playbook: its receipt.
-        let token = d.token(lead);
-        d.signal(weft_core::signal::Sent {
-            pane: Some(lead),
-            token: Some(token),
-            harness: "claude-code".into(),
-            session: "lead-1".into(),
-            state: Some("working".into()),
-            forward: Some("prompt".into()),
-            prompt: Some(typed.trim().to_string()),
-            ..Default::default()
-        });
+        // Its harness names the playbook it took: its receipt.
         until("the receipt is kept", || d.state()["lead"]["received"] == true);
+        assert_eq!(d.state()["lead"]["pane"], lead);
 
         let folder = d.folder();
         let again = d.verb(WeaveVerb::Start { folder, name: "demo".into() });
@@ -6563,71 +6643,6 @@ mod tests {
         assert_eq!((&rows[1]["agent"], &rows[2]), (&"helper".into(), &serde_json::Value::Null));
     }
 
-    /// An agent Weft starts is typed into once its harness says it is
-    /// ready, not before: its screen holding still says nothing.
-    #[test]
-    fn a_new_agent_is_typed_into_once_its_harness_says_ready() {
-        let mut d = Daemon::start();
-        d.says_ready.store(false, std::sync::atomic::Ordering::SeqCst);
-        let lead = d.start_demo();
-        let token = d.token(lead);
-        std::thread::sleep(Duration::from_secs(3));
-        let typed = std::fs::read_to_string(d.dir.path().join(format!("typed-{lead}")));
-        assert_eq!(typed.unwrap_or_default(), "", "nothing typed while its harness is silent");
-        d.signal(weft_core::signal::Sent {
-            pane: Some(lead),
-            token: Some(token),
-            harness: "claude-code".into(),
-            session: "lead-1".into(),
-            state: Some("ready".into()),
-            ..Default::default()
-        });
-        assert!(
-            d.typed(lead, "then wait for what wakes you.").contains("weft weave"),
-            "typed once ready"
-        );
-    }
-
-    /// An agent app that asks its person (a dialog of its own, after it said
-    /// it is ready) is never typed into: the team's Needs you says so, and
-    /// the step goes once the person has answered it.
-    #[test]
-    fn a_step_waits_while_its_agent_app_asks_the_person_and_goes_once_answered() {
-        let mut d = Daemon::start();
-        let lead = d.start_demo();
-        d.typed(lead, "then wait for what wakes you.");
-        d.says_ready.store(false, std::sync::atomic::Ordering::SeqCst);
-        let verb = WeaveVerb::Ask {
-            agent: "helper".into(),
-            from: None,
-            after: None,
-            text: "Reply OK.".into(),
-            build: None,
-        };
-        let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
-        let pane = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
-        d.token(pane);
-        d.signal(d.hook(pane, "helper-1", "ready"));
-        d.signal(d.hook(pane, "helper-1", "waiting"));
-        let asks = |v: &serde_json::Value| {
-            v["cards"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|c| c["kind"] == "asks_you" && c["pane"] == pane && c["agent"] == "helper")
-        };
-        until("the person is asked", || asks(&d.state()));
-        std::thread::sleep(Duration::from_secs(3));
-        let typed = d.dir.path().join(format!("typed-{pane}"));
-        let held = std::fs::read_to_string(&typed).unwrap_or_default();
-        assert!(!held.contains("Reply OK."), "nothing typed into what asks the person: {held}");
-
-        d.signal(d.hook(pane, "helper-1", "ready"));
-        let sent = read_when(&typed, |t| t.contains("Reply OK."));
-        assert_eq!(sent.matches("Reply OK.").count(), 1, "{sent}");
-        until("answered", || !asks(&d.state()));
-    }
-
     /// A step its agent never took (no hook says it went to work) asks the
     /// person nothing: no harness said it waits for them. Nor is it typed
     /// again.
@@ -6650,84 +6665,6 @@ mod tests {
         assert_eq!(d.state()["cards"], serde_json::json!([]));
         let typed = std::fs::read_to_string(d.dir.path().join(format!("typed-{pane}"))).unwrap();
         assert_eq!(typed.matches("Reply OK.").count(), 1, "typed once: {typed}");
-    }
-
-    /// A step typed into an agent that exits before saying it got it is not
-    /// typed into the one started in its place: whether it arrived is the
-    /// person's to find.
-    #[test]
-    fn a_step_with_no_receipt_is_not_typed_again_after_its_agent_exits() {
-        let mut d = Daemon::start();
-        let lead = d.start_demo();
-        d.typed(lead, "then wait for what wakes you.");
-        let verb = WeaveVerb::Ask {
-            agent: "helper".into(),
-            from: None,
-            after: None,
-            text: "Reply OK.".into(),
-            build: None,
-        };
-        let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
-        let now = |d: &Daemon| item_in(&d.state(), &step)["steps"][0].clone();
-        let pane = now(&d)["pane"].as_u64().unwrap() as u32;
-        d.typed(pane, "Reply OK.");
-        std::thread::sleep(Duration::from_secs(1));
-        let pid = std::fs::read_to_string(d.dir.path().join(format!("pid-{pane}"))).unwrap();
-        // SAFETY: the test's own agent.
-        unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGKILL) };
-        until("another in its place", || now(&d)["pane"] != pane);
-        assert_eq!(now(&d)["state"], "unproven");
-        let new = now(&d)["pane"].as_u64().unwrap() as u32;
-        d.turn(new, "start-1");
-        std::thread::sleep(Duration::from_secs(3));
-        let typed = std::fs::read_to_string(d.dir.path().join(format!("typed-{new}")));
-        assert_eq!(typed.unwrap_or_default().matches("Reply OK.").count(), 0, "not again");
-    }
-
-    /// A step for an agent whose start says nothing of its input stays
-    /// unsent and says so, once an agent has had time to start. The person's
-    /// own turn in it is no report of the step, and lets it go.
-    #[test]
-    fn a_step_waits_unsent_for_an_agent_weft_cannot_tell_is_ready() {
-        let apps = ["claude-code", "grok"];
-        let mut d = Daemon::with_files(TEAM_MD, &apps, &apps, |name, table| {
-            table.remove("headless");
-            if name == "claude-code" {
-                no_dialog(table);
-            }
-        });
-        let helper = HELPER_MD.replace("harness: claude-code", "harness: grok");
-        std::fs::write(d.root.join(".fab7/weaves/demo/agents/helper.md"), helper).unwrap();
-        let lead = d.start_demo();
-        d.typed(lead, "then wait for what wakes you.");
-        let verb = WeaveVerb::Ask {
-            agent: "helper".into(),
-            from: None,
-            after: None,
-            text: "Reply OK.".into(),
-            build: None,
-        };
-        let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
-        let now = |d: &Daemon| item_in(&d.state(), &step)["steps"][0].clone();
-        let pane = now(&d)["pane"].as_u64().unwrap() as u32;
-        let turn = |d: &mut Daemon, state: &str| {
-            let hook = d.hook(pane, "helper-1", state);
-            d.signal(weft_core::signal::Sent { harness: "grok".into(), ..hook });
-        };
-        turn(&mut d, "ready");
-        d.wait_for("it says so", |d| now(d)["state"] == "not_sent");
-        let words = weft_core::words::word(weft_core::turns::UNKNOWN);
-        assert_eq!(now(&d)["cause"], words);
-        let typed = d.dir.path().join(format!("typed-{pane}"));
-        let typed = || std::fs::read_to_string(&typed).unwrap_or_default();
-        assert_eq!((typed(), &d.state()["cards"]), (String::new(), &serde_json::json!([])));
-
-        turn(&mut d, "working");
-        turn(&mut d, "turn_ended");
-        d.typed(pane, "Reply OK.");
-        assert_eq!(typed().matches("Reply OK.").count(), 1);
-        let sent = now(&d);
-        assert_eq!((&sent["state"], &sent["cause"]), (&"sending".into(), &serde_json::Value::Null));
     }
 
     /// A team's runs are its record: Stop keeps them, its page lists them
@@ -6973,8 +6910,9 @@ mod tests {
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
         // The lead and the helper ask their person: a card each.
         let helper = d.state()["items"][&open]["steps"][0]["pane"].as_u64().unwrap() as u32;
-        d.signal(d.hook(lead, "lead-1", "waiting"));
-        d.signal(d.hook(helper, "helper-1", "waiting"));
+        d.typed(helper, "Two.");
+        d.says(lead, &[permission("rm build")]);
+        d.says(helper, &[permission("rm build")]);
         d.wait_for("a card each", |d| cards(d).len() == 2);
         let first = cards(&d)[0]["id"].clone();
         let read = |d: &Daemon| cards(d).iter().map(|c| c["read"] == true).collect::<Vec<_>>();
@@ -7004,11 +6942,8 @@ mod tests {
         let folder = d.folder();
         d.stop_now();
         assert_eq!(d.state()["lead"], serde_json::Value::Null);
-        let panes = std::fs::read_to_string(d.root.join(".fab7/weft/panes.json")).unwrap();
-        let panes: serde_json::Value = serde_json::from_str(&panes).unwrap();
-        let open = |pane: u32| panes["panes"].as_array().unwrap().iter().any(|p| p["pane"] == pane);
-        assert!(!open(lead), "the lead: {panes}");
-        assert!(!open(agent), "its agent: {panes}");
+        assert!(!d.runs(lead), "the lead");
+        assert!(!d.runs(agent), "its agent");
         let again = d.verb(WeaveVerb::Stop { folder, name: "demo".into() });
         assert_eq!(again, Err("not_running".into()));
     }
@@ -7108,9 +7043,7 @@ mod tests {
         d.lead_verb(new, ask("Next.", Some(d.item_of(&step)))).unwrap();
         let pane = item_in(&d.state(), &step)["steps"][1]["pane"].as_u64().unwrap() as u32;
         d.typed(pane, "Next.");
-        let args = std::fs::read_to_string(d.dir.path().join(format!("args-{pane}")));
-        let args = args.unwrap_or_default();
-        assert!(!args.contains("--resume"), "a new session: {args}");
+        assert!(d.new_session(pane), "a new session");
     }
 
     #[test]
@@ -7160,8 +7093,9 @@ mod tests {
         let next = d.lead_verb(new, ask("Next.", Some(d.item_of(&step)))).unwrap();
         let next = next["step"].as_str().unwrap().to_string();
         let pane = item_in(&d.state(), &step)["steps"][1]["pane"].as_u64().unwrap() as u32;
-        let args = read_when(&d.dir.path().join(format!("args-{pane}")), |a| !a.is_empty());
-        assert!(args.contains("--resume helper-0"), "its session, resumed: {args}");
+        read_when(&d.dir.path().join(format!("log-{pane}")), |l| l.contains("loads"));
+        let sid = std::fs::read_to_string(d.dir.path().join(format!("sid-{pane}"))).unwrap();
+        assert_eq!(sid.trim(), format!("agent-{helper}"), "its session, resumed");
         assert!(!next.is_empty());
 
         // Each run's Stop tells its lead: two messages, two ids.
@@ -7192,7 +7126,7 @@ mod tests {
     }
 
     #[test]
-    fn the_leads_step_is_typed_word_for_word_into_a_new_agent_with_proof() {
+    fn the_leads_step_is_handed_word_for_word_to_a_new_agent_with_proof() {
         let mut d = Daemon::start();
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
@@ -7211,7 +7145,7 @@ mod tests {
         assert_eq!(asked["state"], "sent");
         assert_ne!(asked["item"], asked["step"], "an item is not its first step");
 
-        // The helper's new pane was typed the lead's words first, its title,
+        // The helper's new pane was handed the lead's words first, its title,
         // then the helper's own prompt and what it hands back: nothing else,
         // and no record is made.
         let item = item_in(&d.state(), &step).clone();
@@ -7222,25 +7156,14 @@ mod tests {
         let words = format!("Reply OK.\n\nAnswer in one word.\n\n{}\nHand back: OK", super::DECIDE);
         assert_eq!(prompt.trim(), words);
         assert_eq!(d.ledger(), Vec::<serde_json::Value>::new(), "no Ask is recorded");
-        assert_eq!(item_in(&d.state(), &step)["steps"][0]["state"], "sending");
+        assert_eq!(d.handed(helper), 1, "handed once");
 
-        // Its prompt hook reports the same words: it arrived.
-        let token = d.token(helper);
-        d.signal(weft_core::signal::Sent {
-            pane: Some(helper),
-            token: Some(token),
-            harness: "claude-code".into(),
-            session: "helper-1".into(),
-            state: Some("working".into()),
-            forward: Some("prompt".into()),
-            prompt: Some(prompt.trim_end().to_string()),
-            ..Default::default()
-        });
-        until("the step is proven", || {
+        // Its harness names the same words as the prompt it runs: it arrived.
+        d.wait_for("the step is proven", |d| {
             item_in(&d.state(), &step)["steps"][0]["state"] == "delivered"
         });
-        d.signal(d.hook(helper, "helper-1", "turn_ended"));
-        until("the proven step is reported", || {
+        d.ends_turn(helper, "OK", None);
+        d.wait_for("the proven step is reported", |d| {
             item_in(&d.state(), &step)["steps"][0]["state"] == "reported"
         });
     }
@@ -7311,11 +7234,11 @@ mod tests {
         });
     }
 
-    /// One open step per pane: a step typed into a pane whose step is open
+    /// One open step per pane: a step handed to a pane whose step is open
     /// supersedes it, its report answers both, and a superseded step holds
     /// no later step back. Each step says when it was sent and reported.
     #[test]
-    fn a_step_typed_into_a_busy_pane_supersedes_its_open_step() {
+    fn a_step_handed_to_a_busy_pane_supersedes_its_open_step() {
         let team_md =
             TEAM_MD.replace("starts_work: true\n", "starts_work: true\nsteps: [helper, checker]\n");
         let mut d = Daemon::with_weave(&team_md);
@@ -7337,7 +7260,6 @@ mod tests {
         let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "First.");
         d.lead_verb(lead, ask("helper", Some(&item), "Again.")).unwrap();
-        d.turn(helper, "helper-0");
         d.typed(helper, "Again.");
         let steps = item_in(&d.state(), &item)["steps"].clone();
         assert_eq!((&steps[0]["state"], &steps[1]["pane"]), (&"superseded".into(), &helper.into()));
@@ -7347,7 +7269,7 @@ mod tests {
         let held = d.lead_verb(lead, ask("checker", Some(&item), "Check.")).unwrap();
         assert_eq!(held["why"], "after");
         d.turn(helper, "helper-0");
-        until("the checker's step is sent", || {
+        d.wait_for("the checker's step is sent", |d| {
             item_in(&d.state(), &item)["steps"][2]["agent"] == "checker"
         });
         let reported = item_in(&d.state(), &item)["steps"][1].clone();
@@ -7506,17 +7428,10 @@ mod tests {
         assert!(batch.contains("First done."), "{batch}");
         assert!(batch.contains(&format!("(full: weft weave --step {})", steps[0])), "{batch}");
         assert_eq!(typed.matches("updates").count(), 1, "{typed}");
-        let states = d.mail_states();
-        assert_eq!(states.values().filter(|s| *s == "typed").count(), 2, "{states:?}");
 
-        // One receipt: the lead's pane reports the batch.
-        let sent = weft_core::signal::Sent {
-            forward: Some("prompt".into()),
-            prompt: Some(batch.trim().into()),
-            ..d.hook(lead, "lead-1", "working")
-        };
-        d.signal(sent);
-        until("both are received", || d.mail_states().values().all(|s| s == "received"));
+        // One receipt: the lead's harness names the batch it took.
+        d.wait_for("both are received", |d| d.mail_states().values().all(|s| s == "received"));
+        assert_eq!(d.handed(lead), 2, "its playbook, then one batch");
 
         // A step is reported once: the pane's session ending is no second report.
         let first = item_in(&d.state(), &steps[0])["steps"][0]["pane"].as_u64().unwrap() as u32;
@@ -7586,14 +7501,20 @@ mod tests {
         let queued = d.lead_verb(lead, ask("Second.")).unwrap();
         assert_eq!((&queued["state"], &queued["why"]), (&"queued".into(), &"held".into()));
 
-        // The agent's next turn ends well: the team goes on, and the failed
-        // step is typed again, once.
-        d.signal(d.hook(helper, "helper-0", "turn_ended"));
-        until("the team goes on", || d.state()["held"] == false);
+        // The agent's next turn, the person's, ends well: the team goes on,
+        // and the failed step is sent again, once.
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        let go_on = weft_proto::SessionVerb::Prompt { text: "Sign in again.".into() };
+        d.call(Call::Session { pane: helper, verb: go_on }).unwrap();
+        d.typed(helper, "Sign in again.");
+        d.ends_turn(helper, "Signed in.", None);
+        d.wait_for("the team goes on", |d| d.state()["held"] == false);
         let typed = read_when(&d.dir.path().join(format!("typed-{helper}")), |t| {
             t.matches("First.").count() >= 2
         });
-        assert_eq!(typed.matches("First.").count(), 2, "{typed}");
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(d.typed(helper, "First.").matches("First.").count(), 2, "{typed}");
         assert!(d.state()["cards"].as_array().unwrap().iter().all(|c| c["kind"] != "failed"));
     }
 
@@ -7655,10 +7576,10 @@ mod tests {
         assert!(failed[0].as_i64() <= sent.as_i64(), "sent again after the first: {step}");
     }
 
-    /// The transcript lags a turn's end: the report is the final text the
-    /// hook carries, not the transcript's newest reply.
+    /// What an agent says before its last tool is no report: the report is
+    /// the text that ends its turn.
     #[test]
-    fn a_step_s_report_is_the_final_text_its_turn_s_end_carries() {
+    fn a_step_s_report_is_the_final_text_of_its_turn() {
         let mut d = Daemon::start();
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
@@ -7672,13 +7593,11 @@ mod tests {
         let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
         let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "First.");
-        let transcript = d.transcript("helper-0", "Next I'll run the tests.");
-        d.signal(weft_core::signal::Sent {
-            transcript: Some(transcript),
-            said: Some("All done: the tests pass.".into()),
-            ..d.hook(helper, "helper-0", "turn_ended")
-        });
-        until("the step is reported", || d.mail_states().len() == 1);
+        let tool = serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": "t",
+            "title": "cargo test"});
+        let said = [words("Next I'll run the tests."), tool, words("All done: the tests pass.")];
+        d.says_then_ends(helper, &said);
+        d.wait_for("the step is reported", |d| d.mail_states().len() == 1);
         let mail =
             std::fs::read_to_string(d.root.join(".fab7/weft/weave/demo/mail.jsonl")).unwrap();
         assert!(mail.contains("All done: the tests pass."), "{mail}");
@@ -7796,6 +7715,7 @@ mod tests {
         let step = sent["step"].as_str().unwrap().to_string();
         let helper = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "Reply OK, edited.");
+        until("its agent took it", || d.step_of(&step)["state"] == "delivered");
         assert_eq!(d.state()["staged"], serde_json::json!([]));
 
         let dropped = d.lead_verb(lead, ask("Never mind.")).unwrap()["staged"].clone();
@@ -9047,8 +8967,8 @@ mod tests {
         assert_eq!(agent(&view, "lead")["state"], "working", "the lead's turn goes on");
         d.signal(own(working));
         w.told("the helper works again", |v| agent(v, "helper")["state"] == "working");
-        let map = std::fs::read_to_string(d.root.join(".fab7/weft/panes.json")).unwrap_or_default();
-        assert!(!map.contains("helper-own"), "the lead's pane keeps its session: {map}");
+        let kept = &d.session_of(lead)["session"];
+        assert_eq!(kept, &format!("agent-{lead}"), "the lead's pane keeps its session");
         // Its end, by its id, with no agent named (as Antigravity's).
         d.signal(weft_core::signal::Sent {
             hook: "Stop".into(),
@@ -9061,12 +8981,12 @@ mod tests {
         until("reported", || item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
     }
 
-    /// Codex runs every session in its shared server, so no hook names a
-    /// pane, and a subagent's own hooks carry the lead's session: as Codex
-    /// sends them, its start binds the step, its own hooks move it by where
-    /// they ran, and its end reports it, the lead's pane untouched.
+    /// A Codex lead's subagent, its hooks as Codex sends them from the
+    /// lead's own server: its encrypted spawn proves nothing, its start binds
+    /// the step, its own hooks move it, and its end reports it, the lead's
+    /// session untouched.
     #[test]
-    fn a_codex_subagents_hooks_from_its_shared_server_follow_its_step() {
+    fn a_codex_subagents_hooks_follow_its_step_though_its_spawn_proves_nothing() {
         let mut d = Daemon::with_codex();
         let agents = d.root.join(".fab7/weaves/demo/agents");
         std::fs::write(agents.join("lead.md"), LEAD_MD.replace("claude-code", "codex")).unwrap();
@@ -9077,19 +8997,10 @@ mod tests {
         .unwrap();
         std::fs::create_dir_all(d.root.join(".codex/agents")).unwrap();
         std::fs::write(d.root.join(".codex/agents/helper.toml"), "name = \"helper\"\n").unwrap();
-        let stream = d.codex_stream();
-        d.says_ready.store(false, std::sync::atomic::Ordering::SeqCst);
         let lead = d.start_demo();
-        let (lead_id, child) = ("01a26aa8-3a3c-7a90", "01a26aaa-33d1-7262");
+        let (lead_id, child) = (format!("agent-{lead}"), "01a26aaa-33d1-7262");
         let cwd = d.root.display().to_string();
-        stream
-            .send(serde_json::json!({"method": "thread/started", "params": {"thread": {
-                "id": lead_id, "cwd": cwd, "ephemeral": false, "threadSource": "user",
-                "status": {"type": "idle"}}}}))
-            .unwrap();
         d.typed(lead, "then wait for what wakes you.");
-        let map = read_when(&d.root.join(".fab7/weft/panes.json"), |m| m.contains(lead_id));
-        assert!(map.contains(lead_id), "the lead's pane holds its session: {map}");
         let ask = WeaveVerb::Ask {
             agent: "helper".into(),
             from: None,
@@ -9098,22 +9009,22 @@ mod tests {
             build: None,
         };
         let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
-        // What `weft signal` sends for each hook under the shared server.
+        // What `weft signal` sends for each hook, in the lead's own process.
         let table: toml::Table = weft_core::harness::fixture::text("codex").parse().unwrap();
         let signal = serde_json::to_value(&table["signal"]).unwrap();
         let signal = weft_core::signal::Signal::of(&signal).unwrap();
         let base = serde_json::json!({"session_id": lead_id, "turn_id": "t1", "cwd": cwd,
             "model": "gpt", "permission_mode": "default"});
+        let token = d.token(lead);
         let hook = |name: &str, more: serde_json::Value| {
             let mut payload = base.clone();
             payload["hook_event_name"] = name.into();
             payload.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
             let mut sent = signal.sent("codex", name, &payload).expect(name);
-            sent.shared = true;
+            (sent.pane, sent.token) = (Some(lead), Some(token.clone()));
             sent
         };
         let mut w = d.watcher();
-        d.signal(hook("UserPromptSubmit", serde_json::json!({"prompt": "[weave demo] 1 updates"})));
         // OpenAI's models encrypt the spawn's message: it proves nothing.
         d.signal(hook(
             "PreToolUse",
@@ -9136,7 +9047,6 @@ mod tests {
             "tool_input": {"command": "ls"}, "tool_response": "a\nb"}),
         );
         assert_eq!(sent.forward.as_deref(), Some("native_child"));
-        assert_eq!((sent.pane, sent.workspace.as_deref()), (None, Some(cwd.as_str())));
         d.signal(sent);
         d.signal(own(
             "PermissionRequest",
@@ -9159,12 +9069,8 @@ mod tests {
             "agent_transcript_path": "/nowhere.jsonl", "stop_hook_active": false,
             "last_assistant_message": "README.md"}),
         ));
-        until("reported", || item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
-        let map = std::fs::read_to_string(d.root.join(".fab7/weft/panes.json")).unwrap();
-        assert!(
-            map.contains(lead_id) && !map.contains(child),
-            "the lead's pane keeps its session: {map}"
-        );
+        d.wait_for("reported", |d| item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
+        assert_eq!(d.session_of(lead)["session"], lead_id, "the lead keeps its session");
     }
 
     /// A subagent's own hooks in the shape each harness sends them: its
@@ -9327,7 +9233,7 @@ mod tests {
         d.typed(lead, "then wait for what wakes you.");
         let signal = serde_json::to_value(&table["signal"]).unwrap();
         let signal = weft_core::signal::Signal::of(&signal).unwrap();
-        let (lead_id, child) = ("01a26aa8-2042-7451", "01a26aaa-2f92-7200");
+        let (lead_id, child) = (&format!("agent-{lead}"), "01a26aaa-2f92-7200");
         let cwd = d.root.display().to_string();
         let token = d.token(lead);
         let hook = |name: &str, payload: serde_json::Value| {
@@ -9350,8 +9256,6 @@ mod tests {
             _ => "UserPromptSubmit",
         };
         d.signal(hook(first, lead_said));
-        let map = read_when(&d.root.join(".fab7/weft/panes.json"), |m| m.contains(lead_id));
-        assert!(map.contains(lead_id), "{harness}: the lead's pane holds its session: {map}");
         let ask = WeaveVerb::Ask {
             agent: "helper".into(),
             from: None,
@@ -9381,12 +9285,9 @@ mod tests {
         let ended = hook(end.0, end.1);
         assert_eq!(ended.forward.as_deref(), Some("native_report"), "{harness}");
         d.signal(ended);
-        until("reported", || item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
-        let map = std::fs::read_to_string(d.root.join(".fab7/weft/panes.json")).unwrap();
-        assert!(
-            map.contains(lead_id) && !map.contains(child),
-            "{harness}: the lead keeps its session: {map}"
-        );
+        d.wait_for("reported", |d| item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
+        let kept = &d.session_of(lead)["session"];
+        assert_eq!(kept, lead_id.as_str(), "{harness}: the lead keeps its session");
     }
 
     /// A lead that hands its subagent other words than the step's: the step
@@ -9466,8 +9367,8 @@ mod tests {
         native_hooks_with_the_pane_follow_the_step("antigravity");
     }
 
-    /// Each agent starts on the model and effort its file names, through its
-    /// harness's launch words: the lead, and an agent a step starts.
+    /// Each agent starts on the model and effort its file names, as its
+    /// harness's protocol picks them: the lead, and an agent a step starts.
     #[test]
     fn an_agent_starts_on_its_own_model_and_effort() {
         let mut d = Daemon::with_weave(TEAM_MD);
@@ -9481,10 +9382,19 @@ mod tests {
         std::fs::write(agents.join("lead.md"), on(LEAD_MD).replace("opus", "sonnet")).unwrap();
         std::fs::write(agents.join("helper.md"), on(HELPER_MD)).unwrap();
         let lead = d.start_demo();
-        let dir = d.dir.path().to_path_buf();
-        let args = |pane: u32| read_when(&dir.join(format!("args-{pane}")), |a| !a.is_empty());
-        assert!(args(lead).contains("--model sonnet --effort high"), "the lead: {}", args(lead));
         d.typed(lead, "then wait for what wakes you.");
+        let dir = d.dir.path().to_path_buf();
+        // What it picks, as its harness's protocol takes it: one call each.
+        let picks = |pane: u32| {
+            let calls = read_when(&dir.join(format!("calls-{pane}")), |c| c.contains(r#""e""#));
+            let picks = calls.lines().filter(|l| l.contains("session/set_config_option"));
+            picks
+                .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["params"].clone())
+                .map(|p| (p["configId"].as_str().unwrap().to_string(), p["value"].clone()))
+                .collect::<Vec<_>>()
+        };
+        let on = |model: &str| vec![("m".into(), model.into()), ("e".into(), "high".into())];
+        assert_eq!(picks(lead), on("sonnet"), "the lead");
         let ask = WeaveVerb::Ask {
             agent: "helper".into(),
             from: None,
@@ -9495,7 +9405,7 @@ mod tests {
         let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
         until("its pane", || item_in(&d.state(), &item)["steps"][0]["pane"].is_u64());
         let pane = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
-        assert!(args(pane).contains("--model opus --effort high"), "the helper: {}", args(pane));
+        assert_eq!(picks(pane), on("opus"), "the helper");
     }
 
     #[test]
@@ -9620,7 +9530,6 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        d.turn(pane, "helper-0");
         d.typed(pane, "Again.");
         let card = |d: &Daemon| {
             d.state()["cards"]
@@ -9630,13 +9539,30 @@ mod tests {
                 .find(|c| c["kind"] == "asks_you" && c["pane"] == pane)
                 .cloned()
         };
-        d.signal(d.hook(pane, "helper-0", "waiting"));
-        until("the person is asked", || card(&d).is_some());
+        d.says(pane, &[permission("rm build")]);
+        d.wait_for("the person is asked", |d| card(d).is_some());
         assert_eq!(card(&d).unwrap()["step"], again.as_str(), "its newest step");
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        let ask = d.session_of(pane)["asks"][0]["id"].as_u64().unwrap();
+        let yes = weft_proto::SessionVerb::Answer {
+            ask,
+            allow: true,
+            for_session: false,
+            picked: Vec::new(),
+        };
+        d.call(Call::Session { pane, verb: yes }).unwrap();
+        d.ends_turn(pane, "Done.", None);
+        d.wait_for("reported", |d| d.mail_states().len() == 1);
 
-        d.signal(d.hook(pane, "helper-0", "turn_ended"));
-        until("reported", || d.mail_states().len() == 1);
-        d.signal(d.hook(pane, "helper-0", "waiting"));
+        // The person's own turn in it asks them: no team card says so.
+        let own = weft_proto::SessionVerb::Prompt { text: "Clean up.".into() };
+        d.call(Call::Session { pane, verb: own }).unwrap();
+        d.typed(pane, "Clean up.");
+        d.says(pane, &[permission("rm build")]);
+        d.wait_for("it asks", |d| {
+            d.session_of(pane)["asks"].as_array().is_some_and(|a| !a.is_empty())
+        });
         std::thread::sleep(Duration::from_secs(3));
         assert_eq!(card(&d), None, "no open step: nothing asks you");
     }
@@ -9667,18 +9593,20 @@ mod tests {
         let item = d.lead_verb(lead, ask("helper")).unwrap()["item"].as_str().unwrap().to_string();
         let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "Ship it.");
-        let ended = |d: &Daemon, going: bool| weft_core::signal::Sent {
-            said: Some(format!("turn, going {going}")),
-            goal_going: Some(going),
-            ..d.hook(helper, "helper-0", "turn_ended")
+        // Its hooks say whether its goal goes on; its turns are its harness's.
+        let going = |d: &mut Daemon, going: bool| {
+            let hook = d.hook(helper, &format!("agent-{helper}"), "working");
+            d.signal(weft_core::signal::Sent { goal_going: Some(going), state: None, ..hook });
+            d.verb(WeaveVerb::Status { folder: d.folder(), name: "demo".into() }).unwrap();
         };
-        let goes_on = ended(&d, true);
-        d.signal(goes_on);
+        going(&mut d, true);
+        d.ends_turn(helper, "Shipped half.", None);
         std::thread::sleep(Duration::from_millis(800));
         assert!(d.mail_states().is_empty(), "the goal goes on: no report yet");
-        let over = ended(&d, false);
-        d.signal(over);
-        until("reported at the goal's end", || d.mail_states().len() == 1);
+        // The goal goes on in a turn nobody prompted, and ends there.
+        going(&mut d, false);
+        d.says(helper, &[say(words("Shipped.")), own_turn_over()]);
+        d.wait_for("reported at the goal's end", |d| d.mail_states().len() == 1);
     }
 
     #[test]
@@ -10018,24 +9946,19 @@ mod tests {
         assert!(!other.join(".fab7").exists(), "nothing recorded in the other repo");
     }
 
-    /// An agent whose turn its harness's own stream gives, started in another
-    /// repo: the session the stream says began there is its pane's, a hook
-    /// of the shared server proves its step at home, and the turn's end the
-    /// stream gives is a report to the lead.
+    /// An agent started in another repo: its harness's receipt proves its
+    /// step at home, and its turn's end is a report to the lead, nothing
+    /// recorded in the other repo.
     #[test]
-    fn a_streamed_agent_in_another_repo_is_proven_at_home_and_its_turns_end_is_a_report() {
+    fn an_agent_in_another_repo_is_proven_at_home_and_its_turns_end_is_a_report() {
         let mut d = Daemon::with_codex();
         let other = d.other_repo();
-        let stream = d.codex_stream();
         let helper_md = d.root.join(".fab7/weaves/demo/agents/helper.md");
         let helper =
             HELPER_MD.replace("harness: claude-code", "harness: codex\n  repos: [../other]");
         std::fs::write(&helper_md, helper).unwrap();
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
-        // Under a shared server no hook names its pane: its stream says it
-        // is ready.
-        d.says_ready.store(false, std::sync::atomic::Ordering::SeqCst);
         let verb = WeaveVerb::Ask {
             agent: "helper".into(),
             from: None,
@@ -10045,30 +9968,14 @@ mod tests {
         };
         let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
         let pane = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
-        stream
-            .send(serde_json::json!({"method": "thread/started", "params": {"thread": {
-                "id": "codex-1", "cwd": other, "ephemeral": false, "threadSource": "user",
-                "status": {"type": "idle"}}}}))
-            .unwrap();
-        let prompt = d.prompt_of(&step);
         d.typed(pane, "Repos: ../other");
-        d.signal(weft_core::signal::Sent {
-            harness: "codex".into(),
-            session: "codex-1".into(),
-            workspace: Some(other.display().to_string()),
-            shared: true,
-            forward: Some("prompt".into()),
-            prompt: Some(prompt.trim_end().into()),
-            ..Default::default()
+        let cwd = read_when(&d.dir.path().join(format!("cwd-{pane}")), |c| !c.is_empty());
+        assert_eq!(Path::new(cwd.trim()).canonicalize().unwrap(), other, "it runs there");
+        d.wait_for("proven at home", |d| {
+            item_in(&d.state(), &step)["steps"][0]["state"] == "delivered"
         });
-        until("proven at home", || item_in(&d.state(), &step)["steps"][0]["state"] == "delivered");
-        let status = |status: &str| {
-            serde_json::json!({"method": "thread/status/changed",
-                               "params": {"threadId": "codex-1", "status": {"type": status}}})
-        };
-        stream.send(status("active")).unwrap();
-        stream.send(status("idle")).unwrap();
-        until("its report", || d.mail_states().len() == 1);
+        d.ends_turn(pane, "Fixed.", None);
+        d.wait_for("its report", |d| d.mail_states().len() == 1);
         assert_eq!(item_in(&d.state(), &step)["steps"][0]["state"], "reported");
         assert!(!other.join(".fab7").exists(), "nothing recorded in the other repo");
     }
@@ -10180,7 +10087,10 @@ mod tests {
         assert_eq!(built["item"], item.as_str());
         assert_eq!(item_in(&d.state(), &item)["steps"][1]["pane"], pane, "the same pane");
         let typed = d.typed(pane, "Build plans/fix-601/plan.md.");
-        assert!(typed.contains("/plan Plan the fix."), "{typed}");
+        assert!(typed.starts_with("Plan the fix."), "{typed}");
+        let calls = std::fs::read_to_string(d.dir.path().join(format!("calls-{pane}")));
+        let mode = r#""method":"session/set_mode","params":{"modeId":"plan""#;
+        assert!(calls.unwrap().contains(mode), "its plan mode, then its words");
         assert!(typed.contains("/goal Build plans/fix-601/plan.md."), "{typed}");
         assert_eq!(d.state()["cards"], serde_json::json!([]));
 
@@ -10212,7 +10122,8 @@ mod tests {
     }
 
     #[test]
-    fn a_killed_agent_is_resumed_once_without_retyping_what_arrived_and_then_told_to_the_lead() {
+    fn a_killed_agent_is_resumed_once_without_sending_again_what_arrived_and_then_told_to_the_lead()
+    {
         let mut d = Daemon::start();
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
@@ -10227,31 +10138,29 @@ mod tests {
         let pane =
             |d: &Daemon| item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         let first = pane(&d);
-        let prompt = d.prompt_of(&step);
         d.typed(first, "Fix it.");
-        let sent = weft_core::signal::Sent {
-            forward: Some("prompt".into()),
-            prompt: Some(prompt.trim_end().into()),
-            ..d.hook(first, "helper-1", "working")
-        };
-        d.signal(sent);
-        until("delivered", || item_in(&d.state(), &step)["steps"][0]["state"] == "delivered");
+        d.wait_for("delivered", |d| item_in(&d.state(), &step)["steps"][0]["state"] == "delivered");
 
+        let pid = |d: &Daemon| std::fs::read_to_string(d.dir.path().join(format!("pid-{first}")));
+        let before = pid(&d).unwrap();
         kill(&d, first);
-        until("resumed in a new pane", || pane(&d) != first);
-        let second = pane(&d);
-        let args = read_when(&d.dir.path().join(format!("args-{second}")), |a| !a.is_empty());
-        assert!(args.contains("--resume helper-1"), "{args}");
+        let loads = d.dir.path().join(format!("log-{first}"));
+        read_when(&loads, |l| l.contains("loads"));
+        assert_eq!(pane(&d), first, "resumed in its pane");
+        let sid = std::fs::read_to_string(d.dir.path().join(format!("sid-{first}"))).unwrap();
+        assert_eq!(sid.trim(), format!("agent-{first}"), "on its session");
         std::thread::sleep(Duration::from_secs(2));
-        let retyped = std::fs::read_to_string(d.dir.path().join(format!("typed-{second}")))
-            .unwrap_or_default();
-        assert!(!retyped.contains("Fix it."), "a step that arrived is not typed again: {retyped}");
+        let typed = d.typed(first, "Fix it.");
+        assert_eq!(typed.matches("Fix it.").count(), 1, "a step that arrived is not sent again");
 
-        d.token(second);
-        kill(&d, second);
+        let again = pid(&d).unwrap();
+        assert_ne!(again, before);
+        kill(&d, first);
         let mail = d.root.join(".fab7/weft/weave/demo/mail.jsonl");
-        read_when(&mail, |t| t.contains(&format!("pane {second} exited again")));
-        assert_eq!(pane(&d), second, "not restarted twice");
+        read_when(&mail, |t| t.contains(&format!("pane {first} exited again")));
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(pid(&d).unwrap(), again, "not restarted twice");
+        assert_eq!(std::fs::read_to_string(&loads).unwrap().matches("loads").count(), 1);
         assert_eq!(d.state()["cards"], serde_json::json!([]), "the lead decides, not the person");
     }
 
@@ -10297,19 +10206,17 @@ mod tests {
     }
 
     /// A pane agent whose turn ends while a subagent of its own still runs
-    /// has not answered: its report is what it says once that one is done.
-    /// Each harness's hooks, as it sends them.
+    /// has not answered: its report is what it says once that one is done,
+    /// in a turn it begins itself. Each harness's subagent hooks, as it sends
+    /// them.
     fn a_report_waits_for_the_pane_agents_own_subagent(harness: &str) {
         let mut both = vec!["claude-code", harness];
         both.dedup();
         let mut d = Daemon::with_programs(TEAM_MD, &both, &both);
         let helper = HELPER_MD.replace("harness: claude-code", &format!("harness: {harness}"));
         std::fs::write(d.root.join(".fab7/weaves/demo/agents/helper.md"), helper).unwrap();
-        let shared = harness == "codex";
-        let stream = shared.then(|| d.codex_stream());
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
-        d.says_ready.store(!shared, std::sync::atomic::Ordering::SeqCst);
         let ask = WeaveVerb::Ask {
             agent: "helper".into(),
             from: None,
@@ -10318,87 +10225,37 @@ mod tests {
             build: None,
         };
         let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
-        until("its pane", || item_in(&d.state(), &item)["steps"][0]["pane"].is_u64());
+        d.wait_for("its pane", |d| item_in(&d.state(), &item)["steps"][0]["pane"].is_u64());
         let pane = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
-        let (id, child) = ("01a26aa8-2042-7451", "01a26aaa-2f92-7200");
+        let (id, child) = (&format!("agent-{pane}"), "01a26aaa-2f92-7200");
         let cwd = d.root.display().to_string();
-        if let Some(stream) = &stream {
-            let thread = serde_json::json!({"id": id, "cwd": cwd, "ephemeral": false,
-                "threadSource": "user", "status": {"type": "idle"}});
-            let started =
-                serde_json::json!({"method": "thread/started", "params": {"thread": thread}});
-            stream.send(started).unwrap();
-        }
         d.typed(pane, "Count the files.");
-        if shared {
-            let map = read_when(&d.root.join(".fab7/weft/panes.json"), |m| m.contains(id));
-            assert!(map.contains(id), "the agent's pane holds its session: {map}");
-        }
         let table: toml::Table = weft_core::harness::fixture::text(harness).parse().unwrap();
         let signal = serde_json::to_value(&table["signal"]).unwrap();
         let signal = weft_core::signal::Signal::of(&signal).unwrap();
-        let token = (!shared).then(|| d.token(pane));
+        let token = d.token(pane);
         let hook = |(name, payload): (&str, serde_json::Value)| {
             let mut sent = signal.sent(harness, name, &payload).expect(name);
             sent.said = sent.said.or_else(|| signal.said(name, &payload, &|_| None));
-            match shared {
-                true => sent.shared = true,
-                false => (sent.pane, sent.token) = (Some(pane), token.clone()),
-            }
+            (sent.pane, sent.token) = (Some(pane), Some(token.clone()));
             sent
         };
-        // The agent's own turn: its start by a prompt, and its end.
-        let turn = |said: &str| {
-            let p = match harness {
-                "antigravity" => serde_json::json!({"conversationId": id, "rootConversationId": id,
-                    "cwd": cwd, "workspacePaths": [cwd], "terminationReason": "NO_TOOL_CALL",
-                    "fullyIdle": false}),
-                _ => serde_json::json!({"session_id": id, "sessionId": id, "cwd": cwd,
-                    "reason": if harness == "grok" { "end_turn" } else { "answer" },
-                    "answer": said, "last_assistant_message": said}),
-            };
-            let (begins, ends) = match harness {
-                "antigravity" => ("PreInvocation", "Stop"),
-                "claude-code" => ("UserPromptSubmit", "TurnComplete"),
-                _ => ("UserPromptSubmit", "Stop"),
-            };
-            [(begins, p.clone()), (ends, p)]
-        };
-        // Codex's server says each turn in its stream, after the hook.
-        let turns = |status: &str| {
-            if let Some(stream) = &stream {
-                let params = serde_json::json!({"threadId": id, "status": {"type": status}});
-                let said = serde_json::json!({"method": "thread/status/changed", "params": params});
-                stream.send(said).unwrap();
-            }
-        };
         let [start, working, _, end] = subagent_payloads(harness, id, child, "Explore", &cwd);
-        let [begins, ends] = turn("Waiting for it to finish before answering.");
-        d.signal(hook(begins));
-        turns("active");
         d.signal(hook(start));
         d.signal(hook(working));
-        std::thread::sleep(Duration::from_millis(300));
-        d.signal(hook(ends));
-        turns("idle");
+        d.ends_turn(pane, "Waiting for it to finish before answering.", None);
         std::thread::sleep(Duration::from_millis(700));
         assert!(d.mail_states().is_empty(), "{harness}: no report while its subagent runs");
         d.signal(hook(end));
         std::thread::sleep(Duration::from_millis(700));
         assert!(d.mail_states().is_empty(), "{harness}: its subagent's end is not its report");
         // Its subagent's end wakes it: what it says now is its report.
-        let [begins, ends] = turn("There are 2 files.");
-        d.signal(hook(begins));
-        turns("active");
-        d.signal(hook(ends));
-        turns("idle");
-        until("its report", || item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
+        d.says(pane, &[say(words("There are 2 files.")), own_turn_over()]);
+        d.wait_for("its report", |d| item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
         let mail = d.root.join(".fab7/weft/weave/demo/mail.jsonl");
         let mail = std::fs::read_to_string(mail).unwrap();
         assert!(!mail.contains("Waiting for it"), "{harness}: {mail}");
-        // Where its turn's end carries no final text, its transcript has it.
-        let carries = matches!(harness, "claude-code" | "grok");
-        assert!(!carries || mail.contains("There are 2 files."), "{harness}: {mail}");
+        assert!(mail.contains("There are 2 files."), "{harness}: {mail}");
     }
 
     #[test]
@@ -10422,40 +10279,36 @@ mod tests {
     }
 
     /// An agent that stopped its own subagent waits for nothing: its turn's
-    /// end is its report. So is its session's end, whatever still ran.
+    /// end is its report.
     #[test]
-    fn a_stopped_subagent_or_an_ended_session_holds_no_report() {
+    fn a_stopped_subagent_holds_no_report() {
         let mut d = Daemon::start();
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
-        for last in ["turn_ended", "ended"] {
-            let ask = WeaveVerb::Ask {
-                agent: "helper".into(),
-                from: None,
-                after: None,
-                text: "Count.".into(),
-                build: None,
-            };
-            let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
-            until("its pane", || item_in(&d.state(), &item)["steps"][0]["pane"].is_u64());
-            let pane = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
-            d.typed(pane, "Count.");
-            let base = d.hook(pane, "helper-0", "working");
-            let own = |hook: &str, forward: Option<&str>| weft_core::signal::Sent {
-                hook: hook.into(),
-                state: None,
-                started: forward.is_none(),
-                forward: forward.map(str::to_string),
-                child: Some("a1".into()),
-                ..base.clone()
-            };
-            d.signal(own("SubagentStart", None));
-            if last == "turn_ended" {
-                d.signal(own("PostToolUse", Some("native_stop")));
-            }
-            d.signal(d.hook(pane, "helper-0", last));
-            until("reported", || item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
-        }
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Count.".into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+        d.wait_for("its pane", |d| item_in(&d.state(), &item)["steps"][0]["pane"].is_u64());
+        let pane = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(pane, "Count.");
+        let base = d.hook(pane, "helper-0", "working");
+        let own = |hook: &str, forward: Option<&str>| weft_core::signal::Sent {
+            hook: hook.into(),
+            state: None,
+            started: forward.is_none(),
+            forward: forward.map(str::to_string),
+            child: Some("a1".into()),
+            ..base.clone()
+        };
+        d.signal(own("SubagentStart", None));
+        d.signal(own("PostToolUse", Some("native_stop")));
+        d.ends_turn(pane, "2 files.", None);
+        d.wait_for("reported", |d| item_in(&d.state(), &item)["steps"][0]["state"] == "reported");
     }
 
     /// Past `silent_after`, a held report never waits unseen: its agent is
@@ -10484,6 +10337,8 @@ mod tests {
             until("its pane", || item_in(&d.state(), &item)["steps"][0]["pane"].is_u64());
             let pane = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
             d.typed(pane, "Count.");
+            let took = || item_in(&d.state(), &item)["steps"][0]["state"] == "delivered";
+            until("its agent took it", took);
             let base = d.hook(pane, name, "working");
             let own = |hook: &str, forward: Option<&str>| weft_core::signal::Sent {
                 hook: hook.into(),
@@ -10810,6 +10665,7 @@ mod tests {
         let mut d = coached(TEAM_MD);
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
+        d.ends_turn(lead, "Ready.", None);
         d.call(act("weave.coach", &"demo".into(), None)).unwrap();
         let coach = coach_pane(&mut d);
         d.wait_for("its round", |d| rounds(d, coach) == 1);
@@ -10852,6 +10708,7 @@ mod tests {
         std::fs::write(d.root.join(".git/info/exclude"), ".fab7/\n").unwrap();
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
+        d.ends_turn(lead, "Ready.", None);
         d.call(act("weave.coach", &"demo".into(), None)).unwrap();
         let coach = coach_pane(&mut d);
         d.wait_for("its round", |d| rounds(d, coach) == 1);
@@ -10976,6 +10833,7 @@ mod tests {
         let mut d = coached(TEAM_MD);
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
+        d.ends_turn(lead, "Ready.", None);
         d.call(act("weave.coach", &"demo".into(), None)).unwrap();
         let coach = coach_pane(&mut d);
         d.wait_for("its round", |d| rounds(d, coach) == 1);
@@ -11100,6 +10958,8 @@ mod tests {
         };
         let item = d.lead_verb(lead, ask("helper")).unwrap()["item"].as_str().unwrap().to_string();
         d.settles(&item);
+        d.wait_for("the lead has the report", |d| d.handed(lead) == 2);
+        d.ends_turn(lead, "Noted.", None);
         let ready = WeaveVerb::Ready {
             item: item.clone(),
             text: "Fixed.".into(),
@@ -11245,7 +11105,7 @@ mod tests {
         d.lead_verb(lead, more).unwrap();
         let later = Instant::now() + Duration::from_millis(1000);
         d.wait_for("a while", |_| Instant::now() > later);
-        assert_eq!(item_in(&d.state(), "ask_1")["state"], "open", "it goes on");
+        assert_eq!(item_in(&d.state(), "ask_1")["state"], "working", "it goes on");
         d.settles("ask_1");
         let ready = WeaveVerb::Ready {
             item: "ask_1".into(),
@@ -11651,10 +11511,7 @@ mod tests {
         let again = d.verb(WeaveVerb::Test { folder: d.folder(), name: "demo".into() }).unwrap();
         let second = again["lead"].as_u64().unwrap() as u32;
         assert_ne!(second, lead);
-        let panes = std::fs::read_to_string(d.root.join(".fab7/weft/panes.json")).unwrap();
-        let panes: serde_json::Value = serde_json::from_str(&panes).unwrap();
-        let open = |p: u32| panes["panes"].as_array().unwrap().iter().any(|x| x["pane"] == p);
-        assert!(!open(lead) && !open(helper), "the round before is closed: {panes}");
+        assert!(!d.runs(lead) && !d.runs(helper), "the round before is closed");
         let kept = &item_in(&d.state(), &item);
         assert_eq!(kept["state"], "done", "a test run is kept as any run is: {kept}");
         assert_eq!(kept["trial"], true, "kept as a test run, with no Eval to wait for");

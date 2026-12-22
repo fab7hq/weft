@@ -437,6 +437,8 @@ impl Agent {
             }
             Event::Ended(how) => {
                 self.turn = Some(false);
+                // A turn it starts by itself names no prompt: its words are its own.
+                self.goes_on = false;
                 self.refusing = false;
                 self.asks.clear();
                 // One that names each as it takes it may still do so.
@@ -902,6 +904,8 @@ impl Session {
             return self.tell_agent(at, pane);
         }
         self.projects[at].agents.retain(|a| a.pane != pane);
+        // A session making a team, closed: the team stays as written.
+        self.making_exited(at, pane);
         let closed = session::Session { pane, runs: session::Runs::Closed, ..Default::default() };
         let state = json!(closed);
         self.clients.broadcast(at, &Out::Session { state });
