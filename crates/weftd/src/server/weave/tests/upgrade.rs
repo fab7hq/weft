@@ -9,13 +9,14 @@ use weft_proto::{Call, WeaveVerb};
 
 use super::{COACH_MD, Daemon, TEAM_MD, act};
 
-/// The settled project an earlier build left, its teams and its ledger, in
-/// this daemon's own.
-fn left_by(build: &str, root: &Path) {
+/// A project an earlier build left, its teams and its ledger, in this
+/// daemon's own: `settled`, or `active` while a team was at work.
+fn left_by(build: &str, state: &str, root: &Path) {
     let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/baseline/state")
         .join(build)
-        .join("settled/state.tar.gz");
+        .join(state)
+        .join("state.tar.gz");
     let tar = std::process::Command::new("tar")
         .args(["--strip-components=1", "-xzf"])
         .args([archive.as_os_str(), "-C".as_ref(), root.as_os_str()])
@@ -43,7 +44,7 @@ fn work(state: &Value) -> Vec<(String, (Value, Vec<Value>))> {
 fn a_team_of_an_earlier_release_goes_on_as_it_was_and_starts_nothing() {
     for build in ["v0.8.5", "dev"] {
         let mut d = Daemon::with_weave(TEAM_MD);
-        left_by(build, &d.root);
+        left_by(build, "settled", &d.root);
         let team = d.root.join(".fab7/weaves/panes");
         let (team_md, kept) =
             (team.join("team.md"), d.root.join(".fab7/weft/weave/panes/state.json"));
@@ -97,5 +98,72 @@ fn a_team_of_an_earlier_release_goes_on_as_it_was_and_starts_nothing() {
         d.wait_for("a while", |_| Instant::now() > later);
         let coach = &state_of(&kept)["coach"];
         assert_eq!(coach["pane"], Value::Null, "{build}: a Seal starts no round: {coach}");
+    }
+}
+
+/// What `file` holds, or nothing.
+fn bytes(file: &Path) -> Vec<u8> {
+    std::fs::read(file).unwrap_or_default()
+}
+
+/// Left while a team was at work, with its helper's report waiting in the
+/// lead's mail: opened, nothing starts and nothing is recorded. The post-release native
+/// step keeps its subagent. Started by the person, the new lead is told the
+/// waiting report once, after its first turn.
+#[test]
+fn a_team_left_at_work_starts_nothing_and_its_waiting_report_is_told_once() {
+    for build in ["v0.8.5", "dev"] {
+        let mut d = Daemon::with_weave(TEAM_MD);
+        left_by(build, "active", &d.root);
+        let kept = d.root.join(".fab7/weft/weave");
+        let ledger = d.root.join(".fab7/rf/ledger.jsonl");
+        let files = |d: &Daemon| {
+            ["active/state.json", "active/mail.jsonl", "native/state.json"]
+                .map(|f| bytes(&kept.join(f)))
+                .to_vec()
+        };
+        let (was, old_ledger) = (files(&d), bytes(&ledger));
+        let child = |state: &Value| {
+            let items = state["items"].as_object().unwrap().values();
+            items.flat_map(|i| i["steps"].as_array().unwrap().clone()).next().unwrap()["child"]
+                .clone()
+        };
+        let left_child = child(&state_of(&kept.join("native/state.json")));
+        assert_eq!(left_child.is_string(), build == "dev", "{build}: {left_child}");
+
+        let path = d.root.display().to_string();
+        let opened = d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        let later = Instant::now() + Duration::from_millis(1500);
+        d.wait_for("a while", |_| Instant::now() > later);
+        let weaves = opened["weaves"].as_array().unwrap();
+        let of = |name: &str| weaves.iter().find(|w| w["weave"] == name).unwrap().clone();
+        assert_eq!(of("active")["running"], false, "{build}: shown stopped");
+        let steps = &of("active")["work"][0]["assigned"];
+        assert_eq!(steps[0]["said"], "An early report.", "{build}: its report shows");
+        assert_eq!(child(&of("native")), left_child, "{build}: its subagent");
+        assert!(!d.dir.path().join("typed-1").exists(), "{build}: no agent started");
+        assert_eq!(files(&d), was, "{build}: its team as it was left");
+        assert!(bytes(&ledger) == old_ledger, "{build}: nothing recorded");
+
+        let folder = d.folder();
+        let started = d.verb(WeaveVerb::Start { folder, name: "active".into() }).unwrap();
+        let lead = started["lead"].as_u64().unwrap() as u32;
+        let typed = d.dir.path().join(format!("typed-{lead}"));
+        let told = |typed: &Path| {
+            std::fs::read_to_string(typed).unwrap_or_default().matches("- helper finished").count()
+        };
+        d.wait_for("its playbook", |_| {
+            let text = std::fs::read_to_string(&typed).unwrap_or_default();
+            text.contains("then wait for what wakes you.")
+        });
+        assert_eq!(told(&typed), 0, "{build}: not while its first turn goes on");
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        d.wait_for("the waiting report", |_| told(&typed) > 0);
+        let later = Instant::now() + Duration::from_millis(2000);
+        d.wait_for("a while", |_| Instant::now() > later);
+        assert_eq!(told(&typed), 1, "{build}: told once");
+        let unread = &state_of(&kept.join("active/state.json"))["unread"];
+        assert_eq!(unread[0]["state"], "typed", "{build}: handed over, its receipt awaited");
+        assert!(bytes(&ledger).starts_with(&old_ledger), "{build}: the old records stand");
     }
 }

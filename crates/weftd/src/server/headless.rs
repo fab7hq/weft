@@ -2169,7 +2169,7 @@ echo "headless ends" >> log
     #[test]
     fn a_session_is_reviewed_beside_old_asks_and_all_of_it_outlives_a_restart() {
         crate::ringframe::tests::fixture_home();
-        for state in ["v0.8.5/active", "v0.8.5/settled"] {
+        for state in ["v0.8.5/active", "v0.8.5/settled", "dev/active", "dev/settled"] {
             let b = Bench::new(true);
             recorded_in(&b.root, state);
             let (mut b, _) = b.restart();
