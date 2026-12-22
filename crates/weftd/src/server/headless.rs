@@ -698,6 +698,10 @@ impl Session {
                 self.resume(at, pane);
                 return Ok(pane);
             }
+            // One writer per session: one another program runs is its own.
+            if project.index.runs(harness, id) {
+                return Err(Answer::No("running", format!("{id} is running in another program")));
+            }
         }
         if !folder.is_absolute() || !folder.is_dir() {
             let why = format!("there is no folder {}", folder.display());

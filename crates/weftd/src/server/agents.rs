@@ -18,6 +18,14 @@ pub(super) struct Index {
     live: Vec<weft_core::sessions::Process>,
 }
 
+impl Index {
+    /// Whether its session `id` of `harness` runs, as it was built.
+    pub(super) fn runs(&self, harness: &str, id: &str) -> bool {
+        let running = weft_core::sessions::State::Running;
+        self.rows.iter().any(|r| r.harness == harness && r.id == id && r.state == running)
+    }
+}
+
 /// What a project's clients were last told of its agents.
 #[derive(Default)]
 pub(super) struct Told {
@@ -962,6 +970,23 @@ mod index_tests {
             row(rows, "s-run").is_some_and(|r| r.state == State::Ended)
         });
         assert!(ended, "a tick asks the live process, finds it gone, and ends its session");
+    }
+
+    #[test]
+    fn a_session_another_program_runs_is_not_started_again() {
+        let mut d = Daemon::start();
+        let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let start = crate::process::info(child.id()).unwrap().start;
+        d.receipt("s-run", "working", now(), Some((child.id(), start)));
+        assert_eq!(row(&d.open(), "s-run").map(|r| r.state), Some(State::Running));
+        let again = Call::StartSession {
+            harness: "claude-code".into(),
+            session: Some("s-run".into()),
+            folder: None,
+        };
+        assert_eq!(d.call(again), Err("running".into()), "one writer per session");
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     /// A first prompt whose read blocks (a FIFO stands for a system prompt
