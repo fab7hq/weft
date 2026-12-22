@@ -614,7 +614,7 @@ impl WeftDesktopApp {
                 let effort = match how.as_str() {
                     "quick" => Some(serde_json::json!("low")),
                     "thorough" => Some(serde_json::json!("high")),
-                    _ => None,
+                    _ => Some(serde_json::json!(weft_core::eval_stages::BALANCED)),
                 };
                 for role in weft_core::eval_stages::DEBATE_ROLES {
                     let key = ["eval", "debate", role, "effort"].map(String::from);

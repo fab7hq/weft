@@ -619,7 +619,7 @@ fn how_hard_now(props: &SheetProps) -> &'static str {
     let set: Vec<Value> =
         ROLES.iter().map(|(role, _, _)| now(props, &["eval", "debate", role, "effort"])).collect();
     let all = |v: Value| set.iter().all(|x| *x == v);
-    if all(Value::Null) {
+    if all(Value::Null) || all(json!(weft_core::eval_stages::BALANCED)) {
         "balanced"
     } else if all(json!("low")) {
         "quick"
@@ -673,15 +673,22 @@ fn key_role<'a>(key: &[&'a str]) -> &'a str {
     key.get(2).copied().unwrap_or_default()
 }
 
-/// What a reader of `role` runs on with nothing set, where its app
-/// said it.
+/// What a reader of `role` runs on with nothing set: its app's model, where
+/// the app said it, and Balanced's effort, unless its app said the model has
+/// none such.
 fn starts_on(props: &SheetProps, kind: Kind, role: &str) -> Option<Named> {
-    let offers = offers(props)?;
+    let balanced = weft_core::eval_stages::BALANCED;
+    let Some(offers) = offers(props) else {
+        let effort = Named { id: balanced.into(), name: balanced.into() };
+        return (kind == Kind::Effort).then_some(effort);
+    };
     if kind == Kind::Model {
         return offers.named().into_iter().find(|m| m.id == offers.model);
     }
     let set = now(props, &["eval", "debate", role, "model"]);
-    offers.effort_on(set.as_str().unwrap_or(&offers.model)).cloned()
+    let model = set.as_str().unwrap_or(&offers.model);
+    let named = offers.efforts(model).and_then(|e| e.iter().find(|e| e.id == balanced));
+    named.or_else(|| offers.effort_on(model)).cloned()
 }
 
 /// What a value of `kind` (at `key`) reads as: a harness by its title, and

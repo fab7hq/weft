@@ -15,6 +15,10 @@ use crate::models::Offers;
 /// for the person.
 pub const DEBATE_ROLES: [&str; 2] = ["read", "question"];
 
+/// The effort a reader reads at with none set: Balanced's. Quick is `low`,
+/// Thorough `high`.
+pub const BALANCED: &str = "medium";
+
 /// The debate, resolved: where it runs, and what each role that has a setting
 /// was asked to run on. A role with neither is left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,7 +130,7 @@ pub fn outdated(
     }
     let set = |role: &str, field: &str| debate[role][field].as_str();
     let care = set(DEBATE_ROLES[0], "effort");
-    let care = care.filter(|c| ["low", "high"].contains(c));
+    let care = care.filter(|c| ["low", BALANCED, "high"].contains(c));
     let same = care.is_some() && DEBATE_ROLES.iter().all(|r| set(r, "effort") == care);
     for role in roles.iter().filter(|r| set(r, "harness").is_none()) {
         let mut model = set(role, "model");
@@ -172,6 +176,24 @@ pub fn on(stage: Stage, model: Option<&str>, effort: Option<&str>) -> Stage {
     }
     let role = |r: &str| (r.to_string(), model.clone(), effort.clone());
     Stage { roles: DEBATE_ROLES.map(role).into(), hosts: Vec::new(), ..stage }
+}
+
+/// Each reader with no effort set reads at Balanced's, unless `takes` says
+/// its app's model has no such effort: that one reads as its app starts.
+/// `takes` is given the reader's harness and the model set for it.
+pub fn balanced(stage: Stage, takes: impl Fn(&str, Option<&str>) -> bool) -> Stage {
+    let roles = DEBATE_ROLES
+        .iter()
+        .filter_map(|role| {
+            let set = stage.roles.iter().find(|r| r.0 == *role).cloned();
+            let (model, effort) = set.map_or((None, None), |r| (r.1, r.2));
+            let effort = effort.or_else(|| {
+                takes(stage.harness_of(role), model.as_deref()).then(|| BALANCED.to_string())
+            });
+            (model.is_some() || effort.is_some()).then(|| (role.to_string(), model, effort))
+        })
+        .collect();
+    Stage { roles, ..stage }
 }
 
 /// The roles as RingFrame takes them, when any is set.
@@ -227,6 +249,24 @@ mod tests {
         assert_eq!(agents(&resolve(None, None, "codex")), None, "nothing set");
         let earlier = json!({"debate": {"map": {"model": "m"}, "confirm": {"effort": "high"}}});
         assert_eq!(agents(&resolve(Some(&earlier), None, "codex")), None, "earlier roles are gone");
+    }
+
+    /// With no effort set a reader reads at Balanced's, where its app's model
+    /// has it; an effort set stays.
+    #[test]
+    fn a_reader_with_no_effort_reads_balanced_where_its_model_has_it() {
+        let stages = json!({"debate": {"harness": "codex",
+            "read": {"model": "m"}, "question": {"effort": "high"}}});
+        let all = balanced(resolve(Some(&stages), None, "grok"), |_, _| true);
+        assert_eq!(role(&all, "read"), Some((Some("m".into()), Some("medium".into()))));
+        assert_eq!(role(&all, "question"), Some((None, Some("high".into()))));
+        let none = balanced(resolve(None, None, "grok"), |h, m| h == "grok" && m.is_none());
+        assert_eq!(
+            agents(&none),
+            Some(json!({"read": {"effort": "medium"}, "question": {"effort": "medium"}}))
+        );
+        let lacks = balanced(resolve(Some(&stages), None, "grok"), |_, m| m != Some("m"));
+        assert_eq!(role(&lacks, "read"), Some((Some("m".into()), None)), "its model has none");
     }
 
     /// A role may run in a harness of its own; one that names none runs in

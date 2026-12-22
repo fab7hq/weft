@@ -239,7 +239,7 @@ pub enum SheetAct {
     /// The typed setting kept (Enter); empty takes it out.
     CommitSetting,
     /// How hard Eval's judges look: `quick`, `balanced` or `thorough`, which
-    /// sets all three judges' efforts.
+    /// sets every judge's effort to `low`, `medium` or `high`.
     HowHard(String),
     /// Seal this Eval: the disposition bar opens.
     Seal {

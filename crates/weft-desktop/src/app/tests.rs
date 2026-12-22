@@ -3126,7 +3126,10 @@ fn eval_s_judges_look_as_hard_as_chosen_and_show_their_defaults() {
     }
     app.dispatch(SheetAct::HowHard("balanced".into()));
     let (_, call) = wire.call();
-    assert!(matches!(call, Call::ConfigSet { value: None, .. }), "Balanced takes them out");
+    assert!(
+        matches!(&call, Call::ConfigSet { value: Some(v), .. } if v == "medium"),
+        "Balanced reads at medium: {call:?}"
+    );
 
     app.clients[0].config = Some(json!({"machine": {"eval": {"debate": {"harness": "codex"}}}}));
     app.dispatch(SheetAct::EachReader);
@@ -3140,7 +3143,7 @@ fn eval_s_judges_look_as_hard_as_chosen_and_show_their_defaults() {
     };
     let on = dom.find_layer("setting How hard").unwrap().find_layer("how hard on").unwrap();
     assert!(on.all_text().starts_with("Balanced"), "{}", on.all_text());
-    assert_eq!(value("setting Questions effort"), "Default ▾");
+    assert_eq!(value("setting Questions effort"), "medium ▾", "Balanced's");
     assert_eq!(
         value("setting Read model"),
         words::word("desktop.settings.default"),

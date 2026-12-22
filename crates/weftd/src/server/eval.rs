@@ -56,6 +56,11 @@ impl Session {
         let stage = eval_stages::resolve(routing.eval_stages.as_ref(), routing.get("eval"), &own);
         let stage = eval_stages::picked(stage, want.harness.as_deref());
         let stage = eval_stages::on(stage, want.model.as_deref(), want.effort.as_deref());
+        let stage = eval_stages::balanced(stage, |harness, model| {
+            let Some(offers) = self.models.of(harness) else { return true };
+            let efforts = offers.efforts(model.unwrap_or(&offers.model));
+            efforts.is_none_or(|e| e.iter().any(|e| e.id == eval_stages::BALANCED))
+        });
         if let Some(why) = self.cannot_read(at, &stage) {
             return why;
         }

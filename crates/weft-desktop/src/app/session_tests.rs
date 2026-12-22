@@ -609,6 +609,7 @@ fn the_eval_dialog_says_what_is_read_and_proceed_sends_what_it_showed() {
         "and 2 earlier decisions in weft",
         "No test covers the sign-in page.",
         "notes.md",
+        // The session's model; with no medium it keeps the session's effort.
         "Opus 5.5 high",
     ] {
         assert!(said.contains(line), "{line} in {said}");
@@ -623,9 +624,9 @@ fn the_eval_dialog_says_what_is_read_and_proceed_sends_what_it_showed() {
     app.dispatch(BarAct::EvalModel("haiku".into()));
     let dialog = app.render().find_layer("Eval dialog").unwrap().clone();
     assert!(dialog.all_text().contains("Haiku 5.5"));
-    assert_eq!(text(&dialog, "eval effort"), "Default", "haiku has no high");
+    assert_eq!(text(&dialog, "eval effort"), "medium", "Balanced's, which haiku has");
     app.dispatch(BarAct::EvalMenu(EvalMenu::Efforts));
-    assert!(text(&app.render(), "pick list").contains("medium"), "the efforts are haiku's");
+    assert!(text(&app.render(), "pick list").contains("low"), "the efforts are haiku's");
     app.dispatch(BarAct::EvalEffort("medium".into()));
     app.dispatch(BarAct::EvalProceed);
     let sent = eval_calls(&mut wire);

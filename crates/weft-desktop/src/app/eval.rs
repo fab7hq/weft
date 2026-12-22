@@ -143,6 +143,10 @@ impl WeftDesktopApp {
         let efforts = efforts.unwrap_or_default().to_vec();
         // Another model may not take the effort of the one before.
         let takes = |e: &String| efforts.iter().any(|n| n.id == *e);
+        // With no effort set it reads at Balanced's, where its model has it.
+        let balanced = eval_stages::BALANCED.to_string();
+        let unset = role.is_none_or(|r| r.2.is_none());
+        let effort = if unset && takes(&balanced) { Some(balanced) } else { effort };
         let effort = effort.filter(|e| (set && ask.model.is_none()) || takes(e));
         let effort = ask.effort.clone().or(effort);
         Some(Reader {
