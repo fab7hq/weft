@@ -12,7 +12,7 @@ use weft_core::{eval_page, words};
 
 use crate::action::{Focus, PaneAct};
 use crate::daemon::ProjectClient;
-use crate::gpui::{Element, div, edge_bar, img_el, input_el, palette, span, svg_el, terminal_el};
+use crate::gpui::{Element, div, edge_bar, img_el, palette, span};
 use crate::icons::{Icon, icon};
 use crate::session_view::{render_request, render_stopped, terminal_button};
 use crate::ui::{Size, Tone, button};
@@ -395,7 +395,7 @@ pub fn render_panes_workspace(props: &PanesProps) -> Element {
     container.children(props.foot.clone())
 }
 
-/// The session of a tab's agent, when it runs with no terminal.
+/// The session of a tab's agent.
 fn agent_of<'a>(
     props: &PanesProps<'a>,
     tab: &SavedPaneTab,
@@ -601,7 +601,7 @@ fn render_pane_group(
 
     let body = if let Some(tab) = active_tab {
         match agent_of(props, tab) {
-            None => render_terminal_viewport(props, g_idx, tab, split),
+            None => render_no_agent(props, g_idx, tab, split),
             Some(agent) => {
                 let width = pane_width(props, props.panes.groups.len());
                 let said = render_conversation_viewport(props, g_idx, tab, agent, None);
@@ -610,20 +610,6 @@ fn render_pane_group(
         }
     } else {
         div().flex_1().self_stretch()
-    };
-    // A pane Weft opens says what it waits for, on top, until it opened.
-    let opening = active_tab
-        .and_then(|t| props.clients.iter().find(|c| c.root == t.project)?.opening_of(t.pane));
-    let body = match opening {
-        Some(o) => div()
-            .layer("pane with its opening")
-            .flex_1()
-            .self_stretch()
-            .flex_col()
-            .style("min-height", "0")
-            .child(crate::waiting::pane_opening(o, std::time::Instant::now()))
-            .child(body),
-        None => body,
     };
     // A pane making a team has its panel beside it.
     let making =
@@ -781,7 +767,7 @@ pub fn render_tab_menu(m: &TabMenu, tabs: usize, client: &ProjectClient, pane: u
     let review = runs
         .filter(|s| s.runs == weft_core::session::Runs::Headless)
         .and(app)
-        .and_then(|h| Some((h.title.clone(), h.headless.as_ref()?.review.clone()?)));
+        .and_then(|h| Some((h.title.clone(), h.headless.review.clone()?)));
     let title = review.as_ref().map(|(title, _)| called("tab.review", title)).unwrap_or_default();
     let first = [
         item("tab menu New session", called("tab.new_session", &name), app.map(|_| new.into())),
@@ -886,12 +872,8 @@ fn with_file(props: &PanesProps, tab: &SavedPaneTab, conversation: Element, pane
     }
 }
 
-fn render_terminal_viewport(
-    props: &PanesProps,
-    g_idx: usize,
-    tab: &SavedPaneTab,
-    split: bool,
-) -> Element {
+/// A tab whose agent this window holds no session of: ended, or not told yet.
+fn render_no_agent(props: &PanesProps, g_idx: usize, tab: &SavedPaneTab, split: bool) -> Element {
     let is_focused = props.panes.focused_group == g_idx;
 
     let mut pane = div()
@@ -905,27 +887,17 @@ fn render_terminal_viewport(
         .style("overflow", "hidden")
         .bg(palette::TERMINAL_BG);
     pane = if split { pane.pad(12, 14) } else { pane.pad(16, 20) };
-    // An agent that ended says so where its terminal was.
-    if let Some(info) = resolve_tab_info(props.clients, tab).filter(|i| !i.running) {
-        return pane.child(
+    // An agent that ended says so where it was.
+    match resolve_tab_info(props.clients, tab).filter(|i| !i.running) {
+        Some(info) => pane.child(
             div()
                 .layer("agent ended")
                 .font_size(14)
                 .color(palette::MUTED)
                 .text(words::say("agent.ended", &info.harness)),
-        );
+        ),
+        None => pane,
     }
-    // The window paints the pane's own terminal here.
-    let back = props
-        .clients
-        .iter()
-        .find(|c| c.root == tab.project)
-        .and_then(|c| c.view(tab.pane))
-        .is_some_and(|v| v.scroll_offset() > 0);
-    let pane = pane
-        .style("position", "relative")
-        .child(terminal_el(&tab.project, tab.pane).layer("terminal").self_stretch().flex_1());
-    if back { pane.child(to_end(&tab.project, tab.pane)) } else { pane }
 }
 
 /// The id a pane's conversation scroll is kept under.
@@ -1368,79 +1340,6 @@ fn render_step_block(
     box_el
 }
 
-/// A paperclip, drawn in the muted ink.
-const PAPERCLIP: &str = concat!(
-    r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" "##,
-    r##"stroke="#a2adbd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"##,
-    r##"<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>"##
-);
-
-/// The message row: the paperclip for any file, the field with the files its
-/// `@` word lists over it, and send.
-pub(crate) fn render_message_row(
-    project: &str,
-    harness: &str,
-    draft: &str,
-    typing: bool,
-    files: Option<Element>,
-) -> Element {
-    let placeholder =
-        words::fill("desktop.message.placeholder", &[("project", project), ("harness", harness)]);
-    div()
-        .layer("the message row")
-        .self_stretch()
-        .flex_row()
-        .gap(8)
-        .pad(10, 16)
-        .items_center()
-        .bg(palette::SURFACE_ALT)
-        .border_top(palette::LINE)
-        .child(
-            div()
-                .layer("attach a file")
-                .aria_label(words::word("desktop.attach"))
-                .on_click(PaneAct::AttachFile)
-                .w(40)
-                .h(40)
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .bg(palette::SURFACE)
-                .border(palette::LINE)
-                .child(svg_el(PAPERCLIP.to_string()).w(16).h(16)),
-        )
-        .child(
-            div()
-                .layer("message field")
-                .style("position", "relative")
-                .flex_1()
-                .flex_col()
-                .child(
-                    input_el(Focus::Message)
-                        .self_stretch()
-                        .pad(9, 12)
-                        .bg(palette::SURFACE)
-                        .border(if typing { palette::BLUE_BORDER } else { palette::LINE })
-                        .placeholder(placeholder)
-                        .font_size(13)
-                        .color(palette::TEXT)
-                        .text(draft.to_string()),
-                )
-                .children(files),
-        )
-        .child(
-            div()
-                .layer("send message button")
-                .on_click(PaneAct::SendMessage)
-                .flex_row()
-                .pad(9, 14)
-                .items_center()
-                .bg(palette::BLUE)
-                .border(palette::BLUE_BORDER)
-                .child(div().font_size(13).font_weight(700).color(palette::CANVAS).text("▶")),
-        )
-}
-
 /// The files the message field's `@` word lists, over the field and as wide
 /// as it: each its name and its folder, the picked one marked.
 pub(crate) fn file_list(found: &[&str], chosen: usize) -> Element {
@@ -1510,7 +1409,7 @@ fn resolve_tab_info(clients: &[ProjectClient], tab: &SavedPaneTab) -> Option<Tab
         return Some(TabInfo {
             project: client.name.clone(),
             harness: p.harness.clone(),
-            turbo: p.turbo,
+            turbo: false,
             running: p.running,
         });
     }

@@ -61,7 +61,7 @@ impl Session {
         }
         let (tx, out, harnesses) = (self.tx.clone(), self.outside.clone(), self.harness_files());
         std::thread::spawn(move || {
-            let here = |h: &&Harness| h.headless.is_some() && out.on_path(&h.program);
+            let here = |h: &&Harness| out.on_path(&h.program);
             let apps = harnesses.iter().filter(here).cloned().collect();
             let _ = tx.send(Wake::Models(Did::Here { apps, changed }));
         });

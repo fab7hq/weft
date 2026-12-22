@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::Harness;
+use common::{Harness, with_agent};
 use serde_json::{Value, json};
 
 const TEAM_MD: &str = "---\nname: demo\ndoes: Replies on its own\n---\nReply when asked.\n";
@@ -21,6 +21,7 @@ fn with_weave(name: &str) -> Harness {
         for template in ["software-delivery", "research"] {
             std::fs::create_dir_all(dir.join("weaves").join(template)).unwrap();
         }
+        with_agent(dir);
     });
     let weave = h.dir.join("work/.fab7/weaves/demo");
     std::fs::create_dir_all(weave.join("agents")).unwrap();
@@ -37,7 +38,7 @@ fn hash_of<'a>(weave: &'a Value, file: &str) -> &'a Value {
 #[test]
 fn a_weave_and_the_templates_reach_a_device_and_the_persons_save_goes_through() {
     let mut h = with_weave("weave");
-    let _shell = h.shell("work");
+    let _app = h.session("work");
     let (mut d, _) = h.allowed("d_1");
     let told = loop {
         let m = d.next_of("weaves");

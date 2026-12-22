@@ -131,7 +131,7 @@ impl Session {
             let Some(h) = p.harnesses.find(name) else {
                 return Some(no("no_harness", format!("{name} is not set up here")));
             };
-            let asks = h.headless.is_some() && crate::trust::asks(h, &p.root);
+            let asks = crate::trust::asks(h, &p.root);
             asks.then(|| no("untrusted", format!("this folder is not trusted in {} yet", h.title)))
         })
     }
@@ -150,7 +150,7 @@ impl Session {
         let answer = match opened {
             Ok(eval_id) => {
                 job.to("step.starting_readers");
-                self.seat_judges(at, client, &eval_id, &stage, Some(job));
+                self.seat_judges(at, &eval_id, &stage, Some(job));
                 Answer::Ok(serde_json::json!({"eval": eval_id}))
             }
             Err(no) => {

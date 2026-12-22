@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use weft::protocol::{self, Call, Event, Line, Lines, PROTOCOL};
 
+mod support;
+
 struct Machine {
     _home: tempfile::TempDir,
     home: PathBuf,
@@ -88,6 +90,9 @@ fn with_a_release(home: &Path) {
         let entry = entry.unwrap();
         std::fs::copy(entry.path(), harnesses.join(entry.file_name())).unwrap();
     }
+    // Codex runs its sessions on the stand-in.
+    let codex = support::headless_file(&home.join("agents"));
+    std::fs::write(harnesses.join("codex.toml"), codex).unwrap();
     assert!(weftd::fab7::runs_with(home), "a home this Weft runs with, so no download");
 }
 
@@ -172,8 +177,8 @@ fn an_update_waits_for_the_last_agent_and_the_daemon_becomes_the_new_version() {
     let (a, b) = (m.versions.join("a/weft"), m.versions.join("b/weft"));
 
     let mut c = Client::open(&m.socket, &project);
-    let pane =
-        c.answer(Call::StartAgent { harness: "sh".into(), spec: "/bin/sh".into(), session: None });
+    let start = Call::StartSession { harness: "codex".into(), session: None, folder: None };
+    let pane = c.answer(start);
     assert!(pane.is_ok(), "{pane:?}");
 
     // `install.sh` put b beside a and pointed `weft` at it. `weft remote`,

@@ -1,6 +1,8 @@
 //! remote.md §5, §6: one socket client per project the daemon has open, and
 //! one `agents` list across them with ids that stay the same.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
@@ -23,7 +25,7 @@ fn daemon(dir: &Path) -> PathBuf {
     socket
 }
 
-/// A client (that) opens `project` and starts a shell in it.
+/// A client that opens `project` and starts the stand-in agent in it.
 fn start_agent(socket: &Path, project: &Path) -> std::os::unix::net::UnixStream {
     use std::io::Write;
     let mut s = std::os::unix::net::UnixStream::connect(socket).unwrap();
@@ -31,7 +33,7 @@ fn start_agent(socket: &Path, project: &Path) -> std::os::unix::net::UnixStream 
     let calls = [
         Call::Hello { client: "weft-desktop/test".into(), protocol: PROTOCOL },
         Call::Open { path: project.to_string_lossy().into_owned(), rows: 24, cols: 80, raw: true },
-        Call::StartAgent { harness: "sh".into(), spec: "/bin/sh".into(), session: None },
+        Call::StartSession { harness: "app".into(), session: None, folder: None },
     ];
     for (id, call) in calls.into_iter().enumerate() {
         s.write_all(&Line::Call { id: id as u64, call }.encode()).unwrap();
@@ -49,6 +51,7 @@ fn two_projects_make_one_list_with_ids_that_stay_the_same() {
     for p in [&a, &b] {
         std::fs::create_dir_all(p).unwrap();
     }
+    common::with_agent(&dir);
     let socket = daemon(&dir);
     let _tui_a = start_agent(&socket, &a);
     let _tui_b = start_agent(&socket, &b);
@@ -81,7 +84,7 @@ fn two_projects_make_one_list_with_ids_that_stay_the_same() {
         let (key, pane) = id.split_once('-').unwrap();
         assert_eq!(key.len(), 12, "{id}");
         assert_eq!(pane, "0");
-        assert_eq!(r["harness"], "sh");
+        assert_eq!(r["harness"], "app");
         assert_eq!(r["turn"], "ready", "running, and no turn heard yet");
     }
     let ids = |v: &serde_json::Value| {

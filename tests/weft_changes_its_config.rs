@@ -258,7 +258,6 @@ fn settings_reads_what_readers_never_do_through_the_daemon() {
         what: "rules".into(),
         unit: String::new(),
         pane: None,
-        lines: None,
         before: None,
         after: None,
         q: None,

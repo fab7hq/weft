@@ -2520,6 +2520,13 @@ mod tests {
     }
 
     /// Take what the daemon sent until something is to be drawn.
+    /// The agent in `pane` with its app's own terminal open.
+    fn in_terminal(wire: &mut Wire, pane: u32) {
+        let state = serde_json::json!({"pane": pane, "harness": "claude", "folder": "/work/weft",
+                                       "runs": "terminal", "turn": false});
+        wire.event(weft_proto::Event::Session { state });
+    }
+
     fn pumped(shared: &Arc<Mutex<SharedState>>) -> crate::daemon::Redraw {
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         loop {
@@ -2544,6 +2551,10 @@ mod tests {
                 let tab = &g.app.state.panes.groups[0].tabs[0];
                 (tab.project.clone(), tab.pane)
             };
+            in_terminal(&mut wire, key.1);
+            pumped(&shared);
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
             let counts = |cx: &mut VisualTestContext| {
                 view.read_with(cx, |v, cx| {
                     let parts: usize = v.parts.borrow().values().map(|p| p.read(cx).drawn).sum();
@@ -2601,32 +2612,6 @@ mod tests {
         });
     }
 
-    /// Output that takes a pane scrolled back to its end hides the way back
-    /// to the end, so it redraws the window.
-    #[test]
-    fn output_that_ends_a_panes_scroll_back_redraws_the_window() {
-        let (_tmp, mut app, mut wire) = wired_app();
-        let pane = start(&mut app, &mut wire, "claude");
-        let root = app.clients[0].root.clone();
-        let lines: String = (0..100).map(|i| format!("line {i}\r\n")).collect();
-        wire.event(weft_proto::Event::Output { pane, seq: 1, bytes: lines.into_bytes() });
-        let shared = Arc::new(Mutex::new(SharedState {
-            app,
-            dirty: false,
-            grids: HashMap::new(),
-            instance: None,
-            raise: false,
-            output: Vec::new(),
-        }));
-        assert_eq!(pumped(&shared).terminals, vec![(root.clone(), pane)]);
-        shared.lock().unwrap().app.pane_view_mut(&root, pane).unwrap().scroll(5);
-        // The program takes the other screen, which has no history.
-        wire.event(weft_proto::Event::Output { pane, seq: 2, bytes: b"\x1b[?1049h".to_vec() });
-        let redraw = pumped(&shared);
-        assert!(redraw.window, "the button over the pane goes");
-        assert_eq!(redraw.terminals, vec![(root, pane)]);
-    }
-
     fn message(shared: &Arc<Mutex<SharedState>>) -> String {
         shared.lock().unwrap().app.message_field().text().to_string()
     }
@@ -2653,17 +2638,6 @@ mod tests {
     }
 
     #[test]
-    fn escape_leaves_the_field_and_keys_go_to_the_agent_again() {
-        windowed(|cx| {
-            let (_tmp, shared, cx) = opened(cx);
-            cx.simulate_input("ab");
-            cx.simulate_keystrokes("escape");
-            cx.simulate_input("c");
-            assert_eq!(message(&shared), "ab");
-        });
-    }
-
-    #[test]
     fn a_pasted_message_keeps_its_lines_and_a_pasted_search_does_not() {
         windowed(|cx| {
             let (_tmp, shared, cx) = opened(cx);
@@ -2676,14 +2650,12 @@ mod tests {
     }
 
     #[test]
-    fn escape_leaves_the_message_field_and_tab_types_nothing_into_it() {
+    fn tab_types_nothing_into_the_message_field() {
         windowed(|cx| {
             let (_tmp, shared, _view, _wire, cx) = opened_view(cx);
             cx.simulate_input("run the");
             cx.simulate_keystrokes("tab");
             assert_eq!(message(&shared), "run the");
-            cx.simulate_keystrokes("escape");
-            assert_eq!(shared.lock().unwrap().app.focus, Focus::Terminal);
         });
     }
 
@@ -2756,7 +2728,7 @@ mod tests {
                 let mut panes = Vec::new();
                 for n in 0..2u32 {
                     let pane = 200 + n;
-                    let mut shown = PaneView::new(pane, "claude".into(), "sh".into());
+                    let mut shown = PaneView::new(pane, "claude".into());
                     shown.session = Some(weft_core::session::Session {
                         pane,
                         harness: "claude".into(),
@@ -2864,7 +2836,7 @@ mod tests {
                 for n in 1..=11 {
                     let pane = 100 + n;
                     let harness = format!("agent-{n:02}");
-                    app.clients[0].panes.push(PaneView::new(pane, harness, "sh".into()));
+                    app.clients[0].panes.push(PaneView::new(pane, harness));
                     app.ensure_tab_in_active_pane(SavedPaneTab { project: root.clone(), pane });
                 }
                 g.dirty = true;

@@ -33,18 +33,16 @@ use weft_proto::{
 const SAID_IN_THE_BAR: [&str; 7] =
     ["eval_open", "readers", "seal", "send", "ask", "undo", "prepare"];
 
-/// One agent, as `weft-desktop` sees it: in a pane of its own, or one Weft
-/// runs with no terminal, which has this only while its app's own is open.
+/// One agent, as `weft-desktop` sees it, with its app's own terminal while
+/// that is open; or the app's own login.
 pub struct PaneView {
-    /// What weftd last told of it, for one with no terminal.
+    /// What weftd last told of it; none for the app's own login.
     pub session: Option<Session>,
     /// What its agent took that its conversation does not show yet.
     pub landed: Vec<Message>,
     pub id: u32,
     pub harness: String,
-    pub spec: String,
     pub running: bool,
-    pub turbo: bool,
     /// The Eval it judges, for a judge pane: shown under that Eval.
     pub judge: Option<String>,
     pub turn: Option<Turn>,
@@ -58,23 +56,13 @@ pub struct PaneView {
 }
 
 impl PaneView {
-    pub fn of(p: PaneInfo) -> Self {
-        let mut v = Self::new(p.pane, p.harness, p.spec);
-        v.running = p.running;
-        v.turbo = p.turbo;
-        v.judge = p.judge;
-        v
-    }
-
-    pub fn new(id: u32, harness: String, spec: String) -> Self {
+    pub fn new(id: u32, harness: String) -> Self {
         let mut v = Self {
             session: None,
             landed: Vec::new(),
             id,
             harness,
-            spec,
             running: true,
-            turbo: false,
             judge: None,
             turn: None,
             term: Self::terminal(24, 80),
@@ -220,9 +208,8 @@ impl PaneView {
         PaneInfo {
             pane: self.id,
             harness: self.harness.clone(),
-            spec: self.spec.clone(),
             running: self.running,
-            turbo: self.turbo,
+            turbo: false,
             judge: self.judge.clone(),
         }
     }
@@ -525,15 +512,12 @@ pub struct ProjectClient {
     /// What failed of a job no wait of this window shows: said once, in
     /// the bar.
     pub jobs_failed: Vec<String>,
-    /// Typing was refused: the window says it, once.
-    pub typing_refused: Option<String>,
     /// How many times the daemon has said what `weft remote` is at.
     pub remotes: u64,
     told: HashMap<u32, (u16, u16)>,
     /// The app's own login that runs, when this window opened one.
     pub sign_in: Option<PaneView>,
     pub panes: Vec<PaneView>,
-    pub unrecorded: Option<String>,
     pub units: Vec<Unit>,
     pub readiness: Value,
     pub setup: Option<weft_core::onboarding::View>,
@@ -562,9 +546,6 @@ pub struct ProjectClient {
     pub earlier_rows: crate::earlier::Pages,
     pub earlier_found: Option<crate::earlier::Pages>,
     pub zone: i64,
-    /// The panes Weft is opening, or whose agent never took what Weft
-    /// typed, as the daemon last said.
-    pub opening: Vec<crate::waiting::OpeningShown>,
     pub notify: bool,
     pub turbo: bool,
     pub start_at_login: bool,
@@ -628,12 +609,10 @@ impl ProjectClient {
             owed: HashMap::new(),
             jobs: Vec::new(),
             jobs_failed: Vec::new(),
-            typing_refused: None,
             remotes: 0,
             told: HashMap::new(),
             sign_in: None,
             panes: Vec::new(),
-            unrecorded: None,
             units: Vec::new(),
             readiness: serde_json::json!({}),
             setup: None,
@@ -653,7 +632,6 @@ impl ProjectClient {
             earlier_rows: Default::default(),
             earlier_found: None,
             zone: 0,
-            opening: Vec::new(),
             notify: true,
             turbo: false,
             start_at_login: false,
@@ -817,10 +795,7 @@ impl ProjectClient {
     }
 
     pub(crate) fn take_opened(&mut self, opened: &Value) {
-        if let Some(panes) = opened.get("panes").and_then(weft_proto::panes_of) {
-            self.panes = panes.into_iter().map(PaneView::of).collect();
-            self.opened = true;
-        }
+        self.opened = true;
         for s in opened["sessions"].as_array().into_iter().flatten() {
             self.take_session(s);
         }
@@ -831,8 +806,6 @@ impl ProjectClient {
             self.units = serde_json::from_value(units).unwrap_or_default();
         }
         self.readiness = opened.get("readiness").cloned().unwrap_or_else(|| serde_json::json!({}));
-        let opening = opened.get("opening").cloned().unwrap_or_default();
-        self.set_opening(serde_json::from_value(opening).unwrap_or_default());
         self.records = opened.get("records").cloned().unwrap_or_else(|| serde_json::json!({}));
         self.work = serde_json::from_value(opened.get("work").cloned().unwrap_or_default())
             .unwrap_or_default();
@@ -891,7 +864,7 @@ impl ProjectClient {
             return self.panes.retain(|p| p.id != s.pane);
         }
         if self.view(s.pane).is_none() {
-            self.panes.push(PaneView::new(s.pane, s.harness.clone(), String::new()));
+            self.panes.push(PaneView::new(s.pane, s.harness.clone()));
         }
         // A size given before its terminal was there reached none.
         if self.agent(s.pane).is_none_or(|was| was.runs != s.runs) {
@@ -902,7 +875,7 @@ impl ProjectClient {
         }
     }
 
-    /// The session of the agent in this pane, for one with no terminal.
+    /// The session of the agent in this pane.
     pub fn agent(&self, pane: u32) -> Option<&Session> {
         self.view(pane)?.session.as_ref()
     }
@@ -918,7 +891,7 @@ impl ProjectClient {
             && (self.owed_calls().any(|(_, then, _)| asked(then)) || self.job(opens).is_some())
     }
 
-    /// Something for the agent in this pane, which runs with no terminal.
+    /// Something for the agent in this pane.
     pub fn session_act(&mut self, pane: u32, verb: weft_proto::SessionVerb) -> Result<u64> {
         self.tell(Call::Session { pane, verb }, Then::Refusal)
     }
@@ -950,18 +923,7 @@ impl ProjectClient {
     /// How an agent stands as far as is known now: once the daemon went, only
     /// one that had ended still stands as it did.
     pub fn stands(&self, pane: u32) -> Option<(Mark, String)> {
-        let (mark, said) = match (self.agent(pane), self.view(pane)) {
-            (Some(s), _) => s.stands(),
-            (_, Some(p)) => {
-                let (mark, key) = match p.running {
-                    false => (Mark::Ended, "state.ended"),
-                    _ if weft_core::turns::is_asking(p.turn) => (Mark::Needs, "turn.waiting"),
-                    _ => (Mark::Works, "state.running"),
-                };
-                (mark, weft_core::words::word(key).to_string())
-            }
-            _ => return None,
-        };
+        let (mark, said) = self.agent(pane)?.stands();
         Some(match self.lost.is_some() && mark != Mark::Ended {
             true => (Mark::Unknown, weft_core::words::word("session.unknown").to_string()),
             false => (mark, said),
@@ -977,7 +939,6 @@ impl ProjectClient {
 
     fn take_agents(&mut self, agents: &Value) {
         let field = |k: &str| agents.get(k).cloned().unwrap_or_default();
-        self.set_turns(serde_json::from_value(field("panes")).unwrap_or_default());
         self.sessions = serde_json::from_value(field("sessions")).unwrap_or_default();
         self.zone = field("zone").as_i64().unwrap_or(0);
         self.earlier_moved(field("earlier").as_u64().unwrap_or(0) as usize);
@@ -1068,7 +1029,6 @@ impl ProjectClient {
             what: "sessions".into(),
             unit: String::new(),
             pane: None,
-            lines: None,
             before: None,
             after,
             q: (!q.is_empty()).then(|| q.clone()),
@@ -1076,17 +1036,6 @@ impl ProjectClient {
         let id = self.tell(call, Then::Sessions { q: q.clone() }).ok();
         if let Some(pages) = self.earlier_pages(&q) {
             pages.sent(id);
-        }
-    }
-
-    /// The agents in terminals of their own, in the daemon's order.
-    fn in_terminals(&mut self) -> impl Iterator<Item = &mut PaneView> {
-        self.panes.iter_mut().filter(|p| p.session.is_none())
-    }
-
-    pub fn set_turns(&mut self, turns: Vec<Option<Turn>>) {
-        for (i, p) in self.in_terminals().enumerate() {
-            p.turn = turns.get(i).copied().flatten();
         }
     }
 
@@ -1265,13 +1214,9 @@ impl ProjectClient {
                 None => return p,
             };
             match next {
-                // Output redraws its pane's terminal; the window only when the
-                // pane came back to its end or left it, which its button shows.
+                // Output redraws its pane's terminal, not the window.
                 Ok(Line::Event(Event::Output { pane, seq, bytes })) => {
-                    let back = |c: &Self| c.view(pane).map(|v| v.scroll_offset() > 0);
-                    let before = back(self);
                     self.take(Line::Event(Event::Output { pane, seq, bytes }));
-                    p.changed |= back(self) != before;
                     if !p.output.contains(&pane) {
                         p.output.push(pane);
                     }
@@ -1354,24 +1299,6 @@ impl ProjectClient {
         };
         match event {
             Event::Session { state } => self.take_session(&state),
-            Event::Panes { panes } => {
-                let (agents, mut kept): (Vec<_>, Vec<_>) =
-                    std::mem::take(&mut self.panes).into_iter().partition(|p| p.session.is_some());
-                self.panes = panes
-                    .into_iter()
-                    .map(|info| match kept.iter().position(|v| v.id == info.pane) {
-                        Some(i) => {
-                            let mut v = kept.swap_remove(i);
-                            v.running = info.running;
-                            v.turbo = info.turbo;
-                            v.judge = info.judge;
-                            v
-                        }
-                        None => PaneView::of(info),
-                    })
-                    .chain(agents)
-                    .collect();
-            }
             Event::Output { pane, seq, bytes } => {
                 if let Some(p) = self.view_mut(pane) {
                     p.output(seq, &bytes);
@@ -1387,26 +1314,10 @@ impl ProjectClient {
             Event::StartAtLogin { on } => self.start_at_login = on,
             Event::Reopened { since } => self.reopened_since = since,
             Event::Update { version } => self.update = version,
-            Event::Screen { .. }
-            | Event::Presence { .. }
-            | Event::RemoteAct { .. }
-            | Event::Signal(_) => {}
+            Event::Presence { .. } | Event::RemoteAct { .. } | Event::Signal(_) => {}
             Event::Remote { view } => {
                 self.remote = Some(view);
                 self.remotes += 1;
-            }
-            Event::Added { pane, harness, spec, turbo } => {
-                if self.view(pane).is_none() {
-                    self.panes.push(PaneView::new(pane, harness, spec));
-                }
-                if let Some(p) = self.view_mut(pane) {
-                    p.turbo = turbo;
-                }
-            }
-            Event::Exited { pane } => {
-                if let Some(p) = self.view_mut(pane) {
-                    p.running = false;
-                }
             }
             Event::Units { units, records, work } => {
                 self.units = units;
@@ -1419,14 +1330,7 @@ impl ProjectClient {
             }
             Event::Progress { job } => self.take_job(job),
             Event::Resolved { id, .. } => self.waiting.retain(|w| w.id != id),
-            Event::Injected { refusal, unrecorded, .. } => {
-                if refusal.is_some() {
-                    self.typing_refused = refusal;
-                }
-                self.unrecorded = unrecorded;
-            }
             Event::Readiness { states } => self.readiness = states,
-            Event::Opening { panes } => self.set_opening(panes),
             Event::Weave { state } if state["gone"] == true => {
                 self.weaves.retain(|w| w["weave"] != state["weave"]);
             }
@@ -1447,8 +1351,7 @@ impl ProjectClient {
                 }
             }
             Event::Workspace { setup, gap } => (self.needs, self.gap) = (setup, gap),
-            Event::Agents { panes, changed, gone, earlier, zone, .. } => {
-                self.set_turns(panes);
+            Event::Agents { changed, gone, earlier, zone } => {
                 weft_core::sessions::apply(&mut self.sessions, &changed, &gone);
                 self.zone = zone;
                 self.earlier_moved(earlier);
@@ -1460,26 +1363,10 @@ impl ProjectClient {
         None
     }
 
-    /// The panes opening, as told now: each since when, from its age.
-    fn set_opening(&mut self, panes: Vec<weft_proto::Opening>) {
-        let now = Instant::now();
-        self.opening =
-            panes.into_iter().map(|o| crate::waiting::OpeningShown::of(o, now)).collect();
-    }
-
-    /// What a pane shows while it opens, if it does.
-    pub fn opening_of(&self, pane: u32) -> Option<&crate::waiting::OpeningShown> {
-        self.opening.iter().find(|o| o.opening.pane == pane)
-    }
-
     /// Start a new agent (or resume `session`); its pane comes in the answer.
-    pub fn spawn(&mut self, harness: &str, spec: &str, session: Option<&str>) -> Result<u64> {
-        let headless = self.harnesses.find(harness).is_some_and(|h| h.headless.is_some());
+    pub fn spawn(&mut self, harness: &str, session: Option<&str>) -> Result<u64> {
         let (name, session_id) = (harness.to_string(), session.map(str::to_string));
-        let call = match headless {
-            true => Call::StartSession { harness: name, session: session_id, folder: None },
-            false => Call::StartAgent { harness: name, spec: spec.into(), session: session_id },
-        };
+        let call = Call::StartSession { harness: name, session: session_id, folder: None };
         let then =
             Then::Started { harness: harness.to_string(), session: session.map(str::to_string) };
         self.tell(call, then)
@@ -1492,18 +1379,14 @@ impl ProjectClient {
         self.send(Call::Input { pane, bytes: bytes.to_vec() }).map(|_| ())
     }
 
-    /// A message the person wrote: the daemon pastes it and presses Enter
-    /// once the pane has taken it.
+    /// A message the person wrote, for the agent in this pane.
     pub fn say(&mut self, pane: u32, text: &str) -> Result<()> {
         if let Some(p) = self.view_mut(pane) {
             p.scroll_to_bottom();
         }
         let text = text.to_string();
-        if self.agent(pane).is_some() {
-            let verb = weft_proto::SessionVerb::Prompt { text: text.clone() };
-            return self.tell(Call::Session { pane, verb }, Then::Said { pane, text }).map(|_| ());
-        }
-        self.tell(Call::Say { pane, text }, Then::Refusal).map(|_| ())
+        let verb = weft_proto::SessionVerb::Prompt { text: text.clone() };
+        self.tell(Call::Session { pane, verb }, Then::Said { pane, text }).map(|_| ())
     }
 
     pub fn scroll(&mut self, pane: u32, delta: i32) {
@@ -1554,7 +1437,6 @@ impl ProjectClient {
         text: Option<&str>,
         eval: Option<&str>,
     ) -> Result<u64> {
-        self.unrecorded = None;
         let call = Call::Act {
             act: act.to_string(),
             unit: unit.map(str::to_string),
@@ -1578,7 +1460,7 @@ impl ProjectClient {
             _ => ("other", None),
         };
         let then = Then::Weave { name: name.to_string(), verb: said, pane };
-        self.tell(Call::Weave { pane: None, token: None, session: None, verb }, then)
+        self.tell(Call::Weave { pane: None, token: None, verb }, then)
     }
 
     /// Seal the work an Eval judged, as decided in the Seal's dialog, with
@@ -1619,7 +1501,6 @@ impl ProjectClient {
             what: what.to_string(),
             unit: unit.to_string(),
             pane,
-            lines: None,
             before: None,
             after: None,
             q: None,
@@ -1646,7 +1527,6 @@ impl ProjectClient {
             what: "conversation".to_string(),
             pane: session.is_none().then_some(pane),
             unit: session.unwrap_or_default(),
-            lines: None,
             before,
             after,
             q: None,
@@ -1664,7 +1544,6 @@ impl ProjectClient {
             what: what.to_string(),
             unit: unit.to_string(),
             pane: None,
-            lines: None,
             before: None,
             after: None,
             q: None,
@@ -1699,7 +1578,7 @@ impl ProjectClient {
         };
         self.told.remove(&SIGN_IN);
         self.tell(call, Then::SignIn)?;
-        self.sign_in = Some(PaneView::new(SIGN_IN, harness.to_string(), String::new()));
+        self.sign_in = Some(PaneView::new(SIGN_IN, harness.to_string()));
         Ok(())
     }
 

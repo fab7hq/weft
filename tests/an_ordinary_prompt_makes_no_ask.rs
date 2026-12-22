@@ -1,7 +1,7 @@
 //! weft signal → weftd → RingFrame, end to end: a harness's hooks run the real
-//! `weft signal` inside a pane, and weftd hands RingFrame a typed prompt byte
-//! for byte and nothing else, and no prompt moves the ledger. Its own test binary because it sets `HOME` for RingFrame's
-//! configuration.
+//! `weft signal`, and weftd hands RingFrame a typed prompt byte for byte and
+//! nothing else, and no prompt moves the ledger. Its own test binary because
+//! it sets `HOME` for RingFrame's configuration.
 
 mod support;
 
@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use weft::protocol::{self, Call, Line, Lines, PROTOCOL};
 use weft::server;
 
-/// An agent whose hooks fire as a harness's would: each runs `weft signal`
-/// with a payload, from inside the pane.
-fn agent(dir: &Path, home: &Path, root: &Path) -> String {
+/// A session's hooks, fired as a harness's would: each runs `weft signal`
+/// with a payload.
+fn hooks(dir: &Path, home: &Path, root: &Path) -> String {
     let weft = env!("CARGO_BIN_EXE_weft");
     let hook = |hook: &str, payload: &str| {
         format!(
@@ -28,7 +28,6 @@ fn agent(dir: &Path, home: &Path, root: &Path) -> String {
         hook("PostToolUseFailure", &format!(r#"{{"session_id":"s1","cwd":"{r}","tool_name":"Bash","tool_input":{{"command":"npm test"}},"tool_response":{{"stderr":"SECRET"}}}}"#)),
         hook("PostToolUse", &format!(r#"{{"session_id":"s1","cwd":"{r}","tool_name":"Write","tool_input":{{}}}}"#)),
         hook("Stop", &format!(r#"{{"session_id":"s1","cwd":"{r}"}}"#)),
-        "exec cat\n".to_string(),
     ]
     .concat();
     std::fs::create_dir_all(dir).unwrap();
@@ -63,7 +62,7 @@ fn a_typed_prompt_is_kept_and_moves_no_ledger() {
 
     // Written before the daemon starts, so no program it runs meanwhile holds
     // the script open while it is written.
-    let spec = agent(&tmp.path().join("agent"), &home, &root);
+    let script = hooks(&tmp.path().join("agent"), &home, &root);
     let socket = protocol::private_socket("weft-forwards");
     let (listening, config) = (socket.clone(), tmp.path().join("config.toml"));
     let fixture = weft::harness_table::Harnesses::read(vec![(
@@ -115,7 +114,6 @@ fn a_typed_prompt_is_kept_and_moves_no_ledger() {
             ..Default::default()
         },
     );
-    let spec = format!("/bin/sh {spec}");
     // A session that is not only an id is never passed on.
     support::signal(
         &socket,
@@ -130,7 +128,15 @@ fn a_typed_prompt_is_kept_and_moves_no_ledger() {
             ..Default::default()
         },
     );
-    call(3, Call::StartAgent { harness: "claude-code".into(), spec, session: None });
+    // Run by a harness Weft did not start: the hooks name no agent of Weft's.
+    let ran = std::process::Command::new("/bin/sh")
+        .arg(&script)
+        .env("WEFT_SOCKET", &socket)
+        .env_remove("WEFT_PANE")
+        .env_remove("WEFT_PANE_TOKEN")
+        .status()
+        .unwrap();
+    assert!(ran.success());
 
     let session = |s: &str| root.join(".fab7/rf/sessions/claude-code").join(s);
     let prompts = || std::fs::read_to_string(session("s1").join("prompts.jsonl"));

@@ -14,10 +14,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-pub use weft_core::board::PaneInfo;
-use weft_core::inject::Handoff;
 use weft_core::ledger::Unit;
-use weft_core::turns::Turn;
 
 /// The pane an app's own login prints in, and takes the person's typing: the
 /// machine's, and no agent's.
@@ -50,14 +47,6 @@ pub enum Call {
         /// screens instead (remote.md D4).
         raw: bool,
     },
-    /// Start a harness, fresh or resuming a recorded session. A resumed
-    /// agent names its session, so the daemon knows it from the start.
-    /// Answers with `{"pane": id}`.
-    StartAgent {
-        harness: String,
-        spec: String,
-        session: Option<String>,
-    },
     /// Stop an agent and take its pane away.
     CloseAgent {
         pane: u32,
@@ -67,30 +56,16 @@ pub enum Call {
         pane: u32,
         bytes: Vec<u8>,
     },
-    /// A message the person wrote, typed into a pane as a paste and sent
-    /// with Enter once the pane has taken it. Not an act.
-    Say {
-        pane: u32,
-        text: String,
-    },
     Resize {
         pane: u32,
         rows: u16,
         cols: u16,
-    },
-    /// `form: "screen"` sends this client the pane's rendered screen as
-    /// `pane.screen` frames, at most ten a second; `"none"` stops them.
-    /// Watching resizes nothing (remote.md D2).
-    Attach {
-        pane: u32,
-        form: String,
     },
     /// Put a prompt in front of the person. Answers with its pending id;
     /// nothing is typed until that is resolved.
     Stage {
         pane: u32,
         bytes: Vec<u8>,
-        how: Handoff,
         what: String,
         why: String,
     },
@@ -107,14 +82,11 @@ pub enum Call {
         draft: Option<weft_core::ask::Draft>,
     },
     /// The exact wording, or the judgements, as RingFrame recorded them; or
-    /// `what: "history"`, a pane's last `lines` of scrollback and screen as
-    /// text (remote.md D7), where `unit` is empty; or `what: "sessions"`,
-    /// the earlier sessions a page at a time.
+    /// `what: "sessions"`, the earlier sessions a page at a time.
     Read {
         what: String,
         unit: String,
         pane: Option<u32>,
-        lines: Option<u64>,
         /// A conversation's cursors: the page before one, or what was
         /// added after one; for sessions, the page after one.
         before: Option<String>,
@@ -217,14 +189,10 @@ pub enum Call {
     Prepare,
     /// A weave's verb. A lead's verb names its pane and that pane's
     /// `$WEFT_PANE_TOKEN`, and needs no `project.open`; `start` and `stop`
-    /// name the folder they were run in. Run under a harness's shared
-    /// server, whose `$WEFT_PANE` is the pane that started it, it also names
-    /// the session the server says it runs for: weftd takes the pane holding
-    /// that session, once it finds the caller is under that server.
+    /// name the folder they were run in.
     Weave {
         pane: Option<u32>,
         token: Option<String>,
-        session: Option<String>,
         verb: WeaveVerb,
     },
     /// Start an agent with no terminal, in the project or in `folder`; or go
@@ -624,20 +592,6 @@ pub enum StepState {
     Skipped,
 }
 
-/// A pane Weft opened, until its agent is ready and has taken what Weft
-/// typed into it; or any pane whose agent never took what Weft typed.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Opening {
-    pub pane: u32,
-    /// Its steps, as a job's: started, ready, typed, taken.
-    pub steps: Vec<JobStep>,
-    /// Milliseconds since it began, when sent: each device times it itself.
-    pub age_ms: u64,
-    /// Its agent never took what Weft typed: it asks its person.
-    #[serde(default)]
-    pub stuck: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobEnd {
     pub ok: bool,
@@ -649,36 +603,11 @@ pub struct JobEnd {
 /// Something that happened. Unsolicited, to every client of that project.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// The panes of the project just opened, in order.
-    Panes {
-        panes: Vec<PaneInfo>,
-    },
     /// What a harness printed, as chunk `seq` of its pane.
     Output {
         pane: u32,
         seq: u64,
         bytes: Vec<u8>,
-    },
-    /// A pane's screen, to the one client that attached to it: escape codes
-    /// that draw the whole screen (`full`) or turn the last frame into this
-    /// one, as of the pane's chunk `seq` (remote.md D3).
-    Screen {
-        pane: u32,
-        seq: u64,
-        full: bool,
-        rows: u16,
-        cols: u16,
-        bytes: Vec<u8>,
-    },
-    Added {
-        pane: u32,
-        harness: String,
-        spec: String,
-        /// Started in turbo mode.
-        turbo: bool,
-    },
-    Exited {
-        pane: u32,
     },
     /// The board, the Eval record behind each check, and the record as
     /// units of work. Sent on opening a project and whenever the
@@ -707,22 +636,9 @@ pub enum Event {
         id: String,
         yes: bool,
     },
-    /// A prompt was typed, or was not, and why not.
-    Injected {
-        pane: u32,
-        refusal: Option<String>,
-        /// It was typed and sent, and RingFrame would not record that it
-        /// went: why, in RingFrame's words.
-        unrecorded: Option<String>,
-    },
     /// What each harness is short of here, by the name RingFrame records.
     Readiness {
         states: Value,
-    },
-    /// Each pane Weft is opening, or whose agent never took what Weft typed:
-    /// all of them, whenever one changed. None, when none is.
-    Opening {
-        panes: Vec<Opening>,
     },
     /// The RingFrame view, as it stands.
     Setup {
@@ -788,15 +704,13 @@ pub enum Event {
     Presence {
         at: i64,
     },
-    /// Each agent's state, as its hooks reported it: one per pane, in order;
-    /// what moved in the sessions carried as they are (the running, those
-    /// panes hold, and the newest ended): the rows that changed or came, and the keys of those that
+    /// What moved in the sessions carried as they are (the running and the
+    /// newest ended): the rows that changed or came, and the keys of those that
     /// went ([`weft_core::sessions::Row::key`]); how many earlier sessions
     /// there are, read a page at a time; and the Mac's distance from UTC, in
     /// milliseconds, so every client reads a time and a date group as the
     /// Mac does.
     Agents {
-        panes: Vec<Option<Turn>>,
         changed: Vec<weft_core::sessions::Row>,
         gone: Vec<String>,
         earlier: usize,
@@ -862,33 +776,6 @@ fn un_b64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn handoff_json(how: &Handoff) -> Value {
-    match how {
-        Handoff::Whole => json!({"kind": "whole"}),
-        Handoff::TypeCommand { command, at } => {
-            json!({"kind": "type", "command": command, "at": at})
-        }
-        Handoff::EnterMode { command, at, active } => {
-            json!({"kind": "mode", "command": command, "at": at, "active": active})
-        }
-    }
-}
-
-fn handoff_of(v: &Value) -> Option<Handoff> {
-    let command = v.get("command").and_then(Value::as_str).map(str::to_string);
-    let at = v.get("at").and_then(Value::as_u64).map(|n| n as usize);
-    match v.get("kind")?.as_str()? {
-        "whole" => Some(Handoff::Whole),
-        "type" => Some(Handoff::TypeCommand { command: command?, at: at? }),
-        "mode" => Some(Handoff::EnterMode {
-            command: command?,
-            at: at?,
-            active: v.get("active")?.as_str()?.to_string(),
-        }),
-        _ => None,
-    }
-}
-
 // --- the method names --------------------------------------------------------
 
 impl Call {
@@ -902,32 +789,25 @@ impl Call {
                 json!({"path": path, "rows": rows, "cols": cols,
                        "output": if *raw { "raw" } else { "none" }}),
             ),
-            Call::StartAgent { harness, spec, session } => {
-                ("agent.start", json!({"harness": harness, "spec": spec, "session": session}))
-            }
             Call::CloseAgent { pane } => ("agent.close", json!({"pane": pane})),
             Call::Input { pane, bytes } => {
                 ("pane.input", json!({"pane": pane, "bytes": b64(bytes)}))
             }
-            Call::Say { pane, text } => ("pane.say", json!({"pane": pane, "text": text})),
             Call::Resize { pane, rows, cols } => {
                 ("pane.resize", json!({"pane": pane, "rows": rows, "cols": cols}))
             }
-            Call::Attach { pane, form } => ("pane.attach", json!({"pane": pane, "form": form})),
-            Call::Stage { pane, bytes, how, what, why } => (
-                "stage",
-                json!({"pane": pane, "bytes": b64(bytes), "how": handoff_json(how),
-                       "what": what, "why": why}),
-            ),
+            Call::Stage { pane, bytes, what, why } => {
+                ("stage", json!({"pane": pane, "bytes": b64(bytes), "what": what, "why": why}))
+            }
             Call::Act { act, unit, text, eval, draft } => (
                 "act",
                 json!({"act": act, "unit": unit, "text": text, "eval": eval,
                        "draft": draft}),
             ),
-            Call::Read { what, unit, pane, lines, before, after, q } => (
+            Call::Read { what, unit, pane, before, after, q } => (
                 "read",
-                json!({"what": what, "unit": unit, "pane": pane, "lines": lines,
-                       "before": before, "after": after, "q": q}),
+                json!({"what": what, "unit": unit, "pane": pane, "before": before, "after": after,
+                       "q": q}),
             ),
             Call::Setup { act, harness, path, light } => {
                 ("setup", json!({"act": act, "harness": harness, "path": path, "light": light}))
@@ -952,13 +832,10 @@ impl Call {
                 json!({"unit": unit, "request": request, "harness": harness, "model": model,
                        "effort": effort}),
             ),
-            Call::Weave { pane, token, session, verb } => {
+            Call::Weave { pane, token, verb } => {
                 let mut p = verb.to_json();
                 p["pane"] = json!(pane);
                 p["token"] = json!(token);
-                if let Some(session) = session {
-                    p["session"] = json!(session);
-                }
                 ("weave", p)
             }
             Call::Detach => ("detach", json!({})),
@@ -996,9 +873,6 @@ impl Call {
                     Some(_) => return None,
                 },
             },
-            "agent.start" => {
-                Call::StartAgent { harness: s("harness")?, spec: s("spec")?, session: s("session") }
-            }
             "agent.close" => Call::CloseAgent { pane: n("pane")? as u32 },
             "session.start" => Call::StartSession {
                 harness: s("harness")?,
@@ -1007,17 +881,14 @@ impl Call {
             },
             "session" => Call::Session { pane: n("pane")? as u32, verb: SessionVerb::of(p)? },
             "pane.input" => Call::Input { pane: n("pane")? as u32, bytes: bytes("bytes")? },
-            "pane.say" => Call::Say { pane: n("pane")? as u32, text: s("text")? },
             "pane.resize" => Call::Resize {
                 pane: n("pane")? as u32,
                 rows: n("rows")? as u16,
                 cols: n("cols")? as u16,
             },
-            "pane.attach" => Call::Attach { pane: n("pane")? as u32, form: s("form")? },
             "stage" => Call::Stage {
                 pane: n("pane")? as u32,
                 bytes: bytes("bytes")?,
-                how: handoff_of(p.get("how")?)?,
                 what: s("what")?,
                 why: s("why")?,
             },
@@ -1032,7 +903,6 @@ impl Call {
                 what: s("what")?,
                 unit: s("unit").unwrap_or_default(),
                 pane: n("pane").map(|n| n as u32),
-                lines: n("lines"),
                 before: s("before"),
                 after: s("after"),
                 q: s("q"),
@@ -1080,7 +950,6 @@ impl Call {
             "weave" => Call::Weave {
                 pane: n("pane").map(|n| n as u32),
                 token: s("token"),
-                session: s("session"),
                 verb: WeaveVerb::of(p)?,
             },
             "detach" => Call::Detach,
@@ -1097,20 +966,9 @@ impl Call {
 impl Event {
     fn parts(&self) -> (&'static str, Value) {
         match self {
-            Event::Panes { panes } => ("panes", json!({"panes": panes_json(panes)})),
             Event::Output { pane, seq, bytes } => {
                 ("pane.output", json!({"pane": pane, "seq": seq, "bytes": b64(bytes)}))
             }
-            Event::Screen { pane, seq, full, rows, cols, bytes } => (
-                "pane.screen",
-                json!({"pane": pane, "seq": seq, "full": full, "rows": rows, "cols": cols,
-                       "bytes": b64(bytes)}),
-            ),
-            Event::Added { pane, harness, spec, turbo } => (
-                "pane.added",
-                json!({"pane": pane, "harness": harness, "spec": spec, "turbo": turbo}),
-            ),
-            Event::Exited { pane } => ("pane.exited", json!({"pane": pane})),
             Event::Units { units, records, work } => {
                 ("units", json!({"units": units, "records": records, "work": work}))
             }
@@ -1119,9 +977,6 @@ impl Event {
             }
             Event::Progress { job } => ("progress", json!({"job": job})),
             Event::Resolved { id, yes } => ("pending.resolved", json!({"id": id, "yes": yes})),
-            Event::Injected { pane, refusal, unrecorded } => {
-                ("injected", json!({"pane": pane, "refusal": refusal, "unrecorded": unrecorded}))
-            }
             Event::Presence { at } => ("presence", json!({"at": at})),
             Event::Turbo { on } => ("turbo", json!({"on": on})),
             Event::Config { config } => ("config", config.clone()),
@@ -1134,13 +989,11 @@ impl Event {
             Event::Remote { view } => ("remote", json!({"view": view})),
             Event::RemoteAct { act } => ("remote.act", act.clone()),
             Event::Readiness { states } => ("readiness", json!({"states": states})),
-            Event::Opening { panes } => ("panes.opening", json!({"panes": panes})),
             Event::Setup { view } => ("setup", json!({"view": view})),
             Event::Workspace { setup, gap } => ("workspace", json!({"setup": setup, "gap": gap})),
-            Event::Agents { panes, changed, gone, earlier, zone } => (
+            Event::Agents { changed, gone, earlier, zone } => (
                 "agents",
-                json!({"panes": panes, "changed": changed, "gone": gone,
-                       "earlier": earlier, "zone": zone}),
+                json!({"changed": changed, "gone": gone, "earlier": earlier, "zone": zone}),
             ),
             Event::Signal(sent) => ("signal", serde_json::to_value(sent).unwrap_or_default()),
         }
@@ -1150,27 +1003,11 @@ impl Event {
         let s = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
         let n = |k: &str| p.get(k).and_then(Value::as_u64);
         Some(match method {
-            "panes" => Event::Panes { panes: panes_of(p.get("panes")?)? },
             "pane.output" => Event::Output {
                 pane: n("pane")? as u32,
                 seq: n("seq")?,
                 bytes: un_b64(p.get("bytes")?.as_str()?)?,
             },
-            "pane.screen" => Event::Screen {
-                pane: n("pane")? as u32,
-                seq: n("seq")?,
-                full: p.get("full")?.as_bool()?,
-                rows: n("rows")? as u16,
-                cols: n("cols")? as u16,
-                bytes: un_b64(p.get("bytes")?.as_str()?)?,
-            },
-            "pane.added" => Event::Added {
-                pane: n("pane")? as u32,
-                harness: s("harness")?,
-                spec: s("spec")?,
-                turbo: p.get("turbo").and_then(Value::as_bool).unwrap_or(false),
-            },
-            "pane.exited" => Event::Exited { pane: n("pane")? as u32 },
             "units" => Event::Units {
                 units: serde_json::from_value(p.get("units")?.clone()).ok()?,
                 records: p.get("records").cloned().unwrap_or_else(|| json!({})),
@@ -1211,27 +1048,18 @@ impl Event {
                 Event::RemoteAct { act: p.clone() }
             }
             "readiness" => Event::Readiness { states: p.get("states")?.clone() },
-            "panes.opening" => {
-                Event::Opening { panes: serde_json::from_value(p.get("panes")?.clone()).ok()? }
-            }
             "setup" => Event::Setup { view: p.get("view")?.clone() },
             "workspace" => Event::Workspace {
                 setup: serde_json::from_value(p.get("setup")?.clone()).ok()?,
                 gap: s("gap"),
             },
             "agents" => Event::Agents {
-                panes: serde_json::from_value(p.get("panes")?.clone()).ok()?,
                 changed: serde_json::from_value(p.get("changed")?.clone()).ok()?,
                 gone: serde_json::from_value(p.get("gone")?.clone()).ok()?,
                 earlier: n("earlier").unwrap_or(0) as usize,
                 zone: p.get("zone").and_then(Value::as_i64).unwrap_or(0),
             },
             "signal" => Event::Signal(Box::new(serde_json::from_value(p.clone()).ok()?)),
-            "injected" => Event::Injected {
-                pane: n("pane")? as u32,
-                refusal: p.get("refusal")?.as_str().map(str::to_string),
-                unrecorded: s("unrecorded"),
-            },
             _ => return None,
         })
     }
@@ -1282,35 +1110,6 @@ pub fn pending_json(
 /// Reads one back, as the event it would have been.
 pub fn pending_of(v: &Value) -> Option<Event> {
     Event::of("pending.added", v)
-}
-
-/// Panes as they go on the wire. One shape, whether in a result or an event.
-pub fn panes_json(panes: &[PaneInfo]) -> Value {
-    Value::Array(
-        panes
-            .iter()
-            .map(|p| {
-                json!({"pane": p.pane, "harness": p.harness, "spec": p.spec, "running": p.running,
-                       "turbo": p.turbo, "judge": p.judge})
-            })
-            .collect(),
-    )
-}
-
-pub fn panes_of(v: &Value) -> Option<Vec<PaneInfo>> {
-    v.as_array()?
-        .iter()
-        .map(|p| {
-            Some(PaneInfo {
-                pane: p.get("pane")?.as_u64()? as u32,
-                harness: p.get("harness")?.as_str()?.to_string(),
-                spec: p.get("spec")?.as_str()?.to_string(),
-                running: p.get("running")?.as_bool()?,
-                turbo: p.get("turbo").and_then(Value::as_bool).unwrap_or(false),
-                judge: p.get("judge").and_then(Value::as_str).map(str::to_string),
-            })
-        })
-        .collect()
 }
 
 impl Line {
@@ -1519,6 +1318,7 @@ mod where_it_listens {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use weft_core::turns::Turn;
 
     fn roundtrip(line: Line) {
         let wire = line.encode();
@@ -1532,12 +1332,6 @@ mod tests {
             Call::Hello { client: "weft-desktop/0.1".into(), protocol: PROTOCOL },
             Call::Open { path: "/home/me/work/a thing".into(), rows: 40, cols: 120, raw: true },
             Call::Open { path: "/home/me/work".into(), rows: 40, cols: 120, raw: false },
-            Call::StartAgent {
-                harness: "codex".into(),
-                spec: "codex resume 01a0".into(),
-                session: Some("01a0".into()),
-            },
-            Call::StartAgent { harness: "codex".into(), spec: "codex".into(), session: None },
             Call::CloseAgent { pane: 3 },
             Call::StartSession {
                 harness: "grok".into(),
@@ -1572,10 +1366,7 @@ mod tests {
             Call::Session { pane: 3, verb: SessionVerb::End },
             // Arbitrary bytes, including what JSON cannot hold as text.
             Call::Input { pane: 2, bytes: vec![0x00, 0x1b, 0xff, b'a'] },
-            Call::Say { pane: 2, text: "one\ntwo".into() },
             Call::Resize { pane: 1, rows: 24, cols: 80 },
-            Call::Attach { pane: 1, form: "screen".into() },
-            Call::Attach { pane: 1, form: "none".into() },
             Call::Resolve { pending: "pnd_1".into(), yes: false },
             Call::Resolve { pending: "pnd_1".into(), yes: true },
             Call::EvalOpen {
@@ -1617,16 +1408,6 @@ mod tests {
                 what: "judges".into(),
                 unit: "ask_1".into(),
                 pane: None,
-                lines: None,
-                before: None,
-                after: None,
-                q: None,
-            },
-            Call::Read {
-                what: "history".into(),
-                unit: String::new(),
-                pane: Some(2),
-                lines: Some(40),
                 before: None,
                 after: None,
                 q: None,
@@ -1635,7 +1416,6 @@ mod tests {
                 what: "sessions".into(),
                 unit: String::new(),
                 pane: None,
-                lines: None,
                 before: None,
                 after: Some("codex/s9".into()),
                 q: Some("login".into()),
@@ -1659,7 +1439,6 @@ mod tests {
             Call::Weave {
                 pane: Some(2),
                 token: Some("t0k".into()),
-                session: None,
                 verb: WeaveVerb::Ask {
                     agent: "helper".into(),
                     from: Some("board:601".into()),
@@ -1671,7 +1450,6 @@ mod tests {
             Call::Weave {
                 pane: Some(2),
                 token: Some("t0k".into()),
-                session: None,
                 verb: WeaveVerb::Ask {
                     agent: "helper".into(),
                     from: None,
@@ -1683,7 +1461,6 @@ mod tests {
             Call::Weave {
                 pane: Some(2),
                 token: Some("t0k".into()),
-                session: None,
                 verb: WeaveVerb::Ready {
                     item: "ask_1".into(),
                     text: "done".into(),
@@ -1694,13 +1471,11 @@ mod tests {
             Call::Weave {
                 pane: Some(2),
                 token: Some("t0k".into()),
-                session: None,
                 verb: WeaveVerb::Unask { step: "demo/q-1".into() },
             },
             Call::Weave {
                 pane: Some(3),
                 token: None,
-                session: None,
                 verb: WeaveVerb::Wake {
                     item: "ask_1".into(),
                     at: "15:00".into(),
@@ -1710,43 +1485,36 @@ mod tests {
             Call::Weave {
                 pane: Some(2),
                 token: Some("t0k".into()),
-                session: None,
                 verb: WeaveVerb::Learned { text: "pricer cites its source".into(), weft: false },
             },
             Call::Weave {
                 pane: Some(5),
                 token: Some("t0k".into()),
-                session: None,
                 verb: WeaveVerb::Coach { name: "research".into() },
             },
             Call::Weave {
                 pane: Some(2),
                 token: Some("t0k".into()),
-                session: None,
                 verb: WeaveVerb::State { item: None, step: Some("ask_2".into()) },
             },
             Call::Weave {
                 pane: None,
                 token: None,
-                session: None,
                 verb: WeaveVerb::Start { folder: "/home/me/work".into(), name: "delivery".into() },
             },
             Call::Weave {
                 pane: None,
                 token: None,
-                session: None,
                 verb: WeaveVerb::Stop { folder: "/home/me/work".into(), name: "delivery".into() },
             },
             Call::Weave {
                 pane: None,
                 token: None,
-                session: None,
                 verb: WeaveVerb::Check { folder: "/w".into(), name: "delivery".into() },
             },
             Call::Weave {
                 pane: None,
                 token: None,
-                session: None,
                 verb: WeaveVerb::New {
                     folder: "/w".into(),
                     name: "d".into(),
@@ -1758,7 +1526,6 @@ mod tests {
             Call::Weave {
                 pane: None,
                 token: None,
-                session: None,
                 verb: WeaveVerb::Save {
                     folder: "/w".into(),
                     name: "delivery".into(),
@@ -1770,7 +1537,6 @@ mod tests {
             Call::Weave {
                 pane: None,
                 token: None,
-                session: None,
                 verb: WeaveVerb::Save {
                     folder: "/w".into(),
                     name: "delivery".into(),
@@ -1782,41 +1548,31 @@ mod tests {
             Call::Weave {
                 pane: None,
                 token: None,
-                session: None,
                 verb: WeaveVerb::Make {
                     folder: "/w".into(),
                     harness: "codex".into(),
                     name: Some("delivery".into()),
                 },
             },
-            Call::Weave {
-                pane: Some(4),
-                token: Some("t".into()),
-                session: None,
-                verb: WeaveVerb::Making,
-            },
+            Call::Weave { pane: Some(4), token: Some("t".into()), verb: WeaveVerb::Making },
             Call::Weave {
                 pane: Some(0),
                 token: Some("t".into()),
-                session: Some("th-1".into()),
                 verb: WeaveVerb::State { item: None, step: None },
             },
             Call::Weave {
                 pane: None,
                 token: None,
-                session: None,
                 verb: WeaveVerb::Status { folder: "/w".into(), name: "delivery".into() },
             },
             Call::Weave {
                 pane: None,
                 token: None,
-                session: None,
                 verb: WeaveVerb::Apply { folder: "/w".into(), pane: 4 },
             },
             Call::Weave {
                 pane: None,
                 token: None,
-                session: None,
                 verb: WeaveVerb::Delete { folder: "/w".into(), name: "delivery".into() },
             },
             Call::RemoteView { view: json!({"state": "off"}) },
@@ -1834,48 +1590,21 @@ mod tests {
     }
 
     #[test]
-    fn a_staged_prompt_carries_its_handoff() {
-        for how in [
-            Handoff::Whole,
-            Handoff::TypeCommand { command: "/goal".into(), at: 6 },
-            Handoff::EnterMode { command: "/plan".into(), at: 6, active: "Plan mode".into() },
-        ] {
-            roundtrip(Line::Call {
-                id: 1,
-                call: Call::Stage {
-                    pane: 0,
-                    bytes: b"/plan ship it".to_vec(),
-                    how,
-                    what: "Ready to send to codex".into(),
-                    why: "This is the exact wording.".into(),
-                },
-            });
-        }
+    fn a_staged_prompt_survives_the_wire() {
+        roundtrip(Line::Call {
+            id: 1,
+            call: Call::Stage {
+                pane: 0,
+                bytes: b"/plan ship it".to_vec(),
+                what: "Ready to send to codex".into(),
+                why: "This is the exact wording.".into(),
+            },
+        });
     }
 
     #[test]
     fn every_event_survives_the_wire() {
         for event in [
-            Event::Panes {
-                panes: vec![
-                    PaneInfo {
-                        pane: 0,
-                        harness: "codex".into(),
-                        spec: "codex resume 01a0".into(),
-                        running: true,
-                        turbo: true,
-                        judge: None,
-                    },
-                    PaneInfo {
-                        pane: 1,
-                        harness: "codex".into(),
-                        spec: "codex -m gpt-6".into(),
-                        running: true,
-                        turbo: false,
-                        judge: Some("evl_1".into()),
-                    },
-                ],
-            },
             Event::Progress {
                 job: Job {
                     id: "job_1".into(),
@@ -1920,21 +1649,6 @@ mod tests {
                 },
             },
             Event::Output { pane: 0, seq: 7, bytes: vec![0x1b, b'[', b'2', b'J', 0xfe] },
-            Event::Screen {
-                pane: 0,
-                seq: 41,
-                full: true,
-                rows: 24,
-                cols: 80,
-                bytes: vec![0x1b, b'[', b'H', 0xe6, 0xbc, 0xa2],
-            },
-            Event::Added {
-                pane: 1,
-                harness: "claude-code".into(),
-                spec: "claude".into(),
-                turbo: false,
-            },
-            Event::Exited { pane: 1 },
             Event::Units { units: Vec::new(), records: json!({}), work: Default::default() },
             Event::Units {
                 units: Vec::new(),
@@ -1982,26 +1696,7 @@ mod tests {
             Event::Update { version: None },
             Event::Remote { view: json!({"state": "on"}) },
             Event::RemoteAct { act: json!({"act": "stop"}) },
-            Event::Injected { pane: 0, refusal: Some("NoProcess".into()), unrecorded: None },
-            Event::Injected { pane: 0, refusal: None, unrecorded: Some("ledger.io".into()) },
             Event::Readiness { states: json!({"codex": "ready"}) },
-            Event::Opening {
-                panes: vec![Opening {
-                    pane: 2,
-                    steps: vec![JobStep {
-                        key: "step.waiting_ready".into(),
-                        args: [("agent".to_string(), "Codex".to_string())].into(),
-                        state: StepState::Now,
-                        ms: None,
-                        done: None,
-                        total: None,
-                        unit: None,
-                    }],
-                    age_ms: 4_000,
-                    stuck: false,
-                }],
-            },
-            Event::Opening { panes: Vec::new() },
             Event::Setup { view: json!({"rows": []}) },
             Event::Workspace {
                 setup: Some(weft_core::workspace::Needs::refused(Some("workspace.no_commit"))),
@@ -2009,7 +1704,6 @@ mod tests {
             },
             Event::Workspace { setup: None, gap: None },
             Event::Agents {
-                panes: vec![Some(Turn::TurnEnded), None],
                 gone: vec!["codex/s0".into(), "grok/pane 3".into()],
                 earlier: 1_204,
                 changed: vec![weft_core::sessions::Row {
@@ -2067,9 +1761,9 @@ mod tests {
     #[test]
     fn a_line_that_does_not_parse_is_skipped_rather_than_fatal() {
         let mut wire = b"not json\n".to_vec();
-        wire.extend(Line::Event(Event::Exited { pane: 4 }).encode());
+        wire.extend(Line::Event(Event::Presence { at: 4 }).encode());
         let mut lines = Lines::new(&wire[..]);
-        assert_eq!(lines.next().unwrap(), Some(Line::Event(Event::Exited { pane: 4 })));
+        assert_eq!(lines.next().unwrap(), Some(Line::Event(Event::Presence { at: 4 })));
         assert_eq!(lines.next().unwrap(), None);
     }
 

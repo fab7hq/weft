@@ -57,9 +57,6 @@ pub struct Signal {
     #[serde(default)]
     pub native: Option<NativePaths>,
     pub on: Vec<Row>,
-    /// What the harness sends no hook for.
-    #[serde(default)]
-    pub gaps: Vec<Gap>,
 }
 
 /// The payload paths of a native agent's spawn (`forward = "native_spawn"`),
@@ -123,24 +120,6 @@ pub struct NativeStart {
     pub tool: Option<String>,
     pub agent: String,
     pub child: String,
-}
-
-/// What a harness's hooks do not say.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Gap {
-    /// Anything before its first prompt.
-    Start,
-    /// The person's interrupt.
-    Interrupt,
-    /// A permission prompt.
-    Permission,
-    /// A dialog of its own after it said it is ready (a hooks review, a
-    /// folder's trust, a server's approval): its start proves no readiness.
-    Dialog,
-    /// A gap a later Weft names: read, and never acted on.
-    #[serde(other)]
-    Unknown,
 }
 
 /// Questions a harness asks its person without stopping the turn, kept in a
@@ -1056,22 +1035,6 @@ mod tests {
                 assert!(row.state.as_deref().is_none_or(|st| states.contains(&st)), "{row:?}");
             }
         }
-    }
-
-    /// Any harness can show a dialog of its own after it said it is ready.
-    #[test]
-    fn a_harness_names_what_it_does_not_say_and_a_gap_this_weft_does_not_know_is_read_as_none() {
-        assert_eq!(signal("claude-code").gaps, [Gap::Dialog]);
-        assert_eq!(signal("codex").gaps, [Gap::Dialog]);
-        assert_eq!(signal("grok").gaps, [Gap::Interrupt, Gap::Dialog]);
-        assert_eq!(
-            signal("antigravity").gaps,
-            [Gap::Start, Gap::Interrupt, Gap::Permission, Gap::Dialog]
-        );
-        let mut table = file("claude-code")["signal"].clone();
-        table["gaps"] = json!(["interrupt", "permission", "someday"]);
-        let s = Signal::of(&table).expect("an unknown gap leaves the table readable");
-        assert_eq!(s.gaps, [Gap::Interrupt, Gap::Permission, Gap::Unknown]);
     }
 
     #[test]

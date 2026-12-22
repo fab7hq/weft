@@ -302,7 +302,7 @@ mod tests {
                 vec![
                     (
                         "bundle.toml",
-                        "dbf276389c6c93dabcf8fe84864cde4dfa0fd8154f76c835179b19898956eece",
+                        "86edfeb0c8049460637b2cdfa055690400ab050a06d28482266880d2159823ae",
                     ),
                     (
                         "config/deltas/antigravity.toml",

@@ -1,6 +1,6 @@
 //! The desktop's link against a real daemon: opening a project, starting an
-//! agent and seeing what it prints, and reading through the daemon. Nothing
-//! here waits but connecting.
+//! agent and talking with it, and reading through the daemon. Nothing here
+//! waits but connecting.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -16,9 +16,6 @@ fn harness(name: &str, command: &str) -> Harness {
     let mut words = command.split_whitespace();
     p["program"] = words.next().unwrap_or_default().into();
     p["args"] = words.collect::<Vec<_>>().into();
-    // It runs `command` alone, not Codex: none of Codex's own pane flags.
-    p["pane"] = serde_json::Value::Null;
-    p["headless"] = serde_json::Value::Null;
     Harness::of(name, &p).expect("a harness")
 }
 
@@ -67,32 +64,6 @@ fn until(
 fn shutdown(socket: &Path, root: &Path) {
     let _ = weft_proto::stop(socket);
     std::fs::remove_dir_all(root).ok();
-}
-
-#[test]
-fn an_agent_started_through_the_link_prints_into_its_pane() {
-    let (socket, root) = daemon("start");
-    let mut c = ProjectClient::connect(&socket, &root, 24, 80).expect("connected");
-    assert!(c.is_connected());
-    assert_eq!(c.harnesses.find("cat").map(|h| h.program.as_str()), Some("cat"));
-
-    let spec = c.harnesses.find("cat").unwrap().spec();
-    c.spawn("cat", &spec, None).expect("asked");
-    let answered = until(&mut c, |_, a| !a.is_empty());
-    let Answered { then, answer, .. } = &answered[0];
-    assert_eq!(*then, Then::Started { harness: "cat".into(), session: None });
-    let pane = answer.as_ref().expect("started")["pane"].as_u64().expect("its pane") as u32;
-    until(&mut c, |c, _| c.view(pane).is_some());
-
-    c.input(pane, b"hello from the desktop\r").expect("typed");
-    until(&mut c, |c, _| {
-        c.view(pane).is_some_and(|v| v.contents().contains("hello from the desktop"))
-    });
-    let shown: String =
-        c.view(pane).unwrap().screen()[0].iter().map(|cell| cell.text.as_str()).collect();
-    assert!(shown.starts_with("hello from the desktop"), "{shown:?}");
-    assert!(!c.owes_any(|_| true), "every answer taken");
-    shutdown(&socket, &root);
 }
 
 #[test]
@@ -203,7 +174,7 @@ fn an_agent_with_no_terminal_is_talked_with_through_the_link() {
     let (socket, root) = daemon_with("talk", h);
 
     let mut c = ProjectClient::connect(&socket, &root, 24, 80).expect("connected");
-    c.spawn("app", "unused", None).expect("asked");
+    c.spawn("app", None).expect("asked");
     let rests = |c: &ProjectClient, _: &[Answered]| c.agent(0).is_some_and(|a| a.may_open());
     until(&mut c, rests);
     assert_eq!(c.view(0).unwrap().turn, Some(Turn::Ready));

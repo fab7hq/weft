@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// Each part of a fab7 release Weft takes, where it goes under `~/.fab7/weft/`, whether a release
 /// may lack it, and the schema this Weft reads its files as.
 pub const SCHEMAS: [(&str, bool, &str); 3] = [
-    ("harnesses", false, "weft.harnesses/3"),
+    ("harnesses", false, "weft.harnesses/4"),
     ("tools", false, "weft.tools/1"),
     ("weaves", true, "weft.weaves/1"),
 ];
@@ -133,6 +133,8 @@ mod tests {
         assert!(!runs_with(home_with(Some(v), Some("v0.8.2"), &same).path()), "not together");
         let other = |s: &str| s.replace("/1", "/2");
         assert!(!runs_with(home_with(Some(v), Some(v), &other).path()), "a schema it cannot read");
+        let terminal_agents = |s: &str| s.replace("harnesses/4", "harnesses/3");
+        assert!(!runs_with(home_with(Some(v), Some(v), &terminal_agents).path()), "harnesses/3");
     }
 
     #[test]

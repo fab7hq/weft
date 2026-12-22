@@ -1,5 +1,6 @@
-//! What the daemon tests share: an agent that behaves as `cat` and tells the
-//! test which pane it runs in, and the hooks such an agent would signal.
+//! What the daemon tests share: an app that runs a session with no terminal
+//! and tells the test which pane it runs in, and the hooks such an agent
+//! would signal.
 
 #![allow(dead_code)]
 
@@ -9,27 +10,65 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use weft::protocol::{Call, Event, Line, Lines, PROTOCOL};
+use weft::protocol::{Call, Event, Line};
 use weft_core::signal::Sent;
 
-/// An agent's command line: it writes the pane variables weftd gave it to
-/// `<dir>/pane-<id>`, one `NAME=value` a line, then behaves as `cat`. Run
-/// through `/bin/sh`, because a script written a moment ago can still be
-/// open in a process another test thread is forking, and executing it then
-/// fails as busy.
-pub fn agent(dir: &Path) -> String {
-    std::fs::create_dir_all(dir).expect("agent dir");
-    let path = dir.join("agent.sh");
-    let script = "#!/bin/sh\n\
-        d=$(dirname \"$0\")\n\
-        printf 'WEFT_PANE=%s\\nWEFT_PANE_TOKEN=%s\\nWEFT_SOCKET=%s\\n' \
-        \"$WEFT_PANE\" \"$WEFT_PANE_TOKEN\" \"$WEFT_SOCKET\" > \"$d/pane-$WEFT_PANE.tmp\"\n\
-        mv \"$d/pane-$WEFT_PANE.tmp\" \"$d/pane-$WEFT_PANE\"\n\
-        exec cat\n";
-    std::fs::write(&path, script).expect("agent script");
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    format!("/bin/sh {}", path.display())
+/// An app that runs a session with no terminal, speaking ACP. It writes the
+/// pane variables weftd gave it to `<dir>/pane-<id>`, one `NAME=value` a line;
+/// its session is what `<dir>/session-<id>` holds, else `s<id>`, and one it
+/// loads is added to `<dir>/loaded-<id>`. Each prompt's words go to
+/// `<dir>/typed-<id>`, and its turn says `hi` and ends at once.
+const STAND_IN: &str = r#"#!/bin/sh
+d=$(dirname "$0"); me=$WEFT_PANE
+printf 'WEFT_PANE=%s\nWEFT_PANE_TOKEN=%s\nWEFT_SOCKET=%s\nPID=%s\nARGS=%s\n' \
+  "$WEFT_PANE" "$WEFT_PANE_TOKEN" "$WEFT_SOCKET" "$$" "$*" > "$d/pane-$me.tmp"
+mv "$d/pane-$me.tmp" "$d/pane-$me"
+sid=$(cat "$d/session-$me" 2>/dev/null || echo "s$me")
+while read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"agentCapabilities\":{\"loadSession\":true}}}" ;;
+    *'"session/new"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"$sid\"}}" ;;
+    *'"session/load"'*) sid=$(printf '%s\n' "$line" | sed 's/.*"sessionId":"\([^"]*\)".*/\1/')
+      echo "$sid" >> "$d/loaded-$me"
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
+    *'"session/prompt"'*)
+      printf '%s\n' "$line" | sed 's/.*"text":"\(.*\)","type":"text"}\].*/\1/' >> "$d/typed-$me"
+      echo "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"hi\"}}}}"
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+    *'"session/'*) [ -n "$id" ] && echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
+  esac
+done
+"#;
+
+/// The text of a harness file whose sessions run with no terminal on
+/// [`STAND_IN`], written to `<dir>/app.sh`: Grok Build's fixture, its
+/// configuration in `<dir>/home`, where the person turned asking about
+/// folders off.
+pub fn headless_file(dir: &Path) -> String {
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).expect("its home");
+    std::fs::write(home.join("config.toml"), "[folder_trust]\nenabled = false\n").expect("trust");
+    let script = dir.join("app.sh");
+    std::fs::write(&script, STAND_IN).expect("the stand-in");
+    let mut table: toml::Table = weft_core::harness::fixture::text("grok").parse().expect("toml");
+    table.insert("program".into(), "/bin/sh".into());
+    let args = toml::Value::Array(vec![script.to_string_lossy().into_owned().into()]);
+    table.insert("args".into(), args);
+    let headless = table["headless"].as_table_mut().expect("headless");
+    headless.insert("command".into(), toml::Value::Array(Vec::new()));
+    let mut config = toml::Table::new();
+    config.insert("default".into(), home.to_string_lossy().into_owned().into());
+    table.insert("config".into(), toml::Value::Table(config));
+    table.to_string()
+}
+
+/// Harnesses named `names`, each as [`headless_file`] in `dir`.
+pub fn headless_harnesses(dir: &Path, names: &[&str]) -> weft_core::harness::Harnesses {
+    let files = names.iter().map(|n| (n.to_string(), headless_file(dir))).collect();
+    let (read, unread) = weft_core::harness::Harnesses::read(files);
+    assert!(unread.is_empty(), "the stand-in's harness files read: {unread:?}");
+    read
 }
 
 /// The variables the agent in `pane` was started with, once it has said.
@@ -120,84 +159,6 @@ pub fn set_up(root: &Path, home: &Path) {
     ringframe::api::workspace(root).unwrap().ensure().unwrap();
 }
 
-/// What an agent is asked, and what it writes for it.
-pub struct Work<'a> {
-    pub words: &'a str,
-    pub files: &'a [(&'a str, String)],
-}
-
-/// The agent in `pane` (started from [`agent`] in `dir`) does one turn of
-/// `session`: its harness's transcript says what it was asked, and its hooks
-/// when it worked. Returns its work as an Eval names it, once the daemon
-/// would read it.
-pub fn works(
-    socket: &Path,
-    dir: &Path,
-    root: &Path,
-    (harness, pane, session): (&str, u32, &str),
-    work: Work,
-) -> String {
-    let home = PathBuf::from(std::env::var_os("HOME").expect("a home")).join(".stub");
-    std::fs::create_dir_all(&home).unwrap();
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(home.join(format!("{session}.jsonl")))
-        .unwrap();
-    let now = ringframe::sessions::now_millis();
-    writeln!(file, "{}", json!({"time": now, "by": "person", "text": work.words})).unwrap();
-    let says = |event: &str| pane_says(socket, dir, root, harness, pane, session, event);
-    let stream = UnixStream::connect(socket).expect("the daemon");
-    let (mut to, mut lines) = (stream.try_clone().unwrap(), Lines::new(stream));
-    let mut id = 0;
-    let mut ask = |call: Call| {
-        id += 1;
-        to.write_all(&Line::Call { id, call }.encode()).unwrap();
-        loop {
-            match lines.next().expect("the daemon").expect("an answer") {
-                Line::Result { id: got, result } if got == id => return result,
-                Line::Error { id: got, code, .. } if got == id => panic!("refused: {code}"),
-                _ => {}
-            }
-        }
-    };
-    ask(Call::Hello { client: "support".into(), protocol: PROTOCOL });
-    let path = root.to_string_lossy().into_owned();
-    ask(Call::Open { rows: 24, cols: 80, path, raw: false });
-    let mut until = |what: &str, holds: &dyn Fn(&Value) -> bool| -> Value {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let read = ask(Call::Read {
-                what: "review".into(),
-                unit: String::new(),
-                pane: Some(pane),
-                lines: None,
-                before: None,
-                after: None,
-                q: None,
-            });
-            if holds(&read) {
-                return read;
-            }
-            assert!(Instant::now() < deadline, "never {what}: {read}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    };
-    says("working");
-    until("at work", &|r| r["works"] == true);
-    for (path, text) in work.files {
-        let path = root.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-    // Two signals sent at once can arrive in either order.
-    says("working");
-    std::thread::sleep(Duration::from_millis(300));
-    says("turn_ended");
-    let done = until("done", &|r| r["works"] == false && r["review"]["files"].is_array());
-    format!("session:{}", done["unit"].as_str().expect("its unit"))
-}
-
 /// Open an Eval of this work, as `request`.
 pub fn eval_open(unit: &str, request: &str) -> Call {
     Call::EvalOpen {
@@ -229,81 +190,6 @@ pub fn recorded(root: &Path, home: &Path) -> String {
     let events = ringframe::api::events(&ringframe::api::workspace(root).unwrap()).unwrap();
     let sealed = events.iter().find(|e| e["type"] == "seal.created").expect("a Seal");
     sealed["id"].as_str().unwrap().to_string()
-}
-
-/// A harness `name` whose sessions are a script in `dir`: it writes the pane
-/// variables weftd gave it, its process id and its arguments to
-/// `<dir>/pane-<id>`, then behaves as `cat`, keeping what it is typed in
-/// `<dir>/typed-<id>`. A judge of it starts with
-/// `--model` and `--effort`, as its `[eval.launch]` says.
-pub fn stub_harness(dir: &Path, name: &str) -> weft_core::harness::Harnesses {
-    let file = stub_file(dir, "judge.sh", "Stub");
-    let (read, unread) = weft_core::harness::Harnesses::read(vec![(name.to_string(), file)]);
-    assert!(unread.is_empty(), "the stub harness file reads");
-    read
-}
-
-/// A stub harness, as [`stub_harness`], whose hooks say the prompt its
-/// agent received: a prompt sent into it is proven.
-pub fn stub_harness_proving(dir: &Path, name: &str) -> weft_core::harness::Harnesses {
-    let file = stub_file(dir, "judge.sh", "Stub") + "prompt = [\"said.text\"]\n";
-    let (read, unread) = weft_core::harness::Harnesses::read(vec![(name.to_string(), file)]);
-    assert!(unread.is_empty(), "the stub harness file reads: {unread:?}");
-    read
-}
-
-/// A stub harness as [`stub_harness_proving`], whose program also runs as
-/// its shared server (`sh ... app-server`), which names a command's session
-/// in `$<session_env>`; and its file's text, for `weft`'s own reading.
-pub fn stub_harness_serving(
-    dir: &Path,
-    name: &str,
-    session_env: &str,
-) -> (weft_core::harness::Harnesses, String) {
-    let file = format!("server_args = [\"app-server\"]\nsession_env = \"{session_env}\"\n")
-        + &stub_file(dir, "judge.sh", "Stub")
-        + "prompt = [\"said.text\"]\n";
-    let (read, unread) =
-        weft_core::harness::Harnesses::read(vec![(name.to_string(), file.clone())]);
-    assert!(unread.is_empty(), "the stub harness file reads: {unread:?}");
-    (read, file)
-}
-
-/// Stub harnesses, as [`stub_harness`], each titled with its name and run
-/// from its own script, `<dir>/judge-<name>.sh`.
-pub fn stub_harnesses(dir: &Path, names: &[&str]) -> weft_core::harness::Harnesses {
-    let files = names
-        .iter()
-        .map(|n| (n.to_string(), stub_file(dir, &format!("judge-{n}.sh"), n)))
-        .collect();
-    let (read, unread) = weft_core::harness::Harnesses::read(files);
-    assert!(unread.is_empty(), "the stub harness files read");
-    read
-}
-
-/// A stub harness's script, written to `<dir>/<script>`, and its harness file.
-fn stub_file(dir: &Path, script: &str, title: &str) -> String {
-    std::fs::create_dir_all(dir).expect("agent dir");
-    let path = dir.join(script);
-    let script = "#!/bin/sh\n\
-        d=$(dirname \"$0\")\n\
-        printf 'WEFT_PANE=%s\\nWEFT_PANE_TOKEN=%s\\nWEFT_SOCKET=%s\\nPID=%s\\nARGS=%s\\n' \
-        \"$WEFT_PANE\" \"$WEFT_PANE_TOKEN\" \"$WEFT_SOCKET\" \"$$\" \"$*\" > \"$d/pane-$WEFT_PANE.tmp\"\n\
-        mv \"$d/pane-$WEFT_PANE.tmp\" \"$d/pane-$WEFT_PANE\"\n\
-        exec tee \"$d/typed-$WEFT_PANE\"\n";
-    std::fs::write(&path, script).expect("judge script");
-    format!(
-        "title = \"{title}\"\nprogram = \"/bin/sh\"\nargs = [\"{}\"]\nresume = [\"--resume\"]\n\
-         [config]\ndefault = \".stub\"\n[plugin]\nlist = [\"list\"]\n\
-         [eval]\nefforts = [\"low\", \"high\"]\neffort = \"model\"\n\
-         default = {{ read = \"low\", question = \"low\" }}\n\
-         [eval.launch]\nmodel = [\"--model\", \"{{model}}\"]\neffort = [\"--effort\", \"{{effort}}\"]\n\
-         [conversation]\nverified = \"1\"\npath = \"transcript\"\nfind = \"{{session}}.jsonl\"\n\
-         time = \"time\"\nsteps = []\nperson = {{ when = {{ by = \"person\" }}, text = \"text\" }}\n\
-         agent = {{ when = {{ by = \"agent\" }}, text = \"text\" }}\n\
-         [signal]\nsession = \"session_id\"\nworkspace = \"cwd\"\non = []\n",
-        path.display()
-    )
 }
 
 /// The task lines typed into a judge, in order: each task, and where its

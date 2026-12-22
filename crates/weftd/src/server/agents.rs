@@ -1,5 +1,5 @@
-//! The agents: starting and closing them, which is free for new work, and
-//! which session each runs, kept in Weft's own pane map.
+//! The agents: the session index, the hooks and streams that move it, and
+//! what each session runs.
 
 use super::*;
 
@@ -21,22 +21,14 @@ pub(super) struct Index {
 /// What a project's clients were last told of its agents.
 #[derive(Default)]
 pub(super) struct Told {
-    /// Each pane's state, when anything was told.
-    panes: Option<Vec<Option<Turn>>>,
+    /// Anything was told.
+    told: bool,
     /// The index's version the rows were picked at.
     version: u64,
-    /// The sessions carried as they are (the running, those panes hold, and
-    /// the newest ended), and how many earlier ones there are.
+    /// The sessions carried as they are (the running and the newest ended),
+    /// and how many earlier ones there are.
     pub(super) shown: Vec<weft_core::sessions::Row>,
     pub(super) earlier: usize,
-    /// The panes opening, as told, their ages aside.
-    opening: Vec<weft_proto::Opening>,
-}
-
-impl Told {
-    pub(super) fn panes(&self) -> &[Option<Turn>] {
-        self.panes.as_deref().unwrap_or_default()
-    }
 }
 
 const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
@@ -49,8 +41,8 @@ struct Built {
     judged: usize,
     ledger: u64,
     firsts: u64,
-    /// Each pane, and whether it judges.
-    panes: Vec<(crate::turns::Started, bool)>,
+    /// Each agent, and whether it judges.
+    agents: Vec<(crate::turns::Started, bool)>,
 }
 
 /// When a file last changed, and its length.
@@ -102,7 +94,7 @@ impl FirstPrompts {
             return (None, None);
         };
         let Some(path) =
-            crate::conversation::file(c, &crate::harness::OnThisMachine::config_home(h), id, None)
+            crate::conversation::file(c, &crate::harness::OnThisMachine::config_home(h), id)
         else {
             return (None, None);
         };
@@ -143,23 +135,6 @@ impl Firsts {
 }
 
 impl Session {
-    /// A team's agent's pane, in `folder`, on the model and effort its file
-    /// names.
-    pub(super) fn start_agent_in(
-        &mut self,
-        client: u64,
-        at: usize,
-        agent: &weft_core::weave::Agent,
-        folder: &Path,
-    ) -> Option<u32> {
-        let e = &agent.execution;
-        let harness = self.projects[at].harnesses.find(&e.harness)?;
-        let spec = harness.spec_on(e.model.as_deref(), e.effort.as_deref());
-        let id = self.spawn_in(client, at, &e.harness, &spec, None, folder)?;
-        self.look_at(at, &e.harness);
-        Some(id)
-    }
-
     /// Read the first prompts of the sessions listed here and of those
     /// reviewed, which History names after they are gone, at
     /// most every few seconds and never while it is still reading: a prompt
@@ -212,52 +187,8 @@ impl Session {
         }
     }
 
-    pub(super) fn pane_infos(&mut self, project: usize) -> Vec<PaneInfo> {
-        let Some(p) = self.projects.get_mut(project) else { return Vec::new() };
-        p.panes
-            .iter_mut()
-            .map(|s| PaneInfo {
-                pane: s.map.pane,
-                harness: s.map.harness.clone(),
-                spec: s.map.spec.clone(),
-                running: s.pane.running(),
-                turbo: s.turbo,
-                judge: s.judge.clone(),
-            })
-            .collect()
-    }
-
-    /// Each pane's state and the project's session index (sessions.md, "The
-    /// session index").
-    pub(super) fn agents_of(&mut self, at: usize) -> Agents {
-        let states = self.states_of(at);
-        (states, self.projects[at].index.rows.clone())
-    }
-
-    /// Each pane's state, the last its harness confirmed, with the session
-    /// index brought up to date: none for a pane whose harness has said
-    /// nothing yet.
-    pub(super) fn states_of(&mut self, at: usize) -> Vec<Option<Turn>> {
-        self.index_now(at);
-        let p = &mut self.projects[at];
-        let map: Vec<_> = p.panes.iter().map(|s| s.map.clone()).collect();
-        // Only the sessions the panes run are looked up.
-        let bound: Vec<_> = map
-            .iter()
-            .filter_map(|m| p.turns.session(&m.harness, &m.session.as_ref()?.session).cloned())
-            .collect();
-        let states = crate::turns::pane_states(&map, &bound);
-        // An agent at work took what Weft typed into it.
-        for (slot, state) in p.panes.iter_mut().zip(&states) {
-            if *state == Some(Turn::Working) && slot.untaken.is_some() {
-                (slot.untaken, slot.opened) = (None, None);
-            }
-        }
-        states
-    }
-
-    /// The project's session index, from Weft's own receipts, the pane map
-    /// and the record. A pane's session is the one its signals named; a
+    /// The project's session index, from Weft's own receipts, its agents
+    /// and the record. An agent's session is the one it runs; a
     /// session no pane holds runs while the process its receipts name does,
     /// or while its harness's open stream says a turn runs.
     ///
@@ -267,9 +198,6 @@ impl Session {
     /// first prompt.
     fn index_now(&mut self, at: usize) {
         let p = &mut self.projects[at];
-        for slot in p.panes.iter_mut() {
-            slot.map.running = slot.pane.running();
-        }
         for proc in &p.index.live {
             let key = (proc.pid, proc.start.clone());
             if !p.gone.contains(&key) && !crate::process::alive(proc) {
@@ -282,7 +210,7 @@ impl Session {
             judged: p.judged.len(),
             ledger: p.ledger.moves(),
             firsts: p.first_prompts.moves,
-            panes: p.held().collect(),
+            agents: p.held().collect(),
         };
         let now = from(p);
         if !p.index.stale && p.index.built.as_ref() == Some(&now) {
@@ -335,17 +263,16 @@ impl Session {
         (index.live, index.stale, index.built) = (live, false, built);
     }
 
-    /// Tell a project's clients what moved: each pane's state, and the
-    /// sessions carried as they are that changed, came or went. The rows are
-    /// picked again only when the index moved.
+    /// Tell a project's clients what moved: the sessions carried as they are
+    /// that changed, came or went. The rows are picked again only when the
+    /// index moved.
     pub(super) fn tell_agents(&mut self, at: usize) {
         use weft_core::sessions::{Row, carried};
-        self.tell_opening(at);
-        let panes = self.states_of(at);
+        self.index_now(at);
         let zone = crate::turns::zone();
         let p = &mut self.projects[at];
         let told = &mut p.told;
-        let (version, first, was_earlier) = (p.index.version, told.panes.is_none(), told.earlier);
+        let (version, first, was_earlier) = (p.index.version, !told.told, told.earlier);
         let (mut changed, mut gone) = (Vec::new(), Vec::new());
         if first || told.version != version {
             let shown = carried(&p.index.rows);
@@ -357,24 +284,12 @@ impl Session {
             (told.shown, told.version) = (shown, version);
         }
         let still = changed.is_empty() && gone.is_empty() && told.earlier == was_earlier;
-        if !first && still && told.panes.as_ref() == Some(&panes) {
+        if !first && still {
             return;
         }
-        told.panes = Some(panes.clone());
+        told.told = true;
         let earlier = told.earlier;
-        self.clients.broadcast(at, &Out::Agents { panes, changed, gone, earlier, zone });
-    }
-
-    /// Tell a project's clients the panes opening, once what they show moved.
-    fn tell_opening(&mut self, at: usize) {
-        let panes = self.openings(at);
-        let aside = |o: &weft_proto::Opening| weft_proto::Opening { age_ms: 0, ..o.clone() };
-        let shown: Vec<_> = panes.iter().map(aside).collect();
-        let told = &mut self.projects[at].told;
-        if told.opening != shown {
-            told.opening = shown;
-            self.clients.broadcast(at, &Out::Opening { panes });
-        }
+        self.clients.broadcast(at, &Out::Agents { changed, gone, earlier, zone });
     }
 
     /// `read` `what: "sessions"`: the sessions past those carried as they
@@ -467,264 +382,14 @@ impl Session {
         p.turns.forget(&moved);
     }
 
-    /// The command line that resumes `id`, when the index holds it for this
-    /// harness and it can be resumed; else the refusal.
-    pub(super) fn resumable(
-        &mut self,
-        at: usize,
-        harness: &str,
-        id: &str,
-    ) -> Result<String, Answer> {
-        let index = self.agents_of(at).1;
-        let row = index
-            .iter()
-            .find(|r| r.harness == harness && r.id == id && weft_core::sessions::is_id(id))
-            .filter(|r| r.resumable);
-        let Some(row) = row else {
-            return Err(Answer::No(
-                "no_session",
-                format!("there is no {harness} session {id} here"),
-            ));
-        };
-        let file = self.projects[at].harnesses.find(harness);
-        // Resuming joins it where the harness says so, unless a Weft pane
-        // holds it already: that pane, not another.
-        let joins = row.pane.is_none() && file.is_some_and(|h| h.resume_joins);
-        if row.state == weft_core::sessions::State::Running && !joins {
-            let held = row.pane.map_or("another program".to_string(), |p| format!("pane {p}"));
-            return Err(Answer::No("running", format!("{id} is running, in {held}")));
-        }
-        file.and_then(|h| h.resume_spec(id))
-            .ok_or_else(|| Answer::No("no_harness", format!("{harness} has no resume line")))
-    }
-
-    /// Weft's own pane map, `<project>/.fab7/weft/panes.json`: which pane
-    /// runs which harness and session, and how Weft knows. RingFrame never
-    /// reads it; nothing in `.fab7/rf/` names a pane.
-    pub(super) fn write_map(&self, at: usize) {
-        let p = &self.projects[at];
-        let dir = p.root.join(".fab7").join("weft");
-        if std::fs::create_dir_all(&dir).is_err() {
-            return;
-        }
-        let ignore = dir.join(".gitignore");
-        if !ignore.exists() {
-            let _ = std::fs::write(&ignore, "*\n");
-        }
-        let panes: Vec<_> = p.panes.iter().map(|s| &s.map).collect();
-        let mut text =
-            serde_json::to_string_pretty(&serde_json::json!({"panes": panes})).unwrap_or_default();
-        text.push('\n');
-        write_whole(&dir.join("panes.json"), text);
-    }
-
-    /// One pane's state, read now.
-    pub(super) fn pane_state(&mut self, at: usize, pane: u32) -> Option<Turn> {
-        if let Some(a) = self.projects[at].agents.iter().find(|a| a.pane == pane) {
-            return a.now();
-        }
-        let i = self.projects[at].index_of(pane)?;
-        self.states_of(at).get(i).copied().flatten()
-    }
-
-    /// Whether `pane` may be typed into, by the last its harness confirmed
-    /// since the pane started and since Weft last typed into it: an earlier
-    /// word is no evidence, and each lets one prompt go. A start
-    /// counts where the harness names no dialog it may still show, and a
-    /// turn that failed only once the person let its team go on from it.
-    pub(super) fn sign(&mut self, at: usize, pane: u32) -> super::typing::Sign {
-        use super::typing::Sign;
-        let known = |turn| match turn {
-            Some(Turn::Working) => Sign::Working,
-            Some(Turn::Waiting) => Sign::Asking,
-            _ => Sign::Unknown,
-        };
-        if let Some(a) = self.projects[at].agents.iter().find(|a| a.pane == pane) {
-            let ready = crate::turns::may_type(a.now()).is_ok();
-            return if ready { Sign::Ready } else { known(a.now()) };
-        }
-        self.index_now(at);
-        let p = &self.projects[at];
-        let Some(slot) = p.panes.iter().find(|s| s.map.pane == pane && s.map.running) else {
-            return Sign::Unknown;
-        };
-        let harness = &slot.map.harness;
-        let bound = slot.map.session.as_ref();
-        let Some(heard) = bound
-            .and_then(|b| p.turns.session(harness, &b.session))
-            .filter(|heard| heard.at >= slot.map.at && heard.at > slot.typed_at)
-        else {
-            return Sign::Unknown;
-        };
-        let signal = p.harnesses.find(harness).and_then(|h| h.signal.as_ref());
-        let dialog = signal.is_none_or(|s| s.gaps.contains(&weft_core::signal::Gap::Dialog));
-        match heard.latest {
-            Turn::Ready if !dialog => Sign::Ready,
-            Turn::TurnEnded if !heard.failed || heard.at <= slot.resumed_at => Sign::Ready,
-            turn => known(Some(turn)),
-        }
-    }
-
-    /// Take a pane away. The agent is stopped if it is somehow still running:
-    /// closing is the person saying they are done with it, and a pane nobody
-    /// can see is a process nobody can stop. Every other pane keeps its id,
-    /// so the list is all a client needs to be told.
-    pub(super) fn close(&mut self, project: usize, pane: u32) {
-        let Some(p) = self.projects.get_mut(project) else { return };
-        let Some(index) = p.index_of(pane) else { return self.close_agent(project, pane) };
-        let mut slot = p.panes.remove(index);
-        // Its harness's shared server serves other sessions: it stays.
-        let harness = p.harnesses.find(&slot.map.harness);
-        let spare = harness.map(|h| h.server_args.clone());
-        slot.pane.stop_sparing(&spare.unwrap_or_default());
-        // Its session's turn runs on in that server without its window: the
-        // harness file says how to end it.
-        let home = |h: &weft_core::harness::Harness| crate::harness::OnThisMachine::config_home(h);
-        let listen = harness.and_then(|h| Some((home(h), h.listen.clone()?)));
-        if let (Some((home, listen)), Some(session)) =
-            (listen, slot.map.session.clone().map(|b| b.session))
-            && !listen.stop.is_empty()
-        {
-            let socket = home.join(&listen.socket);
-            std::thread::spawn(move || {
-                let wait = std::time::Duration::from_secs(5);
-                if let Err(e) = crate::listen::stop(&socket, &listen, &session, wait) {
-                    eprintln!("weft: ending {session}'s turn: {e}");
-                }
-            });
-        }
-        self.write_map(project);
-        // A pane making a team, closed: the team stays as written.
-        self.making_exited(project, pane);
-        let panes = self.pane_infos(project);
-        self.clients.broadcast(project, &Out::Panes { panes });
-    }
-
-    /// Start an agent at the size of the window that asked, and answer with
-    /// its pane's id.
-    pub(super) fn spawn(
-        &mut self,
-        client: u64,
-        project: usize,
-        harness: &str,
-        spec: &str,
-        resumed: Option<String>,
-    ) -> Option<u32> {
-        let root = self.projects.get(project)?.root.clone();
-        self.spawn_in(client, project, harness, spec, resumed, &root)
-    }
-
-    /// Start an agent working in `folder`, which may be apart from the
-    /// project: the pane is the project's all the same, and so are its hooks.
-    pub(super) fn spawn_in(
-        &mut self,
-        client: u64,
-        project: usize,
-        harness: &str,
-        spec: &str,
-        resumed: Option<String>,
-        folder: &Path,
-    ) -> Option<u32> {
-        let p = self.projects.get_mut(project)?;
-        let cwd = folder.to_string_lossy().into_owned();
-        // Until its hooks say otherwise, its agent works where it was started.
-        let apart = (folder != p.root).then(|| folder.to_path_buf());
-        // Its harness's pane flags, and turbo mode's when this project's
-        // config turns it on, after the person's own.
-        let found = p.harnesses.find(harness);
-        let turbo = p.turbo && found.is_some_and(|h| !h.turbo.is_empty());
-        let words = match found {
-            Some(h) => weft_core::harness::pane_words(h, spec, p.turbo),
-            None => weft_core::harness::with_turbo(spec, &[]),
-        };
-        let program = words.first().cloned().unwrap_or_default();
-        let argv: Vec<&str> = words.iter().skip(1).map(String::as_str).collect();
-
-        let id = p.next_pane;
-        p.next_pane += 1;
-        let (tx, harness_name) = (self.tx.clone(), harness.to_string());
-        let size = self.clients.sizes.get(&client).copied().unwrap_or((24, 80));
-        // A device never sizes an agent, not even one it started: the agent
-        // takes a window's size once a window shows it (ADR-0038).
-        let wants = if self.clients.named(client, "weft-remote") {
-            HashMap::new()
-        } else {
-            HashMap::from([(client, size)])
-        };
-        // Its hooks tell this daemon what it is doing, from inside this pane.
-        let Some(token) = new_token() else {
-            let refusal = Some("the system gave no randomness for the pane's token".into());
-            self.clients.broadcast(project, &Out::Injected { pane: id, refusal, unrecorded: None });
-            return None;
-        };
-        if let Some(h) = p.harnesses.find(harness) {
-            crate::harness::name_session_in_title(h);
-        }
-        let unset = p.harnesses.find(harness).map(|h| h.unset_env.clone()).unwrap_or_default();
-        let mut env: Vec<(&str, Option<String>)> =
-            unset.iter().map(|k| (k.as_str(), None)).collect();
-        env.extend([
-            ("WEFT_PANE", Some(id.to_string())),
-            ("WEFT_PANE_TOKEN", Some(token.clone())),
-            ("WEFT_SOCKET", Some(self.socket.to_string_lossy().into_owned())),
-        ]);
-        match Pane::spawn_args(harness, &program, &argv, &cwd, &env, size, false) {
-            Ok(mut pane) => {
-                // Every byte a pane prints goes to the session, which forwards
-                // it, numbered, to whoever is attached.
-                let sink = pane.stream_output();
-                std::thread::spawn(move || {
-                    while let Ok((seq, bytes)) = sink.recv() {
-                        if tx.send(Wake::Output { project, pane: id, seq, bytes }).is_err() {
-                            return;
-                        }
-                    }
-                    let _ = tx.send(Wake::Exited { project, pane: id });
-                });
-                let now = crate::turns::now_millis();
-                self.projects[project].panes.push(Slot {
-                    map: crate::turns::Started::new(id, harness, spec, now, resumed),
-                    pane,
-                    size,
-                    wants,
-                    turbo,
-                    token,
-                    transcript: None,
-                    files: Default::default(),
-                    typer: None,
-                    judge: None,
-                    folder: apart,
-                    untaken: None,
-                    typed_at: 0,
-                    resumed_at: 0,
-                    opened: Some(super::typing::Opened {
-                        since: std::time::Instant::now(),
-                        types: false,
-                        typed: false,
-                    }),
-                });
-                self.write_map(project);
-                self.listen(project, &harness_name);
-                self.clients.broadcast(
-                    project,
-                    &Out::Added { pane: id, harness: harness_name, spec: spec.to_string(), turbo },
-                );
-                Some(id)
-            }
-            Err(e) => {
-                self.clients.broadcast(
-                    project,
-                    &Out::Injected { pane: id, refusal: Some(e.to_string()), unrecorded: None },
-                );
-                None
-            }
-        }
+    /// One agent's state, read now.
+    pub(super) fn pane_state(&self, at: usize, pane: u32) -> Option<Turn> {
+        self.projects[at].agents.iter().find(|a| a.pane == pane)?.now()
     }
 
     /// One hook, as `weft signal` sent it. An event
-    /// naming a pane counts only with that pane's token, and then its session
-    /// is the pane's. One naming no pane is a session no pane holds, in the
-    /// project its workspace is in, and changes no pane. Accepted, it is
+    /// naming an agent counts only with that agent's token. One naming none
+    /// is a session no agent of Weft's holds, in the project its workspace is in. Accepted, it is
     /// recorded in Weft's receipts; anything else is dropped unrecorded.
     pub(super) fn signal(&mut self, mut sent: weft_core::signal::Sent) {
         // A session or harness that is not only an id names no file and is
@@ -741,135 +406,39 @@ impl Session {
             sent.state = None;
         }
         once(&mut self.forwarded, &mut sent);
-        let (at, root) = match sent.pane {
-            Some(pane) => {
-                let token = sent.token.as_deref().unwrap_or_default();
-                let agents = self.projects.iter().position(|p| {
-                    !p.closed && !token.is_empty() && p.agents.iter().any(|a| a.is(pane, token))
-                });
-                if let Some(at) = agents {
-                    self.agent_signalled(at, pane, &sent);
-                    let root = self.projects[at].root.clone();
-                    self.write_receipt(&root, &sent);
-                    self.tell_agents(at);
-                    self.team_signalled(at, pane, sent);
-                    return;
-                }
-                let found = self.projects.iter().position(|p| {
-                    !p.closed
-                        && p.panes
-                            .iter()
-                            .any(|s| s.map.pane == pane && s.token == token && !token.is_empty())
-                });
-                let Some(at) = found else { return };
-                // Everything the agent runs inherits the token: a session of
-                // another harness started inside the pane is recorded, and
-                // takes the pane from no one.
-                // A sub-agent's hook, or one about it, never ties the pane to
-                // a session: the sub-agent's is not the pane's.
-                let ours = sent.child.is_none()
-                    && self.projects[at]
-                        .panes
-                        .iter()
-                        .any(|s| s.map.pane == pane && s.map.harness == sent.harness);
-                if ours {
-                    self.tie(at, pane, &sent.session);
-                    // Where its agent says it works: its Ask sheet's plans.
-                    if let Some(dir) = &sent.workspace
-                        && let Some(slot) = self.projects[at].slot(pane)
-                    {
-                        slot.folder = Some(dir.into());
-                    }
-                }
-                (Some(at), self.projects[at].root.clone())
-            }
-            None => {
-                let Some(workspace) = sent.workspace.clone() else { return };
-                let Some(root) = project_of(&workspace) else { return };
-                // A session a pane holds is that pane's, in whichever project
-                // and folder: only its own signals move it. A hook from the
-                // harness's shared server names no pane, so for that session
-                // it is the pane's all the same.
-                let held = self.holder(&sent.harness, &sent.session);
-                if held.is_some() && !sent.shared {
-                    return;
-                }
-                // An open project is keyed by the path it was opened at. A
-                // shared server's hook from a folder apart from every open
-                // project is the project's whose agent of that harness, tied
-                // to no session yet, was started there.
-                let at = held
-                    .map(|(at, _)| at)
-                    .or_else(|| {
-                        self.projects.iter().position(|p| {
-                            !p.closed && p.root.canonicalize().is_ok_and(|r| r == root)
-                        })
-                    })
-                    .or_else(|| {
-                        let started = sent
-                            .shared
-                            .then(|| self.started_in(&sent.harness, Path::new(&workspace)));
-                        let mut projects =
-                            started.unwrap_or_default().into_iter().map(|(at, _)| at);
-                        let at = projects.next()?;
-                        projects.all(|other| other == at).then_some(at)
-                    });
-                let root = at.map_or(root, |at| self.projects[at].root.clone());
-                if let Some((_, pane)) = held {
-                    sent.pane = Some(pane);
-                } else if sent.shared
-                    && let Some(at) = at
-                {
-                    sent.pane = self.titled(at, &sent.harness, &sent.session);
-                }
-                (at, root)
-            }
-        };
-        if let Some(at) = at {
-            if let Some(pane) = sent.pane {
-                self.own_signalled(at, pane, &sent);
-            }
-            self.own_subagent(at, &sent);
+        if let Some(pane) = sent.pane {
+            let token = sent.token.as_deref().unwrap_or_default();
+            let Some(at) = self.projects.iter().position(|p| {
+                !p.closed && !token.is_empty() && p.agents.iter().any(|a| a.is(pane, token))
+            }) else {
+                return;
+            };
+            self.agent_signalled(at, pane, &sent);
+            let root = self.projects[at].root.clone();
+            self.write_receipt(&root, &sent);
+            self.tell_agents(at);
+            self.team_signalled(at, pane, sent);
+            return;
         }
-        // A sub-agent's own hook: how its native agent's step stands, and
-        // nothing of the pane's.
+        let Some(workspace) = sent.workspace.clone() else { return };
+        let Some(root) = project_of(&workspace) else { return };
+        // An open project is keyed by the path it was opened at.
+        let at = self
+            .projects
+            .iter()
+            .position(|p| !p.closed && p.root.canonicalize().is_ok_and(|r| r == root));
+        let root = at.map_or(root, |at| self.projects[at].root.clone());
+        // A sub-agent's own hook: how its native agent's step stands.
         if matches!(sent.forward.as_deref(), Some("native_child" | "native_said")) {
             if let Some(at) = at {
                 self.native_heard(at, &sent);
             }
             return;
         }
-        if sent.started
-            && let Some(at) = at
-        {
-            self.native_started(at, &sent);
-        }
-        // Its hooks say it took what was typed: it went to work, asks, or ended.
-        let took = matches!(sent.state.as_deref(), Some("working" | "waiting" | "turn_ended"))
-            || sent.forward.as_deref() == Some("prompt");
-        if took
-            && let (Some(at), Some(pane)) = (at, sent.pane)
-            && let Some(slot) = self.projects[at]
-                .panes
-                .iter_mut()
-                .find(|s| s.map.pane == pane && s.map.harness == sent.harness)
-        {
-            (slot.untaken, slot.opened) = (None, None);
-        }
-        // The transcript a hook names is its pane's, for its Conversation.
-        if let (Some(at), Some(pane)) = (at, sent.pane)
-            && let Some(slot) = self.projects[at]
-                .panes
-                .iter_mut()
-                .find(|s| s.map.pane == pane && s.map.harness == sent.harness)
-            && let Some(path) = sent.transcript.take().filter(|_| sent.child.is_none())
-        {
-            slot.transcript = Some(path.into());
-        }
         if let Some(at) = at {
             self.listen(at, &sent.harness);
         }
-        let said = sent.said.take();
+        sent.said = None;
         self.write_receipt(&root, &sent);
         // A shared server's open stream speaks of every session it holds,
         // this one too, even if its turn began before the stream opened.
@@ -881,58 +450,17 @@ impl Session {
         if let Some(at) = at {
             self.tell_agents(at);
         }
-        // A judge's prompts and tools are no evidence of the person's work.
-        let judge = at.zip(sent.pane).is_some_and(|(at, pane)| self.projects[at].judges(pane));
-        if judge {
-            if let (Some(at), Some(pane)) = (at, sent.pane)
-                && matches!(sent.state.as_deref(), Some("turn_ended" | "ended"))
-            {
-                self.judge_turn_ended(at, pane);
-            }
-            return;
-        }
-        if let (Some(at), Some(pane)) = (at, sent.pane) {
-            self.weave_heard(at, pane, &sent, said.as_deref());
-        }
-        if let Some(at) = at {
-            self.spawn_seen(at, &sent);
-        }
         // The lead's follow-up to, or stop of, a subagent it started.
         if let Some(at) = at
             && self.native_aimed(at, &sent)
         {
             (sent.forward, sent.prompt) = (None, None);
         }
-        // A native spawn that names its step proves it; its line is no
-        // prompt for RingFrame.
-        if let Some(at) = at
-            && self.native_named(at, &sent)
-        {
-            (sent.forward, sent.prompt) = (None, None);
-        }
-        let answered = at.is_some_and(|at| self.answers_a_send(at, &sent));
-        // A turn that ended with nothing received: the send's wait is over.
-        if !answered
-            && let (Some(at), Some(pane)) = (at, sent.pane)
-            && matches!(sent.state.as_deref(), Some("turn_ended" | "ended"))
-        {
-            self.received_nothing(at, pane);
-        }
         self.forwarders.send(&root, sent);
     }
 }
 
 impl Session {
-    /// The person typed into a pane: what Weft typed that its agent never
-    /// took is theirs now, and its opening is over.
-    pub(super) fn answered(&mut self, at: usize, pane: u32) {
-        if let Some(slot) = self.projects[at].slot(pane)
-            && (slot.untaken.take().is_some() | slot.opened.take().is_some())
-        {
-            self.tell_agents(at);
-        }
-    }
-
     /// Record a signal in Weft's receipts and, when it added a line, in the
     /// turns of the open project it belongs to. weftd writes every receipt,
     /// so this is how the turns follow them without reading the folder.
@@ -947,39 +475,9 @@ impl Session {
         }
     }
 
-    pub(super) fn tie(&mut self, at: usize, pane: u32, session: &str) {
-        let p = &mut self.projects[at];
-        let mut map: Vec<_> = p.panes.iter().map(|s| s.map.clone()).collect();
-        if crate::turns::signalled(&mut map, pane, session) {
-            for (slot, m) in p.panes.iter_mut().zip(map) {
-                slot.map = m;
-            }
-            self.write_map(at);
-        }
-        self.judge_session(at, pane, session);
-    }
-
-    /// The pane whose window title names `session`, tied to it: under a
-    /// harness's shared server no hook names its pane, and a pane that began
-    /// another session in place says so only there.
-    fn titled(&mut self, at: usize, harness: &str, session: &str) -> Option<u32> {
-        let p = &mut self.projects[at];
-        let panes: Vec<_> = p
-            .panes
-            .iter_mut()
-            .filter(|s| s.judge.is_none())
-            .map(|s| weft_core::turns::Started { running: s.pane.running(), ..s.map.clone() })
-            .collect();
-        let p = &self.projects[at];
-        let title = |pane: u32| p.panes.iter().find(|s| s.map.pane == pane)?.pane.title();
-        let pane = weft_core::turns::titled(&panes, harness, session, &title)?;
-        self.tie(at, pane, session);
-        Some(pane)
-    }
-
     /// Open a harness's own stream, once, when its harness file names one
     /// and its server's socket is there; with none, hooks alone apply. It is
-    /// opened again on the next pane or hook after its server closes it,
+    /// opened again on the next hook after its server closes it,
     /// never on a timer.
     pub(super) fn listen(&mut self, at: usize, harness: &str) {
         use crate::harness::OnThisMachine;
@@ -989,23 +487,12 @@ impl Session {
         let Some(h) = self.projects.get(at).and_then(|p| p.harnesses.find(harness)) else { return };
         let Some(listen) = h.listen.clone() else { return };
         let socket = h.config_home().join(&listen.socket);
-        // An agent just started may be the one that starts its harness's
-        // server: its socket is waited for while the agent starts, so the
-        // stream is open when the server says the agent's session began.
-        let starting = self.projects[at]
-            .panes
-            .iter()
-            .any(|s| s.map.harness == harness && s.map.session.is_none() && s.map.running);
-        if !socket.exists() && !starting {
+        if !socket.exists() {
             return;
         }
         self.streams.insert(harness.to_string());
         let (tx, harness) = (self.tx.clone(), harness.to_string());
         std::thread::spawn(move || {
-            let until = std::time::Instant::now() + super::typing::STARTED_TIMEOUT;
-            while !socket.exists() && std::time::Instant::now() < until {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
             eprintln!("weft: listening to {harness}'s stream at {}", socket.display());
             let ended = crate::listen::run(&socket, &listen, |heard| {
                 let _ = tx.send(Wake::Heard { harness: harness.clone(), heard });
@@ -1023,7 +510,7 @@ impl Session {
     /// The stream names no workspace, so a session no hook tied to a project
     /// is no one's.
     pub(super) fn heard(&mut self, harness: String, heard: weft_core::listen::Heard) {
-        let weft_core::listen::Heard { session, state, workspace, outcome } = heard;
+        let weft_core::listen::Heard { session, state, outcome, .. } = heard;
         if !weft_core::sessions::is_id(&harness) || !weft_core::sessions::is_id(&session) {
             return;
         }
@@ -1032,91 +519,21 @@ impl Session {
                 .join(&harness)
                 .join(format!("{session}.jsonl"))
         };
-        let held = self.holder(&harness, &session).map(|(at, _)| at);
-        let known = || self.projects.iter().position(|p| !p.closed && file(&p.root).exists());
-        let Some(at) =
-            held.or_else(known).or_else(|| self.began(&harness, &session, workspace.as_deref()))
-        else {
-            return;
-        };
+        let known = self.projects.iter().position(|p| !p.closed && file(&p.root).exists());
+        let Some(at) = known else { return };
         if self.streamed.insert((harness.clone(), session.clone())) {
             self.projects[at].index.stale = true;
         }
-        let ended = matches!(state.as_str(), "turn_ended" | "ended");
         let root = self.projects[at].root.clone();
         let sent = weft_core::signal::Sent {
             harness,
-            session: session.clone(),
+            session,
             state: Some(state),
             outcome,
             ..Default::default()
         };
         self.write_receipt(&root, &sent);
-        let holds = |s: &&Slot| {
-            s.map.harness == sent.harness
-                && s.map.session.as_ref().is_some_and(|b| b.session == session)
-        };
-        let held_pane = self.projects[at].panes.iter().find(holds).map(|s| s.map.pane);
-        let held_pane = held_pane.or_else(|| self.titled(at, &sent.harness, &session));
-        if let Some(pane) = held_pane {
-            self.own_signalled(at, pane, &sent);
-        }
         self.tell_agents(at);
-        // A weave's agent: its turn's end is its report, as a hook's would be.
-        if let Some(pane) = held_pane.filter(|&p| !self.projects[at].judges(p)) {
-            self.weave_heard(at, pane, &sent, None);
-        }
-        // A send into the pane that holds it was waiting for this turn's end.
-        if ended && let Some(pane) = held_pane {
-            self.received_nothing(at, pane);
-            self.judge_turn_ended(at, pane);
-        }
-    }
-}
-
-impl Session {
-    /// A session no hook has named yet, begun in the folder an agent was
-    /// started in (its project's root, unless started apart): the one agent
-    /// of its harness there that runs no session yet is the one that began
-    /// it, and is tied to it. With none, or two that could be it, nothing is
-    /// tied.
-    fn began(&mut self, harness: &str, session: &str, workspace: Option<&str>) -> Option<usize> {
-        let fresh = self.started_in(harness, Path::new(workspace?));
-        let [(at, pane)] = fresh[..] else { return None };
-        self.tie(at, pane, session);
-        Some(at)
-    }
-
-    /// The open project and pane whose running agent of `harness` holds
-    /// `session`: a session's id is its harness's, and another harness may
-    /// use the same one.
-    fn holder(&self, harness: &str, session: &str) -> Option<(usize, u32)> {
-        self.projects.iter().enumerate().filter(|(_, p)| !p.closed).find_map(|(at, p)| {
-            let holds = |s: &&Slot| {
-                s.map.running
-                    && s.map.harness == harness
-                    && s.map.session.as_ref().is_some_and(|b| b.session == session)
-            };
-            p.panes.iter().find(holds).map(|s| (at, s.map.pane))
-        })
-    }
-
-    /// The running agents of `harness`, in every open project, that run no
-    /// session yet and were started in `dir`.
-    fn started_in(&mut self, harness: &str, dir: &Path) -> Vec<(usize, u32)> {
-        let Ok(dir) = dir.canonicalize() else { return Vec::new() };
-        let mut found = Vec::new();
-        for (at, p) in self.projects.iter_mut().enumerate().filter(|(_, p)| !p.closed) {
-            for s in &mut p.panes {
-                let folder = s.folder.as_deref().unwrap_or(&p.root);
-                let there = folder.canonicalize().is_ok_and(|f| f == dir);
-                let fresh = s.map.harness == harness && s.map.session.is_none();
-                if fresh && there && s.pane.running() {
-                    found.push((at, s.map.pane));
-                }
-            }
-        }
-        found
     }
 }
 
@@ -1152,19 +569,14 @@ fn project_of(path: &str) -> Option<PathBuf> {
 }
 
 type Files = std::collections::HashSet<PathBuf>;
-type Talks<'a> = (&'a str, Option<&'a str>, Option<&'a Path>, &'a mut Files);
+type Talks<'a> = (&'a str, Option<&'a str>, &'a mut Files);
 
 impl Session {
-    /// An agent's harness, its session, where its hooks said its transcript is,
-    /// and the files its conversation pointed at: in a terminal, or with none.
+    /// An agent's harness, its session, and the files its conversation
+    /// pointed at.
     fn talks(&mut self, at: usize, pane: u32) -> Option<Talks<'_>> {
-        let p = &mut self.projects[at];
-        if let Some(a) = p.agents.iter_mut().find(|a| a.pane == pane) {
-            return Some((&a.harness, a.session.as_deref(), None, &mut a.files));
-        }
-        let slot = p.panes.iter_mut().find(|s| s.map.pane == pane)?;
-        let session = slot.map.session.as_ref().map(|b| b.session.as_str());
-        Some((&slot.map.harness, session, slot.transcript.as_deref(), &mut slot.files))
+        let a = self.projects[at].agents.iter_mut().find(|a| a.pane == pane)?;
+        Some((&a.harness, a.session.as_deref(), &mut a.files))
     }
 
     /// `read conversation`: a pane's newest page, the page before a cursor,
@@ -1177,14 +589,14 @@ impl Session {
         before: Option<String>,
         after: Option<String>,
     ) -> Answer {
-        let Some((harness, session, transcript, files)) = self.talks(at, pane) else {
+        let Some((harness, session, files)) = self.talks(at, pane) else {
             return Answer::No("no_pane", "there is no such pane here".into());
         };
         let (harness, session) = (harness.to_string(), session.map(str::to_string));
         // The files its items point at, found on the disk now: a device may
         // read only these.
-        let (transcript, mut files) = (transcript.map(Path::to_path_buf), files.clone());
-        let of = (harness.as_str(), session.as_deref(), transcript.as_deref());
+        let mut files = files.clone();
+        let of = (harness.as_str(), session.as_deref());
         let read = self.conversation_of(at, of, (before, after), &mut files);
         if let Some((.., held)) = self.talks(at, pane) {
             *held = files;
@@ -1204,14 +616,14 @@ impl Session {
         let Some((harness, id)) = row.map(|r| (r.harness.clone(), r.id.clone())) else {
             return Answer::No("no_session", "there is no such session here".into());
         };
-        let of = (harness.as_str(), Some(id.as_str()), None);
+        let of = (harness.as_str(), Some(id.as_str()));
         self.conversation_of(at, of, (before, after), &mut Default::default())
     }
 
     fn conversation_of(
         &self,
         at: usize,
-        (harness, session, transcript): (&str, Option<&str>, Option<&Path>),
+        (harness, session): (&str, Option<&str>),
         (before, after): (Option<String>, Option<String>),
         files: &mut std::collections::HashSet<PathBuf>,
     ) -> Answer {
@@ -1227,7 +639,7 @@ impl Session {
         let Some((h, mapping)) = h.and_then(|h| Some((h, h.conversation.as_ref()?))) else {
             return Answer::Ok(c::Answer::Unreadable.json());
         };
-        let path = session.and_then(|s| c::file(mapping, &h.config_home(), s, transcript));
+        let path = session.and_then(|s| c::file(mapping, &h.config_home(), s));
         let mut read = match after {
             Some(after) => c::after(mapping, path.as_deref(), after),
             None => c::page(mapping, path.as_deref(), before),
@@ -1333,10 +745,6 @@ mod index_tests {
         next: u64,
         rows: Vec<Row>,
         earlier: usize,
-        /// Each pane's state, as last told.
-        panes: Vec<Option<crate::turns::Turn>>,
-        /// The panes opening, as last told.
-        opening: Vec<weft_proto::Opening>,
     }
 
     impl Daemon {
@@ -1376,8 +784,6 @@ mod index_tests {
                 next: 1,
                 rows: Vec::new(),
                 earlier: 0,
-                panes: Vec::new(),
-                opening: Vec::new(),
             };
             daemon.call(Call::Hello { client: "test".into(), protocol: PROTOCOL }).unwrap();
             daemon
@@ -1413,13 +819,9 @@ mod index_tests {
         }
 
         fn take(&mut self, ev: &Out) {
-            if let Out::Agents { panes, changed, gone, earlier, .. } = ev {
+            if let Out::Agents { changed, gone, earlier, .. } = ev {
                 weft_core::sessions::apply(&mut self.rows, changed, gone);
                 self.earlier = *earlier;
-                self.panes = panes.clone();
-            }
-            if let Out::Opening { panes } = ev {
-                self.opening = panes.clone();
             }
         }
 
@@ -1439,7 +841,6 @@ mod index_tests {
                 what: "sessions".into(),
                 unit: String::new(),
                 pane: None,
-                lines: None,
                 before: None,
                 after: after.map(str::to_string),
                 q: q.map(str::to_string),
@@ -1638,7 +1039,7 @@ mod index_tests {
         let path = d.root.display().to_string();
         let opened = d.call(Call::Open { path, rows: 24, cols: 80, raw: true });
         assert_eq!(opened, Err("protocol".into()));
-        let said = d.call(Call::Say { pane: 1, text: "hi".into() });
+        let said = d.call(Call::Session { pane: 1, verb: weft_proto::SessionVerb::End });
         assert_eq!(said, Err("protocol".into()));
         d.call(Call::Hello { client: "new".into(), protocol: PROTOCOL }).unwrap();
         let path = d.root.display().to_string();
@@ -1665,7 +1066,6 @@ mod index_tests {
             what: "ask".into(),
             unit: r#"{"harness":"claude-code","words":"Fix it."}"#.into(),
             pane: None,
-            lines: None,
             before: None,
             after: None,
             q: None,
@@ -1729,208 +1129,6 @@ mod index_tests {
         assert_eq!(first["rows"][38]["id"], "older");
     }
 
-    /// An `agents` event carries only what moved: the row that changed, and
-    /// the key of one that went; a client applying them holds what opening
-    /// again answers.
-    #[test]
-    fn an_agents_event_carries_the_rows_that_changed_and_the_keys_that_went() {
-        let mut d = Daemon::start();
-        d.receipt("a", "turn_ended", now() - 60_000, None);
-        d.receipt("b", "turn_ended", now() - 30_000, None);
-        d.open();
-        let token_file = d.dir.path().join("token");
-        let script = d.dir.path().join("agent.sh");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\nprintf '%s' \"$WEFT_PANE_TOKEN\" > '{}'\nexec /bin/cat\n",
-                token_file.display()
-            ),
-        )
-        .unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let spec = script.display().to_string();
-        let started =
-            d.call(Call::StartAgent { harness: "claude-code".into(), spec, session: None });
-        let pane = started.unwrap()["pane"].as_u64().unwrap() as u32;
-        let unnamed = format!("claude-code/pane {pane}");
-        assert!(d.told(Duration::from_secs(3), |rows| rows.iter().any(|r| r.key() == unnamed)));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !token_file.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let token = std::fs::read_to_string(&token_file).unwrap();
-        // The pane names its session: its unnamed row goes, the session's comes.
-        d.signal(weft_core::signal::Sent {
-            pane: Some(pane),
-            token: Some(token),
-            harness: "claude-code".into(),
-            session: "c".into(),
-            state: Some("working".into()),
-            ..Default::default()
-        });
-        let (_, events) = d.call_seeing(Call::Hello { client: "test".into(), protocol: PROTOCOL });
-        let moved: Vec<_> = events
-            .iter()
-            .filter_map(|e| match e {
-                Out::Agents { changed, gone, .. } => Some((changed.clone(), gone.clone())),
-                _ => None,
-            })
-            .collect();
-        let (changed, gone) = moved.last().expect("told at once");
-        let keys: Vec<_> = changed.iter().map(Row::key).collect();
-        assert_eq!(keys, ["claude-code/c"], "only the row that moved");
-        assert_eq!(gone, &[unnamed]);
-        let held: Vec<_> = d.rows.iter().map(Row::key).collect();
-        assert_eq!(held, d.open().iter().map(Row::key).collect::<Vec<_>>());
-    }
-
-    /// A pane Weft opens shows its steps (started, then waiting for its agent
-    /// to be ready) until its agent says it is ready; one whose agent never
-    /// took what Weft typed shows it, stuck, whenever that was typed.
-    #[test]
-    fn a_pane_weft_opens_shows_its_steps_until_ready_and_a_send_never_taken_shows_stuck() {
-        use weft_proto::StepState;
-        let mut d = Daemon::start();
-        d.open();
-        let token_file = d.dir.path().join("token");
-        let script = d.dir.path().join("agent.sh");
-        let body = format!(
-            "#!/bin/sh\nprintf '%s' \"$WEFT_PANE_TOKEN\" > '{}'\nexec /bin/cat\n",
-            token_file.display()
-        );
-        std::fs::write(&script, body).unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let spec = script.display().to_string();
-        let started =
-            d.call(Call::StartAgent { harness: "claude-code".into(), spec, session: None });
-        let pane = started.unwrap()["pane"].as_u64().unwrap() as u32;
-        let steps = |d: &Daemon| -> Vec<(String, StepState)> {
-            let o = d.opening.iter().find(|o| o.pane == pane);
-            o.map(|o| o.steps.iter().map(|s| (s.key.clone(), s.state)).collect())
-                .unwrap_or_default()
-        };
-        let waiting = vec![
-            ("step.starting".to_string(), StepState::Done),
-            ("step.waiting_ready".to_string(), StepState::Now),
-        ];
-        let until = Instant::now() + Duration::from_secs(5);
-        while steps(&d) != waiting && Instant::now() < until {
-            d.told(Duration::from_millis(200), |_| false);
-        }
-        assert_eq!(steps(&d), waiting, "opening: waiting for it to be ready");
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !token_file.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let token = std::fs::read_to_string(&token_file).unwrap();
-        d.signal(weft_core::signal::Sent {
-            pane: Some(pane),
-            token: Some(token),
-            harness: "claude-code".into(),
-            session: "c".into(),
-            state: Some("ready".into()),
-            ..Default::default()
-        });
-        let until = Instant::now() + Duration::from_secs(5);
-        while !steps(&d).is_empty() && Instant::now() < until {
-            d.told(Duration::from_millis(200), |_| false);
-        }
-        assert!(steps(&d).is_empty(), "ready: opened");
-
-        // A send it never takes: stuck once the wait is over.
-        d.call(Call::Say { pane, text: "Reply OK.".into() }).unwrap();
-        let taken = super::super::typing::TAKEN_WITHIN;
-        let stuck = |d: &Daemon| d.opening.iter().any(|o| o.pane == pane && o.stuck);
-        let until = Instant::now() + taken + Duration::from_secs(8);
-        while !stuck(&d) && Instant::now() < until {
-            d.told(Duration::from_millis(200), |_| false);
-        }
-        assert!(stuck(&d), "never taken: stuck");
-        assert_eq!(steps(&d).last().map(|s| s.0.as_str()), Some("step.waiting_received"));
-    }
-
-    /// What Weft typed into an agent that never took it (no hook says it
-    /// went to work) leaves the agent as it last said it was: its opening says
-    /// so until it takes it or the person types in it, and nothing says it
-    /// needs them. An agent at work queues what is typed.
-    #[test]
-    fn an_agent_that_never_took_what_weft_typed_is_said_and_needs_no_one() {
-        use crate::turns::Turn;
-        let mut d = Daemon::start();
-        d.open();
-        let token_file = d.dir.path().join("token");
-        let script = d.dir.path().join("agent.sh");
-        let body = format!(
-            "#!/bin/sh\nprintf '%s' \"$WEFT_PANE_TOKEN\" > '{}'\nexec /bin/cat\n",
-            token_file.display()
-        );
-        std::fs::write(&script, body).unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let spec = script.display().to_string();
-        let started =
-            d.call(Call::StartAgent { harness: "claude-code".into(), spec, session: None });
-        let pane = started.unwrap()["pane"].as_u64().unwrap() as u32;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !token_file.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let token = std::fs::read_to_string(&token_file).unwrap();
-        let hook = |state: &str| weft_core::signal::Sent {
-            pane: Some(pane),
-            token: Some(token.clone()),
-            harness: "claude-code".into(),
-            session: "c".into(),
-            state: Some(state.into()),
-            ..Default::default()
-        };
-        d.signal(hook("ready"));
-        let state = |d: &Daemon| d.panes.first().copied().flatten();
-        let taken = super::super::typing::TAKEN_WITHIN;
-
-        let stuck = |d: &Daemon| d.opening.iter().any(|o| o.pane == pane && o.stuck);
-        let until = |d: &mut Daemon, what: &str, holds: &dyn Fn(&Daemon) -> bool| {
-            let deadline = Instant::now() + taken + Duration::from_secs(8);
-            while !holds(d) {
-                assert!(Instant::now() < deadline, "{what}");
-                assert_ne!(state(d), Some(Turn::Waiting), "no one is asked");
-                d.told(Duration::from_millis(200), |_| false);
-            }
-        };
-
-        d.call(Call::Say { pane, text: "Reply OK.".into() }).unwrap();
-        until(&mut d, "never taken", &stuck);
-        d.signal(hook("working"));
-        until(&mut d, "taken", &|d| !stuck(d) && state(d) == Some(Turn::Working));
-
-        // Typed while at work: queued.
-        d.call(Call::Say { pane, text: "And then this.".into() }).unwrap();
-        let deadline = Instant::now() + taken + Duration::from_secs(2);
-        while Instant::now() < deadline {
-            d.told(Duration::from_millis(200), |_| false);
-            assert!(!stuck(&d) && state(&d) == Some(Turn::Working), "queued behind its turn");
-        }
-
-        d.signal(hook("turn_ended"));
-        d.call(Call::Say { pane, text: "Once more.".into() }).unwrap();
-        until(&mut d, "never taken again", &stuck);
-        d.call(Call::Input { pane, bytes: b"\r".to_vec() }).unwrap();
-        until(&mut d, "the person answered it", &|d| !stuck(d));
-    }
-
-    /// Ended sessions quiet longer than `keep_days` are archived as the
-    /// project opens, unless they are in work not yet sealed; RingFrame's
-    /// files are left where they are.
     #[test]
     fn an_ended_session_quiet_past_its_days_is_archived_unless_its_work_is_open() {
         let mut d = Daemon::start();

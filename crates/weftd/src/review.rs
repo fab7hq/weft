@@ -20,7 +20,7 @@ impl Transcripts {
     /// All that was said and run in a session, oldest first.
     fn items(&self, (harness, session): &(String, String)) -> Option<Vec<Item>> {
         let (map, home) = self.0.get(harness)?;
-        let file = crate::conversation::file(map, home, session, None)?;
+        let file = crate::conversation::file(map, home, session)?;
         Some(map.read(&std::fs::read(file).ok()?, 0).ok()?.items)
     }
 }

@@ -9,7 +9,7 @@ use weft_core::onboarding::{Row as SetupRow, State as SetupState, View as SetupV
 use weft_core::turns::Turn;
 use weft_proto::{Call, Event};
 
-use super::tests::{Wire, pumped, start, talk, wired_app};
+use super::tests::{Wire, pumped, start, wired_app};
 use super::*;
 use crate::action::{Answer, BarAct, PaneAct, SheetAct, TreeAct};
 use crate::gpui::Element;
@@ -127,7 +127,7 @@ fn every_yes_that_waits_says_what_it_does_until_answered() {
 
     // Start an agent, and resume one.
     app.dispatch(TreeAct::StartAgent { project: weft(), harness: "codex".into() });
-    let id = call_of(&mut wire, |c| matches!(c, Call::StartAgent { .. })).0;
+    let id = call_of(&mut wire, |c| matches!(c, Call::StartSession { .. })).0;
     let starting = words::fill("wait.starting", &[("harness", "codex")]);
     assert!(working_bar(&app).unwrap().contains(&starting));
     wire.refuse(id, "codex would not start");
@@ -138,7 +138,7 @@ fn every_yes_that_waits_says_what_it_does_until_answered() {
         harness: "claude".into(),
         session: "s4".into(),
     });
-    let id = call_of(&mut wire, |c| matches!(c, Call::StartAgent { .. })).0;
+    let id = call_of(&mut wire, |c| matches!(c, Call::StartSession { .. })).0;
     assert!(working_bar(&app).unwrap().contains(words::word("wait.resuming")));
     wire.answer(id, json!({"pane": 40}));
     pumped(&mut app, |a| a.working().is_none());
@@ -172,29 +172,6 @@ fn undo_says_it_is_preparing_and_why_it_cannot() {
     let (id, _) = call_of(&mut wire, |c| matches!(c, Call::Read { what, .. } if what == "commits"));
     wire.answer(id, json!({"commits": []}));
     fails_until_acted(&mut app, words::word("wait.no_start"));
-}
-
-/// A message the daemon would not type is said, not dropped.
-#[test]
-fn a_message_refused_is_said() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let pane = start(&mut app, &mut wire, "claude");
-    app.message_field().set_text("hello");
-    app.dispatch(PaneAct::SendMessage);
-    let (id, _) = call_of(&mut wire, |c| matches!(c, Call::Say { .. }));
-    wire.refuse(id, &format!("agent {pane} is not running"));
-    fails_until_acted(&mut app, &format!("agent {pane} is not running"));
-    // Typed, and refused by the agent: said too.
-    app.message_field().set_text("again");
-    app.dispatch(PaneAct::SendMessage);
-    let (id, _) = call_of(&mut wire, |c| matches!(c, Call::Say { .. }));
-    wire.answer(id, json!({}));
-    wire.event(Event::Injected {
-        pane,
-        refusal: Some("Weft did not type it: the agent is working.".into()),
-        unrecorded: None,
-    });
-    fails_until_acted(&mut app, "Weft did not type it: the agent is working.");
 }
 
 /// A Details read: lines that breathe while it comes, never "none yet";
@@ -288,7 +265,7 @@ fn a_conversation_breathes_while_read_and_says_why_it_failed() {
     for h in app.clients[0].harnesses.0.iter_mut() {
         h.conversation = read.clone();
     }
-    let pane = talk(&mut app, &mut wire, "claude");
+    let pane = start(&mut app, &mut wire, "claude");
     let (id, _) =
         call_of(&mut wire, |c| matches!(c, Call::Read { what, .. } if what == "conversation"));
     let shown = app.render().find_layer("pane conversation").unwrap().clone();

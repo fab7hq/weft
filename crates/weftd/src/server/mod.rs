@@ -1,14 +1,11 @@
 //! The session server.
 //!
-//! The server owns the pane processes. A client is one view of them: closing
-//! it, losing an SSH connection, or quitting Weft leaves the agents working.
+//! The server owns the agents' sessions. A client is one view of them:
+//! closing it, losing an SSH connection, or quitting Weft leaves the agents
+//! working.
 //!
-//! What a client sees on attaching is each pane's screen, its modes and its
-//! recent history, then every chunk printed after it, so a client that
-//! arrives late shows the screen a client that never left would be showing.
-//!
-//! **One daemon, many projects.** A client names its project when it attaches
-//! and sees only that project's panes, numbered from one within it. Nothing
+//! **One daemon, many projects.** A client names its project when it opens
+//! it and sees only that project's agents, numbered from one within it. Nothing
 //! crosses between projects here; that a single process holds them all is
 //! what later makes it possible.
 
@@ -20,7 +17,6 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use anyhow::Result;
 
-use crate::pane::Pane;
 use crate::turns::Turn;
 
 mod agents;
@@ -36,17 +32,11 @@ mod offers;
 mod own;
 mod prepare;
 mod remote;
-mod screens;
+mod sends;
 mod sign_in;
-mod typing;
 mod weave;
 mod weave_make;
 mod weave_setup;
-
-use typing::*;
-
-/// Each pane's agent state, and every session's latest event.
-type Agents = (Vec<Option<Turn>>, Vec<weft_core::sessions::Row>);
 
 /// What an act is on: a work, its words, an Eval.
 struct On<'a> {
@@ -55,12 +45,12 @@ struct On<'a> {
     /// What the person chose in a Seal's dialog.
     draft: Option<&'a weft_core::ask::Draft>,
 }
-use weft_proto::{self, Call, Event as Out, Line, Lines, PROTOCOL, PaneInfo};
+use weft_proto::{self, Call, Event as Out, Line, Lines, PROTOCOL};
 
 /// The pane a dialog that types nothing names: no pane.
 const NO_PANE: u32 = u32::MAX;
 
-/// The most lines of a pane's history one `read` answers.
+/// The most lines of a terminal's history a client opening its project is sent.
 const HISTORY_MAX: usize = 2_000;
 
 /// The longest a write to a client may wait on it. One that stops reading is
@@ -86,64 +76,6 @@ const PRESENCE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 /// person works through its checklist.
 const RECHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
-struct Slot {
-    /// Its id, which is given when it starts and never changed (closing
-    /// another pane renumbers nothing a client holds), its harness and
-    /// command line, and the session Weft bound to it: this pane's entry in
-    /// `panes.json`.
-    map: crate::turns::Started,
-    pane: Pane,
-    /// The size the agent was last given, and the size each window last
-    /// drew it at. A pane takes the size of the window that last focused it
-    /// or typed into it, so two windows of different sizes never squeeze an
-    /// agent for the other.
-    size: (u16, u16),
-    wants: HashMap<u64, (u16, u16)>,
-    /// Started in turbo mode: its harness's turbo flags were added to the
-    /// command line it was asked for, which `spec` keeps as it was.
-    turbo: bool,
-    /// `$WEFT_PANE_TOKEN`: 128 random bits, kept here and nowhere else. A
-    /// signal naming this pane counts only with it.
-    token: String,
-    /// The harness's own transcript, as its hooks last named it: kept here
-    /// and nowhere else, for its Conversation.
-    transcript: Option<std::path::PathBuf>,
-    /// The files its conversation pointed at: the only ones its devices may read.
-    files: std::collections::HashSet<std::path::PathBuf>,
-    /// Types this pane's sends one after another, off the run loop: made at
-    /// its first send, ended with the pane.
-    typer: Option<Sender<typing::Job>>,
-    /// The Eval it judges, for a judge pane Weft started.
-    judge: Option<String>,
-    /// The folder its agent last said it works in, by its hooks; until
-    /// then, the folder it was started in when apart from the root.
-    folder: Option<PathBuf>,
-    /// When Weft last typed into it what its agent has not taken yet: see
-    /// [`typing::TAKEN_WITHIN`].
-    untaken: Option<std::time::Instant>,
-    /// When Weft last typed into it, in milliseconds: what its harness said
-    /// before then no longer says it is ready.
-    typed_at: i64,
-    /// When the person last let its team go on after a turn that failed, in
-    /// milliseconds: one before then holds nothing.
-    resumed_at: i64,
-    /// While Weft opens it: until its agent is ready and took what Weft
-    /// typed into it.
-    opened: Option<typing::Opened>,
-}
-
-impl Slot {
-    /// Give the agent this window's size, if it drew it at one.
-    fn follow(&mut self, client: u64) {
-        if let Some(&size) = self.wants.get(&client)
-            && size != self.size
-            && self.pane.resize(size.0, size.1).is_ok()
-        {
-            self.size = size;
-        }
-    }
-}
-
 /// A newer Weft, and where its program is.
 #[derive(Clone)]
 struct Newer {
@@ -164,17 +96,12 @@ struct Waiting {
     what: String,
     why: String,
     payload: Vec<u8>,
-    how: weft_core::inject::Handoff,
-    /// The send's id, when its pane is to report receiving it.
-    sends: Option<String>,
     /// The Eval Stop cancels.
     stop: Option<String>,
     /// Its yes button, when not Send.
     go: Option<weft_proto::Go>,
     /// What it types stays out of the dialog.
     hidden: bool,
-    /// Its send, told as it goes, once the person said yes.
-    job: Option<jobs::Handle>,
 }
 
 /// One project's panes. Panes are numbered within it, so a client counts from
@@ -183,10 +110,9 @@ struct Project {
     root: PathBuf,
     /// When this daemon opened it, as receipts count time.
     opened: i64,
-    panes: Vec<Slot>,
-    /// The agents that run with no terminal, numbered as the panes are.
+    /// Its agents, each numbered as its pane.
     agents: Vec<headless::Agent>,
-    /// The id the next pane started here is given.
+    /// The id the next agent started here is given.
     next_pane: u32,
     /// The record, followed here rather than in every client. One reader, and
     /// clients are told what it says.
@@ -203,12 +129,6 @@ struct Project {
     /// Whether agents started here get their harness's turbo flags.
     turbo: bool,
     readiness: HashMap<String, weft_core::readiness::Readiness>,
-    /// Sends said yes to that wait for their agent to be ready, looked at on
-    /// each tick rather than waited on, so nothing else stops meanwhile.
-    starting: Vec<Starting>,
-    /// Sends of an Ask typed and submitted, each waiting for what its pane
-    /// reports it received.
-    due: Vec<typing::Due>,
     /// The judges of each Eval opened here.
     benches: Vec<judges::Bench>,
     /// The units whose Eval RingFrame is opening now: a second Eval of one
@@ -264,18 +184,8 @@ struct Project {
 }
 
 impl Project {
-    fn slot(&mut self, id: u32) -> Option<&mut Slot> {
-        self.panes.iter_mut().find(|s| s.map.pane == id)
-    }
-
     fn runs_agents(&self) -> bool {
         self.agents.iter().any(|a| a.running())
-    }
-
-    /// Where the pane with this id is in the list, which is the order the
-    /// per-pane answers come in.
-    fn index_of(&self, id: u32) -> Option<usize> {
-        self.panes.iter().position(|s| s.map.pane == id)
     }
 }
 
@@ -290,7 +200,7 @@ struct Clients {
     /// project until the answer, which holds everything as it is then.
     opening: std::collections::HashSet<u64>,
     /// The size each window opened its project at, then the size it last
-    /// drew an agent at: the size an agent it asks for starts at.
+    /// drew a terminal at: the size a sign-in it asks for starts at.
     sizes: HashMap<u64, (u16, u16)>,
     /// Clients that opened their project with `output: "none"`: they are
     /// never sent a pane's raw bytes (remote.md D4).
@@ -416,18 +326,6 @@ enum Wake {
         call_id: u64,
         call: Call,
     },
-    /// A chunk a pane printed, and its number: a client that drew the
-    /// pane's screen as of a number skips the chunks it already holds.
-    Output {
-        project: usize,
-        pane: u32,
-        seq: u64,
-        bytes: Vec<u8>,
-    },
-    Exited {
-        project: usize,
-        pane: u32,
-    },
     /// What became of the process of an agent that runs with no terminal, its
     /// `run`th.
     Agent {
@@ -449,7 +347,7 @@ enum Wake {
     Models(models::Did),
     /// Time to look at the ledgers again.
     Tick,
-    /// Ten times a second: time to frame a pane resized without printing.
+    /// Ten times a second: time to send the jobs that fell due.
     Frames,
     /// A harness answered what it has installed. Asked off the run loop,
     /// because asking costs a process and panes must not wait on it.
@@ -550,15 +448,6 @@ enum Wake {
     },
     /// Receipts too old to keep were removed from disk.
     Pruned(Vec<PathBuf>),
-    /// A pane's worker finished typing a send: what it managed, and the Ask
-    /// the send was of.
-    Typed {
-        project: usize,
-        pane: u32,
-        typed: Result<crate::pane::Attempt, weft_core::inject::Refusal>,
-        sends: Option<String>,
-        job: Option<jobs::Handle>,
-    },
     /// A job moved.
     Progress {
         id: String,
@@ -603,8 +492,6 @@ pub struct Session {
     /// What the machine's apps have is changed by one setup at a time:
     /// another waits, then looks again before it acts.
     changing: Arc<std::sync::Mutex<()>>,
-    /// The panes clients asked to be sent screens of (`pane.attach`).
-    attached: Vec<screens::Attachment>,
     /// Keeps `weft remote` running while remote access is on.
     supervisor: remote::Supervisor,
     /// A project a client dismissed, closed once its answer is sent.
@@ -680,7 +567,6 @@ fn starts(
         out.push(serde_json::json!({
             "harness": h.name,
             "label": h.name,
-            "spec": h.spec(),
             "session": serde_json::Value::Null,
         }));
     }
@@ -959,7 +845,6 @@ impl Session {
             outside,
             assume_ready,
             changing: Arc::default(),
-            attached: Vec::new(),
             supervisor: Default::default(),
             dismissed: None,
             update: None,
@@ -999,7 +884,7 @@ impl Session {
     }
 
     fn run(&mut self, rx: Receiver<Wake>) -> Result<()> {
-        while let Some(event) = self.next_wake(&rx) {
+        while let Ok(event) = rx.recv() {
             match event {
                 Wake::Client(stream) => self.accept(stream),
                 Wake::Left(client) => self.left(client),
@@ -1019,12 +904,7 @@ impl Session {
                         self.close_if_idle(at);
                     }
                 }
-                Wake::Output { project, pane, seq: chunk, bytes } => {
-                    self.printed(project, pane);
-                    self.clients.broadcast_output(project, pane, chunk, bytes);
-                }
                 Wake::Frames => {
-                    self.frames();
                     for send in self.board.due(std::time::Instant::now()) {
                         self.clients.send_job(send);
                     }
@@ -1038,11 +918,6 @@ impl Session {
                     if !self.projects[project].closed {
                         self.watch_ran(project, &weave, trigger, output);
                     }
-                }
-                Wake::Exited { project, pane } => {
-                    self.clients.broadcast(project, &Out::Exited { pane });
-                    self.judge_exited(project, pane);
-                    self.weave_pane_exited(project, pane);
                 }
                 Wake::Judged { project, eval_id, did, seen } => {
                     if !self.projects[project].closed {
@@ -1152,9 +1027,6 @@ impl Session {
                     for p in &mut self.projects {
                         p.turns.forget(&removed);
                     }
-                }
-                Wake::Typed { project, pane, typed, sends, job } => {
-                    self.typed(project, pane, typed, sends, job)
                 }
             }
         }
@@ -1547,8 +1419,6 @@ impl Session {
                 continue;
             }
             self.recheck(at);
-            self.type_what_started(at);
-            self.nothing_received(at);
             self.look_at_judges(at);
             self.close_idle_weave_panes(at);
             self.wake_weaves(at);
@@ -1694,12 +1564,7 @@ impl Session {
     /// it; windows and `weft remote` lose their connections and come back.
     fn update_when_idle(&mut self) {
         let Some(Newer { program, .. }) = self.update.clone() else { return };
-        let busy = self
-            .projects
-            .iter_mut()
-            .filter(|p| !p.closed)
-            .any(|p| p.panes.iter_mut().any(|s| s.pane.running()) || p.runs_agents());
-        if busy {
+        if self.projects.iter().any(|p| !p.closed && p.runs_agents()) {
             return;
         }
         use std::os::unix::process::CommandExt as _;
@@ -1779,10 +1644,6 @@ impl Session {
         self.clients.sizes.remove(&client);
         self.clients.quiet.remove(&client);
         self.clients.names.remove(&client);
-        self.attached.retain(|a| a.client != client);
-        for slot in self.projects.iter_mut().flat_map(|p| &mut p.panes) {
-            slot.wants.remove(&client);
-        }
         if let Some(at) = had {
             self.close_if_idle(at);
         }
@@ -1800,8 +1661,7 @@ impl Session {
             .iter()
             .any(|(c, p)| *p == at && !self.clients.named(*c, "weft-remote"));
         let Some(p) = self.projects.get_mut(at).filter(|p| !p.closed) else { return };
-        let runs = p.panes.iter_mut().any(|s| s.pane.running()) || p.runs_agents();
-        if windows || p.reopened.is_some() || runs {
+        if windows || p.reopened.is_some() || p.runs_agents() {
             return;
         }
         p.closed = true;
@@ -1815,12 +1675,6 @@ impl Session {
         }
         self.board.forget_project(at);
         self.write_projects();
-    }
-
-    /// The project this client is watching, and its panes.
-    fn watched(&mut self, client: u64) -> Option<(usize, &mut Project)> {
-        let at = self.project_of(client)?;
-        self.projects.get_mut(at).map(|p| (at, p))
     }
 
     /// The project at this path, opened if this is the first client to ask.
@@ -1846,7 +1700,6 @@ impl Session {
                     notify: config.notify(),
                     turbo: config.turbo(),
                     root,
-                    panes: Vec::new(),
                     agents: Vec::new(),
                     next_pane: 0,
                     ledger,
@@ -1861,8 +1714,6 @@ impl Session {
                             .collect(),
                         None => HashMap::new(),
                     },
-                    starting: Vec::new(),
-                    due: Vec::new(),
                     benches: Vec::new(),
                     opening: Default::default(),
                     judged,
@@ -1891,8 +1742,6 @@ impl Session {
                     making: Vec::new(),
                 });
                 let at = self.projects.len() - 1;
-                // A map a daemon before this one left names panes that are gone.
-                self.write_map(at);
                 self.write_projects();
                 self.read_weaves(at);
                 self.read_inboxes(at);
@@ -1905,24 +1754,20 @@ impl Session {
     fn opened(&mut self, at: usize, raw: bool) -> Answer {
         self.projects[at].ledger.refresh();
         let Out::Units { units, records, work } = self.board_of(at) else { unreachable!() };
-        let panes = self.pane_infos(at);
         let weaves = self.weave_views(at);
-        let opening = self.openings(at);
         let told = &self.projects[at].told;
-        let (agent_panes, sessions, earlier) = (told.panes(), &told.shown, told.earlier);
-        // Everything comes back in the answer — the board, the panes,
-        // and each pane's screen with its history — rather than as
+        let (sessions, earlier) = (&told.shown, told.earlier);
+        // Everything comes back in the answer — the board, the agents,
+        // and each terminal's screen with its history — rather than as
         // events sent before it. A client that waits for its answer
         // cannot miss what it asked for, and events from here on carry
         // only what changes: output numbered after the screen's.
         let sessions_now: Vec<_> = self.projects[at].agents.iter().map(|a| a.state()).collect();
         let project = &self.projects[at];
-        let terminals = project.agents.iter().filter_map(|a| Some((a.pane, a.terminal()?)));
         let screens: Vec<_> = project
-            .panes
+            .agents
             .iter()
-            .map(|s| (s.map.pane, &s.pane))
-            .chain(terminals)
+            .filter_map(|a| Some((a.pane, a.terminal()?)))
             .filter(|_| raw)
             .map(|(id, pane)| {
                 let (bytes, seq, (rows, cols)) = pane.screen_at(HISTORY_MAX);
@@ -1936,7 +1781,6 @@ impl Session {
             })
             .collect();
         Answer::Ok(serde_json::json!({
-            "panes": weft_proto::panes_json(&panes),
             "units": serde_json::to_value(&units).unwrap_or_default(),
             "records": records,
             "work": work,
@@ -1963,10 +1807,7 @@ impl Session {
                 .collect::<Vec<_>>(),
             "readiness": readiness_json(&self.projects[at].readiness),
             "routing": routing_json(&self.projects[at].routing),
-            "agents": {"panes": agent_panes, "sessions": sessions,
-                       "earlier": earlier, "zone": crate::turns::zone()},
-            // The panes Weft is opening: then a `panes.opening` event each time they move.
-            "opening": opening,
+            "agents": {"sessions": sessions, "earlier": earlier, "zone": crate::turns::zone()},
             "notify": self.projects[at].notify,
             "turbo": self.projects[at].turbo,
             "start_at_login": self.start_at_login(),
@@ -2047,7 +1888,7 @@ impl Session {
                 // Read now, so a call the window makes before its answer
                 // sees the record.
                 self.projects[at].ledger.refresh();
-                self.resume_judges(at, client);
+                self.resume_judges(at);
                 self.clients.opening.insert(client);
                 // RingFrame is asked, off the run loop, whether it is set up
                 // here and whether an Ask could finish here; the window is
@@ -2069,15 +1910,10 @@ impl Session {
             }
             Call::Input { pane, bytes } => {
                 self.clients.typed(client);
-                if let Some(slot) = self.watched(client).and_then(|(_, p)| p.slot(pane)) {
-                    slot.follow(client);
-                    let _ = slot.pane.send(&bytes);
-                }
                 if let Some(at) = self.project_of(client) {
                     if !self.clients.named(client, "weft-remote") {
                         self.type_in_terminal(at, pane, &bytes);
                     }
-                    self.answered(at, pane);
                     self.weave_typed_in(at, pane);
                 }
             }
@@ -2090,56 +1926,20 @@ impl Session {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
                 return Ok(self.session_verb(client, at, pane, verb));
             }
-            Call::Say { pane, text } => {
-                self.clients.typed(client);
-                let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
-                if let Some(slot) = self.projects[at].slot(pane) {
-                    slot.follow(client);
-                }
-                self.answered(at, pane);
-                self.weave_typed_in(at, pane);
-                return Ok(self.say(at, pane, text));
-            }
-            Call::StartAgent { harness, spec, session } => {
-                let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
-                // A resume names a session the index holds, and runs that id
-                // with the harness file's own resume line.
-                let spec = match &session {
-                    None => spec,
-                    Some(id) => match self.resumable(at, &harness, id) {
-                        Ok(spec) => spec,
-                        Err(no) => return Ok(no),
-                    },
-                };
-                self.acted_in(at);
-                let started = self.spawn(client, at, &harness, &spec, session);
-                // Asked when a pane starts, because that is when a person
-                // would care.
-                self.look_at(at, &harness);
-                return Ok(match started {
-                    Some(pane) => Answer::Ok(serde_json::json!({"pane": pane})),
-                    None => Answer::No("not_started", format!("{spec} did not start")),
-                });
-            }
             Call::CloseAgent { pane } => {
                 if let Some(at) = self.project_of(client) {
-                    self.close(at, pane);
+                    self.close_agent(at, pane);
                 }
             }
             Call::Resize { pane, rows, cols } => {
                 self.clients.sizes.insert(client, (rows, cols));
-                if let Some(slot) = self.watched(client).and_then(|(_, p)| p.slot(pane)) {
-                    slot.wants.insert(client, (rows, cols));
-                    slot.follow(client);
-                }
                 if let Some(at) = self.project_of(client)
                     && !self.clients.named(client, "weft-remote")
                 {
                     self.resize_terminal(at, pane, (rows, cols));
                 }
             }
-            Call::Attach { pane, form } => return Ok(self.attach(client, pane, &form)),
-            Call::Stage { pane, bytes, how, what, why } => {
+            Call::Stage { pane, bytes, what, why } => {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
                 let id = format!("pnd_{}", self.next_pending);
                 self.next_pending += 1;
@@ -2157,12 +1957,9 @@ impl Session {
                     what,
                     why,
                     payload: bytes,
-                    how,
-                    sends: None,
                     stop: None,
                     go: None,
                     hidden: false,
-                    job: None,
                 });
                 self.clients.broadcast(at, &message);
                 return Ok(Answer::Ok(serde_json::json!({"pending": id})));
@@ -2181,21 +1978,12 @@ impl Session {
                 let on = On { text: text.as_deref(), eval: eval.as_deref(), draft: draft.as_ref() };
                 return Ok(self.act((client, call_id), at, &act, on));
             }
-            Call::Read { what, unit, pane, lines, before, after, q } => {
+            Call::Read { what, unit, pane, before, after, q } => {
                 // RingFrame's rules need no project open.
                 if what == "rules" {
                     return Ok(self.rules((client, call_id)));
                 }
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
-                if what == "history" {
-                    let lines = lines.map_or(HISTORY_MAX, |n| n as usize).min(HISTORY_MAX);
-                    return Ok(match pane.and_then(|p| self.projects[at].slot(p)) {
-                        Some(slot) => {
-                            Answer::Ok(serde_json::json!({"text": slot.pane.history(lines)}))
-                        }
-                        None => Answer::No("no_pane", "there is no such pane here".into()),
-                    });
-                }
                 if what == "conversation" {
                     return Ok(match pane {
                         Some(pane) => self.conversation(at, pane, before, after),
@@ -2308,7 +2096,7 @@ impl Session {
                 let Some(i) = self.projects[at].waiting.iter().position(|w| w.id == pending) else {
                     return Ok(Answer::No("gone", "that was already answered".into()));
                 };
-                let mut w = self.projects[at].waiting.remove(i);
+                let w = self.projects[at].waiting.remove(i);
                 self.clients.broadcast(at, &Out::Resolved { id: pending, yes });
                 if !yes {
                     // Its words go back to the person who declined it.
@@ -2318,23 +2106,18 @@ impl Session {
                     let text = String::from_utf8_lossy(&w.payload);
                     return Ok(Answer::Ok(serde_json::json!({"text": text})));
                 }
-                if let Some(eval_id) = w.stop.take() {
+                if let Some(eval_id) = w.stop {
                     return Ok(self.stop_eval((client, call_id), at, eval_id));
                 }
-                // Yes is the confirmation: typed at once, whatever the
+                // Yes is the confirmation: sent at once, whatever the
                 // agent's state.
-                let on = weft_proto::JobOn { pane: Some(w.pane), ..Default::default() };
-                let steps = vec![jobs::step("step.typing_prompt", &[], None)];
-                let job = self.jobs.begin("send", on, Some(at), Some((client, call_id)), steps);
-                job.now(0);
-                w.job = Some(job);
-                self.type_it(at, w, typing::Typing::Now);
+                self.send_waiting(at, w);
                 return Ok(Answer::nothing());
             }
             // A client leaving is not the session ending. That is the point.
             // What it is done with is when its connection ends (`left`).
-            Call::Weave { pane, token, session, verb } => {
-                return Ok(self.weave((client, call_id), pane, token, session, verb));
+            Call::Weave { pane, token, verb } => {
+                return Ok(self.weave((client, call_id), pane, token, verb));
             }
             Call::Detach => {}
             Call::Update { version, program } => return Ok(self.update_to(version, program)),
@@ -2798,7 +2581,6 @@ mod tests {
             what: what.into(),
             unit: unit.into(),
             pane: None,
-            lines: None,
             before: None,
             after: None,
             q: None,

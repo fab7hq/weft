@@ -1,8 +1,7 @@
-//! weftd reads an agent's conversation from its harness's own transcript,
-//! whose path a hook of that pane named, only when asked, and keeps nothing:
-//! a path outside the harness's configuration home or another session's
-//! file reads as unreadable, and a read writes nothing under Weft's own
-//! folders.
+//! weftd reads an agent's conversation from its harness's own transcript of
+//! its session, only when asked, and keeps nothing: a path a hook names
+//! outside the harness's configuration home is never read, and a read writes
+//! nothing under Weft's own folders.
 
 mod support;
 
@@ -12,7 +11,6 @@ use std::time::{Duration, Instant};
 
 use weft::protocol::{self, Call, Event, Line, Lines, PROTOCOL};
 use weft::server;
-use weft::turns::Turn;
 use weft_core::signal::Sent;
 
 struct Client {
@@ -61,17 +59,14 @@ impl Client {
         }
     }
 
-    fn working(&mut self) {
+    /// Until the agent's state, as told, says it runs `runs`.
+    fn runs(&mut self, runs: &str) {
         self.stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
         loop {
             match self.lines.next() {
-                Ok(Some(Line::Event(Event::Agents { panes, .. })))
-                    if panes.first() == Some(&Some(Turn::Working)) =>
-                {
-                    return;
-                }
+                Ok(Some(Line::Event(Event::Session { state }))) if state["runs"] == runs => return,
                 Ok(Some(_)) => {}
-                other => panic!("the pane never worked: {other:?}"),
+                other => panic!("the agent never ran {runs}: {other:?}"),
             }
         }
     }
@@ -81,7 +76,6 @@ impl Client {
             what: "conversation".into(),
             unit: String::new(),
             pane: Some(0),
-            lines: None,
             before: before.map(str::to_string),
             after: after.map(str::to_string),
             q: None,
@@ -100,7 +94,7 @@ fn files(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn a_pane_reads_the_transcript_its_hook_named_and_nothing_else() {
+fn an_agent_reads_its_sessions_transcript_and_nothing_else() {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("config.toml");
     let root = home.path().join("project");
@@ -116,26 +110,21 @@ fn a_pane_reads_the_transcript_its_hook_named_and_nothing_else() {
 
     let socket = protocol::private_socket("weft-conversation");
     let agents = support::agents_dir(&socket);
-    let mut harness = weft::harness_table::fixture::file("grok");
-    harness["program"] = "cat".into();
-    harness["config"]["env"] = serde_json::Value::Null;
-    harness["config"]["default"] = grok_home.to_string_lossy().into_owned().into();
-    let harnesses = weft::harness_table::Harnesses(vec![
-        weft::harness_table::Harness::of("grok", &harness).expect("a harness"),
-    ]);
+    let mut harness: toml::Table = support::headless_file(&agents).parse().unwrap();
+    let mut settings = toml::Table::new();
+    settings.insert("default".into(), grok_home.to_string_lossy().into_owned().into());
+    harness.insert("config".into(), toml::Value::Table(settings));
+    std::fs::write(grok_home.join("config.toml"), "[folder_trust]\nenabled = false\n").unwrap();
+    std::fs::write(agents.join("session-0"), "g1").unwrap();
+    let harnesses =
+        weft::harness_table::Harnesses::read(vec![("grok".into(), harness.to_string())]).0;
     let (listening, at) = (socket.clone(), config.clone());
     std::thread::spawn(move || {
         let _ = server::Session::serve_with(&listening, &at, Some(harnesses));
     });
     let mut c = Client::attach(&socket, &root);
-    c.answer(Call::StartAgent {
-        harness: "grok".into(),
-        spec: support::agent(&agents),
-        session: None,
-    });
-
-    // No hook yet, and no session: nothing to read.
-    assert_eq!(c.conversation(None, None)["readable"], false);
+    c.answer(Call::StartSession { harness: "grok".into(), session: None, folder: None });
+    c.runs("headless");
 
     let token = support::token_of(&agents, 0);
     let says = |transcript: &Path| Sent {
@@ -149,8 +138,6 @@ fn a_pane_reads_the_transcript_its_hook_named_and_nothing_else() {
         transcript: Some(transcript.to_string_lossy().into_owned()),
         ..Sent::default()
     };
-    support::signal(&socket, says(&transcript));
-    c.working();
     let weft_files = files(home.path());
 
     let page = c.conversation(None, None);
@@ -173,7 +160,6 @@ fn a_pane_reads_the_transcript_its_hook_named_and_nothing_else() {
         what: "conversation".into(),
         unit: String::new(),
         pane: Some(0),
-        lines: None,
         before: Some("not a cursor".into()),
         after: None,
         q: None,
@@ -183,16 +169,9 @@ fn a_pane_reads_the_transcript_its_hook_named_and_nothing_else() {
     // A read wrote nothing.
     assert_eq!(files(home.path()), weft_files);
 
-    // The agent ends (its program reads the end of its input): its pane reads like any other.
-    c.answer(Call::Input { pane: 0, bytes: vec![4] });
-    c.stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
-    loop {
-        match c.lines.next() {
-            Ok(Some(Line::Event(Event::Exited { pane: 0 }))) => break,
-            Ok(Some(_)) => {}
-            other => panic!("the agent never ended: {other:?}"),
-        }
-    }
+    // The agent ends: it reads like any other.
+    c.answer(Call::Session { pane: 0, verb: weft::protocol::SessionVerb::End });
+    c.runs("ended");
     let ended = c.conversation(None, None);
     assert_eq!(ended["readable"], true, "{ended}");
     assert!(ended["items"].as_array().unwrap().iter().any(|i| i["kind"] == "step"));

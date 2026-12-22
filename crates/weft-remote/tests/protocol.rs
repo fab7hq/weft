@@ -5,13 +5,13 @@ mod common;
 
 use std::time::Duration;
 
-use common::Harness;
+use common::{Harness, with_agent};
 use serde_json::{Value, json};
 
 #[test]
 fn nothing_the_never_sent_list_names_reaches_the_daemon() {
-    let mut h = Harness::start("never");
-    let mut shell = h.shell("work");
+    let mut h = Harness::with("never", with_agent);
+    let mut shell = h.session("work");
     let (mut d, _) = h.allowed("d_1");
     let agent = d.agents(1)[0]["agent"].as_str().unwrap().to_string();
     let attempts = [
@@ -52,8 +52,8 @@ fn nothing_the_never_sent_list_names_reaches_the_daemon() {
 
 #[test]
 fn the_tree_comes_in_welcome_and_again_when_an_agent_ends() {
-    let mut h = Harness::start("tree");
-    let mut shell = h.shell("work");
+    let mut h = Harness::with("tree", with_agent);
+    let _app = h.session("work");
     let (mut first, _) = h.allowed("d_1");
     first.agents(1);
     // Once the project is open, a device is welcomed with its tree.
@@ -63,63 +63,41 @@ fn the_tree_comes_in_welcome_and_again_when_an_agent_ends() {
     assert_eq!(tree.as_array().map(Vec::len), Some(1), "{tree}");
     assert_eq!(tree[0]["project"], "work");
     assert!(tree[0].get("setup").is_some(), "whether RingFrame is set up here: {tree}");
-    // No session named yet: a row all the same, with no id, its agent the pane's.
-    let row = &tree[0]["agents"]["rows"][0];
-    assert_eq!(
-        (row["session"].clone(), row["state"].clone(), row["agent"].clone()),
-        (json!(""), json!("running"), agent.clone()),
-        "{tree}"
-    );
     assert!(tree[0].get("harnesses").is_none(), "no harness rows");
 
-    // The shell's hook names its session: it is a row, its agent the pane's.
-    let told = std::fs::read_to_string(shell.project.with_extension("pane")).unwrap();
-    let (token, socket) = told.split_once('\n').unwrap();
-    let sent = weft_core::signal::Sent {
-        harness: "sh".into(),
-        hook: "Hook".into(),
-        session: "s1".into(),
-        workspace: Some(shell.project.to_string_lossy().into_owned()),
-        state: Some("ready".into()),
-        pane: Some(0),
-        token: Some(token.into()),
-        ..Default::default()
-    };
-    let line = weft_proto::Line::Event(weft_proto::Event::Signal(Box::new(sent))).encode();
-    use std::io::Write as _;
-    std::os::unix::net::UnixStream::connect(socket.trim()).unwrap().write_all(&line).unwrap();
-    let named = loop {
-        let m = d.next_of("tree");
-        if m["tree"][0]["agents"]["rows"][0]["session"] == json!("s1") {
-            break m;
-        }
-    };
-    let row = &named["tree"][0]["agents"]["rows"][0];
+    // Its session is a row, its agent the session's.
+    let row_of = |tree: &Value| tree[0]["agents"]["rows"][0].clone();
+    let mut tree = welcome["tree"].clone();
+    while row_of(&tree)["session"] != json!("work") {
+        tree = d.next_of("tree")["tree"].clone();
+    }
+    let row = row_of(&tree);
     assert_eq!(
-        (row["session"].clone(), row["state"].clone(), row["agent"].clone()),
-        (json!("s1"), json!("running"), agent.clone())
+        (row["state"].clone(), row["agent"].clone()),
+        (json!("running"), agent.clone()),
+        "{tree}"
     );
 
-    let pane = agent.as_str().unwrap().rsplit_once('-').unwrap().1.parse().unwrap();
-    shell.app.call(weft_proto::Call::Input { pane, bytes: b"exit\r".to_vec() });
-    let ended = loop {
-        let m = d.next_of("tree");
-        if m["tree"][0]["agents"]["rows"][0]["state"] == "ended" {
-            break m;
+    // The tree comes again as it ends, in either order with the answer.
+    d.send(json!({"type": "session", "agent": agent, "verb": {"verb": "end"}, "req": 1}));
+    let (mut answered, mut ended) = (false, Value::Null);
+    while !answered || ended.is_null() {
+        let m = d.next();
+        if m["req"] == 1 {
+            assert_eq!(m["type"], "ok", "{m}");
+            answered = true;
+        } else if m["type"] == "tree" && row_of(&m["tree"])["state"] == "ended" {
+            ended = m;
         }
-    };
+    }
     let a = &ended["tree"][0]["agents"];
-    assert_eq!(
-        (a["running"].clone(), a["ended"].clone(), a["rows"][0]["agent"].clone()),
-        (json!(0), json!(1), agent.clone()),
-        "its row stays, ended: {ended}"
-    );
+    assert_eq!((a["running"].clone(), a["ended"].clone()), (json!(0), json!(1)), "{ended}");
 }
 
 #[test]
 fn a_device_starts_only_a_harness_the_machine_offers() {
-    let mut h = Harness::start("start");
-    let _shell = h.shell("work");
+    let mut h = Harness::with("start", with_agent);
+    let _app = h.session("work");
     let (mut first, _) = h.allowed("d_1");
     first.agents(1);
     let (mut d, welcome) = h.allowed("d_2");
@@ -145,8 +123,8 @@ fn a_device_starts_only_a_harness_the_machine_offers() {
 
 #[test]
 fn every_req_gets_ok_or_error() {
-    let mut h = Harness::start("reqs");
-    let _shell = h.shell("work");
+    let mut h = Harness::with("reqs", with_agent);
+    let _app = h.session("work");
     let (mut d, _) = h.allowed("d_1");
     let agent = d.agents(1)[0]["agent"].as_str().unwrap().to_string();
     let requests = [
@@ -260,8 +238,9 @@ fn a_device_reads_and_changes_the_machine_s_settings() {
         std::fs::create_dir_all(dir.join("harnesses")).unwrap();
         let grok = weft_core::harness::fixture::text("grok");
         std::fs::write(dir.join("harnesses/grok.toml"), grok).unwrap();
+        with_agent(dir);
     });
-    let _shell = h.shell("work");
+    let _app = h.session("work");
     let (mut d, _) = h.allowed("d_1");
     d.agents(1);
     let (mut other, _) = h.allowed("d_2");
@@ -287,7 +266,8 @@ fn a_device_reads_and_changes_the_machine_s_settings() {
     // machine last said it: answered by the remote from what it holds.
     d.send(json!({"type": "settings", "what": "harnesses", "req": 30}));
     let listed = d.answer(30);
-    let grok = &listed["settings"][0];
+    let rows = listed["settings"].as_array().unwrap();
+    let grok = rows.iter().find(|r| r["harness"] == "grok").unwrap();
     assert_eq!(
         (&grok["harness"], &grok["title"]),
         (&json!("grok"), &json!("Grok Build")),
@@ -337,7 +317,7 @@ fn job(kind: &str, state: weft_proto::StepState, done: u64, end: Option<&str>) -
 fn a_device_is_told_each_job_and_the_jobs_there_when_it_connects() {
     use weft_proto::{Event, StepState};
     let mut h = Harness::proxied("jobs");
-    let _shell = h.shell("work");
+    let _app = h.session("work");
     let (mut d, _) = h.allowed("d_1");
     d.agents(1);
 
@@ -368,7 +348,7 @@ fn a_device_is_told_each_job_and_the_jobs_there_when_it_connects() {
 fn the_device_that_asked_is_told_its_job_and_an_eval_that_could_not_open_is_kept() {
     use weft_proto::{Event, StepState};
     let mut h = Harness::proxied("refused");
-    let _shell = h.shell("work");
+    let _app = h.session("work");
     let (mut asking, _) = h.allowed("d_1");
     asking.agents(1);
     let (mut other, _) = h.allowed("d_2");
@@ -411,7 +391,7 @@ fn the_device_that_asked_is_told_its_job_and_an_eval_that_could_not_open_is_kept
 #[test]
 fn a_device_takes_only_a_line_that_was_offered() {
     let mut h = Harness::proxied("skip");
-    let _shell = h.shell("work");
+    let _app = h.session("work");
     let (mut d, _) = h.allowed("d_1");
     // Told once the project is open here.
     d.next_of("weaves");
@@ -453,7 +433,7 @@ fn a_seals_facts_come_at_once_and_a_failed_receipt_check_says_why() {
     use weft_proto::{Event, StepState};
     let mut h = Harness::proxied("receipt");
     sealed(&h.dir.join("work"));
-    let _shell = h.shell("work");
+    let _app = h.session("work");
     let (mut d, _) = h.allowed("d_1");
     d.agents(1);
     // The daemon's next read is not heard: RingFrame's count, then its refusal.

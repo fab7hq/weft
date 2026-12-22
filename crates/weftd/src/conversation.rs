@@ -20,15 +20,11 @@ pub const PAGE: usize = 50;
 /// How much more of the file a page reads each time it needs more.
 const CHUNK: u64 = 64 << 10;
 
-/// The pane's transcript, when one is known or found and allowed: the path a
-/// hook named, else the newest file `find` gives for the session. A named
-/// path that is not the session's own is passed over for `find`: a harness's
-/// sub-agent can report its parent's session with its own transcript.
-pub fn file(c: &Conversation, home: &Path, session: &str, named: Option<&Path>) -> Option<PathBuf> {
-    named.and_then(|p| allowed(home, session, p)).or_else(|| {
-        let pattern = c.find.as_deref()?.replace("{session}", session);
-        allowed(home, session, &newest(home, &pattern)?)
-    })
+/// The session's transcript, when found and allowed: the newest file `find`
+/// gives for the session.
+pub fn file(c: &Conversation, home: &Path, session: &str) -> Option<PathBuf> {
+    let pattern = c.find.as_deref()?.replace("{session}", session);
+    allowed(home, session, &newest(home, &pattern)?)
 }
 
 /// `path`, canonical, when it is inside `home` and the session's.
@@ -115,21 +111,6 @@ impl Answer {
 fn identity(meta: &std::fs::Metadata) -> u64 {
     use std::os::unix::fs::MetadataExt;
     meta.ino()
-}
-
-/// What the agent said last in a transcript: the text of its newest reply,
-/// read back page by page from the end. None when it said nothing, or the
-/// file cannot be read.
-pub fn last_reply(c: &Conversation, path: Option<&Path>) -> Option<String> {
-    let mut before = None;
-    loop {
-        let Answer::Page { items, before: b, .. } = page(c, path, before) else { return None };
-        let said = items.iter().rev().find(|i| i.kind == weft_core::conversation::Kind::Agent);
-        if let Some(text) = said.and_then(|i| i.text.clone()).filter(|t| !t.trim().is_empty()) {
-            return Some(text);
-        }
-        before = Some(b?);
-    }
 }
 
 /// The first thing the person said in it that `takes` makes something of,
@@ -279,78 +260,9 @@ mod tests {
     #[test]
     fn the_file_is_the_sessions_inside_the_configuration_home() {
         let (h, path) = home("s1", FIXTURE);
-        let found = file(&grok(), h.path(), "s1", None).expect("found by find");
+        let found = file(&grok(), h.path(), "s1").expect("found by find");
         assert_eq!(found, path.canonicalize().unwrap());
-        assert_eq!(file(&grok(), h.path(), "s1", Some(&path)), Some(found.clone()));
-        assert_eq!(file(&grok(), h.path(), "s2", Some(&path)), None, "another session's file");
-        assert_eq!(file(&grok(), h.path(), "s2", None), None);
-        // A named path that is not allowed is never read: the session's own
-        // file is, as when no path was named.
-        let outside = tempfile::tempdir().unwrap();
-        let elsewhere = outside.path().join("s1/updates.jsonl");
-        std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
-        std::fs::write(&elsewhere, FIXTURE).unwrap();
-        let own = Some(found.clone());
-        assert_eq!(file(&grok(), h.path(), "s1", Some(&elsewhere)), own, "outside the home");
-        let link = h.path().join("sessions/%2Fw/s1/link.jsonl");
-        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
-        assert_eq!(file(&grok(), h.path(), "s1", Some(&link)), own, "a link out of the home");
-        assert_eq!(file(&grok(), h.path(), "s1", path.parent()), own, "a folder");
-        assert_eq!(file(&grok(), h.path(), "s2", Some(&elsewhere)), None, "nothing of s2's");
-    }
-
-    /// A Codex sub-agent's hook names the parent's session with the
-    /// sub-agent's own rollout: the pane keeps reading the parent's.
-    #[test]
-    fn a_sub_agents_transcript_leaves_the_sessions_own_in_view() {
-        let codex = Conversation::of(&harness_file("codex")["conversation"]).unwrap();
-        let h = tempfile::tempdir().unwrap();
-        let day = h.path().join("sessions/2026/11/22");
-        std::fs::create_dir_all(&day).unwrap();
-        let own = day.join("rollout-2026-11-22T08-00-00-parent.jsonl");
-        let sub = day.join("rollout-2026-11-22T08-30-00-child.jsonl");
-        std::fs::write(&own, "{}\n").unwrap();
-        std::fs::write(&sub, "{}\n").unwrap();
-        let found = file(&codex, h.path(), "parent", Some(&sub));
-        assert_eq!(found, Some(own.canonicalize().unwrap()));
-    }
-
-    /// Each harness's transcript gives the agent's last reply, read from
-    /// the end: the same as the last reply a reading of the whole file finds.
-    #[test]
-    fn the_last_reply_is_the_newest_thing_the_agent_said_on_every_harness() {
-        let fixtures = [
-            (
-                "claude-code",
-                include_str!("../../weft-core/tests/fixtures/conversation/claude-code.jsonl"),
-            ),
-            ("codex", include_str!("../../weft-core/tests/fixtures/conversation/codex.jsonl")),
-            ("grok", include_str!("../../weft-core/tests/fixtures/conversation/grok.jsonl")),
-            (
-                "antigravity",
-                include_str!("../../weft-core/tests/fixtures/conversation/antigravity.jsonl"),
-            ),
-        ];
-        for (harness, text) in fixtures {
-            let c = Conversation::of(&harness_file(harness)["conversation"]).unwrap();
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("t.jsonl");
-            std::fs::write(&path, text).unwrap();
-            let mut all = Vec::new();
-            let mut before = None;
-            while let Answer::Page { items, before: b, .. } = page(&c, Some(&path), before) {
-                all.splice(0..0, items);
-                match b {
-                    Some(b) => before = Some(b),
-                    None => break,
-                }
-            }
-            let want =
-                all.iter().rev().find(|i| i.kind == Kind::Agent).and_then(|i| i.text.clone());
-            assert!(want.is_some(), "{harness}'s fixture has a reply");
-            assert_eq!(last_reply(&c, Some(&path)), want, "{harness}");
-        }
-        assert_eq!(last_reply(&grok(), None), None, "no file");
+        assert_eq!(file(&grok(), h.path(), "s2"), None);
     }
 
     #[test]
@@ -442,7 +354,7 @@ mod tests {
         let path = dir.join("transcript.jsonl");
         std::fs::write(&path, agy_fixture).unwrap();
 
-        let found = file(&agy, home.path(), "s-agy", None).expect("found by brain/{session} find");
+        let found = file(&agy, home.path(), "s-agy").expect("found by brain/{session} find");
         assert_eq!(found, path.canonicalize().unwrap());
 
         let Answer::Page { items, .. } = page(&agy, Some(&found), None) else {

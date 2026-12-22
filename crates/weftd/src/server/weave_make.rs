@@ -149,7 +149,7 @@ impl Session {
     /// the running team's from its next step, or, once the team was stopped
     /// for a test round, it starts again with it. A test round ends first.
     /// The pane stays the person's.
-    pub(super) fn apply_making(&mut self, client: u64, folder: &Path, pane: u32) -> Answer {
+    pub(super) fn apply_making(&mut self, folder: &Path, pane: u32) -> Answer {
         let Some((at, m)) = self.making_at(folder, pane) else {
             return Answer::No("not_making", format!("pane {pane} is making no team"));
         };
@@ -173,7 +173,7 @@ impl Session {
         let answer = match (starts, running) {
             (true, _) => {
                 let _ = std::fs::remove_file(draft_file(&root, &name));
-                self.run_weave(client, at, read, false)
+                self.run_weave(at, read, false)
             }
             (false, Some(w)) => {
                 let running = &mut self.projects[at].weaves[w];
@@ -269,7 +269,7 @@ impl Session {
             let harnesses: Vec<String> =
                 self.projects[at].harnesses.iter().map(|h| h.name.clone()).collect();
             if let Ok(folder) = super::weave_setup::read_files(&name, files, &harnesses) {
-                let _ = self.run_weave(super::weave::NOBODY.0, at, folder, false);
+                let _ = self.run_weave(at, folder, false);
             }
         }
         self.tell_weaves(at);

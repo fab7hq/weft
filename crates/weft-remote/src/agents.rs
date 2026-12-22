@@ -34,13 +34,11 @@ pub struct Project {
     pub key: String,
     /// The folder's name, which is what the person calls it.
     pub name: String,
-    panes: Vec<PaneInfo>,
-    turns: Vec<Option<Turn>>,
     /// Each agent with no terminal, as weftd last told it.
     live: BTreeMap<u32, Session>,
     /// Each harness's title, by id.
     titles: HashMap<String, String>,
-    /// Each pane's turn as last listed, and since when (milliseconds).
+    /// Each agent's turn as last listed, and since when (milliseconds).
     since: HashMap<u32, (&'static str, i64)>,
     /// The board: the tree, and the works a device acts on.
     units: Vec<Unit>,
@@ -48,8 +46,8 @@ pub struct Project {
     work: weft_core::work::Work,
     /// The Eval record behind each check, as the daemon read it.
     records: Value,
-    /// The project's sessions weftd carries as they are (the running, those
-    /// panes hold, and the newest ended), how many earlier ones it lists a page at a time, the
+    /// The project's sessions weftd carries as they are (the running and the
+    /// newest ended), how many earlier ones it lists a page at a time, the
     /// earlier ones a device has read so far, by id, and the Mac's distance
     /// from UTC, in milliseconds.
     sessions: Vec<weft_core::sessions::Row>,
@@ -58,9 +56,9 @@ pub struct Project {
     zone: i64,
     /// What each harness is short of, by the daemon's word.
     readiness: Value,
-    /// The harnesses the person can start here, fresh, and each one's
-    /// command line, as `agents.available` last answered.
-    starts: Vec<(String, String)>,
+    /// The harnesses the person can start here, fresh, as
+    /// `agents.available` last answered.
+    starts: Vec<String>,
     /// The harness files, as the daemon read them: how to resume a session.
     files: Harnesses,
     /// What the project still needs before RingFrame is set up in it, if it
@@ -80,20 +78,6 @@ pub struct Project {
     weaves: HashMap<String, Value>,
     /// The templates a new weave can be written from, as the open answered.
     templates: Vec<String>,
-    /// Each pane Weft is opening, by pane: its steps, whether its agent
-    /// never took what Weft typed, and since when (milliseconds).
-    opening: HashMap<u32, Value>,
-}
-
-/// What weftd said of the panes it is opening, each timed from `at`.
-fn openings(panes: &[weft_proto::Opening], at: i64) -> HashMap<u32, Value> {
-    panes
-        .iter()
-        .map(|o| {
-            let since = at - i64::try_from(o.age_ms).unwrap_or(0);
-            (o.pane, json!({"steps": o.steps, "stuck": o.stuck, "since": since}))
-        })
-        .collect()
 }
 
 /// Every push a weave's state holds: its staged steps.
@@ -122,8 +106,6 @@ impl Project {
                 || path.to_string_lossy().into_owned(),
                 |n| n.to_string_lossy().into_owned(),
             ),
-            panes: weft_proto::panes_of(&answer["panes"]).unwrap_or_default(),
-            turns: serde_json::from_value(answer["agents"]["panes"].clone()).unwrap_or_default(),
             live: serde_json::from_value::<Vec<Session>>(answer["sessions"].clone())
                 .unwrap_or_default()
                 .into_iter()
@@ -150,10 +132,6 @@ impl Project {
             weaves: HashMap::new(),
             templates: serde_json::from_value(answer["weave_templates"].clone())
                 .unwrap_or_default(),
-            opening: openings(
-                &serde_json::from_value::<Vec<_>>(answer["opening"].clone()).unwrap_or_default(),
-                now(),
-            ),
         };
         for state in answer["weaves"].as_array().into_iter().flatten() {
             p.weave_told(state);
@@ -207,27 +185,8 @@ impl Project {
     /// Take an event; whether the list a device sees changed.
     pub fn heard(&mut self, event: &Event) -> bool {
         match event {
-            Event::Panes { panes } => self.panes = panes.clone(),
-            Event::Added { pane, harness, spec, turbo } => {
-                if self.panes.iter().any(|p| p.pane == *pane) {
-                    return false;
-                }
-                self.panes.push(PaneInfo {
-                    pane: *pane,
-                    harness: harness.clone(),
-                    spec: spec.clone(),
-                    running: true,
-                    turbo: *turbo,
-                    judge: None,
-                });
-            }
-            Event::Exited { pane } => match self.panes.iter_mut().find(|p| p.pane == *pane) {
-                Some(p) => p.running = false,
-                None => return false,
-            },
-            Event::Agents { panes, changed, gone, earlier, zone, .. } => {
+            Event::Agents { changed, gone, earlier, zone } => {
                 self.zone = *zone;
-                self.turns = panes.clone();
                 weft_core::sessions::apply(&mut self.sessions, changed, gone);
                 self.earlier = *earlier;
                 // A row read earlier that is carried now is the daemon's word.
@@ -247,7 +206,6 @@ impl Project {
                 return false;
             }
             Event::Turbo { on } => self.turbo = *on,
-            Event::Opening { panes } => self.opening = openings(panes, now()),
             Event::Reopened { since } => self.reopened = *since,
             Event::Weave { state } => {
                 self.weave_told(state);
@@ -292,12 +250,6 @@ impl Project {
         json!({"type": "session", "agent": agent_id(&self.key, session.pane), "session": session,
                "stands": {"mark": mark, "said": said}, "asks_for": session.asks_for(),
                "evals": evals})
-    }
-
-    /// Whether the agent in this pane has no terminal, so a message is put to
-    /// it and never typed.
-    pub fn headless(&self, pane: u32) -> bool {
-        self.live.contains_key(&pane)
     }
 
     /// The weaves' steps staged and items made ready since last asked, each
@@ -349,15 +301,13 @@ impl Project {
         Some((head, s.map(|s| agent_id(&self.key, s.pane))))
     }
 
-    /// Whether this project has a pane with this number.
+    /// Whether this project has an agent with this number.
     pub fn has(&self, pane: u32) -> bool {
-        self.live.contains_key(&pane) || self.panes.iter().any(|p| p.pane == pane)
+        self.live.contains_key(&pane)
     }
 
-    /// Each agent here and the turn a device is shown for it: those in a
-    /// terminal, then those with none.
+    /// Each agent here and the turn a device is shown for it.
     fn listed(&self) -> Vec<(PaneInfo, &'static str)> {
-        let typed = self.panes.iter().enumerate().map(|(i, p)| (p.clone(), self.turn(i)));
         let live = self.live.values().map(|s| {
             let turn = match s.turn_now() {
                 Some(Turn::Waiting) => "waiting",
@@ -366,33 +316,16 @@ impl Project {
                 _ => "ready",
             };
             let (pane, harness, judge) = (s.pane, s.harness.clone(), s.judge.clone());
-            let spec = String::new();
-            let info = PaneInfo { pane, harness, spec, running: s.here(), turbo: false, judge };
+            let info = PaneInfo { pane, harness, running: s.here(), turbo: false, judge };
             (info, turn)
         });
-        typed.chain(live).collect()
+        live.collect()
     }
 
-    /// The pane's harness id and title.
+    /// The agent's harness id and title.
     pub fn harness(&self, pane: u32) -> Option<(&str, &str)> {
-        let typed = || Some(&self.panes.iter().find(|p| p.pane == pane)?.harness);
-        let harness = self.live.get(&pane).map(|s| &s.harness).or_else(typed)?;
+        let harness = &self.live.get(&pane)?.harness;
         Some((harness, self.titles.get(harness).unwrap_or(harness)))
-    }
-
-    /// The turn a device is shown for the pane at `i`.
-    fn turn(&self, i: usize) -> &'static str {
-        if !self.panes[i].running {
-            return "ended";
-        }
-        let turn = self.turns.get(i).copied().flatten();
-        match turn {
-            Some(Turn::Waiting) => "waiting",
-            Some(Turn::Working) => "working",
-            Some(Turn::TurnEnded | Turn::Ended) => "ended",
-            // Started and heard nothing yet, or said it is at its input.
-            Some(Turn::Ready) | None => "ready",
-        }
     }
 
     /// Note when each pane's turn changed.
@@ -429,7 +362,6 @@ impl Project {
                     "running": p.running,
                     "since": self.since.get(&p.pane).map_or(0, |(_, at)| *at),
                     "judge": p.judge,
-                    "opening": self.opening.get(&p.pane),
                 })
             })
             .collect()
@@ -440,8 +372,8 @@ impl Project {
     pub fn tree(&self) -> Value {
         let facts = weft_core::tree::Facts {
             name: &self.name,
-            panes: &self.panes,
-            agents: &self.turns,
+            panes: &[],
+            agents: &[],
             sessions: &self.sessions,
             earlier: self.earlier,
             setup: self.setup,
@@ -463,14 +395,12 @@ impl Project {
 
     /// Take what `agents.available` answered; whether it changed.
     pub fn available(&mut self, answer: &Value) -> bool {
-        let starts: Vec<(String, String)> = answer["starts"]
+        let starts: Vec<String> = answer["starts"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|s| s["session"].is_null())
-            .filter_map(|s| {
-                Some((s["harness"].as_str()?.to_string(), s["spec"].as_str()?.to_string()))
-            })
+            .filter_map(|s| Some(s["harness"].as_str()?.to_string()))
             .collect();
         let changed = starts != self.starts;
         self.starts = starts;
@@ -506,11 +436,10 @@ impl Project {
     pub fn harnesses(&self) -> Vec<Value> {
         self.starts
             .iter()
-            .map(|(h, _)| {
+            .map(|h| {
                 let title = self.titles.get(h).map_or(h.as_str(), String::as_str);
                 // The app's own review, as it is typed.
-                let app = self.files.find(h).and_then(|h| h.headless.as_ref());
-                let review = app.and_then(|h| h.review.as_deref());
+                let review = self.files.find(h).and_then(|h| h.headless.review.as_deref());
                 json!({"project": self.name, "harness": h, "title": title, "review": review})
             })
             .collect()
@@ -563,28 +492,16 @@ impl Project {
             let agent = row.pane.map(|p| agent_id(&self.key, p));
             return Err((("running", format!("{id} is running")), agent));
         }
-        Ok(self.starting(harness, String::new(), Some(id.into())))
+        Ok(starting(harness, Some(id.into())))
     }
 
-    /// The call that starts a fresh agent of `harness` here, with the command
-    /// line the daemon offered for it and never one a device sent.
+    /// The call that starts a fresh agent of `harness` here, one the daemon
+    /// offered.
     pub fn start(&self, harness: &str) -> Result<Call, Refusal> {
-        let (_, spec) = self
-            .starts
-            .iter()
-            .find(|(h, _)| h == harness)
-            .ok_or(("no_harness", format!("{harness} cannot be started in {}", self.name)))?;
-        Ok(self.starting(harness, spec.clone(), None))
-    }
-
-    /// The call that starts `harness`, with no terminal where its file says
-    /// how.
-    fn starting(&self, harness: &str, spec: String, session: Option<String>) -> Call {
-        let harness = harness.to_string();
-        match self.files.find(&harness).is_some_and(|h| h.headless.is_some()) {
-            true => Call::StartSession { harness, session, folder: None },
-            false => Call::StartAgent { harness, spec, session },
+        if !self.starts.iter().any(|h| h == harness) {
+            return Err(("no_harness", format!("{harness} cannot be started in {}", self.name)));
         }
+        Ok(starting(harness, None))
     }
 
     /// The Ask with this id, if it is on this project's board.
@@ -669,6 +586,11 @@ impl Project {
         }
         json!({"total": answer["total"], "rows": rows, "next": answer["next"]})
     }
+}
+
+/// The call that starts `harness`, fresh or on `session`.
+fn starting(harness: &str, session: Option<String>) -> Call {
+    Call::StartSession { harness: harness.to_string(), session, folder: None }
 }
 
 /// What a device's act on an Eval asks the daemon (remote.md §6): stop it,
@@ -762,8 +684,7 @@ mod tests {
     /// A project with these events on its record.
     fn opened_with(events: &[Value]) -> Project {
         let answer = json!({
-            "panes": [{"pane": 4, "harness": "claude", "spec": "claude", "running": true}],
-            "agents": {"panes": ["waiting"], "sessions": [
+            "agents": {"sessions": [
                 {"harness": "claude", "id": "s_1", "state": "running", "turn": "waiting",
                  "started": 0, "last": 0, "title": "fix login", "asks": 1, "pane": 4,
                  "resumable": true}]},
@@ -899,8 +820,7 @@ mod tests {
     /// weave held when first heard of is not.
     #[test]
     fn a_staged_step_is_pushed_once() {
-        let answer =
-            json!({"panes": [], "units": [], "readiness": {}, "harnesses": [], "records": {}});
+        let answer = json!({"units": [], "readiness": {}, "harnesses": [], "records": {}});
         let mut p = Project::opened(Path::new("/work/weft"), &answer);
         let state = |staged: Value| Event::Weave {
             state: json!({"weave": "delivery", "staged": staged, "cards": []}),
@@ -928,7 +848,7 @@ mod tests {
     #[test]
     fn the_weaves_a_project_opened_with_are_kept_and_what_they_held_is_no_news() {
         let staged = json!([{"id": "delivery/st-1", "agent": "builder", "text": "Old."}]);
-        let answer = json!({"panes": [], "units": [], "readiness": {}, "harnesses": [],
+        let answer = json!({"units": [], "readiness": {}, "harnesses": [],
                             "records": {},
                             "weaves": [{"weave": "research", "running": false, "staged": []},
                                        {"weave": "delivery", "running": true, "staged": staged}]});
@@ -963,66 +883,34 @@ mod tests {
     #[test]
     fn a_device_tells_an_agent_that_ended_from_a_turn_that_did() {
         let mut p = opened();
-        assert!(p.heard(&Event::Exited { pane: 4 }));
-        assert_eq!(p.rows()[0]["running"], false);
+        let state = |runs: &str| json!({"pane": 4, "harness": "claude", "runs": runs});
+        p.session_heard(&state("headless"));
+        assert_eq!(
+            (&p.rows()[0]["running"], &p.rows()[0]["turn"]),
+            (&json!(true), &json!("ready"))
+        );
+        p.session_heard(&state("ended"));
+        assert_eq!(
+            (&p.rows()[0]["running"], &p.rows()[0]["turn"]),
+            (&json!(false), &json!("ended"))
+        );
     }
 
     #[test]
-    fn a_judge_pane_names_the_eval_it_judges() {
+    fn a_judge_names_the_eval_it_judges() {
         let mut p = opened();
-        let judge = PaneInfo {
-            pane: 5,
-            harness: "claude".into(),
-            spec: "claude --model opus".into(),
-            running: true,
-            turbo: false,
-            judge: Some("evl_1".into()),
-        };
-        let mut panes = p.panes.clone();
-        panes.push(judge);
-        assert!(p.heard(&Event::Panes { panes }));
+        let state = |pane: u32, judge: Value| json!({"pane": pane, "harness": "claude", "runs": "headless", "judge": judge});
+        p.session_heard(&state(4, Value::Null));
+        p.session_heard(&state(5, json!("evl_1")));
         let rows = p.rows();
         assert_eq!((&rows[0]["judge"], &rows[1]["judge"]), (&Value::Null, &json!("evl_1")));
-    }
-
-    #[test]
-    fn a_pane_weft_opens_carries_its_steps_and_since_when_until_it_is_through() {
-        let mut p = opened();
-        assert_eq!(p.rows()[0]["opening"], Value::Null);
-        let step = |key: &str, state| weft_proto::JobStep {
-            key: key.into(),
-            args: Default::default(),
-            state,
-            ms: None,
-            done: None,
-            total: None,
-            unit: None,
-        };
-        let opening = weft_proto::Opening {
-            pane: 4,
-            steps: vec![
-                step("step.starting", weft_proto::StepState::Done),
-                step("step.waiting_ready", weft_proto::StepState::Now),
-            ],
-            age_ms: 4000,
-            stuck: false,
-        };
-        let before = now();
-        assert!(p.heard(&Event::Opening { panes: vec![opening] }));
-        let row = &p.rows()[0]["opening"];
-        assert_eq!(row["steps"][1]["key"], "step.waiting_ready");
-        assert_eq!(row["stuck"], false);
-        let since = row["since"].as_i64().unwrap();
-        assert!(since <= before - 4000 + 50 && since >= before - 4000 - 50, "{since}");
-        assert!(p.heard(&Event::Opening { panes: vec![] }));
-        assert_eq!(p.rows()[0]["opening"], Value::Null);
     }
 
     #[test]
     fn the_tree_says_what_a_project_needs_until_ringframe_is_set_up_in_it() {
         use weft_core::workspace::Needs;
         assert_eq!(opened().tree()["setup"], Value::Null, "set up");
-        let answer = json!({"panes": [], "units": [], "readiness": {},
+        let answer = json!({"units": [], "readiness": {},
             "setup": {"ringframe": true, "git": false, "commit": false}});
         let mut p = Project::opened(Path::new("/work/test"), &answer);
         assert_eq!(p.tree()["setup"], answer["setup"]);
@@ -1123,21 +1011,16 @@ mod tests {
                 json!({"project": "weft", "harness": "codex", "title": "codex", "review": null})
             ]
         );
-        assert_eq!(
-            p.start("codex"),
-            Ok(Call::StartAgent { harness: "codex".into(), spec: "codex".into(), session: None })
-        );
-        assert_eq!(p.start("sh").unwrap_err().0, "no_harness");
-        // One whose file says how runs with no terminal, fresh or resumed.
-        let files = weft_core::harness::fixture::harnesses();
-        p.files = weft_core::harness::Harnesses(vec![files.find("codex").unwrap().clone()]);
-        assert_eq!(p.harnesses()[1]["review"], "/review", "its own review, as it is typed");
         let session = |id: Option<&str>| Call::StartSession {
             harness: "codex".into(),
             session: id.map(str::to_string),
             folder: None,
         };
         assert_eq!(p.start("codex"), Ok(session(None)));
+        assert_eq!(p.start("sh").unwrap_err().0, "no_harness");
+        let files = weft_core::harness::fixture::harnesses();
+        p.files = weft_core::harness::Harnesses(vec![files.find("codex").unwrap().clone()]);
+        assert_eq!(p.harnesses()[1]["review"], "/review", "its own review, as it is typed");
         let ended = weft_core::sessions::State::Ended;
         p.sessions.push(weft_core::sessions::Row::of("codex", "s_old", ended, None, 5));
         assert_eq!(p.resume("codex", "s_old"), Ok(session(Some("s_old"))));
@@ -1217,10 +1100,10 @@ mod tests {
         ));
         assert_eq!(
             p.resume("claude", "s_old"),
-            Ok(Call::StartAgent {
+            Ok(Call::StartSession {
                 harness: "claude".into(),
-                spec: String::new(),
-                session: Some("s_old".into())
+                session: Some("s_old".into()),
+                folder: None
             })
         );
         let refused = |id: &str| p.resume("claude", id).unwrap_err();

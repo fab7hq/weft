@@ -1119,15 +1119,11 @@ impl WeftDesktopApp {
                 return false;
             }
         }
-        let spec = client.harnesses.find(harness).map(|h| match session {
-            Some(sid) => h.resume_spec(sid).unwrap_or_else(|| h.spec()),
-            None => h.spec(),
-        });
-        let Some(spec) = spec else {
+        if client.harnesses.find(harness).is_none() {
             self.fail(words::fill("desktop.no_harness", &[("harness", harness)]));
             return false;
-        };
-        let asked = self.client_mut(project).map(|c| c.spawn(harness, &spec, session));
+        }
+        let asked = self.client_mut(project).map(|c| c.spawn(harness, session));
         match asked {
             Some(Ok(_)) => true,
             Some(Err(e)) => {

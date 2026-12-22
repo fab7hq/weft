@@ -103,7 +103,7 @@ impl Session {
     /// round before it ends first, its panes closed. A running team stops
     /// for it only while a pane changes it. The pane making the team is told
     /// when the round starts and when it is done.
-    pub(super) fn test_weave(&mut self, client: u64, folder: &Path, name: &str) -> Answer {
+    pub(super) fn test_weave(&mut self, folder: &Path, name: &str) -> Answer {
         let Some(root) = home_of(folder, name) else {
             let why = format!("no .fab7/weaves/{name}/team.md in {} or above", folder.display());
             return Answer::No("unknown_weave", why);
@@ -131,23 +131,17 @@ impl Session {
                 }
             }
         }
-        self.test_round(client, at, read, tester)
+        self.test_round(at, read, tester)
     }
 
     /// One test round of `read`, the team's folder as it is on disk: the
     /// team's run before it ends, and `tester`, the pane that changes it,
     /// is told when the round starts and when it is done.
-    pub(super) fn test_round(
-        &mut self,
-        client: u64,
-        at: usize,
-        read: Folder,
-        tester: Option<u32>,
-    ) -> Answer {
+    pub(super) fn test_round(&mut self, at: usize, read: Folder, tester: Option<u32>) -> Answer {
         let name = read.team.name.clone();
         let name = name.as_str();
         self.end_run(at, name);
-        let started = self.run_weave(client, at, read, true);
+        let started = self.run_weave(at, read, true);
         let Answer::Ok(started) = started else { return started };
         let Some(weave) = self.projects[at].weaves.iter().position(|w| w.name == name) else {
             return Answer::No("not_running", name.into());

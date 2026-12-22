@@ -28,7 +28,7 @@ pub fn signed_in(h: &Harness) -> Option<bool> {
         drop(late);
         return answer;
     }
-    let how = h.headless.as_ref()?;
+    let how = &h.headless;
     let (asks, says) = match how.speaks {
         Speaks::StreamJson => return None,
         Speaks::AppServer => (app_server::asks_account(), None),
@@ -125,7 +125,7 @@ mod tests {
         {
             s.check.insert(0, script.clone());
         }
-        h.headless.as_mut().unwrap().command.insert(0, script);
+        h.headless.command.insert(0, script);
         (dir, h)
     }
 

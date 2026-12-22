@@ -744,7 +744,8 @@ fn a_tabs_menu_starts_its_apps_review_and_its_end_once_the_person_says_so() {
     let claude = app.clients[0].harnesses.0.iter_mut().find(|h| h.name == "claude").unwrap();
     claude.headless = weft_core::headless::Headless::of(
         &json!({"speaks": "stream-json", "command": [], "review": "/review"}),
-    );
+    )
+    .unwrap();
     let menu = |app: &mut WeftDesktopApp, tab: usize| {
         app.dispatch(PaneAct::TabMenu { group: 0, tab });
         app.render().find_layer("tab menu").unwrap().clone()

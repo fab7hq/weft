@@ -132,12 +132,6 @@ pub fn is_asking(state: Option<Turn>) -> bool {
     state == Some(Turn::Waiting)
 }
 
-/// OPEN: the agents running, which is the harnesses the person has open,
-/// not the Asks on the record.
-pub fn open(panes: &[crate::board::PaneInfo]) -> usize {
-    panes.iter().filter(|p| p.running).count()
-}
-
 /// Why Weft will not type into an agent on its own, as `words` keys. The
 /// person may still say to type anyway.
 pub const WORKING: &str = "not_ready.working";
@@ -156,21 +150,6 @@ pub fn may_type(state: Option<Turn>) -> Result<(), &'static str> {
     }
 }
 
-/// The session a unit of work is in: where its prompt was seen to arrive,
-/// else where it was asked. Both are the ledger's; nothing is inferred.
-pub fn session_of<'a>(unit: &Unit, sessions: &'a [Session]) -> Option<&'a Session> {
-    let (harness, id) = match &unit.arrived {
-        Some(a) => (a.host.as_str(), a.session.as_str()),
-        None => (unit.harness.as_str(), unit.session_ref.as_deref()?),
-    };
-    sessions.iter().find(|s| s.harness == harness && s.id == id)
-}
-
-/// The agent state a unit of work's row shows, if its session reported one.
-pub fn state_of(unit: &Unit, sessions: &[Session]) -> Option<Turn> {
-    session_of(unit, sessions).map(|s| s.latest)
-}
-
 /// The turn of a unit's session in a project's session index.
 pub fn turn_in(unit: &Unit, index: &[crate::sessions::Row]) -> Option<Turn> {
     let (harness, id) = match &unit.arrived {
@@ -180,13 +159,13 @@ pub fn turn_in(unit: &Unit, index: &[crate::sessions::Row]) -> Option<Turn> {
     index.iter().find(|r| r.harness == harness && r.id == id)?.turn
 }
 
-/// How a pane came to run its session.
+/// How an agent came to run its session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum How {
-    /// Weft started the pane to resume it.
+    /// Weft started it to resume it.
     Resumed,
-    /// A signal from inside the pane, carrying the pane's token, named it.
+    /// A signal from inside it, carrying its token, named it.
     Signalled,
 }
 
@@ -202,8 +181,6 @@ pub struct Bound {
 pub struct Started {
     pub pane: u32,
     pub harness: String,
-    /// The command line it was started with.
-    pub spec: String,
     /// When Weft started it, in milliseconds since the epoch.
     pub at: i64,
     pub session: Option<Bound>,
@@ -214,77 +191,15 @@ pub struct Started {
 impl Started {
     /// A pane Weft has just started, to resume `resumed` when it names a
     /// session: that one is known at start, so no command line is read.
-    pub fn new(pane: u32, harness: &str, spec: &str, at: i64, resumed: Option<String>) -> Self {
+    pub fn new(pane: u32, harness: &str, at: i64, resumed: Option<String>) -> Self {
         Started {
             pane,
             harness: harness.into(),
-            spec: spec.into(),
             at,
             session: resumed.map(|session| Bound { session, how: How::Resumed }),
             running: true,
         }
     }
-}
-
-/// A signal from inside pane `pane` named `session`: that pane runs it now,
-/// as a pane that starts a new session does. True when the map
-/// changed.
-pub fn signalled(panes: &mut [Started], pane: u32, session: &str) -> bool {
-    let Some(p) = panes.iter_mut().find(|p| p.pane == pane) else { return false };
-    if p.session.as_ref().is_some_and(|b| b.session == session) {
-        return false;
-    }
-    p.session = Some(Bound { session: session.to_string(), how: How::Signalled });
-    true
-}
-
-/// The running pane of `harness` whose window title names `session`
-/// (`window_title::names`): a pane that runs it now, though no signal of the
-/// pane's said so. Two that name it is none.
-pub fn titled(
-    panes: &[Started],
-    harness: &str,
-    session: &str,
-    title: &dyn Fn(u32) -> Option<String>,
-) -> Option<u32> {
-    let mut named = panes.iter().filter(|p| {
-        p.running
-            && p.harness == harness
-            && title(p.pane).is_some_and(|t| crate::window_title::names(&t, session))
-    });
-    let pane = named.next()?.pane;
-    named.next().is_none().then_some(pane)
-}
-
-/// The pane a prompt for this unit goes to (ask-flow.md step 4): the running
-/// pane that runs the session its prompt arrived in, else the one it was asked
-/// in; with none, the first pane of its harness.
-pub fn owning_pane(panes: &[Started], unit: &Unit) -> Option<u32> {
-    let (harness, id) = match &unit.arrived {
-        Some(a) => (a.host.as_str(), Some(a.session.as_str())),
-        None => (unit.harness.as_str(), unit.session_ref.as_deref()),
-    };
-    let runs = |p: &&Started| {
-        p.running
-            && p.harness == harness
-            && p.session.as_ref().is_some_and(|b| Some(b.session.as_str()) == id)
-    };
-    panes
-        .iter()
-        .find(runs)
-        .or_else(|| panes.iter().find(|p| p.harness == unit.harness))
-        .map(|p| p.pane)
-}
-
-/// Each pane's state: its session's latest event, or none.
-pub fn pane_states(panes: &[Started], sessions: &[Session]) -> Vec<Option<Turn>> {
-    panes
-        .iter()
-        .map(|p| {
-            let b = p.session.as_ref().filter(|_| p.running)?;
-            sessions.iter().find(|s| s.harness == p.harness && s.id == b.session).map(|s| s.latest)
-        })
-        .collect()
 }
 
 /// A time in the shape every receipt carries: `YYYY-MM-DDTHH:MM:SS.mmmZ`.
@@ -340,32 +255,12 @@ mod tests {
     }
 
     use super::*;
-    use crate::ledger::project;
     use serde_json::json;
 
     const T0: &str = "2026-09-27T10:00:00.000Z";
 
     fn line(event: &str, session: &str, time: &str) -> String {
         format!("{}\n", json!({"event": event, "session_id": session, "time": time}))
-    }
-
-    fn session(harness: &str, id: &str, first: i64, latest: Turn) -> Session {
-        Session {
-            harness: harness.into(),
-            id: id.into(),
-            first,
-            latest,
-            at: first,
-            failed: false,
-            used: true,
-        }
-    }
-
-    fn asked(id: &str, session: &str) -> Value {
-        json!({"type": "ask.compiled", "id": id, "time": T0,
-               "data": {"title": "t", "delivery_mode": "human_handoff",
-                        "host": {"name": "claude-code", "session_ref": session,
-                                 "session_ref_source": "capture"}}})
     }
 
     #[test]
@@ -384,48 +279,9 @@ mod tests {
         assert_eq!(read("claude-code", "s1", "{torn\n"), None, "no event, no session");
     }
 
-    /// turn-state.md §6 test 1: a ledger fixture plus a receipt fixture
-    /// project the expected state on the right row.
+    /// §6 test 3: with no receipts, Weft does not type on its own.
     #[test]
-    fn a_receipt_projects_its_state_on_the_row_of_the_ask_in_that_session() {
-        let units = project(&[asked("ask_1", "s1"), asked("ask_2", "s2")]);
-        let sessions = [session("claude-code", "s2", 1, Turn::Working)];
-        assert_eq!(state_of(&units[0], &sessions), None);
-        assert_eq!(state_of(&units[1], &sessions), Some(Turn::Working));
-    }
-
-    /// Where the prompt arrived is where the work goes on.
-    #[test]
-    fn once_its_prompt_arrives_an_ask_follows_the_session_it_arrived_in() {
-        let arrived = json!({"type": "ask.submission", "id": "ask_1", "time": T0,
-            "data": {"state": "observed", "as_modified": false,
-                     "host": {"name": "codex", "session_ref": "c9"}}});
-        let units = project(&[asked("ask_1", "s1"), arrived]);
-        let sessions = [
-            session("claude-code", "s1", 1, Turn::TurnEnded),
-            session("codex", "c9", 2, Turn::Working),
-        ];
-        assert_eq!(state_of(&units[0], &sessions), Some(Turn::Working));
-    }
-
-    /// §6 test 2: a receipt for a session no Ask names changes no row.
-    #[test]
-    fn a_receipt_for_a_session_no_ask_names_changes_no_row() {
-        let units = project(&[asked("ask_1", "s1")]);
-        let sessions = [
-            session("claude-code", "elsewhere", 1, Turn::Waiting),
-            session("codex", "s1", 1, Turn::Waiting),
-        ];
-        assert_eq!(state_of(&units[0], &sessions), None, "another session, or another harness");
-    }
-
-    /// §6 test 3: with no receipts, no row shows a state and Weft does not
-    /// type on its own.
-    #[test]
-    fn with_no_receipts_nothing_has_a_state_and_nothing_may_be_typed() {
-        let units = project(&[asked("ask_1", "s1")]);
-        assert_eq!(state_of(&units[0], &[]), None);
-        assert_eq!(pane_states(&[started(0, 0)], &[]), vec![None]);
+    fn with_no_receipts_nothing_may_be_typed() {
         assert_eq!(may_type(None), Err(crate::words::word(UNKNOWN)));
     }
 
@@ -440,108 +296,6 @@ mod tests {
         assert_eq!(may_type(None), Err("Weft can't tell whether the agent is ready"));
     }
 
-    fn started(pane: u32, at: i64) -> Started {
-        Started::new(pane, "claude-code", "claude", at, None)
-    }
-
-    fn receipt(id: &str, latest: Turn, at: i64) -> Session {
-        Session {
-            harness: "claude-code".into(),
-            id: id.into(),
-            first: at,
-            latest,
-            at,
-            failed: false,
-            used: true,
-        }
-    }
-
-    fn bound(p: &Started) -> Option<(&str, How)> {
-        p.session.as_ref().map(|b| (b.session.as_str(), b.how))
-    }
-
-    /// A pane's session is the one its own signal names.
-    #[test]
-    fn a_signal_naming_a_pane_binds_its_session_to_that_pane() {
-        let mut panes = [started(0, 1000), started(1, 1010)];
-        assert!(signalled(&mut panes, 1, "b"));
-        assert!(signalled(&mut panes, 0, "a"));
-        assert_eq!(bound(&panes[0]), Some(("a", How::Signalled)));
-        assert_eq!(bound(&panes[1]), Some(("b", How::Signalled)));
-        assert!(!signalled(&mut panes, 0, "a"), "already its own");
-        let (a, b) = (receipt("a", Turn::Working, 6100), receipt("b", Turn::Waiting, 6200));
-        assert_eq!(pane_states(&panes, &[a, b]), vec![Some(Turn::Working), Some(Turn::Waiting)]);
-        assert!(!signalled(&mut panes, 7, "c"), "no such pane");
-    }
-
-    #[test]
-    fn a_pane_resumed_with_extra_flags_runs_its_session_from_the_start() {
-        let spec = "claude --resume old --model opus --effort high";
-        let mut panes = [Started::new(0, "claude-code", spec, 5000, Some("old".into()))];
-        assert_eq!(bound(&panes[0]), Some(("old", How::Resumed)));
-        assert!(!signalled(&mut panes, 0, "old"), "already its own");
-        assert_eq!(
-            pane_states(&panes, &[receipt("old", Turn::Ready, 5500)]),
-            vec![Some(Turn::Ready)]
-        );
-    }
-
-    #[test]
-    fn a_pane_that_starts_a_new_session_takes_it() {
-        // `/clear` starts a new session in the same pane.
-        let mut panes = [started(0, 1000)];
-        assert!(signalled(&mut panes, 0, "a"));
-        assert!(signalled(&mut panes, 0, "c"));
-        assert_eq!(bound(&panes[0]), Some(("c", How::Signalled)));
-    }
-
-    /// A pane whose title names a session runs it, whatever it ran before;
-    /// one that has exited, of another harness, or one of two runs none.
-    #[test]
-    fn the_pane_whose_title_names_a_session_runs_it() {
-        let id = "01a1a1a5-0257-70c0-adc8-937538f1d2c4";
-        let mut panes = [started(0, 1000), started(1, 1010)];
-        signalled(&mut panes, 0, "old");
-        let titles = |p: u32| match p {
-            0 => Some("gl | 01a1a1a5-0257-70c0-adc8-93753...".to_string()),
-            _ => Some("gl | 01a19c15-649d-7ed1-a377-83b17...".to_string()),
-        };
-        assert_eq!(titled(&panes, "claude-code", id, &titles), Some(0));
-        assert_eq!(titled(&panes, "codex", id, &titles), None, "another harness");
-        assert_eq!(titled(&panes, "claude-code", id, &|_| None), None, "no title");
-        assert_eq!(titled(&panes, "claude-code", id, &|_| titles(0)), None, "two name it");
-        panes[0].running = false;
-        assert_eq!(titled(&panes, "claude-code", id, &titles), None, "exited");
-    }
-
-    #[test]
-    fn a_pane_that_is_not_running_has_no_state() {
-        let mut p = started(0, 10);
-        p.running = false;
-        let mut panes = [p];
-        signalled(&mut panes, 0, "a");
-        assert_eq!(pane_states(&panes, &[receipt("a", Turn::Ready, 12)]), vec![None]);
-    }
-
-    /// ask-flow.md step 4: a prompt goes to the pane that owns its Ask, the
-    /// one running the session it was asked or arrived in; only when none
-    /// does, to the first pane of its harness (ringframe-ask-ledger-q09).
-    #[test]
-    fn a_send_goes_to_the_pane_that_owns_the_ask() {
-        let units = project(&[asked("ask_1", "s2")]);
-        let mut panes = [started(0, 1000), started(1, 1010), started(2, 1020)];
-        panes[2].harness = "codex".into();
-        assert_eq!(owning_pane(&panes, &units[0]), Some(0), "no pane runs it yet");
-        signalled(&mut panes, 1, "s2");
-        assert_eq!(owning_pane(&panes, &units[0]), Some(1));
-        panes[1].running = false;
-        assert_eq!(owning_pane(&panes, &units[0]), Some(0), "its pane has gone");
-        let other = project(&[asked("ask_9", "s9")]);
-        let mut codex = [panes[2].clone()];
-        codex[0].harness = "codex".into();
-        assert_eq!(owning_pane(&codex, &other[0]), None, "no pane of its harness");
-    }
-
     #[test]
     fn a_session_that_ended_is_its_fifth_event() {
         assert_eq!(Turn::recorded("ended"), Some(Turn::Ended));
@@ -553,16 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn needs_you_is_an_agent_asking_and_open_is_an_agent_running() {
-        let pane = |running| crate::board::PaneInfo {
-            pane: 0,
-            harness: "codex".into(),
-            spec: String::new(),
-            running,
-            turbo: false,
-            judge: None,
-        };
-        assert_eq!(open(&[pane(true), pane(true), pane(false)]), 2);
+    fn needs_you_is_an_agent_asking() {
         assert!(is_asking(Some(Turn::Waiting)));
         for other in [None, Some(Turn::Ready), Some(Turn::Working), Some(Turn::TurnEnded)] {
             assert!(!is_asking(other), "{other:?}");

@@ -62,7 +62,7 @@ impl Drop for Terminal {
 
 /// The words after the program, for a new session or `resume`.
 fn words(h: &Harness, resume: Option<&str>) -> Vec<String> {
-    let alone = h.headless.iter().flat_map(|how| &how.terminal);
+    let alone = h.headless.terminal.iter();
     let mut words: Vec<String> = h.args.iter().chain(alone).cloned().collect();
     if let Some(id) = resume {
         words.extend(h.resume.iter().cloned());

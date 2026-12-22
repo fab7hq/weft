@@ -102,45 +102,6 @@ pub struct Gathered {
     pub by: String,
 }
 
-/// The command a prompt carries, and what that command is.
-///
-/// A harness may fold or scroll a long paste, and a command inside a folded
-/// paste is not read, so a prompt that carries `/plan` is never pasted whole.
-/// RingFrame records the command and what it is; Weft types it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Delivery {
-    /// The command, without its trailing space: `/plan`, `/goal`, `/review`.
-    pub mode: Option<String>,
-    /// `mode` — it persists once entered, so it can be sent alone and seen.
-    /// `inline` — it consumes its argument, so there is nothing to enter.
-    pub kind: Option<String>,
-    /// What the host shows once the mode is on, for Weft to look for rather
-    /// than assume. Only a `mode` has one.
-    pub active: Option<String>,
-    /// Where the body starts in `prompt.txt`, in bytes.
-    pub prefix_bytes: usize,
-}
-
-impl Delivery {
-    /// Whether the command can be sent on its own first and then confirmed.
-    pub fn is_mode(&self) -> bool {
-        self.mode.is_some() && self.kind.as_deref() == Some("mode")
-    }
-}
-
-/// What `ask.compiled` says about how the prompt has to be submitted. An
-/// event from before RingFrame recorded this yields the default: no mode.
-pub fn delivery_of(data: &Value) -> Delivery {
-    let d = data.get("delivery").cloned().unwrap_or(Value::Null);
-    let text = |key: &str| d.get(key).and_then(Value::as_str).map(str::to_string);
-    Delivery {
-        mode: text("mode"),
-        kind: text("mode_kind"),
-        active: text("mode_active"),
-        prefix_bytes: d.get("prefix_bytes").and_then(Value::as_u64).unwrap_or(0) as usize,
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Unit {
     pub ask_id: String,
@@ -151,10 +112,6 @@ pub struct Unit {
     /// row of work can lead back to the agent that has it. Read, never
     /// invented: a unit whose event carries none offers nothing.
     pub session_ref: Option<String>,
-    /// How this prompt has to reach the host, as RingFrame recorded it when
-    /// the Ask was compiled. Absent on a record written before RingFrame wrote
-    /// it down, which then reads as it always did: no mode, send it whole.
-    pub delivery: Delivery,
     pub route: String,
     pub asked_at: String,
     pub delivery_mode: String,
@@ -329,7 +286,6 @@ pub fn project(events: &[Value]) -> Vec<Unit> {
                     ask_id: id,
                     title: s(&data, &["title"]).unwrap_or("untitled").to_string(),
                     harness: s(&data, &["host", "name"]).unwrap_or("unknown").to_string(),
-                    delivery: delivery_of(&data),
                     // Only a captured reference. `session_ref_source` says how
                     // RingFrame came by it, and anything it did not capture
                     // from the host itself is not a session Weft may reopen.

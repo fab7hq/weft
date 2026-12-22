@@ -94,9 +94,6 @@ mod tests {
                 status: None,
             }),
             resume: argv(&["resume"]),
-            transcript: None,
-            turbo: Vec::new(),
-            pane: Vec::new(),
             sign_in: None,
             unset_env: Vec::new(),
             manifest: None,
@@ -106,13 +103,15 @@ mod tests {
             conversation: None,
             eval: None,
             listen: None,
-            resume_joins: false,
             server_args: Vec::new(),
-            session_env: None,
-            window_title: None,
             trust: None,
             servers: None,
-            headless: None,
+            headless: weft_core::harness::Harness::of(
+                "grok",
+                &weft_core::harness::fixture::file("grok"),
+            )
+            .unwrap()
+            .headless,
         }
     }
 

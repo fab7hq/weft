@@ -130,16 +130,14 @@ impl Project {
 }
 
 /// The calls `weft remote` may make (remote.md §4), and its own handshake
-/// and view; `agent.start` with the command line the daemon's harness file
-/// gives; `project.dismiss`. Never `agent.close`, `stage`, `setup`,
+/// and view; `session.start` as the daemon's harness file starts it;
+/// `project.dismiss`. Never `agent.close`, `stage`, `setup`,
 /// `project.turbo`, `shutdown`, `update` or `service.login`. The machine's settings, read
 /// and changed as the desktop does (weft-after-desktop ADR-0003 D6).
 pub fn allowed(call: &Call) -> bool {
     match call {
         Call::Hello { .. } | Call::RemoteView { .. } => true,
         Call::Open { raw, .. } => !raw,
-        // A message to an agent in a terminal: a device types nothing else.
-        Call::Say { .. } => true,
         // What the person asks of an agent with none, but not its app's own
         // terminal, which is the machine's.
         Call::Session { verb, .. } => {
@@ -157,14 +155,13 @@ pub fn allowed(call: &Call) -> bool {
         }
         // A fresh agent, or a session resumed, as the daemon's harness file
         // starts it: never a command line or a folder a device sent.
-        Call::StartAgent { .. } | Call::StartSession { folder: None, .. } => true,
+        Call::StartSession { folder: None, .. } => true,
         Call::Act { act, .. } => {
             matches!(act.as_str(), "stop" | "seal" | "undo") || WEAVE_ACTS.contains(&act.as_str())
         }
         // The person's weave verbs, never as a pane: a lead's are its own.
-        Call::Weave { pane: None, token: None, session: None, verb } => persons_verb(verb),
-        // A device may send anyway only after weft remote said its agent is
-        // not ready (protocol.rs).
+        Call::Weave { pane: None, token: None, verb } => persons_verb(verb),
+        // What waits on the person, answered.
         Call::Resolve { .. } => true,
         // An Eval held while its work's agent marks data and output, dropped.
         // A project reopened after an unclean end, dismissed.
@@ -253,7 +250,6 @@ pub fn projects(file: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use weft_core::inject::Handoff;
 
     /// remote.md §14 test 5, at the socket: every call in §4's never-sent
     /// list is refused before it is written.
@@ -266,13 +262,7 @@ mod tests {
         };
         let never = [
             Call::CloseAgent { pane: 0 },
-            Call::Stage {
-                pane: 0,
-                bytes: vec![],
-                how: Handoff::Whole,
-                what: String::new(),
-                why: String::new(),
-            },
+            Call::Stage { pane: 0, bytes: vec![], what: String::new(), why: String::new() },
             Call::Setup {
                 act: "run".into(),
                 harness: String::new(),
@@ -285,7 +275,6 @@ mod tests {
                 what: "ledger".into(),
                 unit: "ask_1".into(),
                 pane: None,
-                lines: None,
                 before: None,
                 after: None,
                 q: None,
@@ -298,7 +287,6 @@ mod tests {
             Call::Weave {
                 pane: None,
                 token: None,
-                session: None,
                 verb: weft_proto::WeaveVerb::Ask {
                     agent: "a".into(),
                     from: None,
@@ -310,7 +298,6 @@ mod tests {
             Call::Weave {
                 pane: Some(1),
                 token: Some("t".into()),
-                session: None,
                 verb: weft_proto::WeaveVerb::Stop { folder: "/p".into(), name: "w".into() },
             },
             Call::Act {
@@ -320,7 +307,6 @@ mod tests {
                 eval: None,
                 draft: None,
             },
-            Call::Attach { pane: 0, form: "screen".into() },
             Call::Input { pane: 0, bytes: b"1".to_vec() },
             Call::Resize { pane: 0, rows: 40, cols: 50 },
             Call::Session {
@@ -344,7 +330,6 @@ mod tests {
             Call::Weave {
                 pane: None,
                 token: None,
-                session: None,
                 verb: weft_proto::WeaveVerb::Save {
                     folder: "/p".into(),
                     name: "w".into(),
@@ -381,7 +366,6 @@ mod tests {
                 eval: Some("evl_1".into()),
                 draft: None,
             },
-            Call::Say { pane: 0, text: "hi".into() },
             Call::Session { pane: 0, verb: SessionVerb::Prompt { text: "hi".into() } },
             Call::Session { pane: 0, verb: SessionVerb::Resume },
             Call::StartSession { harness: "sh".into(), session: None, folder: None },
@@ -396,7 +380,6 @@ mod tests {
                 what: "past".into(),
                 unit: String::new(),
                 pane: None,
-                lines: None,
                 before: None,
                 after: None,
                 q: None,
@@ -405,7 +388,6 @@ mod tests {
                 what: "commits".into(),
                 unit: "ask_1".into(),
                 pane: None,
-                lines: None,
                 before: None,
                 after: None,
                 q: None,
@@ -414,25 +396,18 @@ mod tests {
                 what: "questions".into(),
                 unit: "evl_1".into(),
                 pane: None,
-                lines: None,
                 before: None,
                 after: None,
                 q: None,
             },
             Call::Resolve { pending: "pnd_1".into(), yes: true },
-            Call::StartAgent {
-                harness: "sh".into(),
-                spec: "sh resume s".into(),
-                session: Some("s".into()),
-            },
+            Call::StartSession { harness: "sh".into(), session: Some("s".into()), folder: None },
             Call::Available,
             Call::Dismiss,
-            Call::StartAgent { harness: "sh".into(), spec: "/bin/sh".into(), session: None },
             Call::Read {
                 what: "eval".into(),
                 unit: "ev_1".into(),
                 pane: None,
-                lines: None,
                 before: None,
                 after: None,
                 q: None,
@@ -441,7 +416,6 @@ mod tests {
                 what: "wording".into(),
                 unit: "ask_1".into(),
                 pane: None,
-                lines: None,
                 before: None,
                 after: None,
                 q: None,
@@ -450,7 +424,6 @@ mod tests {
                 what: "window".into(),
                 unit: "ev_1/w_1".into(),
                 pane: None,
-                lines: None,
                 before: None,
                 after: None,
                 q: None,

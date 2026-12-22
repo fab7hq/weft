@@ -7,25 +7,49 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use weft::protocol;
-use weft::protocol::{Call, Event, Line, Lines, PROTOCOL};
+use weft::protocol::{Call, Event, Line, Lines, PROTOCOL, SessionVerb};
 use weft::server;
-use weft::turns::Turn;
 
 mod support;
 
-/// An agent program that behaves as `cat` and tells the test its pane.
-fn agent(socket: &Path) -> String {
-    support::agent(&support::agents_dir(socket))
+/// A daemon listening at `socket`, its config `config`, with `codex` and
+/// `claude-code` running their sessions on the stand-in.
+fn serve(socket: &Path, config: &Path) {
+    let (listening, config) = (socket.to_path_buf(), config.to_path_buf());
+    let agents = support::agents_dir(socket);
+    let harnesses = support::headless_harnesses(&agents, &["codex", "claude-code"]);
+    std::thread::spawn(move || {
+        let _ = server::Session::serve_with(&listening, &config, Some(harnesses));
+    });
 }
 
-/// What the agent in `pane` would signal, as its hook runs `weft signal`.
-fn agent_says(socket: &Path, root: &Path, harness: &str, pane: u32, session: &str, event: &str) {
-    support::pane_says(socket, &support::agents_dir(socket), root, harness, pane, session, event);
+/// A session of `harness` started with no terminal, in the project.
+fn start(harness: &str) -> Call {
+    Call::StartSession { harness: harness.into(), session: None, folder: None }
+}
+
+/// A prompt the person sends the agent in `pane`.
+fn say(pane: u32, text: &str) -> Call {
+    Call::Session { pane, verb: SessionVerb::Prompt { text: text.into() } }
+}
+
+/// What the agent in `pane` was sent, once it holds `needle`.
+fn typed(socket: &Path, pane: u32, needle: &str) -> String {
+    let file = support::agents_dir(socket).join(format!("typed-{pane}"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        if text.contains(needle) {
+            return text;
+        }
+        assert!(Instant::now() < deadline, "the agent was never sent {needle:?}: {text:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 struct Client {
     next: u64,
-    /// What `project.open` answered: this project's panes and board.
+    /// What `project.open` answered: this project's agents and board.
     opened: serde_json::Value,
     stream: UnixStream,
     frames: Lines<UnixStream>,
@@ -121,24 +145,17 @@ impl Client {
         panic!("nothing arrived");
     }
 
-    /// Collect output until `needle` shows up, or give up.
-    fn wait_for(&mut self, needle: &str, secs: u64) -> String {
-        let deadline = Instant::now() + Duration::from_secs(secs);
-        let mut seen = String::new();
-        while Instant::now() < deadline {
-            if let Some(Event::Output { bytes, .. }) = self.next_event(Duration::from_millis(250)) {
-                seen.push_str(&String::from_utf8_lossy(&bytes));
-                if seen.contains(needle) {
-                    return seen;
-                }
-            }
-        }
-        seen
-    }
-
-    fn wait_for_added(&mut self) -> (u32, String) {
+    /// The state of the agent in `pane`, once it says it runs with no
+    /// terminal and no turn.
+    fn wait_ready(&mut self, pane: u32) -> serde_json::Value {
         self.wait_until(|e| match e {
-            Event::Added { pane, harness, .. } => Some((pane, harness)),
+            Event::Session { state }
+                if state["pane"] == pane
+                    && state["runs"] == "headless"
+                    && state["turn"] == false =>
+            {
+                Some(state)
+            }
             _ => None,
         })
     }
@@ -157,51 +174,22 @@ impl Client {
         })
     }
 
-    /// What this project's panes showed when it was opened, history and
-    /// screen, drawn from the screens the answer gave.
-    fn replay(&self) -> String {
-        self.opened
-            .get("screens")
-            .and_then(|v| v.as_array())
-            .map(|screens| {
-                screens
-                    .iter()
-                    .filter_map(weft::protocol::screen_of)
-                    .map(|s| {
-                        let mut term = weft_term::Term::new(s.rows, s.cols, 10_000, |_| {});
-                        term.feed(&s.bytes);
-                        term.history(2000)
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default()
+    /// The agents this project had when it was opened, from the answer.
+    fn sessions(&self) -> Vec<serde_json::Value> {
+        self.opened["sessions"].as_array().cloned().unwrap_or_default()
     }
 
-    /// The panes this project had when it was opened, from the answer.
-    fn hello(&mut self) -> Vec<weft::protocol::PaneInfo> {
-        weft::protocol::panes_of(self.opened.get("panes").expect("panes in the answer"))
-            .expect("panes")
-    }
-
-    /// The first pane's state, once the daemon reports it as this.
-    fn wait_for_state(&mut self, want: Option<Turn>) {
-        self.wait_until(|e| match e {
-            Event::Agents { panes, .. } if panes.first().copied().flatten() == want => Some(()),
-            _ => None,
-        })
-    }
-
-    fn wait_for_refusal(&mut self) -> Option<String> {
-        self.wait_until(|e| match e {
-            Event::Injected { refusal, .. } => Some(refusal),
-            _ => None,
-        })
-    }
-
-    /// Whether nothing that would type or add a pane arrives.
-    fn quiet_for(&mut self, how_long: Duration) -> bool {
-        !matches!(self.next_event(how_long), Some(Event::Added { .. } | Event::Output { .. }))
+    /// Whether nothing is heard of an agent of `harness` for this long.
+    fn hears_none_of(&mut self, harness: &str, how_long: Duration) -> bool {
+        let deadline = Instant::now() + how_long;
+        while Instant::now() < deadline {
+            if let Some(Event::Session { state }) = self.next_event(Duration::from_millis(50))
+                && state["harness"] == harness
+            {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -210,10 +198,7 @@ fn session(name: &str) -> (PathBuf, PathBuf) {
     std::fs::create_dir_all(&root).expect("root");
     let socket = protocol::private_socket("weft-detach");
     let _ = std::fs::remove_file(&socket);
-    let listening = socket.clone();
-    std::thread::spawn(move || {
-        let _ = server::Session::serve(&listening, &listening.with_extension("no-config.toml"));
-    });
+    serve(&socket, &socket.with_extension("no-config.toml"));
     (root, socket)
 }
 
@@ -221,40 +206,27 @@ fn session(name: &str) -> (PathBuf, PathBuf) {
 fn an_agent_keeps_working_while_no_client_is_attached() {
     let (root, socket) = session("detach");
 
-    // A client starts an agent and gives it something slow to do.
+    // A client starts an agent and gives it something to do.
     let mut first = Client::attach(&socket, &root);
-    first.hello();
-    first.send(Call::StartAgent { harness: "sh".into(), spec: "/bin/sh".into(), session: None });
-    first.send(Call::Input { pane: 0, bytes: b"printf 'before-the-client-left\\n'\n".to_vec() });
-    assert!(
-        first.wait_for("before-the-client-left", 5).contains("before-the-client-left"),
-        "the first client sees its own output"
-    );
+    first.send(start("codex"));
+    first.wait_ready(0);
+    first.send(say(0, "before the client left"));
+    typed(&socket, 0, "before the client left");
 
     // It leaves. Nothing is stopped.
     first.send(Call::Detach);
     drop(first);
     std::thread::sleep(Duration::from_millis(400));
 
-    // A new client arrives and is shown what happened while it was away.
+    // A new client arrives and finds the agent still there.
     let mut second = Client::attach(&socket, &root);
-    let panes = second.hello();
-    assert_eq!(panes.len(), 1, "the pane outlived the client");
-    assert!(panes[0].running, "and its process is still alive");
+    let sessions = second.sessions();
+    assert_eq!(sessions.len(), 1, "the agent outlived the client");
+    assert_eq!(sessions[0]["runs"], "headless", "and its process is still alive");
 
-    let replayed = second.replay();
-    assert!(
-        replayed.contains("before-the-client-left"),
-        "a client that arrives late is shown what it missed: {replayed:?}"
-    );
-
-    // And it is a live pane, not a recording.
-    second
-        .send(Call::Input { pane: 0, bytes: b"printf 'after-the-client-returned\\n'\n".to_vec() });
-    assert!(
-        second.wait_for("after-the-client-returned", 5).contains("after-the-client-returned"),
-        "the agent still takes input from the new client"
-    );
+    // And it is a live agent, not a recording.
+    second.send(say(0, "after the client returned"));
+    typed(&socket, 0, "after the client returned");
 
     second.send(Call::Shutdown);
     std::fs::remove_dir_all(&root).ok();
@@ -275,11 +247,7 @@ fn a_project_closes_when_its_last_client_leaves_and_no_agent_runs() {
     )
     .expect("left over");
     let socket = protocol::private_socket("weft-detach");
-    let listening = socket.clone();
-    let config = root.join("config.toml");
-    std::thread::spawn(move || {
-        let _ = server::Session::serve(&listening, &config);
-    });
+    serve(&socket, &root.join("config.toml"));
     let listed = || {
         let text = std::fs::read_to_string(root.join("projects.json")).unwrap_or_default();
         (text.contains("/busy\""), text.contains("/idle\""))
@@ -292,8 +260,8 @@ fn a_project_closes_when_its_last_client_leaves_and_no_agent_runs() {
         !left_over.contains("/gone/before"),
         "a new daemon starts with none listed: {left_over}"
     );
-    a.send(Call::StartAgent { harness: "sh".into(), spec: "/bin/sh".into(), session: None });
-    std::thread::sleep(Duration::from_millis(300));
+    a.send(start("codex"));
+    a.wait_ready(0);
     let mut b = Client::attach(&socket, &idle);
     // `weft remote` opens every listed project; it keeps none open.
     let mut remote = Client::attach_as(&socket, &idle, 24, 80, "weft-remote/0.2.0");
@@ -324,7 +292,7 @@ fn a_project_closes_when_its_last_client_leaves_and_no_agent_runs() {
 
     // The next window to open it opens it again.
     let mut c = Client::attach(&socket, &idle);
-    assert!(c.hello().is_empty());
+    assert!(c.sessions().is_empty());
     assert_eq!(listed(), (true, true));
     c.send(Call::Shutdown);
     std::fs::remove_dir_all(&root).ok();
@@ -338,29 +306,30 @@ fn a_window_that_stops_its_agents_stops_only_its_own() {
         std::fs::create_dir_all(p).expect("project");
     }
     let socket = protocol::private_socket("weft-detach");
-    let listening = socket.clone();
-    let config = root.join("config.toml");
-    std::thread::spawn(move || {
-        let _ = server::Session::serve(&listening, &config);
-    });
+    serve(&socket, &root.join("config.toml"));
     let mut a = Client::attach(&socket, &mine);
-    a.send(Call::StartAgent { harness: "sh".into(), spec: "/bin/sh".into(), session: None });
+    a.send(start("codex"));
+    a.wait_ready(0);
     let mut b = Client::attach(&socket, &theirs);
-    b.send(Call::StartAgent { harness: "sh".into(), spec: "/bin/sh".into(), session: None });
-    std::thread::sleep(Duration::from_millis(300));
+    b.send(start("codex"));
+    b.wait_ready(0);
 
-    // Quit and stop the agents, as the desktop app does: its own panes, then leave.
+    // Quit and stop the agents, as the desktop app does: its own, then leave.
     a.send(Call::CloseAgent { pane: 0 });
     a.send(Call::Detach);
     drop(a);
     std::thread::sleep(Duration::from_millis(400));
 
     let mut again = Client::attach(&socket, &theirs);
-    let panes = again.hello();
-    assert_eq!(panes.len(), 1, "the other project's agent is still there");
-    assert!(panes[0].running, "and still running");
-    let listed = std::fs::read_to_string(root.join("projects.json")).unwrap_or_default();
-    assert!(!listed.contains("/mine\""), "the stopped project closed: {listed}");
+    let sessions = again.sessions();
+    assert_eq!(sessions.len(), 1, "the other project's agent is still there");
+    assert_eq!(sessions[0]["runs"], "headless", "and still running");
+    let listed = || std::fs::read_to_string(root.join("projects.json")).unwrap_or_default();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while listed().contains("/mine\"") {
+        assert!(Instant::now() < deadline, "the stopped project closed: {}", listed());
+        std::thread::sleep(Duration::from_millis(20));
+    }
     drop(b);
     again.send(Call::Shutdown);
     std::fs::remove_dir_all(&root).ok();
@@ -371,20 +340,22 @@ fn two_clients_see_the_same_session_at_once() {
     let (root, socket) = session("two");
 
     let mut a = Client::attach(&socket, &root);
-    a.hello();
-    a.send(Call::StartAgent { harness: "sh".into(), spec: "/bin/sh".into(), session: None });
-    std::thread::sleep(Duration::from_millis(300));
+    a.send(start("codex"));
+    a.wait_ready(0);
 
     let mut b = Client::attach(&socket, &root);
-    assert_eq!(b.hello().len(), 1, "the second client sees the first's pane");
+    assert_eq!(b.sessions().len(), 1, "the second client sees the first's agent");
 
-    // Input from one is seen by both.
-    a.send(Call::Input { pane: 0, bytes: b"printf 'shared-output\\n'\n".to_vec() });
-    assert!(a.wait_for("shared-output", 5).contains("shared-output"));
-    assert!(
-        b.wait_for("shared-output", 5).contains("shared-output"),
-        "both clients are views of one session"
-    );
+    // What it says to one is heard by both.
+    a.send(say(0, "shared"));
+    let said = |c: &mut Client| {
+        c.wait_until(|e| match e {
+            Event::Said { pane: 0, .. } => Some(()),
+            _ => None,
+        })
+    };
+    said(&mut a);
+    said(&mut b);
 
     a.send(Call::Shutdown);
     std::fs::remove_dir_all(&root).ok();
@@ -397,12 +368,17 @@ fn a_client_that_stops_reading_is_dropped_and_the_rest_still_hear() {
     let (root, socket) = session("stalled");
     let mut stuck = Client::attach(&socket, &root);
     let mut live = Client::attach(&socket, &root);
-    live.send(Call::StartAgent { harness: "sh".into(), spec: "/bin/sh".into(), session: None });
-    live.wait_for_added();
-    // Far more than a socket holds for a reader that never reads.
-    let flood = b"head -c 400000 /dev/zero | tr '\\0' x; printf '\\nflood%s\\n' ed\n";
-    live.send(Call::Input { pane: 0, bytes: flood.to_vec() });
-    assert!(live.wait_for("flooded", 20).contains("flooded"), "the reading window heard it all");
+    // Far more than a socket holds for a reader that never reads: each
+    // staged prompt is put in front of every window.
+    for _ in 0..8 {
+        let staged = live.answer(Call::Stage {
+            pane: 0,
+            bytes: vec![b'x'; 100_000],
+            what: "flood".into(),
+            why: String::new(),
+        });
+        assert!(staged.is_ok(), "{staged:?}");
+    }
     live.answer(Call::Hello { client: "test".into(), protocol: PROTOCOL }).expect("answered");
     // A connection the daemon has shut refuses a timeout on some systems.
     let _ = stuck.stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -428,44 +404,35 @@ fn a_socket_left_behind_by_a_dead_server_does_not_block_a_new_one() {
         let _ = server::Session::serve(&listening, &listening.with_extension("no-config.toml"));
     });
     let mut c = Client::attach(&socket, &root);
-    assert!(c.hello().is_empty(), "a fresh session starts with no panes");
+    assert!(c.sessions().is_empty(), "a fresh daemon starts with no agents");
 
     c.send(Call::Shutdown);
     std::fs::remove_dir_all(&root).ok();
 }
 
 /// One daemon, many projects. Two clients on two projects see only their own
-/// panes, each numbered from one. Nothing crosses.
+/// agents, each numbered from one. Nothing crosses.
 #[test]
-fn two_projects_share_a_daemon_and_see_none_of_each_others_panes() {
+fn two_projects_share_a_daemon_and_see_none_of_each_others_agents() {
     let socket = protocol::private_socket("weft-two-projects");
     let a = project("two-a");
     let b = project("two-b");
-    let listening = socket.clone();
-    std::thread::spawn(move || {
-        let _ = server::Session::serve(&listening, &listening.with_extension("no-config.toml"));
-    });
+    serve(&socket, &socket.with_extension("no-config.toml"));
 
     let mut one = Client::attach(&socket, &a);
     let mut two = Client::attach(&socket, &b);
-    one.hello();
-    two.hello();
-    one.send(Call::StartAgent { harness: "codex".into(), spec: "/bin/cat".into(), session: None });
-    two.send(Call::StartAgent {
-        harness: "claude-code".into(),
-        spec: "/bin/cat".into(),
-        session: None,
-    });
+    one.send(start("codex"));
+    two.send(start("claude-code"));
 
     // Each is told about its own, numbered from one within its project.
-    let added_a = one.wait_for_added();
-    let added_b = two.wait_for_added();
-    assert_eq!(added_a, (0, "codex".to_string()));
-    assert_eq!(added_b, (0, "claude-code".to_string()));
+    let ready_a = one.wait_ready(0);
+    let ready_b = two.wait_ready(0);
+    assert_eq!(ready_a["harness"], "codex");
+    assert_eq!(ready_b["harness"], "claude-code");
 
-    // And neither hears the other's. A second Added on either would be it.
-    assert!(one.quiet_for(Duration::from_millis(400)), "project a heard project b");
-    assert!(two.quiet_for(Duration::from_millis(400)), "project b heard project a");
+    // And neither hears the other's.
+    assert!(one.hears_none_of("claude-code", Duration::from_millis(400)), "a heard b");
+    assert!(two.hears_none_of("codex", Duration::from_millis(400)), "b heard a");
 
     let mut stop = Client::attach(&socket, &a);
     stop.send(Call::Shutdown);
@@ -485,29 +452,17 @@ fn project(name: &str) -> PathBuf {
 fn a_staged_prompt_reaches_every_client_and_is_answered_once() {
     let socket = protocol::private_socket("weft-pending");
     let root = project("pending");
-    let listening = socket.clone();
-    std::thread::spawn(move || {
-        let _ = server::Session::serve(&listening, &listening.with_extension("no-config.toml"));
-    });
+    serve(&socket, &socket.with_extension("no-config.toml"));
 
     let mut one = Client::attach(&socket, &root);
     let mut two = Client::attach(&socket, &root);
-    // Both are watching before anything happens: the daemon reads each client
-    // on its own thread, so a spawn could otherwise be handled before the
-    // second attach and that client would never hear about the pane.
-    one.hello();
-    two.hello();
-    one.send(Call::StartAgent { harness: "codex".into(), spec: agent(&socket), session: None });
-    one.wait_for_added();
-    two.wait_for_added();
-    agent_says(&socket, &root, "codex", 0, "s1", "ready");
-    one.wait_for_state(Some(Turn::Ready));
-    two.wait_for_state(Some(Turn::Ready));
+    one.send(start("codex"));
+    one.wait_ready(0);
+    two.wait_ready(0);
 
     one.send(Call::Stage {
         pane: 0,
         bytes: b"ship the endpoint".to_vec(),
-        how: weft::inject::Handoff::Whole,
         what: "Ready to send to codex".into(),
         why: "This is the exact wording.".into(),
     });
@@ -518,52 +473,19 @@ fn a_staged_prompt_reaches_every_client_and_is_answered_once() {
     assert_eq!(id_one, id_two, "one question, not one each");
     assert_eq!(what, "Ready to send to codex");
 
-    // The second client answers. The first is told, and its own answer finds
-    // nothing left to answer.
+    // The second client answers. The first is told.
     two.send(Call::Resolve { pending: id_two.clone(), yes: true });
     assert_eq!(one.wait_for_resolved(), (id_one.clone(), true));
-    assert!(one.wait_for("ship the endpoint", 3).contains("ship the endpoint"), "typed once");
+    typed(&socket, 0, "ship the endpoint");
 
     // And the first client's own answer finds nothing left to answer, rather
-    // than typing the prompt a second time.
+    // than sending the prompt a second time.
     assert_eq!(one.answer(Call::Resolve { pending: id_one, yes: true }), Err("gone".to_string()));
+    std::thread::sleep(Duration::from_millis(300));
+    let sent = typed(&socket, 0, "ship the endpoint");
+    assert_eq!(sent.matches("ship the endpoint").count(), 1, "sent once: {sent}");
 
     let mut stop = Client::attach(&socket, &root);
-    stop.send(Call::Shutdown);
-    std::fs::remove_dir_all(&root).ok();
-}
-
-/// Weft's own pane map: which pane runs which session, decided once, kept by
-/// the daemon, and written to `.fab7/weft/panes.json` with how it was bound.
-/// A client leaving changes none of it.
-#[test]
-fn the_pane_map_is_the_daemons_and_outlives_a_client() {
-    let (root, socket) = session("map");
-    let mut a = Client::attach(&socket, &root);
-    let program = agent(&socket);
-    a.send(Call::StartAgent { harness: "codex".into(), spec: program.clone(), session: None });
-    a.wait_for_added();
-    agent_says(&socket, &root, "codex", 0, "s1", "ready");
-    a.wait_for_state(Some(Turn::Ready));
-    a.send(Call::Detach);
-    drop(a);
-
-    let b = Client::attach(&socket, &root);
-    assert_eq!(b.opened["agents"]["panes"], serde_json::json!(["ready"]), "still bound");
-    let dir = root.join(".fab7/weft");
-    let map: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dir.join("panes.json")).expect("the map"))
-            .expect("json");
-    let pane = &map["panes"][0];
-    assert_eq!(
-        (pane["harness"].as_str(), pane["spec"].as_str()),
-        (Some("codex"), Some(program.as_str()))
-    );
-    assert_eq!(pane["session"], serde_json::json!({"session": "s1", "how": "signalled"}));
-    assert!(pane["at"].as_i64().is_some_and(|t| t > 0), "{pane}");
-    assert_eq!(std::fs::read_to_string(dir.join(".gitignore")).expect("ignored"), "*\n");
-
-    let mut stop = b;
     stop.send(Call::Shutdown);
     std::fs::remove_dir_all(&root).ok();
 }
@@ -624,10 +546,19 @@ fn agents_are_sent_once_until_a_receipt_moves() {
         }
         _ => None,
     });
-    c.send(Call::StartAgent { harness: "codex".into(), spec: "/bin/cat".into(), session: None });
-    c.wait_until(|e| match e {
-        Event::Agents { panes, .. } if panes.len() == 1 => Some(()),
-        _ => None,
+    c.send(start("codex"));
+    let mut ready = false;
+    c.wait_until(|e| {
+        match e {
+            Event::Agents { changed, gone, .. } => {
+                weft_core::sessions::apply(&mut rows, &changed, &gone)
+            }
+            Event::Session { state } => {
+                ready = state["runs"] == "headless" && state["turn"] == false;
+            }
+            _ => {}
+        }
+        (ready && rows.iter().any(|r| r.pane == Some(0))).then_some(())
     });
     let deadline = Instant::now() + Duration::from_millis(1500);
     while Instant::now() < deadline {
@@ -638,252 +569,20 @@ fn agents_are_sent_once_until_a_receipt_moves() {
     std::fs::remove_dir_all(&root).ok();
 }
 
-/// What `stty size` says in this client's pane: the size the agent was given.
-/// The mark is printed through an octal escape, so the echoed command line
-/// never matches it.
-fn size_seen(c: &mut Client, mark: &str) -> String {
-    size_seen_in(c, 0, mark)
-}
-
-fn size_seen_in(c: &mut Client, pane: u32, mark: &str) -> String {
-    let cmd = format!("printf '\\075{mark}\\075 %s\\n' \"$(stty size)\"\n");
-    c.send(Call::Input { pane, bytes: cmd.into_bytes() });
-    let needle = format!("={mark}= ");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut seen = String::new();
-    while Instant::now() < deadline {
-        if let Some(Event::Output { bytes, .. }) = c.next_event(Duration::from_millis(250)) {
-            seen.push_str(&String::from_utf8_lossy(&bytes));
-        }
-        if let Some(rest) = seen.split(&needle).nth(1)
-            && let Some((size, _)) = rest.split_once('\n')
-        {
-            return size.trim().to_string();
-        }
-    }
-    seen
-}
-
-/// A new agent starts at the size of the window that asked for it: the size
-/// it opened the project at, then the size it last drew an agent at.
+/// The person turns turbo mode on and off from Weft. It starts as
+/// `config.toml` says, and stays as last switched.
 #[test]
-fn a_new_pane_starts_at_the_size_of_the_window_that_asked() {
-    let (root, socket) = session("start-size");
-    let mut c = Client::attach_at(&socket, &root, 30, 100);
-    c.send(Call::StartAgent { harness: "sh".into(), spec: "/bin/sh".into(), session: None });
-    c.wait_for_added();
-    assert_eq!(size_seen(&mut c, "opened"), "30 100", "the size it opened at");
-    c.send(Call::Resize { pane: 0, rows: 20, cols: 60 });
-    c.send(Call::StartAgent { harness: "sh".into(), spec: "/bin/sh".into(), session: None });
-    let (pane, _) = c.wait_for_added();
-    assert_eq!(size_seen_in(&mut c, pane, "drawn"), "20 60", "the size it last drew at");
-    c.send(Call::Shutdown);
-    std::fs::remove_dir_all(&root).ok();
-}
-
-/// A second, smaller window opening the project leaves the
-/// agent the size it had; the agent takes the size of whichever window last
-/// focused it or typed into it.
-#[test]
-fn a_second_window_resizes_nothing_and_the_pane_follows_whoever_types() {
-    let (root, socket) = session("sizes");
-    let mut big = Client::attach(&socket, &root);
-    big.hello();
-    big.send(Call::StartAgent { harness: "sh".into(), spec: "/bin/sh".into(), session: None });
-    big.wait_for_added();
-    big.send(Call::Resize { pane: 0, rows: 40, cols: 120 });
-    assert_eq!(size_seen(&mut big, "one"), "40 120", "the first window's size");
-
-    // Opening from a smaller window changes nothing.
-    let mut small = Client::attach(&socket, &root);
-    small.hello();
-    assert_eq!(size_seen(&mut big, "two"), "40 120", "opening resized the pane");
-
-    // The small window focuses the pane: it takes the small size.
-    small.send(Call::Resize { pane: 0, rows: 20, cols: 60 });
-    assert_eq!(size_seen(&mut small, "three"), "20 60", "the window that focused it");
-
-    // The big window types into it: it takes the big size back.
-    assert_eq!(size_seen(&mut big, "four"), "40 120", "the window that typed into it");
-    // And the small one again.
-    assert_eq!(size_seen(&mut small, "five"), "20 60", "the window that typed into it");
-
-    big.send(Call::Shutdown);
-    std::fs::remove_dir_all(&root).ok();
-}
-
-/// An agent a device started keeps the size a window gave it: the device's
-/// keys and wheel follow no size of its own (ADR-0038).
-#[test]
-fn a_device_never_resizes_the_agent_it_started() {
-    let (root, socket) = session("device-size");
-    let mut device = Client::attach_as(&socket, &root, 24, 80, "weft-remote/0.6.0");
-    device.send(Call::StartAgent { harness: "sh".into(), spec: "/bin/sh".into(), session: None });
-    device.wait_for_added();
-    assert_eq!(size_seen(&mut device, "started"), "24 80", "the size weft remote opened at");
-
-    let mut window = Client::attach(&socket, &root);
-    window.hello();
-    window.send(Call::Resize { pane: 0, rows: 40, cols: 120 });
-    assert_eq!(size_seen(&mut window, "shown"), "40 120", "the window's size");
-
-    assert_eq!(size_seen(&mut device, "typed"), "40 120", "the device's keys resized it");
-    window.send(Call::Shutdown);
-    std::fs::remove_dir_all(&root).ok();
-}
-
-/// At the daemon: a Send the person says yes to is typed into their agent at
-/// once, whatever state it reads as: before it has said anything, while it
-/// works (for the harness to queue), and after its turn ended. Nothing is held
-/// or refused.
-#[test]
-fn a_persons_send_is_typed_at_once_whatever_the_agents_state() {
-    let (root, socket) = session("ready");
-    let mut c = Client::attach(&socket, &root);
-    c.hello();
-    c.send(Call::StartAgent { harness: "codex".into(), spec: agent(&socket), session: None });
-    c.wait_for_added();
-    let stage = |c: &mut Client, text: &str| {
-        c.answer(Call::Stage {
-            pane: 0,
-            bytes: text.as_bytes().to_vec(),
-            how: weft::inject::Handoff::Whole,
-            what: "send".into(),
-            why: String::new(),
-        })
-        .expect("staged")["pending"]
-            .as_str()
-            .expect("an id")
-            .to_string()
-    };
-
-    // A fresh agent that has said nothing yet: typed at once all the same.
-    let id = stage(&mut c, "first-typed");
-    c.send(Call::Resolve { pending: id, yes: true });
-    assert_eq!(c.wait_for_refusal(), None, "typed before the agent said anything");
-    agent_says(&socket, &root, "codex", 0, "c1", "ready");
-
-    // The person types in it and presses Enter, and its hook says it is
-    // working: a Send is typed all the same, for the harness to queue.
-    c.send(Call::Input { pane: 0, bytes: b"go\r".to_vec() });
-    std::thread::sleep(Duration::from_millis(50));
-    agent_says(&socket, &root, "codex", 0, "c1", "working");
-    c.wait_for_state(Some(Turn::Working));
-    let id = stage(&mut c, "busy-typed");
-    c.send(Call::Resolve { pending: id, yes: true });
-    assert_eq!(c.wait_for_refusal(), None, "typed into a working agent");
-
-    agent_says(&socket, &root, "codex", 0, "c1", "turn_ended");
-    c.wait_for_state(Some(Turn::TurnEnded));
-    let id = stage(&mut c, "now-typed");
-    c.send(Call::Resolve { pending: id, yes: true });
-    assert_eq!(c.wait_for_refusal(), None);
-
-    let mut stop = Client::attach(&socket, &root);
-    let replay = stop.replay();
-    assert!(
-        ["first-typed", "busy-typed", "now-typed"].iter().all(|t| replay.contains(t)),
-        "{replay}"
-    );
-    stop.send(Call::Shutdown);
-    std::fs::remove_dir_all(&root).ok();
-}
-
-/// Turbo mode: with `turbo = true` in Weft's config, every agent the daemon
-/// starts gets its profile's turbo flags; the pane keeps the command line it
-/// was asked for, and says it runs in turbo. A project that turns it off
-/// starts agents without them.
-#[test]
-fn turbo_adds_each_harnesses_own_flags_to_the_agents_it_starts() {
-    let mut echo = weft::harness_table::fixture::file("codex");
-    echo["program"] = "echo".into();
-    echo["turbo"] = serde_json::json!(["TURBO-FLAG"]);
-    echo["pane"] = serde_json::Value::Null;
-    let harnesses = weft::harness_table::Harnesses(vec![
-        weft::harness_table::Harness::of("echo-agent", &echo).expect("a harness"),
-    ]);
-    let on = project("turbo-on");
-    let off = project("turbo-off");
-    let socket = protocol::private_socket("weft-turbo");
-    let config = socket.with_extension("turbo-config.toml");
-    std::fs::write(&config, "turbo = true\n").expect("config");
-    let listening = socket.clone();
-    std::thread::spawn(move || {
-        let _ = server::Session::serve_with(&listening, &config, Some(harnesses));
-    });
-
-    for (root, want, turbo) in [(&on, "hello TURBO-FLAG", true), (&off, "hello", false)] {
-        let mut c = Client::attach(&socket, &root.canonicalize().unwrap());
-        c.hello();
-        // Turbo is every project's: turned off before the second agent starts.
-        if !turbo {
-            c.send(Call::Turbo { on: false });
-        }
-        c.send(Call::StartAgent {
-            harness: "echo-agent".into(),
-            spec: "echo hello".into(),
-            session: None,
-        });
-        c.wait_for_added();
-        // The whole line: under load its end can arrive in a later read.
-        let seen = c.wait_for(want, 5);
-        let line = seen.lines().find(|l| l.contains("hello")).unwrap_or("").trim().to_string();
-        assert_eq!(line, want, "turbo {turbo}");
-        let mut look = Client::attach(&socket, &root.canonicalize().unwrap());
-        let panes = look.hello();
-        assert_eq!(panes[0].spec, "echo hello", "the command line as asked");
-        assert_eq!(panes[0].turbo, turbo);
-    }
-
-    let mut stop = Client::attach(&socket, &on);
-    stop.send(Call::Shutdown);
-    std::fs::remove_dir_all(&on).ok();
-    std::fs::remove_dir_all(&off).ok();
-}
-
-/// The person turns turbo mode on and off from Weft. It starts
-/// as `config.toml` says; an agent started after a switch follows it, and one
-/// already running keeps the mode it was started in.
-#[test]
-fn turbo_can_be_switched_and_the_next_agent_follows_it() {
-    let mut echo = weft::harness_table::fixture::file("codex");
-    echo["program"] = "echo".into();
-    echo["turbo"] = serde_json::json!(["TURBO-FLAG"]);
-    echo["pane"] = serde_json::Value::Null;
-    let harnesses = weft::harness_table::Harnesses(vec![
-        weft::harness_table::Harness::of("echo-agent", &echo).expect("a harness"),
-    ]);
+fn turbo_can_be_switched_and_stays_as_last_switched() {
     let root = project("turbo-switch");
     let socket = protocol::private_socket("weft-turbo-switch");
-    let listening = socket.clone();
-    std::thread::spawn(move || {
-        let _ = server::Session::serve_with(
-            &listening,
-            &listening.with_extension("no-config.toml"),
-            Some(harnesses),
-        );
-    });
+    serve(&socket, &socket.with_extension("no-config.toml"));
     let mut c = Client::attach(&socket, &root.canonicalize().unwrap());
     assert_eq!(c.opened.get("turbo"), Some(&serde_json::json!(false)), "off unless configured");
     let answer = c.answer(Call::Turbo { on: true }).expect("switched on");
     assert_eq!(answer.get("turbo"), Some(&serde_json::json!(true)));
-    c.send(Call::StartAgent {
-        harness: "echo-agent".into(),
-        spec: "echo one".into(),
-        session: None,
-    });
-    c.wait_for_added();
     c.answer(Call::Turbo { on: false }).expect("switched off");
-    c.send(Call::StartAgent {
-        harness: "echo-agent".into(),
-        spec: "echo two".into(),
-        session: None,
-    });
-    c.wait_for_added();
     let mut look = Client::attach(&socket, &root.canonicalize().unwrap());
     assert_eq!(look.opened.get("turbo"), Some(&serde_json::json!(false)), "as last switched");
-    let panes = look.hello();
-    assert_eq!(panes.iter().map(|p| p.turbo).collect::<Vec<_>>(), [true, false]);
 
     look.send(Call::Shutdown);
     std::fs::remove_dir_all(&root).ok();
@@ -935,6 +634,9 @@ fn with_a_release(home: &Path) {
         let entry = entry.unwrap();
         std::fs::copy(entry.path(), harnesses.join(entry.file_name())).unwrap();
     }
+    // Codex runs its sessions on the stand-in.
+    let codex = support::headless_file(&home.join("agents"));
+    std::fs::write(harnesses.join("codex.toml"), codex).unwrap();
     assert!(weftd::fab7::runs_with(home), "a home this Weft runs with, so no download");
 }
 
@@ -957,8 +659,8 @@ fn a_daemon_killed_with_two_projects_open_reopens_both() {
     let mut a = Client::attach(&socket, &one);
     let b = Client::attach(&socket, &two);
     assert_eq!(a.opened["reopened"], serde_json::Value::Null, "opened by a window");
-    a.send(Call::StartAgent { harness: "sh".into(), spec: "/bin/sh".into(), session: None });
-    a.wait_for_added();
+    a.send(start("codex"));
+    a.wait_ready(0);
 
     // Killed: no `weft stop`, as a crash or a restart of the machine.
     daemon.kill().unwrap();
@@ -969,10 +671,10 @@ fn a_daemon_killed_with_two_projects_open_reopens_both() {
     let started = weftd::turns::now_millis();
     let (mut daemon, socket) = real_daemon(&home);
     assert_eq!(listed(&home), [one.clone(), two.clone()], "both open again");
-    let mut remote = Client::attach_as(&socket, &one, 24, 80, "weft-remote/0.2.0");
+    let remote = Client::attach_as(&socket, &one, 24, 80, "weft-remote/0.2.0");
     let since = remote.opened["reopened"].as_i64().expect("reopened, with when");
     assert!(since >= started, "{since} is when this daemon started");
-    assert_eq!(remote.hello().len(), 0, "no agent runs in it");
+    assert_eq!(remote.sessions().len(), 0, "no agent runs in it");
 
     // `weft stop`: the next daemon opens nothing.
     protocol::stop(&socket).unwrap();
@@ -993,12 +695,8 @@ fn a_reopened_project_shows_its_sessions_ended_and_resumable() {
     let root = home.path().join("gl");
     std::fs::create_dir_all(&root).unwrap();
     let root = root.canonicalize().unwrap();
-    let mut harness = weft::harness_table::fixture::file("codex");
-    harness["program"] = "cat".into();
-    harness["resume"] = serde_json::json!(["-"]);
-    let harnesses = weft::harness_table::Harnesses(vec![
-        weft::harness_table::Harness::of("codex", &harness).expect("a harness"),
-    ]);
+    let agents = home.path().join("agents");
+    let harnesses = support::headless_harnesses(&agents, &["codex"]);
     let serve = |socket: &PathBuf| {
         let (listening, config, harnesses) = (socket.clone(), config.clone(), harnesses.clone());
         std::thread::spawn(move || {
@@ -1043,17 +741,19 @@ fn a_reopened_project_shows_its_sessions_ended_and_resumable() {
     assert_eq!(old["state"], "ended", "{old}");
 
     // Resumed by its own id: no longer only reopened.
-    d.send(Call::StartAgent {
+    d.send(Call::StartSession {
         harness: "codex".into(),
-        spec: "cat".into(),
         session: Some("s_old".into()),
+        folder: None,
     });
     let cleared = d.wait_until(|e| match e {
         Event::Reopened { since } => Some(since),
         _ => None,
     });
     assert_eq!(cleared, None, "a device resumed something in it");
-    d.wait_for_added();
+    d.wait_ready(0);
+    let loaded = std::fs::read_to_string(agents.join("loaded-0")).unwrap_or_default();
+    assert_eq!(loaded.trim(), "s_old", "resumed by its own id");
     d.send(Call::Shutdown);
     c.send(Call::Shutdown);
 }

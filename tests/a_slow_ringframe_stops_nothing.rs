@@ -13,7 +13,8 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use weft::protocol::{self, Call, Event, Line, Lines, PROTOCOL};
+use serde_json::json;
+use weft::protocol::{self, Call, Event, Line, Lines, PROTOCOL, SessionVerb};
 use weft::server;
 
 /// How long the stand-in takes over what it is slow at, unless told otherwise.
@@ -37,6 +38,75 @@ fn stand_in(dir: &Path) {
 /// How many seconds the stand-in takes from now on.
 fn slow(dir: &Path, seconds: &str) {
     std::fs::write(dir.join("slow"), seconds).expect("slow");
+}
+
+/// A harness's program that speaks ACP: it writes the pane variables weftd
+/// gave it to `pane-<pane>` beside it, where it started to `cwd-<pane>`, and
+/// each prompt to `typed-<pane>`. A turn ends once the test writes
+/// `go-<pane>`; one that is no Eval's task runs a tool meanwhile, which made
+/// what the test wrote.
+const APP: &str = r#"#!/bin/sh
+d=$(cd "$(dirname "$0")" && pwd); me=$WEFT_PANE
+[ "$1" = headless ] || exit 0
+printf 'WEFT_PANE=%s\nWEFT_PANE_TOKEN=%s\nPID=%s\nARGS=%s\n' "$me" "$WEFT_PANE_TOKEN" "$$" "$*" > "$d/pane-$me.tmp"
+mv "$d/pane-$me.tmp" "$d/pane-$me"
+pwd > "$d/cwd-$me"
+main=$$
+while read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/^{[^{]*"id":\([0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"agentCapabilities\":{}}}" ;;
+    *'"method":"session/new"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"s-$me\"}}" ;;
+    *'"method":"session/prompt"'*) printf '%s\n' "$line" >> "$d/typed-$me"
+      tool() { echo "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s-$me\",\"update\":$1}}"; }
+      case "$line" in *'Eval task'*) work= ;; *) work=1
+        tool "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t$id\",\"title\":\"run\",\"rawInput\":{\"command\":\"edit\"}}" ;; esac
+      ( while [ ! -e "$d/go-$me" ]; do kill -0 $main 2> /dev/null || exit; sleep 0.02; done
+        rm -f "$d/go-$me"
+        [ -n "$work" ] && tool "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t$id\",\"status\":\"completed\"}"
+        echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ) & ;;
+    *'"method":"session/cancel"'*) ;;
+    *) [ -n "$id" ] && echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
+  esac
+done
+"#;
+
+/// The harness `sh`: Grok Build's file, run as [`APP`] in `dir`, its home
+/// `home`, which trusts `root`.
+fn harness(dir: &Path, home: &Path, root: &Path) -> weft_core::harness::Harnesses {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("app.sh"), APP).unwrap();
+    let mut table = weft_core::harness::fixture::file("grok");
+    table["program"] = json!("/bin/sh");
+    table["args"] = json!([dir.join("app.sh")]);
+    table["headless"]["command"] = json!(["headless"]);
+    let h = weft_core::harness::Harness::of("sh", &table).unwrap();
+    std::fs::create_dir_all(home).unwrap();
+    // SAFETY: this binary holds exactly one test.
+    unsafe { std::env::set_var(h.config_env.as_ref().unwrap(), home) };
+    let real = root.canonicalize().unwrap();
+    let trusted: String = [root, real.as_path()]
+        .iter()
+        .map(|r| format!("[folders.\"{}\"]\ntrusted = true\n", r.display()))
+        .collect();
+    std::fs::write(home.join("trusted_folders.toml"), trusted).unwrap();
+    weft_core::harness::Harnesses(vec![h])
+}
+
+/// What `name-<pane>` beside the app holds.
+fn beside(dir: &Path, name: &str, pane: u32) -> String {
+    std::fs::read_to_string(dir.join(format!("{name}-{pane}"))).unwrap_or_default()
+}
+
+/// End the turn the app in `pane` is in, once it has taken that.
+fn go(dir: &Path, pane: u32) {
+    let file = dir.join(format!("go-{pane}"));
+    std::fs::write(&file, "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while file.exists() {
+        assert!(Instant::now() < deadline, "pane {pane} never ended its turn");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// A job of `kind`, as `progress` says it.
@@ -107,6 +177,15 @@ impl Client {
         panic!("no answer to call {id} in {within:?}");
     }
 
+    /// What `pick` finds in the events read so far, or else in those still to come.
+    #[track_caller]
+    fn seen_or_wait<T>(&mut self, mut pick: impl FnMut(Event) -> Option<T>) -> T {
+        match std::mem::take(&mut self.seen).into_iter().find_map(&mut pick) {
+            Some(found) => found,
+            None => self.wait(pick),
+        }
+    }
+
     #[track_caller]
     fn wait<T>(&mut self, mut pick: impl FnMut(Event) -> Option<T>) -> T {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -119,6 +198,37 @@ impl Client {
             }
         }
         panic!("nothing arrived");
+    }
+}
+
+/// The session in `pane` is asked for more and writes `work.txt`: its work,
+/// as an Eval names it.
+fn works(c: &mut Client, dir: &Path, root: &Path, pane: u32) -> String {
+    let verb = SessionVerb::Prompt { text: "Ship it.".into() };
+    let asked = c.call(Call::Session { pane, verb });
+    c.answer(asked, Duration::from_secs(10));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while beside(dir, "typed", pane).is_empty() {
+        assert!(Instant::now() < deadline, "the work was never sent");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::write(root.join("work.txt"), "more\n").unwrap();
+    go(dir, pane);
+    loop {
+        let read = c.call(Call::Read {
+            what: "review".into(),
+            unit: String::new(),
+            pane: Some(pane),
+            before: None,
+            after: None,
+            q: None,
+        });
+        let read = c.answer(read, Duration::from_secs(10));
+        if read["review"]["files"].as_array().is_some_and(|f| !f.is_empty()) {
+            return format!("session:{}", read["unit"].as_str().expect("its unit"));
+        }
+        assert!(Instant::now() < deadline, "the work was never done: {read}");
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -153,8 +263,8 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
     }
 
     let socket = protocol::private_socket("weft-slow-rf");
-    let agent = support::agent(&support::agents_dir(&socket));
-    let harnesses = support::stub_harness_proving(&socket.with_extension("judges"), "sh");
+    let dir = support::agents_dir(&socket);
+    let harnesses = harness(&dir, &tmp.join("app-home"), &root);
     let listening = socket.clone();
     std::thread::spawn(move || {
         let config = listening.with_extension("no-config.toml");
@@ -191,7 +301,6 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
     let staged = b.call(Call::Stage {
         pane: 0,
         bytes: b"hello".to_vec(),
-        how: weft_core::inject::Handoff::Whole,
         what: "a send".into(),
         why: String::new(),
     });
@@ -206,15 +315,14 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
     );
 
     // An Eval of what the agent here did.
-    let agents = support::agents_dir(&socket);
-    a.call(Call::StartAgent { harness: "sh".into(), spec: agent, session: None });
-    let pane = a.wait(|e| match e {
-        Event::Added { pane, .. } => Some(pane),
+    let start = a.call(Call::StartSession { harness: "sh".into(), session: None, folder: None });
+    let pane = a.answer(start, Duration::from_secs(10))["pane"].as_u64().unwrap() as u32;
+    a.wait(|e| match e {
+        Event::Session { state } if state["pane"] == pane && state["turn"] == false => Some(()),
         _ => None,
     });
     slow(&bin, "0");
-    let work = support::Work { words: "Ship it.", files: &[("work.txt", "more\n".into())] };
-    let unit = support::works(&socket, &agents, &root, ("sh", pane, "s1"), work);
+    let unit = works(&mut a, &dir, &root, pane);
 
     // An open that fails at once is told all the same, failed, to every
     // window; the one that asked gets its call with it.
@@ -244,6 +352,7 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
         (running.end.is_none(), running.steps[0].key.as_str()),
         (true, "step.reading_change")
     );
+    drop(b);
     // Asked again while it still opens, it opens nothing more.
     let second = a.call(support::eval_open(&unit, "r3"));
     assert_eq!(a.reply(second, Duration::from_secs(5)), Err("opening".to_string()));
@@ -265,10 +374,13 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
         !jobs.iter().any(|j| j["end"]["ok"] == false),
         "the open that failed went when its Eval was pressed again: {joined}"
     );
+    // A window that no longer reads is let go after a while, and the daemon waits on it
+    // meanwhile: one that is done here closes.
+    drop(c);
 
     assert!(a.reply(first, Duration::from_secs(30)).is_ok(), "the open succeeded");
     let starting = |j: &weft::protocol::Job| j.steps[3].state == weft::protocol::StepState::Now;
-    let opened = b.wait(|e| job_of("eval_open")(e).filter(starting));
+    let opened = a.seen_or_wait(|e| job_of("eval_open")(e).filter(starting));
     assert_eq!(opened.steps[3].key, "step.starting_readers", "RingFrame's part is done");
     slow(&bin, SLOW);
 
@@ -277,7 +389,6 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
         what: "seal".into(),
         unit: sealed,
         pane: None,
-        lines: None,
         before: None,
         after: None,
         q: None,

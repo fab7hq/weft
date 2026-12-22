@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 use weft_proto::{Call, Event, WeaveVerb};
 
-use super::super::tests::{Wire, pumped, wired_app};
+use super::super::tests::{Wire, pumped, turn_of, wired_app};
 use super::*;
 use crate::action::{Notified, TeamAct, TeamSetting, WindowAct};
 use crate::gpui::{Element, palette};
@@ -102,7 +102,7 @@ fn layers<'a>(el: &'a Element, prefixes: &[&str]) -> Vec<&'a str> {
 fn weave_call(wire: &mut Wire) -> (u64, WeaveVerb) {
     loop {
         let (id, call) = wire.call();
-        if let Call::Weave { pane: None, token: None, session: None, verb } = call {
+        if let Call::Weave { pane: None, token: None, verb } = call {
             return (id, verb);
         }
     }
@@ -117,15 +117,15 @@ fn act_call(wire: &mut Wire) -> (String, Option<String>, Option<String>) {
     }
 }
 
-/// The picker's Start, answered as the daemon does: the agent's pane
-/// added, then the pane. Its pane.
+/// The picker's Start, answered as the daemon does: the agent's session
+/// told, then its pane. Its pane.
 fn make(app: &mut WeftDesktopApp, wire: &mut Wire, harness: &str) -> u32 {
     app.dispatch(TeamAct::Pick(harness.into()));
     app.dispatch(TeamAct::Make);
     let (id, verb) = weave_call(wire);
     let WeaveVerb::Make { name, .. } = &verb else { panic!("{verb:?}") };
     let pane = app.clients[0].panes.iter().map(|p| p.id + 1).max().unwrap_or(0).max(10);
-    wire.event(Event::Added { pane, harness: harness.into(), spec: harness.into(), turbo: false });
+    wire.event(turn_of(pane, harness, None));
     wire.answer(id, json!({"pane": pane, "change": name}));
     pumped(app, |a| a.active_tab().is_some_and(|t| t.pane == pane));
     pane
@@ -432,12 +432,7 @@ fn new_team_picks_the_agent_that_makes_it_and_shows_its_pane_with_the_panel_besi
         app.dispatch(TeamAct::Make);
         let (id, verb) = weave_call(&mut wire);
         assert_eq!(verb, WeaveVerb::Make { folder: folder(), harness: "codex".into(), name: None });
-        wire.event(Event::Added {
-            pane: 10,
-            harness: "codex".into(),
-            spec: "codex".into(),
-            turbo: false,
-        });
+        wire.event(turn_of(10, "codex", None));
         wire.answer(id, json!({"pane": 10, "change": null}));
         pumped(&mut app, |a| a.active_tab().is_some_and(|t| t.pane == 10));
         10
@@ -721,12 +716,7 @@ fn change_opens_the_same_picker_on_the_team_and_its_panel_saves_what_changed() {
             name: Some("delivery".into())
         }
     );
-    wire.event(Event::Added {
-        pane: 12,
-        harness: "claude".into(),
-        spec: "claude".into(),
-        turbo: false,
-    });
+    wire.event(turn_of(12, "claude", None));
     wire.answer(id, json!({"pane": 12, "change": "delivery"}));
     pumped(&mut app, |a| a.active_tab().is_some_and(|t| t.pane == 12));
     let panel = app.render();

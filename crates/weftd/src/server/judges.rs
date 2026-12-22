@@ -1,7 +1,7 @@
-//! An Eval's judges: harness sessions Weft starts in background panes, in the
+//! An Eval's judges: harness sessions Weft starts with no terminal, in the
 //! project's folder, each handed one task at a time until the Eval settles.
 //! RingFrame is asked off the run loop, one step at a time; the run loop
-//! starts the panes, types into them and closes them. The Evals being judged
+//! starts the sessions, sends them their tasks and closes them. The Evals being judged
 //! are kept beside the judges' sessions, so a Weft started again judges them
 //! on.
 
@@ -12,7 +12,7 @@ use ringframe::api;
 
 use super::*;
 
-/// How long a judge has for one task before its pane is closed and the task
+/// How long a judge has for one task before its session is closed and the task
 /// handed out again: RingFrame's own lease.
 pub(super) const LEASE: Duration = Duration::from_secs(15 * 60);
 
@@ -39,8 +39,6 @@ pub(super) struct Bench {
     hosts: Hosts,
     /// The most judges that run at once.
     judges: usize,
-    /// Whose window size a judge pane starts at.
-    client: u64,
     seats: Vec<Seat>,
     /// What each role's tasks were started on, as RingFrame handed them out.
     seen: HashMap<String, Launch>,
@@ -63,7 +61,7 @@ pub(super) struct Bench {
 /// the reading one counted, and the harness of the one under way.
 pub(super) type Seen = (Vec<weft_proto::JobStep>, String);
 
-/// One judge pane.
+/// One judge session.
 struct Seat {
     pane: u32,
     launch: Launch,
@@ -94,30 +92,17 @@ impl Seat {
 struct Held {
     task: api::Task,
     since: Instant,
-    /// How many times its line was typed into this session.
+    /// How many times its line was sent to this session.
     typed: usize,
-    /// Its line is to be typed once the judge is ready.
+    /// Its line is yet to be sent.
     to_type: bool,
     /// The turn its line started has ended.
     over: bool,
-    /// Since its line was last set to be typed: see [`typing::ReadyWait`].
-    wait: typing::ReadyWait,
-    /// Weft cannot tell whether its judge is ready for it.
-    unsure: bool,
 }
 
 impl Held {
     fn new(task: api::Task) -> Self {
-        let now = Instant::now();
-        Held {
-            task,
-            since: now,
-            typed: 0,
-            to_type: true,
-            over: false,
-            wait: typing::ReadyWait::started(),
-            unsure: false,
-        }
+        Held { task, since: Instant::now(), typed: 0, to_type: true, over: false }
     }
 }
 
@@ -125,7 +110,7 @@ impl Held {
 pub(super) enum Did {
     /// Give an idle judge this task.
     Give { pane: u32, task: api::Task },
-    /// Type the task it holds into it again: its answer was refused, or not sent.
+    /// Send it the task it holds again: its answer was refused, or not sent.
     Again { pane: u32 },
     /// Start a judge for this task.
     Start { task: api::Task },
@@ -160,12 +145,11 @@ struct Look {
 }
 
 impl Bench {
-    pub(super) fn new(eval_id: String, hosts: Hosts, judges: usize, client: u64) -> Self {
+    pub(super) fn new(eval_id: String, hosts: Hosts, judges: usize) -> Self {
         Bench {
             eval_id,
             hosts,
             judges,
-            client,
             seats: Vec::new(),
             seen: HashMap::new(),
             stepping: false,
@@ -367,7 +351,6 @@ impl Session {
     pub(super) fn seat_judges(
         &mut self,
         at: usize,
-        client: u64,
         eval_id: &str,
         stage: &weft_core::eval_stages::Stage,
         opening: Option<jobs::Handle>,
@@ -378,7 +361,7 @@ impl Session {
             }
             return;
         }
-        let bench = Bench::new(eval_id.to_string(), hosts(stage), stage.judges, client);
+        let bench = Bench::new(eval_id.to_string(), hosts(stage), stage.judges);
         let bench = Bench { opening: opening.map(|job| (job, (0, 0))), ..bench };
         self.bench(at, bench);
         keep(&self.projects[at]);
@@ -409,9 +392,8 @@ impl Session {
     }
 
     /// How many of the judges an Eval's opening started have been handed
-    /// their task: once they are started, the opening waits for each to be
-    /// ready, or says that Weft cannot tell whether it is, and counts
-    /// them as their task is typed. It has opened once they all have, or once
+    /// their task: once they are started, the opening counts them as their
+    /// task is sent. It has opened once they all have, or once
     /// it started none.
     fn tell_judges_started(&mut self, at: usize) {
         for bench in &mut self.projects[at].benches {
@@ -430,10 +412,6 @@ impl Session {
                 .iter()
                 .filter(|s| s.gone || s.held.as_ref().is_none_or(|h| h.typed > 0))
                 .count();
-            let waits = |h: &Held| h.to_type && h.unsure;
-            if bench.seats.iter().any(|s| s.held.as_ref().is_some_and(waits)) {
-                job.says(weft_core::turns::UNKNOWN);
-            }
             if (started, total) != *told {
                 job.count(started as u64, Some(total as u64));
                 *told = (started, total);
@@ -447,12 +425,11 @@ impl Session {
 
     /// The project opened in a Weft started again: the Evals the last one
     /// was judging here get judges again.
-    pub(super) fn resume_judges(&mut self, at: usize, client: u64) {
+    pub(super) fn resume_judges(&mut self, at: usize) {
         for (eval_id, hosts) in std::mem::take(&mut self.projects[at].unseated) {
             let stages = self.projects[at].routing.eval_stages.as_ref();
             let judges = weft_core::eval_stages::resolve(stages, None, "").judges;
-            let bench =
-                Bench { reclaim: true, ..Bench::new(eval_id.clone(), hosts, judges, client) };
+            let bench = Bench { reclaim: true, ..Bench::new(eval_id.clone(), hosts, judges) };
             self.bench(at, bench);
             self.step_judges(at, &eval_id);
         }
@@ -509,7 +486,6 @@ impl Session {
                 Did::Again { pane } => {
                     if let Some(h) = bench.seat(pane).and_then(|s| s.held.as_mut()) {
                         (h.to_type, h.over) = (true, false);
-                        (h.wait, h.unsure) = (typing::ReadyWait::started(), false);
                     }
                 }
                 Did::Free { pane } => {
@@ -519,7 +495,7 @@ impl Session {
                 }
                 Did::Close { pane } => {
                     bench.seats.retain(|s| s.pane != pane);
-                    self.close(at, pane);
+                    self.close_agent(at, pane);
                 }
                 Did::Start { task } => self.start_judge(at, i, task),
                 Did::Done => {
@@ -529,7 +505,7 @@ impl Session {
                     }
                     keep(&self.projects[at]);
                     for s in bench.seats {
-                        self.close(at, s.pane);
+                        self.close_agent(at, s.pane);
                     }
                     return;
                 }
@@ -542,37 +518,16 @@ impl Session {
         self.tell_judges_started(at);
     }
 
-    /// Start a judge pane for a task, in its role's harness, on the model and
+    /// Start a judge session for a task, in its role's harness, on the model and
     /// effort RingFrame handed it out with. One that does not start holds the
     /// task as gone, so the next step hands it back.
     fn start_judge(&mut self, at: usize, i: usize, task: api::Task) {
         let bench = &mut self.projects[at].benches[i];
         let launch = launch_of(&bench.hosts, &task);
         bench.seen.insert(task.role.clone(), launch.clone());
-        let (client, eval_id) = (bench.client, bench.eval_id.clone());
+        let eval_id = bench.eval_id.clone();
         let (harness, model, effort) = launch.clone();
-        let pane = if self.projects[at].headless(&harness) {
-            self.start_reader(at, &harness, (model, effort), eval_id)
-        } else {
-            for value in [&model, &effort].into_iter().flatten() {
-                if !weft_core::harness::launch_word(value) {
-                    eprintln!(
-                        "weft: a judge of {eval_id} starts without '{value}': not one word its \
-                         harness can take, so it runs on {harness}'s own"
-                    );
-                }
-            }
-            let h = self.projects[at].harnesses.find(&harness);
-            let spec = h.map(|h| h.spec_on(model.as_deref(), effort.as_deref()));
-            let pane = spec.and_then(|spec| self.spawn(client, at, &harness, &spec, None));
-            if let Some(slot) = pane.and_then(|pane| self.projects[at].slot(pane)) {
-                slot.judge = Some(eval_id);
-                // Each window lists it under its Eval from now on.
-                let panes = self.pane_infos(at);
-                self.clients.broadcast(at, &Out::Panes { panes });
-            }
-            pane
-        };
+        let pane = self.start_reader(at, &harness, (model, effort), eval_id);
         let seat = match pane {
             Some(pane) => Seat::new(pane, launch, task, false),
             // No pane: a seat for no pane, so the task is handed back.
@@ -585,15 +540,14 @@ impl Session {
         }
     }
 
-    /// Send each held task to its reader: one with no terminal takes it as it
-    /// takes any message, another is typed into as [`typing::ReadyWait`] lets
-    /// it.
+    /// Send each held task to its reader, which takes it as it takes any
+    /// message.
     pub(super) fn type_judges(&mut self, at: usize) {
         let p = &mut self.projects[at];
         let mut sends = Vec::new();
         for seat in p.benches.iter_mut().flat_map(|b| &mut b.seats) {
-            let headless = p.agents.iter().any(|a| a.pane == seat.pane);
-            if let Some(h) = seat.held.as_mut().filter(|h| headless && h.to_type) {
+            let runs = p.agents.iter().any(|a| a.pane == seat.pane);
+            if let Some(h) = seat.held.as_mut().filter(|h| runs && h.to_type) {
                 (h.to_type, h.over, h.typed) = (false, false, h.typed + 1);
                 sends.push((seat.pane, h.task.prompt.clone()));
             }
@@ -602,43 +556,6 @@ impl Session {
             let Some(id) = headless::new_id() else { continue };
             if let Err(e) = self.send_to(at, pane, (id, prompt), true) {
                 eprintln!("weft: an Eval's task is not sent, as it cannot be kept: {e}");
-            }
-        }
-        let mut seats = self.projects[at].benches.iter().flat_map(|b| &b.seats);
-        if !seats.any(|s| s.held.as_ref().is_some_and(|h| h.to_type)) {
-            return;
-        }
-        let panes: Vec<u32> = self.projects[at].panes.iter().map(|s| s.map.pane).collect();
-        let signs: HashMap<u32, typing::Sign> =
-            panes.into_iter().map(|p| (p, self.sign(at, p))).collect();
-        let tx = self.tx.clone();
-        let p = &mut self.projects[at];
-        for bench in &mut p.benches {
-            for seat in &mut bench.seats {
-                let Some(h) = seat.held.as_mut().filter(|h| h.to_type) else { continue };
-                let Some(slot) = p.panes.iter_mut().find(|s| s.map.pane == seat.pane) else {
-                    continue;
-                };
-                let sign = signs.get(&seat.pane).copied().unwrap_or_default();
-                if !h.wait.over(sign, &slot.pane) {
-                    h.unsure |= h.wait.unsure(sign);
-                    continue;
-                }
-                if let Some(opened) = slot.opened.as_mut() {
-                    opened.types = true;
-                }
-                let job = typing::Job {
-                    typist: slot.pane.typist(),
-                    payload: h.task.prompt.clone().into_bytes(),
-                    how: weft_core::inject::Handoff::Whole,
-                    project: at,
-                    pane: seat.pane,
-                    sends: None,
-                    job: None,
-                };
-                if slot.hand(job, tx.clone()) {
-                    (h.to_type, h.over, h.typed) = (false, false, h.typed + 1);
-                }
             }
         }
     }
@@ -885,10 +802,7 @@ pub(super) mod tests {
         assert_eq!(kept[0], ("e1".into(), all("codex")));
         assert_eq!(kept[1].1.get("map").map(String::as_str), Some("agy"));
         assert_eq!(kept[1].1.get("confirm").map(String::as_str), Some("codex"));
-        assert_eq!(
-            evals(&[Bench::new("e1".into(), all("codex"), 2, 0)]),
-            json!({"e1": all("codex")})
-        );
+        assert_eq!(evals(&[Bench::new("e1".into(), all("codex"), 2)]), json!({"e1": all("codex")}));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -914,7 +828,7 @@ pub(super) mod tests {
         let ws = ringframe::api::workspace(&repo).unwrap();
         let debate = json!({"debate": {"harness": "sh-a", "question": {"harness": "sh-b"}}});
         let stage = weft_core::eval_stages::resolve(Some(&debate), None, "sh");
-        let mut bench = Bench::new(eval_id, hosts(&stage), 2, 0);
+        let mut bench = Bench::new(eval_id, hosts(&stage), 2);
         let host_of = |role: &str| if role == "read" { "sh-a" } else { "sh-b" };
         let mut given: Vec<String> = Vec::new();
         let mut next = 0;

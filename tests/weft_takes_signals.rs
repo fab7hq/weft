@@ -1,8 +1,8 @@
 //! weftd takes the signals: its socket is the
 //! user's alone, a harness it starts is told its pane, its token and its
-//! socket, a signal moves only the pane whose token it carries, one with no
-//! pane is a session no pane holds, a wrong token records nothing, and the
-//! receipts outlive the daemon.
+//! socket, a signal is its agent's only with the token it carries, one with
+//! no pane is a session no agent holds, a wrong token records nothing, and
+//! the receipts outlive the daemon.
 
 mod support;
 
@@ -19,9 +19,8 @@ struct Client {
     next: u64,
     stream: UnixStream,
     lines: Lines<UnixStream>,
-    /// Each pane's turn and the sessions carried, as the open answer and
-    /// every `agents` event since have told them.
-    turns: Vec<Option<Turn>>,
+    /// The sessions carried, as the open answer and every `agents` event
+    /// since have told them.
     rows: Vec<weft_core::sessions::Row>,
 }
 
@@ -36,19 +35,17 @@ impl Client {
             std::thread::sleep(Duration::from_millis(20));
         };
         let lines = Lines::new(stream.try_clone().expect("clone"));
-        let mut c = Client { next: 1, stream, lines, turns: Vec::new(), rows: Vec::new() };
+        let mut c = Client { next: 1, stream, lines, rows: Vec::new() };
         c.answer(Call::Hello { client: "test".into(), protocol: PROTOCOL });
         let path = root.to_string_lossy().into_owned();
         let opened = c.answer(Call::Open { path, rows: 24, cols: 80, raw: false });
-        c.turns = serde_json::from_value(opened["agents"]["panes"].clone()).unwrap();
         c.rows = serde_json::from_value(opened["agents"]["sessions"].clone()).unwrap();
         c
     }
 
     /// What an `agents` event moved, taken.
     fn take(&mut self, line: &Line) -> bool {
-        let Line::Event(Event::Agents { panes, changed, gone, .. }) = line else { return false };
-        self.turns = panes.clone();
+        let Line::Event(Event::Agents { changed, gone, .. }) = line else { return false };
         weft_core::sessions::apply(&mut self.rows, changed, gone);
         true
     }
@@ -73,14 +70,10 @@ impl Client {
         }
     }
 
-    /// Until each pane's turn and the sessions, as told, are what `pick`
-    /// says yes to.
-    fn agents_until(
-        &mut self,
-        pick: impl Fn(&[Option<Turn>], &[weft_core::sessions::Row]) -> bool,
-    ) {
+    /// Until the sessions, as told, are what `pick` says yes to.
+    fn agents_until(&mut self, pick: impl Fn(&[weft_core::sessions::Row]) -> bool) {
         self.stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
-        while !pick(&self.turns, &self.rows) {
+        while !pick(&self.rows) {
             match self.lines.next() {
                 Ok(Some(line)) => {
                     self.take(&line);
@@ -91,16 +84,19 @@ impl Client {
     }
 }
 
+/// The daemon, with one harness, `codex`, whose sessions run on the
+/// stand-in in the socket's agents folder.
 fn serve(socket: &Path, config: &Path) {
     let (listening, config) = (socket.to_path_buf(), config.to_path_buf());
-    let mut harness = weft::harness_table::fixture::file("codex");
-    harness["program"] = "cat".into();
-    let harnesses = weft::harness_table::Harnesses(vec![
-        weft::harness_table::Harness::of("codex", &harness).expect("a harness"),
-    ]);
+    let harnesses = support::headless_harnesses(&support::agents_dir(socket), &["codex"]);
     std::thread::spawn(move || {
         let _ = server::Session::serve_with(&listening, &config, Some(harnesses));
     });
+}
+
+/// A session of `codex` started with no terminal, in the project.
+fn start() -> Call {
+    Call::StartSession { harness: "codex".into(), session: None, folder: None }
 }
 
 fn receipt(config: &Path, root: &Path, session: &str) -> PathBuf {
@@ -136,7 +132,7 @@ fn the_socket_is_the_users_alone() {
 }
 
 #[test]
-fn a_signal_moves_only_the_pane_whose_token_it_carries_and_outlives_the_daemon() {
+fn a_signal_is_its_agents_only_with_its_token_and_outlives_the_daemon() {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("config.toml");
     let root = home.path().join("project");
@@ -146,8 +142,7 @@ fn a_signal_moves_only_the_pane_whose_token_it_carries_and_outlives_the_daemon()
     let agents = support::agents_dir(&socket);
     serve(&socket, &config);
     let mut c = Client::attach(&socket, &root);
-    let spec = support::agent(&agents);
-    c.answer(Call::StartAgent { harness: "codex".into(), spec, session: None });
+    c.answer(start());
 
     // The harness is told its pane, its token and the daemon's socket.
     let env = support::pane_env(&agents, 0);
@@ -165,43 +160,40 @@ fn a_signal_moves_only_the_pane_whose_token_it_carries_and_outlives_the_daemon()
     forged.token = Some(var("WEFT_PANE_TOKEN"));
     support::signal(&socket, forged);
 
-    // The pane's own signal: its session is bound, and its state is the pane's.
+    // The agent's own signal, with its token, is recorded once.
     support::pane_says(&socket, &agents, &root, "codex", 0, "s1", "working");
-    c.agents_until(|panes, _| panes.first() == Some(&Some(Turn::Working)));
-    let map: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.join(".fab7/weft/panes.json")).unwrap())
-            .unwrap();
-    assert_eq!(
-        map["panes"][0]["session"],
-        serde_json::json!({"session": "s1", "how": "signalled"})
-    );
-    let lines = std::fs::read_to_string(receipt(&config, &root, "s1")).unwrap();
+    let receipt_of = |session: &str| {
+        let file = receipt(&config, &root, session);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !file.exists() {
+            assert!(Instant::now() < deadline, "no receipt of {session}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::read_to_string(file).unwrap()
+    };
+    let lines = receipt_of("s1");
     assert_eq!(lines.lines().count(), 1, "the forged events left no line: {lines}");
 
-    // A session no pane holds is recorded and moves no pane; one a pane holds
-    // is moved only by that pane.
+    // A session no agent holds is recorded.
     support::signal(&socket, state("waiting", "t9", &root));
-    c.agents_until(|_, sessions| {
+    c.agents_until(|sessions| {
         sessions.iter().any(|s| s.id == "t9" && s.turn == Some(Turn::Waiting))
     });
-    support::signal(&socket, state("turn_ended", "s1", &root));
     support::pane_says(&socket, &agents, &root, "codex", 0, "s1", "waiting");
-    c.agents_until(|panes, _| panes.first() == Some(&Some(Turn::Waiting)));
-    let lines = std::fs::read_to_string(receipt(&config, &root, "s1")).unwrap();
-    assert!(!lines.contains("turn_ended"), "{lines}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !receipt_of("s1").contains("waiting") {
+        assert!(Instant::now() < deadline, "the agent's own signal was not recorded");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 
-    // A session another harness runs inside the pane (it inherits the token)
-    // is that harness's, and takes the pane from no one.
+    // A session another harness runs inside the agent (it inherits the
+    // token) is that harness's.
     let mut nested = state("turn_ended", "n1", &root);
     nested.harness = "claude-code".into();
     nested.pane = Some(0);
     nested.token = Some(var("WEFT_PANE_TOKEN"));
     support::signal(&socket, nested);
-    c.agents_until(|_, sessions| sessions.iter().any(|s| s.id == "n1"));
-    let map: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.join(".fab7/weft/panes.json")).unwrap())
-            .unwrap();
-    assert_eq!(map["panes"][0]["session"]["session"], "s1", "still the pane's own session");
+    c.agents_until(|sessions| sessions.iter().any(|s| s.id == "n1"));
 
     // A session or harness that is not only an id names no file anywhere.
     let mut escape = state("waiting", "../../escape", &root);
@@ -235,7 +227,7 @@ fn a_signal_moves_only_the_pane_whose_token_it_carries_and_outlives_the_daemon()
     }
     serve(&socket, &config);
     let mut again = Client::attach(&socket, &root);
-    again.agents_until(|_, sessions| {
+    again.agents_until(|sessions| {
         let of = |id: &str| sessions.iter().find(|s| s.id == id).and_then(|s| s.turn);
         of("s1") == Some(Turn::Waiting) && of("t9") == Some(Turn::Waiting)
     });
@@ -262,8 +254,7 @@ fn a_reply_that_asks_is_a_turn_that_ended() {
     let agents = support::agents_dir(&socket);
     serve(&socket, &config);
     let mut c = Client::attach(&socket, &root);
-    let spec = support::agent(&agents);
-    c.answer(Call::StartAgent { harness: "codex".into(), spec, session: None });
+    c.answer(start());
     support::pane_says(&socket, &agents, &root, "codex", 0, "s1", "working");
     let ended = Sent {
         said: Some("Should I also update the docs? Please confirm before I continue.".into()),
@@ -272,11 +263,11 @@ fn a_reply_that_asks_is_a_turn_that_ended() {
         ..state("turn_ended", "s1", &root)
     };
     support::signal(&socket, ended);
-    c.agents_until(|panes, sessions| {
+    c.agents_until(|sessions| {
         let turn = |id: &str| sessions.iter().find(|s| s.id == id).and_then(|s| s.turn);
-        let all = [panes.first().copied().flatten(), turn("s1"), turn("old")];
+        let all = [turn("s1"), turn("old")];
         assert!(!all.contains(&Some(Turn::Waiting)), "{all:?}");
-        all == [Some(Turn::TurnEnded); 3]
+        all == [Some(Turn::TurnEnded); 2]
     });
     let lines = std::fs::read_to_string(receipt(&config, &root, "s1")).unwrap();
     assert!(!lines.contains("ask"), "{lines}");

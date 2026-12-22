@@ -1,9 +1,8 @@
 //! weftd keeps every session of a project (sessions.md "The
 //! session index"): a session is listed as soon as its receipt is written,
-//! held by a pane or not; it ends the moment the process its receipts name
-//! does, whatever its last event; and `agent.start` resumes exactly the id it
-//! is given, when the index holds it and nothing runs it — never "the
-//! latest" (the `gl` case).
+//! held by an agent or not; it ends the moment the process its receipts name
+//! does, whatever its last event; and a session started on an id resumes
+//! exactly that id — never "the latest" (the `gl` case).
 
 mod support;
 
@@ -78,17 +77,16 @@ impl Client {
     }
 }
 
-/// The daemon, with one harness: Codex's fixture file run as `cat`, and
-/// `extra`'s fields over it.
+/// The daemon, with one harness, `codex`: its sessions run on the stand-in
+/// in the socket's agents folder, and `extra`'s fields are over its file.
 fn serve(socket: &Path, config: &Path, extra: serde_json::Value) {
     let (listening, config) = (socket.to_path_buf(), config.to_path_buf());
-    let mut harness = weft::harness_table::fixture::file("codex");
-    harness["program"] = "cat".into();
+    let text = support::headless_file(&support::agents_dir(socket));
+    let table: toml::Table = text.parse().unwrap();
+    let mut harness = serde_json::to_value(table).unwrap();
     for (k, v) in extra.as_object().into_iter().flatten() {
         harness[k] = v.clone();
     }
-    // Resumed, it reads its pane (`cat - <id>`) and keeps running.
-    harness["resume"] = serde_json::json!(["-"]);
     let harnesses = weft::harness_table::Harnesses(vec![
         weft::harness_table::Harness::of("codex", &harness).expect("a harness"),
     ]);
@@ -114,10 +112,6 @@ fn outside(root: &Path, session: &str, event: &str, pid: Option<u32>) -> Sent {
 
 fn row<'a>(index: &'a [Row], id: &str) -> Option<&'a Row> {
     index.iter().find(|r| r.id == id)
-}
-
-fn panes(root: &Path) -> serde_json::Value {
-    serde_json::from_slice(&std::fs::read(root.join(".fab7/weft/panes.json")).unwrap()).unwrap()
 }
 
 /// A session no Ask has titled is named by the first prompt typed in it.
@@ -155,8 +149,7 @@ fn every_session_is_kept_and_a_resume_names_exactly_its_id() {
     std::fs::create_dir_all(&root).unwrap();
     let root = root.canonicalize().unwrap();
     let socket = protocol::private_socket("weft-index");
-    // A harness whose resume would start a session a second time.
-    serve(&socket, &config, serde_json::json!({"resume_joins": false}));
+    serve(&socket, &config, serde_json::json!({}));
     let mut c = Client::attach(&socket, &root);
 
     // The gl case: an older session that has ended, and a newer one open in
@@ -177,26 +170,22 @@ fn every_session_is_kept_and_a_resume_names_exactly_its_id() {
     assert_eq!(old.state, State::Ended, "its process is gone");
     assert_eq!(index.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["s_new", "s_old"]);
 
-    // Nothing resumes what the index does not hold, or what runs elsewhere.
+    // An id that is flag-shaped is no session's.
     let resume = |c: &mut Client, id: &str| {
-        c.call(Call::StartAgent {
-            harness: "codex".into(),
-            spec: "cat --last".into(),
-            session: Some(id.into()),
-        })
+        let session = Some(id.into());
+        c.call(Call::StartSession { harness: "codex".into(), session, folder: None })
     };
-    assert_eq!(resume(&mut c, "s_nope"), Err("no_session".into()));
     assert_eq!(resume(&mut c, "--last"), Err("no_session".into()), "flag-shaped");
-    assert_eq!(resume(&mut c, "s_new"), Err("running".into()), "open in another program");
 
-    // The older one is resumed by its own id, with the harness's resume line.
+    // The older one is resumed by its own id.
     let pane = resume(&mut c, "s_old").expect("resumed")["pane"].as_u64().unwrap();
-    let map = panes(&root);
-    let p = &map["panes"][pane as usize];
-    assert_eq!(p["session"], serde_json::json!({"session": "s_old", "how": "resumed"}));
-    assert_eq!(p["spec"], "cat - s_old", "the harness file's line, not the client's");
-    assert!(!map.to_string().contains("s_new"), "the newer session is never chosen");
-    // Its row runs again, in the new pane (T11.5: the row turns ●).
+    let loaded = support::agents_dir(&socket).join(format!("loaded-{pane}"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while std::fs::read_to_string(&loaded).unwrap_or_default().trim() != "s_old" {
+        assert!(Instant::now() < deadline, "the newer session is never chosen");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Its row runs again, held by the agent (T11.5: the row turns ●).
     let index = c.index_until(|i| row(i, "s_old").is_some_and(|r| r.pane == Some(pane as u32)));
     assert_eq!(row(&index, "s_old").unwrap().state, State::Running);
 
@@ -206,31 +195,6 @@ fn every_session_is_kept_and_a_resume_names_exactly_its_id() {
     let index = c.index_until(|i| row(i, "s_new").is_some_and(|r| r.state == State::Ended));
     assert_eq!(row(&index, "s_new").unwrap().turn, Some(weft_core::turns::Turn::Working));
     zed.wait().unwrap();
-    let _ = c.call(Call::Shutdown);
-}
-
-#[test]
-fn a_session_held_by_a_running_pane_is_refused_with_the_pane() {
-    let home = tempfile::tempdir().unwrap();
-    let config = home.path().join("config.toml");
-    let root = home.path().join("project");
-    std::fs::create_dir_all(&root).unwrap();
-    let root = root.canonicalize().unwrap();
-    let socket = protocol::private_socket("weft-held");
-    let agents = support::agents_dir(&socket);
-    serve(&socket, &config, serde_json::json!({}));
-    let mut c = Client::attach(&socket, &root);
-    let spec = support::agent(&agents);
-    c.call(Call::StartAgent { harness: "codex".into(), spec, session: None }).unwrap();
-    support::pane_says(&socket, &agents, &root, "codex", 0, "s_here", "turn_ended");
-    let index = c.index_until(|i| row(i, "s_here").is_some_and(|r| r.pane == Some(0)));
-    assert_eq!(row(&index, "s_here").unwrap().state, State::Running);
-    let again = Call::StartAgent {
-        harness: "codex".into(),
-        spec: "cat".into(),
-        session: Some("s_here".into()),
-    };
-    assert_eq!(c.call(again), Err("running".into()));
     let _ = c.call(Call::Shutdown);
 }
 
@@ -338,71 +302,6 @@ fn a_harness_stream_gives_its_sessions_turns() {
     turn(&mut c, "s1", Turn::Working);
     let (_again, hello) = taken(&server);
     assert_eq!(hello, r#"{"method":"hi"}"#);
-    let _ = c.call(Call::Shutdown);
-}
-
-/// For a harness whose resume joins a live session, Resume
-/// starts its resume line on a session another program runs; one of Weft's
-/// own panes holds is still that pane's.
-#[test]
-fn a_resume_that_joins_may_resume_a_session_another_program_runs() {
-    let home = tempfile::tempdir().unwrap();
-    let config = home.path().join("config.toml");
-    let root = home.path().join("gl");
-    std::fs::create_dir_all(&root).unwrap();
-    let root = root.canonicalize().unwrap();
-    let socket = protocol::private_socket("weft-joins");
-    serve(&socket, &config, serde_json::json!({"resume_joins": true}));
-    let mut c = Client::attach(&socket, &root);
-    let mut zed = std::process::Command::new("sleep").arg("60").spawn().unwrap();
-    support::signal(&socket, outside(&root, "s_zed", "working", Some(zed.id())));
-    let index = c.index_until(|i| row(i, "s_zed").is_some());
-    assert_eq!(row(&index, "s_zed").unwrap().state, State::Running, "another program runs it");
-    let resume = |c: &mut Client, id: &str| {
-        c.call(Call::StartAgent {
-            harness: "codex".into(),
-            spec: "cat".into(),
-            session: Some(id.into()),
-        })
-    };
-    let pane = resume(&mut c, "s_zed").expect("joined")["pane"].as_u64().unwrap();
-    assert_eq!(panes(&root)["panes"][pane as usize]["spec"], "cat - s_zed");
-    // Now a Weft pane holds it: that pane, not another.
-    let _ = c.index_until(|i| row(i, "s_zed").is_some_and(|r| r.pane == Some(pane as u32)));
-    assert_eq!(resume(&mut c, "s_zed"), Err("running".into()));
-    zed.kill().unwrap();
-    zed.wait().unwrap();
-    let _ = c.call(Call::Shutdown);
-}
-
-/// A hook that ran under a harness's shared server names no pane: the
-/// server's variables are those of whichever pane started it. For a session
-/// a Weft pane holds, it is that pane's hook all the same.
-#[test]
-fn a_shared_servers_hook_for_a_session_a_pane_holds_is_that_panes() {
-    let home = tempfile::tempdir().unwrap();
-    let config = home.path().join("config.toml");
-    let root = home.path().join("gl");
-    std::fs::create_dir_all(&root).unwrap();
-    let root = root.canonicalize().unwrap();
-    let socket = protocol::private_socket("weft-shared-held");
-    serve(&socket, &config, serde_json::json!({}));
-    let mut c = Client::attach(&socket, &root);
-    support::signal(&socket, outside(&root, "s_held", "turn_ended", None));
-    let _ = c.index_until(|i| row(i, "s_held").is_some());
-    let resumed = c.call(Call::StartAgent {
-        harness: "codex".into(),
-        spec: "cat".into(),
-        session: Some("s_held".into()),
-    });
-    let pane = resumed.expect("resumed")["pane"].as_u64().unwrap() as u32;
-    let _ = c.index_until(|i| row(i, "s_held").is_some_and(|r| r.pane == Some(pane)));
-    let shared = Sent { shared: true, ..outside(&root, "s_held", "working", None) };
-    support::signal(&socket, shared);
-    let index = c.index_until(|i| {
-        row(i, "s_held").is_some_and(|r| r.turn == Some(weft_core::turns::Turn::Working))
-    });
-    assert_eq!(row(&index, "s_held").unwrap().pane, Some(pane));
     let _ = c.call(Call::Shutdown);
 }
 

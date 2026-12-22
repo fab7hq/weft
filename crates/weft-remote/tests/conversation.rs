@@ -9,66 +9,19 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::{Harness, Shell};
+use common::{Harness, Shell, with_agent};
 use serde_json::{Value, json};
-use weft_core::signal::Sent;
-use weft_proto::{Event, Line};
 
 const FIXTURE: &str = include_str!("../../weft-core/tests/fixtures/conversation/grok.jsonl");
 
-/// The Grok fixture harness file, run as a shell, its configuration home in
-/// the test's folder.
-fn grok_beside(dir: &Path) {
-    let mut table: toml::Table = weft_core::harness::fixture::text("grok").parse().unwrap();
-    table.insert("program".into(), "/bin/sh".into());
-    let config = table["config"].as_table().cloned().unwrap();
-    let mut config = config;
-    config.remove("env");
-    config.insert("default".into(), dir.join("grok-home").to_string_lossy().into_owned().into());
-    table.insert("config".into(), config.into());
-    std::fs::create_dir_all(dir.join("harnesses")).unwrap();
-    std::fs::write(dir.join("harnesses/grok.toml"), toml::to_string(&table).unwrap()).unwrap();
-}
-
-/// A project with a Grok pane: the shell, its token, and its transcript's path.
-fn grok_pane(h: &Harness) -> (Shell, String, PathBuf) {
-    grok_pane_in(h, "conversation", "g1")
-}
-
-/// A Grok pane in this project, its session's transcript named for the session.
-fn grok_pane_in(h: &Harness, project: &str, session: &str) -> (Shell, String, PathBuf) {
-    let shell = h.shell_of(project, "grok");
-    let pane = shell.project.with_extension("pane");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !pane.exists() {
-        assert!(Instant::now() < deadline, "the pane never said its token");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let token = std::fs::read_to_string(&pane).unwrap().lines().next().unwrap().to_string();
-    let transcript = h.dir.join(format!("grok-home/sessions/%2F{project}/{session}/updates.jsonl"));
+/// A project with an agent of the stand-in app, whose own record takes
+/// Grok's shape: the agent, and where its session's transcript goes.
+fn agent_in(h: &Harness, project: &str) -> (Shell, PathBuf) {
+    let shell = h.session(project);
+    // The stand-in names its session for its project's folder.
+    let transcript = h.dir.join(format!("app-home/sessions/here/{project}/updates.jsonl"));
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-    (shell, token, transcript)
-}
-
-/// What the pane's hook says, naming its transcript.
-fn hook(h: &Harness, shell: &Shell, token: &str, transcript: &Path) {
-    hook_of(h, shell, token, transcript, "g1");
-}
-
-fn hook_of(h: &Harness, shell: &Shell, token: &str, transcript: &Path, session: &str) {
-    let sent = Sent {
-        harness: "grok".into(),
-        hook: "SessionStart".into(),
-        session: session.into(),
-        workspace: Some(shell.project.to_string_lossy().into_owned()),
-        state: Some("ready".into()),
-        pane: Some(0),
-        token: Some(token.into()),
-        transcript: Some(transcript.to_string_lossy().into_owned()),
-        ..Sent::default()
-    };
-    let mut s = std::os::unix::net::UnixStream::connect(&h.socket).unwrap();
-    s.write_all(&Line::Event(Event::Signal(Box::new(sent))).encode()).unwrap();
+    (shell, transcript)
 }
 
 /// A transcript line written three days ago.
@@ -82,8 +35,8 @@ fn line(kind: &str, text: &str) -> String {
 
 #[test]
 fn a_device_reads_and_follows_a_conversation() {
-    let mut h = Harness::with("conversation", grok_beside);
-    let (shell, token, transcript) = grok_pane(&h);
+    let mut h = Harness::with("conversation", with_agent);
+    let (shell, transcript) = agent_in(&h, "conversation");
     let (mut d, _) = h.allowed("d_1");
     let agent = d.agents(1)[0]["agent"].as_str().unwrap().to_string();
     let read = |d: &mut common::Device, req: i64, before: Value| {
@@ -91,19 +44,18 @@ fn a_device_reads_and_follows_a_conversation() {
         d.answer(req)
     };
 
-    // No hook has named a file yet.
+    // Its app has written no record yet.
     assert_eq!(read(&mut d, 1, Value::Null)["conversation"]["readable"], false);
 
     let lines: Vec<&str> = FIXTURE.lines().collect();
     std::fs::write(&transcript, format!("{}\n", lines[..10].join("\n"))).unwrap();
-    hook(&h, &shell, &token, &transcript);
     let deadline = Instant::now() + Duration::from_secs(5);
     let page = loop {
         let page = read(&mut d, 2, Value::Null)["conversation"].clone();
         if page["readable"] == true {
             break page;
         }
-        assert!(Instant::now() < deadline, "the hook's path never reached weftd");
+        assert!(Instant::now() < deadline, "weftd never found the record");
         std::thread::sleep(Duration::from_millis(50));
     };
     assert_eq!(page["items"][0]["text"], "Reply with the single word ok.");
@@ -116,7 +68,7 @@ fn a_device_reads_and_follows_a_conversation() {
     std::fs::write(&transcript, FIXTURE).unwrap();
     let grown = d.next_of("conversation");
     assert!(grown["items"].as_array().unwrap().iter().any(|i| i["kind"] == "step"), "{grown}");
-    assert!(!grown.to_string().contains("transcript") && !grown.to_string().contains("grok-home"));
+    assert!(!grown.to_string().contains("transcript") && !grown.to_string().contains("app-home"));
 
     // A reply too long for one message comes in parts, whole.
     let long = "word ".repeat(30_000);
@@ -158,8 +110,14 @@ fn a_device_reads_and_follows_a_conversation() {
 
 #[test]
 fn a_harness_without_a_mapping_reads_as_unreadable() {
-    let mut h = Harness::start("conversation-none");
-    let _shell = h.shell("p");
+    let mut h = Harness::with("conversation-none", |dir| {
+        with_agent(dir);
+        let file = dir.join("harnesses/app.toml");
+        let mut table: toml::Table = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+        table.remove("conversation");
+        std::fs::write(&file, toml::to_string(&table).unwrap()).unwrap();
+    });
+    let _app = h.session("p");
     let (mut d, _) = h.allowed("d_1");
     let agent = d.agents(1)[0]["agent"].as_str().unwrap().to_string();
     d.send(json!({"type": "read", "what": "conversation", "agent": agent, "req": 1}));
@@ -175,12 +133,11 @@ fn a_harness_without_a_mapping_reads_as_unreadable() {
 /// told to start over from the newest page, and stays connected.
 #[test]
 fn a_device_that_falls_behind_starts_over() {
-    let mut h = Harness::with("conversation-behind", grok_beside);
-    let (shell, token, transcript) = grok_pane(&h);
+    let mut h = Harness::with("conversation-behind", with_agent);
+    let (_shell, transcript) = agent_in(&h, "conversation");
     let (mut d, _) = h.allowed("d_1");
     let agent = d.agents(1)[0]["agent"].as_str().unwrap().to_string();
     std::fs::write(&transcript, format!("{}\n", line("user_message_chunk", "hi"))).unwrap();
-    hook(&h, &shell, &token, &transcript);
     let deadline = Instant::now() + Duration::from_secs(5);
     let after = loop {
         d.send(json!({"type": "read", "what": "conversation", "agent": agent, "req": 1}));
@@ -188,7 +145,7 @@ fn a_device_that_falls_behind_starts_over() {
         if let Some(after) = page["after"].as_str() {
             break after.to_string();
         }
-        assert!(Instant::now() < deadline, "the hook's path never reached weftd");
+        assert!(Instant::now() < deadline, "weftd never found the record");
         std::thread::sleep(Duration::from_millis(50));
     };
     d.send(json!({"type": "follow", "agent": agent, "after": after}));
@@ -211,9 +168,9 @@ fn a_device_that_falls_behind_starts_over() {
 /// pane leaves Conversation the other is still followed.
 #[test]
 fn a_device_follows_each_of_its_panes_and_one_closing_leaves_the_other() {
-    let mut h = Harness::with("conversation-panes", grok_beside);
-    let (one, token1, t1) = grok_pane_in(&h, "one", "g1");
-    let (two, token2, t2) = grok_pane_in(&h, "two", "g2");
+    let mut h = Harness::with("conversation-panes", with_agent);
+    let (_one, t1) = agent_in(&h, "one");
+    let (_two, t2) = agent_in(&h, "two");
     let (mut d, _) = h.allowed("d_1");
     let rows = d.agents(2);
     let id = |p: &str| {
@@ -222,8 +179,6 @@ fn a_device_follows_each_of_its_panes_and_one_closing_leaves_the_other() {
     let (a1, a2) = (id("one"), id("two"));
     std::fs::write(&t1, format!("{}\n", line("user_message_chunk", "one"))).unwrap();
     std::fs::write(&t2, format!("{}\n", line("user_message_chunk", "two"))).unwrap();
-    hook_of(&h, &one, &token1, &t1, "g1");
-    hook_of(&h, &two, &token2, &t2, "g2");
     let after = |d: &mut common::Device, agent: &str, req: i64| {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -231,7 +186,7 @@ fn a_device_follows_each_of_its_panes_and_one_closing_leaves_the_other() {
             if let Some(a) = d.answer(req)["conversation"]["after"].as_str() {
                 return a.to_string();
             }
-            assert!(Instant::now() < deadline, "the hook's path never reached weftd");
+            assert!(Instant::now() < deadline, "weftd never found the record");
             std::thread::sleep(Duration::from_millis(50));
         }
     };
@@ -268,8 +223,8 @@ fn a_device_follows_each_of_its_panes_and_one_closing_leaves_the_other() {
 
 #[test]
 fn a_device_asking_for_a_suggestion_is_told_there_is_no_such_message() {
-    let mut h = Harness::with("nosuggest", grok_beside);
-    let (_shell, _token, _transcript) = grok_pane_in(&h, "watched", "g1");
+    let mut h = Harness::with("nosuggest", with_agent);
+    let _app = h.session("watched");
     let (mut d, _) = h.allowed("d_1");
     let agent = d.agents(1)[0]["agent"].as_str().unwrap().to_string();
     d.send(json!({"type": "suggest", "agent": agent, "draft": "run the", "req": 1}));
@@ -286,8 +241,8 @@ fn a_device_asking_for_a_suggestion_is_told_there_is_no_such_message() {
 /// refused.
 #[test]
 fn a_device_reads_the_files_an_agent_named() {
-    let mut h = Harness::with("conversation", grok_beside);
-    let (shell, token, transcript) = grok_pane(&h);
+    let mut h = Harness::with("conversation", with_agent);
+    let (shell, transcript) = agent_in(&h, "conversation");
     let (mut d, _) = h.allowed("d_1");
     let agent = d.agents(1)[0]["agent"].as_str().unwrap().to_string();
 
@@ -300,7 +255,6 @@ fn a_device_reads_the_files_an_agent_named() {
     std::fs::write(&outside, &pdf).unwrap();
     let said = format!("Wrote `out/report.md` and `{}`.", outside.display());
     std::fs::write(&transcript, format!("{}\n", line("agent_message_chunk", &said))).unwrap();
-    hook(&h, &shell, &token, &transcript);
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let refs = loop {
@@ -309,7 +263,7 @@ fn a_device_reads_the_files_an_agent_named() {
         if page["readable"] == true {
             break page["items"][0]["refs"].clone();
         }
-        assert!(Instant::now() < deadline, "the hook's path never reached weftd");
+        assert!(Instant::now() < deadline, "weftd never found the record");
         std::thread::sleep(Duration::from_millis(50));
     };
     let board = outside.canonicalize().unwrap().to_string_lossy().into_owned();

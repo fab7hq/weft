@@ -98,28 +98,37 @@ pub(crate) fn pumped(app: &mut WeftDesktopApp, done: impl Fn(&WeftDesktopApp) ->
 }
 
 /// Start an agent of `harness` from the `+` and answer as the daemon does:
-/// the pane added, then its id. Its pane.
+/// its session told, then its pane's id. Its pane.
 pub(crate) fn start(app: &mut WeftDesktopApp, wire: &mut Wire, harness: &str) -> u32 {
     let root = app.clients[0].root.clone();
     app.dispatch(TreeAct::StartAgent { project: root, harness: harness.into() });
-    let (id, call) = wire.call();
-    let Call::StartAgent { harness: h, spec, .. } = call else { panic!("{call:?}") };
+    // What an agent started before it asked meanwhile is not this start.
+    let (id, h) = loop {
+        if let (id, Call::StartSession { harness, .. }) = wire.call() {
+            break (id, harness);
+        }
+    };
     let pane = app.clients[0].panes.iter().map(|p| p.id + 1).max().unwrap_or(0);
-    wire.event(Event::Added { pane, harness: h, spec, turbo: false });
+    let state = json!({"pane": pane, "harness": h, "folder": "/work/weft",
+                       "runs": "headless", "turn": false});
+    wire.event(Event::Session { state });
     wire.answer(id, json!({"pane": pane}));
     pumped(app, |a| a.active_tab().is_some_and(|t| t.pane == pane));
     pane
 }
 
-/// [`start`], for an agent that runs with no terminal: it is its
-/// conversation, whose first read is asked for.
-pub(crate) fn talk(app: &mut WeftDesktopApp, wire: &mut Wire, harness: &str) -> u32 {
-    let pane = start(app, wire, harness);
+/// The agent in `pane` as the daemon tells it: at work, waiting on its
+/// person, or at rest.
+pub(crate) fn turn_of(pane: u32, harness: &str, turn: Option<Turn>) -> Event {
+    let (works, asks) = match turn {
+        Some(Turn::Working) => (json!(true), 0),
+        Some(Turn::Waiting) => (json!(false), 1),
+        None => (Value::Null, 0),
+        _ => (json!(false), 0),
+    };
     let state = json!({"pane": pane, "harness": harness, "folder": "/work/weft",
-                       "runs": "headless", "turn": false});
-    wire.event(Event::Session { state });
-    pumped(app, |a| a.clients[0].agent(pane).is_some());
-    pane
+                       "runs": "headless", "turn": works, "hooks_to_review": asks});
+    Event::Session { state }
 }
 
 fn sample_harnesses() -> Harnesses {
@@ -142,19 +151,16 @@ fn sample_harnesses() -> Harnesses {
         skills: None,
         native: None,
         resume: vec!["--resume".into()],
-        transcript: None,
-        turbo: vec!["--turbo".into()],
-        pane: Vec::new(),
         unset_env: Vec::new(),
         signal: None,
         listen: None,
-        resume_joins: false,
         server_args: Vec::new(),
-        session_env: None,
-        window_title: None,
         trust: None,
         servers: None,
-        headless: None,
+        headless: weft_core::headless::Headless::of(
+            &json!({"speaks": "stream-json", "command": []}),
+        )
+        .expect("headless"),
         sign_in: Some(weft_core::harness::SignIn {
             command: vec!["login".into()],
             check: Vec::new(),
@@ -474,7 +480,7 @@ fn a_harness_not_ready_is_greyed_on_the_start_page_and_starts_nothing() {
 
     // Asked for anyway, it says why and asks the daemon nothing.
     app.dispatch(TreeAct::StartAgent { project: weft(), harness: "antigravity".into() });
-    assert!(wire.calls().is_empty(), "no StartAgent");
+    assert!(wire.calls().is_empty(), "no StartSession");
     let sentence = app.failed.clone().expect("why not");
     assert!(sentence.contains("Antigravity is not ready to start: not installed"), "{sentence}");
 }
@@ -496,7 +502,7 @@ fn an_agent_starts_from_the_plus_and_its_tab_opens_when_the_daemon_gives_its_pan
     app.dispatch(start);
     assert!(app.active_sheet.is_none(), "the page closes on start");
     let (id, call) = wire.call();
-    assert!(matches!(call, Call::StartAgent { ref harness, .. } if harness == "antigravity"));
+    assert!(matches!(call, Call::StartSession { ref harness, .. } if harness == "antigravity"));
     assert!(app.state.panes.groups.is_empty(), "no tab before the daemon says which pane");
     wire.answer(id, json!({"pane": 7}));
     pumped(&mut app, |a| !a.state.panes.groups.is_empty());
@@ -542,7 +548,7 @@ fn splits_up_to_four_panes_and_restores_layout_across_restarts() {
 fn the_conversation_is_read_through_the_daemon_and_drawn() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
-    let pane = talk(&mut app, &mut wire, "antigravity");
+    let pane = start(&mut app, &mut wire, "antigravity");
     let (id, call) = wire.call();
     assert_eq!(
         call,
@@ -550,7 +556,6 @@ fn the_conversation_is_read_through_the_daemon_and_drawn() {
             what: "conversation".into(),
             unit: String::new(),
             pane: Some(pane),
-            lines: None,
             before: None,
             after: None,
             q: None,
@@ -593,10 +598,7 @@ fn a_restored_split_keeps_each_agent_in_its_own_pane() {
     let tmp = home_with(initial.clone());
     let mut app = WeftDesktopApp::new(tmp.path().to_path_buf(), "studio");
     let mut client = ProjectClient::disconnected(weft(), "weft");
-    client.panes = vec![
-        PaneView::new(0, "sh".into(), "sh".into()),
-        PaneView::new(1, "sh".into(), "sh".into()),
-    ];
+    client.panes = vec![PaneView::new(0, "sh".into()), PaneView::new(1, "sh".into())];
     app.integrate_connected_client(client);
     assert_eq!(app.state.panes.groups, initial.panes.groups, "nothing shown twice, nothing moved");
 }
@@ -608,12 +610,11 @@ fn a_judge_pane_is_listed_under_its_eval_and_never_as_an_agent() {
     let mut client = ProjectClient::disconnected(weft(), "weft");
     client.notify = true;
     let judge = |id, eval: &str| {
-        let mut p = PaneView::new(id, "codex".into(), "codex -m gpt-6".into());
+        let mut p = PaneView::new(id, "codex".into());
         (p.judge, p.turn) = (Some(eval.into()), Some(Turn::Waiting));
         p
     };
-    client.panes =
-        vec![PaneView::new(0, "sh".into(), "sh".into()), judge(1, "evl_1"), judge(2, "evl_2")];
+    client.panes = vec![PaneView::new(0, "sh".into()), judge(1, "evl_1"), judge(2, "evl_2")];
     app.integrate_connected_client(client);
     let tabs: Vec<u32> =
         app.state.panes.groups.iter().flat_map(|g| &g.tabs).map(|t| t.pane).collect();
@@ -812,7 +813,7 @@ fn a_units_stage_opens_from_its_row_and_leads_back_to_it() {
 fn a_tab_of_a_pane_the_daemon_does_not_have_goes() {
     let (_tmp, mut app) = sample_app(false);
     app.state.panes.groups.clear();
-    app.clients[0].panes = vec![PaneView::new(1, "claude".into(), "claude".into())];
+    app.clients[0].panes = vec![PaneView::new(1, "claude".into())];
     for pane in [1, 7] {
         app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane });
     }
@@ -829,7 +830,7 @@ fn a_tab_of_a_pane_the_daemon_does_not_have_goes() {
 #[test]
 fn what_is_kept_for_a_gone_agent_or_a_closed_project_goes() {
     let (_tmp, mut app) = sample_app(false);
-    app.clients[0].panes = vec![PaneView::new(1, "claude".into(), "claude".into())];
+    app.clients[0].panes = vec![PaneView::new(1, "claude".into())];
     app.clients[0].opened = true;
     let elsewhere = PathBuf::from("/work/closed");
     for key in [(weft(), 1), (weft(), 7), (elsewhere.clone(), 1)] {
@@ -1138,7 +1139,7 @@ fn remote_lists_only_what_weft_remote_said_and_changes_nothing_itself() {
 #[test]
 fn a_popover_is_drawn_over_the_backdrop_that_closes_it() {
     let (_tmp, mut app) = sample_app(false);
-    app.clients[0].panes.push(PaneView::new(0, "claude".into(), "claude".into()));
+    app.clients[0].panes.push(PaneView::new(0, "claude".into()));
     app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 0 });
     fn order(e: &crate::gpui::Element, out: &mut Vec<String>) {
         if let Some(l) = &e.layer_name {
@@ -1167,7 +1168,7 @@ fn a_popover_is_drawn_over_the_backdrop_that_closes_it() {
 #[test]
 fn the_menu_and_quit() {
     let (_tmp, mut app) = sample_app(true);
-    app.clients[0].panes.push(PaneView::new(0, "claude".into(), "claude".into()));
+    app.clients[0].panes.push(PaneView::new(0, "claude".into()));
     app.dispatch(WindowAct::ToggleMenu);
     let dom = app.render();
     assert!(dom.find_layer("popover backdrop").is_some());
@@ -1271,7 +1272,7 @@ fn two_projects_of_the_same_folder_name_stay_two() {
         harness: "codex".into(),
     });
     let (_, call) = wire.call();
-    assert!(matches!(call, Call::StartAgent { ref harness, .. } if harness == "codex"));
+    assert!(matches!(call, Call::StartSession { ref harness, .. } if harness == "codex"));
     app.dispatch(TreeAct::ToggleProject(PathBuf::from("/a/app")));
     let listed = app.tree_projects();
     assert!(listed[0].project.folded && !listed[1].project.folded);
@@ -1373,12 +1374,12 @@ fn every_tab_has_a_close_and_it_hides_the_tab_while_its_agent_runs_on() {
         .count();
     assert_eq!(closes, 2, "a ✕ on every tab, not only the one in front");
 
-    let sent = wire.calls().len();
+    wire.calls();
     app.dispatch(PaneAct::CloseTab { group: 0, tab: 1 });
     assert_eq!(tab_panes(&app), [claude]);
     let calls = wire.calls();
     assert!(
-        !calls[sent..].iter().any(|(_, c)| matches!(c, Call::CloseAgent { .. })),
+        !calls.iter().any(|(_, c)| matches!(c, Call::CloseAgent { .. })),
         "the ✕ stops no agent: {calls:?}"
     );
     assert!(app.clients[0].panes.iter().any(|p| p.id == codex && p.running), "it runs on");
@@ -1399,9 +1400,9 @@ fn a_hidden_tab_stays_hidden_when_its_project_connects_again() {
     let mut app = WeftDesktopApp::new(tmp.path().to_path_buf(), "studio");
     let mut client = ProjectClient::disconnected(weft(), "weft");
     client.panes = vec![
-        PaneView::new(0, "sh".into(), "sh".into()),
-        PaneView::new(1, "sh".into(), "sh".into()),
-        PaneView::new(2, "sh".into(), "sh".into()),
+        PaneView::new(0, "sh".into()),
+        PaneView::new(1, "sh".into()),
+        PaneView::new(2, "sh".into()),
     ];
     app.integrate_connected_client(client);
     assert_eq!(tab_panes(&app), [0, 2], "the hidden one stays hidden, a new one shows");
@@ -1433,7 +1434,7 @@ fn each_agent_keeps_its_own_draft_and_switching_never_carries_one_across() {
     app.dispatch(PaneAct::SendMessage);
     assert_eq!(app.message_field().text(), "", "sent");
     let sent: Vec<_> =
-        wire.calls().into_iter().filter(|(_, c)| matches!(c, Call::Say { .. })).collect();
+        wire.calls().into_iter().filter(|(_, c)| matches!(c, Call::Session { .. })).collect();
     assert_eq!(sent.len(), 1);
     app.dispatch(PaneAct::SelectTab { group: 0, tab: 0 });
     assert_eq!(app.message_field().text(), "run the tests");
@@ -1491,8 +1492,8 @@ fn the_paperclip_puts_any_picked_file_at_the_caret_as_an_at_path() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
     start(&mut app, &mut wire, "claude");
-    let row = app.render().find_layer("the message row").expect("a running agent's").clone();
-    let clip = row.find_layer("attach a file").expect("left of the field");
+    let foot = app.render().find_layer("session foot").expect("a running agent's").clone();
+    let clip = foot.find_layer("attach a file").expect("beside the field");
     assert!(clip.find_action(&Action::Pane(PaneAct::AttachFile)).is_some());
     app.message_field().type_text("compare with");
     app.attach_file(Path::new("/tmp/other project/notes.md"));
@@ -1556,7 +1557,7 @@ fn the_workspace_is_edge_to_edge_panes_or_the_blueprint_grid() {
     assert_eq!(style(strip, "height"), Some("38px"));
     assert!(strip.find_layer("layout button").is_some());
     assert!(one.find_layer("split toolbar").is_none());
-    let pane = one.find_layer("pane").expect("the pane");
+    let pane = one.find_layer("pane conversation").expect("the pane");
     assert_eq!(style(pane, "border"), None);
     assert!(one.find_layer("focused pane").is_none(), "alone, no frame");
 
@@ -1577,7 +1578,7 @@ fn the_workspace_is_edge_to_edge_panes_or_the_blueprint_grid() {
 /// Every screen the sample app shows, one after another.
 fn screens(app: &mut WeftDesktopApp) -> Vec<Element> {
     let mut out = vec![app.render()];
-    app.clients[0].panes.push(PaneView::new(0, "claude".into(), "claude".into()));
+    app.clients[0].panes.push(PaneView::new(0, "claude".into()));
     app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 0 });
     for a in [
         Action::from(WindowAct::ToggleMenu),
@@ -1647,7 +1648,7 @@ fn every_style_the_views_use_is_one_the_window_draws() {
 fn a_conversation_is_read_again_when_the_agent_moves_not_when_its_read_is_answered() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
-    let pane = talk(&mut app, &mut wire, "claude");
+    let pane = start(&mut app, &mut wire, "claude");
     let (id, _) = wire.call();
     wire.answer(id, json!({"conversation": {"items": []}}));
     pumped(&mut app, |a| a.conversations.contains_key(&(weft(), pane)));
@@ -1656,13 +1657,7 @@ fn a_conversation_is_read_again_when_the_agent_moves_not_when_its_read_is_answer
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(wire.calls().is_empty(), "its own answer asks nothing again");
-    wire.event(Event::Agents {
-        panes: vec![Some(Turn::Working)],
-        changed: Vec::new(),
-        gone: Vec::new(),
-        earlier: 0,
-        zone: 0,
-    });
+    wire.event(Event::Agents { changed: Vec::new(), gone: Vec::new(), earlier: 0, zone: 0 });
     pumped(&mut app, |a| a.clients[0].owes(&Then::Conversation { pane }));
     let (_, call) = wire.call();
     assert!(matches!(call, Call::Read { ref what, .. } if what == "conversation"));
@@ -1672,7 +1667,7 @@ fn a_conversation_is_read_again_when_the_agent_moves_not_when_its_read_is_answer
 fn the_conversation_of_an_agent_brought_to_the_front_is_read() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
-    let first = talk(&mut app, &mut wire, "claude");
+    let first = start(&mut app, &mut wire, "claude");
     let read_of = |app: &mut WeftDesktopApp, wire: &mut Wire, pane| {
         let (id, call) = wire.call();
         assert!(matches!(call, Call::Read { .. }), "{call:?}");
@@ -1680,7 +1675,7 @@ fn the_conversation_of_an_agent_brought_to_the_front_is_read() {
         pumped(app, |a| a.conversations.contains_key(&(weft(), pane)));
     };
     read_of(&mut app, &mut wire, first);
-    let second = talk(&mut app, &mut wire, "codex");
+    let second = start(&mut app, &mut wire, "codex");
     read_of(&mut app, &mut wire, second);
     // As after a restart: the first was not read here, and does not move.
     app.conversations.remove(&(weft(), first));
@@ -1708,7 +1703,7 @@ fn the_conversation_of_an_agent_brought_to_the_front_is_read() {
 fn a_conversation_reads_its_older_pages_and_what_comes_after_the_newest() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
-    let pane = talk(&mut app, &mut wire, "claude");
+    let pane = start(&mut app, &mut wire, "claude");
     let key = (weft(), pane);
     let ids =
         |a: &WeftDesktopApp| a.conversations[&key].iter().map(|i| i.id.clone()).collect::<Vec<_>>();
@@ -1876,7 +1871,6 @@ fn the_tree_follows_what_moved_and_counts_the_earlier_sessions() {
     s1.turn = Some(Turn::Working);
     let today = Row::of("codex", "s-new", State::Ended, None, 1200);
     wire.event(Event::Agents {
-        panes: vec![Some(Turn::Working)],
         changed: vec![s1, today],
         gone: vec![kept[3].clone()],
         earlier: 1_204,
@@ -2087,7 +2081,7 @@ fn a_running_eval_is_one_ring_an_arc_per_reading_and_its_steps() {
         done: &done,
         checks_running: &["npm test".to_string()],
     });
-    let mut judge = PaneView::new(9, "claude".into(), "claude".into());
+    let mut judge = PaneView::new(9, "claude".into());
     (judge.judge, judge.turn) = (Some("evl_3".into()), Some(Turn::Working));
     app.clients[0].panes.push(judge);
     open_view(&mut app, &mut wire, &running);
@@ -2122,93 +2116,6 @@ fn a_running_eval_is_one_ring_an_arc_per_reading_and_its_steps() {
     assert!(asked, "Stop asks the daemon for its one dialog");
 }
 
-/// A pane Weft opens shows, on top, what Weft waits for and its steps, with
-/// a moving bar; once its agent never took what Weft typed, the same strip
-/// says so in amber with what to do; once it opened, the strip goes.
-#[test]
-fn a_pane_opening_shows_its_steps_then_what_to_do_when_never_taken() {
-    use weft_proto::{JobStep, Opening, StepState};
-    let (_tmp, mut app, mut wire) = wired_app();
-    app.state.panes.groups.clear();
-    let pane = start(&mut app, &mut wire, "codex");
-    let step = |key: &str, state| JobStep {
-        key: key.into(),
-        args: [
-            ("agent".to_string(), "Codex".to_string()),
-            ("harness".to_string(), "Codex".to_string()),
-        ]
-        .into(),
-        state,
-        ms: None,
-        done: None,
-        total: None,
-        unit: None,
-    };
-    let opening = |now: usize, stuck| Opening {
-        pane,
-        steps: [
-            "step.starting",
-            "step.waiting_ready",
-            "step.typing_prompt",
-            "step.waiting_received",
-        ]
-        .iter()
-        .enumerate()
-        .map(|(i, k)| {
-            step(
-                k,
-                match i.cmp(&now) {
-                    std::cmp::Ordering::Less => StepState::Done,
-                    std::cmp::Ordering::Equal => StepState::Now,
-                    std::cmp::Ordering::Greater => StepState::Next,
-                },
-            )
-        })
-        .collect(),
-        age_ms: 4_000,
-        stuck,
-    };
-    wire.event(Event::Opening { panes: vec![opening(1, false)] });
-    pumped(&mut app, |a| !a.clients[0].opening.is_empty());
-    let dom = app.render();
-    let strip = dom.find_layer("pane opening").expect("the strip, on top of the pane");
-    let said = strip.all_text();
-    assert!(said.contains("Waiting for Codex to be ready"), "{said}");
-    assert!(said.contains("Starting Codex"), "its steps: {said}");
-    assert!(strip.find_layer("moving bar").is_some(), "it moves");
-    assert!(dom.find_layer("terminal").is_some(), "the pane is still there under it");
-
-    wire.event(Event::Opening { panes: vec![opening(3, true)] });
-    pumped(&mut app, |a| a.clients[0].opening.iter().any(|o| o.opening.stuck));
-    let dom = app.render();
-    let strip = dom.find_layer("pane opening stuck").expect("the strip, amber");
-    let said = strip.all_text();
-    assert!(said.contains(&words::fill("pane.not_taken", &[("agent", "Codex")])), "{said}");
-    assert!(said.contains(words::word("pane.not_taken_help")), "{said}");
-    assert!(strip.find_layer("moving bar").is_none(), "nothing moves: it waits for you");
-
-    wire.event(Event::Opening { panes: vec![] });
-    pumped(&mut app, |a| a.clients[0].opening.is_empty());
-    let dom = app.render();
-    assert!(
-        dom.find_layer("pane opening").is_none() && dom.find_layer("pane opening stuck").is_none()
-    );
-}
-
-#[test]
-fn an_ended_agents_pane_says_so_and_its_work_stays_listed() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    app.state.panes.groups.clear();
-    let pane = start(&mut app, &mut wire, "claude");
-    wire.event(Event::Exited { pane });
-    pumped(&mut app, |a| a.clients[0].view(pane).is_some_and(|v| !v.running));
-    let dom = app.render();
-    let said = dom.find_layer("agent ended").expect("the pane says it ended").all_text();
-    assert_eq!(said, words::say("agent.ended", "claude"));
-    assert!(dom.find_layer("terminal").is_none());
-    assert!(dom.find_layer("the message row").is_none(), "nothing to send to");
-}
-
 #[test]
 fn the_header_says_while_weft_is_connecting_or_reconnecting() {
     let (_tmp, mut app) = sample_app(false);
@@ -2228,17 +2135,14 @@ fn an_agent_that_starts_waiting_off_screen_is_told_once() {
     let first = start(&mut app, &mut wire, "claude");
     let second = start(&mut app, &mut wire, "codex");
     // codex is in front: its own wait is not told; claude's is, once.
-    let turns = |a: Option<Turn>, b: Option<Turn>| Event::Agents {
-        panes: vec![a, b],
-        changed: Vec::new(),
-        gone: Vec::new(),
-        earlier: 0,
-        zone: 0,
+    let turns = |wire: &mut Wire, a: Option<Turn>, b: Option<Turn>| {
+        wire.event(turn_of(first, "claude", a));
+        wire.event(turn_of(second, "codex", b));
     };
-    wire.event(turns(Some(Turn::Working), Some(Turn::Waiting)));
+    turns(&mut wire, Some(Turn::Working), Some(Turn::Waiting));
     pumped(&mut app, |a| a.clients[0].view(second).is_some_and(|v| v.turn == Some(Turn::Waiting)));
     assert!(app.take_notices().is_empty(), "the agent in front is seen");
-    wire.event(turns(Some(Turn::Waiting), Some(Turn::Waiting)));
+    turns(&mut wire, Some(Turn::Waiting), Some(Turn::Waiting));
     pumped(&mut app, |a| a.clients[0].view(first).is_some_and(|v| v.turn == Some(Turn::Waiting)));
     let told = app.take_notices();
     assert_eq!(told.len(), 1);
@@ -2246,7 +2150,7 @@ fn an_agent_that_starts_waiting_off_screen_is_told_once() {
         told[0].title,
         words::fill("desktop.notice.waiting", &[("harness", "claude"), ("project", "weft")])
     );
-    wire.event(turns(Some(Turn::Waiting), Some(Turn::Working)));
+    turns(&mut wire, Some(Turn::Waiting), Some(Turn::Working));
     pumped(&mut app, |a| a.clients[0].view(second).is_some_and(|v| v.turn == Some(Turn::Working)));
     assert!(app.take_notices().is_empty(), "told once while it waits");
     // A notice opens its agent.
@@ -2254,8 +2158,8 @@ fn an_agent_that_starts_waiting_off_screen_is_told_once() {
     assert_eq!(app.active_tab().map(|t| t.pane), Some(first));
     // Notifications off for the project: none.
     app.clients[0].notify = false;
-    wire.event(turns(Some(Turn::Working), Some(Turn::Working)));
-    wire.event(turns(Some(Turn::Working), Some(Turn::Waiting)));
+    turns(&mut wire, Some(Turn::Working), Some(Turn::Working));
+    turns(&mut wire, Some(Turn::Working), Some(Turn::Waiting));
     pumped(&mut app, |a| a.clients[0].view(second).is_some_and(|v| v.turn == Some(Turn::Waiting)));
     assert!(app.take_notices().is_empty());
 }
@@ -2268,13 +2172,7 @@ fn an_agent_still_waiting_as_the_window_connects_again_is_not_told_again() {
     app.state.panes.groups.clear();
     let first = start(&mut app, &mut wire, "claude");
     start(&mut app, &mut wire, "codex");
-    wire.event(Event::Agents {
-        panes: vec![Some(Turn::Waiting), None],
-        changed: Vec::new(),
-        gone: Vec::new(),
-        earlier: 0,
-        zone: 0,
-    });
+    wire.event(turn_of(first, "claude", Some(Turn::Waiting)));
     pumped(&mut app, |a| a.clients[0].view(first).is_some_and(|v| v.turn == Some(Turn::Waiting)));
     assert_eq!(app.take_notices().len(), 1);
     wire.hang_up();
@@ -2590,8 +2488,7 @@ fn closing_a_project_asks_first_in_the_bar() {
     assert!(!app.state.open_projects.contains(&weft()));
 }
 
-/// Two agents in panes: the first's hook says it waits; the second's hook
-/// says it works, and the daemon read it waiting from its screen.
+/// Two agents, each waiting on its person; the second's row says it works.
 fn two_waiting(app: &mut WeftDesktopApp, wire: &mut Wire) -> (u32, u32) {
     app.state.panes.groups.clear();
     let (a, b) = (start(app, wire, "claude"), start(app, wire, "codex"));
@@ -2601,13 +2498,9 @@ fn two_waiting(app: &mut WeftDesktopApp, wire: &mut Wire) -> (u32, u32) {
     read.pane = Some(b);
     // The sample's sessions went: only these two are carried.
     let gone = app.clients[0].sessions.iter().map(Row::key).collect();
-    wire.event(Event::Agents {
-        panes: vec![Some(Turn::Waiting), Some(Turn::Waiting)],
-        changed: vec![hooked, read],
-        gone,
-        earlier: 0,
-        zone: 0,
-    });
+    wire.event(turn_of(a, "claude", Some(Turn::Waiting)));
+    wire.event(turn_of(b, "codex", Some(Turn::Waiting)));
+    wire.event(Event::Agents { changed: vec![hooked, read], gone, earlier: 0, zone: 0 });
     pumped(app, |a| a.clients[0].sessions.len() == 2);
     (a, b)
 }
@@ -2627,8 +2520,9 @@ fn the_bell_names_a_team_agent_whose_app_asks_its_person() {
         "agents": [{"name": "analyst", "panes": [a]}]})];
     let notices = app.notices();
     let team = notices.iter().find(|n| n.place.contains("analyst"));
-    let said = team.map(|n| (n.place.as_str(), n.title.as_str()));
-    assert_eq!(said, Some(("game research · analyst", words::word("notice.waits"))));
+    let said = team.map(|n| (n.place.as_str(), n.title.clone()));
+    let asks = crate::team::capital(words::word("session.hooks"));
+    assert_eq!(said, Some(("game research · analyst", asks)));
 }
 
 #[test]
@@ -2636,7 +2530,7 @@ fn the_bell_lists_each_waiting_agent_until_it_waits_no_more() {
     let (_tmp, mut app, mut wire) = wired_app();
     let (a, b) = two_waiting(&mut app, &mut wire);
     assert_eq!(listed(&app), ["weft · claude", "weft · codex"], "newest first");
-    assert_eq!(app.notices()[0].title, words::word("notice.waits"));
+    assert_eq!(app.notices()[0].title, crate::team::capital(words::word("session.hooks")));
     let count = |app: &WeftDesktopApp| app.render().find_layer("bell count").map(Element::all_text);
     assert_eq!(count(&app).as_deref(), Some("2"));
 
@@ -3219,7 +3113,7 @@ fn a_project_s_menu_only_closes_it() {
 fn a_shown_conversation_reads_what_its_file_added_each_second_one_read_at_a_time() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
-    let pane = talk(&mut app, &mut wire, "claude");
+    let pane = start(&mut app, &mut wire, "claude");
     let key = (weft(), pane);
     let (id, _) = wire.call();
     wire.answer(id, json!({"conversation": {"readable": false, "items": []}}));
@@ -3253,22 +3147,6 @@ fn a_shown_conversation_reads_what_its_file_added_each_second_one_read_at_a_time
     wire.calls();
     app.follow_conversations(later + Duration::from_secs(20));
     assert!(wire.calls().is_empty(), "a conversation not shown is not read");
-}
-
-#[test]
-fn a_terminal_scrolled_back_shows_the_way_to_its_end_and_one_press_goes_there() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    let pane = start(&mut app, &mut wire, "claude");
-    let lines: String = (0..200).map(|n| format!("line {n}\r\n")).collect();
-    app.pane_view_mut(&weft(), pane).unwrap().feed(lines.as_bytes());
-    assert!(app.render().find_layer("scroll to end").is_none(), "at its end, none");
-    app.pane_view_mut(&weft(), pane).unwrap().scroll(10);
-    let button =
-        app.render().find_layer("scroll to end").cloned().expect("scrolled back, the button");
-    assert_eq!(button.action, Some(PaneAct::ToEnd { project: weft(), pane }.into()));
-    app.dispatch(PaneAct::ToEnd { project: weft(), pane });
-    assert_eq!(app.pane_view_mut(&weft(), pane).unwrap().scroll_offset(), 0);
-    assert!(app.render().find_layer("scroll to end").is_none(), "at its end again, none");
 }
 
 /// An item that names a rule of the project shows it under why, before its

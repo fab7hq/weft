@@ -6,7 +6,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{Device, Harness, good};
+use common::{Device, Harness, good, with_agent};
 use serde_json::json;
 use weft_proto::Call;
 
@@ -44,11 +44,12 @@ fn an_update_waiting_is_told_to_devices() {
     let mut h = Harness::with("update", |dir| {
         std::fs::create_dir_all(dir.join("versions/99.0.0")).unwrap();
         std::fs::write(dir.join("versions/99.0.0/weft"), "#!/bin/sh\n").unwrap();
+        with_agent(dir);
     });
     let (mut d, welcome) = h.allowed("d_1");
     assert_eq!(welcome["update"], serde_json::Value::Null, "nothing waits");
     // An agent runs, so the update waits for it.
-    let _shell = h.shell("busy");
+    let _app = h.session("busy");
     let program = h.dir.join("versions/99.0.0/weft").to_string_lossy().into_owned();
     h.app.call(Call::Update { version: "99.0.0".into(), program });
     assert_eq!(d.next_of("update"), json!({"type": "update", "update": {"version": "99.0.0"}}));

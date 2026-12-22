@@ -34,7 +34,7 @@ fn main() {
 /// the tool.
 fn conversation(h: &Harness, session: &str) {
     let c = h.conversation.as_ref().expect("its [conversation]");
-    let file = weftd::conversation::file(c, &h.config_home(), session, None);
+    let file = weftd::conversation::file(c, &h.config_home(), session);
     match weftd::conversation::page(c, file.as_deref(), None) {
         Page { items, .. } => items.iter().for_each(|i| {
             let said = i.text.as_ref().or(i.tool.as_ref());

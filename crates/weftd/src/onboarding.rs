@@ -318,7 +318,8 @@ mod tests {
                 format!(
                     "title = \"{name}\"\nprogram = \"{}\"\nresume = []\n\n[config]\ndefault = \".x\"\n\n\
                      [plugin]\nlist = [\"list\"]\n\n[plugin.listing]\ninstalled = [\"installed\"]\n\
-                     available = []\nname = \"name\"\n",
+                     available = []\nname = \"name\"\n\n[headless]\nspeaks = \"stream-json\"\n\
+                     command = []\n",
                     program.display()
                 ),
             ));
@@ -370,7 +371,8 @@ mod tests {
         let file = format!(
             "title = \"Stub\"\nprogram = \"{}\"\nresume = []\n\n[config]\ndefault = \".stub\"\n\n\
              [plugin]\nlist = [\"list\"]\ninstall = [\"install\"]\n\n\
-             [plugin.listing]\ninstalled = [\"installed\"]\navailable = []\nname = \"name\"\n",
+             [plugin.listing]\ninstalled = [\"installed\"]\navailable = []\nname = \"name\"\n\n\
+             [headless]\nspeaks = \"stream-json\"\ncommand = []\n",
             program.display()
         );
         let (read, unread) = Harnesses::read(vec![("stub".into(), file)]);

@@ -370,9 +370,10 @@ impl Harness {
 
     /// A daemon and weft remote, as [`Harness::start`], with weft remote
     /// reaching the daemon through a socket a test can add events to.
+    /// The agent of [`Harness::session`] is set up in it.
     pub fn proxied(name: &str) -> Self {
         let none = "http://127.0.0.1:9";
-        Self::build(name, |_| {}, "on", (none, none), true)
+        Self::build(name, with_agent, "on", (none, none), true)
     }
 
     fn build(
@@ -559,23 +560,25 @@ impl Device {
 }
 
 /// The agent of [`Harness::session`]: it asks before a prompt that says
-/// `ask`, and answers `hi` to any other.
+/// `ask`, and answers `hi` to any other. Its session is named for the folder
+/// it works in.
 const SCRIPT: &str = r#"#!/bin/sh
+sid=$(basename "$PWD")
 while read -r line; do
   id=$(echo "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
   case "$line" in
     *'"initialize"'*) echo "{\"id\":$id,\"result\":{\"agentCapabilities\":{}}}" ;;
-    *'"session/new"'*) echo "{\"id\":$id,\"result\":{\"sessionId\":\"s1\"}}" ;;
+    *'"session/new"'*) echo "{\"id\":$id,\"result\":{\"sessionId\":\"$sid\"}}" ;;
     *ask*) prompt=$id
-      echo '{"id":"q1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"title":"rm","rawInput":{"command":"rm it"}},"options":[{"optionId":"y","kind":"allow_once"},{"optionId":"n","kind":"reject_once"}]}}' ;;
+      printf '{"id":"q1","method":"session/request_permission","params":{"sessionId":"%s","toolCall":{"title":"rm","rawInput":{"command":"rm it"}},"options":[{"optionId":"y","kind":"allow_once"},{"optionId":"n","kind":"reject_once"}]}}\n' "$sid" ;;
     *'"q1"'*) echo "{\"id\":$prompt,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
     *'"session/prompt"'*) echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
   esac
 done
 "#;
 
-/// The harness file of that agent in this Weft folder, every folder under it
-/// trusted.
+/// The harness file of that agent in this Weft folder, `app`, asking trust
+/// for no folder.
 pub fn with_agent(dir: &Path) {
     let home = dir.join("app-home");
     std::fs::create_dir_all(&home).unwrap();
@@ -591,15 +594,11 @@ pub fn with_agent(dir: &Path) {
     let headless = table["headless"].as_table_mut().unwrap();
     headless.insert("command".into(), vec!["headless".to_string()].into());
     std::fs::write(dir.join("harnesses/app.toml"), toml::to_string(&table).unwrap()).unwrap();
-    let work = dir.join("work");
-    std::fs::create_dir_all(&work).unwrap();
-    let trusted =
-        format!("[folders.\"{}\"]\ntrusted = true\n", work.canonicalize().unwrap().display());
-    std::fs::write(home.join("trusted_folders.toml"), trusted).unwrap();
+    std::fs::write(home.join("config.toml"), "[folder_trust]\nenabled = false\n").unwrap();
 }
 
-/// A client (that) opened a project and started a shell in it: its client, and
-/// the project's folder.
+/// A client that opened a project and started an agent in it: its client,
+/// and the project's folder.
 pub struct Shell {
     pub app: App,
     pub project: PathBuf,
@@ -607,7 +606,7 @@ pub struct Shell {
 
 impl Harness {
     /// A project with an agent in it that has no terminal: a script that
-    /// speaks its app's protocol.
+    /// speaks its app's protocol. The harness was made [`with_agent`].
     pub fn session(&self, name: &str) -> Shell {
         let project = self.dir.join(name);
         std::fs::create_dir_all(&project).unwrap();
@@ -617,38 +616,6 @@ impl Harness {
         let started =
             app.ask(Call::StartSession { harness: "app".into(), session: None, folder: None });
         assert!(started["pane"].is_number(), "{started}");
-        Shell { app, project }
-    }
-
-    /// A project with a shell running in it, as the app starts one.
-    pub fn shell(&self, name: &str) -> Shell {
-        self.shell_of(name, "sh")
-    }
-
-    /// The same, started as this harness.
-    pub fn shell_of(&self, name: &str, harness: &str) -> Shell {
-        let project = self.dir.join(name);
-        std::fs::create_dir_all(&project).unwrap();
-        let mut app = App::connect(&self.socket);
-        let path = project.to_string_lossy().into_owned();
-        // It never reads a pane's bytes: a client that does not read them
-        // would stall the daemon's broadcast.
-        app.call(Call::Open { path, rows: 24, cols: 80, raw: false });
-        // A shell that first writes where it runs, as weftd told it, beside
-        // the project: `<project>.pane` holds its token and the socket.
-        let agent = project.with_extension("sh");
-        std::fs::write(
-            &agent,
-            "#!/bin/sh\nprintf '%s\\n%s\\n' \"$WEFT_PANE_TOKEN\" \"$WEFT_SOCKET\" > \"${0%.sh}.tmp\"\n\
-             mv \"${0%.sh}.tmp\" \"${0%.sh}.pane\"\nexec /bin/sh\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // Through `/bin/sh`: a script just written may still be open in a
-        // process another thread is forking, and executing it then fails.
-        let spec = format!("/bin/sh {}", agent.display());
-        app.call(Call::StartAgent { harness: harness.into(), spec, session: None });
         Shell { app, project }
     }
 }

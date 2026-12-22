@@ -157,7 +157,7 @@ fn an_ended_session_is_read_as_it_was_and_resumed() {
     let resume = sheet(&app).find_layer("btn Resume").unwrap().action.clone().unwrap();
     app.dispatch(resume);
     call_of(&mut wire, |c| {
-        matches!(c, Call::StartAgent { harness, session: Some(s), .. }
+        matches!(c, Call::StartSession { harness, session: Some(s), .. }
             if harness == "claude" && s == "s4")
     });
     let shown = app.render();
@@ -195,13 +195,7 @@ pub(super) fn earlier_page(total: usize, from: usize, q: &str) -> Value {
 #[test]
 fn earlier_sessions_are_read_a_page_at_a_time() {
     let (_tmp, mut app, mut wire) = opened();
-    wire.event(Event::Agents {
-        panes: vec![Some(Turn::Working)],
-        changed: vec![],
-        gone: vec![],
-        earlier: 120,
-        zone: 0,
-    });
+    wire.event(Event::Agents { changed: vec![], gone: vec![], earlier: 120, zone: 0 });
     pumped(&mut app, |a| a.clients[0].earlier == 120);
     let (id, _) = reads(&mut wire, "sessions");
     wire.answer(id, earlier_page(120, 0, ""));

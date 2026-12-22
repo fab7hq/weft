@@ -216,14 +216,7 @@ mod tests {
     use crate::sessions::Row;
 
     fn pane(id: u32, harness: &str) -> PaneInfo {
-        PaneInfo {
-            pane: id,
-            harness: harness.into(),
-            spec: harness.into(),
-            running: true,
-            turbo: false,
-            judge: None,
-        }
+        PaneInfo { pane: id, harness: harness.into(), running: true, turbo: false, judge: None }
     }
 
     fn row(id: &str, harness: &str, state: State, turn: Option<Turn>, last: i64) -> Row {

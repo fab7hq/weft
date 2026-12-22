@@ -1,12 +1,12 @@
 //! An Eval's judges are sessions Weft starts: at most the debate's `judges`
-//! panes at once, in the project's folder, each typed one task's line at a
-//! time and nothing else. A judge whose answer is refused is given the same
-//! task again; one that exits has its task handed to another; a re-read
-//! never goes to a session that read before; no judge shows as
-//! an agent; and nothing is typed into the work's own pane. Stop voids an
-//! Eval and closes its judges.
+//! at once, in the project's folder, each sent one task at a time and
+//! nothing else. A judge whose answer is refused is given the same task
+//! again; one that exits has its task handed to another; a re-read never
+//! goes to a session that read before; no judge shows as an agent; and
+//! nothing is sent to the work's own session. Stop voids an Eval and closes
+//! its judges.
 //!
-//! The test is each judge's model: it reads the line its judge was typed,
+//! The test is each judge's model: it reads the task its judge was sent,
 //! writes the answer and submits it through the crate, as the judge's
 //! `ringframe eval submit` would.
 //!
@@ -18,20 +18,91 @@ mod support;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ringframe::api;
-use serde_json::Value;
-use weft::protocol::{self, Call, Event, Line, Lines, PROTOCOL};
+use serde_json::{Value, json};
+use weft::protocol::{self, Call, Event, Line, Lines, PROTOCOL, SessionVerb};
 use weft::server;
+
+/// A harness's program that speaks ACP: it writes the pane variables weftd
+/// gave it to `pane-<pane>` beside it, where it started to `cwd-<pane>`, and
+/// each prompt to `typed-<pane>`. A turn ends once the test writes
+/// `go-<pane>`; one that is no Eval's task runs a tool meanwhile, which made
+/// what the test wrote.
+const APP: &str = r#"#!/bin/sh
+d=$(cd "$(dirname "$0")" && pwd); me=$WEFT_PANE
+[ "$1" = headless ] || exit 0
+printf 'WEFT_PANE=%s\nWEFT_PANE_TOKEN=%s\nPID=%s\nARGS=%s\n' "$me" "$WEFT_PANE_TOKEN" "$$" "$*" > "$d/pane-$me.tmp"
+mv "$d/pane-$me.tmp" "$d/pane-$me"
+pwd > "$d/cwd-$me"
+main=$$
+while read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/^{[^{]*"id":\([0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"agentCapabilities\":{}}}" ;;
+    *'"method":"session/new"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"s-$me\"}}" ;;
+    *'"method":"session/prompt"'*) printf '%s\n' "$line" >> "$d/typed-$me"
+      tool() { echo "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s-$me\",\"update\":$1}}"; }
+      case "$line" in *'Eval task'*) work= ;; *) work=1
+        tool "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t$id\",\"title\":\"run\",\"rawInput\":{\"command\":\"edit\"}}" ;; esac
+      ( while [ ! -e "$d/go-$me" ]; do kill -0 $main 2> /dev/null || exit; sleep 0.02; done
+        rm -f "$d/go-$me"
+        [ -n "$work" ] && tool "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t$id\",\"status\":\"completed\"}"
+        echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ) & ;;
+    *'"method":"session/cancel"'*) ;;
+    *) [ -n "$id" ] && echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
+  esac
+done
+"#;
+
+/// The harness `sh`: Grok Build's file, run as [`APP`] in `dir`, its home
+/// `home`, which trusts `root`.
+fn harness(dir: &Path, home: &Path, root: &Path) -> weft_core::harness::Harnesses {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("app.sh"), APP).unwrap();
+    let mut table = weft_core::harness::fixture::file("grok");
+    table["program"] = json!("/bin/sh");
+    table["args"] = json!([dir.join("app.sh")]);
+    table["headless"]["command"] = json!(["headless"]);
+    let h = weft_core::harness::Harness::of("sh", &table).unwrap();
+    std::fs::create_dir_all(home).unwrap();
+    // SAFETY: this binary holds exactly one test.
+    unsafe { std::env::set_var(h.config_env.as_ref().unwrap(), home) };
+    let real = root.canonicalize().unwrap();
+    let trusted: String = [root, real.as_path()]
+        .iter()
+        .map(|r| format!("[folders.\"{}\"]\ntrusted = true\n", r.display()))
+        .collect();
+    std::fs::write(home.join("trusted_folders.toml"), trusted).unwrap();
+    weft_core::harness::Harnesses(vec![h])
+}
+
+/// What `name-<pane>` beside the app holds.
+fn beside(dir: &Path, name: &str, pane: u32) -> String {
+    std::fs::read_to_string(dir.join(format!("{name}-{pane}"))).unwrap_or_default()
+}
+
+/// End the turn the app in `pane` is in, once it has taken that.
+fn go(dir: &Path, pane: u32) {
+    let file = dir.join(format!("go-{pane}"));
+    std::fs::write(&file, "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while file.exists() {
+        assert!(Instant::now() < deadline, "pane {pane} never ended its turn");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
 
 struct Client {
     stream: UnixStream,
     lines: Lines<UnixStream>,
     id: u64,
-    /// Every session an `agents` event told of, however it was read.
-    told: BTreeSet<String>,
+    /// Every session an `agents` event told of, by its pane.
+    told: BTreeSet<Option<u32>>,
+    /// Each session's last state, by its pane.
+    states: BTreeMap<u64, Value>,
 }
 
 impl Client {
@@ -45,13 +116,21 @@ impl Client {
             std::thread::sleep(Duration::from_millis(20));
         };
         let lines = Lines::new(stream.try_clone().expect("clone"));
-        Client { stream, lines, id: 0, told: BTreeSet::new() }
+        Client { stream, lines, id: 0, told: BTreeSet::new(), states: BTreeMap::new() }
     }
 
-    /// The sessions an `agents` event tells of, noted.
+    /// What an event tells of the sessions, noted.
     fn note(&mut self, line: &Line) {
-        if let Line::Event(Event::Agents { changed, .. }) = line {
-            self.told.extend(changed.iter().map(|s| s.id.clone()));
+        match line {
+            Line::Event(Event::Agents { changed, .. }) => {
+                self.told.extend(changed.iter().map(|s| s.pane));
+            }
+            Line::Event(Event::Session { state }) => {
+                if let Some(pane) = state["pane"].as_u64() {
+                    self.states.insert(pane, state.clone());
+                }
+            }
+            _ => {}
         }
     }
 
@@ -59,6 +138,21 @@ impl Client {
         self.id += 1;
         self.stream.write_all(&Line::Call { id: self.id, call }.encode()).expect("write");
         self.id
+    }
+
+    /// A call's answer.
+    fn ask(&mut self, call: Call) -> Value {
+        let id = self.call(call);
+        self.stream.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+        loop {
+            let line = self.lines.next().expect("a line").expect("the daemon");
+            self.note(&line);
+            match line {
+                Line::Result { id: got, result } if got == id => return result,
+                Line::Error { id: got, code, .. } if got == id => panic!("refused: {code}"),
+                _ => {}
+            }
+        }
     }
 
     /// Every line that arrives within `within`.
@@ -75,26 +169,20 @@ impl Client {
         got
     }
 
-    /// The first event `pick` takes, within ten seconds.
-    fn wait<T>(&mut self, mut pick: impl FnMut(&Event) -> Option<T>) -> T {
+    /// The panes whose session judges an Eval and still runs.
+    fn judges(&self) -> BTreeSet<u32> {
+        let runs =
+            |s: &Value| s["judge"].is_string() && s["runs"] != "ended" && s["runs"] != "closed";
+        self.states.iter().filter(|(_, s)| runs(s)).map(|(p, _)| *p as u32).collect()
+    }
+
+    /// Hear until `holds`, within ten seconds.
+    fn until(&mut self, what: &str, holds: impl Fn(&Client) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            self.stream.set_read_timeout(Some(Duration::from_millis(100))).expect("timeout");
-            let line = self.lines.next();
-            if let Ok(Some(line)) = &line {
-                self.note(line);
-            }
-            match line {
-                Ok(Some(Line::Event(e))) => {
-                    if let Some(found) = pick(&e) {
-                        return found;
-                    }
-                }
-                Ok(Some(Line::Error { code, message, .. })) => eprintln!("no: {code} {message}"),
-                _ => {}
-            }
+        while !holds(self) {
+            assert!(Instant::now() < deadline, "never {what}");
+            self.pump(Duration::from_millis(50));
         }
-        panic!("nothing arrived");
     }
 
     /// Stop this Eval, and say yes to its dialog: its title.
@@ -106,12 +194,65 @@ impl Client {
             eval: Some(eval.into()),
             draft: None,
         });
-        let (pending, what) = self.wait(|e| match e {
-            Event::Pending { id, what, .. } => Some((id.clone(), what.clone())),
-            _ => None,
-        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (pending, what) = 'asked: loop {
+            assert!(Instant::now() < deadline, "no dialog");
+            for line in self.pump(Duration::from_millis(50)) {
+                if let Line::Event(Event::Pending { id, what, .. }) = line {
+                    break 'asked (id, what);
+                }
+            }
+        };
         self.call(Call::Resolve { pending, yes: true });
         what
+    }
+}
+
+/// The work's own session in `pane` is asked for the uptime export and
+/// writes `files`: its work, as an Eval names it.
+fn works(
+    c: &mut Client,
+    (dir, home, root): (&Path, &Path, &Path),
+    pane: u32,
+    files: &[(&str, String)],
+) -> String {
+    let words = "Add the uptime export to src/uptime.js with a test.";
+    let kept = home.join(format!("sessions/p/s-{pane}"));
+    std::fs::create_dir_all(&kept).unwrap();
+    let said = json!({"timestamp": "2026-01-01T00:00:00Z", "params": {"update":
+        {"sessionUpdate": "user_message_chunk", "content": {"text": words}}}});
+    let mut transcript =
+        std::fs::OpenOptions::new().create(true).append(true).open(kept.join("updates.jsonl"));
+    writeln!(transcript.as_mut().unwrap(), "{said}").unwrap();
+    let asked = beside(dir, "typed", pane).lines().count();
+    c.call(Call::Session { pane, verb: SessionVerb::Prompt { text: words.into() } });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while beside(dir, "typed", pane).lines().count() == asked {
+        assert!(Instant::now() < deadline, "the work was never sent");
+        c.pump(Duration::from_millis(50));
+    }
+    for (path, text) in files {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    go(dir, pane);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let read = c.ask(Call::Read {
+            what: "review".into(),
+            unit: String::new(),
+            pane: Some(pane),
+            before: None,
+            after: None,
+            q: None,
+        });
+        let done = c.states.get(&u64::from(pane)).is_some_and(|s| s["turn"] == false);
+        if done && read["review"]["files"].as_array().is_some_and(|f| !f.is_empty()) {
+            return format!("session:{}", read["unit"].as_str().expect("its unit"));
+        }
+        assert!(Instant::now() < deadline, "the work was never done: {read}");
+        c.pump(Duration::from_millis(50));
     }
 }
 
@@ -125,12 +266,10 @@ fn events(root: &Path, kind: &str) -> Vec<Value> {
         .collect()
 }
 
-/// One judge pane, as the test has played it.
-#[derive(Default)]
-struct Judge {
-    ready: bool,
-    /// The lines it was typed and the test has answered, in order.
-    tasks: Vec<String>,
+/// The tasks sent to the judge in `pane`, and where each answer goes.
+fn tasks(dir: &Path, pane: u32) -> Vec<(String, PathBuf)> {
+    let typed = beside(dir, "typed", pane);
+    support::task_lines(&typed).into_iter().map(|(task, _, out)| (task, out)).collect()
 }
 
 /// A file of about `kb` kilobytes of distinct lines.
@@ -153,7 +292,8 @@ fn the_judges_of_an_eval_are_sessions_weft_starts() {
 
     let socket = protocol::private_socket("weft-judges");
     let dir = support::agents_dir(&socket);
-    let harnesses = support::stub_harness(&dir, "sh");
+    let app_home = tmp.join("app-home");
+    let harnesses = harness(&dir, &app_home, &root);
     let config = socket.with_file_name("config.toml");
     std::fs::write(&config, "[eval.debate]\njudges = 2\n").expect("config");
     let listening = socket.clone();
@@ -161,175 +301,59 @@ fn the_judges_of_an_eval_are_sessions_weft_starts() {
         let _ = server::Session::serve_with(&listening, &config, Some(harnesses));
     });
     let mut c = Client::connect(&socket);
-    c.call(Call::Hello { client: "test".into(), protocol: PROTOCOL });
-    let open = c.call(Call::Open {
-        rows: 24,
-        cols: 80,
-        path: root.to_string_lossy().into_owned(),
-        raw: true,
-    });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    'opened: while Instant::now() < deadline {
-        for line in c.pump(Duration::from_millis(100)) {
-            if matches!(line, Line::Result { id, .. } if id == open) {
-                break 'opened;
-            }
-        }
-    }
+    c.ask(Call::Hello { client: "test".into(), protocol: PROTOCOL });
+    let path = root.to_string_lossy().into_owned();
+    c.ask(Call::Open { rows: 24, cols: 80, path: path.clone(), raw: true });
 
-    // The work's own agent, ready, which nothing must be typed into.
-    let agents = tmp.join("work-agent");
-    let work_agent = support::agent(&agents);
-    c.call(Call::StartAgent { harness: "sh".into(), spec: work_agent, session: None });
-    let work = c.wait(|e| match e {
-        Event::Added { pane, .. } => Some(*pane),
-        _ => None,
+    // The work's own session, which nothing of the Eval's must be sent to.
+    let start = Call::StartSession { harness: "sh".into(), session: None, folder: None };
+    let work = c.ask(start)["pane"].as_u64().unwrap() as u32;
+    c.until("the work's session is ready", |c| {
+        c.states
+            .get(&u64::from(work))
+            .is_some_and(|s| s["runs"] == "headless" && s["turn"] == false)
     });
-    let did = |files: &[(&str, String)]| {
-        let words = "Add the uptime export to src/uptime.js with a test.";
-        let did = support::Work { words, files };
-        support::works(&socket, &agents, &root, ("sh", work, "work-1"), did)
-    };
-    let unit = did(&files);
+    let at = (dir.as_path(), app_home.as_path(), root.as_path());
+    let unit = works(&mut c, at, work, &files);
     c.call(support::eval_open(&unit, "r1"));
-
-    // The first judge runs its harness's own command, with its launch words.
-    let (first, spec) = c.wait(|e| match e {
-        Event::Added { pane, spec, .. } if *pane != work => Some((*pane, spec.clone())),
-        _ => None,
-    });
-    let own = format!("/bin/sh {}", dir.join("judge.sh").display());
-    assert!(spec.starts_with(&own), "its harness's own command: {spec}");
-    // While it starts, and before it says it is ready, Weft goes on: another
-    // window is answered, and the work's own output keeps arriving.
+    c.until("a judge starts", |c| !c.judges().is_empty());
+    // While it starts, Weft goes on: another window is answered.
     let began = Instant::now();
     let mut other = Client::connect(&socket);
-    let hello = other.call(Call::Hello { client: "other".into(), protocol: PROTOCOL });
-    let answered = other
-        .pump(Duration::from_secs(2))
-        .iter()
-        .any(|l| matches!(l, Line::Result { id, .. } if *id == hello));
-    assert!(answered && began.elapsed() < Duration::from_secs(3), "another window waited");
-    let opened = other.call(Call::Open {
-        rows: 24,
-        cols: 80,
-        path: root.to_string_lossy().into_owned(),
-        raw: false,
-    });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    'other: while Instant::now() < deadline {
-        for line in other.pump(Duration::from_millis(100)) {
-            if matches!(line, Line::Result { id, .. } if id == opened) {
-                break 'other;
-            }
-        }
-    }
-    let mut watched = false;
-    c.call(Call::Input { pane: work, bytes: b"still-moving\n".to_vec() });
-    let moved = c.pump(Duration::from_secs(1)).iter().any(|l| {
-        matches!(l, Line::Event(Event::Output { pane, bytes, .. })
-            if *pane == work && String::from_utf8_lossy(bytes).contains("still-moving"))
-    });
-    assert!(moved, "the work's output stopped arriving");
+    other.ask(Call::Hello { client: "other".into(), protocol: PROTOCOL });
+    assert!(began.elapsed() < Duration::from_secs(3), "another window waited");
+    other.ask(Call::Open { rows: 24, cols: 80, path, raw: false });
 
     let ws = api::workspace(&root).expect("the workspace");
-    let mut judges: BTreeMap<u32, Judge> = BTreeMap::new();
-    let mut alive: BTreeSet<u32> = BTreeSet::from([first]);
+    let mut answered: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    let (mut judged, mut named) = (BTreeSet::new(), BTreeSet::new());
     let (mut most, mut refused, mut exited) = (0, None::<String>, None::<String>);
     let deadline = Instant::now() + Duration::from_secs(120);
     let eval = loop {
         if Instant::now() >= deadline {
-            for (pane, j) in &judges {
-                let typed =
-                    std::fs::read_to_string(dir.join(format!("typed-{pane}"))).unwrap_or_default();
-                eprintln!(
-                    "pane {pane} alive {} tasks {:?} typed {} lines",
-                    alive.contains(pane),
-                    j.tasks,
-                    support::task_lines(&typed).len()
-                );
+            for (pane, tasks) in &answered {
+                eprintln!("pane {pane} tasks {tasks:?}");
             }
             for e in events(&root, "eval.task") {
                 eprintln!("{} {}", e["data"]["task_id"], e["data"]["outcome"]);
             }
             panic!("the Eval did not settle");
         }
-        for line in c.pump(Duration::from_millis(100)) {
-            match line {
-                Line::Event(Event::Added { pane, .. }) if pane != work => {
-                    alive.insert(pane);
-                }
-                Line::Event(Event::Panes { panes }) => {
-                    alive = panes.iter().map(|p| p.pane).filter(|p| *p != work).collect();
-                }
-                _ => {}
-            }
-        }
+        c.pump(Duration::from_millis(100));
+        let alive = c.judges();
         most = most.max(alive.len());
+        judged.extend(&alive);
+        named.extend(alive.iter().map(|p| c.states[&u64::from(*p)]["judge"].to_string()));
         for &pane in &alive {
-            let j = judges.entry(pane).or_default();
-            if !j.ready {
-                if dir.join(format!("pane-{pane}")).exists() {
-                    support::pane_says(
-                        &socket,
-                        &dir,
-                        &root,
-                        "sh",
-                        pane,
-                        &format!("j-{pane}"),
-                        "ready",
-                    );
-                    j.ready = true;
-                }
-                continue;
-            }
-            let typed =
-                std::fs::read_to_string(dir.join(format!("typed-{pane}"))).unwrap_or_default();
-            for (task, _, out) in support::task_lines(&typed).into_iter().skip(j.tasks.len()) {
+            let j = answered.entry(pane).or_default();
+            for (task, out) in tasks(&dir, pane).into_iter().skip(j.len()) {
                 if support::is_reread(&task) {
                     assert!(
-                        !j.tasks.iter().any(|t| support::kind_of(t) == "read"),
-                        "the re-read {task} went to pane {pane}, which read before: {:?}",
-                        j.tasks
+                        !j.iter().any(|t| support::kind_of(t) == "read"),
+                        "the re-read {task} went to pane {pane}, which read before: {j:?}"
                     );
                 }
-                // A judge's pane can be opened and watched: another window
-                // reads its screen while it works.
-                if !watched {
-                    let read = other.call(Call::Read {
-                        what: "history".into(),
-                        unit: String::new(),
-                        pane: Some(pane),
-                        lines: Some(50),
-                        before: None,
-                        after: None,
-                        q: None,
-                    });
-                    let screen =
-                        other.pump(Duration::from_millis(500)).into_iter().find_map(|l| match l {
-                            Line::Result { id, result } if id == read => {
-                                result["text"].as_str().map(str::to_string)
-                            }
-                            _ => None,
-                        });
-                    let screen = screen.expect("the judge's screen");
-                    assert!(screen.contains(&format!("Eval task {task}")), "{screen}");
-                    eprintln!("watched judge pane {pane}: its screen shows \"Eval task {task}\"");
-                    watched = true;
-                }
-                j.tasks.push(task.clone());
-                let says = |state: &str| {
-                    support::pane_says(
-                        &socket,
-                        &dir,
-                        &root,
-                        "sh",
-                        pane,
-                        &format!("j-{pane}"),
-                        state,
-                    )
-                };
-                let kind = support::kind_of(&task);
+                j.push(task.clone());
                 let reading = task.ends_with("~rd1");
                 // The reading's first answer is refused; its judge is given
                 // the task again.
@@ -338,26 +362,25 @@ fn the_judges_of_an_eval_are_sessions_weft_starts() {
                     let said = api::eval_submit(&ws, &task, &out).expect("submitted");
                     assert_eq!(said.outcome, api::Outcome::Refused);
                     refused = Some(task.clone());
-                    says("turn_ended");
+                    go(&dir, pane);
                     continue;
                 }
                 // The first re-read's judge exits mid-task.
                 if support::is_reread(&task) && exited.is_none() {
-                    let env = support::pane_env(&dir, pane);
-                    let pid = env.iter().find(|(k, _)| k == "PID").expect("a pid").1.clone();
-                    std::process::Command::new("kill").arg(&pid).status().unwrap();
+                    let env = beside(&dir, "pane", pane);
+                    let pid = env.lines().find_map(|l| l.strip_prefix("PID=")).expect("a pid");
+                    std::process::Command::new("kill").arg(pid).status().unwrap();
                     exited = Some(task.clone());
                     continue;
                 }
                 let file = out.to_string_lossy().replace("/out/", "/tasks/");
                 let file: Value =
                     serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+                let kind = support::kind_of(&task);
                 std::fs::write(&out, support::answer(kind, &file).to_string()).unwrap();
                 let said = api::eval_submit(&ws, &task, &out).expect("submitted");
                 assert_eq!(said.outcome, api::Outcome::Accepted, "{task}: {:?}", said.errors);
-                // Only the turn's end: each signal is a connection of its own,
-                // and two sent at once can arrive in either order.
-                says("turn_ended");
+                go(&dir, pane);
             }
         }
         if let Some(done) = events(&root, "eval.completed").first() {
@@ -365,73 +388,43 @@ fn the_judges_of_an_eval_are_sessions_weft_starts() {
         }
     };
 
-    assert!(watched, "a judge's pane was watched");
     assert_eq!(most, 2, "two judges at once, and no more");
     let refused = refused.expect("an answer was refused");
-    let again = judges.values().find(|j| j.tasks.iter().filter(|t| **t == refused).count() == 2);
+    let again = answered.values().find(|j| j.iter().filter(|t| **t == refused).count() == 2);
     assert!(again.is_some(), "the refused task went to its judge again");
     let exited = exited.expect("a judge exited");
-    let held = judges.values().filter(|j| j.tasks.contains(&exited)).count();
+    let held = answered.values().filter(|j| j.contains(&exited)).count();
     assert_eq!(held, 2, "the task of the judge that exited went to another");
-    let rereads = judges.values().flat_map(|j| &j.tasks).filter(|t| support::is_reread(t)).count();
+    let rereads = answered.values().flatten().filter(|t| support::is_reread(t)).count();
     assert!(rereads > 0, "a second reading ran");
+    assert_eq!(named, BTreeSet::from([json!(eval).to_string()]), "each judge names its Eval");
 
-    // No judge is an agent; the work's own agent is.
-    // Every session the agents were ever told of.
-    let told = &c.told;
-    assert!(told.contains("work-1"), "{told:?}");
-    assert!(!told.iter().any(|s| s.starts_with("j-")), "{told:?}");
+    // No judge is an agent; the work's own session is.
+    assert!(c.told.contains(&Some(work)), "{:?}", c.told);
+    assert!(c.told.iter().flatten().all(|p| !judged.contains(p)), "{:?}", c.told);
     let kept: Value = serde_json::from_str(
         &std::fs::read_to_string(root.join(".fab7/weft/judges.json")).expect("judges.json"),
     )
     .unwrap();
     assert!(kept["sessions"].as_array().is_some_and(|s| s.len() >= 3), "{kept}");
 
-    // The Eval settled: every judge's pane closes.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !alive.is_empty() {
-        assert!(Instant::now() < deadline, "judges left open: {alive:?}");
-        for line in c.pump(Duration::from_millis(100)) {
-            if let Line::Event(Event::Panes { panes }) = line {
-                alive = panes.iter().map(|p| p.pane).filter(|p| *p != work).collect();
-            }
-        }
-    }
+    // The Eval settled: every judge closes.
+    c.until("every judge closes", |c| c.judges().is_empty());
 
-    // Each judge started in the project's folder, on the stub harness with
-    // its launch words, and nothing was typed into the work's pane.
-    let args = support::pane_env(&dir, *judges.keys().next().unwrap());
-    let args = args.iter().find(|(k, _)| k == "ARGS").map(|(_, v)| v.clone()).unwrap_or_default();
-    assert!(!args.contains("/rf:"), "{args}");
-    let history = c.call(Call::Read {
-        what: "history".into(),
-        unit: String::new(),
-        pane: Some(work),
-        lines: Some(200),
-        before: None,
-        after: None,
-        q: None,
-    });
-    let text = c
-        .pump(Duration::from_millis(500))
-        .into_iter()
-        .find_map(|l| match l {
-            Line::Result { id, result } if id == history => {
-                result["text"].as_str().map(str::to_string)
-            }
-            _ => None,
-        })
-        .expect("the work pane's history");
-    assert!(!text.contains("Eval task") && !text.contains("/rf:eval"), "{text}");
-    let _ = eval;
+    // Each judge started in the project's folder, and nothing of the Eval
+    // was sent to the work's own session.
+    let real = root.canonicalize().unwrap();
+    for pane in &judged {
+        assert_eq!(Path::new(beside(&dir, "cwd", *pane).trim()), real, "pane {pane}");
+    }
+    let sent = beside(&dir, "typed", work);
+    assert!(!sent.contains("Eval task") && !sent.contains("/rf:eval"), "{sent}");
 
     // Stop: more work, a second Eval, and Stop while its first judge works.
-    let unit = did(&[("src/uptime.js", big("later", 4))]);
+    let unit = works(&mut c, at, work, &[("src/uptime.js", big("later", 4))]);
     c.call(support::eval_open(&unit, "r2"));
-    let judge = c.wait(|e| match e {
-        Event::Added { pane, .. } if *pane != work => Some(*pane),
-        _ => None,
-    });
+    c.until("a judge of the second Eval starts", |c| !c.judges().is_empty());
+    let judge = *c.judges().iter().next().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let second = loop {
         let opened = events(&root, "eval.opened");
@@ -442,16 +435,9 @@ fn the_judges_of_an_eval_are_sessions_weft_starts() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert_eq!(c.stop(&second), "Stop this Eval?");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut open = true;
-    while events(&root, "eval.voided").is_empty() || open {
-        assert!(Instant::now() < deadline, "the Eval was not stopped");
-        for line in c.pump(Duration::from_millis(100)) {
-            if let Line::Event(Event::Panes { panes }) = line {
-                open = panes.iter().any(|p| p.pane == judge);
-            }
-        }
-    }
+    c.until("the Eval is stopped and its judge closed", |c| {
+        !events(&root, "eval.voided").is_empty() && !c.judges().contains(&judge)
+    });
     assert_eq!(events(&root, "eval.voided")[0]["id"], second.as_str());
 
     c.call(Call::Shutdown);

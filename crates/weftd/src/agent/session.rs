@@ -47,8 +47,7 @@ impl Session {
         mark: &str,
         kept: &Path,
     ) -> std::io::Result<(Session, Receiver<Event>)> {
-        let none = || std::io::Error::other(format!("{} runs no session by itself", h.title));
-        let how = h.headless.as_ref().ok_or_else(none)?;
+        let how = &h.headless;
         let mut command = Command::new(&h.program);
         command
             .args(&h.args)
@@ -168,7 +167,7 @@ impl Drop for Session {
 /// The model the person's settings name, where the harness does not start on
 /// it by itself.
 pub(super) fn own_model(h: &Harness) -> Option<String> {
-    let named = h.headless.as_ref()?.own_model.as_ref()?;
+    let named = h.headless.own_model.as_ref()?;
     let settings = crate::trust::table(&h.config_home().join(&named.file));
     settings[&named.key].as_str().map(str::to_string)
 }

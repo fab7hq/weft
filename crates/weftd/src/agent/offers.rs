@@ -20,7 +20,7 @@ const WITHIN: Duration = Duration::from_secs(60);
 /// `folder` is Weft's own and empty; `mark` and `kept` are as for any session.
 /// None when it cannot tell, as while the person is signed out.
 pub fn offers(h: &Harness, folder: &Path, mark: &str, kept: &Path) -> Option<Offers> {
-    if let Some(Lists::Printed { command, efforts }) = &h.headless.as_ref()?.lists {
+    if let Some(Lists::Printed { command, efforts }) = &h.headless.lists {
         return printed(&prints(h, command, folder)?, own_model(h).as_deref(), efforts);
     }
     let start = Start {

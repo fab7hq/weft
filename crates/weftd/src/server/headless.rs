@@ -101,40 +101,26 @@ pub(super) struct Seat {
 }
 
 impl Project {
-    /// Whether this harness runs a session with no terminal.
-    pub(super) fn headless(&self, harness: &str) -> bool {
-        self.harnesses.find(harness).is_some_and(|h| h.headless.is_some())
-    }
-
-    /// What holds a session here, in a pane or with no terminal, and whether
-    /// it reads an Eval.
+    /// What holds a session here, and whether it reads an Eval.
     pub(super) fn held(&self) -> impl Iterator<Item = (Started, bool)> {
-        let panes = self.panes.iter().map(|s| (s.map.clone(), s.judge.is_some()));
-        panes.chain(self.agents.iter().map(|a| (a.listed(), a.judge.is_some())))
+        self.agents.iter().map(|a| (a.listed(), a.judge.is_some()))
     }
 
     pub(super) fn seat(&self, pane: u32) -> Option<Seat> {
-        if let Some(a) = self.agents.iter().find(|a| a.pane == pane) {
-            let session = a.session.clone().filter(|_| a.begun);
-            return Some(Seat { harness: a.harness.clone(), session, running: a.here() });
-        }
-        let map = &self.panes.iter().find(|s| s.map.pane == pane)?.map;
-        let session = map.session.as_ref().map(|b| b.session.clone());
-        Some(Seat { harness: map.harness.clone(), session, running: map.running })
+        let a = self.agents.iter().find(|a| a.pane == pane)?;
+        let session = a.session.clone().filter(|_| a.begun);
+        Some(Seat { harness: a.harness.clone(), session, running: a.here() })
     }
 
     /// Whether what runs in this pane reads an Eval: it is no agent of the
     /// person's, and what it does is no one's work.
     pub(super) fn judges(&self, pane: u32) -> bool {
         self.agents.iter().any(|a| a.pane == pane && a.judge.is_some())
-            || self.panes.iter().any(|s| s.map.pane == pane && s.judge.is_some())
     }
 
     /// Whether this pane's token is this one.
     pub(super) fn vouches(&self, pane: u32, token: &str) -> bool {
-        !token.is_empty()
-            && (self.agents.iter().any(|a| a.is(pane, token))
-                || self.panes.iter().any(|s| s.map.pane == pane && s.token == token))
+        !token.is_empty() && self.agents.iter().any(|a| a.is(pane, token))
     }
 }
 
@@ -184,7 +170,7 @@ impl Agent {
         session: Option<String>,
         inboxes: &Path,
     ) -> Option<Self> {
-        let how = harness.headless.clone()?;
+        let how = harness.headless.clone();
         Some(Agent {
             pane,
             harness: harness.name.clone(),
@@ -277,7 +263,7 @@ impl Agent {
         let session = self.session.clone();
         Started {
             running: self.here(),
-            ..Started::new(self.pane, &self.harness, "", self.since, session)
+            ..Started::new(self.pane, &self.harness, self.since, session)
         }
     }
 
@@ -681,7 +667,7 @@ impl Session {
         let root = self.projects[at].root.clone();
         let pane = self.agent_start(at, harness, None, &root, (picks, Some(eval_id))).ok()?;
         if !self.projects[at].seat(pane)?.running {
-            self.close(at, pane);
+            self.close_agent(at, pane);
             return None;
         }
         Some(pane)
@@ -699,20 +685,13 @@ impl Session {
     ) -> Result<u32, Answer> {
         let inboxes = Self::inboxes(&self.config);
         let project = &mut self.projects[at];
-        let Some(h) = project.harnesses.find(harness).filter(|h| h.headless.is_some()) else {
-            return Err(Answer::No("no_headless", format!("{harness} runs no session by itself")));
+        let Some(h) = project.harnesses.find(harness) else {
+            return Err(Answer::No("unknown_harness", format!("no harness {harness} here")));
         };
         let h = h.clone();
         if let Some(id) = &session {
             if !weft_core::sessions::is_id(id) {
                 return Err(no("no_session", "that is no session's id"));
-            }
-            let in_a_pane = project.panes.iter_mut().any(|s| {
-                let held = s.map.session.as_ref().is_some_and(|b| b.session == *id);
-                held && s.map.harness == harness && s.pane.running()
-            });
-            if in_a_pane {
-                return Err(no("in_use", "that session runs in a pane"));
             }
             let holds = |a: &&Agent| a.harness == harness && a.session.as_ref() == Some(id);
             if let Some(pane) = project.agents.iter().find(holds).map(|a| a.pane) {
@@ -896,7 +875,8 @@ impl Session {
     }
 
     /// It is gone from the project, unless its inbox holds something for the
-    /// person yet.
+    /// person yet; and the project with it when no window has it open and
+    /// nothing else runs: a window may leave before its agent's end is done.
     fn agent_closed(&mut self, at: usize, pane: u32) {
         let Some(a) = self.agent(at, pane) else { return };
         a.runs = Runs::Ended;
@@ -910,6 +890,7 @@ impl Session {
         let state = json!(closed);
         self.clients.broadcast(at, &Out::Session { state });
         self.tell_agents(at);
+        self.close_if_idle(at);
     }
 
     fn open_terminal(&mut self, at: usize, pane: u32, size: (u16, u16), light: bool) {
@@ -1680,9 +1661,9 @@ echo "headless ends" >> log
     #[test]
     fn a_session_that_starts_brings_its_apps_kept_models_up_to_date() {
         let mut b = Bench::made(true, |h| {
-            let mut how = Harness::of("grok", &file("grok")).unwrap().headless.unwrap();
+            let mut how = Harness::of("grok", &file("grok")).unwrap().headless;
             how.command = vec!["headless".into()];
-            h.headless = Some(how);
+            h.headless = how;
         });
         let on = json!({"currentModelId": "new", "availableModels": [{"modelId": "new",
             "name": "New", "_meta": {"reasoningEffort": "low",
@@ -1792,10 +1773,10 @@ echo "headless ends" >> log
                 [("permission", vec![false, true, false]), ("question", vec![true])]
             {
                 let mut b = Bench::made(true, |h| {
-                    let mut how = Harness::of(harness, &file(harness)).unwrap().headless.unwrap();
+                    let mut how = Harness::of(harness, &file(harness)).unwrap().headless;
                     how.command = vec!["headless".into()];
                     how.own_model = None;
-                    h.headless = Some(how);
+                    h.headless = how;
                 });
                 let prompts = recorded(b.dir.path(), harness, op);
                 b.start(None);
@@ -1935,6 +1916,44 @@ echo "headless ends" >> log
         assert_eq!((&listed["pane"], &listed["state"]), (&json!(pane), &json!("ended")));
     }
 
+    /// An `agents` event carries only what moved: the agent's own row, never
+    /// the session beside it; a client applying them holds what opening again
+    /// answers.
+    #[test]
+    fn an_agents_event_carries_only_the_rows_that_changed() {
+        use std::io::Write as _;
+        use weft_core::sessions::Row;
+        let mut b = Bench::new(true);
+        let beside = Sent {
+            harness: "app".into(),
+            session: "beside".into(),
+            workspace: Some(b.root.display().to_string()),
+            state: Some("turn_ended".into()),
+            ..Default::default()
+        };
+        let mut to = UnixStream::connect(b.dir.path().join("s")).unwrap();
+        to.write_all(&Line::Event(Out::Signal(Box::new(beside))).encode()).unwrap();
+        b.start(None);
+        b.until("headless", Some(false));
+        let rows_of = |opened: &Value| -> Vec<Row> {
+            serde_json::from_value(opened["agents"]["sessions"].clone()).unwrap()
+        };
+        let mut rows = rows_of(&b.open());
+        assert!(rows.iter().any(|r| r.id == "beside"), "{rows:?}");
+        let session = b.state["session"].as_str().unwrap().to_string();
+        b.hook(&session, "working");
+        let (changed, gone) = loop {
+            if let Line::Event(Out::Agents { changed, gone, .. }) = b.next() {
+                break (changed, gone);
+            }
+        };
+        let ids: Vec<_> = changed.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, [session.as_str()], "only the row that moved");
+        weft_core::sessions::apply(&mut rows, &changed, &gone);
+        let keys = |rows: &[Row]| rows.iter().map(Row::key).collect::<Vec<_>>();
+        assert_eq!(keys(&rows), keys(&rows_of(&b.open())));
+    }
+
     /// Nothing runs while its app would ask about the folder, and the person may leave it there.
     #[test]
     fn an_agent_whose_folder_is_not_trusted_can_be_ended_and_closed() {
@@ -2055,8 +2074,8 @@ echo "headless ends" >> log
 
         fn review(&mut self) -> Value {
             let (what, unit) = ("review".into(), String::new());
-            let (lines, before, after, q) = (None, None, None, None);
-            self.call(Call::Read { what, unit, pane: Some(0), lines, before, after, q }).unwrap()
+            let (before, after, q) = (None, None, None);
+            self.call(Call::Read { what, unit, pane: Some(0), before, after, q }).unwrap()
         }
 
         fn eval(&mut self, unit: &str, request: &str) -> Result<String, String> {
@@ -2068,8 +2087,8 @@ echo "headless ends" >> log
 
         fn read(&mut self, what: &str, unit: &str) -> Result<Value, String> {
             let (what, unit) = (what.into(), unit.into());
-            let (pane, lines, before, after, q) = (None, None, None, None, None);
-            self.call(Call::Read { what, unit, pane, lines, before, after, q })
+            let (pane, before, after, q) = (None, None, None, None);
+            self.call(Call::Read { what, unit, pane, before, after, q })
         }
 
         fn on_eval(&mut self, act: &str, eval: &str) -> Result<Value, String> {
@@ -2106,6 +2125,25 @@ echo "headless ends" >> log
             }
             self.review()
         }
+    }
+
+    #[test]
+    fn an_evals_readers_start_on_the_model_and_effort_it_was_opened_with() {
+        crate::ringframe::tests::fixture_home();
+        let mut b = Bench::new(true);
+        b.git();
+        let unit = b.asked_and_made();
+        let (unit, request) = (unit, "q1".into());
+        let (harness, model, effort) = (None, Some("small".into()), Some("high".into()));
+        b.call(Call::EvalOpen { unit, request, harness, model, effort }).unwrap();
+        let picked = || b.log().into_iter().filter(|l| l.starts_with("picked")).collect::<Vec<_>>();
+        let until = Instant::now() + Duration::from_secs(20);
+        while picked().len() < 2 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let said = picked();
+        assert!(said.iter().any(|l| l.contains("\"small\"")), "{said:?}");
+        assert!(said.iter().any(|l| l.contains("\"high\"")), "{said:?}");
     }
 
     #[test]
@@ -2317,7 +2355,6 @@ echo "headless ends" >> log
             unit: String::new(),
             before,
             after: None,
-            lines: None,
             q: None,
         };
         let shown = b.call(call(None)).unwrap();

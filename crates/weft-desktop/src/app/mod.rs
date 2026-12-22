@@ -797,13 +797,6 @@ impl WeftDesktopApp {
         for (root, a) in answers {
             self.take_answer(&root, a);
         }
-        // A message's refusal, with no dialog to say it, is said in the bar.
-        let refused: Vec<String> =
-            self.clients.iter_mut().filter_map(|c| c.typing_refused.take()).collect();
-        for why in refused {
-            self.fail(why);
-            changed = true;
-        }
         // A job of a work that failed, which no wait here shows: said there too.
         let failed: Vec<String> = self
             .clients
@@ -849,7 +842,6 @@ impl WeftDesktopApp {
             || self.updating().is_some()
             || self.clients.iter().chain(&self.own_link).any(ProjectClient::jobs_run)
             || !self.running_since.is_empty()
-            || self.clients.iter().any(|c| !c.opening.is_empty())
             || self.remote_asked.is_some();
         if !working {
             self.ticked_at = None;

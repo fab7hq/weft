@@ -12,7 +12,7 @@ use super::WeftDesktopApp;
 use crate::action::{Focus, FootMenu, SessionAct, SheetAct};
 use crate::daemon::Then;
 use crate::gpui::Element;
-use crate::panes_view::{file_list, render_message_row};
+use crate::panes_view::file_list;
 use crate::request::{Answering, Need};
 use crate::session_view::{Foot, render_foot};
 use crate::text_field::TextField;
@@ -93,11 +93,7 @@ impl WeftDesktopApp {
         let typing = self.focus == Focus::Message;
         let coach = self.coach_shown();
         let files = self.file_matches().map(|(found, chosen)| file_list(&found, chosen));
-        let Some(session) = &view.session else {
-            let row =
-                || render_message_row(&c.name, &view.harness, self.message_text(), typing, files);
-            return view.running.then(row);
-        };
+        let session = view.session.as_ref()?;
         render_foot(Foot {
             project: &c.root,
             name: &c.name,

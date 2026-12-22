@@ -208,18 +208,12 @@ impl Remote {
 
     // --- an agent ------------------------------------------------------------
 
-    /// A message: put to an agent with no terminal as its prompt. Another's,
-    /// the daemon pastes and presses Enter once the agent has taken it, as it
-    /// does for the machine's own message field.
+    /// A message: put to an agent as its prompt.
     fn text(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
         let (at, pane) = self.agent(m)?;
         let text = m["text"].as_str().filter(|t| !t.is_empty());
         let text = text.ok_or(("bad_request", "no text".to_string()))?.to_string();
-        let headless = self.projects[at].as_ref().is_some_and(|o| o.agents.headless(pane));
-        let call = match headless {
-            true => Call::Session { pane, verb: SessionVerb::Prompt { text } },
-            false => Call::Say { pane, text },
-        };
+        let call = Call::Session { pane, verb: SessionVerb::Prompt { text } };
         self.ask(at, call, conn, req, Carries::Nothing)
     }
 
@@ -309,7 +303,7 @@ impl Remote {
         if !crate::daemon::persons_verb(&verb) {
             return Err(("not_allowed", format!("{kind} is a lead's verb, never a device's")));
         }
-        let call = Call::Weave { pane: None, token: None, session: None, verb };
+        let call = Call::Weave { pane: None, token: None, verb };
         self.ask(at, call, conn, req, Carries::Answer)
     }
 
@@ -385,7 +379,6 @@ impl Remote {
                 what: "rules".into(),
                 unit: String::new(),
                 pane: None,
-                lines: None,
                 before: None,
                 after: None,
                 q: None,
@@ -452,8 +445,7 @@ impl Remote {
         self.ask(at, call, conn, req, Carries::Agent)
     }
 
-    /// Yes or no. A yes is typed whatever the agent's state: the machine
-    /// waits a little for one not ready, then types anyway.
+    /// Yes or no, to what waits on the person.
     fn resolve(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
         let id = m["pending"].as_str().ok_or(("bad_request", "no pending".to_string()))?;
         let yes = m["yes"].as_bool().ok_or(("bad_request", "yes or no".to_string()))?;
@@ -490,7 +482,6 @@ impl Remote {
                 what: "conversation".into(),
                 unit,
                 pane,
-                lines: None,
                 before,
                 after: None,
                 q: None,
@@ -508,7 +499,6 @@ impl Remote {
                 what: "sessions".into(),
                 unit: String::new(),
                 pane: None,
-                lines: None,
                 before: None,
                 after: after.map(str::to_string),
                 q: m["q"].as_str().map(str::to_string),
@@ -524,7 +514,6 @@ impl Remote {
                 what: "file".into(),
                 unit: path.into(),
                 pane: Some(pane),
-                lines: None,
                 before: None,
                 after: None,
                 q: None,
@@ -538,7 +527,6 @@ impl Remote {
                 what: "files".into(),
                 unit: String::new(),
                 pane: None,
-                lines: None,
                 before: None,
                 after: None,
                 q: None,
@@ -591,7 +579,6 @@ impl Remote {
                     what: "seal".into(),
                     unit: id.into(),
                     pane: None,
-                    lines: None,
                     before: None,
                     after: None,
                     q: None,
@@ -621,7 +608,6 @@ impl Remote {
                     what: what.into(),
                     unit: unit.into(),
                     pane,
-                    lines: None,
                     before: None,
                     after: None,
                     q: None,
@@ -667,15 +653,8 @@ impl Remote {
     /// Ask the daemon for one part of a gathering.
     fn read_part(&mut self, g: u64, part: Part, what: &str, unit: String) {
         let Some(at) = self.gathering.get(&g).map(|r| r.at) else { return };
-        let call = Call::Read {
-            what: what.into(),
-            unit,
-            pane: None,
-            lines: None,
-            before: None,
-            after: None,
-            q: None,
-        };
+        let call =
+            Call::Read { what: what.into(), unit, pane: None, before: None, after: None, q: None };
         if let Some(id) = self.call(at, call) {
             self.calls.insert(
                 (at, id),
@@ -851,7 +830,6 @@ impl Remote {
                 what: "conversation".into(),
                 unit: String::new(),
                 pane: Some(pane),
-                lines: None,
                 before: None,
                 after: Some(after),
                 q: None,

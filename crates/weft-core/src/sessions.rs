@@ -438,8 +438,9 @@ mod tests {
     }
 
     fn pane(pane: u32, harness: &str, session: &str, running: bool) -> Started {
-        let mut p = Started::new(pane, harness, harness, NOON - 60 * MIN, None);
-        crate::turns::signalled(std::slice::from_mut(&mut p), pane, session);
+        let mut p = Started::new(pane, harness, NOON - 60 * MIN, None);
+        let how = crate::turns::How::Signalled;
+        p.session = Some(crate::turns::Bound { session: session.into(), how });
         p.running = running;
         p
     }
@@ -570,7 +571,7 @@ mod tests {
     #[test]
     fn a_running_pane_with_no_session_yet_is_a_row_with_no_id() {
         let fresh = |pane: u32, running: bool| {
-            let mut p = Started::new(pane, "antigravity", "agy", NOON - MIN, None);
+            let mut p = Started::new(pane, "antigravity", NOON - MIN, None);
             p.running = running;
             p
         };

@@ -89,47 +89,6 @@ fn refused(request: &serde_json::Value, answer: &serde_json::Value) -> std::io::
     }
 }
 
-/// End `session`'s turn on the server at `socket`, as the table's `stop`
-/// says, on a connection of its own: each request filled from the answer to
-/// the one before it. One refused does not keep the next from being sent; a
-/// server that does not answer within `wait` is left. The error names what
-/// was refused.
-pub fn stop(
-    socket: &Path,
-    listen: &Listen,
-    session: &str,
-    wait: std::time::Duration,
-) -> std::io::Result<()> {
-    if listen.stop.is_empty() {
-        return Ok(());
-    }
-    let connected = UnixStream::connect(socket)?;
-    connected.set_read_timeout(Some(wait))?;
-    connected.set_write_timeout(Some(wait))?;
-    let mut stream = open(listen.transport, connected)?;
-    let parse = |text: &str| serde_json::from_str(text).ok();
-    let hello = if listen.stop_hello.is_empty() { &listen.hello } else { &listen.stop_hello };
-    for hello in hello {
-        let Some(answer) = send(&mut stream, hello, parse)? else { return Ok(()) };
-        refused(hello, &answer)?;
-    }
-    let (mut answer, mut said) = (None, Vec::new());
-    for at in 0..listen.stop.len() {
-        let request = listen.stop_request(at, session, answer.as_ref());
-        answer = None;
-        let Some(request) = request else { continue };
-        let Some(v) = send(&mut stream, &request, parse)? else { break };
-        if let Err(e) = refused(&request, &v) {
-            said.push(e.to_string());
-        }
-        answer = Some(v);
-    }
-    match said.is_empty() {
-        true => Ok(()),
-        false => Err(std::io::Error::other(said.join("; "))),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,61 +208,6 @@ mod tests {
         assert!(!early, "the next hello went before the request was answered");
         assert_eq!(second, r#"{"method":"ready"}"#);
         assert_eq!(heard, [("t1".into(), "working".into())]);
-    }
-
-    /// A pane's stop: the hello, then each request filled from the answer
-    /// before it, after its own hello; one with nothing to fill is not sent,
-    /// and one refused keeps none after it from being sent.
-    #[test]
-    fn stop_sends_each_request_from_the_answer_before_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("server.sock");
-        let server = UnixListener::bind(&socket).unwrap();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let (stream, _) = server.accept().unwrap();
-            let mut lines = BufReader::new(stream.try_clone().unwrap());
-            let mut w = stream;
-            let mut got = Vec::new();
-            let mut line = String::new();
-            while lines.read_line(&mut line).unwrap_or(0) > 0 {
-                let v: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
-                line.clear();
-                let answer = match v["method"].as_str() {
-                    Some("turns") => serde_json::json!({"data": [{"id": "u7"}]}),
-                    _ => serde_json::json!({}),
-                };
-                if let Some(id) = v.get("id") {
-                    // Something else first: only the answer is waited for.
-                    writeln!(w, r#"{{"method":"status","params":{{"id":"t1","type":"active"}}}}"#)
-                        .unwrap();
-                    let said = match v["method"].as_str() {
-                        Some("clean") => serde_json::json!({"id": id, "error": {"message": "no"}}),
-                        _ => serde_json::json!({"id": id, "result": answer}),
-                    };
-                    writeln!(w, "{said}").unwrap();
-                }
-                got.push(v);
-            }
-            tx.send(got).unwrap();
-        });
-        let l = Listen::of(&serde_json::json!({
-            "socket": "s", "transport": "lines", "session": "params.id",
-            "hello": [{"id": 1, "method": "hi"}], "on": [],
-            "stop_hello": [{"id": 1, "method": "hi-stop"}],
-            "stop": [{"id": 2, "method": "clean", "params": {"thread": "{session}"}},
-                     {"id": 3, "method": "turns", "params": {"thread": "{session}"}},
-                     {"id": 4, "method": "interrupt", "params": {"thread": "{session}", "turn": "{result.data.0.id}"}},
-                     {"id": 5, "method": "never", "params": {"turn": "{result.data.0.id}"}},
-                     {"id": 6, "method": "last", "params": {"thread": "{session}"}}],
-        }))
-        .unwrap();
-        let ended = stop(&socket, &l, "t1", std::time::Duration::from_secs(2));
-        assert!(ended.unwrap_err().to_string().contains("clean"), "what was refused is said");
-        let got = rx.recv().unwrap();
-        let methods: Vec<&str> = got.iter().filter_map(|v| v["method"].as_str()).collect();
-        assert_eq!(methods, ["hi-stop", "clean", "turns", "interrupt", "last"]);
-        assert_eq!(got[3]["params"], serde_json::json!({"thread": "t1", "turn": "u7"}));
     }
 
     /// A hello request answered with an error opens no stream.

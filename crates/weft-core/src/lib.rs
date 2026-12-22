@@ -50,7 +50,6 @@ pub mod tree;
 pub mod trust;
 pub mod turns;
 pub mod weave;
-pub mod window_title;
 pub mod words;
 pub mod work;
 pub mod workspace;

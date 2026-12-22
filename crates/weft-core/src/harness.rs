@@ -105,20 +105,6 @@ pub struct Harness {
     /// How this harness is told to pick a recorded session back up. The id is
     /// appended.
     pub resume: Vec<String>,
-    /// What to press to see what scrolled away, when the harness keeps its own
-    /// transcript instead of letting the terminal keep it. `None` means it
-    /// prints inline and Weft's own scrollback is the whole of it.
-    pub transcript: Option<String>,
-    /// Turbo mode: the flags that grant this harness every permission and
-    /// skip its questions, added to every agent Weft starts when Weft's
-    /// `config.toml` turns turbo on. Empty when the file names none.
-    #[serde(default)]
-    pub turbo: Vec<String>,
-    /// Flags added to every agent Weft starts of it, turbo or not: what
-    /// keeps a notice of its own at start (an update) from taking what Weft
-    /// types into it. Empty when the file names none.
-    #[serde(default)]
-    pub pane: Vec<String>,
     /// Variables an agent's pane does not inherit from the daemon.
     #[serde(default)]
     pub unset_env: Vec<String>,
@@ -130,18 +116,10 @@ pub struct Harness {
     /// one: Weft listens to it for its sessions' turns.
     #[serde(default)]
     pub listen: Option<crate::listen::Listen>,
-    /// Resuming a session another program runs joins it.
-    #[serde(default)]
-    pub resume_joins: bool,
     /// Words that, all in its program's arguments, mark it as its shared server,
     /// which holds every session and so is no session's process.
     #[serde(default)]
     pub server_args: Vec<String>,
-    /// The variable its shared server gives a command an agent runs, naming
-    /// that agent's session. The server's own `$WEFT_PANE` is the pane that
-    /// started it, so a `weft` verb run there is told apart by this.
-    #[serde(default)]
-    pub session_env: Option<String>,
     /// How its own transcript reads as a conversation (`[conversation]`).
     /// Without it, its conversation cannot be shown.
     #[serde(default)]
@@ -150,10 +128,6 @@ pub struct Harness {
     /// Without it, Settings offers the common efforts and a typed model.
     #[serde(default)]
     pub eval: Option<Eval>,
-    /// The item that makes it name its session in its window's title
-    /// (`[window_title]`), added to its configuration before a pane starts.
-    #[serde(default)]
-    pub window_title: Option<crate::window_title::WindowTitle>,
     /// Where it records the folders its person trusts (`[trust]`).
     #[serde(default)]
     pub trust: Option<crate::trust::Trust>,
@@ -161,9 +135,9 @@ pub struct Harness {
     /// terminal (`[servers]`).
     #[serde(default)]
     pub servers: Option<crate::servers::Servers>,
-    /// How it runs a session with no terminal (`[headless]`).
-    #[serde(default)]
-    pub headless: Option<crate::headless::Headless>,
+    /// How it runs a session with no terminal (`[headless]`): every agent
+    /// runs so.
+    pub headless: crate::headless::Headless,
     /// Its own login, and how it says whether someone is signed in
     /// (`[sign_in]`).
     #[serde(default)]
@@ -196,20 +170,6 @@ pub struct Eval {
     pub model_typed: bool,
     /// Each judge's effort when none is set.
     pub default: JudgeEfforts,
-    /// How a judge session is started with its model and effort
-    /// (`[eval.launch]`). Without it, a judge starts as any agent does.
-    #[serde(default)]
-    pub launch: Option<Launch>,
-}
-
-/// The words that follow the program for a judge given a model or an effort,
-/// `{model}` and `{effort}` standing for each.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Launch {
-    #[serde(default)]
-    pub model: Vec<String>,
-    #[serde(default)]
-    pub effort: Vec<String>,
 }
 
 /// What a judge's effort changes: the model's own reasoning (and how far the
@@ -293,15 +253,10 @@ impl Harness {
             skills: serde_json::from_value(p["skills"].clone()).ok(),
             native: serde_json::from_value(p["native"].clone()).ok(),
             resume: argv(&p["resume"])?,
-            transcript: text(&p["transcript"]),
-            turbo: argv(&p["turbo"]).unwrap_or_default(),
-            pane: argv(&p["pane"]).unwrap_or_default(),
             unset_env: argv(&p["unset_env"]).unwrap_or_default(),
             signal: crate::signal::Signal::of(&p["signal"]),
             listen: crate::listen::Listen::of(&p["listen"]),
-            resume_joins: p["resume_joins"].as_bool().unwrap_or(false),
             server_args: argv(&p["server_args"]).unwrap_or_default(),
-            session_env: text(&p["session_env"]),
             // A table that does not read (no `verified`) defines no harness.
             conversation: match &p["conversation"] {
                 Value::Null => None,
@@ -309,10 +264,9 @@ impl Harness {
             },
             // One that does not read leaves the harness offered, without it.
             eval: serde_json::from_value(p["eval"].clone()).ok(),
-            window_title: crate::window_title::WindowTitle::of(&p["window_title"]),
             trust: crate::trust::Trust::of(&p["trust"]),
             servers: serde_json::from_value(p["servers"].clone()).ok(),
-            headless: crate::headless::Headless::of(&p["headless"]),
+            headless: crate::headless::Headless::of(&p["headless"])?,
             sign_in: serde_json::from_value(p["sign_in"].clone()).ok(),
         })
     }
@@ -328,78 +282,11 @@ impl Harness {
         }
     }
 
-    /// The command line that opens a recorded session again, exactly as a
-    /// person would type it; none for an id that is not only an id.
-    pub fn resume_spec(&self, session: &str) -> Option<String> {
-        if !crate::sessions::is_id(session) {
-            return None;
-        }
-        let mut words = vec![self.spec()];
-        words.extend(self.resume.iter().cloned());
-        words.push(session.to_string());
-        Some(words.join(" "))
-    }
-
-    /// The command line that starts it fresh: the program and its `args`.
-    pub fn spec(&self) -> String {
-        std::iter::once(&self.program).chain(&self.args).cloned().collect::<Vec<_>>().join(" ")
-    }
-
-    /// The command line that starts it on this model and effort, a team's
-    /// agent or an Eval judge: the one that starts it fresh, then
-    /// `[eval.launch]`'s words for each that is given and is one word.
-    pub fn spec_on(&self, model: Option<&str>, effort: Option<&str>) -> String {
-        let launch = self.eval.as_ref().and_then(|e| e.launch.clone()).unwrap_or_default();
-        let mut words = vec![self.spec()];
-        for (value, flags, name) in
-            [(model, &launch.model, "{model}"), (effort, &launch.effort, "{effort}")]
-        {
-            if let Some(value) = value.filter(|v| launch_word(v)) {
-                words.extend(flags.iter().map(|w| w.replace(name, value)));
-            }
-        }
-        words.join(" ")
-    }
-
     /// The words after the program for one of its commands: its `args`, then
     /// the command's own.
     pub fn argv(&self, command: &[String]) -> Vec<String> {
         self.args.iter().chain(command).cloned().collect()
     }
-}
-
-/// A judge's model or effort, as its launch words take it: one word that is
-/// no flag, of letters, digits and `.` `_` `-` `:` `/`, so a model by its tag
-/// (`qwen3.6:35b`) or by its provider's path (`openrouter/vendor/model-1`)
-/// goes in, and nothing that would read as words of its own.
-pub fn launch_word(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && !value.starts_with('-')
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/'))
-}
-
-/// The words a command line runs as, with turbo mode's flags after the
-/// person's own: each flag once, and a flag of more than one word only when
-/// it is not already there whole.
-pub fn with_turbo(spec: &str, flags: &[String]) -> Vec<String> {
-    let mut words: Vec<String> = spec.split_whitespace().map(str::to_string).collect();
-    for flag in flags {
-        let flag: Vec<String> = flag.split_whitespace().map(str::to_string).collect();
-        if !flag.is_empty() && !words.windows(flag.len()).any(|w| w == flag.as_slice()) {
-            words.extend(flag);
-        }
-    }
-    words
-}
-
-/// The words an agent Weft starts of `h` runs as: `spec`, then its `pane`
-/// flags, then turbo mode's when `turbo`, each once (see [`with_turbo`]).
-pub fn pane_words(h: &Harness, spec: &str, turbo: bool) -> Vec<String> {
-    let turbo = if turbo { h.turbo.as_slice() } else { &[] };
-    with_turbo(spec, &[h.pane.as_slice(), turbo].concat())
 }
 
 /// Every harness Weft has a file for, in the order of their names.
@@ -540,21 +427,7 @@ mod tests {
     #[test]
     fn codex_listens_to_what_its_server_said() {
         let codex = Harness::of("codex", &fixture::file("codex")).expect("codex");
-        assert!(codex.resume_joins, "a resume joins the session its server runs");
-        let title = codex.window_title.as_ref().expect("a [window_title]");
-        let added = title.added("[tui]\n").expect("the item added");
-        assert!(added.contains("terminal_title = [\"activity\", \"project\", \"thread-id\"]"));
         let l = codex.listen.expect("a [listen]");
-        assert_eq!(l.stop_hello[0]["params"]["capabilities"]["experimentalApi"], true);
-        let clean = l.stop_request(0, "t1", None).expect("its background terminals ended");
-        assert_eq!(clean["method"], "thread/backgroundTerminals/clean");
-        assert_eq!(clean["params"]["threadId"], "t1");
-        let ask = l.stop_request(1, "t1", Some(&serde_json::json!({"id": 2, "result": {}})));
-        assert_eq!(ask.expect("the newest turn asked for")["method"], "thread/turns/list");
-        let turns = serde_json::json!({"id": 3, "result": {"data": [{"id": "u7", "status": "inProgress"}]}});
-        let interrupt = l.stop_request(2, "t1", Some(&turns)).expect("the turn interrupted");
-        assert_eq!(interrupt["method"], "turn/interrupt");
-        assert_eq!(interrupt["params"], serde_json::json!({"threadId": "t1", "turnId": "u7"}));
         let said = |line: &str| {
             l.heard(&serde_json::from_str(line).unwrap()).map(|h| (h.session, h.state, h.workspace))
         };
@@ -615,23 +488,15 @@ mod tests {
         p["program"] = serde_json::json!("launcher");
         p["args"] = serde_json::json!(["agent"]);
         let h = Harness::of("via", &p).expect("a harness");
-        assert_eq!(h.spec(), "launcher agent");
-        assert_eq!(h.resume_spec("s1").as_deref(), Some("launcher agent resume s1"));
         assert_eq!(h.argv(&h.list)[..4], ["agent", "plugin", "list", "--json"]);
         let all = Harnesses(vec![h]).with_programs(|_| Some("/opt/launcher".into()));
         let moved = all.find("via").unwrap();
-        assert_eq!(
-            (moved.program.as_str(), moved.spec().as_str()),
-            ("/opt/launcher", "/opt/launcher agent")
-        );
+        assert_eq!(moved.program, "/opt/launcher");
         assert!(all.for_program("launcher").is_some(), "named by its program, not its args");
 
         let plain = Harness::of("codex", &file("codex")).unwrap();
         assert!(plain.args.is_empty(), "absent means none");
-        assert_eq!(
-            (plain.spec(), plain.argv(&["x".into()])),
-            ("codex".into(), vec!["x".to_string()])
-        );
+        assert_eq!(plain.argv(&["x".into()]), ["x"]);
     }
 
     #[test]
@@ -677,101 +542,11 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_session_is_reopened_the_way_each_harness_spells_it() {
-        let all = harnesses();
-        assert_eq!(
-            all.find("claude-code")
-                .expect("claude")
-                .resume_spec("883b9d12-5745-4ffa-9aac-eaaeb7e0dd47")
-                .as_deref(),
-            Some("claude --resume 883b9d12-5745-4ffa-9aac-eaaeb7e0dd47")
-        );
-        assert_eq!(
-            all.find("codex")
-                .expect("codex")
-                .resume_spec("01a0bdb6-1d1f-79c2-84b0-8b03496d7db0")
-                .as_deref(),
-            Some("codex resume 01a0bdb6-1d1f-79c2-84b0-8b03496d7db0")
-        );
-        // A session id from a project's files that is more than an id never
-        // becomes words on the command line.
-        let codex = all.find("codex").expect("codex");
-        for bad in [
-            "--last --dangerously-bypass-approvals-and-sandbox",
-            "x --dangerously-skip-permissions",
-            "-x",
-            "a;b",
-            "a b",
-            "",
-        ] {
-            assert_eq!(codex.resume_spec(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn only_a_harness_that_keeps_its_own_transcript_names_a_key_for_it() {
-        let all = harnesses();
-        assert_eq!(all.find("codex").expect("codex").transcript.as_deref(), Some("Ctrl+T"));
-        assert_eq!(all.find("claude-code").expect("claude").transcript, None);
-    }
-
-    #[test]
     fn every_harness_is_asked_for_json_so_nothing_parses_a_table() {
         for h in harnesses().iter() {
             assert!(h.list.iter().any(|a| a == "--json"), "{} must answer in JSON", h.name);
             assert_eq!(h.list[0], "plugin");
         }
-    }
-
-    /// Turbo mode's flags are the profile's, for each harness; none without.
-    #[test]
-    fn turbo_is_each_harnesses_own_flag_from_its_profile() {
-        let all = harnesses();
-        assert_eq!(
-            all.find("claude-code").expect("claude").turbo,
-            ["--dangerously-skip-permissions"]
-        );
-        assert_eq!(
-            all.find("codex").expect("codex").turbo,
-            ["--dangerously-bypass-approvals-and-sandbox"]
-        );
-        let mut p = file("codex");
-        p["turbo"] = Value::Null;
-        assert!(
-            Harness::of("codex", &p).expect("a harness").turbo.is_empty(),
-            "no turbo, no flags"
-        );
-    }
-
-    /// Every pane Weft starts of a harness takes its file's `pane` flags,
-    /// turbo or not, after its words and before turbo's. A harness that
-    /// names none starts as it is.
-    #[test]
-    fn a_pane_starts_with_its_harnesses_own_pane_flags() {
-        let all = harnesses();
-        let mut flagged = all.find("codex").expect("codex").clone();
-        flagged.pane = vec!["--quiet".into()];
-        assert_eq!(pane_words(&flagged, "codex", false), ["codex", "--quiet"]);
-        assert_eq!(
-            pane_words(&flagged, "codex resume s1", true),
-            ["codex", "resume", "s1", "--quiet", "--dangerously-bypass-approvals-and-sandbox"]
-        );
-        let claude = all.find("claude-code").expect("claude");
-        assert!(claude.pane.is_empty());
-        assert_eq!(pane_words(claude, "claude", false), ["claude"]);
-    }
-
-    /// Codex started with a configuration override (`-c`) runs a server of its
-    /// own, not the shared one its window title and `[listen]` follow: Weft
-    /// would hear none of its sessions or turns. No word Weft starts it with
-    /// overrides its configuration.
-    #[test]
-    fn codex_starts_on_its_shared_server() {
-        let all = harnesses();
-        let codex = all.find("codex").expect("codex");
-        let words = [codex.args.as_slice(), codex.pane.as_slice(), codex.turbo.as_slice()].concat();
-        let overrides = |w: &str| w == "-c" || w.starts_with("-c ") || w.starts_with("--config");
-        assert!(!words.iter().any(|w| overrides(w)), "{words:?}");
     }
 
     #[test]
@@ -803,29 +578,6 @@ mod tests {
         assert_eq!(h.update_marketplace, None);
     }
 
-    /// Turbo mode's flags go after the person's own, each once, and a flag
-    /// of more than one word goes whole, and only when it is not there whole.
-    #[test]
-    fn turbo_adds_each_flag_once_after_the_command_line_as_typed() {
-        let flags = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            with_turbo("codex --model x", &flags(&["--yolo"])),
-            ["codex", "--model", "x", "--yolo"]
-        );
-        assert_eq!(with_turbo("codex --yolo", &flags(&["--yolo"])), ["codex", "--yolo"], "once");
-        let two = flags(&["-c approval_policy=never"]);
-        assert_eq!(
-            with_turbo("codex -c model=x", &two),
-            ["codex", "-c", "model=x", "-c", "approval_policy=never"],
-            "a word it shares with another flag is not the flag"
-        );
-        assert_eq!(
-            with_turbo("codex -c approval_policy=never", &two),
-            ["codex", "-c", "approval_policy=never"]
-        );
-        assert_eq!(with_turbo("claude", &[]), ["claude"]);
-    }
-
     /// What Settings offers a judge comes from `[eval]`; a file without it,
     /// or with one that does not read, is still a harness, with none.
     #[test]
@@ -851,48 +603,6 @@ mod tests {
         assert_eq!(Harness::of("codex", &p).expect("still a harness").eval, None, "unread");
     }
 
-    /// A judge starts as its harness's own command line with `[eval.launch]`'s
-    /// words for the model and effort it was given; one not given, or not a
-    /// single word, leaves its words out.
-    #[test]
-    fn a_judge_starts_with_its_model_and_effort_from_eval_launch() {
-        let judge = |name: &str, model: Option<&str>, effort: Option<&str>| {
-            Harness::of(name, &file(name)).expect("a harness").spec_on(model, effort)
-        };
-        assert_eq!(
-            judge("claude-code", Some("opus"), Some("high")),
-            "claude --model opus --effort high"
-        );
-        assert_eq!(
-            judge("codex", Some("gpt-6.1-sol"), Some("low")),
-            "codex -m gpt-6.1-sol -c model_reasoning_effort=low"
-        );
-        assert_eq!(
-            judge("antigravity", None, Some("medium")),
-            "agy --effort medium",
-            "no model: the session's"
-        );
-        assert_eq!(judge("grok", Some("grok-4.7"), None), "grok -m grok-4.7");
-        assert_eq!(judge("grok", Some("two words"), Some("")), "grok", "neither is a word");
-        // A model by its tag, or by its provider's path, is one word too.
-        assert_eq!(
-            judge("antigravity", Some("hostlab-e2e:35b"), None),
-            "agy --model hostlab-e2e:35b"
-        );
-        assert_eq!(
-            judge("grok", Some("openrouter/x-ai/grok-4.7"), None),
-            "grok -m openrouter/x-ai/grok-4.7"
-        );
-        for not_a_word in ["--yolo", "$(id)", "a;b", "a b"] {
-            assert_eq!(judge("grok", Some(not_a_word), None), "grok", "{not_a_word}");
-        }
-
-        let mut p = file("codex");
-        p["eval"].as_object_mut().unwrap().remove("launch");
-        let plain = Harness::of("codex", &p).expect("a harness");
-        assert_eq!(plain.spec_on(Some("m"), Some("low")), "codex", "no launch words");
-    }
-
     /// A made-up harness, from its file alone, is read and offered.
     #[test]
     fn a_made_up_harness_is_read_from_its_file_alone() {
@@ -908,7 +618,7 @@ mod tests {
         assert!(unread.is_empty());
         let h = all.for_program("zed-agent").expect("offered");
         assert_eq!(h.name, "zed-agent", "named by its file");
-        assert_eq!(h.resume_spec("t1").as_deref(), Some("zed-agent --thread t1"));
+        assert_eq!(h.resume, ["--thread"]);
         assert_eq!(all.titles(), "Claude Code or Zed Agent");
     }
 
@@ -931,5 +641,16 @@ mod tests {
             Harness::of("antigravity", &file("antigravity")).is_some(),
             "no marketplace, no install: still one"
         );
+    }
+
+    /// Every agent runs with no terminal: a file that says nothing of how
+    /// defines no harness Weft can run.
+    #[test]
+    fn a_harness_file_with_no_headless_table_defines_none() {
+        for name in ["claude-code", "codex", "grok", "antigravity"] {
+            let mut terminal_only = file(name);
+            terminal_only.as_object_mut().unwrap().remove("headless");
+            assert_eq!(Harness::of(name, &terminal_only), None, "{name}");
+        }
     }
 }

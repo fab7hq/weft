@@ -105,19 +105,8 @@ impl Session {
         if p.judges(pane) {
             return None;
         }
-        if let Some(a) = p.agents.iter().find(|a| a.pane == pane) {
-            return Some(a.who()).map(|(harness, session, folder)| Who {
-                harness,
-                session,
-                folder,
-            });
-        }
-        let slot = p.panes.iter().find(|s| s.map.pane == pane)?;
-        Some(Who {
-            harness: slot.map.harness.clone(),
-            session: slot.map.session.as_ref().map(|b| b.session.clone()),
-            folder: slot.folder.clone().unwrap_or_else(|| p.root.clone()),
-        })
+        let (harness, session, folder) = p.agents.iter().find(|a| a.pane == pane)?.who();
+        Some(Who { harness, session, folder })
     }
 
     /// The unit of the session in this pane: the one its harness's session id

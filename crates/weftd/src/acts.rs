@@ -1,13 +1,11 @@
 //! The dialogs of an Eval: they type nothing. What to *say* in them is a rule
 //! and lives in [`weft_core::offers`].
 
-use weft_core::inject::Handoff;
 use weft_core::offers::Asking;
 
 /// A dialog ready to be put in front of a person.
 pub struct Built {
     pub payload: Vec<u8>,
-    pub how: Handoff,
     pub asking: Asking,
     /// The Eval its Stop voids.
     pub stop: Option<String>,
@@ -22,7 +20,6 @@ pub struct Built {
 pub fn stop(eval_id: &str, title: &str) -> Built {
     Built {
         payload: Vec::new(),
-        how: Handoff::Whole,
         asking: weft_core::offers::stopping(title),
         stop: Some(eval_id.to_string()),
         go: Some(weft_proto::Go { word: "dialog.stop_eval.go".into(), warn: true }),

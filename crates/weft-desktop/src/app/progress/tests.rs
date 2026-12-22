@@ -189,7 +189,7 @@ fn the_eval_view_shows_its_readers_steps_counted() {
         done: &[],
         checks_running: &[],
     });
-    let mut judge = PaneView::new(9, "claude".into(), "claude".into());
+    let mut judge = PaneView::new(9, "claude".into());
     (judge.judge, judge.turn) = (Some("evl_3".into()), Some(Turn::Working));
     app.clients[0].panes.push(judge);
     let mut asked = step("eval_view.step.asked", "done");

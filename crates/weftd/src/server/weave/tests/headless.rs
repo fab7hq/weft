@@ -60,24 +60,13 @@ impl Daemon {
     /// Grok and Claude Code are both the script, with no terminal; the team's
     /// two agents run on Grok.
     pub(super) fn headless(trusted: bool) -> Self {
-        Self::headless_but(trusted, None)
-    }
-
-    /// The same, but the lead is this harness's, in a terminal.
-    fn headless_but(trusted: bool, in_terminal: Option<&str>) -> Self {
-        let apps: Vec<&str> = in_terminal.into_iter().chain(["grok"]).collect();
-        let d = Self::with_files(TEAM_MD, &apps, &apps, |name, table| {
-            if in_terminal == Some(name) {
-                table.remove("headless");
-                return;
-            }
+        let d = Self::with_files(TEAM_MD, &["grok"], &["grok"], |_, table| {
             let Some(headless) = table["headless"].as_table_mut() else { return };
             headless.insert("command".into(), toml::Value::Array(Vec::new()));
             headless.insert("plan_ready".into(), "the plan".into());
         });
         std::fs::write(d.dir.path().join("agent.sh"), APP).unwrap();
-        let moved = if in_terminal.is_some() { &["helper"][..] } else { &["lead", "helper"] };
-        for file in moved {
+        for file in ["lead", "helper"] {
             let file = d.root.join(format!(".fab7/weaves/demo/agents/{file}.md"));
             let text = std::fs::read_to_string(&file).unwrap();
             std::fs::write(&file, text.replace("claude-code", "grok")).unwrap();
@@ -155,8 +144,8 @@ impl Daemon {
     /// What an Eval of this unit would read now, and how its last one stands.
     fn review(&mut self, unit: &str) -> Value {
         let (what, unit, pane) = ("review".into(), unit.into(), None);
-        let (lines, before, after, q) = (None, None, None, None);
-        self.call(Call::Read { what, unit, pane, lines, before, after, q }).unwrap()
+        let (before, after, q) = (None, None, None);
+        self.call(Call::Read { what, unit, pane, before, after, q }).unwrap()
     }
 
     pub(super) fn eval(&mut self, unit: &str, request: &str) -> Result<String, String> {
@@ -204,29 +193,6 @@ impl Daemon {
         let all = self.state()["cards"].as_array().cloned().unwrap_or_default();
         all.into_iter().filter(|c| c["kind"] == kind).collect()
     }
-}
-
-#[test]
-fn a_lead_in_a_terminal_works_with_an_agent_of_another_app_that_has_none() {
-    let mut d = Daemon::headless_but(true, Some("claude-code"));
-    d.open();
-    let lead = d.start_demo();
-    let verb = WeaveVerb::Ask {
-        agent: "helper".into(),
-        from: None,
-        after: None,
-        text: "Reply OK.".into(),
-        build: None,
-    };
-    d.lead_verb(lead, verb).unwrap();
-    let step = d.step_is("reported");
-    assert_eq!(step["reply"], "It is done.");
-    let helper = step["pane"].as_u64().unwrap();
-    let opened = d.open();
-    let panes = |of: &str| -> Vec<u64> {
-        opened[of].as_array().unwrap().iter().filter_map(|p| p["pane"].as_u64()).collect()
-    };
-    assert_eq!((panes("panes"), panes("sessions")), (vec![lead as u64], vec![helper]));
 }
 
 /// A hook of the lead's, as its harness's plugin sends one.
@@ -312,7 +278,6 @@ fn a_step_is_a_message_of_its_agents_and_what_it_says_last_is_its_report() {
     assert!(d.prompts(lead as u64)[1].contains("It is done."));
     d.wait_for("its mail is received", |d| d.mail_states().values().all(|s| s == "received"));
     let opened = d.open();
-    assert_eq!(opened["panes"], json!([]), "no terminal: {opened}");
     assert_eq!(opened["sessions"].as_array().unwrap().len(), 2);
     d.stop_now();
     d.wait_for("both are gone", |d| {
