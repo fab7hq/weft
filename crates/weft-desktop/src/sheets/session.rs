@@ -14,6 +14,17 @@ use crate::ui::{note, page_head, sheet, sheet_body, sheet_head};
 pub(super) fn render(props: &SheetProps, project: &Path, session: &str) -> Element {
     let client = props.client(project);
     let Some((c, r)) = client.and_then(|c| Some((c, c.session(session)?))) else {
+        // A team's step's session, in no list: what was said in it, read
+        // only.
+        if let (Some((harness, id)), Some(talk)) = (session.split_once('/'), props.talk.clone()) {
+            let stands = (word("state.ended").to_string(), palette::DIM);
+            return sheet(
+                "sheet SessionDetail",
+                page_head(short(id).to_string(), stands, harness.to_string()),
+                talk,
+                div(),
+            );
+        }
         return sheet(
             "sheet SessionDetail",
             sheet_head(short(session), None),

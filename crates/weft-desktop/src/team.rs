@@ -340,7 +340,9 @@ fn given(g: &Value, now: i64, zone: i64) -> Given {
         tone,
         asides: std::iter::once(line.join(" · ")).filter(|l| !l.is_empty()).chain(tries).collect(),
         pane: g["pane"].as_u64().map(|p| p as u32),
-        session: g["session"]["session"].as_str().map(str::to_string),
+        session: g["session"]["session"]
+            .as_str()
+            .map(|id| format!("{}/{id}", g["session"]["harness"].as_str().unwrap_or_default())),
         done: g["state"] == "done",
     }
 }

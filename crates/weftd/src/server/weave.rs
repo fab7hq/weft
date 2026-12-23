@@ -3524,6 +3524,27 @@ impl Session {
         self.tell_weaves(at);
     }
 
+    /// A session one of the project's teams' steps had, by its key
+    /// `harness/id`: it stands in no list of the person's, and is read all
+    /// the same.
+    pub(super) fn team_step_session(&self, at: usize, key: &str) -> Option<(String, String)> {
+        let (harness, id) = key.split_once('/')?;
+        let p = &self.projects[at];
+        let is = |v: &serde_json::Value| v["harness"] == harness && v["session"] == id;
+        let running = p.weaves.iter().flat_map(|w| &w.items).flat_map(|i| &i.steps);
+        let ran = running.filter_map(|s| s.session.as_ref()).any(is);
+        let kept = || {
+            p.weave_shown.folders.keys().any(|name| {
+                let state = kept_state(&p.root, name);
+                let items = state["items"].as_object().into_iter().flat_map(|m| m.values());
+                items
+                    .flat_map(|i| i["steps"].as_array().into_iter().flatten())
+                    .any(|s| is(&s["session"]))
+            })
+        };
+        (ran || kept()).then(|| (harness.to_string(), id.to_string()))
+    }
+
     /// Each step whose agent's session is known keeps it, so that it can be
     /// opened once its pane is gone.
     fn steps_keep_sessions(&mut self, at: usize) {
@@ -7807,6 +7828,23 @@ done
         let session = &told["items"][&item]["steps"][0]["session"];
         assert!(session["session"].is_string() && session["harness"].is_string(), "{told}");
         assert_eq!(&item_in(&d.state(), &item)["steps"][0]["session"], session, "and keeps it");
+        // It stands in no list of the person's, and what was said in it is
+        // read all the same.
+        let key = format!(
+            "{}/{}",
+            session["harness"].as_str().unwrap(),
+            session["session"].as_str().unwrap()
+        );
+        let read = Call::Read {
+            what: "conversation".into(),
+            pane: None,
+            unit: key,
+            before: None,
+            after: None,
+            q: None,
+        };
+        let said = d.call(read).unwrap();
+        assert!(said["conversation"].is_object(), "{said}");
         let third = d.lead_verb(lead, ask(Some(&item), "Third.")).unwrap()["step"]
             .as_str()
             .unwrap()

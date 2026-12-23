@@ -649,7 +649,8 @@ impl Session {
         after: Option<String>,
     ) -> Answer {
         let row = self.projects[at].index.rows.iter().find(|r| r.key() == key && !r.id.is_empty());
-        let Some((harness, id)) = row.map(|r| (r.harness.clone(), r.id.clone())) else {
+        let found = row.map(|r| (r.harness.clone(), r.id.clone()));
+        let Some((harness, id)) = found.or_else(|| self.team_step_session(at, key)) else {
             return Answer::No("no_session", "there is no such session here".into());
         };
         let of = (harness.as_str(), Some(id.as_str()));

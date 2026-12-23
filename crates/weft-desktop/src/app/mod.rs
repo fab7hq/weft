@@ -605,11 +605,15 @@ impl WeftDesktopApp {
             return None;
         };
         let c = self.client(project)?;
-        let row = c.session(session)?;
-        let pane = self.past_pane(project, &row.key())?;
+        // One in no list, a team's step's, is named `harness/id`.
+        let (key, harness) = match c.session(session) {
+            Some(row) => (row.key(), row.harness.clone()),
+            None => (session.clone(), session.split_once('/')?.0.to_string()),
+        };
+        let pane = self.past_pane(project, &key)?;
         let items = self.conversations.get(&(project.clone(), pane));
         let (files, unfolded) = (&self.files, &self.unfolded_steps);
-        Some(crate::panes_view::past_talk(c, pane, items, &row.harness, files, unfolded))
+        Some(crate::panes_view::past_talk(c, pane, items, &harness, files, unfolded))
     }
 
     /// The number an ended session read here goes by, where a pane's would

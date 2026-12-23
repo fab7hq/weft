@@ -1168,6 +1168,12 @@ impl WeftDesktopApp {
     /// An agent in front, with its request shown again; one that has ended,
     /// as it was, to be read and resumed.
     fn focus_or_open_agent_session(&mut self, project: &Path, session: &str, pane: Option<u32>) {
+        // A team's step names its session with its app, `harness/id`: one
+        // that stands in no list is read as it is.
+        let (named, session) = match session.split_once('/') {
+            Some((_, id)) => (Some(session), id),
+            None => (None, session),
+        };
         let client = self.client(project);
         // An agent with no session yet is known by its pane, and one that
         // ended here by the session its pane held.
@@ -1184,7 +1190,8 @@ impl WeftDesktopApp {
             "" => pane,
             _ => held.or_else(|| runs.and_then(|r| r.pane)),
         };
-        let key = row.map(|r| r.key());
+        let key = row.map(|r| r.key()).or_else(|| named.map(str::to_string));
+        let session = if row.is_none() { named.unwrap_or(session) } else { session };
         if let Some(pane) = pane {
             self.active_sheet = None;
             self.show_request(project, pane);

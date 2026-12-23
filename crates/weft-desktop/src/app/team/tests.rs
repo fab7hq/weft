@@ -1044,6 +1044,33 @@ fn an_agent_of_the_team_opens_with_its_file() {
     assert!(layer(&app.render(), "sheet TeamAgent").is_some());
 }
 
+/// A step whose agent's pane is gone opens its session, read only, also
+/// when it stands in no list of the person's.
+#[test]
+fn a_steps_ended_session_opens_though_it_is_in_no_list() {
+    let mut view = ready();
+    view["items"]["ask_3"] = json!({"state": "ready", "title": "Poem", "at": 1500,
+        "ready_at": 1800, "said": "Written.",
+        "steps": [{"id": "s1", "agent": "poet", "state": "reported", "reply": "Written.",
+                   "sent_at": 1500, "reported_at": 1800,
+                   "session": {"harness": "antigravity", "session": "78342b7f"}}]});
+    let (_tmp, mut app, mut wire) = with_teams(vec![told(view)]);
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    app.dispatch(TeamAct::Work("ask_3".into()));
+    let el = app.render();
+    let step = layer(&el, "step poet").unwrap().action.clone().expect("it opens");
+    app.dispatch(step);
+    assert_eq!(
+        app.active_sheet,
+        Some(ActiveSheet::SessionDetail {
+            project: root(),
+            session: "antigravity/78342b7f".into()
+        })
+    );
+    let (_, call) = wire.call();
+    assert!(matches!(&call, Call::Read { what, .. } if what == "conversation"), "{call:?}");
+}
+
 /// Eval reads changed files: work done that changed none says so, and its
 /// Eval is off; work whose count is not known yet keeps it on.
 #[test]
@@ -1102,7 +1129,7 @@ fn one_piece_of_work_says_who_did_what_and_is_read_and_decided_on_its_own_page()
         crate::action::SheetAct::OpenAgent(Box::new(
             crate::action::TreeAct::SelectAgent {
                 project: root(),
-                session: "a-9".into(),
+                session: "codex/a-9".into(),
                 pane: None
             }
             .into()
