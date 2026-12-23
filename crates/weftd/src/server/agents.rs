@@ -660,15 +660,19 @@ impl Session {
         Answer::Ok(read.json())
     }
 
-    /// Where a file the pane's conversation pointed at (`unit`) is.
+    /// Where a file the pane's conversation pointed at (`unit`) is, or one
+    /// of the team the pane makes or changes.
     pub(super) fn file_located(&mut self, at: usize, pane: Option<u32>, unit: &str) -> Answer {
         let root = self.projects[at].root.clone();
+        let team = pane.map(|n| self.making_files(at, n)).unwrap_or_default();
         let Some((.., files)) = pane.and_then(|n| self.talks(at, n)) else {
             return Answer::No("no_pane", "there is no such pane here".into());
         };
+        let mut files = files.clone();
+        files.extend(team);
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let base = crate::files::Base { root: &root, home: home.as_deref() };
-        match crate::files::located(&base, files, unit) {
+        match crate::files::located(&base, &files, unit) {
             Some(v) => Answer::Ok(v),
             None => Answer::No("no_file", "that file is not one this agent pointed at".into()),
         }

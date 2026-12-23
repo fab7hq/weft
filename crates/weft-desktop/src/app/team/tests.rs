@@ -9,7 +9,7 @@ use weft_proto::{Call, Event, WeaveVerb};
 
 use super::super::tests::{Wire, pumped, turn_of, wired_app};
 use super::*;
-use crate::action::{Notified, TeamAct, TeamSetting, WindowAct};
+use crate::action::{Action, FileAct, Notified, TeamAct, TeamSetting, WindowAct};
 use crate::gpui::{Element, palette};
 use crate::team::RowAct;
 
@@ -458,7 +458,8 @@ fn new_team_picks_the_agent_that_makes_it_and_shows_its_pane_with_the_panel_besi
         "agents": [{"name": "lead", "role": "lead", "file": "agents/lead.md", "execution": {"title": "Codex"}}],
         "staged": [], "cards": [], "items": {},
         "making": {"pane": pane, "kind": "new", "ready": false, "testing": false,
-                   "files": {"team.md": "new", "agents/lead.md": "new"}}});
+                   "files": {"team.md": "new", "agents/lead.md": "new"},
+                   "folder": ".fab7/weaves/game-research"}});
     wire.event(Event::Weave { state: told(made.clone()) });
     pumped(&mut app, |a| a.clients[0].weaves.len() == 2);
     let el = app.render();
@@ -472,6 +473,16 @@ fn new_team_picks_the_agent_that_makes_it_and_shows_its_pane_with_the_panel_besi
         .map(|f| texts(layer(panel, f).expect(f)).join(" "))
         .collect();
     assert_eq!(files, ["team.md ✓", "agents/lead.md ✓"]);
+    // Each opens in the viewer beside the pane, as a file its agent named.
+    let lead = layer(panel, "file agents/lead.md").unwrap().action.clone();
+    let Some(Action::File(FileAct::Open { project, pane: beside, file })) = lead else {
+        panic!("a file row opens its file: {lead:?}");
+    };
+    assert_eq!((project, beside), (root(), pane));
+    assert_eq!(
+        (file.path.as_str(), file.kind),
+        (".fab7/weaves/game-research/agents/lead.md", weft_core::files::FileKind::Markdown)
+    );
     assert_eq!(layers(panel, &["line "]), ["line lead"]);
     assert_eq!(faint(panel), [("Test", true), ("Save", true)]);
 

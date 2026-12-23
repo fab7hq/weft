@@ -305,8 +305,25 @@ impl Session {
         let round = p.weaves.iter().find(|w| w.name == name && w.trial);
         let testing = round.is_some_and(|w| !w.tested && w.cards.is_empty());
         let kind = if m.change.is_some() { "change" } else { "new" };
-        Some(json!({"pane": m.pane, "kind": kind, "files": files, "ready": ready,
-                    "testing": testing}))
+        let folder = format!(".fab7/weaves/{name}");
+        Some(json!({"pane": m.pane, "kind": kind, "files": files, "folder": folder,
+                    "ready": ready, "testing": testing}))
+    }
+
+    /// The files of the team pane `pane` makes or changes, where they are on
+    /// the disk: its devices open them as they open a file its agent named.
+    pub(super) fn making_files(&self, at: usize, pane: u32) -> Vec<PathBuf> {
+        let p = &self.projects[at];
+        let names: Vec<&String> = p.weave_shown.folders.keys().collect();
+        let Some(name) = p.making.iter().find(|m| m.pane == pane).and_then(|m| m.weave(&names))
+        else {
+            return Vec::new();
+        };
+        let dir = p.root.join(".fab7/weaves").join(&name);
+        super::weave_setup::folder_files(&p.root, &name)
+            .into_iter()
+            .filter_map(|(file, _)| dir.join(file).canonicalize().ok())
+            .collect()
     }
 }
 

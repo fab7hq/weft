@@ -11520,6 +11520,23 @@ done
             making["files"],
             serde_json::json!({"agents/helper.md": "new", "team.md": "new"})
         );
+        assert_eq!(making["folder"], ".fab7/weaves/research");
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        let read = |d: &mut Daemon, unit: &str| {
+            let what = "file".to_string();
+            let (unit, pane) = (unit.to_string(), Some(pane));
+            d.call(Call::Read { what, unit, pane, before: None, after: None, q: None })
+        };
+        let file = read(&mut d, ".fab7/weaves/research/agents/helper.md").unwrap();
+        assert_eq!(
+            (&file["file"]["path"], &file["file"]["kind"]),
+            (&".fab7/weaves/research/agents/helper.md".into(), &"markdown".into()),
+            "the pane's devices open the team's files"
+        );
+        assert!(read(&mut d, ".fab7/weaves/research/team.md").is_ok());
+        std::fs::write(d.root.join("other.md"), "# other\n").unwrap();
+        assert_eq!(read(&mut d, "other.md"), Err("no_file".into()), "and no other file");
         let rows = &told["rows"]["rows"];
         assert_eq!(
             (&rows[0]["agent"], &rows[0]["kind"], &rows[1]),

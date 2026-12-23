@@ -1346,6 +1346,8 @@ pub struct Making {
     /// Each file that differs from when the pane opened: `team.md` first,
     /// then the agents in the team's order, the lead first.
     pub files: Vec<(String, FileState)>,
+    /// Where those files are, in the project.
+    pub folder: String,
     /// The team as its folder reads now; none before a view names the pane.
     pub team: Option<Team>,
 }
@@ -1411,6 +1413,7 @@ impl Making {
             trial,
             sketch: m["kind"] == "new" && !trial && m["testing"] != true,
             files,
+            folder: s(&m["folder"]),
             team: Some(team),
         })
     }
