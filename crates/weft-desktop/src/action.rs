@@ -500,7 +500,8 @@ pub enum TeamAct {
     /// One of the coach's changes, by its commit, undone.
     Undo(String),
     Stop,
-    Start,
+    /// A run starts now.
+    RunNow,
     /// An act of a NEEDS YOU row, by its id.
     Row {
         act: crate::team::RowAct,

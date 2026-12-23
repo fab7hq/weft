@@ -35,6 +35,9 @@ pub struct Headless {
     /// How it says which prompts it holds, beside the protocol.
     #[serde(default)]
     pub queue: Option<Queue>,
+    /// What a person calls a tool its protocol names otherwise.
+    #[serde(default)]
+    pub tools: std::collections::BTreeMap<String, String>,
     /// How it says that a subagent began its work or ended it, beside the
     /// protocol.
     #[serde(default)]

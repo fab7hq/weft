@@ -91,6 +91,8 @@ pub(super) struct Agent {
     /// The Eval it reads, for a session Weft started to read one.
     pub judge: Option<String>,
     pub eval_line: super::eval_line::EvalLineOf,
+    /// What its turn does now, and the id of the tool that runs.
+    doing: Option<(session::Doing, Option<String>)>,
 }
 
 /// Who works where a team sees it: in a terminal, or with none.
@@ -208,6 +210,7 @@ impl Agent {
             goal_going: None,
             judge: None,
             eval_line: Default::default(),
+            doing: None,
         })
     }
 
@@ -349,7 +352,50 @@ impl Agent {
             eval: self.eval_line.shown(self.turn == Some(true)),
             sending,
             inbox,
+            doing: self.doing.as_ref().map(|(d, _)| d.clone()),
         }
+    }
+
+    /// What its own events say it does in its turn. A subagent's are its
+    /// own: the step that started it says what runs.
+    fn does(&mut self, event: &Event) {
+        use session::Doing;
+        let now = now_millis();
+        let since = |d: &Option<(Doing, Option<String>)>, same: fn(&Doing) -> Option<i64>| {
+            d.as_ref().and_then(|(d, _)| same(d)).unwrap_or(now)
+        };
+        self.doing = match event {
+            Event::Ended(_) | Event::Gone(_) => None,
+            Event::Arrived(_) if self.doing.is_none() => {
+                Some((Doing::Thinking { since: now }, None))
+            }
+            Event::Thinking { child: None } => {
+                let since = since(&self.doing, |d| match d {
+                    Doing::Thinking { since } => Some(*since),
+                    _ => None,
+                });
+                Some((Doing::Thinking { since }, None))
+            }
+            Event::Words { child: None, .. } => {
+                let since = since(&self.doing, |d| match d {
+                    Doing::Writing { since } => Some(*since),
+                    _ => None,
+                });
+                Some((Doing::Writing { since }, None))
+            }
+            Event::Tool { id, name, input, child: None, since } => {
+                let tool = self.how.tools.get(name).cloned().unwrap_or_else(|| name.clone());
+                let arg = first_line(input, &self.how.request);
+                let since = since.map_or(now, |s| s as i64);
+                Some((Doing::Tool { tool, arg, since }, Some(id.clone())))
+            }
+            Event::ToolEnded { id, child: None, .. }
+                if self.doing.as_ref().is_some_and(|(_, t)| t.as_ref() == Some(id)) =>
+            {
+                None
+            }
+            _ => return,
+        };
     }
 
     /// A request, as clients are shown it.
@@ -406,7 +452,9 @@ impl Agent {
 
     /// What its session said, and what of that streams to clients as it came.
     fn heard(&mut self, event: Event) -> Option<Value> {
+        self.does(&event);
         match event {
+            Event::Thinking { child } => self.works_on(&child),
             Event::Ready => {
                 if let Runs::Headless { ready, .. } = &mut self.runs {
                     *ready = true;
@@ -495,6 +543,7 @@ impl Agent {
             }
             Event::Tool { child: None, .. } if self.turn != Some(true) => "working",
             Event::Words { child: None, .. } if self.turn != Some(true) => "working",
+            Event::Thinking { child: None } if self.turn != Some(true) => "working",
             Event::Asks(_) => "waiting",
             Event::Ended(how) => {
                 said = Some(self.said.clone());
@@ -515,6 +564,16 @@ impl Agent {
             (self.turn, self.begun) = (Some(true), true);
         }
     }
+}
+
+/// The first line of what a tool was given: the command it runs, else its
+/// first text.
+fn first_line(input: &Value, request: &weft_core::headless::Request) -> String {
+    let text = match input {
+        Value::String(s) => Some(s.as_str()),
+        _ => request.command(input).or_else(|| input.as_object()?.values().find_map(Value::as_str)),
+    };
+    text.and_then(|t| t.lines().next()).unwrap_or_default().chars().take(200).collect()
 }
 
 fn no(code: &'static str, why: &str) -> Answer {
@@ -977,7 +1036,10 @@ impl Session {
                 };
                 let works = matches!(
                     *event,
-                    Event::Words { .. } | Event::Tool { .. } | Event::ToolEnded { .. }
+                    Event::Words { .. }
+                        | Event::Thinking { .. }
+                        | Event::Tool { .. }
+                        | Event::ToolEnded { .. }
                 );
                 let stopped = *event == Event::Ended(agent::End::Cancelled);
                 let gone = matches!(*event, Event::Gone(_));
@@ -1360,6 +1422,15 @@ while read -r line; do
       echo '{"id":"q1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"title":"rm","rawInput":{"command":"rm it","description":"step '$id'"'$more'}},"options":[{"optionId":"y","kind":"allow_once"},{"optionId":"n","kind":"reject_once"}]}}' ;;
     *'"q1"'*) echo "answered $line" >> log; [ -e slowly ] && { sleep 0.5; echo refused >> log; }; echo "{\"id\":$(cat prompt),\"result\":{\"stopReason\":\"end_turn\"}}" ;;
     *stay*) ;;
+    *think*) echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_thought_chunk","content":{"text":"hm"}}}}'
+      while [ ! -e tool ]; do sleep 0.05; done
+      echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t9","title":"Bash","rawInput":{"command":"cargo test -p login"}}}}'
+      while [ ! -e ran ]; do sleep 0.05; done
+      echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t9","status":"completed"}}}'
+      while [ ! -e write ]; do sleep 0.05; done
+      echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"done"}}}}'
+      while [ ! -e end ]; do sleep 0.05; done
+      echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
     *edit*) echo "$id" > prompt
       echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"run","rawInput":{"command":"edit"}}}}'
       sleep 0.1; echo "made by the edit tool $id" > proj/made.txt
@@ -1731,6 +1802,37 @@ echo "headless ends" >> log
         assert_eq!(b.verb(yes), Err("no_ask".into()), "one answer each");
         let answered = b.log().into_iter().find(|l| l.starts_with("answered")).unwrap();
         assert!(answered.contains("\"y\""), "{answered}");
+    }
+
+    /// Each step of a turn is said as its app tells it, and nothing is said
+    /// once the app says nothing more of it.
+    #[test]
+    fn a_turn_says_what_it_does_by_its_apps_events() {
+        let mut b = Bench::new(true);
+        b.start(None);
+        b.until("headless", Some(false));
+        b.say("think");
+        let doing = |b: &mut Bench, kind: &str| {
+            while b.state["doing"]["kind"] != kind {
+                b.next();
+            }
+            b.state["doing"].clone()
+        };
+        let thinking = doing(&mut b, "thinking");
+        std::fs::write(b.dir.path().join("tool"), "").unwrap();
+        let tool = doing(&mut b, "tool");
+        assert_eq!((&tool["tool"], &tool["arg"]), (&json!("Bash"), &json!("cargo test -p login")));
+        assert!(tool["since"].as_i64() >= thinking["since"].as_i64(), "{tool} {thinking}");
+        std::fs::write(b.dir.path().join("ran"), "").unwrap();
+        while !b.state["doing"].is_null() {
+            b.next();
+        }
+        assert_eq!(b.state["turn"], json!(true), "a turn that goes on says only that it works");
+        std::fs::write(b.dir.path().join("write"), "").unwrap();
+        doing(&mut b, "writing");
+        std::fs::write(b.dir.path().join("end"), "").unwrap();
+        b.until("headless", Some(false));
+        assert!(b.state["doing"].is_null(), "{}", b.state);
     }
 
     /// An app that says what `harness` was recorded to say, each time once

@@ -797,6 +797,68 @@ fn option(
 }
 
 /// What ended before the turn did, or a turn that ended on an error.
+/// The line under its last message while it starts, works or asks: what
+/// its own events say it does, its tool in bold and what the tool was given
+/// as code, and the seconds so far from 3 s on. `now` in milliseconds.
+pub fn render_now(s: &Session, now: i64) -> Option<Element> {
+    let line = s.now(&s.harness)?;
+    let (mark, colour) = match line.mark {
+        weft_core::session::Mark::Needs => ("■", palette::AMBER),
+        _ => ("●", palette::TEAL),
+    };
+    let text_colour = if mark == "■" { palette::AMBER } else { palette::MUTED };
+    let tool = match &s.doing {
+        Some(weft_core::session::Doing::Tool { tool, .. }) => Some(tool.as_str()),
+        _ => s.asks.first().and_then(|a| match &a.what {
+            What::Permission { tool, .. } => Some(tool.as_str()),
+            _ => None,
+        }),
+    };
+    // The tool's name stands out of the words that say it.
+    let runs = tool
+        .filter(|_| line.code.is_some())
+        .and_then(|t| line.said.rfind(t).map(|at| at..at + t.len()))
+        .map(|range| {
+            let bold =
+                crate::gpui::Run { bold: true, color: Some(palette::TEXT), ..Default::default() };
+            let bold = if mark == "■" { crate::gpui::Run { color: None, ..bold } } else { bold };
+            vec![(range, bold)]
+        })
+        .unwrap_or_default();
+    let seconds = line.since.map(|at| (now - at).max(0) / 1000).filter(|n| *n >= 3);
+    Some(
+        div()
+            .layer("agent now")
+            .self_stretch()
+            .shrink_0()
+            .flex_row()
+            .items_center()
+            .gap(8)
+            .font_size(13)
+            .color(text_colour)
+            .child(div().shrink_0().color(colour).text(mark))
+            .child(crate::gpui::rich(line.said, runs).shrink_0())
+            .children(line.code.map(|c| {
+                div()
+                    .layer("agent now code")
+                    .style("min-width", "0")
+                    .style("overflow", "hidden")
+                    .style("white-space", "nowrap")
+                    .font_mono()
+                    .font_size(12)
+                    .text(c)
+            }))
+            .children(seconds.map(|n| {
+                div()
+                    .shrink_0()
+                    .font_mono()
+                    .font_size(12)
+                    .color(palette::DIM)
+                    .text(fill("session.now_seconds", &[("n", &n.to_string())]))
+            })),
+    )
+}
+
 pub fn render_stopped(s: &Session, zone: i64) -> Option<Element> {
     let (title, what) = match s.stopped {
         Some(at) => {
@@ -831,4 +893,31 @@ pub fn terminal_button(project: &Path, s: &Session, connected: bool) -> Element 
     let act = (connected && may).then(|| session_act(project, s.pane, SessionAct::Terminal));
     let el = sign(Icon::Terminal, word("web.view.terminal"), act).layer("terminal button");
     if open { el.bg(palette::SELECTED_BG).border(palette::BLUE_BORDER) } else { el }
+}
+
+#[cfg(test)]
+mod now_tests {
+    use weft_core::session::{Doing, Runs, Session};
+
+    use super::render_now;
+
+    #[test]
+    fn the_line_under_its_messages_names_the_tool_its_input_and_the_seconds_from_three() {
+        let tool = Doing::Tool { tool: "Bash".into(), arg: "cargo test -p login".into(), since: 0 };
+        let s = Session {
+            harness: "claude".into(),
+            runs: Runs::Headless,
+            turn: Some(true),
+            doing: Some(tool),
+            ..Default::default()
+        };
+        let line = render_now(&s, 12_400).unwrap();
+        let said: Vec<String> = line.children.iter().map(|c| c.all_text()).collect();
+        assert_eq!(said, ["●", "Running Bash", "cargo test -p login", "12 s"]);
+        let early: Vec<String> =
+            render_now(&s, 2_000).unwrap().children.iter().map(|c| c.all_text()).collect();
+        assert_eq!(early, ["●", "Running Bash", "cargo test -p login"], "no seconds before 3 s");
+        let resting = Session { turn: Some(false), ..s };
+        assert!(render_now(&resting, 0).is_none(), "nothing while no turn runs");
+    }
 }

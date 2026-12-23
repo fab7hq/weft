@@ -14,6 +14,89 @@ use crate::action::Action;
 use crate::gpui::{Element, div, palette};
 use crate::ui::{Size, Tone, asking_bar, button};
 
+/// How long a button waits for Weft unchanged, so a quick answer never flickers.
+pub const BUSY_AFTER: Duration = Duration::from_millis(500);
+
+/// A button that waits for Weft's answer: since when, or why Weft refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Waits {
+    #[default]
+    No,
+    Since(Instant),
+    Refused(String),
+}
+
+/// A button that waits for Weft: unchanged for a moment, then a bar slides
+/// under its word in `colour`, its text's. It takes no second press while it
+/// waits. A refusal sits beside it, until the person acts again.
+pub fn waiting_button(button: Element, waits: &Waits, colour: &str, now: Instant) -> Element {
+    match waits {
+        Waits::No => button,
+        Waits::Since(since) => {
+            let mut button = button;
+            button.action = None;
+            if now.saturating_duration_since(*since) < BUSY_AFTER {
+                return button;
+            }
+            let stripe = div()
+                .style("position", "absolute")
+                .style("top", "0")
+                .style("bottom", "0")
+                .w(28)
+                .bg(colour)
+                .style("animation", "slide");
+            let bar = div()
+                .layer("busy bar")
+                .style("position", "absolute")
+                .style("left", "0")
+                .style("right", "0")
+                .style("bottom", "0")
+                .h(3)
+                .style("overflow", "hidden")
+                .child(stripe);
+            button
+                .style("opacity", "0.8")
+                .style("position", "relative")
+                .style("overflow", "hidden")
+                .child(bar)
+        }
+        Waits::Refused(why) => {
+            div().layer("refused").flex_row().items_center().child(button).child(
+                div()
+                    .layer("refusal")
+                    .style("margin-left", "12px")
+                    .font_mono()
+                    .font_size(12)
+                    .color(palette::RED)
+                    .text(format!("✗ {why}")),
+            )
+        }
+    }
+}
+
+/// Whether a button of `verb` on team `name` of `root` waits for Weft, by
+/// what `client` still owes: since when, or why Weft refused it.
+pub fn waits(
+    client: Option<&crate::daemon::ProjectClient>,
+    refused: &Option<crate::team_edit::Refused>,
+    root: &std::path::Path,
+    verb: &str,
+    name: &str,
+) -> Waits {
+    let owed = client.into_iter().flat_map(|c| c.owed()).find_map(|(t, at)| {
+        matches!(t, crate::daemon::Then::Weave { name: n, verb: v, .. } if n == name && *v == verb).then_some(at)
+    });
+    if let Some(at) = owed {
+        return Waits::Since(at);
+    }
+    match refused {
+        Some(r) if r.project == root && r.verb == verb && r.name == name => {
+            Waits::Refused(r.why.clone())
+        }
+        _ => Waits::No,
+    }
+}
+
 /// How long something works before its bar moves and its time shows.
 pub const SHOW_TIME_AFTER: Duration = Duration::from_secs(3);
 
@@ -413,4 +496,38 @@ pub fn working_bar(w: &Working, now: Instant) -> Element {
 /// A read's failure in words: `wait.could_not_read` with its reason.
 pub fn could_not_read(why: &str) -> String {
     fill("wait.could_not_read", &[("why", why)])
+}
+
+#[cfg(test)]
+mod waiting_button_tests {
+    use super::*;
+    use crate::action::{Action, TeamAct};
+
+    fn run_now() -> Element {
+        let mut el = div().layer("btn Run now").text("Run now");
+        el.action = Some(Action::from(TeamAct::RunNow));
+        el
+    }
+
+    #[test]
+    fn a_button_that_waits_is_unchanged_at_first_then_shows_a_bar_and_a_refusal_beside_it() {
+        let now = Instant::now();
+        let at_rest = waiting_button(run_now(), &Waits::No, palette::CANVAS, now);
+        assert!(at_rest.action.is_some());
+
+        let just = waiting_button(run_now(), &Waits::Since(now), palette::CANVAS, now);
+        assert!(just.action.is_none(), "no second press");
+        assert!(just.find_layer("busy bar").is_none(), "unchanged for the first moment");
+        assert!(!just.styles.iter().any(|(k, _)| k == "opacity"));
+
+        let since = now - BUSY_AFTER;
+        let late = waiting_button(run_now(), &Waits::Since(since), palette::CANVAS, now);
+        assert!(late.action.is_none());
+        assert!(late.find_layer("busy bar").is_some(), "its bar, once it waits that long");
+
+        let refused = Waits::Refused("team.md:4 bad".into());
+        let said = waiting_button(run_now(), &refused, palette::CANVAS, now);
+        assert!(said.find_layer("btn Run now").unwrap().action.is_some(), "at rest again");
+        assert_eq!(said.find_layer("refusal").unwrap().all_text(), "✗ team.md:4 bad");
+    }
 }

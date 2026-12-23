@@ -448,7 +448,8 @@ fn team_row(
         props.front.filter(|(p, _)| *p == root).is_some_and(|(_, p)| of_team(view, team, p));
     let open = props.team.project == Some(root) && props.team.weave == Some(team.name.as_str());
     let lost = props.clients.iter().any(|c| c.root == root && c.lost.is_some());
-    render_team_row(root, view, team, (front || open, lost))
+    let zone = props.clients.iter().find(|c| c.root == root).map_or(0, |c| c.zone);
+    render_team_row(root, view, team, (front || open, lost), zone)
 }
 
 /// A team's row: ● working or testing, ■ waiting for the person (its lead
@@ -459,6 +460,7 @@ fn render_team_row(
     view: &serde_json::Value,
     team: &crate::team::Team,
     (selected, lost): (bool, bool),
+    zone: i64,
 ) -> Element {
     use crate::team::Standing;
     let stopped = team.draft || team.standing == Standing::Stopped;
@@ -487,8 +489,9 @@ fn render_team_row(
         }
         _ if changing => (words::word("team.changing").to_string(), palette::DIM),
         _ if coaching => (words::word("team.coaching").to_string(), palette::DIM),
+        // Ready: when it runs next, if a trigger runs it.
         _ if team.standing == Standing::Ready => (
-            words::word("team.ready").to_string(),
+            team.next.map(|n| clock(n, zone)).unwrap_or_default(),
             if selected { palette::TEAL } else { palette::DIM },
         ),
         (_, true) => (

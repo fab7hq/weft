@@ -112,6 +112,7 @@ fn told(events: &[Event]) -> Vec<String> {
                 continue;
             }
             Event::Words { text, child } => format!("{}says: {text}", by(child)),
+            Event::Thinking { child } => format!("{}thinks", by(child)),
             Event::Session(_) => "session".into(),
             Event::Ready => "ready".into(),
             Event::Arrived(_) => "arrived".into(),
@@ -805,4 +806,59 @@ fn a_plan_asked_for_by_a_request_beside_the_protocol_waits_for_the_persons_yes()
     assert!(asks_it, "{ask:?}");
     assert_eq!(p.answer(&ask, &Answer::Allow)["result"], json!({"outcome": "approved"}));
     assert_eq!(p.answer(&ask, &Answer::Deny)["result"], json!({"outcome": "rejected"}));
+}
+
+/// The model's reasoning, as each protocol tells of it, is thinking: no
+/// words of the reply. The recordings' scripted model does not reason, so
+/// these are the protocols' own messages.
+#[test]
+fn reasoning_is_thinking_on_each_protocol() {
+    let lines = [
+        (
+            "claude-code",
+            json!({"type": "stream_event", "event": {"type": "content_block_delta",
+            "index": 0, "delta": {"type": "thinking_delta", "thinking": "Let me see"}}}),
+        ),
+        (
+            "codex",
+            json!({"method": "item/started", "params": {"threadId": "t",
+            "item": {"type": "reasoning", "id": "r1"}}}),
+        ),
+        (
+            "grok",
+            json!({"method": "session/update", "params": {"sessionId": "s",
+            "update": {"sessionUpdate": "agent_thought_chunk",
+                       "content": {"type": "text", "text": "Let me see"}}}}),
+        ),
+        (
+            "antigravity",
+            json!({"method": "session/update", "params": {"sessionId": "s",
+            "update": {"sessionUpdate": "agent_thought_chunk",
+                       "content": {"type": "text", "text": "Let me see"}}}}),
+        ),
+    ];
+    for (harness, mut line) in lines {
+        // Its session as the recording opened it: what is not its own is a
+        // subagent's.
+        let mut p = speaking(harness, PathBuf::new());
+        let _ = p.open();
+        let heard = recording(harness, "stream").into_iter().filter(|l| l["way"] == "in");
+        let mut ids = Vec::new();
+        for l in
+            heard.take_while(|l| !l["v"]["method"].as_str().is_some_and(|m| m.contains("item")))
+        {
+            ids.extend(
+                ["threadId", "sessionId"].map(|k| l["v"]["params"][k].as_str().map(String::from)),
+            );
+            let _ = p.hear(&l["v"]);
+        }
+        let params = &mut line["params"];
+        for (key, id) in ["threadId", "sessionId"].iter().zip(ids.iter().flatten()) {
+            if params.get(*key).is_some() {
+                params[*key] = id.clone().into();
+            }
+        }
+        let told = told(&p.hear(&line).events);
+        assert_eq!(told, ["thinks"], "{harness}");
+    }
 }

@@ -30,6 +30,31 @@ pub enum Runs {
     Closed,
 }
 
+/// What a session does in its turn, by its app's own events: none while
+/// the app says nothing more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Doing {
+    /// The app reports reasoning, or a turn began and nothing came back yet.
+    Thinking { since: i64 },
+    /// Its reply is arriving.
+    Writing { since: i64 },
+    /// A tool runs: its name as the app's profile says it, and the first
+    /// line of what it was given.
+    Tool { tool: String, arg: String, since: i64 },
+}
+
+/// The line under a working session's last message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Now {
+    pub mark: Mark,
+    pub said: String,
+    /// What a tool was given, shown as code.
+    pub code: Option<String>,
+    /// When it began, for the seconds beside it.
+    pub since: Option<i64>,
+}
+
 /// A name the app gives, and what it calls it by.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Named {
@@ -121,6 +146,8 @@ pub struct Session {
     pub sending: Vec<Message>,
     /// Back with the person: not sent, or with no sign that it arrived.
     pub inbox: Vec<Message>,
+    /// What its turn does now.
+    pub doing: Option<Doing>,
 }
 
 /// What a list shows of it, beside its word.
@@ -171,9 +198,63 @@ impl Session {
             Some(What::Permission { tool, .. }) => fill("session.asks_use", &[("tool", tool)]),
             Some(What::Questions { questions }) => match questions.first() {
                 Some(q) => fill("session.asks_this", &[("question", &q.text)]),
-                None => word("session.needs_you").into(),
+                None => word("session.asks_question").into(),
             },
-            None => word(self.reviews().unwrap_or("session.needs_you")).into(),
+            None => word(self.reviews().unwrap_or("session.asks_question")).into(),
+        })
+    }
+
+    /// What its first request asks for, as a list says it.
+    fn asks_what(&self) -> &'static str {
+        match self.asks.first().map(|a| &a.what) {
+            Some(What::Permission { .. }) => "session.asks_permission",
+            _ => "session.asks_question",
+        }
+    }
+
+    /// What its turn does, as a list says it.
+    fn doing_word(&self) -> String {
+        match &self.doing {
+            Some(Doing::Thinking { .. }) => word("session.thinking").into(),
+            Some(Doing::Writing { .. }) => word("session.writing").into(),
+            Some(Doing::Tool { tool, .. }) => fill("session.running", &[("tool", tool)]),
+            None => word("turn.working").into(),
+        }
+    }
+
+    /// The line under its last message while it starts, works or asks:
+    /// `name` is what the person calls its app.
+    pub fn now(&self, name: &str) -> Option<Now> {
+        let line = |mark, said: String| Now { mark, said, code: None, since: None };
+        if self.runs == Runs::Starting {
+            return Some(line(Mark::Works, fill("session.now_starting", &[("app", name)])));
+        }
+        if let Some(What::Permission { tool, command: Some(c), .. }) =
+            self.asks.first().map(|a| &a.what).filter(|_| self.needs_you())
+        {
+            let first = c.lines().next().unwrap_or_default().to_string();
+            let said = fill("session.now_asks_run", &[("tool", tool)]);
+            return Some(Now { code: Some(first), ..line(Mark::Needs, said) });
+        }
+        if self.needs_you() {
+            return Some(line(Mark::Needs, upper_first(&self.asks_for()?)));
+        }
+        if self.runs != Runs::Headless || (self.turn != Some(true) && self.children == 0) {
+            return None;
+        }
+        Some(match &self.doing {
+            Some(Doing::Thinking { since }) => Now {
+                since: Some(*since),
+                ..line(Mark::Works, word("session.now_thinking").into())
+            },
+            Some(Doing::Writing { .. }) => line(Mark::Works, word("session.now_writing").into()),
+            Some(Doing::Tool { tool, arg, since }) => Now {
+                mark: Mark::Works,
+                said: fill("session.now_running", &[("tool", tool)]),
+                code: (!arg.is_empty()).then(|| arg.clone()),
+                since: Some(*since),
+            },
+            None => line(Mark::Works, word("session.now_working").into()),
         })
     }
 
@@ -204,7 +285,7 @@ impl Session {
             Runs::Ended => said(Mark::Ended, "session.ended"),
             Runs::Untrusted => said(Mark::Needs, "session.asks_folder"),
             _ if self.signed_out => said(Mark::Needs, "session.signed_out"),
-            _ if !self.asks.is_empty() => said(Mark::Needs, "session.needs_you"),
+            _ if !self.asks.is_empty() => said(Mark::Needs, self.asks_what()),
             _ if self.reviews().is_some() => said(Mark::Needs, self.reviews().unwrap_or_default()),
             Runs::Starting => said(Mark::Works, "session.starting"),
             Runs::Opening | Runs::Terminal => match self.turn {
@@ -212,7 +293,7 @@ impl Session {
                 _ => said(Mark::Idle, "session.terminal"),
             },
             Runs::Headless => match self.turn {
-                Some(true) => said(Mark::Works, "turn.working"),
+                Some(true) => (Mark::Works, self.doing_word()),
                 Some(false) if self.children > 0 => said(Mark::Works, "turn.working"),
                 Some(false) => said(Mark::Idle, "turn.ready"),
                 None => said(Mark::Unknown, "session.unknown"),
@@ -225,6 +306,11 @@ impl Session {
             _ => (mark, how),
         }
     }
+}
+
+fn upper_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -255,20 +341,73 @@ mod tests {
             (with(|s| s.turn = Some(true)), Mark::Works, "working"),
             (with(|s| s.children = 1), Mark::Works, "working"),
             (with(|s| s.turn = None), Mark::Unknown, "unknown"),
-            (with(|s| s.runs = Runs::Untrusted), Mark::Needs, "asks about the folder"),
-            (with(|s| s.signed_out = true), Mark::Needs, "signed out"),
-            (with(|s| s.hooks_to_review = 2), Mark::Needs, "hooks to review"),
-            (with(|s| s.servers_to_review = 1), Mark::Needs, "MCP servers to review"),
+            (with(|s| s.runs = Runs::Untrusted), Mark::Needs, "asks to trust the folder"),
+            (with(|s| s.signed_out = true), Mark::Needs, "asks to sign in"),
+            (with(|s| s.hooks_to_review = 2), Mark::Needs, "asks about its setup"),
+            (with(|s| s.servers_to_review = 1), Mark::Needs, "asks about its setup"),
             (with(|s| (s.hooks_to_review, s.turn) = (2, Some(true))), Mark::Works, "working"),
             (with(|s| s.runs = Runs::Terminal), Mark::Idle, "in its terminal"),
             (with(|s| s.runs = Runs::Ended), Mark::Ended, "ended"),
             (with(|s| (s.runs, s.stopped) = (Runs::Ended, Some(1))), Mark::Ended, "stopped"),
             (held, Mark::Idle, "1 in its inbox"),
-            (asking, Mark::Needs, "needs you"),
+            (asking, Mark::Needs, "asks a question"),
+            (with(|s| s.turn = Some(true)), Mark::Works, "working"),
+            (
+                with(|s| {
+                    s.turn = Some(true);
+                    s.doing = Some(Doing::Tool { tool: "Bash".into(), arg: "ls".into(), since: 1 });
+                }),
+                Mark::Works,
+                "running Bash",
+            ),
         ] {
             assert_eq!(s.stands(), (mark, said.to_string()));
             assert_eq!(s.needs_you(), mark == Mark::Needs, "{said}");
         }
+    }
+
+    #[test]
+    fn the_line_under_its_messages_says_what_its_turn_does_and_never_guesses() {
+        let working = Session { runs: Runs::Headless, turn: Some(true), ..Default::default() };
+        let doing = |d: Option<Doing>| Session { doing: d, ..working.clone() };
+        let said = |s: &Session| s.now("claude").map(|n| (n.mark, n.said, n.code, n.since));
+        let starting = Session { runs: Runs::Starting, ..Default::default() };
+        assert_eq!(said(&starting), Some((Mark::Works, "Starting claude".into(), None, None)));
+        assert_eq!(
+            said(&doing(Some(Doing::Thinking { since: 4 }))),
+            Some((Mark::Works, "Thinking".into(), None, Some(4)))
+        );
+        assert_eq!(
+            said(&doing(Some(Doing::Tool {
+                tool: "Bash".into(),
+                arg: "cargo test".into(),
+                since: 9
+            }))),
+            Some((Mark::Works, "Running Bash".into(), Some("cargo test".into()), Some(9)))
+        );
+        assert_eq!(said(&doing(Some(Doing::Writing { since: 2 }))).unwrap().1, "Writing");
+        assert_eq!(said(&doing(None)).unwrap().1, "Working", "the app says nothing more");
+        let resting = Session { turn: Some(false), ..working.clone() };
+        assert_eq!(said(&resting), None);
+        let ask = Ask {
+            id: 1,
+            child: None,
+            what: What::Permission {
+                tool: "Bash".into(),
+                input: json!({}),
+                command: Some("rm it".into()),
+                folder: None,
+                also: Default::default(),
+                for_session: false,
+            },
+        };
+        let asking = Session { asks: vec![ask], ..working };
+        let now = asking.now("claude").unwrap();
+        assert_eq!(
+            (now.mark, now.said, now.code),
+            (Mark::Needs, "Asks to run Bash".into(), Some("rm it".into()))
+        );
+        assert_eq!(asking.stands(), (Mark::Needs, "asks permission".into()));
     }
 
     #[test]

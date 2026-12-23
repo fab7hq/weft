@@ -228,8 +228,13 @@ impl Protocol for StreamJson {
                 events.extend(Self::said(message, child));
             }
             "stream_event" => {
-                if let Some(said) = message["event"]["delta"]["text"].as_str() {
+                let event = &message["event"];
+                if let Some(said) = event["delta"]["text"].as_str() {
                     events.push(Event::Words { text: said.into(), child });
+                } else if event["delta"]["type"] == "thinking_delta"
+                    || event["content_block"]["type"] == "thinking"
+                {
+                    events.push(Event::Thinking { child });
                 }
             }
             "result" => events.extend(self.ended(message)),

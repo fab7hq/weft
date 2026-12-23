@@ -16,7 +16,7 @@ pub const WORDS: &[(&str, &str)] = &[
     // An agent's turn, as its hooks reported it.
     ("turn.ready", "ready"),
     ("turn.working", "working"),
-    ("turn.waiting", "needs you"),
+    ("turn.waiting", "asks you"),
     ("turn.turn_ended", "turn ended"),
     // AGENTS and WORK.
     ("tree.agents", "AGENTS"),
@@ -318,11 +318,22 @@ pub const WORDS: &[(&str, &str)] = &[
     // A session's Eval line, above its message field.
     ("session.ended", "ended"),
     ("session.stopped", "stopped"),
-    ("session.asks_folder", "asks about the folder"),
-    ("session.signed_out", "signed out"),
-    ("session.hooks", "hooks to review"),
-    ("session.servers", "MCP servers to review"),
-    ("session.needs_you", "needs you"),
+    ("session.asks_folder", "asks to trust the folder"),
+    ("session.signed_out", "asks to sign in"),
+    ("session.hooks", "asks about its setup"),
+    ("session.servers", "asks about its setup"),
+    ("session.asks_permission", "asks permission"),
+    ("session.asks_question", "asks a question"),
+    ("session.thinking", "thinking"),
+    ("session.writing", "writing"),
+    ("session.running", "running {tool}"),
+    ("session.now_starting", "Starting {app}"),
+    ("session.now_thinking", "Thinking"),
+    ("session.now_writing", "Writing"),
+    ("session.now_running", "Running {tool}"),
+    ("session.now_working", "Working"),
+    ("session.now_asks_run", "Asks to run {tool}"),
+    ("session.now_seconds", "{n} s"),
     ("session.asks_run", "asks to run {command}"),
     ("session.asks_use", "asks to use {tool}"),
     ("session.asks_this", "asks: {question}"),
@@ -530,7 +541,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("web.steps.many", "{n} tool steps"),
     ("web.step.running", "running"),
     ("web.conversation.unreadable", "{harness}'s conversation cannot be shown here."),
-    ("why.nothing_needs_you", "Nothing needs your input."),
+    ("why.nothing_needs_you", "No agent asks you anything."),
     // The web app's own wording of the same things: a screen, not keys, the
     // same on a phone and a desktop.
     ("web.back.tree", "‹ weft"),
@@ -804,7 +815,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("settings.apps.unknown", "Could not check"),
     ("settings.apps.needs_update", "1 needs an update"),
     ("settings.apps.needs_setup", "1 needs setting up"),
-    ("settings.apps.need", "{n} need you"),
+    ("settings.apps.need", "{n} asking"),
     // What stands behind a project's row's ⋯.
     ("desktop.project.menu", "{project}'s menu"),
     ("desktop.project.menu_close", "Close {project}"),
@@ -922,7 +933,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("desktop.seal.unchecked", "RingFrame has not said yet whether the receipt still holds."),
     ("desktop.session.gone", "This session is not in Weft's record."),
     ("desktop.pick.project", "Open a project in Weft"),
-    ("desktop.notice.waiting", "{harness} in {project} needs your input"),
+    ("desktop.notice.waiting", "{harness} in {project} asks you"),
     ("desktop.notice.not_opened", "Weft could not open {project}: {why}"),
     ("desktop.notice.ended", "Weft's session ended. Open Weft to start it again."),
     ("desktop.pick.program", "Find {harness}"),
@@ -932,11 +943,16 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.new", "+ New team"),
     ("team.working", "working"),
     ("team.ready", "ready"),
+    ("team.ready_next", "ready · next {when}"),
+    ("team.run_now", "Run now"),
+    ("team.or_run_now", "or Run now"),
+    ("team.first_run_at", "first run at {time} once saved"),
+    ("team.first_run_in", "first run in {when} once saved"),
     ("team.n_working", "{n} working"),
     ("team.n_failed", "{n} failed"),
     ("team.stopped", "stopped"),
     ("team.waits", "waits for you"),
-    ("team.needs_you", "needs you"),
+    ("team.needs_you", "asks"),
     ("team.done", "done"),
     ("team.not_done", "not done"),
     ("team.stop", "Stop"),
@@ -951,7 +967,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.staged_title_short", "Next step waits for your yes"),
     ("team.staged_about", "Click to read or change it before it goes"),
     ("team.staged_about_phone", "{step} · tap to read or change it"),
-    ("team.need_n", "{n} need you"),
+    ("team.need_n", "{n} asks"),
     ("team.lead_gone", "Stopped and could not restart"),
     ("team.lead_gone_about", "The team waits until it runs again"),
     ("team.stopped_twice", "Stopped twice"),
@@ -974,6 +990,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.minutes", "{n} min"),
     ("team.hours", "{n} h"),
     ("team.day", "day"),
+    ("team.one_day", "1 day"),
     ("team.days", "{n} days"),
     ("team.new_in", "New team in {project}"),
     (
@@ -1088,7 +1105,8 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.short_hours", "{n}h"),
     ("team.short_days", "{n}d"),
     ("team.held", "held"),
-    ("team.held_need_n", "held · {n} need you"),
+    ("team.held_need_n", "held · {n} asks"),
+    ("team.held_need_one", "held · 1 ask"),
     ("team.stopping", "stopping"),
     ("team.resume", "Resume"),
     ("team.step_failed", "Stopped, and the team waits for it"),
@@ -1160,7 +1178,7 @@ mod tests {
     fn a_sentence_names_its_harness() {
         assert_eq!(fill("wait.starting", &[("harness", "claude")]), "Starting claude…");
         assert_eq!(say("wait.reading", "claude"), "claude is reading");
-        assert_eq!(word("turn.waiting"), "needs you");
+        assert_eq!(word("turn.waiting"), "asks you");
     }
 
     #[test]

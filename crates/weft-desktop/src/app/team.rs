@@ -13,7 +13,7 @@ use super::{ActiveSheet, WeftDesktopApp};
 use crate::action::{Focus, TeamAct, TeamSetting};
 use crate::files::SHEET;
 use crate::team::{Making, RowAct, Team};
-use crate::team_edit::Made;
+use crate::team_edit::{Made, Refused};
 
 impl WeftDesktopApp {
     /// The team open, on its page or one that opens from it, by its project
@@ -81,7 +81,8 @@ impl WeftDesktopApp {
             let named = c.weaves.iter().filter_map(|v| v["making"]["pane"].as_u64());
             for pane in named {
                 let pane = pane as u32;
-                if let Some(m) = Making::of(&c.weaves, pane, Self::now(), c.zone) {
+                if let Some(mut m) = Making::of(&c.weaves, pane, Self::now(), c.zone) {
+                    m.saving = self.waits(&c.root, "apply", &self.made_by(&c.root, pane));
                     out.insert((c.root.clone(), pane), m);
                 }
             }
@@ -118,7 +119,15 @@ impl WeftDesktopApp {
         view.and_then(|v| v["weave"].as_str()).unwrap_or_default().to_string()
     }
 
+    /// Whether a button of `verb` on team `name` waits for Weft: since when,
+    /// or why Weft refused it.
+    pub(crate) fn waits(&self, root: &Path, verb: &str, name: &str) -> crate::waiting::Waits {
+        crate::waiting::waits(self.client(root), &self.team.refused, root, verb, name)
+    }
+
     pub(super) fn team_act(&mut self, a: TeamAct) {
+        // A refusal shown beside its button goes once the person acts again.
+        self.team.refused = None;
         match a {
             TeamAct::Show { project, weave } => {
                 self.leave_team_edit();
@@ -147,12 +156,12 @@ impl WeftDesktopApp {
                 let verb = WeaveVerb::Make { folder, harness, name: Some(weave.clone()) };
                 self.weave_verb(&project, &weave, verb);
             }
-            TeamAct::Stop | TeamAct::Start => {
+            TeamAct::Stop | TeamAct::RunNow => {
                 let Some((root, name)) = self.team_open() else { return };
                 let folder = Self::folder(&root);
                 let verb = match a {
                     TeamAct::Stop => WeaveVerb::Stop { folder, name: name.clone() },
-                    _ => WeaveVerb::Start { folder, name: name.clone() },
+                    _ => WeaveVerb::Run { folder, name: name.clone() },
                 };
                 self.weave_verb(&root, &name, verb);
             }
@@ -362,8 +371,33 @@ impl WeftDesktopApp {
             ("delete", Ok(_)) if self.team_open().is_some_and(|(p, w)| p == root && w == name) => {
                 self.active_sheet = None;
             }
+            // Said beside the button that waited, while its page is in front.
+            ("run" | "apply" | "delete" | "make", Err(why))
+                if self.shows_button_of(root, name, verb) =>
+            {
+                let why = refusal_said(&why);
+                let project = root.to_path_buf();
+                let verb = match verb {
+                    "run" => "run",
+                    "apply" => "apply",
+                    "delete" => "delete",
+                    _ => "make",
+                };
+                self.team.refused = Some(Refused { project, verb, name: name.to_string(), why });
+            }
             (_, Err(why)) => self.fail(refusal_said(&why)),
             _ => {}
+        }
+    }
+}
+
+impl WeftDesktopApp {
+    /// Whether the button a verb of team `name` came from is on screen: Save
+    /// beside its making pane, the others on the team's page.
+    fn shows_button_of(&self, root: &Path, name: &str, verb: &str) -> bool {
+        match verb {
+            "apply" => true,
+            _ => self.team_open().is_some_and(|(p, w)| p == root && w == name),
         }
     }
 }

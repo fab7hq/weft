@@ -31,7 +31,7 @@ fn a_device_talks_to_an_agent_and_answers_what_it_asks() {
     let asks = told(&mut d, |s| s["asks"][0].is_object());
     assert_eq!(asks["agent"], agent);
     assert_eq!(asks["session"]["asks"][0]["command"], "rm it");
-    assert_eq!(asks["stands"], json!({"mark": "needs", "said": "needs you"}));
+    assert_eq!(asks["stands"], json!({"mark": "needs", "said": "asks permission"}));
     assert_eq!(d.agents(1)[0]["turn"], "waiting");
 
     // Another device that connects now is welcomed with it as it stands.

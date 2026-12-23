@@ -221,9 +221,9 @@ impl Session {
                 return self.turn_ends(at, pane, matches!(event, Event::Gone(_)));
             }
             Event::Session(id) => return self.session_is(at, pane, id),
-            Event::Words { child: None, .. } | Event::Tool { child: None, .. } => {
-                self.turn_begins(at, pane)
-            }
+            Event::Words { child: None, .. }
+            | Event::Tool { child: None, .. }
+            | Event::Thinking { child: None } => self.turn_begins(at, pane),
             Event::Tool { .. } | Event::ToolEnded { .. } | Event::Asks(_) => {
                 self.at_work_for(at, pane)
             }

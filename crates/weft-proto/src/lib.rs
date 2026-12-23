@@ -344,6 +344,8 @@ pub enum WeaveVerb {
     Start { folder: String, name: String },
     /// Stop the weave's lead.
     Stop { folder: String, name: String },
+    /// Start a run of the weave now, as its trigger would.
+    Run { folder: String, name: String },
     /// Check the weave's folder against what is installed here.
     Check { folder: String, name: String },
     /// Write a new weave's folder from a template, or one agent's `lead:
@@ -402,6 +404,9 @@ impl WeaveVerb {
             }
             WeaveVerb::Stop { folder, name } => {
                 json!({"verb": "stop", "folder": folder, "name": name})
+            }
+            WeaveVerb::Run { folder, name } => {
+                json!({"verb": "run", "folder": folder, "name": name})
             }
             WeaveVerb::Check { folder, name } => {
                 json!({"verb": "check", "folder": folder, "name": name})
@@ -464,6 +469,7 @@ impl WeaveVerb {
             },
             "start" => WeaveVerb::Start { folder: s("folder")?, name: s("name")? },
             "stop" => WeaveVerb::Stop { folder: s("folder")?, name: s("name")? },
+            "run" => WeaveVerb::Run { folder: s("folder")?, name: s("name")? },
             "check" => WeaveVerb::Check { folder: s("folder")?, name: s("name")? },
             "test" => WeaveVerb::Test { folder: s("folder")?, name: s("name")? },
             "new" => WeaveVerb::New {

@@ -1457,6 +1457,7 @@ impl ProjectClient {
             V::Test { .. } => ("test", None),
             V::Apply { pane, .. } => ("apply", Some(*pane)),
             V::Delete { .. } => ("delete", None),
+            V::Run { .. } => ("run", None),
             _ => ("other", None),
         };
         let then = Then::Weave { name: name.to_string(), verb: said, pane };

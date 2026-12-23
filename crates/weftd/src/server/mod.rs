@@ -190,6 +190,11 @@ impl Project {
     fn runs_agents(&self) -> bool {
         self.agents.iter().any(|a| a.running())
     }
+
+    /// An agent runs, or a team is on: its triggers fire with no pane open.
+    fn in_use(&self) -> bool {
+        self.runs_agents() || self.weaves.iter().any(|w| !w.trial)
+    }
 }
 
 #[derive(Default)]
@@ -1667,7 +1672,7 @@ impl Session {
             .iter()
             .any(|(c, p)| *p == at && !self.clients.named(*c, "weft-remote"));
         let Some(p) = self.projects.get_mut(at).filter(|p| !p.closed) else { return };
-        if windows || p.reopened.is_some() || p.runs_agents() {
+        if windows || p.reopened.is_some() || p.in_use() {
             return;
         }
         p.closed = true;

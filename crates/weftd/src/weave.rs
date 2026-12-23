@@ -116,6 +116,7 @@ fn parse(args: &[String], here: &Path) -> Result<WeaveVerb, (String, String)> {
         ["weave", "--step", step] => WeaveVerb::State { item: None, step: Some(step.to_string()) },
         ["weave", "start", name] => WeaveVerb::Start { folder, name: name.to_string() },
         ["weave", "stop", name] => WeaveVerb::Stop { folder, name: name.to_string() },
+        ["weave", "run", name] => WeaveVerb::Run { folder, name: name.to_string() },
         ["weave", "check", name] => WeaveVerb::Check { folder, name: name.to_string() },
         ["weave", "test", name] => WeaveVerb::Test { folder, name: name.to_string() },
         ["weave", "status", name] => WeaveVerb::Status { folder, name: name.to_string() },

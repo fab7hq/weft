@@ -280,32 +280,60 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         .style("padding", "16px 24px");
     let Some(team) = model(props, project, weave) else { return pane };
     // A team that waits for the person says so in the bell and its rows.
+    let zone = props.client(project).map_or(0, |c| c.zone);
+    let next = team.next.map(|n| {
+        let now = crate::tree_view::now_millis();
+        fill("team.ready_next", &[("when", &weft_core::sessions::day_time(n, now, zone))])
+    });
+    let ready = next.unwrap_or_else(|| word("team.ready").to_string());
     let standing = match team.standing {
-        _ if team.draft => Some(("○", word("team.draft"), palette::DIM)),
-        Standing::Working => Some(("●", word("team.working"), palette::TEAL)),
-        Standing::Ready => Some(("○", word("team.ready"), palette::TEAL)),
+        _ if team.draft => Some(("○", word("team.draft").to_string(), palette::DIM)),
+        Standing::Working => Some(("●", word("team.working").to_string(), palette::TEAL)),
+        Standing::Ready => Some(("○", ready, palette::TEAL)),
         Standing::WaitsForYou => None,
-        Standing::Held => Some(("■", word("team.held"), palette::AMBER)),
-        Standing::Stopping => Some(("◌", word("team.stopping"), palette::MUTED)),
-        Standing::Stopped => Some(("○", word("team.stopped"), palette::DIM)),
+        Standing::Held => Some(("■", word("team.held").to_string(), palette::AMBER)),
+        Standing::Stopping => Some(("◌", word("team.stopping").to_string(), palette::MUTED)),
+        Standing::Stopped => Some(("○", word("team.stopped").to_string(), palette::DIM)),
+    };
+    // A button that waits for Weft says so under its word.
+    let now = std::time::Instant::now();
+    let waits = |verb: &str| {
+        crate::waiting::waits(props.client(project), &props.team.refused, project, verb, weave)
+    };
+    let waiting = |el: Element, verb: &str, primary: bool| {
+        let colour = if primary { palette::CANVAS } else { palette::TEXT };
+        crate::waiting::waiting_button(el, &waits(verb), colour, now)
     };
     let b = |layer: &str, key: &str, act: TeamAct| btn(layer, word(key), act, false, false);
     // Change changes the team; Coach, there when it has a coach, opens its
     // coach. A draft never runs: it is deleted, or made on with Continue.
     let change = sign("btn Change", "team.change", Icon::Edit, TeamAct::Change);
-    let acts = match (team.draft, team.running) {
-        (true, _) => vec![
-            sign("btn Delete", "team.delete", Icon::Bin, TeamAct::Delete),
-            btn("btn Continue", word("team.continue"), TeamAct::Continue, true, false),
+    // Run now while nothing of it is at work; Stop ends the run at work.
+    let at_work = matches!(
+        team.standing,
+        Standing::Working | Standing::Held | Standing::Stopping | Standing::WaitsForYou
+    );
+    let acts = match team.draft {
+        true => vec![
+            waiting(sign("btn Delete", "team.delete", Icon::Bin, TeamAct::Delete), "delete", false),
+            waiting(
+                btn("btn Continue", word("team.continue"), TeamAct::Continue, true, false),
+                "make",
+                true,
+            ),
         ],
-        (false, running) => [change]
+        false => [change]
             .into_iter()
             .chain(team.coach.as_ref().map(|_| b("btn Coach", "team.coach", TeamAct::Coach)))
             .chain([
                 sign("btn Settings", "team.settings", Icon::Settings, TeamAct::Settings),
-                match running {
+                match at_work {
                     true => sign("btn Stop", "team.stop", Icon::Stop, TeamAct::Stop),
-                    false => b("btn Start", "act.start", TeamAct::Start),
+                    false => waiting(
+                        btn("btn Run now", word("team.run_now"), TeamAct::RunNow, true, false),
+                        "run",
+                        true,
+                    ),
                 },
             ])
             .collect(),

@@ -1031,6 +1031,7 @@ fn render_conversation_viewport(
     let sending = crate::app::session::unseen(landed, &s.sending, items.map_or(&[], |i| i));
     chat_col.extend(landed.iter().map(|m| person(&m.text, &crate::tree_view::clock(m.at, zone))));
     chat_col.extend(sending.map(|m| person(&m.text, words::word("session.sending"))));
+    chat_col.extend(crate::session_view::render_now(s, crate::tree_view::now_millis()));
     chat_col.extend(render_stopped(s, zone));
     let answering =
         props.talks.get(&(tab.project.clone(), tab.pane)).and_then(|t| t.answering.as_ref());

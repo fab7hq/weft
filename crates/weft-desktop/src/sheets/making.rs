@@ -95,7 +95,12 @@ pub fn render_making(project: &Path, pane: u32, m: &Making) -> Element {
         .gap(10)
         .justify_end()
         .child(panel_btn("btn Test", test_label, test, false, m.ready && !m.testing))
-        .child(panel_btn("btn Save", word("team.save"), save, true, m.ready));
+        .child(crate::waiting::waiting_button(
+            panel_btn("btn Save", word("team.save"), save, true, m.ready),
+            &m.saving,
+            palette::CANVAS,
+            std::time::Instant::now(),
+        ));
     div()
         .layer("making")
         .w(340)

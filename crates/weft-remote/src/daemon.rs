@@ -215,14 +215,15 @@ pub const WEAVE_ACTS: [&str; 13] = [
     "weave.resume",
 ];
 
-/// Whether a weave verb is the person's (start, stop, check, test, new and
-/// Save), not a lead's.
+/// Whether a weave verb is the person's (start, stop, run now, check, test,
+/// new and Save), not a lead's.
 pub fn persons_verb(verb: &weft_proto::WeaveVerb) -> bool {
     use weft_proto::WeaveVerb as V;
     matches!(
         verb,
         V::Start { .. }
             | V::Stop { .. }
+            | V::Run { .. }
             | V::Check { .. }
             | V::Test { .. }
             | V::New { .. }
@@ -250,6 +251,15 @@ pub fn projects(file: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A phone starts a run now and stops it, as the person may.
+    #[test]
+    fn a_device_may_run_a_team_now_and_stop_it() {
+        let (folder, name) = (String::from("/p"), String::from("plants"));
+        let run = weft_proto::WeaveVerb::Run { folder: folder.clone(), name: name.clone() };
+        assert!(persons_verb(&run));
+        assert!(persons_verb(&weft_proto::WeaveVerb::Stop { folder, name }));
+    }
 
     /// remote.md §14 test 5, at the socket: every call in §4's never-sent
     /// list is refused before it is written.

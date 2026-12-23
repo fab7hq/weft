@@ -205,11 +205,11 @@ fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
         layers(layer(&el, "work").unwrap(), &["work ", "row "]),
         ["row delivery/c-3", "work fix login", "row delivery/st-1", "row delivery/c-2"]
     );
-    let counts: Vec<String> = texts(layer(&el, "team").unwrap())
-        .into_iter()
-        .filter(|t| t.ends_with("need you"))
-        .collect();
-    assert_eq!(counts, ["■ 2 need you"], "no count at a section's head, only builder's own");
+    let counted =
+        |t: &str| t.ends_with(" asks") && t.chars().nth(2).is_some_and(|c| c.is_ascii_digit());
+    let counts: Vec<String> =
+        texts(layer(&el, "team").unwrap()).into_iter().filter(|t| counted(t)).collect();
+    assert_eq!(counts, ["■ 2 asks"], "no count at a section's head, only builder's own");
     let buttons = |id: &str| layers(layer(&el, &format!("row {id}")).unwrap(), &["btn "]);
     assert_eq!(buttons("delivery/c-3"), ["btn Close", "btn Proceed"], "any card can be dismissed");
     assert_eq!(buttons("delivery/st-1"), ["btn Proceed"]);
@@ -220,9 +220,9 @@ fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
     // things under it says how many.
     assert_eq!(
         texts(layer(rows, "line builder").unwrap()),
-        ["builder", "↗", "Claude Code", "■ 2 need you"]
+        ["builder", "↗", "Claude Code", "■ 2 asks"]
     );
-    assert_eq!(texts(layer(rows, "starts").unwrap()), ["watches tools/board"]);
+    assert_eq!(texts(layer(rows, "starts").unwrap()), ["watches tools/board", "or Run now"]);
 
     // A work says its title and how it stands, not what the lead decided.
     let work = texts(layer(&el, "work").expect("WORK"));
@@ -523,9 +523,11 @@ fn new_team_picks_the_agent_that_makes_it_and_shows_its_pane_with_the_panel_besi
     pumped(&mut app, |a| a.clients[0].weaves.iter().all(|w| w["making"].is_null()));
     let el = app.render();
     assert!(layer(&el, "making").is_none(), "the pane stays, its panel goes");
-    // Saved, nothing of it at work yet: ready, not working.
+    // Saved, nothing of it at work yet: ready, not working, and no trigger
+    // says when it runs next.
     let row = texts(layer(&el, "row team game-research").unwrap());
-    assert_eq!((row[0].as_str(), row.last().unwrap().as_str()), ("○", "ready"));
+    assert_eq!(row[0].as_str(), "○");
+    assert!(!row.iter().any(|t| t == "working"), "{row:?}");
 }
 
 /// Test and Save as the panel draws them: each one's label, and whether it
@@ -713,8 +715,16 @@ fn a_draft_refused_its_delete_stays_and_says_why() {
     app.dispatch(TeamAct::Delete);
     let (id, _) = weave_call(&mut wire);
     wire.refuse_as(id, "not_a_draft", "research is no draft");
-    pumped(&mut app, |a| a.failed.is_some());
+    pumped(&mut app, |a| a.team.refused.is_some());
     assert_eq!(app.team_open(), Some((root(), "research".to_string())));
+    // Said beside Delete, which is at rest again, until the person acts.
+    let el = app.render();
+    let refused = layer(&el, "refused").expect("the refusal beside its button");
+    assert!(layer(refused, "btn Delete").unwrap().action.is_some());
+    assert_eq!(layer(refused, "refusal").unwrap().all_text(), "✗ research is no draft");
+    assert!(app.failed.is_none(), "not in the bar too");
+    app.dispatch(TeamAct::Earlier);
+    assert!(layer(&app.render(), "refusal").is_none());
 }
 
 #[test]
@@ -783,8 +793,10 @@ fn change_opens_the_same_picker_on_the_team_and_its_panel_saves_what_changed() {
     let problems =
         json!([{"file": "team.md", "line": 4, "check": "reads", "why": "bad", "fix": "mend it"}]);
     wire.refuse_as(id, "weave_unreadable", &problems.to_string());
-    pumped(&mut app, |a| a.failed.is_some());
-    assert_eq!(app.failed.as_deref(), Some("team.md:4 bad — mend it"));
+    pumped(&mut app, |a| a.team.refused.is_some());
+    let el = app.render();
+    let refusal = layer(&el, "refusal").expect("said beside Save");
+    assert_eq!(refusal.all_text(), "✗ team.md:4 bad — mend it");
     assert_eq!(app.team.made.len(), 1, "a refusal keeps the panel");
 }
 
@@ -1076,11 +1088,7 @@ fn a_held_team_s_work_offers_resume_and_nothing_else() {
     let page = layer(&el, "sheet TeamWork").unwrap();
     assert!(texts(page).iter().any(|t| t.contains("1 failed, API error 529")), "{:?}", texts(page));
     assert_eq!(layers(page, &["btn "]), ["btn Close", "btn Resume"]);
-    assert_eq!(
-        texts(layer(page, "stands").unwrap()),
-        ["■", "held"],
-        "the row says how many need you"
-    );
+    assert_eq!(texts(layer(page, "stands").unwrap()), ["■", "held"], "the row says how many ask");
     app.dispatch(TeamAct::Resume);
     assert_eq!(act_call(&mut wire), ("weave.resume".into(), Some("delivery".into()), None));
 }
@@ -1093,6 +1101,7 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
         .into_iter()
         .map(str::to_string)
         .collect::<Vec<_>>();
+    // Its lead gone, the run waits for the person: Stop ends it.
     assert_eq!(head, ["btn Change", "btn Coach", "btn Settings", "btn Stop"]);
     app.dispatch(TeamAct::Coach);
     assert_eq!(act_call(&mut wire), ("weave.coach".into(), Some("delivery".into()), None));
@@ -1244,4 +1253,59 @@ fn the_bell_counts_what_a_teams_row_counts() {
     let el = app.render();
     let row = texts(layer(&el, "row team delivery").unwrap()).last().unwrap().to_string();
     assert_eq!(format!("■ {}", of_team(&app)), row);
+}
+
+/// A team saved for 07:00 each day, nothing of it at work.
+fn plants(next: i64) -> Value {
+    told(json!({
+        "weave": "plants", "running": true, "trial": false, "making": null,
+        "folder": ".fab7/weaves/plants",
+        "team": {"name": "plants", "does": "Says whether the plants need water",
+                 "on": [{"at": "07:00", "days": [], "zone": null, "say": "s", "next": next}]},
+        "agents": [{"name": "gardener", "role": "lead", "state": "idle", "panes": [],
+                    "file": "agents/gardener.md",
+                    "execution": {"harness": "claude", "title": "Claude Code"}}],
+        "items": {}, "staged": [], "cards": [], "problems": []
+    }))
+}
+
+#[test]
+fn a_saved_team_waits_ready_for_its_next_run_and_run_now_starts_one() {
+    let next = crate::tree_view::now_millis() + 60 * 60 * 1000;
+    let (_tmp, mut app, mut wire) = with_teams(vec![plants(next)]);
+    app.dispatch(TeamAct::Show { project: root(), weave: "plants".into() });
+    let el = app.render();
+    let head = layer(&el, "team head").unwrap();
+    assert_eq!(layers(head, &["btn "]), ["btn Change", "btn Settings", "btn Run now"]);
+    let standing = texts(head).into_iter().find(|t| t.starts_with('○')).unwrap();
+    assert!(standing.starts_with("○ ready · next "), "{standing}");
+    // The tree says when it runs next, not that it is ready.
+    let row = texts(layer(&el, "row team plants").unwrap());
+    let zone = app.clients[0].zone;
+    assert_eq!(row.last().unwrap(), &crate::tree_view::clock(next, zone));
+    assert_eq!(texts(layer(&el, "starts").unwrap()), ["every day at 07:00", "or Run now"]);
+
+    app.dispatch(TeamAct::RunNow);
+    let (_, verb) = weave_call(&mut wire);
+    assert_eq!(verb, WeaveVerb::Run { folder: folder(), name: "plants".into() });
+    // It waits for Weft: no second press, and nothing changes yet.
+    let el = app.render();
+    let run = layer(&el, "btn Run now").unwrap();
+    assert!(run.action.is_none(), "one press");
+    assert!(layer(run, "busy bar").is_none(), "nothing flickers at first");
+}
+
+#[test]
+fn a_draft_says_when_its_first_run_comes_once_it_is_saved() {
+    let mut draft = plants(0);
+    (draft["draft"], draft["running"]) = (json!(true), json!(false));
+    let (_tmp, mut app, _wire) = with_teams(vec![draft]);
+    app.dispatch(TeamAct::Show { project: root(), weave: "plants".into() });
+    let el = app.render();
+    assert_eq!(
+        texts(layer(&el, "starts").unwrap()),
+        ["every day at 07:00", "first run at 07:00 once saved"]
+    );
+    let head = layer(&el, "team head").unwrap();
+    assert_eq!(layers(head, &["btn "]), ["btn Delete", "btn Continue"]);
 }

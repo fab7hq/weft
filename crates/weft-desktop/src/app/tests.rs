@@ -1339,7 +1339,7 @@ fn the_agent_rows_are_the_name_then_harness_state_and_time() {
     let tree = dom.find_layer("tree").expect("tree");
     assert_eq!(style(tree, "width"), Some("340px"));
     for (layer, shape, name, about) in [
-        ("row agent antigravity fix login", "■", "fix login", "antigravity · needs you · "),
+        ("row agent antigravity fix login", "■", "fix login", "antigravity · asks you · "),
         ("row agent codex", "●", "codex", "running · "),
         ("row agent claude health endpoint", "●", "health endpoint", "claude · running · "),
         ("row agent claude readme fix", "□", "readme fix", "claude · ended · "),
@@ -2573,7 +2573,7 @@ fn the_bell_says_what_an_agent_asks() {
     }
     s.signed_out = true;
     app.clients[0].panes.iter_mut().find(|p| p.id == a).unwrap().session = Some(s);
-    assert_eq!(app.notices()[0].title, "Signed out", "what stops it first");
+    assert_eq!(app.notices()[0].title, "Asks to sign in", "what stops it first");
 }
 
 #[test]

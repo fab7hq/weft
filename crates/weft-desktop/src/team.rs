@@ -464,6 +464,8 @@ pub struct Team {
     /// Its coach, when it has one.
     pub coach: Option<Coach>,
     pub starts: Vec<Start>,
+    /// When a trigger runs it next, while it is on.
+    pub next: Option<i64>,
     pub rows: Rows,
     pub work: Vec<Work>,
     /// Its settings: its run's Eval on its own, its coach on its own.
@@ -770,6 +772,27 @@ impl Team {
                 Start { said, failed, watch: t["watch"].as_str().map(str::to_string) }
             })
             .collect();
+        let mut starts = starts;
+        let draft = view["draft"] == true;
+        let on: Vec<&Value> = list(&team["on"]).collect();
+        let scheduled = on.iter().find(|t| t["at"].is_string() || t["every"].is_string());
+        let then = match scheduled {
+            Some(t) if draft => match t["at"].as_str() {
+                Some(at) => Some(fill("team.first_run_at", &[("time", at.trim_end_matches('Z'))])),
+                None => {
+                    let every = s(&t["every"]);
+                    let after = match every.as_str() {
+                        "1d" => word("team.one_day").to_string(),
+                        every => when(every),
+                    };
+                    Some(fill("team.first_run_in", &[("when", &after)]))
+                }
+            },
+            _ if !draft && !trial && !on.is_empty() => Some(word("team.or_run_now").to_string()),
+            _ => None,
+        };
+        starts.extend(then.map(|said| Start { said, failed: false, watch: None }));
+        let next = on.iter().filter_map(|t| t["next"].as_i64()).filter(|_| running).min();
 
         let mut rows = rows_of(view, &cards, &agent_of, &silent, &title_of_item, now, zone);
 
@@ -817,6 +840,7 @@ impl Team {
             needs_you,
             coach: coach_of(view, &cards, &title_of_item, now, zone),
             starts,
+            next,
             rows,
             work,
             auto_eval: team["auto_eval"] == true,
@@ -887,7 +911,11 @@ fn work_status(view: &Value, w: &Value, now: i64, zone: i64) -> (String, Tone) {
         // Its team stopped before it was ready: Start goes on with it.
         "stopped" => (word("team.stopped").to_string(), Tone::Faint),
         "held" if w["needs"].as_u64().unwrap_or(0) > 0 => {
-            (format!("■ {}", fill("team.held_need_n", &[("n", &n("needs"))])), Tone::Amber)
+            let said = match n("needs").as_str() {
+                "1" => word("team.held_need_one").to_string(),
+                n => fill("team.held_need_n", &[("n", n)]),
+            };
+            (format!("■ {said}"), Tone::Amber)
         }
         "held" => (format!("◌ {}", word("team.held")), Tone::Muted),
         "needs_you" => (format!("■ {}", word("team.needs_you")), Tone::Amber),
@@ -1367,6 +1395,8 @@ pub struct Making {
     pub folder: String,
     /// The team as its folder reads now; none before a view names the pane.
     pub team: Option<Team>,
+    /// Save waits for Weft, or Weft refused it.
+    pub saving: crate::waiting::Waits,
 }
 
 impl Making {
@@ -1433,6 +1463,7 @@ impl Making {
             files,
             folder: s(&m["folder"]),
             team: Some(team),
+            saving: Default::default(),
         })
     }
 
@@ -1650,10 +1681,10 @@ mod tests {
             work,
             [
                 ("Retention job", "● working", "Today 11:00"),
-                ("Missing PROD stop", "■ needs you", "Today 09:00"),
+                ("Missing PROD stop", "■ asks", "Today 09:00"),
                 ("Fill check skip", "✓ done", "Yesterday 10:00"),
             ],
-            "a step staged for your yes needs you"
+            "a step staged for your yes asks"
         );
         let mut view = delivery();
         view["items"]["ask_2"]["trial"] = true.into();
@@ -1777,7 +1808,7 @@ mod tests {
                 ("listener", Some("● working"), Some("Round · Nov 30 · 8m")),
                 ("designer", Some("◌ queued"), Some("Round · Nov 30 · after analyst, listener")),
                 ("critic", Some("○ not asked yet"), None),
-                ("coach", Some("■ 2 need you"), Some("last change Nov 28")),
+                ("coach", Some("■ 2 asks"), Some("last change Nov 28")),
             ]
         );
         assert_eq!(team.rows.lines[7].app, "Claude Code · effort high");
@@ -2053,7 +2084,7 @@ mod tests {
         let starts: Vec<&str> = team.starts.iter().map(|s| s.said.as_str()).collect();
         assert_eq!(
             starts,
-            ["watches tools/board · next in 2 min", "every 30 min · next in 12 min"]
+            ["watches tools/board · next in 2 min", "every 30 min · next in 12 min", "or Run now"]
         );
 
         let mut view = delivery();
@@ -2064,7 +2095,10 @@ mod tests {
         // Now is midnight where the Mac is, two hours from UTC.
         let team = Team::of(&told(view), &titles, 0, 2 * HOUR);
         let starts: Vec<&str> = team.starts.iter().map(|s| s.said.as_str()).collect();
-        assert_eq!(starts, ["every day · next at 11:00", "every 7 days · next in 3 days"]);
+        assert_eq!(
+            starts,
+            ["every day · next at 11:00", "every 7 days · next in 3 days", "or Run now"]
+        );
     }
 
     /// A failed step holds the team: its leaf names the agent and the cause,
@@ -2111,7 +2145,7 @@ mod tests {
             work,
             [
                 ("Retention job", "◌ held", Tone::Muted),
-                ("Missing PROD stop", "■ held · 1 need you", Tone::Amber),
+                ("Missing PROD stop", "■ held · 1 ask", Tone::Amber),
                 ("Fill check skip", "✓ done", Tone::Teal),
             ]
         );
@@ -2144,7 +2178,8 @@ mod tests {
             [
                 "Mon–Fri at 15:00 Paris time",
                 "every day at 09:30",
-                "Mon, Wed at 18:00 New York time"
+                "Mon, Wed at 18:00 New York time",
+                "or Run now",
             ]
         );
     }
@@ -2205,7 +2240,7 @@ mod tests {
             states,
             [
                 Some("■ stopped"),
-                Some("■ 2 need you"),
+                Some("■ 2 asks"),
                 Some("■ no news for 10 min"),
                 Some("■ waits for you")
             ]

@@ -269,6 +269,7 @@ fn update(update: &Value, child: Option<String>) -> Option<Event> {
         "agent_message_chunk" => {
             Some(Event::Words { text: text(&update["content"]["text"]), child })
         }
+        "agent_thought_chunk" => Some(Event::Thinking { child }),
         "tool_call" => Some(Event::Tool {
             id: id(),
             name: text(update.get("name").unwrap_or(&update["title"])),

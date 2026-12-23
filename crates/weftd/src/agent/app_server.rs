@@ -251,6 +251,9 @@ impl AppServer {
                 (std::mem::replace(&mut self.runs, now.clone()) != now).then(|| self.in_effect())
             }
             "item/agentMessage/delta" => Some(Event::Words { text: text(&params["delta"]), child }),
+            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                Some(Event::Thinking { child })
+            }
             "item/started" | "item/completed" => {
                 let item = &params["item"];
                 if item["type"] == "fileChange" {
@@ -343,6 +346,7 @@ fn told_of(item: &Value, starts: bool, child: Option<String>) -> Option<Event> {
     match item["type"].as_str()? {
         "userMessage" if !starts => Some(Event::Arrived(text(&item["clientId"])))
             .filter(|_| child.is_none() && item["clientId"].is_string()),
+        "reasoning" if starts => Some(Event::Thinking { child }),
         "userMessage" | "agentMessage" | "reasoning" => None,
         name if starts => {
             let input = item.get("command").unwrap_or(item).clone();

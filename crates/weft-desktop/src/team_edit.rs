@@ -30,6 +30,17 @@ pub struct TeamUi {
     pub notice: Option<String>,
     /// The team's older work is shown too.
     pub earlier: bool,
+    /// What Weft refused of a button that waited for it: the project, the
+    /// verb, the team, and why.
+    pub refused: Option<Refused>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refused {
+    pub project: std::path::PathBuf,
+    pub verb: &'static str,
+    pub name: String,
+    pub why: String,
 }
 
 impl Default for TeamUi {
@@ -42,6 +53,7 @@ impl Default for TeamUi {
             made: Vec::new(),
             notice: None,
             earlier: false,
+            refused: None,
         }
     }
 }

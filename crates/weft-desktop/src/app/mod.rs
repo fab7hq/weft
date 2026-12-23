@@ -366,6 +366,8 @@ pub struct WeftDesktopApp {
     /// When the window was last drawn again for the time something has
     /// been working.
     ticked_at: Option<std::time::Instant>,
+    /// A button that waits for Weft shows that it does.
+    busy_shown: bool,
     /// Since when each harness's setup step has been running.
     pub(crate) running_since: HashMap<String, std::time::Instant>,
     /// An act for `weft remote` asked, and how many times it had said where
@@ -434,6 +436,7 @@ impl WeftDesktopApp {
             failed: None,
             note_failed: None,
             ticked_at: None,
+            busy_shown: false,
             running_since: HashMap::new(),
             remote_asked: None,
             team: Default::default(),
@@ -838,7 +841,25 @@ impl WeftDesktopApp {
     /// While something works, the window is drawn again each second, so
     /// the time it shows moves. Whether it is due now.
     fn tick(&mut self, now: std::time::Instant) -> bool {
-        let working = self.working().is_some()
+        // A button that waits is drawn again once its bar is due, and once
+        // the answer came.
+        let owed = self.clients.iter().flat_map(|c| c.owed()).filter_map(|(t, at)| match t {
+            Then::Weave { .. } => Some(at),
+            _ => None,
+        });
+        let busy = owed
+            .into_iter()
+            .any(|at| now.saturating_duration_since(at) >= crate::waiting::BUSY_AFTER);
+        if std::mem::replace(&mut self.busy_shown, busy) != busy {
+            return true;
+        }
+        // A turn's line counts its seconds.
+        let turns =
+            self.clients.iter().flat_map(|c| &c.panes).any(|p| {
+                p.session.as_ref().is_some_and(|s| s.turn == Some(true) && s.doing.is_some())
+            });
+        let working = turns
+            || self.working().is_some()
             || self.updating().is_some()
             || self.clients.iter().chain(&self.own_link).any(ProjectClient::jobs_run)
             || !self.running_since.is_empty()

@@ -120,6 +120,12 @@ pub(super) struct Running {
     /// A turn ended on an error: nothing is typed into its panes until a
     /// turn ends well or the person resumes it.
     pub held: bool,
+    /// The lead received work since it started: once that work is over, the
+    /// run is, and its pane closes.
+    pub ran: bool,
+    /// The team's runs as they stood when it was switched on, for its first
+    /// lead: what was at work then is named as such once.
+    pub runs: Option<String>,
 }
 
 /// A pane agent's own subagents: those still going, each by its id or a text
@@ -205,7 +211,8 @@ pub(super) struct Item {
     pub steps: Vec<Step>,
     /// `open`, `working` once a step arrived; `done` once the lead says so
     /// and nothing it was asked is left, `not_done` when it ends without
-    /// what it was for. `ready` and `sealed` are a run's from before.
+    /// what it was for, `stopped` when the person stopped its run. `ready`
+    /// and `sealed` are a run's from before.
     pub state: &'static str,
     /// What it was to be asked and never got, until another step to that
     /// agent takes its place: `{agent, why}`, `why` being `cancelled` or
@@ -322,6 +329,7 @@ impl Session {
         match (verb, lead) {
             (WeaveVerb::Start { folder, name }, _) => self.start_weave(Path::new(&folder), &name),
             (WeaveVerb::Stop { folder, name }, _) => self.stop_weave(Path::new(&folder), &name),
+            (WeaveVerb::Run { folder, name }, _) => self.run_now(Path::new(&folder), &name),
             (WeaveVerb::Check { folder, name }, _) => {
                 self.check_weave((client, call_id), Path::new(&folder), &name)
             }
@@ -1340,7 +1348,60 @@ impl Session {
             let why = format!("{name} is a draft: Save it beside the pane making it");
             return Answer::No("draft", why);
         }
-        self.open_weave(folder, name, false)
+        // Start: switched on, with its lead started at once.
+        match self.open_weave(folder, name, false) {
+            Answer::Ok(v) if v["lead"].is_null() => match self.open_weave(folder, name, false) {
+                Answer::No("running", _) => Answer::Ok(v),
+                other => other,
+            },
+            other => other,
+        }
+    }
+
+    /// Run now: a run starts as a trigger's would, saying the first
+    /// trigger's words, else what the team does. A team that is off is
+    /// switched on first.
+    pub(super) fn run_now(&mut self, folder: &Path, name: &str) -> Answer {
+        if home_of(folder, name).is_some_and(|root| super::weave_make::is_draft(&root, name)) {
+            let why = format!("{name} is a draft: Save it beside the pane making it");
+            return Answer::No("draft", why);
+        }
+        let find = |d: &Self| {
+            let root = weft_core::state::normalize_project_path(&home_of(folder, name)?);
+            let at = d.projects.iter().position(|p| !p.closed && p.root == root)?;
+            Some((at, d.projects[at].weaves.iter().position(|w| w.name == name)?))
+        };
+        if find(self).is_none()
+            && let Answer::No(code, why) = self.open_weave(folder, name, false)
+        {
+            return Answer::No(code, why);
+        }
+        let Some((at, weave)) = find(self) else {
+            return Answer::No("not_running", format!("weave {name} is not running here"));
+        };
+        let running = &self.projects[at].weaves[weave];
+        if running.trial {
+            return Answer::No("testing", format!("{name} is in a test round"));
+        }
+        if running.held {
+            return Answer::No("held", format!("{name} is held: answer what holds it first"));
+        }
+        let team = &running.folder.team;
+        let say = team.on.iter().find_map(Trigger::say).unwrap_or(&team.does).to_string();
+        if running.folder.lead().is_none() {
+            let agent = running.folder.agents[0].name.clone();
+            let by = By::Trigger;
+            let sent = self.send_step(NOBODY, (at, weave), &agent, (None, None), (say, None), by);
+            if let Answer::No(code, why) = sent {
+                return Answer::No(code, why);
+            }
+        } else {
+            let p = &mut self.projects[at];
+            post(&p.root, &mut p.weaves[weave], trigger_mail("Run now", &say));
+            self.deliver(at, weave);
+        }
+        self.tell_weaves(at);
+        Answer::Ok(serde_json::json!({"weave": name, "run": true}))
     }
 
     /// Run a weave; for a test round (`trial`), with no trigger of its own.
@@ -1355,19 +1416,18 @@ impl Session {
             self.stop_round(at, name);
         }
         if let Some(weave) = self.projects[at].weaves.iter().position(|w| w.name == name) {
-            let running = &mut self.projects[at].weaves[weave];
+            let running = &self.projects[at].weaves[weave];
             if running.lead.is_some() || running.folder.lead().is_none() || running.trial {
                 return Answer::No("running", format!("weave {name} is running already"));
             }
-            // Its lead stopped and was put to the person: Start again.
-            running.cards.retain(|c| c["kind"] != "lead_gone");
-            running.lead_heals = 0;
-            self.heal_lead(at, weave);
+            // Armed with no run, or its lead put to the person: its lead
+            // starts.
+            if !self.begin_lead(at, weave) {
+                return Answer::No("not_started", format!("Weft could not start {name}'s lead"));
+            }
             let lead = self.projects[at].weaves[weave].lead;
-            return match lead {
-                Some(pane) => Answer::Ok(serde_json::json!({"weave": name, "lead": pane})),
-                None => Answer::No("not_started", format!("Weft could not start {name}'s lead")),
-            };
+            self.deliver(at, weave);
+            return Answer::Ok(serde_json::json!({"weave": name, "lead": lead}));
         }
         let harnesses: Vec<String> =
             self.projects[at].harnesses.iter().map(|h| h.name.clone()).collect();
@@ -1382,22 +1442,8 @@ impl Session {
     pub(super) fn run_weave(&mut self, at: usize, folder: Folder, trial: bool) -> Answer {
         let name = folder.team.name.clone();
         let name = name.as_str();
-        let (lead, prompt) = match folder.lead() {
-            Some(_) => {
-                match self.start_lead(at, &folder, &kept_runs(&self.projects[at].root, name)) {
-                    Some(started) => started,
-                    None => {
-                        return Answer::No(
-                            "not_started",
-                            format!("Weft could not start {name}'s lead"),
-                        );
-                    }
-                }
-            }
-            // A team of one agent: it takes each trigger as a new item.
-            None => (None, String::new()),
-        };
         let since = crate::turns::now_millis();
+        let runs = kept_runs(&self.projects[at].root, name);
         let Restored { items, cards, queued, staged, closed_idle, mail } =
             restored(&self.projects[at].root, name);
         let cards_made = cards.iter().filter_map(card_number).max().unwrap_or(0);
@@ -1408,11 +1454,14 @@ impl Session {
             append_mail(&self.projects[at].root, name, m);
         }
         let mail_made = mail_made(&self.projects[at].root, name);
+        // The lead starts with a run: a test round, or work a run left.
+        let open = items.iter().any(|i| matches!(i.state, "open" | "working"));
+        let lead_now = folder.lead().is_some() && (trial || open || !mail.is_empty());
         let running = Running {
             name: name.into(),
-            lead,
+            lead: None,
             since,
-            prompt,
+            prompt: String::new(),
             received: false,
             folder,
             items,
@@ -1455,6 +1504,8 @@ impl Session {
             tester: None,
             tested: false,
             held: false,
+            ran: false,
+            runs: Some(runs),
         };
         keep(&self.projects[at].root, &running);
         if !trial {
@@ -1474,12 +1525,60 @@ impl Session {
             }
             self.team_holds(at, pane);
         }
-        if let Some(lead) = lead {
-            self.team_holds(at, lead);
+        let weave = self.projects[at].weaves.len() - 1;
+        if lead_now && !self.begin_lead(at, weave) {
+            self.end_run(at, name);
+            return Answer::No("not_started", format!("Weft could not start {name}'s lead"));
         }
         self.read_weave(at, name);
-        self.start_queued(at, self.projects[at].weaves.len() - 1);
+        self.start_queued(at, weave);
+        let lead = self.projects[at].weaves[weave].lead;
         Answer::Ok(serde_json::json!({"weave": name, "lead": lead}))
+    }
+
+    /// A run starts: the lead's pane, typed its playbook and the team's
+    /// runs so far. Whether it started.
+    fn begin_lead(&mut self, at: usize, weave: usize) -> bool {
+        let running = &mut self.projects[at].weaves[weave];
+        let folder = running.folder.clone();
+        let runs = running.runs.take();
+        let runs = runs.unwrap_or_else(|| kept_runs(&self.projects[at].root, &folder.team.name));
+        let Some((lead, prompt)) = self.start_lead(at, &folder, &runs) else { return false };
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        (running.lead, running.prompt, running.received, running.batch) =
+            (lead, prompt, false, None);
+        (running.ran, running.lead_heals) = (false, 0);
+        running.cards.retain(|c| c["kind"] != "lead_gone");
+        keep(&p.root, running);
+        if let Some(pane) = lead {
+            self.team_holds(at, pane);
+        }
+        true
+    }
+
+    /// The lead ended a turn with its run's work over: no mail waiting, no
+    /// item open, no step queued or out. Its pane closes; the next run
+    /// starts another.
+    fn end_idle_run(&mut self, at: usize, weave: usize) {
+        let running = &self.projects[at].weaves[weave];
+        let Some(lead) = running.lead else { return };
+        let calm = !running.trial && !running.stopping && !running.held && !running.replace_lead;
+        let mail = running.batch.is_some() || running.mail.iter().any(|m| m.state != "received");
+        let items = running.items.iter();
+        let open = items.clone().any(|i| matches!(i.state, "open" | "working"));
+        let out = items.flat_map(|i| &i.steps).any(|s| !ended(s) || native_open(s));
+        let queued = !running.staged.is_empty() || !running.queued.is_empty();
+        if !(calm && running.ran) || mail || open || out || queued {
+            return;
+        }
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        (running.lead, running.ran) = (None, false);
+        keep(&p.root, running);
+        self.team_gone(at, lead);
+        self.close_agent(at, lead);
+        self.tell_weaves(at);
     }
 
     /// The lead, sent its playbook.
@@ -1599,14 +1698,13 @@ impl Session {
         let p = &mut self.projects[at];
         let running = &mut p.weaves[weave];
         if running.trial || running.stopping {
-            self.end_run(at, name);
+            self.stop_run(at, name);
             return Answer::Ok(serde_json::json!({"weave": name, "stopped": true}));
         }
         (running.stopping, running.replace_lead) = (true, false);
         if running.lead.is_some() && !running.held {
-            let said = "The person stopped the team. Start nothing new: what you ask now waits \
-                        for the next Start. In this one turn, note where each open item stands \
-                        (weft weave), then end your turn.";
+            let said = "The person stopped this run. Start nothing new. In this one turn, note \
+                        where each open item stands (weft weave), then end your turn.";
             tell(&p.root, running, serde_json::Value::Null, String::new(), said.into());
             running.wrap = running.mail.last().map(|m| m.id.clone());
         }
@@ -1631,9 +1729,35 @@ impl Session {
             .map(|r| r.name.clone())
             .collect();
         for name in &done {
-            self.end_run(at, name);
+            self.stop_run(at, name);
         }
         !done.is_empty()
+    }
+
+    /// The person stopped a run: what it left open ends not done, what
+    /// waited for it is dropped, its panes close, and the team waits for its
+    /// next trigger or Run now. A test round just ends.
+    fn stop_run(&mut self, at: usize, name: &str) {
+        let Some(weave) = self.projects[at].weaves.iter().position(|w| w.name == name) else {
+            return;
+        };
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        let trial = running.trial;
+        if !trial {
+            let open = running.items.iter_mut().filter(|i| matches!(i.state, "open" | "working"));
+            open.for_each(|i| i.state = "stopped");
+            running.mail.retain(|m| m.state == "received");
+            (running.batch, running.wakes) = (None, Vec::new());
+            running.queued.clear();
+            running.staged.clear();
+            keep(&p.root, running);
+        }
+        let root = p.root.clone();
+        self.end_run(at, name);
+        if !trial {
+            let _ = self.open_weave(&root, name, false);
+        }
     }
 
     /// A hook from a pane. From the lead: the prompt it received proves its
@@ -1714,6 +1838,9 @@ impl Session {
                 self.go_on(at, weave);
             }
             self.deliver(at, weave);
+            if lead && sent.state.as_deref() == Some("turn_ended") {
+                self.end_idle_run(at, weave);
+            }
         }
         if ended && self.end_stopped(at) {
             self.tell_weaves(at);
@@ -2131,7 +2258,7 @@ impl Session {
         if !running.received && prompt.trim() == running.prompt.trim() {
             running.received = true;
         } else if running.batch.as_deref().is_some_and(|b| b.trim() == prompt.trim()) {
-            running.batch = None;
+            (running.batch, running.ran) = (None, true);
             for m in running.mail.iter_mut().filter(|m| m.state == "typed") {
                 m.state = "received";
                 append_mail(&p.root, &running.name, m);
@@ -2338,7 +2465,7 @@ impl Session {
                         format!("every {} min", every.as_secs() / 60)
                     }
                 };
-                if running.lead.is_none() {
+                if running.folder.lead().is_none() {
                     let agent = running.folder.agents[0].name.clone();
                     to_send.push((agent, say.to_string(), By::Trigger));
                     continue;
@@ -3639,7 +3766,17 @@ impl Session {
         if running.held {
             return;
         }
-        let Some(lead) = running.lead else { return };
+        let Some(lead) = running.lead else {
+            // A trigger or Run now with no run going: the lead starts, and
+            // takes the mail once ready.
+            let gone = running.cards.iter().any(|c| c["kind"] == "lead_gone");
+            let waits = running.mail.iter().any(|m| m.state == "queued");
+            let starts = running.folder.lead().is_some() && !running.trial && !running.stopping;
+            if starts && waits && !gone && self.begin_lead(at, weave) {
+                self.tell_weaves(at);
+            }
+            return;
+        };
         if running.replace_lead {
             // Replacing closes the lead's pane: never while its turn works,
             // however long that is, nor while its native agents work in it.
@@ -4897,7 +5034,7 @@ fn one_of(v: &serde_json::Value, all: &[&'static str]) -> &'static str {
 }
 
 fn restored(root: &Path, name: &str) -> Restored {
-    const ITEM: [&str; 6] = ["open", "working", "ready", "done", "not_done", "sealed"];
+    const ITEM: [&str; 7] = ["open", "working", "ready", "done", "not_done", "sealed", "stopped"];
     const STEP: [&str; 8] = [
         "sending",
         "delivered",
@@ -5237,7 +5374,9 @@ fn agent_state(
     let name = agent["name"].as_str().unwrap_or_default();
     let turn = |pane: &u32| turns.get(pane).copied().flatten();
     if agent["role"] == "lead" {
-        let Some(pane) = r.lead else { return ("stopped", Vec::new()) };
+        // No run going: it starts with the next. Put to the person: stopped.
+        let gone = r.cards.iter().any(|c| c["kind"] == "lead_gone");
+        let Some(pane) = r.lead else { return (if gone { "stopped" } else { "idle" }, Vec::new()) };
         let state = match turn(&pane) {
             Some(Turn::Working) => "working",
             Some(Turn::Waiting) => "waits_for_you",
@@ -6105,8 +6244,10 @@ done
         assert_eq!(item_in(&working, &step)["steps"][0]["mark"], "working", "its pane stands");
 
         d.stop_now();
-        let stopped = w.told("it stopped", |v| v["running"] == false);
-        assert_eq!(agent(&stopped, "lead")["state"], "stopped");
+        let ended =
+            w.told("its run ended", |v| v["lead"]["pane"].is_null() && v["stopping"] == false);
+        assert_eq!(agent(&ended, "lead")["state"], "idle", "it starts with the next run");
+        assert_eq!(item_in(&ended, &step)["state"], "stopped");
     }
 
     #[test]
@@ -6572,7 +6713,8 @@ done
 
         let stopped =
             d.verb(WeaveVerb::Status { folder: d.folder(), name: "demo".into() }).unwrap();
-        assert_eq!(stopped["running"], false);
+        assert_eq!(stopped["running"], true, "Stop ends the run, and the team stays on");
+        assert_eq!(stopped["lead"]["pane"], serde_json::Value::Null, "its lead is closed");
         assert_eq!(item_in(&stopped, &item)["state"], "done", "listed while stopped: {stopped}");
 
         let started = d.verb(WeaveVerb::Start { folder: d.folder(), name: "demo".into() }).unwrap();
@@ -6636,7 +6778,8 @@ done
     }
 
     /// A team that ran when Weft stopped runs again once its project opens,
-    /// its runs as they were; one the person stopped stays stopped.
+    /// its runs as they were; the person's Stop ends that run and leaves the
+    /// team on.
     #[test]
     fn a_team_that_ran_when_weft_stopped_runs_again_once_its_project_opens() {
         let run = serde_json::json!({"from": null, "state": "working", "at": 1, "said": "on it",
@@ -6665,7 +6808,10 @@ done
         assert_eq!(d.state(), state, "a project's state.json starts no team");
 
         let mut d = open(true);
-        until("it runs again", || d.state()["lead"]["since"] != 1);
+        until("it runs again", || {
+            let lead = &d.state()["lead"];
+            lead["since"] != 1 && lead["pane"].is_u64()
+        });
         let lead = d.state()["lead"]["pane"].as_u64().unwrap() as u32;
         let told = d.typed(lead, "then wait for what wakes you.");
         assert!(told.contains("ask_1"), "its lead is told the runs it goes on from: {told}");
@@ -6673,9 +6819,12 @@ done
         assert_eq!((&item["state"], &item["steps"][0]["reply"]), (&"working".into(), &"OK".into()));
 
         d.stop_now();
-        assert_eq!(d.state()["running"], false, "the person's stop is kept");
+        let state = d.state();
+        assert_eq!(state["running"], true, "the person's Stop ends the run, not the team");
+        assert_eq!(state["lead"]["pane"], serde_json::Value::Null);
+        assert_eq!(state["items"]["ask_1"]["state"], "stopped", "what the run had open: {state}");
         let ran = std::fs::read_to_string(d.dir.path().join("weft/teams.json")).unwrap();
-        assert_eq!(ran.trim(), "[]", "and Weft's record of it");
+        assert!(ran.contains("demo"), "Weft's record keeps it on: {ran}");
     }
 
     /// Weft stopping while the team runs loses nothing that waits: a wake
@@ -6708,7 +6857,10 @@ done
         std::fs::write(d.dir.path().join("weft/teams.json"), ran.to_string()).unwrap();
         let path = d.root.display().to_string();
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
-        until("it runs again", || d.state()["lead"]["since"] != 1);
+        until("it runs again", || {
+            let lead = &d.state()["lead"];
+            lead["since"] != 1 && lead["pane"].is_u64()
+        });
 
         let state = d.state();
         assert_eq!(state["staged"][0]["id"], "demo/st-4", "{state}");
@@ -6776,7 +6928,43 @@ done
         assert_eq!(d.state()["items"][&done]["state"], "done", "the runs stay");
     }
 
-    /// Stop ends the whole team: its lead and every agent it started.
+    /// A team that is on waits for its trigger with no pane open. Run now
+    /// starts a run as a trigger would: its lead starts and is handed the
+    /// run once ready, and its pane closes once the run is over. The team
+    /// stays on for the next.
+    #[test]
+    fn run_now_starts_the_lead_with_a_run_and_its_pane_closes_once_the_run_is_over() {
+        let mut d = Daemon::start();
+        let folder = d.folder();
+        let run = || WeaveVerb::Run { folder: folder.clone(), name: "demo".into() };
+        assert_eq!(d.verb(run()).unwrap()["run"], true);
+        until("its lead", || d.state()["lead"]["pane"].is_u64());
+        let lead = d.state()["lead"]["pane"].as_u64().unwrap() as u32;
+        let received = |d: &Daemon, prompt: &str| weft_core::signal::Sent {
+            forward: Some("prompt".into()),
+            prompt: Some(prompt.trim().into()),
+            ..d.hook(lead, "lead-1", "working")
+        };
+        let playbook = d.typed(lead, "then wait for what wakes you.");
+        d.signal(received(&d, &playbook));
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        assert!(d.runs(lead), "its playbook is no run's end");
+        let typed = d.typed(lead, "- Run now: A lead and a helper");
+        let batch = &typed[typed.rfind("[weave demo]").unwrap()..];
+        d.signal(received(&d, batch));
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        until("the run is over", || !d.runs(lead));
+        let state = d.state();
+        assert_eq!(state["lead"]["pane"], serde_json::Value::Null, "{state}");
+        assert_eq!(state["running"], true, "the team stays on");
+
+        assert_eq!(d.verb(run()).unwrap()["run"], true, "the next run");
+        until("a new lead", || {
+            d.state()["lead"]["pane"].as_u64().is_some_and(|p| p != u64::from(lead))
+        });
+    }
+
+    /// Stop ends the run: its lead and every agent it started.
     #[test]
     fn stop_closes_the_lead_and_every_agent_of_the_team() {
         let mut d = Daemon::start();
@@ -6793,11 +6981,12 @@ done
         d.typed(agent, "First.");
         let folder = d.folder();
         d.stop_now();
-        assert_eq!(d.state()["lead"], serde_json::Value::Null);
+        assert_eq!(d.state()["lead"]["pane"], serde_json::Value::Null);
         assert!(!d.runs(lead), "the lead");
         assert!(!d.runs(agent), "its agent");
-        let again = d.verb(WeaveVerb::Stop { folder, name: "demo".into() });
-        assert_eq!(again, Err("not_running".into()));
+        let again = d.verb(WeaveVerb::Stop { folder, name: "demo".into() }).unwrap();
+        assert_eq!(again["stopped"], true, "nothing runs: Stop ends nothing more");
+        assert_eq!(d.state()["running"], true, "the team stays on");
     }
 
     /// A team's sessions are its own: once its panes close they are no
@@ -6832,10 +7021,11 @@ done
         assert!(ids.iter().all(|id| kept.contains(id.as_str())), "kept for a restart: {kept}");
     }
 
-    /// Stop keeps the work: the lead gets one wrap-up turn, each working
-    /// turn ends, and what the lead asks meanwhile is kept for the next Start.
+    /// Stop ends the run: the lead gets one wrap-up turn, each working turn
+    /// ends, the work left open stands stopped, and what the lead asks
+    /// meanwhile is dropped with the run.
     #[test]
-    fn stop_gives_the_lead_a_wrap_up_turn_waits_for_working_turns_and_keeps_the_queue() {
+    fn stop_gives_the_lead_a_wrap_up_turn_waits_for_working_turns_and_ends_the_run() {
         let mut d = Daemon::start();
         let lead = d.start_demo();
         let playbook = d.typed(lead, "then wait for what wakes you.");
@@ -6862,7 +7052,7 @@ done
         let stopping = d.verb(stop).unwrap();
         assert_eq!(stopping["stopping"], true, "{stopping}");
         assert_eq!(d.state()["stopping"], true, "clients see it stopping");
-        let wrap = d.typed(lead, "stopped the team");
+        let wrap = d.typed(lead, "stopped this run");
         let wrap = &wrap[wrap.rfind("[weave demo]").unwrap()..];
         let queued = d.lead_verb(lead, ask("Second.")).unwrap();
         assert_eq!((&queued["state"], &queued["why"]), (&"queued".into(), &"stopping".into()));
@@ -6878,16 +7068,14 @@ done
         let sent = received(&d, wrap);
         d.signal(sent);
         d.signal(d.hook(lead, "lead-1", "turn_ended"));
-        until("stopped once every turn ended", || d.state()["running"] == false);
+        until("stopped once every turn ended", || d.state()["stopping"] == false);
         let state = d.state();
+        assert_eq!(state["running"], true, "the team stays on");
+        assert_eq!(state["lead"]["pane"], serde_json::Value::Null);
         assert_eq!(item_in(&state, &step)["steps"][0]["state"], "reported");
-        assert_eq!(state["queued"][0]["text"], "Second.", "the queue is kept: {state}");
-
-        let started = d.verb(WeaveVerb::Start { folder: d.folder(), name: "demo".into() }).unwrap();
-        assert!(started["lead"].is_u64());
-        until("Start sends what was queued", || d.state()["queued"] == serde_json::json!([]));
-        let item = d.state()["items"].as_object().unwrap().len();
-        assert_eq!(item, 2, "Second. is a new item");
+        assert_eq!(item_in(&state, &step)["state"], "stopped", "{state}");
+        assert_eq!(state["queued"], serde_json::json!([]), "dropped with the run: {state}");
+        assert!(!d.runs(lead), "the lead is closed");
     }
 
     /// Stop again stops at once. Start resumes the open step's session for
@@ -6951,7 +7139,7 @@ done
         let folder = d.folder();
         let stop = || WeaveVerb::Stop { folder: folder.clone(), name: "demo".into() };
         assert_eq!(d.verb(stop()).unwrap()["stopping"], true);
-        let wrap = d.typed(lead, "stopped the team");
+        let wrap = d.typed(lead, "stopped this run");
         let wrap = &wrap[wrap.rfind("[weave demo]").unwrap()..];
         let received = weft_core::signal::Sent {
             forward: Some("prompt".into()),
@@ -6963,7 +7151,7 @@ done
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(d.state()["running"], true, "the helper's turn still works");
         assert_eq!(d.verb(stop()).unwrap()["stopped"], true, "Stop again: at once");
-        assert_eq!(d.state()["running"], false);
+        assert_eq!(d.state()["lead"]["pane"], serde_json::Value::Null, "the run ended");
 
         let started = d.verb(WeaveVerb::Start { folder: d.folder(), name: "demo".into() }).unwrap();
         let new = started["lead"].as_u64().unwrap() as u32;
@@ -6985,7 +7173,7 @@ done
         // Each run's Stop tells its lead: two messages, two ids.
         d.verb(stop()).unwrap();
         let mail = d.root.join(".fab7/weft/weave/demo/mail.jsonl");
-        let rows = read_when(&mail, |t| t.matches("stopped the team").count() >= 2);
+        let rows = read_when(&mail, |t| t.matches("stopped this run").count() >= 2);
         let ids: std::collections::BTreeSet<String> = rows
             .lines()
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
@@ -10729,7 +10917,7 @@ done
     /// Undo works on a stopped team too: the change's commit is reverted and
     /// kept as undone for when it starts.
     #[test]
-    fn a_stopped_teams_change_is_undone() {
+    fn a_change_is_undone_once_its_run_is_stopped() {
         let mut d = coached(TEAM_MD);
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
@@ -10746,7 +10934,7 @@ done
         let stop = || WeaveVerb::Stop { folder: folder.clone(), name: "demo".into() };
         d.verb(stop()).unwrap();
         d.verb(stop()).unwrap();
-        d.wait_for("stopped", |d| d.state()["running"] == false);
+        d.wait_for("its run ended", |d| d.state()["lead"]["pane"].is_null());
 
         d.call(act("weave.undo", &change, None)).unwrap();
         assert_eq!(read(&helper), HELPER_MD, "as before the change");
@@ -11850,7 +12038,8 @@ done
         let mut w = d.watcher();
         d.call(Call::CloseAgent { pane }).unwrap();
         let again = w.told("running again", |v| v["running"] == true && v["trial"] == false);
-        let back = agent(&again, "lead")["panes"][0].as_u64().unwrap() as u32;
+        assert_eq!(agent(&again, "lead")["panes"], serde_json::json!([]), "a run starts its lead");
+        let back = d.start_demo();
         d.typed(back, "then wait for what wakes you.");
         let ask = || WeaveVerb::Ask {
             agent: "helper".into(),

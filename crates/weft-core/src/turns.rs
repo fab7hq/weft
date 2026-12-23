@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn a_turn_is_said_in_the_words_every_client_shows() {
-        assert_eq!(Turn::Waiting.words(), "needs you");
+        assert_eq!(Turn::Waiting.words(), "asks you");
         assert_eq!(Turn::Working.words(), "working");
         assert_eq!(Turn::Ended.words(), Turn::TurnEnded.words());
     }

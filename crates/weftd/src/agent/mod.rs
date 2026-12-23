@@ -55,6 +55,10 @@ pub enum Event {
         text: String,
         child: Option<String>,
     },
+    /// The model reasons, as far as the harness tells of it.
+    Thinking {
+        child: Option<String>,
+    },
     Tool {
         id: String,
         name: String,
