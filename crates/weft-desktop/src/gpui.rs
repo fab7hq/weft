@@ -295,6 +295,12 @@ pub fn divider_el(width: f32) -> Element {
 }
 
 impl Element {
+    /// A sign: named for a screen reader and, being a button or nothing
+    /// else, says that name under the pointer.
+    pub fn is_sign(&self) -> bool {
+        self.aria_label.is_some() && self.role.as_deref().is_none_or(|r| r == "button")
+    }
+
     pub fn layer(mut self, name: impl Into<String>) -> Self {
         self.layer_name = Some(name.into());
         self
@@ -563,6 +569,18 @@ impl Element {
 mod tests {
     /// The banner is in the program, so the header draws it wherever the
     /// app was installed and whatever folder it was started from.
+    /// A sign, a button that shows a picture, says its name under the
+    /// pointer; a group named for a screen reader, whose words are shown
+    /// beside it, does not.
+    #[test]
+    fn only_a_sign_says_its_name_under_the_pointer() {
+        use crate::gpui::div;
+        assert!(div().role("button").aria_label("Menu").is_sign());
+        assert!(div().aria_label("Weft").is_sign());
+        assert!(!div().role("radiogroup").aria_label("Appearance").is_sign());
+        assert!(!div().role("button").is_sign(), "no name");
+    }
+
     #[test]
     fn the_banner_is_in_the_program() {
         let banner = super::asset("weft-banner").expect("the banner");

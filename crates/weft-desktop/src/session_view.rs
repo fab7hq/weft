@@ -17,9 +17,6 @@ use crate::icons::{Icon, icon};
 use crate::request::{Answering, Need, chooses};
 use crate::ui::{PickRow, Size, Tone, button, icon_only, pick_list};
 
-/// The width a conversation and what is under it keep to.
-pub const COLUMN: f32 = 740.0;
-
 pub struct Foot<'a> {
     pub project: &'a Path,
     /// What the project is called.
@@ -114,16 +111,16 @@ fn off_unless(el: Element, act: Option<PaneAct>) -> Element {
     }
 }
 
-/// A row as wide as the conversation, in the middle of the pane.
+/// A row as wide as the conversation: the pane's, but its edges.
 fn column(child: Element) -> Element {
     div()
         .self_stretch()
         .shrink_0()
         .flex_col()
         .items_center()
-        .pad(0, 12)
+        .pad(0, 20)
         .bg(palette::SURFACE_ALT)
-        .child(child.self_stretch().style("max-width", format!("{COLUMN}px")))
+        .child(child.self_stretch())
 }
 
 /// What sits under the panes for the agent in front.
@@ -422,7 +419,7 @@ fn composer(f: &Foot) -> Element {
 
     // At about 7.6 px a letter, whether the words fit beside the rest.
     let letters = |t: &str| t.chars().count() as f32 * 7.6;
-    let beside = f.width.min(COLUMN + 24.0) - 24.0 - 34.0 - 42.0 - 60.0;
+    let beside = f.width - 40.0 - 34.0 - 42.0 - 60.0;
     let room = beside - letters(model).min(230.0) - letters(effort.unwrap_or_default());
     let tall =
         f.coach_of.is_some() || room < 260.0 || f.draft.contains('\n') || letters(f.draft) > room;
@@ -528,10 +525,8 @@ fn inbox(f: &Foot) -> Element {
         .style("padding-bottom", "2px")
         .flex_col()
         .items_center()
-        .pad(0, 12)
-        .child(
-            div().self_stretch().flex_col().style("max-width", format!("{COLUMN}px")).child(list),
-        )
+        .pad(0, 20)
+        .child(div().self_stretch().flex_col().child(list))
 }
 
 fn mail(f: &Foot, m: &Message) -> Element {

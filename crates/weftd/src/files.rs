@@ -12,7 +12,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use weft_core::conversation::Item;
-use weft_core::files::{FileKind, Ref, kind_of, sniffed};
+use weft_core::files::{FileKind, Ref, kind_named, sniffed};
 
 /// Where relative and `~/` paths start.
 pub struct Base<'a> {
@@ -41,7 +41,7 @@ impl Base<'_> {
 
 /// A file's kind, its first bytes looked at when it says it is text.
 fn kind_on_disk(file: &Path) -> Option<FileKind> {
-    let kind = kind_of(&file.to_string_lossy())?;
+    let kind = kind_named(&file.to_string_lossy())?;
     if kind != FileKind::Text {
         return Some(kind);
     }
@@ -227,6 +227,20 @@ mod tests {
         assert!(items.iter().all(|i| i.mentions.is_empty()), "mentions are used up");
         assert_eq!(items[0].refs[0].kind, FileKind::Markdown);
         assert_eq!(seen.len(), 4);
+    }
+
+    /// A file with no extension, such as `LICENSE`, is text, or other when
+    /// it holds binary.
+    #[test]
+    fn a_file_with_no_extension_is_text_or_other() {
+        let (_t, root, _, _) = places();
+        std::fs::write(root.join("LICENSE"), "MIT License").unwrap();
+        std::fs::write(root.join("tool"), b"\x7fELF\x00\x01").unwrap();
+        let base = Base { root: &root, home: None };
+        let mut items = [item(&["LICENSE", "tool"])];
+        refs(&mut items, &base, &mut HashSet::new());
+        let kinds: Vec<_> = items[0].refs.iter().map(|r| (r.path.as_str(), r.kind)).collect();
+        assert_eq!(kinds, [("LICENSE", FileKind::Text), ("tool", FileKind::Other)]);
     }
 
     #[test]

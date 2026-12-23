@@ -1100,7 +1100,7 @@ fn scrolls(project: &std::path::Path, pane: u32, blocks: Vec<Element>) -> Elemen
         .style("overflow-y", "auto")
         .style("overflow-x", "hidden")
         .at_top(PaneAct::Older { project: project.to_path_buf(), pane })
-        .children(blocks.into_iter().map(|block| block.style("max-width", "740px")));
+        .children(blocks.into_iter().map(|block| block.self_stretch().style("min-width", "0")));
     div()
         .layer("pane conversation box")
         .self_stretch()

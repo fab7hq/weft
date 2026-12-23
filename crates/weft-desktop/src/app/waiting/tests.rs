@@ -270,6 +270,8 @@ fn a_conversation_breathes_while_read_and_says_why_it_failed() {
         call_of(&mut wire, |c| matches!(c, Call::Read { what, .. } if what == "conversation"));
     let shown = app.render().find_layer("pane conversation").unwrap().clone();
     assert!(shown.find_layer("loading").is_some(), "{shown:?}");
+    let narrowed = |e: &crate::gpui::Element| e.styles.iter().any(|(k, _)| k == "max-width");
+    assert!(!shown.children.iter().any(narrowed), "the conversation is as wide as its pane");
     wire.refuse(id, "the transcript is not there");
     pumped(&mut app, |a| !a.clients[0].refused.is_empty());
     let shown = app.render().find_layer("pane conversation").unwrap().clone();

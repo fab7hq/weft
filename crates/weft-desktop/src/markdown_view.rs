@@ -101,6 +101,7 @@ fn block(b: &Block) -> Element {
             .font_size(12)
             .style("line-height", "18px")
             .style("white-space", "pre")
+            .style("overflow-x", "auto")
             .text(text.trim_end_matches('\n').to_string()),
         Block::Quote(inner) => div()
             .layer("md quote")
@@ -117,8 +118,15 @@ fn block(b: &Block) -> Element {
                     cells
                         .iter()
                         .map(|c| {
-                            let cell =
-                                line(c).flex_1().style("min-width", "0").pad(6, 10).font_size(13);
+                            // Its columns stay as wide as each other and wide
+                            // enough to read; a wider table scrolls.
+                            let cell = line(c)
+                                .layer("md cell")
+                                .flex_1()
+                                .shrink_0()
+                                .style("min-width", "140px")
+                                .pad(6, 10)
+                                .font_size(13);
                             if bold { cell.font_weight(600) } else { cell }
                         })
                         .collect::<Vec<_>>(),
@@ -128,6 +136,7 @@ fn block(b: &Block) -> Element {
                 .layer("md table")
                 .self_stretch()
                 .flex_col()
+                .style("overflow-x", "auto")
                 .border(palette::LINE)
                 .child(row(head, true))
                 .children(rows.iter().map(|r| row(r, false)).collect::<Vec<_>>())
@@ -183,6 +192,19 @@ mod tests {
             .map(|(r, s)| (&para.text.as_deref().unwrap()[r.clone()], s.bold, s.mono))
             .collect();
         assert_eq!(styled, [("/health", true, false), ("cargo test", false, true)]);
+    }
+
+    /// A code block or a table wider than the conversation scrolls sideways;
+    /// a table's cells keep their words' width.
+    #[test]
+    fn what_is_wider_than_the_conversation_scrolls_sideways() {
+        let el =
+            message("```\nfn main() {}\n```\n\n| file | change |\n| --- | --- |\n| a.rs | new |\n");
+        let sideways = |e: &Element| e.styles.iter().any(|(k, v)| k == "overflow-x" && v == "auto");
+        assert!(sideways(el.find_layer("md code").unwrap()));
+        assert!(sideways(el.find_layer("md table").unwrap()));
+        let cell = el.find_layer("md table").unwrap().find_layer("md cell").expect("a cell");
+        assert!(cell.styles.iter().any(|(k, v)| k == "flex-shrink" && v == "0"), "{cell:?}");
     }
 
     #[test]

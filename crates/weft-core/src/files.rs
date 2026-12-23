@@ -67,6 +67,16 @@ pub fn kind_of(path: &str) -> Option<FileKind> {
     table().get(&ext.to_ascii_lowercase()).copied()
 }
 
+/// A file's kind by its name: by its extension, and text when it has none,
+/// such as `LICENSE` or `Makefile`. A dotfile such as `.env` has none.
+pub fn kind_named(path: &str) -> Option<FileKind> {
+    let name = path.rsplit(['/', '\\']).next()?;
+    if !name.is_empty() && !name.contains('.') {
+        return Some(FileKind::Text);
+    }
+    kind_of(path)
+}
+
 /// The media type a file is served with, by its extension: what a browser
 /// needs to draw or play it. Unknown ones are plain bytes.
 pub fn mime_of(path: &str) -> &'static str {
@@ -96,7 +106,7 @@ pub fn mime_of(path: &str) -> &'static str {
         "pdf" => "application/pdf",
         "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        _ if kind_of(path) == Some(FileKind::Text) => "text/plain; charset=utf-8",
+        _ if kind_named(path) == Some(FileKind::Text) => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }
 }
@@ -113,8 +123,11 @@ pub fn sniffed(kind: FileKind, first: &[u8]) -> FileKind {
 pub fn named_in(text: &str) -> Vec<String> {
     use pulldown_cmark::{Event, Parser, Tag};
     let mut found: Vec<String> = Vec::new();
-    let mut push = |raw: &str| {
-        if let Some(p) = clean(raw)
+    // A link or a `file://` address may name a file with no extension; a
+    // word in backticks needs one, or `main` would be a file.
+    let mut push = |raw: &str, linked: bool| {
+        if let Some(p) = plain(raw)
+            && (kind_of(&p).is_some() || linked && kind_named(&p).is_some())
             && !found.contains(&p)
         {
             found.push(p);
@@ -125,11 +138,11 @@ pub fn named_in(text: &str) -> Vec<String> {
         match event {
             Event::Start(Tag::CodeBlock(_)) => in_block += 1,
             Event::End(pulldown_cmark::TagEnd::CodeBlock) => in_block = in_block.saturating_sub(1),
-            Event::Code(code) if in_block == 0 => push(&code),
-            Event::Start(Tag::Link { dest_url, .. }) => push(&dest_url),
+            Event::Code(code) if in_block == 0 => push(&code, false),
+            Event::Start(Tag::Link { dest_url, .. }) => push(&dest_url, true),
             Event::Text(t) if in_block == 0 => {
                 for word in t.split_whitespace().filter(|w| w.contains("file://")) {
-                    push(&word[word.find("file://").unwrap_or(0)..]);
+                    push(&word[word.find("file://").unwrap_or(0)..], true);
                 }
             }
             _ => {}
@@ -142,6 +155,12 @@ pub fn named_in(text: &str) -> Vec<String> {
 /// quotes, `file://`, percent escapes, a `#L12` anchor and a `:12:3` line
 /// suffix go; another scheme, a glob or an unknown extension is refused.
 pub fn clean(raw: &str) -> Option<String> {
+    plain(raw).filter(|p| kind_of(p).is_some())
+}
+
+/// A named path made plain, whatever its extension; none when it cannot be
+/// a file.
+fn plain(raw: &str) -> Option<String> {
     let mut p = raw.trim().trim_matches(['"', '\'', '`', '<', '>']);
     p = p.trim_end_matches(['.', ',', ';', ')', ']']);
     if p.is_empty() || p.len() > 4096 || p.contains('\n') {
@@ -156,10 +175,7 @@ pub fn clean(raw: &str) -> Option<String> {
         owned.truncate(at);
     }
     let owned = strip_line(&owned).to_string();
-    if owned.contains(['*', '?']) || owned.ends_with('/') {
-        return None;
-    }
-    kind_of(&owned).map(|_| owned)
+    (!owned.contains(['*', '?']) && !owned.ends_with('/')).then_some(owned)
 }
 
 /// Without a trailing `:12` or `:12:3`.
@@ -210,6 +226,12 @@ mod tests {
         assert_eq!(kind_of("proposal.docx"), Some(FileKind::Document));
         assert_eq!(kind_of("q3.ipynb"), Some(FileKind::Notebook));
         assert_eq!(kind_of("Makefile"), None);
+        assert_eq!(kind_named("repo/LICENSE"), Some(FileKind::Text), "a name with no extension");
+        assert_eq!(kind_named("Makefile"), Some(FileKind::Text));
+        assert_eq!(kind_named(".env"), None);
+        assert_eq!(kind_named("v1.2"), None);
+        assert_eq!(kind_named("out/report.md"), Some(FileKind::Markdown));
+        assert_eq!(mime_of("repo/LICENSE"), "text/plain; charset=utf-8");
         assert_eq!(kind_of(".env"), None);
         assert_eq!(kind_of("v1.2"), None);
         assert_eq!(kind_of("archive.unknown"), None);
@@ -236,10 +258,17 @@ mod tests {
                     file:///tmp/board%20pack.pdf. Plain report.md is a word; \
                     `cargo test -p app` is a command.\n\n```\nsrc/hidden.rs\n```\n\
                     Again `out/report.md`, at `src/login.rs:12:3` and \
-                    [web](https://example.com/page.html).";
+                    [web](https://example.com/page.html). Created \
+                    [LICENSE](/repo/LICENSE); `main` and `v1.2` are words.";
         assert_eq!(
             named_in(text),
-            ["out/report.md", "out/q3.xlsx", "/tmp/board pack.pdf", "src/login.rs"]
+            [
+                "out/report.md",
+                "out/q3.xlsx",
+                "/tmp/board pack.pdf",
+                "src/login.rs",
+                "/repo/LICENSE"
+            ]
         );
     }
 

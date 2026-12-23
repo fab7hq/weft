@@ -1477,8 +1477,12 @@ impl GpuiDesktopView {
             // A sign's name, for a screen reader and under the pointer.
             if let Some(name) = el.aria_label.clone() {
                 let said = SharedString::from(name);
-                stateful = stateful.role(Role::Button).aria_label(said.clone());
-                stateful = stateful.tooltip(move |_, cx| cx.new(|_| SignName(said.clone())).into());
+                stateful = stateful.aria_label(said.clone());
+                if el.is_sign() {
+                    stateful = stateful.role(Role::Button);
+                    stateful =
+                        stateful.tooltip(move |_, cx| cx.new(|_| SignName(said.clone())).into());
+                }
             }
             if let Some(action) = el.action.clone() {
                 stateful = stateful.cursor_pointer().hover(|s| s.opacity(0.88)).on_mouse_down(

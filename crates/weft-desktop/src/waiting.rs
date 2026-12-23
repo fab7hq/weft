@@ -75,17 +75,15 @@ pub fn busy_line(said: impl Into<String>, colour: &str) -> Element {
 
 /// Lines that breathe where content is still coming: never "none yet".
 pub fn loading(widths: &[u32]) -> Element {
-    div().layer("loading").self_stretch().flex_col().gap(10).style("max-width", "620px").children(
-        widths.iter().map(|w| {
-            div()
-                .h(12)
-                .w(*w)
-                .style("max-width", "100%")
-                .style("border-radius", "3px")
-                .bg(palette::SURFACE)
-                .style("animation", "pulse")
-        }),
-    )
+    div().layer("loading").self_stretch().flex_col().gap(10).children(widths.iter().map(|w| {
+        div()
+            .h(12)
+            .w(*w)
+            .style("max-width", "100%")
+            .style("border-radius", "3px")
+            .bg(palette::SURFACE)
+            .style("animation", "pulse")
+    }))
 }
 
 /// A read that failed, said where its content would be, with Try again,
