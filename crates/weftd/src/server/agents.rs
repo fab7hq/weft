@@ -428,8 +428,20 @@ impl Session {
             self.team_signalled(at, pane, sent);
             return;
         }
-        let Some(workspace) = sent.workspace.clone() else { return };
-        let Some(root) = project_of(&workspace) else { return };
+        // A session stays in the project it was first heard in: its app's
+        // working folder moves with each command it runs.
+        let key = (sent.harness.clone(), sent.session.clone());
+        let root = match self.homes.get(&key) {
+            Some(root) => root.clone(),
+            None => {
+                let home = crate::receipts::home(&self.receipts, &sent.harness, &sent.session);
+                let Some(root) = home.or_else(|| project_of(sent.workspace.as_deref()?)) else {
+                    return;
+                };
+                self.homes.insert(key, root.clone());
+                root
+            }
+        };
         // An open project is keyed by the path it was opened at.
         let at = self
             .projects
@@ -958,6 +970,27 @@ mod index_tests {
                 if row(changed, "s-new").is_some_and(|r| r.turn == Some(Turn::Working)))
         });
         assert!(told, "{events:?}");
+    }
+
+    /// A session started in another folder stays that folder's when a
+    /// command it runs moves its app into this project.
+    #[test]
+    fn a_session_first_heard_elsewhere_never_joins_this_project() {
+        let mut d = Daemon::start();
+        let away = tempfile::tempdir().unwrap();
+        let hook = |session: &str, state: &str, workspace: &Path| weft_core::signal::Sent {
+            harness: "claude-code".into(),
+            session: session.into(),
+            state: Some(state.into()),
+            workspace: Some(workspace.display().to_string()),
+            ..Default::default()
+        };
+        d.signal(hook("s-away", "working", away.path()));
+        d.signal(hook("s-away", "turn_ended", &d.root.clone()));
+        d.signal(hook("s-here", "working", &d.root.clone()));
+        let rows = d.open();
+        assert!(row(&rows, "s-here").is_some(), "{rows:?}");
+        assert!(row(&rows, "s-away").is_none(), "{rows:?}");
     }
 
     #[test]

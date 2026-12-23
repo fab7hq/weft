@@ -2,7 +2,8 @@
 //! `~/.fab7/weft/sessions/<project key>/<harness>/<session id>.jsonl`, one
 //! line per change, written by weftd alone from the signals it accepts.
 //! Nothing from the conversation: the event, the session, the time, the
-//! harness, and the harness process when one was found. Read when a project
+//! harness, and the harness process when one was found; its first line, the
+//! project it belongs to. Read when a project
 //! opens, which is how each pane's state survives a restart.
 
 use std::io::Write;
@@ -84,10 +85,27 @@ pub fn record(base: &Path, root: &Path, sent: &Sent, now: i64) -> std::io::Resul
     if failed {
         line["failed"] = json!(true);
     }
+    // A session's first line names its project: where it stays.
+    if text.is_empty() {
+        line["root"] = json!(root);
+    }
     std::fs::create_dir_all(&dir)?;
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
     f.write_all(format!("{line}\n").as_bytes())?;
     Ok(true)
+}
+
+/// The project a session was first heard in: the one its earliest first
+/// line names. None when no line names one.
+pub fn home(base: &Path, harness: &str, session: &str) -> Option<PathBuf> {
+    let file = format!("{session}.jsonl");
+    let projects = std::fs::read_dir(base).into_iter().flatten().flatten();
+    let first = |p: PathBuf| -> Option<(String, PathBuf)> {
+        let text = std::fs::read_to_string(p.join(harness).join(&file)).ok()?;
+        let line: Value = serde_json::from_str(text.lines().next()?).ok()?;
+        Some((line["time"].as_str()?.to_string(), PathBuf::from(line["root"].as_str()?)))
+    };
+    projects.filter_map(|e| first(e.path())).min().map(|(_, root)| root)
 }
 
 /// Remove every session file whose last line is older than [`KEEP_MILLIS`],
@@ -157,7 +175,8 @@ mod tests {
         assert_eq!(
             got[0],
             json!({"event": "working", "session": "s1", "time": weft_core::turns::stamp(1000),
-                   "harness": "claude-code", "pid": 41, "pid_start": "41.000001"})
+                   "harness": "claude-code", "pid": 41, "pid_start": "41.000001",
+                   "root": "/work/thing"})
         );
         assert_eq!(
             (got[2]["event"].as_str(), got[2]["pid"].as_u64()),
@@ -243,6 +262,20 @@ mod tests {
         // No process found: the line has none.
         assert!(record(base, root, &sent("ready", None), 1).unwrap());
         assert!(lines(base, root)[0].get("pid").is_none());
+    }
+
+    #[test]
+    fn a_session_stays_in_the_project_it_was_first_heard_in() {
+        let base = tempfile::tempdir().unwrap();
+        let base = base.path();
+        assert_eq!(home(base, "claude-code", "s1"), None, "never heard");
+        let (first, later) = (Path::new("/work/first"), Path::new("/work/first/sub"));
+        record(base, first, &sent("working", None), 1_000).unwrap();
+        record(base, later, &sent("working", None), 2_000).unwrap();
+        record(base, first, &sent("turn_ended", None), 3_000).unwrap();
+        assert_eq!(home(base, "claude-code", "s1"), Some(first.to_path_buf()));
+        assert_eq!(lines(base, first)[1]["root"], Value::Null, "the first line alone");
+        assert_eq!(home(base, "claude-code", "s2"), None);
     }
 
     #[test]

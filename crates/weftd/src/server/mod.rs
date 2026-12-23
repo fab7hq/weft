@@ -471,6 +471,8 @@ pub struct Session {
     /// The sessions, by harness, whose turn an open stream has spoken of: a
     /// hook no longer moves it.
     streamed: std::collections::HashSet<(String, String)>,
+    /// The project each session not started here was first heard in.
+    homes: std::collections::HashMap<(String, String), PathBuf>,
     clients: Clients,
     tx: Sender<Wake>,
     next_pending: u64,
@@ -836,6 +838,7 @@ impl Session {
             forwarded: Default::default(),
             streams: Default::default(),
             streamed: Default::default(),
+            homes: Default::default(),
             clients: Clients::default(),
             tx,
             next_pending: 1,
