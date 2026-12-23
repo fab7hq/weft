@@ -143,6 +143,52 @@ fn a_copy_that_exits_twice_ends_and_the_person_says_whether_to_go_on_without_it(
     until("the checker goes", || steps(&d, &item).last().unwrap()["agent"] == "checker");
 }
 
+/// A native copy asked again in place of a lost one, then taken back, leaves
+/// it lost: the step after them is still the person's.
+#[test]
+fn a_copy_asked_again_and_taken_back_is_as_lost_as_it_was() {
+    let order = "steps:\n  - agent: helper\n    for_each: stock\n  - checker\n";
+    let team = TEAM_MD.replace(
+        "starts_work: true\n",
+        &format!("starts_work: true\nlimits:\n  steps_per_item: 8\n{order}"),
+    );
+    let mut d = Daemon::with_weave(&team);
+    let agents = d.root.join(".fab7/weaves/demo/agents");
+    let native = HELPER_MD.replace("harness: claude-code", "runs: native");
+    std::fs::write(agents.join("helper.md"), native).unwrap();
+    let checker = HELPER_MD.replace("name: helper", "name: checker");
+    std::fs::write(agents.join("checker.md"), checker).unwrap();
+    let lead = d.start_demo();
+    d.typed(lead, "then wait for what wakes you.");
+    let first = said(&mut d, lead, "helper", None, "Stock one.");
+    let item = first["item"].as_str().unwrap().to_string();
+    let hook = |d: &Daemon, forward: &str| weft_core::signal::Sent {
+        state: None,
+        forward: Some(forward.into()),
+        agent: Some("helper".into()),
+        child: Some("a9".into()),
+        ..d.hook(lead, "lead-1", "working")
+    };
+    d.signal(weft_core::signal::Sent {
+        prompt: Some(first["prompt"].as_str().unwrap().into()),
+        ..hook(&d, "native_spawn")
+    });
+    d.signal(hook(&d, "native_child"));
+    until("tied", || steps(&d, &item)[0]["child"] == "a9");
+    d.signal(hook(&d, "native_stop"));
+    until("stopped", || steps(&d, &item)[0]["state"] == "stopped");
+
+    let again = said(&mut d, lead, "helper.1", Some(&item), "Stock one, again.");
+    assert_eq!(steps(&d, &item)[0]["replaced"], true);
+    let step = again["step"].as_str().unwrap().to_string();
+    d.lead_verb(lead, WeaveVerb::Unask { step }).unwrap();
+    let now = d.state();
+    assert_eq!(item_in(&now, &item)["steps"][0]["replaced"], false, "lost again");
+    assert_eq!(item_in(&now, &item)["cancelled"], json!([]), "one thing missing, not two");
+    let check = said(&mut d, lead, "checker", Some(&item), "Check it.");
+    assert_eq!((&check["state"], &check["why"]), (&json!("staged"), &json!("lost")));
+}
+
 #[test]
 fn the_person_may_send_the_step_without_a_lost_copy_and_the_run_names_it() {
     let (mut d, lead) = team("");

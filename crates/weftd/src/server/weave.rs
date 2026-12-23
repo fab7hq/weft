@@ -1187,7 +1187,14 @@ impl Session {
         let step = running.items[i].steps.remove(s);
         let item = running.items[i].id.clone();
         let whole = running.items[i].steps.is_empty().then(|| running.items.remove(i));
-        settle::cancel(running, Some(&item), &step.who(), "cancelled");
+        // The lost step it took the place of is lost again.
+        let who = step.who();
+        let on = running.items.iter_mut().find(|i| i.id == item);
+        let before = on.and_then(|i| i.steps.iter_mut().rev().find(|s| s.who() == who));
+        match before.filter(|s| s.replaced) {
+            Some(lost) => lost.replaced = false,
+            None => settle::cancel(running, Some(&item), &who, "cancelled"),
+        }
         running.taken_back.push(TakenBack { item, whole, step });
         keep(&p.root, running);
         self.start_queued(at, weave);
