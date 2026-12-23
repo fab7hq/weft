@@ -376,7 +376,8 @@ pub enum WeaveVerb {
     /// draft it went on with, started; or the change it made, taken by the
     /// running team from its next step.
     Apply { folder: String, pane: u32 },
-    /// A draft team's folder and state, taken out.
+    /// A team's folder and state taken out, a draft's or a saved one's; one
+    /// that runs ends first.
     Delete { folder: String, name: String },
 }
 

@@ -6933,6 +6933,22 @@ done
     /// run once ready, and its pane closes once the run is over. The team
     /// stays on for the next.
     #[test]
+    fn a_saved_team_at_work_ends_when_it_is_deleted() {
+        let mut d = Daemon::start();
+        let folder = d.folder();
+        d.verb(WeaveVerb::Run { folder: folder.clone(), name: "demo".into() }).unwrap();
+        until("its lead", || d.state()["lead"]["pane"].is_u64());
+        let lead = d.state()["lead"]["pane"].as_u64().unwrap() as u32;
+        assert!(d.runs(lead));
+        d.verb(WeaveVerb::Delete { folder: folder.clone(), name: "demo".into() }).unwrap();
+        until("its lead closed", || !d.runs(lead));
+        assert!(!d.root.join(".fab7/weaves/demo").exists());
+        assert!(!d.root.join(".fab7/weft/weave/demo").exists());
+        let again = d.verb(WeaveVerb::Run { folder, name: "demo".into() });
+        assert_eq!(again, Err("unknown_weave".into()), "nothing left to run");
+    }
+
+    #[test]
     fn run_now_starts_the_lead_with_a_run_and_its_pane_closes_once_the_run_is_over() {
         let mut d = Daemon::start();
         let folder = d.folder();
@@ -11900,7 +11916,7 @@ done
         assert_eq!(d.verb(WeaveVerb::Apply { folder, pane }), Err("not_making".into()));
     }
 
-    /// A draft stays when its pane closes; Delete takes only a draft away.
+    /// A draft stays when its pane closes, and Delete takes it away.
     #[test]
     fn a_draft_stays_when_its_pane_closes_and_delete_takes_it_away() {
         let mut d = Daemon::start();
@@ -11919,8 +11935,6 @@ done
         assert_eq!((&told["draft"], &told["running"]), (&true.into(), &false.into()), "no round");
         assert!(d.root.join(".fab7/weaves/research/team.md").exists(), "as written");
 
-        let saved = WeaveVerb::Delete { folder: folder.clone(), name: "demo".into() };
-        assert_eq!(d.verb(saved), Err("not_a_draft".into()));
         d.verb(WeaveVerb::Delete { folder, name: "research".into() }).unwrap();
         assert!(!d.root.join(".fab7/weaves/research").exists());
         assert!(!d.root.join(".fab7/weft/weave/research").exists());

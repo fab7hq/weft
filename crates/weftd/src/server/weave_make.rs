@@ -210,18 +210,15 @@ impl Session {
         Answer::Ok(json!({"weave": name, "applied": true}))
     }
 
-    /// Delete: a draft's folder and state go. Only a draft: a team that was
-    /// saved is the person's to take out by hand.
+    /// Delete: a team's folder and state go, a draft's or a saved one's. One
+    /// that runs ends first, every pane of it closed.
     pub(super) fn delete_weave(&mut self, folder: &Path, name: &str) -> Answer {
         let Some(root) = home_of(folder, name) else {
             let why = format!("no .fab7/weaves/{name}/team.md in {} or above", folder.display());
             return Answer::No("unknown_weave", why);
         };
-        if !is_draft(&root, name) {
-            return Answer::No("not_a_draft", format!("{name} was saved: it is no draft"));
-        }
         let at = self.project_at(root);
-        self.stop_round(at, name);
+        self.end_run(at, name);
         let root = self.projects[at].root.clone();
         let gone = std::fs::remove_dir_all(root.join(".fab7/weaves").join(name))
             .and_then(|()| std::fs::remove_dir_all(root.join(".fab7/weft/weave").join(name)));

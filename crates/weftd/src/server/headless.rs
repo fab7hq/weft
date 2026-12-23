@@ -1835,6 +1835,23 @@ echo "headless ends" >> log
         assert!(b.state["doing"].is_null(), "{}", b.state);
     }
 
+    /// A tool its app names otherwise is said by what a person calls it.
+    #[test]
+    fn a_tool_is_said_by_what_a_person_calls_it() {
+        let mut b = Bench::made(true, |h| {
+            h.headless.tools.insert("Bash".into(), "Shell".into());
+        });
+        b.start(None);
+        b.until("headless", Some(false));
+        b.say("think");
+        std::fs::write(b.dir.path().join("tool"), "").unwrap();
+        while b.state["doing"]["kind"] != "tool" {
+            b.next();
+        }
+        assert_eq!(b.state["doing"]["tool"], json!("Shell"), "{}", b.state);
+        std::fs::write(b.dir.path().join("end"), "").unwrap();
+    }
+
     /// An app that says what `harness` was recorded to say, each time once
     /// Weft has said what it was told then. What Weft asks about the app
     /// itself is no part of the recording. How many prompts it takes.

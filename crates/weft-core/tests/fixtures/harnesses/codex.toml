@@ -26,6 +26,7 @@ command = ["app-server"]
 request = { command = "command", folder = "cwd", about = ["reason", "kind", "commandActions", "proposedExecpolicyAmendment", "availableDecisions"] }   # in a request, the command it asks for, where, and what is only said of it
 terminal = ["--no-daemon"]   # its own terminal, without that server: one writer per session
 review = "/review"   # what a person types for its own review
+tools = { commandExecution = "Shell", fileChange = "Edit" }   # what a person calls the items it names otherwise
 
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = "config.toml"
