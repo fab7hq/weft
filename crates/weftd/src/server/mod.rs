@@ -351,6 +351,13 @@ enum Wake {
         works: bool,
         files: Option<usize>,
     },
+    /// How many files a finished item of a team changed; none when it could
+    /// not be read.
+    ItemFiles {
+        project: usize,
+        item: String,
+        files: Option<usize>,
+    },
     /// About what each agent app offers to run on.
     Models(models::Did),
     /// Time to look at the ledgers again.
@@ -941,6 +948,11 @@ impl Session {
                 Wake::ToRead { project, pane, count, works, files } => {
                     if !self.projects[project].closed {
                         self.counted_for_eval((project, pane, count), works, files);
+                    }
+                }
+                Wake::ItemFiles { project, item, files } => {
+                    if !self.projects[project].closed {
+                        self.item_files_counted(project, item, files);
                     }
                 }
                 Wake::Tick => {

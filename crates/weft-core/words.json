@@ -206,6 +206,7 @@
   "eval.eval": "EVAL",
   "eval.finished": "finished {at}",
   "eval.finished_again": "finished again {at}",
+  "eval.no_file": "no file changed",
   "eval.no_seal": "none yet",
   "eval.quote": "Quote in message",
   "eval.reading": "reading",

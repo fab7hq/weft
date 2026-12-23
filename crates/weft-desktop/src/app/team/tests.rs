@@ -235,10 +235,22 @@ fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
         TeamAct::Agent { project: root(), weave: "delivery".into(), agent: "builder".into() };
     assert_eq!(builder.action, Some(page.into()));
     let pane = layer(builder, "pane of builder").unwrap().action.clone().unwrap();
-    assert_eq!(pane, TeamAct::OpenPane { project: root(), pane: 2 }.into());
+    assert_eq!(
+        pane,
+        crate::action::SheetAct::OpenAgent(Box::new(
+            TeamAct::OpenPane { project: root(), pane: 2 }.into()
+        ))
+        .into()
+    );
     app.dispatch(pane);
     assert_eq!(app.active_sheet, None);
     assert!(layer(&app.render(), "tab delivery · builder").is_some());
+    // Back to the team, from a line above its agent.
+    let back = layer(&app.render(), "pane back").expect("a way back").clone();
+    assert_eq!(back.all_text(), "‹ delivery");
+    app.dispatch(back.action.unwrap());
+    assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
+    assert!(layer(&app.render(), "pane back").is_none(), "gone with the page back");
 }
 
 /// A held team: its failed step a leaf with Resume, which goes on with the
@@ -605,7 +617,13 @@ fn a_test_round_shows_live_in_the_panel_its_start_the_leads_decision_and_who_wor
 
     // A click on an agent puts its pane in front.
     let open = layer(researcher, "pane of researcher").unwrap().action.clone().expect("it opens");
-    assert_eq!(open, TeamAct::OpenPane { project: root(), pane: 21 }.into());
+    assert_eq!(
+        open,
+        crate::action::SheetAct::OpenAgent(Box::new(
+            TeamAct::OpenPane { project: root(), pane: 21 }.into()
+        ))
+        .into()
+    );
     app.dispatch(open);
     assert_eq!(app.active_tab().map(|t| t.pane), Some(21));
 }
@@ -1026,6 +1044,28 @@ fn an_agent_of_the_team_opens_with_its_file() {
     assert!(layer(&app.render(), "sheet TeamAgent").is_some());
 }
 
+/// Eval reads changed files: work done that changed none says so, and its
+/// Eval is off; work whose count is not known yet keeps it on.
+#[test]
+fn work_that_changed_no_file_has_nothing_for_an_eval() {
+    for (files, on) in [(json!(0), false), (json!(2), true), (json!(null), true)] {
+        let mut view = ready();
+        view["items"]["ask_3"] = json!({"state": "ready", "title": "Water?", "at": 1500,
+            "ready_at": 1800, "said": "Water.", "files": files,
+            "steps": [{"id": "s1", "agent": "gardener", "state": "reported", "reply": "Water.",
+                       "sent_at": 1500, "reported_at": 1800}]});
+        let (_tmp, mut app, _wire) = with_teams(vec![told(view)]);
+        app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+        app.dispatch(TeamAct::Work("ask_3".into()));
+        let el = app.render();
+        let page = layer(&el, "sheet TeamWork").expect("its page");
+        let fact = texts(layer(page, "fact eval.eval").unwrap());
+        let said = if on { "none yet" } else { "no file changed" };
+        assert!(fact.iter().any(|t| t == said), "{files}: {fact:?}");
+        assert_eq!(layer(page, "btn Eval").unwrap().action.is_some(), on, "{files}");
+    }
+}
+
 /// The daemon's own name for an item is what its row and its page say.
 #[test]
 fn one_piece_of_work_says_who_did_what_and_is_read_and_decided_on_its_own_page() {
@@ -1050,13 +1090,41 @@ fn one_piece_of_work_says_who_did_what_and_is_read_and_decided_on_its_own_page()
     assert!(checker.iter().any(|t| t == "It holds."), "{checker:?}");
     assert!(checker.iter().any(|t| t.starts_with("Try 1 stopped before finishing")), "{checker:?}");
     let opens = |name: &str| layer(page, name).unwrap().action.clone().unwrap();
-    assert_eq!(opens("step builder"), TeamAct::OpenPane { project: root(), pane: 2 }.into());
+    assert_eq!(
+        opens("step builder"),
+        crate::action::SheetAct::OpenAgent(Box::new(
+            TeamAct::OpenPane { project: root(), pane: 2 }.into()
+        ))
+        .into()
+    );
     assert_eq!(
         opens("step checker"),
-        crate::action::TreeAct::SelectAgent { project: root(), session: "a-9".into(), pane: None }
-            .into(),
+        crate::action::SheetAct::OpenAgent(Box::new(
+            crate::action::TreeAct::SelectAgent {
+                project: root(),
+                session: "a-9".into(),
+                pane: None
+            }
+            .into()
+        ))
+        .into(),
         "an agent whose pane closed is read as the session it was"
     );
+    // A step's agent keeps the way back to its work, until another is opened.
+    app.dispatch(opens("step builder"));
+    let back = layer(&app.render(), "pane back").expect("a way back").clone();
+    assert_eq!(back.all_text(), "‹ Answer on /health");
+    app.dispatch(back.action.unwrap());
+    assert!(matches!(app.active_sheet, Some(ActiveSheet::TeamWork { .. })));
+    let el = app.render();
+    let page = layer(&el, "sheet TeamWork").unwrap();
+    app.dispatch(layer(page, "step builder").unwrap().action.clone().unwrap());
+    assert!(app.pane_back.is_some());
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    assert!(app.pane_back.is_none(), "gone once another page opens");
+    app.dispatch(TeamAct::Work("ask_3".into()));
+    let el = app.render();
+    let page = layer(&el, "sheet TeamWork").unwrap();
     assert_eq!(layers(page, &["btn "]), ["btn Close", "btn Eval"]);
     let row = every(layer(&el, "row team delivery").unwrap());
     assert!(row.iter().any(|e| style(e, "background") == Some(palette::SELECTED_BG)), "its team");

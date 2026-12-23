@@ -68,6 +68,12 @@ impl WeftDesktopApp {
             self.select_front();
         }
         self.keyboard_follows(keyboard);
+        // The way back goes once anything else is opened.
+        if self.pane_back.as_ref().is_some_and(|(.., at)| {
+            self.active_sheet.is_some() || self.front().as_ref() != Some(at)
+        }) {
+            self.pane_back = None;
+        }
         self.settle();
     }
 
@@ -327,6 +333,9 @@ impl WeftDesktopApp {
             ActiveSheet::TeamWork { project, weave, item } => {
                 let team = self.team_model(project, weave);
                 team.and_then(|t| t.work.into_iter().find(|w| w.item == *item)).map(|w| w.title)
+            }
+            ActiveSheet::Team { project, weave } => {
+                self.team_model(project, weave).map(|t| t.title)
             }
             _ => None,
         };
@@ -588,6 +597,19 @@ impl WeftDesktopApp {
             SheetAct::Back => {
                 if let Some((sheet, _)) = self.sheet_back.pop() {
                     self.active_sheet = Some(sheet);
+                }
+            }
+            SheetAct::OpenAgent(open) => {
+                let page = self.active_sheet.clone();
+                self.dispatch(*open);
+                if let (Some(page), None, Some(front)) = (page, &self.active_sheet, self.front()) {
+                    let name = self.sheet_name(&page);
+                    self.pane_back = Some((page, name, front));
+                }
+            }
+            SheetAct::BackToPage => {
+                if let Some((page, ..)) = self.pane_back.take() {
+                    self.active_sheet = Some(page);
                 }
             }
             SheetAct::SettingsTab(tab) => {

@@ -26,6 +26,9 @@ pub(super) struct Shown {
     pub told: std::collections::HashMap<String, serde_json::Value>,
     /// What each of the coaches' changes changed, by its commit.
     changed: std::collections::HashMap<String, serde_json::Value>,
+    /// How many files each finished item changed, by its id; none while
+    /// it is counted.
+    pub files: std::collections::HashMap<String, Option<usize>>,
 }
 
 /// A weave whose lead is running in this project.
@@ -3484,6 +3487,39 @@ impl Session {
         }
     }
 
+    /// Each done item's `files`: how many files it changed, as an Eval
+    /// of it would read them. Counted once, off the run loop: what an item
+    /// changed is fixed once it is ready.
+    fn item_files(&mut self, at: usize, v: &mut serde_json::Value) {
+        let items = v["items"].as_object_mut().into_iter().flatten();
+        for (id, item) in items.filter(|(_, i)| i["state"] == "done" && i["ready_at"].is_i64()) {
+            match self.projects[at].weave_shown.files.get(id) {
+                Some(Some(n)) => item["files"] = (*n).into(),
+                Some(None) => {}
+                None => {
+                    self.projects[at].weave_shown.files.insert(id.clone(), None);
+                    let (watch, tx) = (self.own.watch.clone(), self.tx.clone());
+                    let (unit, transcripts) = (id.clone(), self.transcripts(at));
+                    let item = id.clone();
+                    std::thread::spawn(move || {
+                        let files = watch.ask(move |units| {
+                            crate::review::of(units, &unit, &transcripts).map(|u| u.files.len())
+                        });
+                        let files = files.flatten();
+                        let _ = tx.send(super::Wake::ItemFiles { project: at, item, files });
+                    });
+                }
+            }
+        }
+    }
+
+    /// An item's files counted: told with its team.
+    pub(super) fn item_files_counted(&mut self, at: usize, item: String, files: Option<usize>) {
+        let Some(n) = files else { return };
+        self.projects[at].weave_shown.files.insert(item, Some(n));
+        self.tell_weaves(at);
+    }
+
     /// Every weave of the project, running or not, as clients are shown it,
     /// by name.
     pub(super) fn weave_views(&mut self, at: usize) -> Vec<serde_json::Value> {
@@ -3525,6 +3561,7 @@ impl Session {
             .into_iter()
             .map(|mut v| {
                 let name = v["weave"].as_str().unwrap_or_default().to_string();
+                self.item_files(at, &mut v);
                 v["making"] = self.making_view(at, &name, &v).into();
                 v["rows"] = weft_core::weave::rows::of(&v);
                 v["work"] = weft_core::weave::rows::work(&v).into();
@@ -11293,6 +11330,7 @@ done
         std::fs::write(d.root.join(".fab7/weaves/demo/agents/helper.md"), helper).unwrap();
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
+        let mut w = d.watcher();
         let ask = || WeaveVerb::Ask {
             agent: "helper".into(),
             from: None,
@@ -11314,6 +11352,11 @@ done
             assert_eq!(said["state"], state, "{said}");
             assert_eq!(item_in(&d.state(), &item)["state"], state);
             assert!(item_in(&d.state(), &item)["ready_at"].as_i64().is_some(), "when it was");
+            // Done, it changed no file, as an Eval of it would read: told so.
+            if !not_done {
+                let told = w.told("its files", |v| v["items"][&item]["files"].is_u64());
+                assert_eq!(told["items"][&item]["files"], 0, "{told}");
+            }
         }
         let state = d.state();
         assert_eq!(state["cards"], serde_json::json!([]), "nothing on the bell: {state}");

@@ -117,6 +117,22 @@ impl SheetProps<'_> {
 }
 
 /// The open sheet; a stage opened from other Details leads back to them.
+/// `‹` and the name of the page it goes back to, above what was opened.
+pub fn back_line(layer: &str, name: &str, back: crate::action::SheetAct) -> Element {
+    crate::gpui::div()
+        .layer(layer)
+        .on_click(back)
+        .self_stretch()
+        .pad(10, 20)
+        .border_bottom(crate::gpui::palette::LINE)
+        .font_size(13)
+        .color(crate::gpui::palette::BLUE_BORDER)
+        .style("white-space", "nowrap")
+        .style("overflow", "hidden")
+        .style("text-overflow", "ellipsis")
+        .text(format!("‹ {name}"))
+}
+
 pub fn render_sheet(props: &SheetProps) -> Element {
     let sheet = sheet_of(props);
     let leads_back = matches!(
@@ -130,17 +146,7 @@ pub fn render_sheet(props: &SheetProps) -> Element {
             .flex_1()
             .self_stretch()
             .flex_col()
-            .child(
-                crate::gpui::div()
-                    .layer("sheet back")
-                    .on_click(crate::action::SheetAct::Back)
-                    .self_stretch()
-                    .pad(10, 20)
-                    .border_bottom(crate::gpui::palette::LINE)
-                    .font_size(13)
-                    .color(crate::gpui::palette::BLUE_BORDER)
-                    .text(format!("‹ {name}")),
-            )
+            .child(back_line("sheet back", name, crate::action::SheetAct::Back))
             .child(sheet),
         None => sheet,
     }

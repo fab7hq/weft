@@ -221,6 +221,8 @@ pub struct Work {
     pub said: Option<Said>,
     /// When it said so, in milliseconds.
     pub ready_at: Option<i64>,
+    /// How many files it changed, as its Eval would read them, once known.
+    pub files: Option<u64>,
     /// How its results were read, and what the person decided.
     pub read: Results,
     pub given: Vec<Given>,
@@ -820,6 +822,7 @@ impl Team {
                         text: text.to_string(),
                     }),
                     ready_at: i["ready_at"].as_i64(),
+                    files: i["files"].as_u64(),
                     read: Results::default(),
                     given: list(&w["assigned"]).map(|g| given(g, now, zone)).collect(),
                     item: id,

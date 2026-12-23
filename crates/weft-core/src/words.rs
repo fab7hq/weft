@@ -346,6 +346,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("eval.as_of", "{found}, as of {at}"),
     ("eval.seal", "SEAL"),
     ("eval.no_seal", "none yet"),
+    ("eval.no_file", "no file changed"),
     ("eval.quote", "Quote in message"),
     ("dialog.stop_eval.title", "Stop this Eval?"),
     ("dialog.stop_eval.why", "The readers of {title} stop, and the Eval is voided."),

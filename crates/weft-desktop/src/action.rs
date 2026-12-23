@@ -205,6 +205,11 @@ pub enum BarAct {
 /// The sheets that take the workspace's place, and the docked Ask.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SheetAct {
+    /// An agent opened from the page shown: its pane, with a line back to
+    /// the page.
+    OpenAgent(Box<Action>),
+    /// Back to the page an agent was opened from.
+    BackToPage,
     /// The line of a Git note that was not added, put away.
     NoteSeen,
     /// Put the rejected work this Eval read back as it was: its dialog.

@@ -124,7 +124,9 @@ fn name(project: &Path, l: &Line) -> Element {
     if let Some(pane) = l.pane {
         el = el
             .child(div().shrink_0().font_size(12).text("↗"))
-            .on_click(TeamAct::OpenPane { project: project.to_path_buf(), pane })
+            .on_click(crate::action::SheetAct::OpenAgent(Box::new(
+                TeamAct::OpenPane { project: project.to_path_buf(), pane }.into(),
+            )))
             .layer(format!("pane of {}", l.name));
     }
     el

@@ -305,6 +305,9 @@ pub struct WeftDesktopApp {
     /// The Details a stage was opened from, the nearest last, each with its
     /// name: what `‹` goes back to.
     pub sheet_back: Vec<(ActiveSheet, String)>,
+    /// The page an agent was opened from, its name, and the agent: what the
+    /// line above that agent's pane goes back to, while it is in front.
+    pub pane_back: Option<(ActiveSheet, String, (PathBuf, u32))>,
     /// When the shown conversations were last read for what their files added.
     followed_at: Option<std::time::Instant>,
     pub conversations: HashMap<(PathBuf, u32), Vec<Item>>,
@@ -413,6 +416,7 @@ impl WeftDesktopApp {
             history_of: None,
             past_read: Vec::new(),
             sheet_back: Vec::new(),
+            pane_back: None,
             followed_at: None,
             conversations: HashMap::new(),
             conversation_cursors: HashMap::new(),
@@ -1892,7 +1896,20 @@ impl WeftDesktopApp {
             (Some(seal), _) => body = body.child(seal),
             (None, Some(sheet)) => body = body.child(sheet),
             (None, None) => {
-                body = body.child(render_panes_workspace(&panes));
+                let workspace = render_panes_workspace(&panes);
+                body = body.child(match &self.pane_back {
+                    Some((_, name, _)) => crate::gpui::div()
+                        .flex_1()
+                        .self_stretch()
+                        .flex_col()
+                        .child(crate::sheets::back_line(
+                            "pane back",
+                            name,
+                            crate::action::SheetAct::BackToPage,
+                        ))
+                        .child(workspace),
+                    None => workspace,
+                });
             }
         }
 

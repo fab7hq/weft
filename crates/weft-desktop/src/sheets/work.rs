@@ -112,11 +112,14 @@ pub(super) fn render(props: &SheetProps, project: &Path, unit_id: &str) -> Eleme
     };
     body = body.child(match session {
         Some((harness, sid)) => div()
-            .on_click(TreeAct::SelectAgent {
-                project: project.to_path_buf(),
-                session: sid.clone(),
-                pane: None,
-            })
+            .on_click(crate::action::SheetAct::OpenAgent(Box::new(
+                TreeAct::SelectAgent {
+                    project: project.to_path_buf(),
+                    session: sid.clone(),
+                    pane: None,
+                }
+                .into(),
+            )))
             .font_size(14)
             .color(palette::BLUE_BORDER)
             .text(format!("{harness} · {sid} ›")),

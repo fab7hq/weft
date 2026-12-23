@@ -59,7 +59,9 @@ fn act(w: &Work, standing: Standing) -> Option<Element> {
         let act = TeamAct::Eval(w.item.clone());
         button("btn Eval", word("act.eval"), act, tone, Size::Sheet)
     };
-    let settled = w.read.now.as_ref().is_some_and(|e| e.found.is_none() || e.seal.is_some());
+    // Eval reads changed files: with none, it has nothing to read.
+    let settled = w.read.now.as_ref().is_some_and(|e| e.found.is_none() || e.seal.is_some())
+        || (w.read.now.is_none() && w.files == Some(0));
     Some(match settled {
         true => Element { action: None, ..eval(Tone::Plain) }.style("opacity", "0.45"),
         false => eval(Tone::Primary),
@@ -81,7 +83,8 @@ fn facts(project: &Path, w: &Work) -> Element {
     let done = fact("team.team_label", w.steps_done(), palette::TEXT);
     let facts = div().layer("work facts").flex_row().gap(28).child(done);
     let Some(read) = &w.read.now else {
-        let none = || fact("eval.eval", word("eval.no_seal").into(), palette::TEXT);
+        let said = if w.files == Some(0) { "eval.no_file" } else { "eval.no_seal" };
+        let none = || fact("eval.eval", word(said).into(), palette::TEXT);
         return facts.children(w.done.then(none));
     };
     let (said, ink) = match &read.found {
@@ -152,12 +155,13 @@ fn step(project: &Path, n: usize, g: &Given) -> Element {
         .child(n)
         .child(said);
     let project = project.to_path_buf();
-    let opens = match (g.pane, &g.session) {
-        (Some(pane), _) => row.on_click(TeamAct::OpenPane { project, pane }),
+    let open: crate::action::Action = match (g.pane, &g.session) {
+        (Some(pane), _) => TeamAct::OpenPane { project, pane }.into(),
         (_, Some(session)) => {
-            row.on_click(TreeAct::SelectAgent { project, session: session.clone(), pane: None })
+            TreeAct::SelectAgent { project, session: session.clone(), pane: None }.into()
         }
         _ => return row,
     };
+    let opens = row.on_click(crate::action::SheetAct::OpenAgent(Box::new(open)));
     opens.child(div().shrink_0().font_size(12).color(palette::BLUE_BORDER).text("›"))
 }
