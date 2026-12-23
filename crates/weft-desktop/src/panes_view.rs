@@ -1028,9 +1028,11 @@ fn render_conversation_viewport(
     }
     let landed = client.view(tab.pane).map_or(&[][..], |v| &v.landed);
     let items = props.conversations.get(&(tab.project.clone(), tab.pane));
-    let sending = crate::app::session::unseen(landed, &s.sending, items.map_or(&[], |i| i));
-    chat_col.extend(landed.iter().map(|m| person(&m.text, &crate::tree_view::clock(m.at, zone))));
-    chat_col.extend(sending.map(|m| person(&m.text, words::word("session.sending"))));
+    let coming = crate::app::session::coming(landed, &s.sending, items.map_or(&[], |i| i));
+    chat_col.extend(coming.into_iter().map(|(m, sending)| match sending {
+        true => person(&m.text, words::word("session.sending")),
+        false => person(&m.text, &crate::tree_view::clock(m.at, zone)),
+    }));
     chat_col.extend(crate::session_view::render_now(s, crate::tree_view::now_millis()));
     chat_col.extend(render_stopped(s, zone));
     let answering =

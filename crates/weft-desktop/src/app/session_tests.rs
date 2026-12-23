@@ -498,6 +498,34 @@ fn a_message_shows_from_the_moment_it_is_sent_and_once() {
     assert_eq!(mine(&app), 1, "its record has it");
 }
 
+/// An app that says it took a message only once its record has it: shown
+/// once from then on, before its conversation is read again.
+#[test]
+fn a_message_its_record_had_before_it_was_taken_shows_once() {
+    let at = 1_700_000_000_000_i64;
+    let sending = json!([{"id": "a", "text": "fix it", "at": at, "state": "handed"}]);
+    let (_tmp, mut app, mut wire) = talking(with(json!({"turn": true, "sending": sending})));
+    let said = Item {
+        command: None,
+        id: "1:0".into(),
+        kind: Kind::Person,
+        at: Some(at + 500),
+        text: Some("fix it".into()),
+        tool: None,
+        arg: None,
+        call: None,
+        failed: None,
+        refs: vec![],
+        mentions: vec![],
+    };
+    app.conversations.insert((weft(), 7), vec![said]);
+    let mine = |app: &WeftDesktopApp| app.render().all_text().matches("fix it").count();
+    assert_eq!(mine(&app), 1);
+    told(&mut app, &mut wire, with(json!({"turn": false})));
+    assert_eq!(app.clients[0].view(7).unwrap().landed.len(), 1, "taken");
+    assert_eq!(mine(&app), 1, "and its record has it");
+}
+
 /// Some apps say that they took a message only as its turn ends, with it in
 /// their record all along.
 #[test]

@@ -1069,6 +1069,15 @@ fn a_steps_ended_session_opens_though_it_is_in_no_list() {
     );
     let (_, call) = wire.call();
     assert!(matches!(&call, Call::Read { what, .. } if what == "conversation"), "{call:?}");
+    // And back to the work it was opened from.
+    let el = app.render();
+    assert!(texts(&el).iter().any(|t| t == "‹ Poem"), "{:?}", texts(&el));
+    app.dispatch(crate::action::SheetAct::Back);
+    assert!(
+        matches!(app.active_sheet, Some(ActiveSheet::TeamWork { .. })),
+        "{:?}",
+        app.active_sheet
+    );
 }
 
 /// Eval reads changed files: work done that changed none says so, and its

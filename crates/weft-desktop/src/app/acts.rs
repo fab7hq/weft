@@ -601,10 +601,19 @@ impl WeftDesktopApp {
             }
             SheetAct::OpenAgent(open) => {
                 let page = self.active_sheet.clone();
+                let back = self.sheet_back.clone();
                 self.dispatch(*open);
-                if let (Some(page), None, Some(front)) = (page, &self.active_sheet, self.front()) {
-                    let name = self.sheet_name(&page);
-                    self.pane_back = Some((page, name, front));
+                let Some(page) = page else { return };
+                let name = self.sheet_name(&page);
+                match (&self.active_sheet, self.front()) {
+                    (None, Some(front)) => self.pane_back = Some((page, name, front)),
+                    // An ended session opens as a page of its own: the way
+                    // back is the page's.
+                    (Some(shown), _) if *shown != page => {
+                        self.sheet_back = back;
+                        self.sheet_back.push((page, name));
+                    }
+                    _ => {}
                 }
             }
             SheetAct::BackToPage => {

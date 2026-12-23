@@ -318,21 +318,20 @@ impl WeftDesktopApp {
     }
 }
 
-/// What is on its way that the conversation does not have yet: an app may say
-/// that it took a message only as its turn ends, and have it there before.
-pub(crate) fn unseen<'a>(
-    landed: &[Message],
+/// What the conversation does not show yet, each with whether it is still on
+/// its way: what its agent took, then what is on its way. An app may say that
+/// it took a message only as its turn ends, and have it there before.
+pub(crate) fn coming<'a>(
+    landed: &'a [Message],
     sending: &'a [Message],
     items: &[Item],
-) -> impl Iterator<Item = &'a Message> {
-    let handed = |m: &&Message| m.state == State::Handed;
-    let first = landed.first().or(sending.iter().find(handed)).map(|m| m.at);
-    let mut seen = shown(items, first).saturating_sub(landed.len());
-    sending.iter().filter(move |m| {
-        let there = m.state == State::Handed && seen > 0;
-        seen -= usize::from(there);
-        !there
-    })
+) -> Vec<(&'a Message, bool)> {
+    let handed = sending.iter().filter(|m| m.state == State::Handed);
+    let took: Vec<(&Message, bool)> =
+        landed.iter().map(|m| (m, false)).chain(handed.map(|m| (m, true))).collect();
+    let seen = shown(items, took.first().map(|(m, _)| m.at)).min(took.len());
+    let waiting = sending.iter().filter(|m| m.state != State::Handed).map(|m| (m, true));
+    took[seen..].iter().copied().chain(waiting).collect()
 }
 
 /// How many messages of the person's a conversation has since `from`. The
