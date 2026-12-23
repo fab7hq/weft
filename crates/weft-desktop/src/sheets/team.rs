@@ -283,7 +283,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     let zone = props.client(project).map_or(0, |c| c.zone);
     let next = team.next.map(|n| {
         let now = crate::tree_view::now_millis();
-        fill("team.ready_next", &[("when", &weft_core::sessions::day_time(n, now, zone))])
+        fill("team.ready_next", &[("when", &weft_core::sessions::next_day_time(n, now, zone))])
     });
     let ready = next.unwrap_or_else(|| word("team.ready").to_string());
     let standing = match team.standing {

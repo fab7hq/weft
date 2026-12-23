@@ -765,6 +765,7 @@
   "team.work_of": "{team} · since {at}",
   "team.working": "working",
   "time.day_today": "Today",
+  "time.day_tomorrow": "Tomorrow",
   "time.day_yesterday": "Yesterday",
   "time.today": "Today {time}",
   "time.yesterday": "Yesterday {time}",

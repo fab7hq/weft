@@ -100,6 +100,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("state.ended", "ended"),
     ("time.day_today", "Today"),
     ("time.day_yesterday", "Yesterday"),
+    ("time.day_tomorrow", "Tomorrow"),
     ("time.today", "Today {time}"),
     ("time.yesterday", "Yesterday {time}"),
     // The steps of a job, and what they count.

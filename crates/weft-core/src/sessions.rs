@@ -354,6 +354,17 @@ pub fn day_time(at: i64, now: i64, offset: i64) -> String {
     format!("{} {}", day(at, now, offset), clock(at + offset))
 }
 
+/// A time to come with its day: `Today 07:00`, `Tomorrow 07:00`, or its
+/// date, `Dec 26 07:00`.
+pub fn next_day_time(at: i64, now: i64, offset: i64) -> String {
+    let day = match local_day(at, offset) - local_day(now, offset) {
+        0 => crate::words::word("time.day_today").into(),
+        1 => crate::words::word("time.day_tomorrow").into(),
+        _ => day(at, at + 2 * 24 * 60 * 60 * 1000, offset),
+    };
+    format!("{day} {}", clock(at + offset))
+}
+
 /// The day of a time: `Today`, `Yesterday`, `Nov 12`, `Dec 30 2025`.
 pub fn day(at: i64, now: i64, offset: i64) -> String {
     const MONTHS: [&str; 12] =
@@ -381,6 +392,18 @@ fn local_day(at: i64, offset: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_to_come_says_today_tomorrow_or_its_date() {
+        let hour = 60 * 60 * 1000;
+        let now = 1_766_480_400_000; // 2025-12-23 09:00 UTC
+        assert_eq!(next_day_time(now + 2 * hour, now, 0), "Today 11:00");
+        assert_eq!(next_day_time(now + 22 * hour, now, 0), "Tomorrow 07:00");
+        assert_eq!(next_day_time(now + 70 * hour, now, 0), "Dec 26 07:00");
+        // 21:00 by UTC is the next morning seven hours east.
+        assert_eq!(next_day_time(now + 12 * hour, now, 0), "Today 21:00");
+        assert_eq!(next_day_time(now + 12 * hour, now, 7 * hour), "Tomorrow 04:00");
+    }
     use crate::turns::{Session, Turn};
 
     fn turns(first: i64, latest: Turn, at: i64) -> Session {
