@@ -465,6 +465,7 @@ fn render_team_row(
     let (shape, colour) = match team.standing {
         _ if lost && !stopped => shape(Mark::Unknown),
         Standing::Working => ("●", palette::TEAL),
+        Standing::Ready => ("○", palette::TEAL),
         Standing::WaitsForYou | Standing::Held => ("■", palette::AMBER),
         Standing::Stopping => ("◌", palette::MUTED),
         Standing::Stopped if team.draft => ("○", palette::DIM),
@@ -486,6 +487,10 @@ fn render_team_row(
         }
         _ if changing => (words::word("team.changing").to_string(), palette::DIM),
         _ if coaching => (words::word("team.coaching").to_string(), palette::DIM),
+        _ if team.standing == Standing::Ready => (
+            words::word("team.ready").to_string(),
+            if selected { palette::TEAL } else { palette::DIM },
+        ),
         (_, true) => (
             words::word("team.working").to_string(),
             if selected { palette::TEAL } else { palette::DIM },

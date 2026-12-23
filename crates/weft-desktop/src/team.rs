@@ -14,7 +14,10 @@ use weft_core::words::{fill, word};
 /// Where a team stands, as its tree row and its head say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
+    /// Running, something of it at work: a step, or an agent's turn.
     Working,
+    /// Running, nothing at work: it waits for what wakes it.
+    Ready,
     /// Running, its lead gone: the team waits for the person.
     WaitsForYou,
     /// A step failed: nothing more is typed into its panes until Resume.
@@ -550,6 +553,16 @@ fn minutes(every: &str) -> String {
     }
 }
 
+/// Whether anything of a running team is at work: work open or worked on,
+/// an agent of it in a turn, its test round or its coach's round.
+fn at_work(view: &Value) -> bool {
+    let items = view["items"].as_object().into_iter().flat_map(|m| m.values());
+    let open = |i: &Value| matches!(i["state"].as_str(), Some("open" | "working"));
+    let rounds = view["making"]["testing"] == true || view["coach"]["round"] == true;
+    let mut agents = list(&view["agents"]);
+    rounds || items.into_iter().any(open) || agents.any(|a| a["state"] == "working")
+}
+
 impl Team {
     /// The team the daemon's view says, its work named by `title` (an item's
     /// root Ask to its work's title), at `now` (milliseconds), `zone` the
@@ -567,6 +580,7 @@ impl Team {
             _ if view["stopping"] == true => Standing::Stopping,
             (true, true) => Standing::WaitsForYou,
             _ if held => Standing::Held,
+            _ if !at_work(view) => Standing::Ready,
             (true, false) => Standing::Working,
         };
         let title_of_item = |item: &str| {
@@ -2234,6 +2248,22 @@ mod tests {
         assert_eq!(under(&team), ["work Missing PROD stop", "first"]);
         let short: Vec<&str> = team.needs_you.iter().map(|r| r.short.as_str()).collect();
         assert_eq!(short, ["Its agent app asks you"; 2], "the bell says it shorter");
+    }
+
+    #[test]
+    fn a_running_team_with_nothing_at_work_is_ready_not_working() {
+        let mut view = json!({
+            "weave": "plant-watering", "running": true,
+            "team": {"does": "Says whether to water", "on": [{"at": "07:00", "say": "Check."}]},
+            "agents": [{"name": "gardener", "state": "idle", "panes": [], "execution": {"title": "Claude Code"}}],
+            "items": {}, "staged": [], "cards": []
+        });
+        assert_eq!(Team::of(&told(view.clone()), &titles, 0, 0).standing, Standing::Ready);
+        view["items"] = json!({"i1": {"state": "working", "steps": []}});
+        assert_eq!(Team::of(&told(view.clone()), &titles, 0, 0).standing, Standing::Working);
+        view["items"] = json!({"i1": {"state": "done", "steps": []}});
+        view["agents"][0]["state"] = json!("working");
+        assert_eq!(Team::of(&told(view), &titles, 0, 0).standing, Standing::Working);
     }
 
     #[test]

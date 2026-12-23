@@ -931,6 +931,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.teams", "TEAMS"),
     ("team.new", "+ New team"),
     ("team.working", "working"),
+    ("team.ready", "ready"),
     ("team.n_working", "{n} working"),
     ("team.n_failed", "{n} failed"),
     ("team.stopped", "stopped"),

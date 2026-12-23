@@ -523,8 +523,9 @@ fn new_team_picks_the_agent_that_makes_it_and_shows_its_pane_with_the_panel_besi
     pumped(&mut app, |a| a.clients[0].weaves.iter().all(|w| w["making"].is_null()));
     let el = app.render();
     assert!(layer(&el, "making").is_none(), "the pane stays, its panel goes");
+    // Saved, nothing of it at work yet: ready, not working.
     let row = texts(layer(&el, "row team game-research").unwrap());
-    assert_eq!(row.last().unwrap(), "working");
+    assert_eq!((row[0].as_str(), row.last().unwrap().as_str()), ("○", "ready"));
 }
 
 /// Test and Save as the panel draws them: each one's label, and whether it

@@ -283,6 +283,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     let standing = match team.standing {
         _ if team.draft => Some(("○", word("team.draft"), palette::DIM)),
         Standing::Working => Some(("●", word("team.working"), palette::TEAL)),
+        Standing::Ready => Some(("○", word("team.ready"), palette::TEAL)),
         Standing::WaitsForYou => None,
         Standing::Held => Some(("■", word("team.held"), palette::AMBER)),
         Standing::Stopping => Some(("◌", word("team.stopping"), palette::MUTED)),
