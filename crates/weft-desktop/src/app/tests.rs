@@ -2051,7 +2051,7 @@ fn the_eval_view_lists_its_items_and_shows_the_one_picked_in_plain_prose() {
     pumped(&mut app, |a| !a.clients[0].owes_any(|t| matches!(t, Then::Window { .. })));
     let lines = app.render().find_layer("eval lines").unwrap().clone();
     let failed = lines.find_layer("failed").expect("why").all_text();
-    assert!(failed.contains("This could not be read: the diff is gone"), "{failed}");
+    assert!(failed.contains("This could not be read: RingFrame said no"), "{failed}");
     assert!(failed.contains(words::word("wait.try_again")));
     // Back to the item, then to where it was opened from.
     app.dispatch(SheetAct::EvalBack);

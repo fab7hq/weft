@@ -1274,13 +1274,15 @@ impl ProjectClient {
             }
             Line::Error { id, message, code } => {
                 let (then, _) = self.owed.remove(&id)?;
+                // What is shown of a refusal is a few words, by its code.
+                let said = weft_core::words::refused(&code).to_string();
                 if matches!(then, Then::SkipAdd { .. }) {
-                    self.skip_refused = Some(message);
+                    self.skip_refused = Some(said);
                     return None;
                 }
                 if let Then::Sessions { q } = &then {
                     if let Some(pages) = self.earlier_pages(q) {
-                        pages.refused(id, &message);
+                        pages.refused(id, &said);
                     }
                     return None;
                 }
@@ -1288,7 +1290,7 @@ impl ProjectClient {
                 // it is read again.
                 if then.is_kept() || matches!(then, Then::Conversation { .. } | Then::Older { .. })
                 {
-                    self.refused.insert(then.clone(), message.clone());
+                    self.refused.insert(then.clone(), said);
                 }
                 if then.is_kept() {
                     return None;
@@ -1849,7 +1851,7 @@ mod tests {
         );
         assert!(c.skip_add(".gitignore", "/a/").unwrap().is_none(), "once while it is written");
         c.take(Line::Error { id: 7, code: "refused".into(), message: "read-only".into() });
-        assert_eq!(c.skip_refused.as_deref(), Some("read-only"));
+        assert_eq!(c.skip_refused.as_deref(), Some("RingFrame said no"));
     }
 
     /// A `weft` this app starts is waited for once it ends, so none lingers

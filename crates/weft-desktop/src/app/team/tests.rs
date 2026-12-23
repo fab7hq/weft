@@ -763,10 +763,9 @@ fn a_draft_refused_its_delete_stays_and_says_why() {
     let el = app.render();
     let refused = layer(&el, "refused").expect("the refusal beside its button");
     assert!(layer(refused, "btn Delete").unwrap().action.is_some());
-    // A few words by its code, on one line cut where it does not fit.
+    // A few words by its code, whole.
     let said = layer(refused, "refusal").unwrap();
     assert_eq!(said.all_text(), "✗ No such team");
-    assert_eq!(style(said, "text-overflow"), Some("ellipsis"));
     assert!(app.failed.is_none(), "not in the bar too");
     app.dispatch(TeamAct::Earlier);
     assert!(layer(&app.render(), "refusal").is_none());

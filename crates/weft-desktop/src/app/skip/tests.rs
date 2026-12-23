@@ -89,7 +89,7 @@ fn the_dialog_offers_the_lines_that_skip_files_and_counts_again() {
     assert!(writing.find_layer("breathing dot").is_some());
     wire.refuse(id, "read-only");
     pumped(&mut app, |a| a.clients[0].skip_refused.is_some());
-    assert_eq!(dialog(&app).find_layer("skip refused").unwrap().all_text(), "read-only");
+    assert_eq!(dialog(&app).find_layer("skip refused").unwrap().all_text(), "RingFrame said no");
 
     app.dispatch(add);
     let (id, _) = call_of(&mut wire, |c| matches!(c, Call::SkipAdd { .. }));

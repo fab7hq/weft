@@ -365,7 +365,7 @@ fn a_question_read_refused_leaves_the_seal_as_it_always_was_and_says_why() {
     let bar = app.render();
     assert!(bar.find_layer("btn Seal").is_some(), "it seals as with no questions");
     let failed = bar.find_layer("failed").expect("why, where the questions would be");
-    assert!(failed.all_text().contains("RingFrame would not say"));
+    assert!(failed.all_text().contains("RingFrame said no"));
     // Try again reads them again.
     app.dispatch(SheetAct::TryAgain {
         project: weft(),

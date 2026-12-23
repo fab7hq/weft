@@ -61,14 +61,15 @@ pub fn waiting_button(button: Element, waits: &Waits, colour: &str, now: Instant
                 .child(bar)
         }
         Waits::Refused(why) => {
-            // One line, cut with an ellipsis where it does not fit.
-            let said = crate::tree_view::line(format!("✗ {why}"))
+            // Short, small and whole: it wraps where it does not fit.
+            let said = div()
                 .layer("refusal")
                 .style("min-width", "0")
                 .style("margin-left", "12px")
                 .font_mono()
-                .font_size(12)
-                .color(palette::RED);
+                .font_size(11)
+                .color(palette::RED)
+                .text(format!("✗ {why}"));
             div()
                 .layer("refused")
                 .flex_row()
@@ -189,7 +190,7 @@ pub fn failed(said: impl Into<String>, again: Option<Action>) -> Element {
         .bg(palette::AMBER_BG)
         .border(palette::AMBER_BORDER)
         .style("border-radius", "4px")
-        .child(div().flex_1().font_size(13).color(palette::AMBER).text(said))
+        .child(div().flex_1().font_size(12).color(palette::AMBER).text(said))
         .children(
             again.map(|a| {
                 button("btn Try again", word("wait.try_again"), a, Tone::Plain, Size::Row)

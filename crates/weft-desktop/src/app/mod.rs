@@ -1169,7 +1169,8 @@ impl WeftDesktopApp {
 
     /// What an answer was for, done now it has come.
     fn take_answer(&mut self, root: &Path, a: Answered) {
-        let refused_by_ringframe = a.code == "refused";
+        // A refusal is said in a few words, by its code.
+        let said = words::refused(&a.code);
         // No Eval starts until the person has seen what stops with projects'
         // own settings: Settings says it.
         if a.code == "settings_review" {
@@ -1192,8 +1193,8 @@ impl WeftDesktopApp {
                 if let Some(c) = self.link_mut(root) {
                     c.signed_in();
                 }
-                if let Err(why) = answer {
-                    self.fail(why);
+                if answer.is_err() {
+                    self.fail(said);
                 }
             }
             (Then::Weave { name, verb, pane }, answer) => {
@@ -1211,7 +1212,7 @@ impl WeftDesktopApp {
                     self.fail(words::word("wait.no_start"));
                 }
             }
-            (Then::Commits { .. }, Err(why)) => self.fail(why),
+            (Then::Commits { .. }, Err(_)) => self.fail(said),
             // The Seal asks what its Eval left, one at a time; with none, or
             // none that could be read, it goes as it always has.
             (Then::Questions { eval }, answer) => {
@@ -1226,8 +1227,8 @@ impl WeftDesktopApp {
                             *note = NoteOn::read(&v["git"]).map(|on| (on, false));
                             serde_json::from_value(v["questions"].clone()).unwrap_or_default()
                         }
-                        Err(why) => {
-                            *questions = SealQuestions::Unread(why);
+                        Err(_) => {
+                            *questions = SealQuestions::Unread(said.into());
                             return;
                         }
                     };
@@ -1259,22 +1260,15 @@ impl WeftDesktopApp {
                 }
             }
             (Then::Review { unit }, answer) => self.read_for_eval_answered(root, &unit, answer),
-            // RingFrame's own refusal says it could not open the Eval; the
-            // daemon's (already opening, no such harness) says itself.
-            (Then::Working(w), Err(why)) => match w.doing {
-                Doing::Opening if refused_by_ringframe => {
-                    self.fail(words::fill("wait.could_not_open_eval", &[("why", &why)]))
-                }
-                _ => self.fail(why),
-            },
-            (Then::Said { pane, text }, Err(why)) => {
+            (Then::Working(_), Err(_)) => self.fail(said),
+            (Then::Said { pane, text }, Err(_)) => {
                 self.back_in_field(root, pane, &text);
-                self.fail(why);
+                self.fail(said);
             }
             (Then::Draft { pane }, Ok(v)) => {
                 self.back_in_field(root, pane, v["text"].as_str().unwrap_or_default());
             }
-            (Then::Draft { .. }, Err(why)) => self.fail(why),
+            (Then::Draft { .. }, Err(_)) => self.fail(said),
             // The Seal stands whether or not its Git note was added.
             (Then::Sealed { eval, .. }, Ok(v)) => {
                 self.note_failed = weft_core::export::note_failed(&v["note"]).map(|n| (eval, n));
@@ -1283,8 +1277,8 @@ impl WeftDesktopApp {
             // read refused is said where it would be shown.
             (
                 Then::Started { .. } | Then::Refusal | Then::Setup { .. } | Then::Sealed { .. },
-                Err(why),
-            ) => self.fail(why),
+                Err(_),
+            ) => self.fail(said),
             _ => {}
         }
     }

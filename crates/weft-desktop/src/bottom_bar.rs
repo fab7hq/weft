@@ -99,7 +99,7 @@ pub fn render_bottom_bar(props: &BottomBarProps) -> Element {
 
 /// What the machine would not do, in amber where it was asked.
 fn failed_sentence(said: &str) -> Element {
-    div().layer("failed sentence").font_size(13).color(palette::AMBER).text(said.to_string())
+    div().layer("failed sentence").font_size(12).color(palette::AMBER).text(said.to_string())
 }
 
 fn title(text: impl Into<String>) -> Element {

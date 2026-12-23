@@ -70,7 +70,7 @@ fn a_seal_says_it_is_sealing_until_answered() {
     assert!(bar.contains(words::word("wait.sealing")), "{bar}");
     assert!(bar.contains("health endpoint · accepted"), "{bar}");
     wire.refuse(id, "RingFrame would not seal it.");
-    fails_until_acted(&mut app, "RingFrame would not seal it.");
+    fails_until_acted(&mut app, "RingFrame said no");
 }
 
 /// Each other yes that waits keeps the bar with its own words until its
@@ -131,7 +131,7 @@ fn every_yes_that_waits_says_what_it_does_until_answered() {
     let starting = words::fill("wait.starting", &[("harness", "codex")]);
     assert!(working_bar(&app).unwrap().contains(&starting));
     wire.refuse(id, "codex would not start");
-    fails_until_acted(&mut app, "codex would not start");
+    fails_until_acted(&mut app, "RingFrame said no");
     app.clients[0].sessions[3].resumable = true;
     app.dispatch(SheetAct::Resume {
         project: weft(),
@@ -148,7 +148,7 @@ fn every_yes_that_waits_says_what_it_does_until_answered() {
     let id = call_of(&mut wire, |c| matches!(c, Call::ConfigSet { .. })).0;
     assert!(working_bar(&app).is_none());
     wire.refuse(id, "RingFrame refused the rule");
-    fails_until_acted(&mut app, "RingFrame refused the rule");
+    fails_until_acted(&mut app, "RingFrame said no");
 }
 
 /// Undo reads its commits, then its yes says "Undoing…"; with no commit
@@ -166,7 +166,7 @@ fn undo_says_it_is_preparing_and_why_it_cannot() {
     app.dispatch(BarAct::Undo);
     let id = act_call(&mut wire, "undo");
     wire.refuse(id, "its session is not open");
-    fails_until_acted(&mut app, "its session is not open");
+    fails_until_acted(&mut app, "RingFrame said no");
 
     app.dispatch(SheetAct::Undo { project: weft(), eval: "evl_4".into() });
     let (id, _) = call_of(&mut wire, |c| matches!(c, Call::Read { what, .. } if what == "commits"));
@@ -198,8 +198,7 @@ fn a_details_read_breathes_while_it_comes_and_says_why_it_failed() {
     pumped(&mut app, |a| !a.clients[0].refused.is_empty());
     let sheet = app.render().find_layer("sheet SealDetail").unwrap().clone();
     let failed = sheet.find_layer("failed").expect("why, where it would be").all_text();
-    let said =
-        words::fill("wait.could_not_check_receipt", &[("why", "seals/sel_4.json is missing")]);
+    let said = words::fill("wait.could_not_check_receipt", &[("why", "RingFrame said no")]);
     assert!(failed.contains(&said), "{failed}");
     assert!(failed.contains(words::word("wait.try_again")));
     // It stays while the person does other things, until Try again.
@@ -228,7 +227,7 @@ fn the_eval_view_and_its_lines_breathe_while_read_and_say_why_they_failed() {
     wire.refuse(id, "no record of evl_3");
     pumped(&mut app, |a| !a.clients[0].refused.is_empty());
     let failed = app.render().find_layer("failed").expect("why").all_text();
-    assert!(failed.contains("This could not be read: no record of evl_3"), "{failed}");
+    assert!(failed.contains("This could not be read: RingFrame said no"), "{failed}");
     app.dispatch(SheetAct::TryAgain {
         project: weft(),
         then: crate::daemon::Then::EvalView { eval: "evl_3".into() },
@@ -250,7 +249,7 @@ fn what_was_asked_says_why_it_could_not_be_read() {
     pumped(&mut app, |a| !a.clients[0].owes_any(|_| true));
     let sheet = app.render().find_layer("sheet WorkDetail").unwrap().clone();
     let failed = sheet.find_layer("failed").expect("why").all_text();
-    assert!(failed.contains("the Ask's record is gone"), "{failed}");
+    assert!(failed.contains("RingFrame said no"), "{failed}");
     assert!(sheet.all_text().contains("Fix login."));
 }
 
@@ -275,7 +274,7 @@ fn a_conversation_breathes_while_read_and_says_why_it_failed() {
     wire.refuse(id, "the transcript is not there");
     pumped(&mut app, |a| !a.clients[0].refused.is_empty());
     let shown = app.render().find_layer("pane conversation").unwrap().clone();
-    assert!(shown.find_layer("failed").unwrap().all_text().contains("the transcript is not there"));
+    assert!(shown.find_layer("failed").unwrap().all_text().contains("RingFrame said no"));
     app.dispatch(SheetAct::TryAgain {
         project: weft(),
         then: crate::daemon::Then::Conversation { pane },
@@ -294,7 +293,7 @@ fn a_conversation_breathes_while_read_and_says_why_it_failed() {
     wire.refuse(id, "older page gone");
     pumped(&mut app, |a| !a.clients[0].refused.is_empty());
     let shown = app.render().find_layer("pane conversation").unwrap().clone();
-    assert!(shown.find_layer("failed").unwrap().all_text().contains("older page gone"));
+    assert!(shown.find_layer("failed").unwrap().all_text().contains("RingFrame said no"));
 }
 
 /// Updates: "checking…" while the release is asked, never "could not
