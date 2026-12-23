@@ -808,6 +808,7 @@
   "team.staged_about_phone": "{step} · tap to read or change it",
   "team.staged_title": "Next step waits for your yes: {step}",
   "team.staged_title_short": "Next step waits for your yes",
+  "team.staged_without": "{agents} gave no report. Proceed goes on without it",
   "team.started_by_test": "started by Test · {time}",
   "team.step_failed": "Stopped, and the team waits for it",
   "team.step_failed_of": "{agent}'s step failed: the team is held",

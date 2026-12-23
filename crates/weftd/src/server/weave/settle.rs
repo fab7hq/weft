@@ -22,12 +22,13 @@ pub(super) fn unsettled(running: &Running, item: &Item, without: &[String]) -> V
     let steps = item.steps.iter().filter(|s| !s.replaced);
     let mut left: Vec<Left> = steps.filter_map(|s| of_step(running, s)).collect();
     let mine = |i: &Option<String>| i.as_ref() == Some(&item.id);
-    let waiting =
-        |s: &super::Staged, why| Left { agent: s.agent.clone(), step: Some(s.id.clone()), why };
+    let waiting = |s: &super::Staged, why| Left { agent: s.who(), step: Some(s.id.clone()), why };
     left.extend(running.queued.iter().filter(|q| mine(&q.item)).map(|q| waiting(q, "queued")));
     left.extend(running.staged.iter().filter(|s| mine(&s.item)).map(|s| waiting(s, "needs_you")));
 
-    let gives_up = |agent: &str| without.iter().any(|w| w == agent);
+    // An agent given up is every copy of it.
+    let gives_up =
+        |who: &str| without.iter().any(|w| w == who || who.starts_with(&format!("{w}.")));
     left.retain(|l| may_come(l.why) || !gives_up(&l.agent));
     for c in &item.cancelled {
         let agent = c["agent"].as_str().unwrap_or_default();
@@ -38,7 +39,9 @@ pub(super) fn unsettled(running: &Running, item: &Item, without: &[String]) -> V
     }
     for step in running.folder.team.steps() {
         let asked = item.steps.iter().any(|s| s.agent == step.agent)
-            || left.iter().any(|l| l.agent == step.agent);
+            || left
+                .iter()
+                .any(|l| l.agent == step.agent || l.agent.starts_with(&format!("{}.", step.agent)));
         if !asked && !gives_up(&step.agent) {
             left.push(Left { agent: step.agent.clone(), step: None, why: "not_asked" });
         }
@@ -56,7 +59,7 @@ fn of_step(running: &Running, s: &Step) -> Option<Left> {
         _ if ended(s) && !matches!(s.state, "failed" | "stopped" | "not_the_ask") => "stopped",
         other => other,
     };
-    Some(Left { agent: s.agent.clone(), step: Some(s.id.clone()), why })
+    Some(Left { agent: s.who(), step: Some(s.id.clone()), why })
 }
 
 fn may_come(why: &str) -> bool {
@@ -123,19 +126,19 @@ pub(super) fn cancelled(agent: &str, why: &str) -> Value {
     json!({"agent": agent, "why": why})
 }
 
-/// A step to `agent` takes the place of one that will not come, if any.
-pub(super) fn replace(item: &mut Item, agent: &str) {
-    if let Some(i) = item.cancelled.iter().position(|c| c["agent"] == agent) {
+/// Whether a step ended with no report, and none took its place.
+pub(super) fn lost(s: &Step) -> bool {
+    !s.replaced && matches!(s.state, "failed" | "stopped" | "not_the_ask") && !native_open(s)
+}
+
+/// A step to `who` takes the place of one that will not come, if any: the
+/// pane of the lost step it replaces.
+pub(super) fn replace(item: &mut Item, who: &str) -> Option<u32> {
+    if let Some(i) = item.cancelled.iter().position(|c| c["agent"] == who) {
         item.cancelled.remove(i);
-        return;
+        return None;
     }
-    let lost = |s: &&mut Step| {
-        s.agent == agent
-            && !s.replaced
-            && matches!(s.state, "failed" | "stopped" | "not_the_ask")
-            && !native_open(s)
-    };
-    if let Some(s) = item.steps.iter_mut().find(lost) {
-        s.replaced = true;
-    }
+    let s = item.steps.iter_mut().find(|s| s.who() == who && lost(s))?;
+    s.replaced = true;
+    Some(s.pane)
 }

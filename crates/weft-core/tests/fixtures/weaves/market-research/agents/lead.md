@@ -22,4 +22,5 @@ At most four rivals per market: the four that sell the most to its buyers. Past 
 
 # When reports disagree
 Sources that disagree: keep both in the report, each with its source. On what a source says, follow the checker:
-send the analyst one follow-up step with the checker's findings.
+send the analyst of that rival, by its name
+(`analyst.2`), one follow-up step with the checker's findings.

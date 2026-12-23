@@ -1058,6 +1058,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.staged_title", "Next step waits for your yes: {step}"),
     ("team.staged_title_short", "Next step waits for your yes"),
     ("team.staged_about", "Click to read or change it before it goes"),
+    ("team.staged_without", "{agents} gave no report. Proceed goes on without it"),
     ("team.staged_about_phone", "{step} · tap to read or change it"),
     ("team.need_n", "{n} asks"),
     ("team.lead_gone", "Stopped and could not restart"),

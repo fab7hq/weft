@@ -630,13 +630,18 @@ impl Team {
             let text = s(&st["text"]);
             let item = st["item"].as_str().map(str::to_string);
             let first = text.lines().next().unwrap_or_default().trim().to_string();
+            let lost: Vec<String> = list(&st["lost"]).map(s).collect();
+            let about = match lost.is_empty() {
+                true => word("team.staged_about").to_string(),
+                false => fill("team.staged_without", &[("agents", &lost.join(", "))]),
+            };
             needs_you.push((
                 Owner::Agent(s(&st["agent"])),
                 Row {
                     id: s(&st["id"]),
                     title: fill("team.staged_title", &[("step", &first)]),
                     short: word("team.staged_title_short").to_string(),
-                    about: word("team.staged_about").to_string(),
+                    about,
                     agent: Some(s(&st["agent"])),
                     item,
                     pane: None,
@@ -1590,6 +1595,10 @@ mod tests {
             "a change offered is the coach's, a ready run its work's"
         );
         assert_eq!(under(&team), ["work Missing PROD stop"]);
+        let mut lost = delivery();
+        lost["staged"][0]["lost"] = json!(["analyst.2"]);
+        let row = &Team::of(&lost, &titles, NOON, 0).needs_you[0];
+        assert_eq!(row.about, "analyst.2 gave no report. Proceed goes on without it");
         assert_eq!(team.needs_you[0].agent.as_deref(), Some("promoter"), "the bell names it");
         // A click opens the step; Edit and Drop live in the opened step.
         let r = &team.needs_you[0];
