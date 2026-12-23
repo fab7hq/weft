@@ -157,6 +157,9 @@ fn sheet_of(props: &SheetProps) -> Element {
         ActiveSheet::Unit { project, unit } => unit::render(props, project, unit),
         ActiveSheet::WorkDetail { project, unit } => work::render(props, project, unit),
         ActiveSheet::EvalView { project, eval, at } => eval::render_view(props, project, eval, at),
+        ActiveSheet::EvalOpening { project, unit, title } => {
+            eval::render_opening(props, project, unit, title)
+        }
         ActiveSheet::SealDetail { project, seal } => seal::render(props, project, seal),
         ActiveSheet::SessionDetail { project, session } => session::render(props, project, session),
         ActiveSheet::Updates => updates::render(props),

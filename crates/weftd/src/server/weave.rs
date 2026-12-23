@@ -596,8 +596,7 @@ impl Session {
         };
         let item = after.as_ref().and_then(|id| running.items.iter().find(|i| i.id == *id));
         let native = a.execution.native;
-        let each =
-            running.folder.team.steps().iter().any(|s| s.agent == agent && s.for_each.is_some());
+        let each = for_each(running, agent);
         let live = item.filter(|_| !native).and_then(|i| self.live_pane(at, (i, each), agent));
         let resumed = match live {
             None if !native => closed_session(&running.closed_idle, item, agent).cloned(),
@@ -2373,7 +2372,9 @@ impl Session {
             let free = running.queued.iter().position(|q| {
                 let item = running.items.iter().find(|i| Some(&i.id) == q.item.as_ref());
                 !matches!(after_steps(running, item, &q.agent), weft_core::weave::Wait::Held(_))
-                    && !busy(running, q.item.as_ref(), &q.agent)
+                    // A copy goes beside the one at work; any other step
+                    // waits for its pane.
+                    && (for_each(running, &q.agent) || !busy(running, q.item.as_ref(), &q.agent))
                     && !native_at_work(running, &q.agent)
             });
             let Some(free) = free else { return };
@@ -4527,13 +4528,19 @@ fn working(running: &Running) -> usize {
     let mut panes: Vec<u32> = steps()
         // A step of a run before this one: its pane is gone, nothing works there.
         .filter(|s| s.pane != GONE && s.pane != NATIVE)
-        .filter(|s| !running.mail.iter().any(|m| m.step == s.id))
+        // One taken over, stopped or failed works no more.
+        .filter(|s| !ended(s) && !running.mail.iter().any(|m| m.step == s.id))
         .map(|s| s.pane)
         .collect();
     panes.sort();
     panes.dedup();
     let native = steps().filter(|s| native_open(s)).count();
     panes.len() + native
+}
+
+/// Whether the team runs `agent` once for each of many.
+fn for_each(running: &Running, agent: &str) -> bool {
+    running.folder.team.steps().iter().any(|s| s.agent == agent && s.for_each.is_some())
 }
 
 /// Whether `agent` runs native and has a step open: it takes one at a time.
@@ -7823,6 +7830,65 @@ done
         assert!(d.typed(second, "Two.").contains("Two."));
         let file = d.dir.path().join(format!("typed-{first}"));
         assert!(!std::fs::read_to_string(file).unwrap().contains("Two."), "nothing more in it");
+    }
+
+    /// Copies waiting for room go side by side too: one ends, the next starts
+    /// beside the one still at work.
+    #[test]
+    fn a_queued_copy_of_a_for_each_step_starts_once_there_is_room() {
+        let team_md = TEAM_MD.replace(
+            "starts_work: true\n",
+            "starts_work: true\nlimits:\n  agents_at_once: 2\nsteps:\n  - agent: helper\n    for_each: stock\n",
+        );
+        let mut d = Daemon::with_weave(&team_md);
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = |after: Option<&str>, text: &str| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: after.map(str::to_string),
+            text: text.into(),
+            build: None,
+        };
+        let item =
+            d.lead_verb(lead, ask(None, "One.")).unwrap()["item"].as_str().unwrap().to_string();
+        d.lead_verb(lead, ask(Some(&item), "Two.")).unwrap();
+        let held = d.lead_verb(lead, ask(Some(&item), "Three.")).unwrap();
+        assert_eq!(held["why"], "agents_at_once", "{held}");
+        let first = item_in(&d.state(), &item)["steps"][0]["id"].as_str().unwrap().to_string();
+        d.reported(&first, "One done.");
+        d.wait_for("the third copy is sent", |d| {
+            item_in(&d.state(), &item)["steps"].as_array().is_some_and(|s| s.len() == 3)
+        });
+    }
+
+    /// A pane whose open step was taken over works on one thing: once that
+    /// reports, the pane is free for the team's limit.
+    #[test]
+    fn a_superseded_step_holds_no_room_once_its_pane_reported() {
+        let team_md = TEAM_MD
+            .replace("starts_work: true\n", "starts_work: true\nlimits:\n  agents_at_once: 2\n");
+        let mut d = Daemon::with_weave(&team_md);
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = |after: Option<&str>, text: &str| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: after.map(str::to_string),
+            text: text.into(),
+            build: None,
+        };
+        let item =
+            d.lead_verb(lead, ask(None, "First.")).unwrap()["item"].as_str().unwrap().to_string();
+        let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(helper, "First.");
+        d.lead_verb(lead, ask(Some(&item), "Again.")).unwrap();
+        let again = item_in(&d.state(), &item)["steps"][1]["id"].as_str().unwrap().to_string();
+        d.reported(&again, "Done.");
+        let next = d.lead_verb(lead, ask(None, "Next.")).unwrap();
+        assert!(next["why"].is_null(), "sent: {next}");
+        let third = d.lead_verb(lead, ask(None, "Third.")).unwrap();
+        assert!(third["why"].is_null(), "one pane at work, room for one more: {third}");
     }
 
     #[test]

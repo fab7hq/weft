@@ -509,6 +509,53 @@ fn progress_pane(
         .child(steps.child(more))
 }
 
+/// An Eval opening: the page it will be, with nothing found yet and the steps
+/// the machine says, until it has an id.
+pub(super) fn render_opening(
+    props: &SheetProps,
+    project: &Path,
+    unit: &str,
+    title: &str,
+) -> Element {
+    let opens = |j: &weft_proto::Job| j.kind == "eval_open" && j.on.work.as_deref() == Some(unit);
+    let job = props.client(project).and_then(|c| c.job(opens));
+    let line = word("wait.opening_eval_line").to_string();
+    let p = Progress {
+        arcs: vec![Light::Now, Light::Next, Light::Next],
+        label: word("eval_view.opening").to_string(),
+        steps: vec![weft_core::eval_view::Lit {
+            name: line,
+            light: Light::Now,
+            key: String::new(),
+        }],
+        note: String::new(),
+        tests: Vec::new(),
+        reads: (0, 0),
+    };
+    let head = Head {
+        eval: word("eval_view.opening").to_string(),
+        reading: true,
+        seal: word("eval.no_seal").to_string(),
+        ..Head::default()
+    };
+    let list = EvalView { waiting: true, ..EvalView::default() };
+    let panes = div()
+        .self_stretch()
+        .flex_1()
+        .style("min-height", "0")
+        .flex_row()
+        .child(list_pane(&list, title, None, None))
+        .child(progress_pane(project, &p, &[], job));
+    div()
+        .layer("sheet EvalOpening")
+        .flex_1()
+        .self_stretch()
+        .flex_col()
+        .child(page_head(project, "", Some(title.to_string()), &head))
+        .child(panes.font_size(14).style("line-height", "21px"))
+        .children(props.foot.clone())
+}
+
 pub(super) fn render_view(
     props: &SheetProps,
     project: &Path,

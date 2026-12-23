@@ -41,6 +41,7 @@ impl WeftDesktopApp {
     pub(super) fn front_shows(&self) -> bool {
         self.active_sheet.is_none()
             || self.eval_in_front().is_some()
+            || self.opening_in_front()
             || self.coach_shown().is_some()
     }
 

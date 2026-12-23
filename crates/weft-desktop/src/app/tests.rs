@@ -3269,3 +3269,48 @@ fn a_double_click_is_one_click() {
         app.last_click.take().map(|(a, at)| (a, at - std::time::Duration::from_secs(1)));
     assert!(!app.clicked_again(&Action::from(WindowAct::ToggleSidebar)), "a moment later");
 }
+
+#[test]
+fn a_button_waits_for_its_own_act_and_no_other() {
+    let (_tmp, mut app) = sample_app(true);
+    let mut wire = Wire::on(&mut app.clients[0]);
+    let root = app.clients[0].root.clone();
+    let start =
+        Action::from(TreeAct::StartAgent { project: root.clone(), harness: "codex".into() });
+    let other =
+        Action::from(TreeAct::StartAgent { project: root.clone(), harness: "claude".into() });
+    let drawn = |app: &WeftDesktopApp, act: &Action, late: Duration| {
+        let mut el =
+            crate::ui::button("b", "Go", act.clone(), crate::ui::Tone::Plain, crate::ui::Size::Row);
+        app.bind_acting(&mut el, Instant::now() + late);
+        el
+    };
+    app.dispatch(start.clone());
+    let (id, _) = wire.call();
+    assert!(drawn(&app, &start, Duration::ZERO).action.is_none(), "no second press");
+    assert!(
+        drawn(&app, &start, Duration::ZERO).find_layer("busy bar").is_none(),
+        "unchanged at first"
+    );
+    assert!(
+        drawn(&app, &start, Duration::from_secs(1)).find_layer("busy bar").is_some(),
+        "then its bar"
+    );
+    assert_eq!(
+        drawn(&app, &other, Duration::from_secs(1)).action,
+        Some(other.clone()),
+        "another waits for nothing"
+    );
+    wire.answer(id, json!({"pane": 7}));
+    pumped(&mut app, |a| a.clients[0].owed().next().is_none());
+    assert_eq!(
+        drawn(&app, &start, Duration::from_secs(1)).action,
+        Some(start.clone()),
+        "answered, it presses again"
+    );
+    assert!(app.acting.is_empty(), "and is forgotten");
+    // What only reads holds no button.
+    let read = Action::from(SheetAct::TryAgain { project: root, then: Then::Past });
+    app.dispatch(read.clone());
+    assert!(app.acting.is_empty(), "a read is no act");
+}

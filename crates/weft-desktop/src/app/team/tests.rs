@@ -1184,6 +1184,16 @@ fn one_piece_of_work_says_who_did_what_and_is_read_and_decided_on_its_own_page()
         "{call:?}"
     );
     app.dispatch(crate::action::BarAct::Cancel);
+    // Proceeded, its page opens over the work, the way back named.
+    app.open_from_sheet(ActiveSheet::EvalOpening {
+        project: root(),
+        unit: "item:ask_3".into(),
+        title: "Answer on /health".into(),
+    });
+    let el = app.render();
+    assert_eq!(layer(&el, "eval crumb").unwrap().all_text(), "‹ Answer on /health");
+    app.dispatch(crate::action::SheetAct::EvalBack);
+    assert!(matches!(app.active_sheet, Some(ActiveSheet::TeamWork { .. })), "back to the work");
 
     // While it reads, the running sign, which takes no second click.
     let of = json!({"basis": {"unit": "item:ask_3", "revision": "r1", "request": "q"}, "files": 2});
@@ -1294,7 +1304,16 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
     app.dispatch(TeamAct::Undo("c1".into()));
     assert_eq!(act_call(&mut wire), ("weave.undo".into(), Some("c1".into()), None));
     app.dispatch(TeamAct::SaveProposal("delivery/c-4".into()));
-    assert_eq!(act_call(&mut wire), ("weave.accept".into(), Some("delivery/c-4".into()), None));
+    // Saved, as the daemon answers; till then, Save waits.
+    let (id, Call::Act { act, .. }) = wire.call() else { panic!("no act") };
+    assert_eq!(act, "weave.accept");
+    assert!(
+        app.acting.iter().any(|a| a.action == TeamAct::SaveProposal("delivery/c-4".into()).into())
+    );
+    wire.answer(id, json!({}));
+    pumped(&mut app, |a| {
+        a.acting.iter().all(|a| a.action != TeamAct::SaveProposal("delivery/c-4".into()).into())
+    });
     app.dispatch(TeamAct::DropProposal("delivery/c-4".into()));
     assert!(layer(&app.render(), "Sure dialog").is_some(), "Drop asks first");
     app.dispatch(BarAct::Proceed);

@@ -68,11 +68,15 @@ pub(super) fn does(app: &mut WeftDesktopApp, act: SessionAct) {
 }
 
 /// What the window asked of the session, reads left out.
+/// Each answered, as the daemon does once it acted.
 pub(super) fn asked(wire: &mut Wire) -> Vec<SessionVerb> {
     let calls = wire.calls().into_iter();
     calls
-        .filter_map(|(_, c)| match c {
-            Call::Session { pane: 7, verb } => Some(verb),
+        .filter_map(|(id, c)| match c {
+            Call::Session { pane: 7, verb } => {
+                wire.answer(id, serde_json::json!({}));
+                Some(verb)
+            }
             _ => None,
         })
         .collect()
@@ -674,8 +678,25 @@ fn the_eval_dialog_says_what_is_read_and_proceed_sends_what_it_showed() {
     );
     let tree = app.render();
     assert!(tree.find_layer("Eval dialog").is_none());
-    assert_eq!(text(&tree, "eval line state"), words::word("wait.opening_eval"));
-    assert!(off(&tree, "Eval"), "one at a time");
+    // Its page opens at once, its steps under way, until it has an id.
+    let page = tree.find_layer("sheet EvalOpening").expect("its page");
+    assert!(page.all_text().contains(words::word("wait.opening_eval_line")), "{}", page.all_text());
+    assert!(page.find_layer("arc 0 now").is_some());
+    // Its session goes on under it, as under any Eval's page.
+    assert!(page.find_layer("eval line state").is_some());
+    app.dispatch(BarAct::EvalProceed);
+    assert!(eval_calls(&mut wire).is_empty(), "no dialog, nothing sent again");
+    let opening = app.clients[0].owed_calls().find_map(|(id, then, _)| {
+        matches!(then, Then::Working(w) if w.doing == Doing::Opening).then_some(id)
+    });
+    wire.answer(opening.expect("opening"), json!({"eval": "evl_1"}));
+    pumped(
+        &mut app,
+        |a| matches!(&a.active_sheet, Some(ActiveSheet::EvalView { eval, .. }) if eval == "evl_1"),
+    );
+    // Back to the session, as it was.
+    app.dispatch(SheetAct::EvalBack);
+    assert!(app.active_sheet.is_none());
     assert_eq!(app.message_field().text(), "a draft");
 }
 

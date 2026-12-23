@@ -179,6 +179,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("not_read.other_folder", "and 1 other folder"),
     // Something the machine is still doing (system/waiting).
     ("wait.opening_eval", "Opening the Eval…"),
+    ("eval_view.opening", "opening"),
     ("wait.opening_eval_line", "Reading the change and what you asked"),
     ("wait.sealing", "Sealing…"),
     ("wait.sending", "Sending…"),

@@ -353,6 +353,28 @@ pub enum Then {
 }
 
 impl Then {
+    /// Whether it only reads: a button whose act reads waits for nothing.
+    pub fn reads(&self) -> bool {
+        matches!(
+            self,
+            Then::Review { .. }
+                | Then::Conversation { .. }
+                | Then::Older { .. }
+                | Then::Judges { .. }
+                | Then::EvalView { .. }
+                | Then::Window { .. }
+                | Then::Seal { .. }
+                | Then::Source { .. }
+                | Then::Wording { .. }
+                | Then::Past
+                | Then::Files
+                | Then::Rules
+                | Then::Commits { .. }
+                | Then::Questions { .. }
+                | Then::Sessions { .. }
+        )
+    }
+
     /// What Settings asks RingFrame: asked again
     /// each time they open, so a refusal of them is forgotten then.
     pub fn is_settings(&self) -> bool {

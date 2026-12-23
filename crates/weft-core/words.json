@@ -252,6 +252,7 @@
   "eval_view.n.1": "one",
   "eval_view.n.2": "two",
   "eval_view.not_checked": "Not checked",
+  "eval_view.opening": "opening",
   "eval_view.place": "{k} of {n}",
   "eval_view.quoted": "The lines the reads quoted are brighter.",
   "eval_view.read.1": "First read",

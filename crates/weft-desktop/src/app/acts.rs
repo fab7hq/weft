@@ -20,6 +20,24 @@ impl WeftDesktopApp {
     /// Do what a click or a key asked.
     pub fn dispatch(&mut self, action: impl Into<Action>) {
         let action = action.into();
+        // An act's button waits for what the act asked the machine to do.
+        if self.dispatching {
+            return self.act(action);
+        }
+        self.forget_acted();
+        let before = self.owed_acts();
+        self.dispatching = true;
+        self.act(action.clone());
+        self.dispatching = false;
+        let calls: Vec<_> = self.owed_acts().difference(&before).cloned().collect();
+        if !calls.is_empty() {
+            self.acting.retain(|a| a.action != action);
+            let since = std::time::Instant::now();
+            self.acting.push(super::Acting { action, calls, since });
+        }
+    }
+
+    fn act(&mut self, action: Action) {
         // A file's acts touch nothing the main window shows.
         if let Action::File(a) = action {
             return self.file_act(a);
@@ -323,7 +341,7 @@ impl WeftDesktopApp {
     }
 
     /// What a Details sheet is called, as `‹` names it.
-    fn sheet_name(&self, sheet: &ActiveSheet) -> String {
+    pub(super) fn sheet_name(&self, sheet: &ActiveSheet) -> String {
         let title = |project: &Path, unit: &str| {
             self.client(project)
                 .and_then(|c| c.units.iter().find(|u| u.ask_id == unit))
@@ -758,10 +776,12 @@ impl WeftDesktopApp {
                     at.truncate(1);
                 }
                 // Opened from other Details: back to them.
-                Some(ActiveSheet::EvalView { .. }) if !self.sheet_back.is_empty() => {
+                Some(ActiveSheet::EvalView { .. } | ActiveSheet::EvalOpening { .. })
+                    if !self.sheet_back.is_empty() =>
+                {
                     self.sheet_act(SheetAct::Back);
                 }
-                Some(ActiveSheet::EvalView { .. }) => {
+                Some(ActiveSheet::EvalView { .. } | ActiveSheet::EvalOpening { .. }) => {
                     self.active_sheet = None;
                     self.settle();
                 }

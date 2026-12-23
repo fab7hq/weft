@@ -122,6 +122,12 @@ pub enum ActiveSheet {
         project: PathBuf,
         unit: String,
     },
+    /// An Eval of `unit` opening: its page until it has an id.
+    EvalOpening {
+        project: PathBuf,
+        unit: String,
+        title: String,
+    },
     /// The Eval view: the item picked, then `lines` or `reads` when one of
     /// them is open.
     EvalView {
@@ -311,6 +317,11 @@ pub struct WeftDesktopApp {
     /// The last button clicked, and when: a second click on it at once is
     /// one click.
     pub last_click: Option<(crate::action::Action, std::time::Instant)>,
+    /// What each act asked the machine to do: its button waits until every
+    /// call is answered and every job they began has ended.
+    pub acting: Vec<Acting>,
+    /// An act is under way: what it dispatches in turn is part of it.
+    dispatching: bool,
     /// When the shown conversations were last read for what their files added.
     followed_at: Option<std::time::Instant>,
     pub conversations: HashMap<(PathBuf, u32), Vec<Item>>,
@@ -421,6 +432,8 @@ impl WeftDesktopApp {
             sheet_back: Vec::new(),
             pane_back: None,
             last_click: None,
+            acting: Vec::new(),
+            dispatching: false,
             followed_at: None,
             conversations: HashMap::new(),
             conversation_cursors: HashMap::new(),
@@ -852,6 +865,7 @@ impl WeftDesktopApp {
             }
         }
         let now = std::time::Instant::now();
+        self.forget_acted();
         self.follow_conversations(now);
         let ticked = self.tick(now);
         crate::daemon::Redraw { window: changed || ticked, terminals }
@@ -866,8 +880,9 @@ impl WeftDesktopApp {
             Then::Weave { .. } => Some(at),
             _ => None,
         });
+        let acting = self.acting.iter().filter_map(|a| self.waits_since(a));
         let busy = owed
-            .into_iter()
+            .chain(acting)
             .any(|at| now.saturating_duration_since(at) >= crate::waiting::BUSY_AFTER);
         if std::mem::replace(&mut self.busy_shown, busy) != busy {
             return true;
@@ -1272,6 +1287,13 @@ impl WeftDesktopApp {
                 }
             }
             (Then::Review { unit }, answer) => self.read_for_eval_answered(root, &unit, answer),
+            (Then::Working(w), answer) if w.doing == Doing::Opening => {
+                let eval = answer.as_ref().ok().and_then(|v| v["eval"].as_str());
+                self.eval_opened(root, w.work.as_deref(), eval);
+                if answer.is_err() {
+                    self.fail(said);
+                }
+            }
             (Then::Working(_), Err(_)) => self.fail(said),
             (Then::Said { pane, text }, Err(_)) => {
                 self.back_in_field(root, pane, &text);
@@ -1739,6 +1761,7 @@ impl WeftDesktopApp {
     /// Render the complete `weft-desktop` GPUI element tree.
     pub fn render(&self) -> Element {
         let mut window = self.drawn();
+        self.bind_acting(&mut window, std::time::Instant::now());
         if let Some(act) = self.marked.as_ref().filter(|_| self.focus == Focus::Button) {
             keyboard::mark(&mut window, act);
         }
@@ -1978,5 +2001,71 @@ impl WeftDesktopApp {
                 sealed: sealed.as_ref(),
             }))
             .children(tab_menu)
+    }
+}
+
+/// An act that asked the machine to do something: the calls it made, by
+/// their link's root, and since when.
+#[derive(Debug, Clone)]
+pub struct Acting {
+    pub action: crate::action::Action,
+    pub calls: Vec<(PathBuf, u64)>,
+    pub since: std::time::Instant,
+}
+
+impl WeftDesktopApp {
+    /// Every call still owed that does more than read, by its link.
+    pub(super) fn owed_acts(&self) -> HashSet<(PathBuf, u64)> {
+        let acts = self.links().flat_map(|c| {
+            c.owed_calls().filter(|(_, then, _)| !then.reads()).map(|(id, ..)| (c.root.clone(), id))
+        });
+        acts.collect()
+    }
+
+    /// Since when an act's button waits: one of its calls is owed, or a job
+    /// one of them began still runs.
+    fn waits_since(&self, a: &Acting) -> Option<std::time::Instant> {
+        let still = |(root, id): &(PathBuf, u64)| {
+            self.links().filter(|c| &c.root == root).any(|c| {
+                c.owed_calls().any(|(owed, ..)| owed == *id) || c.job_of_call(*id).is_some()
+            })
+        };
+        a.calls.iter().any(still).then_some(a.since)
+    }
+
+    /// Acts whose work is over are forgotten.
+    pub(super) fn forget_acted(&mut self) {
+        let done: Vec<bool> = self.acting.iter().map(|a| self.waits_since(a).is_none()).collect();
+        let mut done = done.into_iter();
+        self.acting.retain(|_| !done.next().unwrap_or(true));
+    }
+
+    /// Each button whose act still works waits: unchanged for a moment,
+    /// then a bar under its word, and never a second press.
+    fn bind_acting(&self, el: &mut Element, now: std::time::Instant) {
+        if let Some(since) = el
+            .action
+            .as_ref()
+            .and_then(|act| self.acting.iter().find(|a| &a.action == act))
+            .and_then(|a| self.waits_since(a))
+        {
+            let colour = el
+                .styles
+                .iter()
+                .rev()
+                .find(|(k, _)| k == "color")
+                .map_or(crate::gpui::palette::BLUE_BORDER.to_string(), |(_, v)| v.clone());
+            let waits = crate::waiting::Waits::Since(since);
+            *el = crate::waiting::waiting_button(
+                std::mem::replace(el, crate::gpui::div()),
+                &waits,
+                &colour,
+                now,
+            );
+            return;
+        }
+        for child in &mut el.children {
+            self.bind_acting(child, now);
+        }
     }
 }

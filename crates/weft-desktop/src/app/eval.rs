@@ -199,10 +199,39 @@ impl WeftDesktopApp {
             model: sent(reader.model),
             effort: sent(reader.effort),
         };
-        let working = Working { doing: Doing::Opening, about: String::new(), work: Some(ask.unit) };
+        let working =
+            Working { doing: Doing::Opening, about: String::new(), work: Some(ask.unit.clone()) };
         let sent = self.client_mut(&ask.project).map(|c| c.tell(call, Then::Working(working)));
-        if let Some(Err(e)) = sent {
-            self.fail(e.to_string());
+        match sent {
+            Some(Err(e)) => self.fail(e.to_string()),
+            // Its page shows it open: its steps, then its readings.
+            Some(Ok(_)) => {
+                let (project, unit) = (ask.project, ask.unit);
+                let session = self.session_of(&project, &unit);
+                let title = session
+                    .and_then(|s| self.session_title(&project, s))
+                    .or_else(|| self.active_sheet.as_ref().map(|s| self.sheet_name(s)))
+                    .unwrap_or_default();
+                self.open_from_sheet(ActiveSheet::EvalOpening { project, unit, title });
+            }
+            None => {}
+        }
+    }
+
+    /// An Eval opened, or would not: its opening page becomes its page, or
+    /// goes, and the bar says why.
+    pub(super) fn eval_opened(&mut self, root: &Path, unit: Option<&str>, eval: Option<&str>) {
+        let shown = matches!(&self.active_sheet,
+            Some(ActiveSheet::EvalOpening { project, unit: u, .. }) if project == root && Some(u.as_str()) == unit);
+        if !shown {
+            return;
+        }
+        match eval {
+            Some(eval) => {
+                self.active_sheet = None;
+                self.show_eval(root.to_path_buf(), eval.to_string(), Vec::new());
+            }
+            None => self.sheet_act(crate::action::SheetAct::EvalBack),
         }
     }
 
@@ -232,6 +261,15 @@ impl WeftDesktopApp {
         let e = self.client(project)?.work.record.evals.iter().find(|e| e.id == *eval)?;
         let of = e.of.as_ref()?;
         (root == *project && s.unit.as_deref() == Some(of.unit.as_str())).then_some(eval.as_str())
+    }
+
+    /// Whether the page shows an Eval of the agent in front that opens.
+    pub(super) fn opening_in_front(&self) -> bool {
+        let Some(ActiveSheet::EvalOpening { project, unit, .. }) = &self.active_sheet else {
+            return false;
+        };
+        self.front_agent()
+            .is_some_and(|(root, s)| root == *project && s.unit.as_deref() == Some(unit.as_str()))
     }
 
     /// What stands over an Eval's page.
