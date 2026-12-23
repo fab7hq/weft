@@ -310,6 +310,9 @@ pub(super) struct Step {
     pub stalled: bool,
     /// It ended with no report, and a later step took its place.
     pub replaced: bool,
+    /// Its agent's session, `{"harness", "session"}`, kept from when it is
+    /// known: what the step opens once its pane is gone.
+    pub session: Option<serde_json::Value>,
 }
 
 /// The pane of a step from an earlier run: gone, and never one running now.
@@ -717,6 +720,7 @@ impl Session {
             heard_at: None,
             stalled: false,
             replaced: false,
+            session: None,
         };
         running.idle.retain(|(p, _)| *p != pane);
         if !native {
@@ -1657,7 +1661,7 @@ impl Session {
             .items
             .iter()
             .flat_map(|i| &i.steps)
-            .filter_map(|s| Some((s.id.clone(), session(s.pane)?)))
+            .filter_map(|s| Some((s.id.clone(), session(s.pane).or_else(|| s.session.clone())?)))
             .collect();
         let mut panes: Vec<u32> = running.lead.into_iter().chain(running.coach.pane).collect();
         panes.extend(running.items.iter().flat_map(|i| i.steps.iter().map(|s| s.pane)));
@@ -3520,9 +3524,31 @@ impl Session {
         self.tell_weaves(at);
     }
 
+    /// Each step whose agent's session is known keeps it, so that it can be
+    /// opened once its pane is gone.
+    fn steps_keep_sessions(&mut self, at: usize) {
+        let p = &mut self.projects[at];
+        let seats: std::collections::HashMap<u32, serde_json::Value> = p
+            .agents
+            .iter()
+            .filter_map(|a| {
+                let seat = p.seat(a.pane)?;
+                Some((
+                    a.pane,
+                    serde_json::json!({"harness": seat.harness, "session": seat.session?}),
+                ))
+            })
+            .collect();
+        let steps = p.weaves.iter_mut().flat_map(|w| &mut w.items).flat_map(|i| &mut i.steps);
+        for step in steps.filter(|s| s.session.is_none()) {
+            step.session = seats.get(&step.pane).cloned();
+        }
+    }
+
     /// Every weave of the project, running or not, as clients are shown it,
     /// by name.
     pub(super) fn weave_views(&mut self, at: usize) -> Vec<serde_json::Value> {
+        self.steps_keep_sessions(at);
         let agents = self.projects[at].agents.iter().filter(|a| a.here());
         let turns: std::collections::HashMap<u32, Option<Turn>> =
             agents.map(|a| (a.pane, a.now())).collect();
@@ -5146,6 +5172,7 @@ fn restored(root: &Path, name: &str) -> Restored {
                     heard_at: None,
                     stalled: false,
                     replaced: st["replaced"] == true,
+                    session: Some(st["session"].clone()).filter(|v| v.is_object()),
                 })
                 .collect(),
             state: known(&i["state"], &ITEM),
@@ -5257,7 +5284,7 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
                     let pane = (s.pane != GONE && s.pane != NATIVE).then_some(s.pane);
                     serde_json::json!({"id": s.id, "tried": s.tried, "ask": s.ask, "agent": s.agent, "pane": pane,
                                        "state": s.state, "title": s.title, "failed_at": s.failed_at,
-                                       "reply": reply, "cause": s.cause,
+                                       "reply": reply, "cause": s.cause, "session": s.session,
                                        "sent_at": s.sent_at, "reported_at": s.reported_at,
                                        "answers": s.answers, "child": s.child,
                                        "replaced": s.replaced})
@@ -5357,12 +5384,17 @@ fn view(
     }
     view["agents"] = agents;
     // Each step's pane, while it runs: where that copy of its agent stands.
+    // A pane that is gone is not offered: its session is what opens.
     if let Some(r) = running {
         let items = view["items"].as_object_mut().into_iter().flat_map(|m| m.values_mut());
         for step in items.flat_map(|i| i["steps"].as_array_mut().into_iter().flatten()) {
             let Some(pane) = step["pane"].as_u64().and_then(|p| u32::try_from(p).ok()) else {
                 continue;
             };
+            if !turns.contains_key(&pane) {
+                step["pane"] = serde_json::Value::Null;
+                continue;
+            }
             if let Some(mark) = pane_mark(r, pane, step["state"] == "reported", turns) {
                 step["mark"] = mark.into();
             }
@@ -7767,7 +7799,14 @@ done
         // With that pane gone, a new pane is told the item's earlier reports.
         let path = d.root.display().to_string();
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        let mut w = d.watcher();
         d.call(Call::CloseAgent { pane: helper }).unwrap();
+        // Its pane gone, a step is no longer offered it: its session opens.
+        let gone = |v: &serde_json::Value| v["items"][&item]["steps"][0]["pane"].is_null();
+        let told = w.told("its pane gone", gone);
+        let session = &told["items"][&item]["steps"][0]["session"];
+        assert!(session["session"].is_string() && session["harness"].is_string(), "{told}");
+        assert_eq!(&item_in(&d.state(), &item)["steps"][0]["session"], session, "and keeps it");
         let third = d.lead_verb(lead, ask(Some(&item), "Third.")).unwrap()["step"]
             .as_str()
             .unwrap()
@@ -9615,6 +9654,7 @@ done
             heard_at: None,
             stalled: false,
             replaced: false,
+            session: None,
         };
         let item = super::Item {
             cancelled: vec![],
