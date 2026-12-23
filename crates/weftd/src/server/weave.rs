@@ -3033,6 +3033,17 @@ impl Session {
                 tell(&p.root, running, card, item, said);
                 keep(&p.root, running);
             }
+            // A pane whose step closed works on nothing: it is no longer
+            // heard, whatever it said after.
+            let closed = |pane: u32| {
+                step_in(running, pane).is_none_or(|(i, s)| {
+                    let s = &running.items[i].steps[s];
+                    ended(s) || s.reported_at.is_some()
+                })
+            };
+            let gone: Vec<u32> =
+                running.heard.iter().map(|(p, _)| *p).filter(|p| closed(*p)).collect();
+            running.heard.retain(|(p, _)| !gone.contains(p));
             for pane in stalled(&running.heard, &running.stalled, after, now) {
                 running.stalled.push(pane);
                 let Some((item, step)) = step_in(running, pane) else { continue };
@@ -10280,6 +10291,35 @@ done
         let mail = std::fs::read_to_string(d.root.join(".fab7/weft/weave/demo/mail.jsonl"));
         let mail = mail.unwrap_or_default();
         assert_eq!(mail.matches("has said nothing for 1 min").count(), 1, "the lead's: {mail}");
+    }
+
+    /// An agent that reported has no step open: whatever its pane says
+    /// after, and however quiet it is then, it is no stall.
+    #[test]
+    fn an_agent_quiet_after_its_report_is_no_stall() {
+        let team = TEAM_MD
+            .replace("starts_work: true\n", "starts_work: true\nlimits:\n  silent_after: 1m\n");
+        let mut d = Daemon::with_weave(&team);
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Count.".into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+        let step = item_in(&d.state(), &item)["steps"][0]["id"].as_str().unwrap().to_string();
+        d.reported(&step, "OK");
+        let pane = d.step_of(&step)["pane"].as_u64().unwrap() as u32;
+        let hook = d.hook(pane, "helper-0", "working");
+        d.signal(hook);
+        std::thread::sleep(Duration::from_secs(75));
+        let state = d.state();
+        let f = state["friction"].as_array().cloned().unwrap_or_default();
+        assert!(f.iter().all(|f| f["kind"] != "stall"), "{f:?}");
+        assert!(state["cards"].as_array().into_iter().flatten().all(|c| c["kind"] != "stalled"));
     }
 
     #[test]
