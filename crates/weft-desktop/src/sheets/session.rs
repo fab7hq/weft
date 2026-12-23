@@ -11,6 +11,20 @@ use crate::gpui::{Element, div, palette};
 use crate::tree_view::{clock, now_millis};
 use crate::ui::{note, page_head, sheet, sheet_body, sheet_head};
 
+/// The foot of an ended session that cannot be resumed: why, in its band.
+fn why_foot(why: String, tone: &str) -> Element {
+    div()
+        .layer("resume foot")
+        .self_stretch()
+        .shrink_0()
+        .flex_row()
+        .justify_center()
+        .pad(14, 20)
+        .bg(palette::SURFACE_ALT)
+        .border_top(palette::LINE)
+        .child(note(why, tone))
+}
+
 pub(super) fn render(props: &SheetProps, project: &Path, session: &str) -> Element {
     let client = props.client(project);
     let Some((c, r)) = client.and_then(|c| Some((c, c.session(session)?))) else {
@@ -18,11 +32,13 @@ pub(super) fn render(props: &SheetProps, project: &Path, session: &str) -> Eleme
         // only.
         if let (Some((harness, id)), Some(talk)) = (session.split_once('/'), props.talk.clone()) {
             let stands = (word("state.ended").to_string(), palette::DIM);
+            let team = client.and_then(|c| crate::team::team_of_session(&c.weaves, session));
+            let team = crate::team::title_of(&team.unwrap_or_default());
             return sheet(
                 "sheet SessionDetail",
                 page_head(short(id).to_string(), stands, harness.to_string()),
                 talk,
-                div(),
+                why_foot(fill("session.team_step", &[("team", &team)]), palette::DIM),
             );
         }
         return sheet(
@@ -54,12 +70,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, session: &str) -> Eleme
     };
     let foot = match foot {
         Ok(resume) => crate::session_view::resume_foot(resume),
-        Err(why) => div()
-            .self_stretch()
-            .shrink_0()
-            .pad(14, 20)
-            .border_top(palette::LINE)
-            .child(note(why, palette::AMBER)),
+        Err(why) => why_foot(why, palette::AMBER),
     };
     sheet("sheet SessionDetail", head, props.talk.clone().unwrap_or_else(div), foot)
 }

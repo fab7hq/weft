@@ -482,6 +482,14 @@ pub fn title_of(name: &str) -> String {
     name.replace('-', " ")
 }
 
+/// The team one of whose steps had the session `harness/id`.
+pub fn team_of_session(views: &[Value], key: &str) -> Option<String> {
+    let (harness, id) = key.split_once('/')?;
+    let had = |st: &Value| st["session"]["harness"] == harness && st["session"]["session"] == id;
+    let steps = |v: &&Value| list(&v["work"]).flat_map(|x| list(&x["assigned"])).any(had);
+    views.iter().find(|v| steps(v)).map(|v| s(&v["weave"]))
+}
+
 /// The team and agent whose pane `pane` is, by every team's view.
 pub fn pane_of(views: &[Value], pane: u32) -> Option<(String, String)> {
     views.iter().find_map(|v| {

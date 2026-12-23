@@ -1069,8 +1069,12 @@ fn a_steps_ended_session_opens_though_it_is_in_no_list() {
     );
     let (_, call) = wire.call();
     assert!(matches!(&call, Call::Read { what, .. } if what == "conversation"), "{call:?}");
-    // And back to the work it was opened from.
+    // Its foot names its team, and nothing resumes it here.
     let el = app.render();
+    let foot = layer(&el, "resume foot").expect("a foot").all_text();
+    assert_eq!(foot, "A step of delivery: only its team carries it on.");
+    assert!(layer(&el, "btn Resume").is_none());
+    // And back to the work it was opened from.
     assert!(texts(&el).iter().any(|t| t == "‹ Poem"), "{:?}", texts(&el));
     app.dispatch(crate::action::SheetAct::Back);
     assert!(

@@ -434,6 +434,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("session.heard_what", "What happened since is not shown yet. Your draft stays here."),
     ("session.inbox", "{n} in its inbox"),
     ("session.resume", "Resume"),
+    ("session.team_step", "A step of {team}: only its team carries it on."),
     ("session.stop_turn", "The agent works. Stop this turn"),
     ("session.stopped_turn", "✗ {harness} stopped before this turn finished"),
     (

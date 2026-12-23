@@ -555,6 +555,7 @@
   "session.stopped": "stopped",
   "session.stopped_turn": "✗ {harness} stopped before this turn finished",
   "session.stopped_what": "{at}. What it was running ended with it. The files it changed are as it left them.",
+  "session.team_step": "A step of {team}: only its team carries it on.",
   "session.terminal": "in its terminal",
   "session.thinking": "thinking",
   "session.unknown": "unknown",
