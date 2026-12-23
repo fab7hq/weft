@@ -1590,6 +1590,7 @@ impl GpuiDesktopView {
                         guard.app.dispatch(match ask {
                             Ask::Reveal => FileAct::Reveal(id),
                             Ask::Close => FileAct::Close(id),
+                            Ask::Refresh => FileAct::Refresh(id),
                         });
                         guard.dirty = true;
                     }

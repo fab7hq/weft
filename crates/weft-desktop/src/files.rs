@@ -251,6 +251,19 @@ impl WeftDesktopApp {
                 }
             }
             FileAct::Close(id) => self.files.close(id),
+            FileAct::Refresh(id) => {
+                let Some(v) = self.files.get(id) else { return };
+                let (project, pane, mut file) = (v.project.clone(), v.pane, v.file.clone());
+                if let Ok(meta) = std::fs::metadata(&v.abs) {
+                    file.size = meta.len();
+                    file.modified = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_millis() as i64);
+                }
+                self.file_act(FileAct::Open { project, pane, file });
+            }
             FileAct::Width(width) => self.files.width = width as f32,
             FileAct::Unfold { project, pane, item } => {
                 let key = (project, pane, item);

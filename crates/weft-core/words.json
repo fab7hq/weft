@@ -314,6 +314,7 @@
   "file.loading": "Loading {done} of {total}",
   "file.more": "+{n} more",
   "file.preparing": "Preparing…",
+  "file.refresh": "Refresh",
   "file.rendered": "Rendered",
   "file.reveal": "Reveal in Finder",
   "file.rows": "{rows} rows · {columns} columns",

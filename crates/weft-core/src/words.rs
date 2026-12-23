@@ -646,6 +646,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("file.rendered", "Rendered"),
     ("file.source", "Source"),
     ("file.close", "Close"),
+    ("file.refresh", "Refresh"),
     ("file.reveal", "Reveal in Finder"),
     ("file.more", "+{n} more"),
     ("file.less", "Less"),

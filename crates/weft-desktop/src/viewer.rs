@@ -30,14 +30,18 @@ pub enum Ask {
     /// The file shown in the machine's file manager.
     Reveal,
     Close,
+    /// The file read again as it is now.
+    Refresh,
 }
 
-/// A message the page posted: `{"act": "reveal"}` or `{"act": "close"}`.
+/// A message the page posted: `{"act": "reveal"}`, `{"act": "close"}` or
+/// `{"act": "refresh"}`.
 pub fn ask(message: &str) -> Option<Ask> {
     let m: serde_json::Value = serde_json::from_str(message).ok()?;
     match m["act"].as_str()? {
         "reveal" => Some(Ask::Reveal),
         "close" => Some(Ask::Close),
+        "refresh" => Some(Ask::Refresh),
         _ => None,
     }
 }
@@ -468,6 +472,7 @@ mod tests {
     fn the_page_asks_to_reveal_or_close() {
         assert_eq!(ask(r#"{"act":"reveal"}"#), Some(Ask::Reveal));
         assert_eq!(ask(r#"{"act":"close"}"#), Some(Ask::Close));
+        assert_eq!(ask(r#"{"act":"refresh"}"#), Some(Ask::Refresh));
         for other in [r#"{"act":"reply"}"#, r#"{"act":"open"}"#, "{}", "close", ""] {
             assert_eq!(ask(other), None, "{other}");
         }

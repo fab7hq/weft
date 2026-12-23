@@ -191,6 +191,28 @@ fn the_viewer_reveals_its_file_or_closes() {
     assert_eq!(app.files.reveal.len(), 1, "closed: nothing to reveal");
 }
 
+/// Refresh reads the viewer's file again as it is now: a new page with its
+/// size and time, in the same pane.
+#[test]
+fn the_viewer_refreshes_its_file() {
+    let (tmp, mut app, _wire) = wired_app();
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let file = tmp.path().join("LICENSE");
+    std::fs::write(&file, "Apache").unwrap();
+    open(&mut app, a_ref(&file.to_string_lossy(), FileKind::Text));
+    let id = app.files.of(&weft(), 0).unwrap().id;
+    std::fs::write(&file, "MIT License, the year and holder").unwrap();
+    app.dispatch(FileAct::Refresh(id));
+    let v = app.files.of(&weft(), 0).expect("still open in its pane");
+    assert_ne!(v.id, id, "a new page");
+    assert!(app.files.get(id).is_none());
+    assert_eq!(v.file.size, 32);
+    assert!(v.file.modified > 0);
+    assert_eq!(app.files.viewers.len(), 1);
+}
+
 /// The file opens beside the conversation in its agent's pane, its chip
 /// marked, the divider between them; a narrow pane gives the file its
 /// whole width, and Close gives it back to the conversation.

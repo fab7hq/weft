@@ -451,6 +451,8 @@ pub enum FileAct {
     /// The viewer's file shown in the machine's file manager.
     Reveal(u64),
     Close(u64),
+    /// The viewer's file read again as it is now.
+    Refresh(u64),
     /// The divider dragged: the conversation's width beside a file.
     Width(u32),
     /// A message's chips past the first few shown, or folded again.
