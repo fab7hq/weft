@@ -376,6 +376,14 @@ impl WeftDesktopApp {
 
     fn bar_act(&mut self, a: BarAct) {
         match a {
+            BarAct::Proceed => {
+                let sure = std::mem::replace(&mut self.bottom_bar, BottomBarState::None);
+                if let BottomBarState::Sure { yes, .. } = sure {
+                    self.confirmed = true;
+                    self.dispatch(*yes);
+                    self.confirmed = false;
+                }
+            }
             BarAct::Cancel => {
                 self.bottom_bar = BottomBarState::None;
                 if self.focus == Focus::SealWords {
@@ -800,8 +808,9 @@ impl WeftDesktopApp {
                 self.remote_act(serde_json::json!({"act": "change_tunnel"}))
             }
             SheetAct::AskRemoveDevice { device, name } => {
-                self.bottom_bar =
-                    BottomBarState::RemoveDeviceConfirm { device_id: device, device_name: name };
+                let question = words::fill("desktop.remote.remove_sure", &[("device", &name)]);
+                let what = words::word("desktop.remote.remove_what").to_string();
+                self.asks_first(question, what, "act.remove", SheetAct::RemoveDevice(device));
             }
             SheetAct::RemoveDevice(device) => {
                 self.remote_act(serde_json::json!({"act": "remove", "device": device}));

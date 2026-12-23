@@ -220,8 +220,13 @@ impl Session {
         let at = self.project_at(root);
         self.end_run(at, name);
         let root = self.projects[at].root.clone();
-        let gone = std::fs::remove_dir_all(root.join(".fab7/weaves").join(name))
-            .and_then(|()| std::fs::remove_dir_all(root.join(".fab7/weft/weave").join(name)));
+        // A team that never ran has no state to take out.
+        let out = |dir: std::path::PathBuf| match std::fs::remove_dir_all(dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            done => done,
+        };
+        let gone = out(root.join(".fab7/weaves").join(name))
+            .and_then(|()| out(root.join(".fab7/weft/weave").join(name)));
         if let Err(e) = gone {
             return Answer::No("not_written", format!("{name}: {e}"));
         }

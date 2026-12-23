@@ -306,7 +306,8 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     };
     let b = |layer: &str, key: &str, act: TeamAct| btn(layer, word(key), act, false, false);
     // Change changes the team; Coach, there when it has a coach, opens its
-    // coach. A draft never runs: it is deleted, or made on with Continue.
+    // coach; Delete, after asking, takes it out. A draft never runs: it is
+    // deleted, or made on with Continue.
     let change = sign("btn Change", "team.change", Icon::Edit, TeamAct::Change);
     // Run now while nothing of it is at work; Stop ends the run at work.
     let at_work = matches!(
@@ -327,6 +328,11 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
             .chain(team.coach.as_ref().map(|_| b("btn Coach", "team.coach", TeamAct::Coach)))
             .chain([
                 sign("btn Settings", "team.settings", Icon::Settings, TeamAct::Settings),
+                waiting(
+                    sign("btn Delete", "team.delete", Icon::Bin, TeamAct::Delete),
+                    "delete",
+                    false,
+                ),
                 match at_work {
                     true => sign("btn Stop", "team.stop", Icon::Stop, TeamAct::Stop),
                     false => waiting(

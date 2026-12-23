@@ -426,6 +426,13 @@ fn the_inbox_holds_what_did_not_arrive_until_the_person_acts() {
     wire.answer(id, json!({"text": "then push"}));
     pumped(&mut app, |a| a.message_text().starts_with("then push"));
     assert_eq!(app.message_field().text(), "then push\ntyped since");
+
+    // Delete asks first: what was not sent is gone for good.
+    does(&mut app, SessionAct::Inbox { id: "a".into(), act: "delete" });
+    let sure = app.render().find_layer("Sure dialog").expect("asked first").all_text();
+    assert!(sure.contains("Delete this message?"), "{sure}");
+    app.dispatch(crate::action::BarAct::Proceed);
+    assert_eq!(asked(&mut wire), vec![SessionVerb::Inbox { id: "a".into(), act: "delete".into() }]);
 }
 
 #[test]

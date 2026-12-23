@@ -10,6 +10,8 @@ use serde_json::Value;
 use weft_proto::WeaveVerb;
 
 use super::{ActiveSheet, WeftDesktopApp};
+use weft_core::words::{fill, word};
+
 use crate::action::{Focus, TeamAct, TeamSetting};
 use crate::files::SHEET;
 use crate::team::{Making, RowAct, Team};
@@ -206,7 +208,14 @@ impl WeftDesktopApp {
                 self.active_sheet = Some(ActiveSheet::TeamAgent { project, weave, agent });
             }
             TeamAct::Earlier => self.team.earlier = !self.team.earlier,
-            TeamAct::DropProposal(id) => self.coach_act("weave.drop_proposal", &id),
+            TeamAct::DropProposal(id) => {
+                let (question, what) =
+                    (word("confirm.drop_change"), word("confirm.drop_change_what"));
+                let yes = TeamAct::DropProposal(id.clone());
+                if !self.asks_first(question.into(), what.into(), "act.drop", yes) {
+                    self.coach_act("weave.drop_proposal", &id);
+                }
+            }
             TeamAct::TestProposal(id) => self.coach_act("weave.test_proposal", &id),
             TeamAct::SaveProposal(id) => self.coach_act("weave.accept", &id),
             TeamAct::Undo(commit) => self.coach_act("weave.undo", &commit),
@@ -281,6 +290,16 @@ impl WeftDesktopApp {
             }
             TeamAct::Delete => {
                 let Some((root, name)) = self.team_open() else { return };
+                let Some(team) = self.team_model(&root, &name) else { return };
+                let (question, what) = match team.draft {
+                    true => ("confirm.delete_draft", "confirm.delete_draft_what"),
+                    false => ("confirm.delete_team", "confirm.delete_team_what"),
+                };
+                let question = fill(question, &[("team", &team.title)]);
+                let what = fill(what, &[("folder", &format!(".fab7/weaves/{name}"))]);
+                if self.asks_first(question, what, "act.delete", TeamAct::Delete) {
+                    return;
+                }
                 let verb = WeaveVerb::Delete { folder: Self::folder(&root), name: name.clone() };
                 self.weave_verb(&root, &name, verb);
             }
@@ -315,7 +334,13 @@ impl WeftDesktopApp {
         let Some(team) = self.team_model(&root, &name) else { return };
         let Some(row) = team.needs_you.into_iter().find(|r| r.id == id) else { return };
         match act {
-            RowAct::Drop => self.weave_act(&root, "weave.drop", &id, None),
+            RowAct::Drop => {
+                let (question, what) = (word("confirm.drop_step"), word("confirm.drop_step_what"));
+                let yes = TeamAct::Row { act, id: id.clone() };
+                if !self.asks_first(question.into(), what.into(), "act.drop", yes) {
+                    self.weave_act(&root, "weave.drop", &id, None);
+                }
+            }
             RowAct::Send => self.weave_act(&root, "weave.send", &id, None),
             RowAct::Dismiss => self.weave_act(&root, "weave.dismiss", &id, None),
             RowAct::Resume => self.weave_act(&root, "weave.resume", &name, None),
@@ -354,6 +379,7 @@ impl WeftDesktopApp {
         verb: &str,
         pane: Option<u32>,
         answer: Result<Value, String>,
+        code: &str,
     ) {
         match (verb, answer) {
             // The agent that makes the team is in front, as a started one is.
@@ -375,7 +401,7 @@ impl WeftDesktopApp {
             ("run" | "apply" | "delete" | "make", Err(why))
                 if self.shows_button_of(root, name, verb) =>
             {
-                let why = refusal_said(&why);
+                let why = refusal_said(&why, code);
                 let project = root.to_path_buf();
                 let verb = match verb {
                     "run" => "run",
@@ -385,7 +411,7 @@ impl WeftDesktopApp {
                 };
                 self.team.refused = Some(Refused { project, verb, name: name.to_string(), why });
             }
-            (_, Err(why)) => self.fail(refusal_said(&why)),
+            (_, Err(why)) => self.fail(refusal_said(&why, code)),
             _ => {}
         }
     }
@@ -402,17 +428,18 @@ impl WeftDesktopApp {
     }
 }
 
-/// A refusal as the person reads it: a folder that does not read says its
-/// first problem, where and how to mend it.
-fn refusal_said(why: &str) -> String {
+/// A refusal as the person reads it, short: a folder that does not read
+/// says where its first problem is and what it is; else a word for its code.
+fn refusal_said(why: &str, code: &str) -> String {
     let problems: Option<Vec<Value>> = serde_json::from_str(why).ok();
-    let Some(p) = problems.as_ref().and_then(|p| p.first()) else { return why.to_string() };
+    let Some(p) = problems.as_ref().and_then(|p| p.first()) else {
+        return weft_core::words::refused(code).to_string();
+    };
     let at = match p["line"].as_u64() {
         Some(n) => format!("{}:{n}", p["file"].as_str().unwrap_or_default()),
         None => p["file"].as_str().unwrap_or_default().to_string(),
     };
-    let said = |k: &str| p[k].as_str().unwrap_or_default().to_string();
-    format!("{at} {} — {}", said("why"), said("fix"))
+    format!("{at} {}", p["why"].as_str().unwrap_or_default())
 }
 
 #[cfg(test)]

@@ -61,15 +61,21 @@ pub fn waiting_button(button: Element, waits: &Waits, colour: &str, now: Instant
                 .child(bar)
         }
         Waits::Refused(why) => {
-            div().layer("refused").flex_row().items_center().child(button).child(
-                div()
-                    .layer("refusal")
-                    .style("margin-left", "12px")
-                    .font_mono()
-                    .font_size(12)
-                    .color(palette::RED)
-                    .text(format!("✗ {why}")),
-            )
+            // One line, cut with an ellipsis where it does not fit.
+            let said = crate::tree_view::line(format!("✗ {why}"))
+                .layer("refusal")
+                .style("min-width", "0")
+                .style("margin-left", "12px")
+                .font_mono()
+                .font_size(12)
+                .color(palette::RED);
+            div()
+                .layer("refused")
+                .flex_row()
+                .items_center()
+                .style("min-width", "0")
+                .child(button.shrink_0())
+                .child(said)
         }
     }
 }

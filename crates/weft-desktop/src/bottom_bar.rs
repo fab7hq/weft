@@ -4,7 +4,7 @@
 use weft_core::session::{Mark, Session};
 use weft_core::words::{fill, word};
 
-use crate::action::{Answer, BarAct, SheetAct};
+use crate::action::{Answer, BarAct};
 use crate::app::{BottomBarState, SealQuestions};
 use crate::daemon::{ProjectClient, Staged};
 use crate::gpui::{Element, Run, div, palette, rich, span};
@@ -40,9 +40,7 @@ pub fn render_bottom_bar(props: &BottomBarProps) -> Element {
         BottomBarState::AllowDevice { device_id, device_name, login } => {
             render_allow_device_bar(props.machine, device_id, device_name, login.as_deref())
         }
-        BottomBarState::RemoveDeviceConfirm { device_id, device_name } => {
-            render_remove_device_bar(device_id, device_name)
-        }
+        BottomBarState::Sure { question, what, act, .. } => render_sure(question, what, act),
         BottomBarState::CloseProjectConfirm { project } => render_close_project_bar(project),
         BottomBarState::EndAgent { project, pane } => {
             let agent = props.clients.iter().find(|c| c.root == *project);
@@ -535,18 +533,31 @@ fn render_close_project_bar(project: &std::path::Path) -> Element {
         ]))
 }
 
-fn render_remove_device_bar(device_id: &str, device_name: &str) -> Element {
-    asking_bar("Remove device bar", palette::AMBER)
-        .child(title(fill("desktop.remote.remove_sure", &[("device", device_name)])))
-        .child(note(word("desktop.remote.remove_what"), palette::MUTED))
+/// The confirmation before an act that cannot be undone, over the window:
+/// its question, what it does, Cancel, and the act in red.
+fn render_sure(question: &str, what: &str, act: &str) -> Element {
+    let panel = div()
+        .layer("Sure dialog")
+        .w(420)
+        .flex_col()
+        .gap(12)
+        .pad(24, 24)
+        .bg(palette::SURFACE)
+        .border(palette::LINE)
+        .panel_corners()
+        .child(div().font_weight(600).font_size(17).text(question))
+        .child(div().self_stretch().font_size(14).color(palette::MUTED).text(what))
         .child(bar_acts(vec![
             button("btn Cancel", word("act.cancel"), BarAct::Cancel, Tone::Plain, Size::Sheet),
-            button(
-                "btn Confirm Remove",
-                word("web.machines.remove"),
-                SheetAct::RemoveDevice(device_id.to_string()),
-                Tone::Warn,
-                Size::Sheet,
-            ),
-        ]))
+            button(format!("btn {act}"), act, BarAct::Proceed, Tone::Danger, Size::Sheet),
+        ]));
+    div()
+        .layer("Sure")
+        .style("position", "absolute")
+        .style("inset", "0")
+        .bg(palette::SCRIM)
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .child(panel)
 }

@@ -142,6 +142,8 @@ pub enum Answer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BarAct {
     Cancel,
+    /// The act a confirmation holds, done on the person's word.
+    Proceed,
     /// The Seal's tick for a Git note, on or off again.
     SealNote,
     /// Undo's commit to put the work back to, by its place in the list.

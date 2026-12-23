@@ -6932,6 +6932,19 @@ done
     /// starts a run as a trigger would: its lead starts and is handed the
     /// run once ready, and its pane closes once the run is over. The team
     /// stays on for the next.
+    /// A team written by hand that never ran has no state: Delete still
+    /// takes it out.
+    #[test]
+    fn a_team_that_never_ran_is_deleted_too() {
+        let mut d = Daemon::start();
+        let (from, to) = (d.root.join(".fab7/weaves/demo"), d.root.join(".fab7/weaves/copy"));
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::copy(from.join("team.md"), to.join("team.md")).unwrap();
+        assert!(!d.root.join(".fab7/weft/weave/copy").exists());
+        d.verb(WeaveVerb::Delete { folder: d.folder(), name: "copy".into() }).unwrap();
+        assert!(!to.exists());
+    }
+
     #[test]
     fn a_saved_team_at_work_ends_when_it_is_deleted() {
         let mut d = Daemon::start();

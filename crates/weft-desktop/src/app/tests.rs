@@ -1116,8 +1116,9 @@ fn remote_lists_only_what_weft_remote_said_and_changes_nothing_itself() {
         assert!(!text.contains(invented), "{invented}");
     }
     app.dispatch(SheetAct::AskRemoveDevice { device: "d_2".into(), name: "Mac · Chrome".into() });
-    assert!(app.render().find_layer("Remove device bar").is_some());
-    app.dispatch(SheetAct::RemoveDevice("d_2".into()));
+    let asked = app.render().find_layer("Sure dialog").expect("asked first").all_text();
+    assert!(asked.contains("Mac · Chrome"), "{asked}");
+    app.dispatch(BarAct::Proceed);
     let (_, call) = wire.call();
     assert_eq!(call, Call::Remote { act: json!({"act": "remove", "device": "d_2"}) });
     assert_eq!(

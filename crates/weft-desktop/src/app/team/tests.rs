@@ -9,7 +9,7 @@ use weft_proto::{Call, Event, WeaveVerb};
 
 use super::super::tests::{Wire, pumped, turn_of, wired_app};
 use super::*;
-use crate::action::{Action, FileAct, Notified, TeamAct, TeamSetting, WindowAct};
+use crate::action::{Action, BarAct, FileAct, Notified, TeamAct, TeamSetting, WindowAct};
 use crate::gpui::{Element, palette};
 use crate::team::RowAct;
 
@@ -190,7 +190,7 @@ fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
     let el = app.render();
     let head = layer(&el, "team head").unwrap();
-    assert_eq!(layers(head, &["btn "]), ["btn Change", "btn Settings", "btn Stop"]);
+    assert_eq!(layers(head, &["btn "]), ["btn Change", "btn Settings", "btn Delete", "btn Stop"]);
     // Its lead gone, it waits for the person: the bell and its rows say so.
     assert!(!texts(head).iter().any(|t| t.starts_with('■')), "{:?}", texts(head));
     assert!(layer(&el, "tree bar").is_none(), "no Ask · Eval · Seal on a team's page");
@@ -298,6 +298,13 @@ fn each_row_answers_through_the_daemon_with_one_confirmation() {
 
     app.dispatch(TeamAct::Row { act: RowAct::Dismiss, id: "delivery/c-2".into() });
     assert_eq!(act_call(&mut wire), ("weave.dismiss".into(), Some("delivery/c-2".into()), None));
+
+    // Drop asks first: it cannot be undone.
+    app.dispatch(TeamAct::Row { act: RowAct::Drop, id: "delivery/st-1".into() });
+    let asked = layer(&app.render(), "Sure dialog").expect("asked first").all_text();
+    assert!(asked.contains("Drop this step?"), "{asked}");
+    app.dispatch(BarAct::Proceed);
+    assert_eq!(act_call(&mut wire), ("weave.drop".into(), Some("delivery/st-1".into()), None));
 
     app.dispatch(TeamAct::Row { act: RowAct::Restart, id: "delivery/c-3".into() });
     let (_, verb) = weave_call(&mut wire);
@@ -693,10 +700,14 @@ fn a_drafts_page_offers_delete_and_continue_its_team_and_its_files() {
     wire.answer(id, json!({"pane": 7, "change": "research"}));
     pumped(&mut app, |a| a.active_sheet.is_none());
 
-    // Delete takes it away; once the daemon says so, its page leaves.
+    // Delete asks first, then takes it away; once the daemon says so, its
+    // page leaves.
     app.dispatch(TeamAct::Show { project: root(), weave: "research".into() });
     assert_eq!(layer(&app.render(), "btn Delete").unwrap().action, Some(TeamAct::Delete.into()));
     app.dispatch(TeamAct::Delete);
+    let asked = layer(&app.render(), "Sure dialog").expect("asked first").all_text();
+    assert!(asked.contains("Delete the draft"), "{asked}");
+    app.dispatch(BarAct::Proceed);
     let (id, verb) = weave_call(&mut wire);
     assert_eq!(verb, WeaveVerb::Delete { folder: folder(), name: "research".into() });
     wire.answer(id, json!({"weave": "research", "deleted": true}));
@@ -706,6 +717,32 @@ fn a_drafts_page_offers_delete_and_continue_its_team_and_its_files() {
     assert!(layer(&app.render(), "row team research").is_none());
 }
 
+/// A saved team is deleted only once the person says so: Cancel leaves it,
+/// Delete in the confirmation sends it.
+#[test]
+fn a_saved_team_is_deleted_only_once_the_person_says_so() {
+    let (_tmp, mut app, mut wire) = with_teams(vec![research()]);
+    app.dispatch(TeamAct::Show { project: root(), weave: "research".into() });
+    wire.calls();
+    app.dispatch(TeamAct::Delete);
+    let asked = layer(&app.render(), "Sure dialog").expect("asked first").all_text();
+    assert!(asked.contains(".fab7/weaves/research"), "{asked}");
+    app.dispatch(BarAct::Cancel);
+    assert!(layer(&app.render(), "Sure dialog").is_none());
+    let sent = wire.calls().into_iter().filter(|(_, c)| matches!(c, Call::Weave { .. }));
+    assert_eq!(sent.count(), 0, "nothing sent on Cancel");
+    app.dispatch(TeamAct::Delete);
+    let el = app.render();
+    let sure = layer(&el, "Sure dialog").expect("asked again");
+    assert_eq!(
+        layer(sure, "btn Delete").and_then(|b| b.action.clone()),
+        Some(BarAct::Proceed.into())
+    );
+    app.dispatch(BarAct::Proceed);
+    let (_, verb) = weave_call(&mut wire);
+    assert_eq!(verb, WeaveVerb::Delete { folder: folder(), name: "research".into() });
+}
+
 #[test]
 fn a_draft_refused_its_delete_stays_and_says_why() {
     let mut draft = research();
@@ -713,15 +750,23 @@ fn a_draft_refused_its_delete_stays_and_says_why() {
     let (_tmp, mut app, mut wire) = with_teams(vec![draft]);
     app.dispatch(TeamAct::Show { project: root(), weave: "research".into() });
     app.dispatch(TeamAct::Delete);
+    app.dispatch(BarAct::Proceed);
     let (id, _) = weave_call(&mut wire);
-    wire.refuse_as(id, "not_a_draft", "research is no draft");
+    wire.refuse_as(
+        id,
+        "unknown_weave",
+        "no .fab7/weaves/research/team.md in /a/long/path or above",
+    );
     pumped(&mut app, |a| a.team.refused.is_some());
     assert_eq!(app.team_open(), Some((root(), "research".to_string())));
     // Said beside Delete, which is at rest again, until the person acts.
     let el = app.render();
     let refused = layer(&el, "refused").expect("the refusal beside its button");
     assert!(layer(refused, "btn Delete").unwrap().action.is_some());
-    assert_eq!(layer(refused, "refusal").unwrap().all_text(), "✗ research is no draft");
+    // A few words by its code, on one line cut where it does not fit.
+    let said = layer(refused, "refusal").unwrap();
+    assert_eq!(said.all_text(), "✗ No such team");
+    assert_eq!(style(said, "text-overflow"), Some("ellipsis"));
     assert!(app.failed.is_none(), "not in the bar too");
     app.dispatch(TeamAct::Earlier);
     assert!(layer(&app.render(), "refusal").is_none());
@@ -796,7 +841,7 @@ fn change_opens_the_same_picker_on_the_team_and_its_panel_saves_what_changed() {
     pumped(&mut app, |a| a.team.refused.is_some());
     let el = app.render();
     let refusal = layer(&el, "refusal").expect("said beside Save");
-    assert_eq!(refusal.all_text(), "✗ team.md:4 bad — mend it");
+    assert_eq!(refusal.all_text(), "✗ team.md:4 bad");
     assert_eq!(app.team.made.len(), 1, "a refusal keeps the panel");
 }
 
@@ -1102,7 +1147,7 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
         .map(str::to_string)
         .collect::<Vec<_>>();
     // Its lead gone, the run waits for the person: Stop ends it.
-    assert_eq!(head, ["btn Change", "btn Coach", "btn Settings", "btn Stop"]);
+    assert_eq!(head, ["btn Change", "btn Coach", "btn Settings", "btn Delete", "btn Stop"]);
     app.dispatch(TeamAct::Coach);
     assert_eq!(act_call(&mut wire), ("weave.coach".into(), Some("delivery".into()), None));
     assert!(matches!(app.active_sheet, Some(ActiveSheet::Coach { .. })));
@@ -1123,6 +1168,8 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
     app.dispatch(TeamAct::SaveProposal("delivery/c-4".into()));
     assert_eq!(act_call(&mut wire), ("weave.accept".into(), Some("delivery/c-4".into()), None));
     app.dispatch(TeamAct::DropProposal("delivery/c-4".into()));
+    assert!(layer(&app.render(), "Sure dialog").is_some(), "Drop asks first");
+    app.dispatch(BarAct::Proceed);
     assert_eq!(
         act_call(&mut wire),
         ("weave.drop_proposal".into(), Some("delivery/c-4".into()), None)
@@ -1276,7 +1323,10 @@ fn a_saved_team_waits_ready_for_its_next_run_and_run_now_starts_one() {
     app.dispatch(TeamAct::Show { project: root(), weave: "plants".into() });
     let el = app.render();
     let head = layer(&el, "team head").unwrap();
-    assert_eq!(layers(head, &["btn "]), ["btn Change", "btn Settings", "btn Run now"]);
+    assert_eq!(
+        layers(head, &["btn "]),
+        ["btn Change", "btn Settings", "btn Delete", "btn Run now"]
+    );
     let standing = texts(head).into_iter().find(|t| t.starts_with('○')).unwrap();
     assert!(standing.starts_with("○ ready · next "), "{standing}");
     // The tree says when it runs next, not that it is ready.

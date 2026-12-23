@@ -219,6 +219,38 @@ pub const WORDS: &[(&str, &str)] = &[
     ("act.follow_up", "Follow up"),
     ("act.eval_view", "Eval view"),
     ("act.cancel", "Cancel"),
+    ("act.delete", "Delete"),
+    ("act.drop", "Drop"),
+    ("act.remove", "Remove"),
+    // Before an act that cannot be undone: the question, and what it does.
+    ("confirm.delete_team", "Delete {team}?"),
+    (
+        "confirm.delete_team_what",
+        "It stops, and its files in {folder} and its work are taken out. This cannot be undone.",
+    ),
+    ("confirm.delete_draft", "Delete the draft {team}?"),
+    ("confirm.delete_draft_what", "Its files in {folder} are taken out. This cannot be undone."),
+    ("confirm.drop_step", "Drop this step?"),
+    ("confirm.drop_step_what", "It is never sent. This cannot be undone."),
+    ("confirm.drop_change", "Drop this change?"),
+    (
+        "confirm.drop_change_what",
+        "The coach's change is let go; the team's files stay as they are. This cannot be undone.",
+    ),
+    ("confirm.delete_message", "Delete this message?"),
+    ("confirm.delete_message_what", "It was not sent, and it is taken out. This cannot be undone."),
+    // Why Weft refused a press, beside its button: short, by the refusal's code.
+    ("refused.unknown_weave", "No such team"),
+    ("refused.not_running", "Not running"),
+    ("refused.running", "Already running"),
+    ("refused.not_making", "Not being made"),
+    ("refused.not_written", "Files not written"),
+    ("refused.testing", "A test round runs"),
+    ("refused.draft", "Still a draft"),
+    ("refused.weave_unreadable", "team.md unreadable"),
+    ("refused.gone", "Gone"),
+    ("refused.unreached", "No connection"),
+    ("refused.other", "Weft said no"),
     ("act.send", "Send"),
     ("act.start", "Start"),
     ("act.close", "Close"),
@@ -1131,6 +1163,13 @@ pub fn word(key: &str) -> &str {
     WORDS.iter().find(|(k, _)| *k == key).map_or(key, |(_, w)| w)
 }
 
+/// Why Weft refused a press, by the refusal's code: a few words that sit
+/// beside its button. A code with no word of its own says only that.
+pub fn refused(code: &str) -> &'static str {
+    let key = format!("refused.{code}");
+    WORDS.iter().find(|(k, _)| *k == key).map_or_else(|| word("refused.other"), |(_, w)| w)
+}
+
 /// A sentence with its `{harness}` filled.
 pub fn say(key: &str, harness: &str) -> String {
     fill(key, &[("harness", harness)])
@@ -1166,6 +1205,13 @@ pub fn json() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_is_said_in_a_few_words_by_its_code() {
+        assert_eq!(refused("unknown_weave"), "No such team");
+        assert_eq!(refused("not_running"), "Not running");
+        assert_eq!(refused("a_code_of_tomorrow"), word("refused.other"));
+    }
 
     #[test]
     fn every_key_is_held_once() {

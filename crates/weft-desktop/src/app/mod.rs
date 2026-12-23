@@ -196,9 +196,13 @@ pub enum BottomBarState {
         device_name: String,
         login: Option<String>,
     },
-    RemoveDeviceConfirm {
-        device_id: String,
-        device_name: String,
+    /// Before an act that cannot be undone: its question, what it does,
+    /// the act's name, and the act, done on the person's word.
+    Sure {
+        question: String,
+        what: String,
+        act: String,
+        yes: Box<crate::action::Action>,
     },
     CloseProjectConfirm {
         project: PathBuf,
@@ -328,6 +332,8 @@ pub struct WeftDesktopApp {
     openers: Vec<(u8, Option<crate::action::Action>)>,
     pub active_sheet: Option<ActiveSheet>,
     pub bottom_bar: BottomBarState,
+    /// The act now done was confirmed by the person.
+    confirmed: bool,
     pub quit_requested: bool,
     /// The state changed since it was last written: the window writes it
     /// off the shared lock.
@@ -420,6 +426,7 @@ impl WeftDesktopApp {
             openers: Vec::new(),
             active_sheet: None,
             bottom_bar: BottomBarState::None,
+            confirmed: false,
             quit_requested: false,
             unsaved: false,
             waiting: HashSet::new(),
@@ -876,6 +883,23 @@ impl WeftDesktopApp {
     }
 
     /// What the machine would not do, said in the bar until the person acts.
+    /// An act that cannot be undone asks first: false once the person said
+    /// yes and it goes on; else its confirmation opens, holding it.
+    pub(crate) fn asks_first(
+        &mut self,
+        question: String,
+        what: String,
+        act: &str,
+        yes: impl Into<crate::action::Action>,
+    ) -> bool {
+        if self.confirmed {
+            return false;
+        }
+        let (act, yes) = (words::word(act).to_string(), Box::new(yes.into()));
+        self.bottom_bar = BottomBarState::Sure { question, what, act, yes };
+        true
+    }
+
     pub(crate) fn fail(&mut self, sentence: impl Into<String>) {
         self.failed = Some(sentence.into());
     }
@@ -1173,7 +1197,7 @@ impl WeftDesktopApp {
                 }
             }
             (Then::Weave { name, verb, pane }, answer) => {
-                self.weave_answered(root, &name, verb, pane, answer)
+                self.weave_answered(root, &name, verb, pane, answer, &a.code)
             }
             // Undo opens on what it read: where the work started is picked.
             (Then::Commits { eval }, Ok(v)) => {
