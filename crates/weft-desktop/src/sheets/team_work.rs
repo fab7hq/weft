@@ -38,8 +38,12 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str, item: &str
         let steps = w.given.iter().enumerate().map(|(i, g)| step(project, i + 1, g)).collect();
         body = body.child(section_label(word("team.steps_label"))).child(row_list(steps));
     }
-    let page = page.child(head.child(facts(project, &w))).child(body);
-    match act(&w, team.standing) {
+    let opening = client.opens_eval(Some(&weft_core::eval_page::unit_of(&w.item)));
+    let page = match opening && w.read.now.is_none() {
+        true => page.child(head.child(opening_fact(&w))).child(body),
+        false => page.child(head.child(facts(project, &w))).child(body),
+    };
+    match act(&w, team.standing, opening) {
         Some(act) => page.child(sheet_foot(Vec::new(), vec![act])),
         None => page,
     }
@@ -47,7 +51,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str, item: &str
 
 /// What the person may do: a held team goes on first; what it made of the
 /// work may be read, until they decided on it.
-fn act(w: &Work, standing: Standing) -> Option<Element> {
+fn act(w: &Work, standing: Standing, opening: bool) -> Option<Element> {
     if standing == Standing::Held && !w.over {
         let act = TeamAct::Resume;
         return Some(button("btn Resume", word("team.resume"), act, Tone::Primary, Size::Sheet));
@@ -59,13 +63,43 @@ fn act(w: &Work, standing: Standing) -> Option<Element> {
         let act = TeamAct::Eval(w.item.clone());
         button("btn Eval", word("act.eval"), act, tone, Size::Sheet)
     };
-    // Eval reads changed files: with none, it has nothing to read.
-    let settled = w.read.now.as_ref().is_some_and(|e| e.found.is_none() || e.seal.is_some())
-        || (w.read.now.is_none() && w.files == Some(0));
+    // While its Eval opens or reads, the running sign, which takes no click.
+    let reading = w.read.now.as_ref().is_some_and(|e| e.found.is_none());
+    if opening || reading {
+        let running = button(
+            "btn Eval",
+            format!("● {}", word("act.eval")),
+            TeamAct::Eval(w.item.clone()),
+            Tone::Plain,
+            Size::Sheet,
+        );
+        return Some(Element { action: None, ..running }.color(palette::TEAL));
+    }
+    // One Eval for each result, and Eval reads changed files: with an Eval
+    // of this result, or no file, it has nothing to do.
+    let settled = w.read.now.is_some() || w.files == Some(0);
     Some(match settled {
         true => Element { action: None, ..eval(Tone::Plain) }.style("opacity", "0.45"),
         false => eval(Tone::Primary),
     })
+}
+
+/// What was done of it, and its Eval opening.
+fn opening_fact(w: &Work) -> Element {
+    let fact = |layer: &str, name: &str, said: String, ink: &'static str| {
+        div()
+            .layer(format!("fact {layer}"))
+            .flex_row()
+            .items_baseline()
+            .gap(8)
+            .font_size(12)
+            .child(span(word(name)).font_mono().font_size(10).font_weight(600).color(palette::DIM))
+            .child(span(said).color(ink))
+    };
+    let done = fact("team.team_label", "team.team_label", w.steps_done(), palette::TEXT);
+    let opens = format!("● {}", word("wait.opening_eval"));
+    let opens = fact("eval.eval", "eval.eval", opens, palette::TEAL);
+    div().layer("work facts").flex_row().gap(28).child(done).child(opens)
 }
 
 /// What was done of it, what its Eval found, and what the person decided.

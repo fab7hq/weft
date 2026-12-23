@@ -68,10 +68,18 @@ impl WeftDesktopApp {
             self.select_front();
         }
         self.keyboard_follows(keyboard);
-        // The way back goes once anything else is opened.
-        if self.pane_back.as_ref().is_some_and(|(.., at)| {
-            self.active_sheet.is_some() || self.front().as_ref() != Some(at)
-        }) {
+        // The way back goes once anything else is opened: an agent of
+        // another team, or none, or a page.
+        let team = |(project, pane): &(PathBuf, u32)| {
+            let views = &self.client(project)?.weaves;
+            Some((project.clone(), crate::team::pane_of(views, *pane)?.0))
+        };
+        let kept = self.pane_back.as_ref().is_some_and(|(.., at)| {
+            let front = self.front();
+            let same_team = || front.as_ref().and_then(team).is_some_and(|t| team(at) == Some(t));
+            self.active_sheet.is_none() && (front.as_ref() == Some(at) || same_team())
+        });
+        if !kept {
             self.pane_back = None;
         }
         self.settle();

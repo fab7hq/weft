@@ -389,11 +389,17 @@ fn restores_window_bounds_and_open_projects_from_durable_state_json() {
 fn renders_header_and_collapsible_tree() {
     let (_tmp, mut app) = sample_app(true);
     app.selection = Some(TreeSelection::Agent { project: weft(), session: "s1".into() });
-    // The list hides only beside an agent: with none in front it is the page.
+    // The list hides only beside an agent or a page: with neither it is the
+    // page.
     app.state.settings.sidebar_open = false;
     let alone = app.render();
     assert!(alone.find_layer("the list's toggle").is_none());
     assert!(alone.find_layer("tree").is_some());
+    app.active_sheet = Some(ActiveSheet::Team { project: weft(), weave: "delivery".into() });
+    let page = app.render();
+    assert!(page.find_layer("the list's toggle").is_some());
+    assert!(page.find_layer("tree").is_none(), "hidden beside a page");
+    app.active_sheet = None;
     app.state.settings.sidebar_open = true;
     app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 2 });
     let root = app.render();
@@ -3248,4 +3254,18 @@ fn the_tree_selects_the_agent_in_front() {
     let at = app.state.panes.groups[0].tabs.iter().position(|t| t.pane == a).unwrap();
     app.dispatch(PaneAct::CloseTab { group: 0, tab: at });
     assert_eq!(app.selection, agent("s-b"));
+}
+
+/// A double click does what one click does, once; the next click after a
+/// moment is a click again.
+#[test]
+fn a_double_click_is_one_click() {
+    let (_tmp, mut app) = sample_app(true);
+    let send = Action::from(PaneAct::SendMessage);
+    assert!(!app.clicked_again(&send), "the first");
+    assert!(app.clicked_again(&send), "the second at once");
+    assert!(!app.clicked_again(&Action::from(WindowAct::ToggleSidebar)), "another button");
+    app.last_click =
+        app.last_click.take().map(|(a, at)| (a, at - std::time::Duration::from_secs(1)));
+    assert!(!app.clicked_again(&Action::from(WindowAct::ToggleSidebar)), "a moment later");
 }

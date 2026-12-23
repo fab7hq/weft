@@ -1489,10 +1489,13 @@ impl GpuiDesktopView {
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        if let Ok(mut guard) = this.shared.lock() {
+                        let again = this.shared.lock().is_ok_and(|mut guard| {
                             guard.app.clicked();
+                            guard.app.clicked_again(&action)
+                        });
+                        if !again {
+                            this.dispatch_action(action.clone(), window, cx);
                         }
-                        this.dispatch_action(action.clone(), window, cx);
                     }),
                 );
             }

@@ -308,6 +308,9 @@ pub struct WeftDesktopApp {
     /// The page an agent was opened from, its name, and the agent: what the
     /// line above that agent's pane goes back to, while it is in front.
     pub pane_back: Option<(ActiveSheet, String, (PathBuf, u32))>,
+    /// The last button clicked, and when: a second click on it at once is
+    /// one click.
+    pub last_click: Option<(crate::action::Action, std::time::Instant)>,
     /// When the shown conversations were last read for what their files added.
     followed_at: Option<std::time::Instant>,
     pub conversations: HashMap<(PathBuf, u32), Vec<Item>>,
@@ -417,6 +420,7 @@ impl WeftDesktopApp {
             past_read: Vec::new(),
             sheet_back: Vec::new(),
             pane_back: None,
+            last_click: None,
             followed_at: None,
             conversations: HashMap::new(),
             conversation_cursors: HashMap::new(),
@@ -1527,6 +1531,16 @@ impl WeftDesktopApp {
         self.active_sheet.is_none() && self.active_tab().is_some()
     }
 
+    /// Whether the list may hide: beside an agent or a page. With neither,
+    /// it is the page; Settings has the window to itself.
+    fn list_hides(&self) -> bool {
+        match &self.active_sheet {
+            Some(ActiveSheet::Settings { .. }) => false,
+            Some(_) => true,
+            None => self.agent_in_front(),
+        }
+    }
+
     /// How wide the panes are together: the window's width, less the list
     /// beside them.
     fn panes_width(&self) -> f32 {
@@ -1751,7 +1765,7 @@ impl WeftDesktopApp {
                 words::word(key)
             }),
             menu_open: self.menu_open,
-            agent: self.agent_in_front(),
+            agent: self.list_hides(),
             settings: matches!(self.active_sheet, Some(ActiveSheet::Settings { .. })),
         });
 
@@ -1809,7 +1823,7 @@ impl WeftDesktopApp {
         };
 
         let settings = matches!(self.active_sheet, Some(ActiveSheet::Settings { .. }));
-        let list = self.state.settings.sidebar_open || !self.agent_in_front();
+        let list = self.state.settings.sidebar_open || !self.list_hides();
         if list && !projects.is_empty() && seal.is_none() && !settings {
             // A sheet over the panes is what is shown, not the tab behind it.
             let front = self.active_tab().filter(|_| self.active_sheet.is_none());

@@ -16,7 +16,7 @@ pub struct HeaderProps {
     /// What the link to Weft on this machine is doing, while it is not up.
     pub link: Option<&'static str>,
     pub menu_open: bool,
-    /// An agent is in front: the list hides only beside one.
+    /// An agent or a page is in front: the list hides only beside one.
     pub agent: bool,
     /// Settings has the window: only the way back is here.
     pub settings: bool,

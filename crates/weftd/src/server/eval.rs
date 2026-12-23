@@ -45,7 +45,14 @@ impl Session {
         let record = self.projects[at].ledger.record();
         let asked = |of: &Of| of.unit == want.unit && of.request == want.request;
         let asked = |e: &&Eval| want.request.is_some() && e.of.as_ref().is_some_and(asked);
-        if let Some(e) = record.evals.iter().find(asked) {
+        // One already open on it is the Eval: RingFrame opens no second.
+        let open = |e: &&Eval| {
+            e.completed_at.is_none()
+                && !e.voided
+                && e.of.as_ref().is_some_and(|o| o.unit == want.unit)
+        };
+        if let Some(e) = record.evals.iter().find(asked).or_else(|| record.evals.iter().find(open))
+        {
             return Answer::Ok(serde_json::json!({"eval": e.id}));
         }
         let settings = match self.settings_for_eval(at) {

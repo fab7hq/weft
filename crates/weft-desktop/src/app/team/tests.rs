@@ -248,6 +248,13 @@ fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
     // Back to the team, from a line above its agent.
     let back = layer(&app.render(), "pane back").expect("a way back").clone();
     assert_eq!(back.all_text(), "‹ delivery");
+    // It stays while any agent of the team is in front: its lead's tab too.
+    app.dispatch(TeamAct::OpenPane { project: root(), pane: 1 });
+    assert!(layer(&app.render(), "tab delivery · lead").is_some());
+    assert_eq!(
+        layer(&app.render(), "pane back").map(Element::all_text).as_deref(),
+        Some("‹ delivery")
+    );
     app.dispatch(back.action.unwrap());
     assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
     assert!(layer(&app.render(), "pane back").is_none(), "gone with the page back");
@@ -1178,12 +1185,26 @@ fn one_piece_of_work_says_who_did_what_and_is_read_and_decided_on_its_own_page()
     );
     app.dispatch(crate::action::BarAct::Cancel);
 
-    // Read: what it found opens it, where the Seal is; it can be read again.
+    // While it reads, the running sign, which takes no second click.
+    let of = json!({"basis": {"unit": "item:ask_3", "revision": "r1", "request": "q"}, "files": 2});
+    let opened = json!({"type": "eval.opened", "id": "evl_9", "time": "2026-12-20T11:01:00.000Z",
+                        "data": of});
+    app.clients[0].work.record = weft_core::work::record(&[opened]);
+    let el = app.render();
+    let running = layer(&el, "btn Eval").unwrap();
+    assert!(
+        running.action.is_none() && running.all_text().starts_with('●'),
+        "{}",
+        running.all_text()
+    );
+
+    // Read: what it found opens it, where the Seal is. One Eval for each
+    // result: Eval is off until its team reworks it.
     judged(&mut app, None);
     let el = app.render();
     let page = layer(&el, "sheet TeamWork").unwrap();
     assert_eq!(layers(page, &["btn "]), ["btn Close", "btn Eval"]);
-    assert!(layer(page, "btn Eval").unwrap().action.is_some());
+    assert!(layer(page, "btn Eval").unwrap().action.is_none(), "read once");
     let found = layer(page, "fact eval.eval").unwrap();
     assert!(texts(found).contains(&"1 found ›".to_string()), "{:?}", texts(found));
     app.dispatch(found.action.clone().unwrap());

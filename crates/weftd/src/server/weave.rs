@@ -596,7 +596,9 @@ impl Session {
         };
         let item = after.as_ref().and_then(|id| running.items.iter().find(|i| i.id == *id));
         let native = a.execution.native;
-        let live = item.filter(|_| !native).and_then(|i| self.live_pane(at, i, agent));
+        let each =
+            running.folder.team.steps().iter().any(|s| s.agent == agent && s.for_each.is_some());
+        let live = item.filter(|_| !native).and_then(|i| self.live_pane(at, (i, each), agent));
         let resumed = match live {
             None if !native => closed_session(&running.closed_idle, item, agent).cloned(),
             _ => None,
@@ -903,9 +905,14 @@ impl Session {
     }
 
     /// The item's pane of this agent, while its agent runs.
-    fn live_pane(&self, at: usize, item: &Item, agent: &str) -> Option<u32> {
-        let pane = item.steps.iter().rev().find(|s| s.agent == agent)?.pane;
-        self.projects[at].seat(pane)?.running.then_some(pane)
+    /// A copy of a step the team runs once for each of many, while the one
+    /// before is still at work, goes beside it: none.
+    fn live_pane(&self, at: usize, (item, each): (&Item, bool), agent: &str) -> Option<u32> {
+        let last = item.steps.iter().rev().find(|s| s.agent == agent)?;
+        if each && !ended(last) {
+            return None;
+        }
+        self.projects[at].seat(last.pane)?.running.then_some(last.pane)
     }
 
     /// What is known of a step handed to its agent: `Ok(true)` it arrived;
@@ -7786,6 +7793,36 @@ done
             std::fs::read_to_string(d.root.join(".fab7/weft/weave/demo/mail.jsonl")).unwrap();
         assert!(mail.contains("All done: the tests pass."), "{mail}");
         assert!(!mail.contains("Next I'll run the tests."), "{mail}");
+    }
+
+    /// Copies of a step the team runs once for each of many work side by
+    /// side: one goes into the agent's pane only once its step there ended.
+    #[test]
+    fn a_copy_of_a_for_each_step_goes_beside_the_one_at_work() {
+        let team_md = TEAM_MD.replace(
+            "starts_work: true\n",
+            "starts_work: true\nsteps:\n  - agent: helper\n    for_each: stock\n",
+        );
+        let mut d = Daemon::with_weave(&team_md);
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let ask = |after: Option<&str>, text: &str| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: after.map(str::to_string),
+            text: text.into(),
+            build: None,
+        };
+        let item =
+            d.lead_verb(lead, ask(None, "One.")).unwrap()["item"].as_str().unwrap().to_string();
+        let first = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(first, "One.");
+        d.lead_verb(lead, ask(Some(&item), "Two.")).unwrap();
+        let second = item_in(&d.state(), &item)["steps"][1]["pane"].as_u64().unwrap() as u32;
+        assert_ne!(second, first, "beside the one at work");
+        assert!(d.typed(second, "Two.").contains("Two."));
+        let file = d.dir.path().join(format!("typed-{first}"));
+        assert!(!std::fs::read_to_string(file).unwrap().contains("Two."), "nothing more in it");
     }
 
     #[test]

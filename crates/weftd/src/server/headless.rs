@@ -2364,7 +2364,7 @@ echo "headless ends" >> log
             assert_eq!(b.on_eval("seal", &first), Err("refused".into()), "decided already");
             b.edit();
             let second = b.eval(&unit, "q2").unwrap();
-            assert_eq!(b.eval(&unit, "q3"), Err("refused".into()), "one at a time");
+            assert_eq!(b.eval(&unit, "q3"), Ok(second.clone()), "one at a time: the one open");
             b.line(|l| l["is"] == "reading");
             b.readers_answer();
             let open = b.review()["review"]["completed"].clone();
@@ -2469,6 +2469,8 @@ echo "headless ends" >> log
         b.git();
         let unit = b.asked_and_made();
         let eval = b.eval(&unit, "q1").unwrap();
+        // Asked again while it is open, it is that one: RingFrame opens no second.
+        assert_eq!(b.eval(&unit, "q2").unwrap(), eval, "the one open");
         assert_eq!(b.read("past", "").unwrap()["evals"], json!([]), "it reads still");
         b.readers_answer();
         let listed = b.read("past", "").unwrap()["evals"].clone();

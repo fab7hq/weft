@@ -7,6 +7,9 @@ use super::*;
 use crate::action::{Action, BarAct, Notified, PaneAct, SessionAct, SheetAct, WindowAct};
 use crate::keys::Shortcut;
 
+/// Two clicks on one button closer than this are one.
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(600);
+
 /// What covers what, the front agent lowest: the keyboard stays in the top one.
 const FRONT: u8 = 0;
 const PAGE: u8 = 1;
@@ -221,6 +224,17 @@ impl WeftDesktopApp {
         if let Some(first) = first.into_iter().next() {
             self.go(first);
         }
+    }
+
+    /// Whether a click on `action` repeats the one just made: a double
+    /// click does what one click does, once.
+    pub fn clicked_again(&mut self, action: &crate::action::Action) -> bool {
+        let now = std::time::Instant::now();
+        let again = self.last_click.as_ref().is_some_and(|(last, at)| {
+            last == action && now.saturating_duration_since(*at) < DOUBLE_CLICK
+        });
+        self.last_click = Some((action.clone(), now));
+        again
     }
 
     /// A click: the keyboard leaves the button it was on.
