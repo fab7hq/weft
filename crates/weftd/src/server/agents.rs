@@ -24,6 +24,14 @@ impl Index {
         let running = weft_core::sessions::State::Running;
         self.rows.iter().any(|r| r.harness == harness && r.id == id && r.state == running)
     }
+
+    /// Whether its session `id` of `harness` may go on: its app can resume
+    /// it, or a pane holds it.
+    pub(super) fn goes_on(&self, harness: &str, id: &str) -> bool {
+        self.rows
+            .iter()
+            .any(|r| r.harness == harness && r.id == id && (r.resumable || r.pane.is_some()))
+    }
 }
 
 /// What a project's clients were last told of its agents.
@@ -47,6 +55,8 @@ struct Built {
     turns: u64,
     gone: usize,
     judged: usize,
+    /// The team sessions kept, and the panes running teams hold.
+    teamed: (usize, Vec<u32>),
     ledger: u64,
     firsts: u64,
     /// Each agent, and whether it judges.
@@ -205,6 +215,7 @@ impl Session {
     /// a receipt, a process found gone, a pane, the record, a stream, a
     /// first prompt.
     fn index_now(&mut self, at: usize) {
+        self.note_team_sessions(at);
         let p = &mut self.projects[at];
         for proc in &p.index.live {
             let key = (proc.pid, proc.start.clone());
@@ -216,6 +227,7 @@ impl Session {
             turns: p.turns.moves(),
             gone: p.gone.len(),
             judged: p.judged.len(),
+            teamed: (p.teamed.len(), super::weave::team_panes(p)),
             ledger: p.ledger.moves(),
             firsts: p.first_prompts.moves,
             agents: p.held().collect(),
@@ -261,6 +273,10 @@ impl Session {
         let alive =
             |proc: &weft_core::sessions::Process| !gone.contains(&(proc.pid, proc.start.clone()));
         let mut rows = weft_core::sessions::index(&theirs, &agents, &p.ledger.units(), &alive);
+        // A team's session is its team's: reached from the team, not AGENTS,
+        // once no running team holds its pane.
+        let held = super::weave::team_panes(p);
+        rows.retain(|r| !p.teamed.contains(&r.id) || r.pane.is_some_and(|n| held.contains(&n)));
         weft_core::sessions::first_prompt_titles(&mut rows, &p.first_prompts.titles);
         let built = Some(from(p));
         let index = &mut p.index;
@@ -673,15 +689,22 @@ impl Session {
     }
 
     /// Where a file the pane's conversation pointed at (`unit`) is, or one
-    /// of the team the pane makes or changes.
+    /// of the team the pane makes or changes; with no pane, one of a team's
+    /// files, from its page.
     pub(super) fn file_located(&mut self, at: usize, pane: Option<u32>, unit: &str) -> Answer {
         let root = self.projects[at].root.clone();
-        let team = pane.map(|n| self.making_files(at, n)).unwrap_or_default();
-        let Some((.., files)) = pane.and_then(|n| self.talks(at, n)) else {
-            return Answer::No("no_pane", "there is no such pane here".into());
+        let files = match pane {
+            None => self.team_files(at).into_iter().collect(),
+            Some(n) => {
+                let team = self.making_files(at, n);
+                let Some((.., files)) = self.talks(at, n) else {
+                    return Answer::No("no_pane", "there is no such pane here".into());
+                };
+                let mut files = files.clone();
+                files.extend(team);
+                files
+            }
         };
-        let mut files = files.clone();
-        files.extend(team);
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let base = crate::files::Base { root: &root, home: home.as_deref() };
         match crate::files::located(&base, &files, unit) {

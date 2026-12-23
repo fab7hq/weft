@@ -66,6 +66,18 @@ impl Session {
         };
         let at = self.project_at(root);
         let root = self.projects[at].root.clone();
+        // A draft goes on in the session that made it, while its app can
+        // resume it; else a new one changes it.
+        let made = change.as_deref().and_then(|n| draft_session(&root, n));
+        let resumable = |(h, id): &(String, String)| self.projects[at].index.goes_on(h, id);
+        if let (Some((h, id)), Some(name)) = (made.filter(resumable), &change) {
+            let pane = match self.agent_start(at, &h, Some(id.clone()), &root, (Vec::new(), None)) {
+                Ok(pane) => pane,
+                Err(no) => return no,
+            };
+            self.remake(at, pane, &h, &id);
+            return Answer::Ok(json!({"pane": pane, "change": name}));
+        }
         let Some(h) = self.projects[at].harnesses.find(harness) else {
             return Answer::No("unknown_harness", format!("no harness {harness} here"));
         };
@@ -245,10 +257,13 @@ impl Session {
         self.read_weaves(at);
         let p = &self.projects[at];
         let names: Vec<&String> = p.weave_shown.folders.keys().collect();
-        for m in p.making.iter().filter(|m| m.change.is_none()) {
-            if let Some(name) = m.weave(&names) {
-                mark_draft(&p.root, &name);
+        for m in &p.making {
+            let Some(name) = m.weave(&names) else { continue };
+            if m.change.is_some() && !is_draft(&p.root, &name) {
+                continue;
             }
+            let made = p.seat(m.pane).and_then(|s| Some((s.harness, s.session?)));
+            mark_draft(&p.root, &name, made);
         }
     }
 
@@ -276,7 +291,7 @@ impl Session {
     }
 
     /// What a weave's view shows of the pane making it: which pane, a new
-    /// team or a change, each file new or changed, whether Test and Save may
+    /// team or a change, each file new, changed, gone or the same, whether Test and Save may
     /// go (the folder reads), and whether its test round is at work.
     pub(super) fn making_view(&self, at: usize, name: &str, view: &Value) -> Option<Value> {
         let p = &self.projects[at];
@@ -293,7 +308,7 @@ impl Session {
             match was.get(file.as_str()) {
                 None => _ = files.insert(file.clone(), "new".into()),
                 Some(old) if old != text => _ = files.insert(file.clone(), "changed".into()),
-                Some(_) => {}
+                Some(_) => _ = files.insert(file.clone(), "same".into()),
             }
         }
         for file in was.keys().filter(|f| !now.iter().any(|(n, _)| n == *f)) {
@@ -308,6 +323,41 @@ impl Session {
         let folder = format!(".fab7/weaves/{name}");
         Some(json!({"pane": m.pane, "kind": kind, "files": files, "folder": folder,
                     "ready": ready, "testing": testing}))
+    }
+
+    /// The files of every team here, where they are on the disk.
+    pub(super) fn team_files(&self, at: usize) -> Vec<PathBuf> {
+        let p = &self.projects[at];
+        let names = p.weave_shown.folders.keys();
+        names
+            .flat_map(|name| {
+                let dir = p.root.join(".fab7/weaves").join(name);
+                let files = super::weave_setup::folder_files(&p.root, name);
+                files.into_iter().filter_map(move |(file, _)| dir.join(file).canonicalize().ok())
+            })
+            .collect()
+    }
+
+    /// A pane now holding the session that made a draft makes it again: its
+    /// panel is beside it, measured from the files as they are now.
+    pub(super) fn remake(&mut self, at: usize, pane: u32, harness: &str, session: &str) {
+        let p = &self.projects[at];
+        if p.making.iter().any(|m| m.pane == pane) {
+            return;
+        }
+        let made = (harness.to_string(), session.to_string());
+        let mut names = p.weave_shown.folders.keys();
+        let Some(name) =
+            names.find(|&n| draft_session(&p.root, n).as_ref() == Some(&made)).cloned()
+        else {
+            return;
+        };
+        let files = super::weave_setup::folder_files(&p.root, &name);
+        let before = BTreeMap::from([(name.clone(), files)]);
+        let read = std::time::Instant::now();
+        let making = Making { pane, change: Some(name), before, read, stopped: false };
+        self.projects[at].making.push(making);
+        self.tell_weaves(at);
     }
 
     /// The files of the team pane `pane` makes or changes, where they are on
@@ -332,13 +382,30 @@ fn draft_file(root: &Path, name: &str) -> PathBuf {
     root.join(".fab7/weft/weave").join(name).join("draft")
 }
 
-fn mark_draft(root: &Path, name: &str) {
+/// Mark a weave a draft, with the session making it once it has one: its
+/// harness and id.
+fn mark_draft(root: &Path, name: &str, made: Option<(String, String)>) {
     let file = draft_file(root, name);
-    if !file.exists()
-        && let Some(dir) = file.parent()
-    {
-        let _ = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&file, ""));
+    let text = match made {
+        Some((harness, session)) => json!({"harness": harness, "session": session}).to_string(),
+        None if file.exists() => return,
+        None => String::new(),
+    };
+    if std::fs::read_to_string(&file).ok().as_deref() == Some(text.as_str()) {
+        return;
     }
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&file, text));
+    }
+}
+
+/// The session that made a draft, as its harness and id: none for a team
+/// saved, or a draft no session was known to make.
+pub(super) fn draft_session(root: &Path, name: &str) -> Option<(String, String)> {
+    let text = std::fs::read_to_string(draft_file(root, name)).ok()?;
+    let made: Value = serde_json::from_str(&text).ok()?;
+    let (harness, session) = (made["harness"].as_str()?, made["session"].as_str()?);
+    weft_core::sessions::is_id(session).then(|| (harness.to_string(), session.to_string()))
 }
 
 /// Whether a weave is a draft: it never runs but for a test round.

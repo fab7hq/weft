@@ -648,8 +648,14 @@ impl Session {
         folder: Option<String>,
     ) -> Answer {
         let folder = folder.map_or_else(|| self.projects[at].root.clone(), PathBuf::from);
-        match self.agent_start(at, harness, session, &folder, (Vec::new(), None)) {
-            Ok(pane) => Answer::Ok(json!({"pane": pane})),
+        match self.agent_start(at, harness, session.clone(), &folder, (Vec::new(), None)) {
+            Ok(pane) => {
+                // The session that made a draft makes it again.
+                if let Some(id) = session {
+                    self.remake(at, pane, harness, &id);
+                }
+                Answer::Ok(json!({"pane": pane}))
+            }
             Err(no) => no,
         }
     }

@@ -4750,6 +4750,50 @@ fn spawn_line(ask: &str, file: &Path) -> String {
     format!("Weft step {ask}: read {} and do what it says. It is your whole step.", file.display())
 }
 
+/// Where the sessions the project's teams ran are kept: none of them is an
+/// agent of the person's.
+fn team_sessions_file(root: &Path) -> PathBuf {
+    root.join(".fab7/weft/weave/sessions.json")
+}
+
+/// The panes the project's running teams hold: their leads, coaches and steps.
+pub(super) fn team_panes(p: &super::Project) -> Vec<u32> {
+    let panes = p.weaves.iter().flat_map(|r| {
+        let steps = r.items.iter().flat_map(|i| i.steps.iter().map(|s| s.pane));
+        r.lead.into_iter().chain(r.coach.pane).chain(steps)
+    });
+    panes.collect()
+}
+
+/// The sessions the project's teams ran, as they are kept.
+pub(super) fn team_sessions(root: &Path) -> std::collections::HashSet<String> {
+    let text = std::fs::read_to_string(team_sessions_file(root)).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+impl Session {
+    /// Each session a team's lead, coach or step pane holds now is the
+    /// team's, here and after a restart; whether one was new.
+    pub(super) fn note_team_sessions(&mut self, at: usize) -> bool {
+        let p = &self.projects[at];
+        let held: Vec<String> =
+            team_panes(p).into_iter().filter_map(|pane| p.seat(pane)?.session).collect();
+        let p = &mut self.projects[at];
+        let mut new = false;
+        for session in held {
+            new |= p.teamed.insert(session);
+        }
+        if new {
+            let mut all: Vec<&String> = p.teamed.iter().collect();
+            all.sort();
+            let mut text = serde_json::to_string_pretty(&all).unwrap_or_default();
+            text.push('\n');
+            write_whole(&team_sessions_file(&p.root), text);
+        }
+        new
+    }
+}
+
 fn state_file(root: &Path, name: &str) -> PathBuf {
     root.join(".fab7/weft/weave").join(name).join("state.json")
 }
@@ -5315,7 +5359,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
-    use weft_proto::{Call, Event, Line, Lines, PROTOCOL, WeaveVerb};
+    use weft_proto::{Call, Event, Line, Lines, PROTOCOL, SessionVerb, WeaveVerb};
 
     use super::super::Session;
 
@@ -6754,6 +6798,38 @@ done
         assert!(!d.runs(agent), "its agent");
         let again = d.verb(WeaveVerb::Stop { folder, name: "demo".into() });
         assert_eq!(again, Err("not_running".into()));
+    }
+
+    /// A team's sessions are its own: once its panes close they are no
+    /// agents of the person's, here or after a restart.
+    #[test]
+    fn a_stopped_teams_sessions_stay_out_of_the_persons_agents() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        let verb = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "First.".into(),
+            build: None,
+        };
+        let step = d.lead_verb(lead, verb).unwrap()["step"].as_str().unwrap().to_string();
+        let agent = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
+        d.typed(agent, "First.");
+        let ids = [lead, agent].map(|p| d.session_of(p)["session"].as_str().unwrap().to_string());
+        let opened = d.watcher().opened;
+        let rows = |opened: &serde_json::Value| -> Vec<String> {
+            let rows = opened["agents"]["sessions"].as_array().cloned().unwrap_or_default();
+            rows.iter().filter_map(|s| s["id"].as_str().map(String::from)).collect()
+        };
+        assert!(ids.iter().all(|id| rows(&opened).contains(id)), "shown while held");
+        d.stop_now();
+        let opened = d.watcher().opened;
+        let shown = rows(&opened);
+        assert!(ids.iter().all(|id| !shown.contains(id)), "{shown:?} {ids:?}");
+        let kept = std::fs::read_to_string(d.root.join(".fab7/weft/weave/sessions.json"));
+        let kept = kept.unwrap_or_default();
+        assert!(ids.iter().all(|id| kept.contains(id.as_str())), "kept for a restart: {kept}");
     }
 
     /// Stop keeps the work: the lead gets one wrap-up turn, each working
@@ -11664,6 +11740,79 @@ done
         assert!(d.root.join(".fab7/weaves/demo/team.md").exists(), "others are not touched");
     }
 
+    /// A draft keeps the session that made it: Continue, or resuming that
+    /// session from anywhere, has its panel beside it again, every file
+    /// listed; a session its app cannot resume gives way to a new one. Its
+    /// page lists the team's files, and any of them opens from there.
+    #[test]
+    fn a_draft_goes_on_in_the_session_that_made_it() {
+        let mut d = Daemon::start();
+        let mut w = d.watcher();
+        let pane = make(&mut d, None);
+        d.typed(pane, "/rf:weave");
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        let first = SessionVerb::Prompt { text: "A team that reads what rivals ship.".into() };
+        d.call(Call::Session { pane, verb: first }).unwrap();
+        d.typed(pane, "A team that reads what rivals ship.");
+        write_research(&d.root);
+        let made = d.session_of(pane)["session"].as_str().unwrap().to_string();
+        d.turn(pane, &made);
+        let draft = d.root.join(".fab7/weft/weave/research/draft");
+        until("the draft names its session", || {
+            std::fs::read_to_string(&draft).is_ok_and(|t| t.contains(&made))
+        });
+        let told = w.told_of("research", "its files", |v| v["files"].is_array());
+        let files: Vec<&str> =
+            told["files"].as_array().unwrap().iter().filter_map(|f| f["file"].as_str()).collect();
+        assert_eq!(files, ["team.md", "agents/helper.md"], "its page lists them");
+        assert_eq!(told["folder"], ".fab7/weaves/research");
+        let read = |d: &mut Daemon, unit: &str| {
+            let (what, unit) = ("file".to_string(), unit.to_string());
+            d.call(Call::Read { what, unit, pane: None, before: None, after: None, q: None })
+        };
+        assert!(read(&mut d, ".fab7/weaves/research/team.md").is_ok(), "from the team's page");
+        assert!(read(&mut d, ".fab7/weaves/demo/agents/helper.md").is_ok(), "any team's");
+        std::fs::write(d.root.join("other.md"), "# other\n").unwrap();
+        assert_eq!(read(&mut d, "other.md"), Err("no_file".into()), "and no other file");
+        d.call(Call::CloseAgent { pane }).unwrap();
+        w.told_of("research", "its pane gone", |v| v["making"].is_null());
+
+        // Continue: the same session, its panel back, nothing typed again.
+        let again = make(&mut d, Some("research"));
+        assert_ne!(again, pane);
+        assert_eq!(d.session_of(again)["session"], made.as_str());
+        let told = w.told_of("research", "its panel", |v| v["making"]["pane"] == again);
+        assert_eq!(
+            told["making"]["files"],
+            serde_json::json!({"agents/helper.md": "same", "team.md": "same"})
+        );
+        assert_eq!(d.handed(again), 0, "the skill is not typed again");
+        d.call(Call::CloseAgent { pane: again }).unwrap();
+        w.told_of("research", "its pane gone", |v| v["making"].is_null());
+
+        // Resumed as any session: the same.
+        let resume = Call::StartSession {
+            harness: "claude-code".into(),
+            session: Some(made.clone()),
+            folder: None,
+        };
+        let third = d.call(resume).unwrap()["pane"].as_u64().unwrap() as u32;
+        w.told_of("research", "its panel", |v| v["making"]["pane"] == third);
+        d.call(Call::CloseAgent { pane: third }).unwrap();
+        w.told_of("research", "its pane gone", |v| v["making"].is_null());
+
+        // A session its app no longer has: a new one, typed the skill.
+        std::fs::write(&draft, r#"{"harness":"claude-code","session":"gone-1"}"#).unwrap();
+        let fresh = make(&mut d, Some("research"));
+        assert_eq!(d.typed(fresh, "/rf:weave").trim(), "/rf:weave");
+        w.told_of("research", "its panel", |v| v["making"]["pane"] == fresh);
+        let folder = d.root.display().to_string();
+        let applied = d.verb(WeaveVerb::Apply { folder, pane: fresh }).unwrap();
+        assert_eq!(applied, serde_json::json!({"weave": "research", "applied": true}));
+        assert!(!draft.exists(), "saved: no draft");
+    }
+
     /// Change: the pane opens on a running team; what it changes shows as
     /// changed. Test stops the team for its round; closing the pane unsaved
     /// runs the team again as it was. Save has the running team take a
@@ -11685,7 +11834,11 @@ done
         let mut w = d.watcher();
         std::fs::write(&helper, &two_words).unwrap();
         let told = w.told("the change", |v| v["making"]["files"]["agents/helper.md"] == "changed");
-        assert_eq!(told["making"]["files"], serde_json::json!({"agents/helper.md": "changed"}));
+        assert_eq!(
+            told["making"]["files"],
+            serde_json::json!({"agents/helper.md": "changed", "agents/lead.md": "same",
+                               "team.md": "same"})
+        );
         let tested =
             d.verb(WeaveVerb::Test { folder: folder.clone(), name: "demo".into() }).unwrap();
         let round_lead = tested["lead"].as_u64().unwrap() as u32;

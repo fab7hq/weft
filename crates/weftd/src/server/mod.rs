@@ -137,6 +137,9 @@ struct Project {
     /// The sessions judges ran here, which are no agent of the person's:
     /// `.fab7/weft/judges.json`.
     judged: std::collections::HashSet<String>,
+    /// The sessions its teams ran, which are no agent of the person's either:
+    /// `.fab7/weft/weave/sessions.json`.
+    teamed: std::collections::HashSet<String>,
     /// The Evals the last Weft was judging here, with each role's harness:
     /// seated again when a window opens the project.
     unseated: Vec<(String, judges::Hosts)>,
@@ -1696,6 +1699,7 @@ impl Session {
                 let (harnesses, unread) = self.harness_files_read();
                 let config = crate::routing::read_at(&self.config, &harnesses);
                 let judged = judges::sessions(&root);
+                let teamed = weave::team_sessions(&root);
                 let unseated = judges::benched(&root);
                 self.projects.push(Project {
                     opened: crate::turns::now_millis(),
@@ -1720,6 +1724,7 @@ impl Session {
                     benches: Vec::new(),
                     opening: Default::default(),
                     judged,
+                    teamed,
                     unseated,
                     turns,
                     harnesses,
