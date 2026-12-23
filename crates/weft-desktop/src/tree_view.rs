@@ -452,7 +452,7 @@ fn team_row(
 }
 
 /// A team's row: ● working or testing, ■ waiting for the person (its lead
-/// gone, or held), ◌ stopping, ○ stopped or a draft; then a draft or its
+/// gone, or held), ◌ stopping, □ stopped, ○ a draft; then a draft or its
 /// test round, how many things wait for the person, or how it stands.
 fn render_team_row(
     project: &Path,
@@ -467,7 +467,8 @@ fn render_team_row(
         Standing::Working => ("●", palette::TEAL),
         Standing::WaitsForYou | Standing::Held => ("■", palette::AMBER),
         Standing::Stopping => ("◌", palette::MUTED),
-        Standing::Stopped => ("○", palette::DIM),
+        Standing::Stopped if team.draft => ("○", palette::DIM),
+        Standing::Stopped => shape(Mark::Ended),
     };
     let changing = view["making"]["kind"] == "change";
     let trial = view["trial"] == true;

@@ -154,7 +154,11 @@ fn teams_are_listed_under_agents_and_what_they_need_is_counted_in_the_header() {
     );
     let delivery = texts(layer(&el, "row team delivery").unwrap());
     assert_eq!(delivery, ["■", "delivery", "■ 3"], "its lead gone; a proposal is no need");
-    assert_eq!(texts(layer(&el, "row team research").unwrap()), ["○", "research", "stopped"]);
+    assert_eq!(
+        texts(layer(&el, "row team research").unwrap()),
+        ["□", "research", "stopped"],
+        "a stopped team is ended"
+    );
     // The bell counts them with the agents that need you.
     let count = |app: &WeftDesktopApp| -> usize {
         let el = app.render();
@@ -1195,4 +1199,23 @@ fn the_coach_is_talked_to_on_its_page_as_any_agent_is() {
         matches!(c, Call::Session { pane: 9, verb: weft_proto::SessionVerb::Prompt { text } } if text == "why that one?")
     });
     assert!(sent);
+}
+
+/// An agent of a team whose app asks is one notification, under its team, as
+/// its row counts it: its pane's turn waits for the person.
+#[test]
+fn the_bell_counts_what_a_teams_row_counts() {
+    let mut view = delivery();
+    let asks = json!({"id": "a", "kind": "asks_you", "agent": "builder", "at": 1900});
+    view["cards"].as_array_mut().unwrap().push(asks);
+    let (_tmp, mut app, mut wire) = with_teams(vec![view]);
+    let of_team = |app: &WeftDesktopApp| {
+        app.notices().iter().filter(|n| n.place.starts_with("delivery")).count()
+    };
+    assert_eq!(of_team(&app), 3, "its agent's app not asking yet");
+    wire.event(turn_of(2, "claude", Some(weft_core::turns::Turn::Waiting)));
+    pumped(&mut app, |a| a.clients[0].agent(2).is_some());
+    let el = app.render();
+    let row = texts(layer(&el, "row team delivery").unwrap()).last().unwrap().to_string();
+    assert_eq!(format!("■ {}", of_team(&app)), row);
 }
