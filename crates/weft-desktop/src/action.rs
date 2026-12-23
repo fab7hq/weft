@@ -476,6 +476,8 @@ pub enum TeamAct {
     New(PathBuf),
     /// The team open, changed: the agent that changes it, picked.
     Change,
+    /// The draft open, made on in the session that made it, or a new one.
+    Continue,
     /// The team open's coach: its screen, and a round started.
     Coach,
     /// The coach's screen again, from what opened over it.

@@ -1319,6 +1319,8 @@ pub enum FileState {
     New,
     Changed,
     Gone,
+    /// As it was when the pane opened.
+    Same,
 }
 
 impl FileState {
@@ -1328,6 +1330,7 @@ impl FileState {
             FileState::New => word("team.file_new"),
             FileState::Changed => word("team.file_changed"),
             FileState::Gone => word("team.file_gone"),
+            FileState::Same => "",
         }
     }
 }
@@ -1343,7 +1346,7 @@ pub struct Making {
     pub trial: bool,
     /// A new team no test round runs yet: its lines are a sketch.
     pub sketch: bool,
-    /// Each file that differs from when the pane opened: `team.md` first,
+    /// Each of its files, and how it differs from when the pane opened: `team.md` first,
     /// then the agents in the team's order, the lead first.
     pub files: Vec<(String, FileState)>,
     /// Where those files are, in the project.
@@ -1366,6 +1369,7 @@ impl Making {
                 let state = match state.as_str() {
                     Some("changed") => FileState::Changed,
                     Some("gone") => FileState::Gone,
+                    Some("same") => FileState::Same,
                     _ => FileState::New,
                 };
                 (file.clone(), state)
@@ -2284,5 +2288,12 @@ mod tests {
         let m = Making::of(&[told(new)], 4, 0, 0).unwrap();
         assert!(!m.ready);
         assert_eq!(m.files, [("team.md".to_string(), FileState::New)]);
+
+        // A file as it was is listed too, with no mark, and is not changed.
+        let same = json!({"weave": "game-research", "running": false, "team": null,
+            "making": {"pane": 4, "kind": "change", "files": {"team.md": "same"}}});
+        let m = Making::of(&[told(same)], 4, 0, 0).unwrap();
+        assert_eq!(m.files, [("team.md".to_string(), FileState::Same)]);
+        assert_eq!((m.files[0].1.said(), m.changed("team.md")), ("", false));
     }
 }

@@ -46,6 +46,7 @@ fn file_row(project: &Path, pane: u32, folder: &str, file: &str, state: FileStat
         FileState::New => palette::TEAL,
         FileState::Changed => palette::BLUE_BORDER,
         FileState::Gone => palette::MUTED,
+        FileState::Same => palette::TEXT,
     };
     let row = div().layer(format!("file {file}"));
     let row = if state == FileState::Gone {

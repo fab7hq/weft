@@ -160,6 +160,9 @@ fn form_encoded(value: &str) -> String {
     out
 }
 
+/// The pane number a team's page holds its file under: no agent's.
+pub const SHEET: u32 = u32::MAX;
+
 /// The conversation's width beside a file, until the divider is dragged.
 pub const CONVERSATION_WIDTH: f32 = 420.0;
 /// The narrowest the conversation and the file each get beside the other.

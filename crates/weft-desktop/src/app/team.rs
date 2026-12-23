@@ -11,6 +11,7 @@ use weft_proto::WeaveVerb;
 
 use super::{ActiveSheet, WeftDesktopApp};
 use crate::action::{Focus, TeamAct, TeamSetting};
+use crate::files::SHEET;
 use crate::team::{Making, RowAct, Team};
 use crate::team_edit::Made;
 
@@ -121,6 +122,9 @@ impl WeftDesktopApp {
         match a {
             TeamAct::Show { project, weave } => {
                 self.leave_team_edit();
+                // A team's page opens with no file beside it.
+                let sheet = |v: &crate::files::Viewer| v.project == project && v.pane == SHEET;
+                self.files.viewers.retain(|v| !sheet(v));
                 (self.team.notice, self.team.earlier) = (None, false);
                 self.active_sheet = Some(ActiveSheet::Team { project, weave });
             }
@@ -134,6 +138,14 @@ impl WeftDesktopApp {
                 self.leave_team_edit();
                 self.team.harness = None;
                 self.active_sheet = Some(ActiveSheet::MakeTeam { project, change: Some(weave) });
+            }
+            TeamAct::Continue => {
+                let Some((project, weave)) = self.team_open() else { return };
+                let Some(harness) = self.picked_harness(&project) else { return };
+                self.leave_team_edit();
+                let folder = Self::folder(&project);
+                let verb = WeaveVerb::Make { folder, harness, name: Some(weave.clone()) };
+                self.weave_verb(&project, &weave, verb);
             }
             TeamAct::Stop | TeamAct::Start => {
                 let Some((root, name)) = self.team_open() else { return };

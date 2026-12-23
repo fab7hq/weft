@@ -1,18 +1,21 @@
-//! A team's screen: its head, its rows and its work, what needs the person
-//! under the work it is about; a draft's: its head, Delete and Change, and
-//! its rows alone; its Settings; and the rows the panel beside a making pane draws too.
+//! A team's screen: its head, its rows, its files and its work, what needs
+//! the person under the work it is about; a draft's: its head, Delete and
+//! Continue, its rows and files alone; a file opened from it beside it; its
+//! Settings; and the rows the panel beside a making pane draws too.
 
 use std::path::Path;
 
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
-use crate::action::{Action, Focus, TeamAct, TeamSetting};
+use crate::action::{Action, FileAct, Focus, TeamAct, TeamSetting};
+use crate::files::SHEET;
 use crate::gpui::{Element, Run, div, palette, rich, svg_el, textarea_el};
 use crate::icons::Icon;
 use crate::team::{Line, Row, RowAct, Rows, Standing, Start, Team, Tone, Work};
 use crate::team_lines::{Look, PAGE, PANEL};
 use crate::ui::icon_only;
+use weft_core::files::{FileKind, Ref, kind_named};
 
 /// The team the daemon last said, as its screen shows it.
 pub(super) fn model(props: &SheetProps, project: &Path, weave: &str) -> Option<Team> {
@@ -287,10 +290,13 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     };
     let b = |layer: &str, key: &str, act: TeamAct| btn(layer, word(key), act, false, false);
     // Change changes the team; Coach, there when it has a coach, opens its
-    // coach. A draft never runs: it is deleted or changed.
+    // coach. A draft never runs: it is deleted, or made on with Continue.
     let change = sign("btn Change", "team.change", Icon::Edit, TeamAct::Change);
     let acts = match (team.draft, team.running) {
-        (true, _) => vec![sign("btn Delete", "team.delete", Icon::Bin, TeamAct::Delete), change],
+        (true, _) => vec![
+            sign("btn Delete", "team.delete", Icon::Bin, TeamAct::Delete),
+            btn("btn Continue", word("team.continue"), TeamAct::Continue, true, false),
+        ],
         (false, running) => [change]
             .into_iter()
             .chain(team.coach.as_ref().map(|_| b("btn Coach", "team.coach", TeamAct::Coach)))
@@ -324,12 +330,13 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         }))
         .children(acts);
     let pane = pane.child(head);
-    if team.draft {
-        let team_rows = rows(project, Some(weave), &team.rows, &team.starts, PAGE, false);
-        return pane.child(eyebrow(word("team.team_label"), 16)).child(team_rows);
-    }
     let team_rows = rows(project, Some(weave), &team.rows, &team.starts, PAGE, false);
-    let mut pane = pane.child(eyebrow(word("team.team_label"), 16)).child(team_rows);
+    let pane = pane.child(eyebrow(word("team.team_label"), 16)).child(team_rows);
+    let files = props.client(project).and_then(|c| c.weaves.iter().find(|w| w["weave"] == weave));
+    let mut pane = pane.children(files.map(|view| files_box(project, view)));
+    if team.draft {
+        return with_file(props, project, pane);
+    }
     // WORK, a tree without lines: what is about no work shown first, then
     // each work and, under it, its leaves; the older ones folded away.
     let leaves = |at: Option<usize>| team.needs_you.iter().filter(move |r| r.work == at);
@@ -349,10 +356,79 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     }
     // Opened from the bell: WORK, where its notice is, in view.
     let notice = props.team.notice.as_deref();
-    match team.needs_you.iter().any(|r| Some(r.id.as_str()) == notice) {
+    let pane = match team.needs_you.iter().any(|r| Some(r.id.as_str()) == notice) {
         true => pane.shows(4),
         false => pane,
-    }
+    };
+    with_file(props, project, pane)
+}
+
+/// FILES: each of the team's files, `team.md` first, which opens beside
+/// the page.
+fn files_box(project: &Path, view: &serde_json::Value) -> Element {
+    let folder = view["folder"].as_str().unwrap_or_default();
+    let names = view["files"].as_array().into_iter().flatten().filter_map(|f| f["file"].as_str());
+    let rows: Vec<Element> = names
+        .map(|name| {
+            let path = format!("{folder}/{name}");
+            let kind = kind_named(&path).unwrap_or(FileKind::Other);
+            let file = Ref { path, kind, size: 0, modified: 0 };
+            let open = FileAct::Open { project: project.to_path_buf(), pane: SHEET, file };
+            div()
+                .layer(format!("file {name}"))
+                .on_click(open)
+                .self_stretch()
+                .h(32)
+                .flex_row()
+                .items_center()
+                .gap(10)
+                .pad(0, 12)
+                .font_mono()
+                .font_size(12)
+                .child(line(name.to_string()).flex_1().style("min-width", "0px"))
+                .child(div().shrink_0().color(palette::DIM).text("›"))
+        })
+        .collect();
+    div()
+        .self_stretch()
+        .flex_col()
+        .child(eyebrow(word("team.files_label"), 16))
+        .child(boxed("files", rows))
+}
+
+/// The page with the file opened from it beside it, the divider between.
+fn with_file(props: &SheetProps, project: &Path, page: Element) -> Element {
+    let Some(file) = props.files.of(project, SHEET) else { return page };
+    let width = props.files.width;
+    let viewer = crate::gpui::viewer_el(file.id, props.covered)
+        .layer("file page")
+        .self_stretch()
+        .flex_1()
+        .style("min-width", "0");
+    div()
+        .layer("team with file")
+        .self_stretch()
+        .flex_1()
+        .flex_row()
+        .style("min-height", "0")
+        .child(
+            div()
+                .layer("page beside")
+                .self_stretch()
+                .shrink_0()
+                .flex_col()
+                .style("width", format!("{width:.0}px"))
+                .child(page),
+        )
+        .child(
+            crate::gpui::divider_el(width)
+                .layer("divider")
+                .self_stretch()
+                .shrink_0()
+                .w(5)
+                .bg(palette::LINE),
+        )
+        .child(viewer)
 }
 
 /// A work on two lines: its title and how it stands, its stage and what was

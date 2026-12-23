@@ -87,6 +87,10 @@ pub struct SheetProps<'a> {
     pub foot: Option<Element>,
     /// What was said in the ended session shown.
     pub talk: Option<Element>,
+    /// The file open beside a team's page.
+    pub files: &'a crate::files::Files,
+    /// Something stands over the sheet: a page beside it is hidden.
+    pub covered: bool,
 }
 
 impl SheetProps<'_> {

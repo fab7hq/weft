@@ -1845,6 +1845,8 @@ impl WeftDesktopApp {
                     Some(name) => crate::panes_view::talk_in_front(&panes, name),
                     None => self.past_talk(),
                 },
+                files: &self.files,
+                covered: panes.covered,
             })
         });
         match (seal, sheet) {

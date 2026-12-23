@@ -994,6 +994,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.testing", "testing"),
     ("team.save", "Save"),
     ("team.delete", "Delete"),
+    ("team.continue", "Continue"),
     ("team.draft", "draft"),
     ("team.test_round_label", "TEAM · TEST ROUND"),
     ("team.decided", "decided: {said}"),

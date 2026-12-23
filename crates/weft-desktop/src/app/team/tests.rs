@@ -654,30 +654,44 @@ fn row_act(app: &WeftDesktopApp, row: &str) -> crate::action::Action {
 }
 
 #[test]
-fn a_drafts_page_offers_delete_and_change_and_shows_only_its_strip() {
+fn a_drafts_page_offers_delete_and_continue_its_team_and_its_files() {
     let mut draft = research();
     (draft["draft"], draft["trial"]) = (json!(true), json!(false));
     draft["team"]["on"] = json!([{"every": "1d", "say": "Go."}]);
+    draft["folder"] = json!(".fab7/weaves/research");
+    draft["files"] = json!([{"file": "team.md"}, {"file": "agents/helper.md"}]);
     let (_tmp, mut app, mut wire) = with_teams(vec![delivery(), draft]);
     app.dispatch(TeamAct::Show { project: root(), weave: "research".into() });
     let el = app.render();
     assert_eq!(texts(layer(&el, "row team research").unwrap()), ["○", "research", "draft"]);
     let head = layer(&el, "team head").unwrap();
-    assert_eq!(texts(head), ["research", "Answers", "○ draft"]);
-    assert!(layer(head, "btn Stop").is_none() && layer(head, "btn Start").is_none());
+    assert_eq!(texts(head), ["research", "Answers", "○ draft", "Continue"]);
+    assert!(["btn Stop", "btn Start", "btn Change"].iter().all(|b| layer(head, b).is_none()));
     let page = layer(&el, "team").unwrap();
     assert!(layer(page, "team rows").is_some());
     assert!(["needs you", "offered", "work"].iter().all(|l| layer(page, l).is_none()));
 
-    // Change opens the picker on it, as on any team.
-    app.dispatch(TeamAct::Change);
-    assert!(matches!(
-        &app.active_sheet,
-        Some(ActiveSheet::MakeTeam { change: Some(w), .. }) if w == "research"
-    ));
-    app.dispatch(TeamAct::Cancel);
+    // FILES: each opens beside the page, and leaves with it.
+    let files = layer(page, "files").unwrap();
+    assert_eq!(texts(files), ["team.md", "›", "agents/helper.md", "›"]);
+    let open = layer(files, "file agents/helper.md").unwrap().action.clone().unwrap();
+    let Action::File(FileAct::Open { pane, file, .. }) = &open else { panic!("{open:?}") };
+    assert_eq!((*pane, file.path.as_str()), (SHEET, ".fab7/weaves/research/agents/helper.md"));
+    app.dispatch(open);
+    assert!(layer(&app.render(), "team with file").is_some());
+    app.dispatch(TeamAct::Show { project: root(), weave: "research".into() });
+    assert!(layer(&app.render(), "team with file").is_none());
+
+    // Continue makes it on, in the session that made it or a new one.
+    app.dispatch(TeamAct::Continue);
+    let (id, verb) = weave_call(&mut wire);
+    let WeaveVerb::Make { name, .. } = verb else { panic!("{verb:?}") };
+    assert_eq!(name.as_deref(), Some("research"));
+    wire.answer(id, json!({"pane": 7, "change": "research"}));
+    pumped(&mut app, |a| a.active_sheet.is_none());
 
     // Delete takes it away; once the daemon says so, its page leaves.
+    app.dispatch(TeamAct::Show { project: root(), weave: "research".into() });
     assert_eq!(layer(&app.render(), "btn Delete").unwrap().action, Some(TeamAct::Delete.into()));
     app.dispatch(TeamAct::Delete);
     let (id, verb) = weave_call(&mut wire);
