@@ -360,6 +360,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     let team_rows = rows(project, Some(weave), &team.rows, &team.starts, PAGE, false);
     let pane = pane.child(eyebrow(word("team.team_label"), 16)).child(team_rows);
     let files = props.client(project).and_then(|c| c.weaves.iter().find(|w| w.weave == weave));
+    let files = files.filter(|view| !view.files.is_empty());
     let mut pane = pane.children(files.map(|view| files_box(project, view)));
     if team.draft {
         return with_file(props, project, pane);
