@@ -56,8 +56,8 @@ impl Case {
     /// Whether the button of `act` takes a press.
     fn takes(&self, act: &str) -> bool {
         let layer = match act {
-            "run" => "btn Run now",
-            _ => "btn Delete",
+            "run" => "btn Start",
+            _ => "btn Remove",
         };
         self.layer(layer).is_some_and(|b| b.action.is_some())
     }
@@ -106,7 +106,7 @@ impl Case {
                 _ => WindowAct::ToggleNotices,
             }),
             "press" => match name {
-                "run" => self.app.dispatch(TeamAct::RunNow),
+                "run" => self.app.dispatch(TeamAct::Start),
                 "delete" => self.app.dispatch(TeamAct::Delete),
                 "make" => self.app.dispatch(TeamAct::Make),
                 "proceed" => self.app.dispatch(BarAct::Proceed),

@@ -1,0 +1,1139 @@
+{
+  "reads": {
+    "name": "game-research",
+    "title": "game research",
+    "does": "Looks at what rival games ship each day and proposes features for ours",
+    "standing": "ready",
+    "draft": false,
+    "needs": 0,
+    "next": 1796115600000,
+    "starts": "every day at 09:00",
+    "asks": [],
+    "rows": [
+      [
+        "lead",
+        "Claude Code",
+        "○ ready",
+        0,
+        null,
+        false
+      ],
+      [
+        "scout",
+        "Codex",
+        "○ ready",
+        0,
+        null,
+        false
+      ],
+      [
+        "designer",
+        "Claude Code",
+        "○ ready",
+        0,
+        null,
+        false
+      ],
+      [
+        "critic",
+        "Codex",
+        "○ ready",
+        0,
+        null,
+        false
+      ],
+      [
+        "coach",
+        "Claude Code · effort high",
+        "● coaching",
+        0,
+        9,
+        false
+      ]
+    ],
+    "edges": [
+      [
+        1,
+        2,
+        false
+      ],
+      [
+        2,
+        3,
+        false
+      ]
+    ],
+    "work": [
+      [
+        "t1",
+        "Test round",
+        "● testing",
+        "scout ✓ › designer ● › critic ◌ after designer",
+        "Today 11:41",
+        "Today 11:41",
+        false,
+        false,
+        null,
+        false,
+        true,
+        [
+          [
+            "scout",
+            "Listed 2.",
+            [
+              "Codex · done 11:51"
+            ]
+          ],
+          [
+            "designer",
+            "● Propose.",
+            [
+              "Claude Code · since 11:51"
+            ]
+          ],
+          [
+            "critic",
+            "after designer",
+            [
+              "Codex"
+            ]
+          ]
+        ]
+      ],
+      [
+        "r2",
+        "Round · Nov 30",
+        "□ stopped",
+        "scout ✓ › designer □ stopped",
+        "Today 09:00",
+        "Today 11:31",
+        true,
+        false,
+        null,
+        true,
+        false,
+        [
+          [
+            "scout",
+            "Listed what 6 rivals shipped since yesterday",
+            [
+              "Codex · done 09:14"
+            ]
+          ],
+          [
+            "designer",
+            "Propose features from what scout found",
+            [
+              "Claude Code · stopped 11:31"
+            ]
+          ],
+          [
+            "critic",
+            "Check each proposal against its source",
+            [
+              "Codex · not sent yet"
+            ]
+          ]
+        ]
+      ],
+      [
+        "r1",
+        "Round · Nov 29",
+        "✓ done",
+        "scout ✓ › designer ✓",
+        "Yesterday 09:00",
+        "Yesterday 09:00",
+        true,
+        true,
+        1,
+        false,
+        false,
+        [
+          [
+            "scout",
+            "Listed 4.",
+            [
+              "Codex · done Yesterday 09:09"
+            ]
+          ],
+          [
+            "designer",
+            "One.",
+            [
+              "Claude Code · done Yesterday 10:00"
+            ]
+          ]
+        ]
+      ]
+    ]
+  },
+  "view": {
+    "agents": [
+      {
+        "body": "You are lead.",
+        "does": "",
+        "execution": {
+          "effort": null,
+          "harness": "x",
+          "title": "Claude Code"
+        },
+        "file": "agents/lead.md",
+        "name": "lead",
+        "panes": [],
+        "role": "lead",
+        "state": "idle"
+      },
+      {
+        "body": "You are scout.",
+        "does": "",
+        "execution": {
+          "effort": null,
+          "harness": "x",
+          "title": "Codex"
+        },
+        "file": "agents/scout.md",
+        "name": "scout",
+        "panes": [],
+        "role": null,
+        "state": "idle"
+      },
+      {
+        "body": "You are designer.",
+        "does": "",
+        "execution": {
+          "effort": null,
+          "harness": "x",
+          "title": "Claude Code"
+        },
+        "file": "agents/designer.md",
+        "name": "designer",
+        "panes": [],
+        "role": null,
+        "state": "idle"
+      },
+      {
+        "body": "You are critic.",
+        "does": "",
+        "execution": {
+          "effort": null,
+          "harness": "x",
+          "title": "Codex"
+        },
+        "file": "agents/critic.md",
+        "name": "critic",
+        "panes": [],
+        "role": null,
+        "state": "idle"
+      },
+      {
+        "body": "You are coach.",
+        "does": "",
+        "execution": {
+          "effort": "high",
+          "harness": "x",
+          "title": "Claude Code"
+        },
+        "file": "agents/coach.md",
+        "name": "coach",
+        "panes": [
+          9
+        ],
+        "role": "coach",
+        "state": "working"
+      }
+    ],
+    "cards": [],
+    "coach": {
+      "at": 1795521600000,
+      "changes": [],
+      "due": null,
+      "issues": [],
+      "pane": 9,
+      "reads_from": 0,
+      "round": true
+    },
+    "draft": false,
+    "files": [
+      {
+        "file": "team.md",
+        "hash": "0",
+        "text": ""
+      }
+    ],
+    "folder": ".fab7/weaves/game-research",
+    "friction": [],
+    "held": false,
+    "items": {
+      "r1": {
+        "at": 1795942800000,
+        "files": 1,
+        "ready_at": 1795946400000,
+        "said": "One feature proposed.",
+        "state": "done",
+        "steps": [
+          {
+            "agent": "scout",
+            "cause": null,
+            "failed_at": [],
+            "id": "a1",
+            "pane": null,
+            "reply": "Listed 4.",
+            "reported_at": 1795943340000,
+            "sent_at": 1795942800000,
+            "session": null,
+            "state": "reported",
+            "title": "Look around.",
+            "tried": []
+          },
+          {
+            "agent": "designer",
+            "cause": null,
+            "failed_at": [],
+            "id": "a2",
+            "pane": null,
+            "reply": "One.",
+            "reported_at": 1795946400000,
+            "sent_at": 1795943340000,
+            "session": null,
+            "state": "reported",
+            "title": "Propose.",
+            "tried": []
+          }
+        ],
+        "stopped_at": null,
+        "title": "Round · Nov 29",
+        "trial": false
+      },
+      "r2": {
+        "at": 1796029200000,
+        "ready_at": null,
+        "resumes": true,
+        "said": null,
+        "state": "stopped",
+        "steps": [
+          {
+            "agent": "scout",
+            "cause": null,
+            "failed_at": [],
+            "id": "b1",
+            "pane": null,
+            "reply": "Listed what 6 rivals shipped since yesterday",
+            "reported_at": 1796030040000,
+            "sent_at": 1796029200000,
+            "session": null,
+            "state": "reported",
+            "title": "Look around.",
+            "tried": []
+          },
+          {
+            "agent": "designer",
+            "cause": null,
+            "failed_at": [],
+            "id": "b2",
+            "pane": null,
+            "reply": null,
+            "reported_at": null,
+            "sent_at": 1796032800000,
+            "session": null,
+            "state": "stopped",
+            "title": "Propose features from what scout found",
+            "tried": []
+          }
+        ],
+        "stopped_at": 1796038260000,
+        "title": "Round · Nov 30",
+        "trial": false
+      },
+      "t1": {
+        "at": 1796038860000,
+        "ready_at": null,
+        "said": null,
+        "state": "working",
+        "steps": [
+          {
+            "agent": "scout",
+            "cause": null,
+            "failed_at": [],
+            "id": "c1",
+            "pane": 11,
+            "reply": "Listed 2.",
+            "reported_at": 1796039460000,
+            "sent_at": 1796038860000,
+            "session": null,
+            "state": "reported",
+            "title": "Look around.",
+            "tried": []
+          },
+          {
+            "agent": "designer",
+            "cause": null,
+            "failed_at": [],
+            "id": "c2",
+            "pane": 12,
+            "reply": null,
+            "reported_at": null,
+            "sent_at": 1796039460000,
+            "session": null,
+            "state": "delivered",
+            "title": "Propose.",
+            "tried": []
+          }
+        ],
+        "stopped_at": null,
+        "title": "Look around.",
+        "trial": true
+      }
+    },
+    "lead": {
+      "pane": 1,
+      "received": true,
+      "since": 1796022000000
+    },
+    "making": null,
+    "problems": [],
+    "queued": [
+      {
+        "agent": "critic",
+        "at": 1796032800000,
+        "build": null,
+        "from": null,
+        "id": "game-research/q-1",
+        "item": "r2",
+        "text": "Check each proposal against its source\nEvery one.",
+        "why": "after",
+        "worker": null
+      }
+    ],
+    "rows": {
+      "edges": [
+        {
+          "back": false,
+          "from": 1,
+          "to": 2
+        },
+        {
+          "back": false,
+          "from": 2,
+          "to": 3
+        }
+      ],
+      "lanes": 1,
+      "panes": [],
+      "rows": [
+        {
+          "after": [],
+          "agent": "lead",
+          "app": "Claude Code",
+          "at_work": 0,
+          "back": null,
+          "changed": false,
+          "for_each": null,
+          "items": [],
+          "kind": "lead",
+          "lane": null,
+          "mark": null,
+          "missing": false,
+          "pane": null,
+          "queued": []
+        },
+        {
+          "after": [],
+          "agent": "scout",
+          "app": "Codex",
+          "at_work": 0,
+          "back": null,
+          "changed": false,
+          "for_each": null,
+          "items": [],
+          "kind": "step",
+          "lane": 0,
+          "mark": "idle",
+          "missing": false,
+          "pane": null,
+          "queued": []
+        },
+        {
+          "after": [
+            "scout"
+          ],
+          "agent": "designer",
+          "app": "Claude Code",
+          "at_work": 0,
+          "back": null,
+          "changed": false,
+          "for_each": null,
+          "items": [],
+          "kind": "step",
+          "lane": 0,
+          "mark": "idle",
+          "missing": false,
+          "pane": null,
+          "queued": []
+        },
+        {
+          "after": [
+            "designer"
+          ],
+          "agent": "critic",
+          "app": "Codex",
+          "at_work": 0,
+          "back": null,
+          "changed": false,
+          "for_each": null,
+          "items": [],
+          "kind": "step",
+          "lane": 0,
+          "mark": "idle",
+          "missing": false,
+          "pane": null,
+          "queued": []
+        },
+        {
+          "after": [],
+          "agent": "coach",
+          "app": "Claude Code",
+          "at_work": 0,
+          "back": null,
+          "changed": false,
+          "for_each": null,
+          "items": [],
+          "kind": "coach",
+          "lane": null,
+          "mark": "working",
+          "missing": false,
+          "pane": 9,
+          "queued": []
+        }
+      ]
+    },
+    "running": true,
+    "staged": [],
+    "stopping": false,
+    "team": {
+      "auto_coach": false,
+      "auto_eval": true,
+      "does": "Looks at what rival games ship each day and proposes features for ours",
+      "limits": {
+        "agents_at_once": 3,
+        "silent_after": "10m",
+        "steps_per_item": 4
+      },
+      "name": "game-research",
+      "on": [
+        {
+          "at": "09:00",
+          "next": 1796115600000
+        }
+      ],
+      "steps": [
+        {
+          "after": [],
+          "agent": "scout",
+          "back": null,
+          "for_each": null
+        },
+        {
+          "after": [
+            "scout"
+          ],
+          "agent": "designer",
+          "back": null,
+          "for_each": null
+        },
+        {
+          "after": [
+            "designer"
+          ],
+          "agent": "critic",
+          "back": null,
+          "for_each": null
+        }
+      ],
+      "you_decide": "within_limits"
+    },
+    "test": {
+      "agents": [
+        {
+          "body": "You are lead.",
+          "does": "",
+          "execution": {
+            "effort": null,
+            "harness": "x",
+            "title": "Claude Code"
+          },
+          "file": "agents/lead.md",
+          "name": "lead",
+          "panes": [],
+          "role": "lead",
+          "state": "idle"
+        },
+        {
+          "body": "You are scout.",
+          "does": "",
+          "execution": {
+            "effort": null,
+            "harness": "x",
+            "title": "Codex"
+          },
+          "file": "agents/scout.md",
+          "name": "scout",
+          "panes": [],
+          "role": null,
+          "state": "idle"
+        },
+        {
+          "body": "You are designer.",
+          "does": "",
+          "execution": {
+            "effort": null,
+            "harness": "x",
+            "title": "Claude Code"
+          },
+          "file": "agents/designer.md",
+          "name": "designer",
+          "panes": [
+            12
+          ],
+          "role": null,
+          "state": "working"
+        },
+        {
+          "body": "You are critic.",
+          "does": "",
+          "execution": {
+            "effort": null,
+            "harness": "x",
+            "title": "Codex"
+          },
+          "file": "agents/critic.md",
+          "name": "critic",
+          "panes": [],
+          "role": null,
+          "state": "idle"
+        }
+      ],
+      "cards": [],
+      "coach": null,
+      "draft": false,
+      "files": [],
+      "folder": "",
+      "friction": [],
+      "held": false,
+      "items": {
+        "t1": {
+          "at": 1796038860000,
+          "ready_at": null,
+          "said": null,
+          "state": "working",
+          "steps": [
+            {
+              "agent": "scout",
+              "cause": null,
+              "failed_at": [],
+              "id": "c1",
+              "pane": 11,
+              "reply": "Listed 2.",
+              "reported_at": 1796039460000,
+              "sent_at": 1796038860000,
+              "session": null,
+              "state": "reported",
+              "title": "Look around.",
+              "tried": []
+            },
+            {
+              "agent": "designer",
+              "cause": null,
+              "failed_at": [],
+              "id": "c2",
+              "pane": 12,
+              "reply": null,
+              "reported_at": null,
+              "sent_at": 1796039460000,
+              "session": null,
+              "state": "delivered",
+              "title": "Propose.",
+              "tried": []
+            }
+          ],
+          "stopped_at": null,
+          "title": "Look around.",
+          "trial": true
+        }
+      },
+      "lead": {
+        "pane": 1,
+        "received": true,
+        "since": 1796022000000
+      },
+      "making": null,
+      "problems": [],
+      "queued": [],
+      "rows": {
+        "edges": [
+          {
+            "back": false,
+            "from": 1,
+            "to": 2
+          },
+          {
+            "back": false,
+            "from": 2,
+            "to": 3
+          }
+        ],
+        "lanes": 1,
+        "panes": [],
+        "rows": [
+          {
+            "after": [],
+            "agent": "lead",
+            "app": "Claude Code",
+            "at_work": 0,
+            "back": null,
+            "changed": false,
+            "for_each": null,
+            "items": [],
+            "kind": "lead",
+            "lane": null,
+            "mark": null,
+            "missing": false,
+            "pane": null,
+            "queued": []
+          },
+          {
+            "after": [],
+            "agent": "scout",
+            "app": "Codex",
+            "at_work": 0,
+            "back": null,
+            "changed": false,
+            "for_each": null,
+            "items": [],
+            "kind": "step",
+            "lane": 0,
+            "mark": "reported",
+            "missing": false,
+            "pane": null,
+            "queued": []
+          },
+          {
+            "after": [
+              "scout"
+            ],
+            "agent": "designer",
+            "app": "Claude Code",
+            "at_work": 1,
+            "back": null,
+            "changed": false,
+            "for_each": null,
+            "items": [
+              "t1"
+            ],
+            "kind": "step",
+            "lane": 0,
+            "mark": "working",
+            "missing": false,
+            "pane": 12,
+            "queued": []
+          },
+          {
+            "after": [
+              "designer"
+            ],
+            "agent": "critic",
+            "app": "Codex",
+            "at_work": 0,
+            "back": null,
+            "changed": false,
+            "for_each": null,
+            "items": [],
+            "kind": "step",
+            "lane": 0,
+            "mark": "not_asked",
+            "missing": false,
+            "pane": null,
+            "queued": []
+          }
+        ]
+      },
+      "running": true,
+      "staged": [],
+      "stopping": false,
+      "team": {
+        "auto_coach": false,
+        "auto_eval": true,
+        "does": "Looks at what rival games ship each day and proposes features for ours",
+        "limits": {
+          "agents_at_once": 3,
+          "silent_after": "10m",
+          "steps_per_item": 4
+        },
+        "name": "game-research",
+        "on": [
+          {
+            "at": "09:00",
+            "next": 1796115600000
+          }
+        ],
+        "steps": [
+          {
+            "after": [],
+            "agent": "scout",
+            "back": null,
+            "for_each": null
+          },
+          {
+            "after": [
+              "scout"
+            ],
+            "agent": "designer",
+            "back": null,
+            "for_each": null
+          },
+          {
+            "after": [
+              "designer"
+            ],
+            "agent": "critic",
+            "back": null,
+            "for_each": null
+          }
+        ],
+        "you_decide": "within_limits"
+      },
+      "trial": true,
+      "triggers": [
+        {
+          "last": null,
+          "next": 1796115600000
+        }
+      ],
+      "wakes": [],
+      "weave": "game-research",
+      "work": [
+        {
+          "assigned": [
+            {
+              "after": [],
+              "agent": "scout",
+              "app": "Codex",
+              "cause": null,
+              "done": 1,
+              "failed": 0,
+              "failed_at": [],
+              "of": 1,
+              "pane": 11,
+              "reported_at": 1796039460000,
+              "said": "Listed 2.",
+              "sent_at": 1796038860000,
+              "session": null,
+              "state": "done",
+              "times": 1,
+              "title": "Look around.",
+              "try": 1
+            },
+            {
+              "after": [],
+              "agent": "designer",
+              "app": "Claude Code",
+              "cause": null,
+              "done": 0,
+              "failed": 0,
+              "failed_at": [],
+              "of": 1,
+              "pane": 12,
+              "reported_at": null,
+              "said": null,
+              "sent_at": 1796039460000,
+              "session": null,
+              "state": "working",
+              "times": 1,
+              "title": "Propose.",
+              "try": 1
+            },
+            {
+              "after": [
+                "designer"
+              ],
+              "agent": "critic",
+              "app": "Codex",
+              "state": "waits",
+              "title": null
+            }
+          ],
+          "at_work": 1,
+          "item": "t1",
+          "last": null,
+          "needs": 0,
+          "next": {
+            "after": [
+              "designer"
+            ],
+            "agent": "critic",
+            "why": null
+          },
+          "over": false,
+          "stage": [
+            [
+              {
+                "agent": "scout",
+                "copies": 1,
+                "mark": "done",
+                "try": 1
+              }
+            ],
+            [
+              {
+                "agent": "designer",
+                "copies": 1,
+                "mark": "working",
+                "try": 1
+              }
+            ]
+          ],
+          "state": "testing",
+          "wake": null
+        }
+      ]
+    },
+    "trial": false,
+    "triggers": [
+      {
+        "last": null,
+        "next": 1796115600000
+      }
+    ],
+    "wakes": [],
+    "weave": "game-research",
+    "work": [
+      {
+        "assigned": [
+          {
+            "after": [],
+            "agent": "scout",
+            "app": "Codex",
+            "cause": null,
+            "done": 1,
+            "failed": 0,
+            "failed_at": [],
+            "of": 1,
+            "pane": 11,
+            "reported_at": 1796039460000,
+            "said": "Listed 2.",
+            "sent_at": 1796038860000,
+            "session": null,
+            "state": "done",
+            "times": 1,
+            "title": "Look around.",
+            "try": 1
+          },
+          {
+            "after": [],
+            "agent": "designer",
+            "app": "Claude Code",
+            "cause": null,
+            "done": 0,
+            "failed": 0,
+            "failed_at": [],
+            "of": 1,
+            "pane": 12,
+            "reported_at": null,
+            "said": null,
+            "sent_at": 1796039460000,
+            "session": null,
+            "state": "working",
+            "times": 1,
+            "title": "Propose.",
+            "try": 1
+          },
+          {
+            "after": [
+              "designer"
+            ],
+            "agent": "critic",
+            "app": "Codex",
+            "state": "waits",
+            "title": null
+          }
+        ],
+        "at_work": 1,
+        "item": "t1",
+        "last": null,
+        "needs": 0,
+        "next": {
+          "after": [
+            "designer"
+          ],
+          "agent": "critic",
+          "why": null
+        },
+        "over": false,
+        "stage": [
+          [
+            {
+              "agent": "scout",
+              "copies": 1,
+              "mark": "done",
+              "try": 1
+            }
+          ],
+          [
+            {
+              "agent": "designer",
+              "copies": 1,
+              "mark": "working",
+              "try": 1
+            }
+          ]
+        ],
+        "state": "testing",
+        "wake": null
+      },
+      {
+        "assigned": [
+          {
+            "after": [],
+            "agent": "scout",
+            "app": "Codex",
+            "cause": null,
+            "done": 1,
+            "failed": 0,
+            "failed_at": [],
+            "of": 1,
+            "pane": null,
+            "reported_at": 1796030040000,
+            "said": "Listed what 6 rivals shipped since yesterday",
+            "sent_at": 1796029200000,
+            "session": null,
+            "state": "done",
+            "times": 1,
+            "title": "Look around.",
+            "try": 1
+          },
+          {
+            "after": [],
+            "agent": "designer",
+            "app": "Claude Code",
+            "cause": null,
+            "done": 0,
+            "failed": 0,
+            "failed_at": [],
+            "of": 1,
+            "pane": null,
+            "reported_at": null,
+            "said": null,
+            "sent_at": 1796032800000,
+            "session": null,
+            "state": "stopped",
+            "times": 1,
+            "title": "Propose features from what scout found",
+            "try": 1
+          },
+          {
+            "after": [
+              "designer"
+            ],
+            "agent": "critic",
+            "app": "Codex",
+            "state": "queued",
+            "title": "Check each proposal against its source"
+          }
+        ],
+        "at_work": 0,
+        "item": "r2",
+        "last": null,
+        "needs": 0,
+        "next": null,
+        "over": true,
+        "stage": [
+          [
+            {
+              "agent": "scout",
+              "copies": 1,
+              "mark": "done",
+              "try": 1
+            }
+          ],
+          [
+            {
+              "agent": "designer",
+              "copies": 1,
+              "mark": "stopped",
+              "try": 1
+            }
+          ]
+        ],
+        "state": "stopped",
+        "wake": null
+      },
+      {
+        "assigned": [
+          {
+            "after": [],
+            "agent": "scout",
+            "app": "Codex",
+            "cause": null,
+            "done": 1,
+            "failed": 0,
+            "failed_at": [],
+            "of": 1,
+            "pane": null,
+            "reported_at": 1795943340000,
+            "said": "Listed 4.",
+            "sent_at": 1795942800000,
+            "session": null,
+            "state": "done",
+            "times": 1,
+            "title": "Look around.",
+            "try": 1
+          },
+          {
+            "after": [],
+            "agent": "designer",
+            "app": "Claude Code",
+            "cause": null,
+            "done": 1,
+            "failed": 0,
+            "failed_at": [],
+            "of": 1,
+            "pane": null,
+            "reported_at": 1795946400000,
+            "said": "One.",
+            "sent_at": 1795943340000,
+            "session": null,
+            "state": "done",
+            "times": 1,
+            "title": "Propose.",
+            "try": 1
+          }
+        ],
+        "at_work": 0,
+        "item": "r1",
+        "last": null,
+        "needs": 0,
+        "next": null,
+        "over": true,
+        "stage": [
+          [
+            {
+              "agent": "scout",
+              "copies": 1,
+              "mark": "done",
+              "try": 1
+            }
+          ],
+          [
+            {
+              "agent": "designer",
+              "copies": 1,
+              "mark": "done",
+              "try": 1
+            }
+          ]
+        ],
+        "state": "done",
+        "wake": null
+      }
+    ]
+  }
+}

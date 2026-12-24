@@ -127,6 +127,8 @@ parts! {
         ready_at: Option<i64>,
         /// How many files it changed, once counted.
         files: Option<u64>,
+        /// It is a test round's.
+        trial: bool,
         /// The person stopped it, and may resume it.
         resumes: bool,
         /// When they did.
@@ -443,13 +445,15 @@ impl TeamView {
             + self.cards.iter().filter(|c| !c.read && !elsewhere(c)).count()
     }
 
-    /// Whether anything of it is at work: work open or worked on, an agent
-    /// in a turn, its test round or its coach's round.
+    /// Whether the team itself is at work: work open or worked on, or an
+    /// agent of it in a turn. Its coach and its test round work beside it.
     pub fn at_work(&self) -> bool {
-        self.items.0.iter().any(|(_, i)| i.state.open())
-            || self.making.as_ref().is_some_and(|m| m.testing)
-            || self.coach.as_ref().is_some_and(|c| c.round)
-            || self.agents.iter().any(|a| a.state == Stands::Working)
+        let own = |i: &Item| self.trial || !i.trial;
+        self.items.0.iter().any(|(_, i)| i.state.open() && own(i))
+            || self
+                .agents
+                .iter()
+                .any(|a| a.state == Stands::Working && a.role.as_deref() != Some("coach"))
     }
 }
 

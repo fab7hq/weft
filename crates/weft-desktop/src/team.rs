@@ -214,14 +214,21 @@ pub struct Work {
     /// between those side by side, then what comes next; each part in its
     /// tone.
     pub stage: Vec<(String, Tone)>,
-    /// When it started, as its row says it.
+    /// When it started, as its page says it.
     pub when: String,
+    /// When the person stopped it, or else when it started, as its row says
+    /// it.
+    pub at: String,
     /// Its team is held, and something in it needs the person.
     pub held: bool,
     /// Its team has nothing more to do on it.
     pub over: bool,
     /// It is what its team made of it: an Eval can read it.
     pub done: bool,
+    /// A test round of the team, not its own work.
+    pub test: bool,
+    /// The person stopped it, and may resume it.
+    pub resumes: bool,
     /// What its team said of it at its end: its result, or why it has none.
     pub said: Option<Said>,
     /// When it said so, in milliseconds.
@@ -249,12 +256,12 @@ impl Work {
     }
 
     /// What its row says at its end: what the person decided on its result,
-    /// what its Eval found, and when it started.
+    /// what its Eval found, and its time.
     pub fn ended(&self) -> Vec<(String, Tone)> {
         let read = self.read.now.as_ref();
         let decision = read.and_then(|e| e.decision.clone()).map(|d| (d, Tone::Faint));
         let found = read.and_then(|e| Some((e.found.clone()?, found_tone(e))));
-        let parts = [decision, found, Some((self.when.clone(), Tone::Faint))];
+        let parts = [decision, found, Some((self.at.clone(), Tone::Faint))];
         let mut out: Vec<(String, Tone)> = Vec::new();
         for part in parts.into_iter().flatten() {
             if !out.is_empty() {
@@ -292,7 +299,8 @@ fn first_line(text: Option<&str>) -> Option<String> {
 }
 
 /// Whom a run was given to, in words.
-fn given(g: &team::Given, now: i64, zone: i64) -> Given {
+/// `stopped`: when the person stopped the work it is on, if they did.
+fn given(g: &team::Given, stopped: Option<Option<i64>>, now: i64, zone: i64) -> Given {
     let (said, title) = (first_line(g.said.as_deref()), first_line(g.title.as_deref()));
     let at = |t: i64| weft_core::sessions::when(t, now, zone);
     let failed: Vec<String> = g.failed_at.iter().map(|t| at(*t)).collect();
@@ -324,9 +332,14 @@ fn given(g: &team::Given, now: i64, zone: i64) -> Given {
         }
         GivenState::Stopped => {
             let text = title.unwrap_or_else(|| word("team.stopped").into());
-            (text, Tone::Muted, Some(word("team.stopped").into()))
+            let at = stopped.flatten().map(|t| fill("team.stopped_at", &[("at", &at(t))]));
+            (text, Tone::Plain, Some(at.unwrap_or_else(|| word("team.stopped").into())))
         }
         GivenState::Unknown => (word("session.unknown").into(), Tone::Faint, None),
+        GivenState::Queued if stopped.is_some() => {
+            let text = title.unwrap_or_else(|| word("team.queued").into());
+            (text, Tone::Plain, Some(word("unit.not_sent").into()))
+        }
         GivenState::Queued | GivenState::Waits => {
             let text = match &g.after[..] {
                 [] if g.state == GivenState::Queued => word("team.queued").to_string(),
@@ -578,6 +591,9 @@ impl Team {
             (true, false) => Standing::Working,
         };
         let title_of_item = |item: &str| {
+            if view.items.get(item).is_some_and(|i| i.trial) {
+                return word("team.test_round").to_string();
+            }
             let told = view.items.get(item).and_then(|i| i.title.clone());
             told.or_else(|| title(item)).unwrap_or_else(|| item.to_string())
         };
@@ -765,9 +781,7 @@ impl Team {
                     Some(fill("team.first_run_in", &[("when", &after)]))
                 }
             },
-            _ if !draft && !trial && !team.on.is_empty() => {
-                Some(word("team.or_run_now").to_string())
-            }
+            _ if !draft && !trial && !team.on.is_empty() => Some(word("team.or_start").to_string()),
             _ => None,
         };
         starts.extend(then.map(|said| Start { said, failed: false, watch: None }));
@@ -784,16 +798,24 @@ impl Team {
             .map(|w| {
                 let i = view.items.get(&w.item).unwrap_or(&none);
                 let (status, tone) = work_status(view, w, now, zone);
+                let stopped = (w.state == RunState::Stopped).then_some(i.stopped_at);
+                let when = said_at(i.at.unwrap_or(0), now, zone);
                 Work {
                     item: w.item.clone(),
                     title: title_of_item(&w.item),
                     status,
                     tone,
                     stage: stage_of(view, w),
-                    when: said_at(i.at.unwrap_or(0), now, zone),
+                    at: match stopped.flatten() {
+                        Some(at) => said_at(at, now, zone),
+                        None => when.clone(),
+                    },
+                    when,
                     held: w.state == RunState::Held && w.needs > 0,
                     over: w.over,
                     done: w.state == RunState::Done,
+                    test: i.trial,
+                    resumes: i.resumes,
                     said: i.said.clone().filter(|_| w.over).map(|text| Said {
                         by: ends.clone(),
                         when: said_at(i.ready_at.unwrap_or(0), now, zone),
@@ -802,7 +824,7 @@ impl Team {
                     ready_at: i.ready_at,
                     files: i.files,
                     read: Results::default(),
-                    given: w.assigned.iter().map(|g| given(g, now, zone)).collect(),
+                    given: w.assigned.iter().map(|g| given(g, stopped, now, zone)).collect(),
                 }
             })
             .collect();
@@ -828,11 +850,12 @@ impl Team {
         }
     }
 
-    /// The work that is over and folded away: all but the newest few, and
-    /// any with something in it that needs the person.
+    /// The work that is over and folded away: all but the newest few, any
+    /// that waits for its Resume, and any with something in it that needs the
+    /// person.
     pub fn earlier(&self) -> Vec<usize> {
         const SHOWN: usize = 3;
-        let over = self.work.iter().enumerate().filter(|(_, w)| w.over).skip(SHOWN);
+        let over = self.work.iter().enumerate().filter(|(_, w)| w.over && !w.resumes).skip(SHOWN);
         let asks = |i: usize| self.needs_you.iter().any(|r| r.work == Some(i));
         over.map(|(i, _)| i).filter(|i| !asks(*i)).collect()
     }
@@ -879,11 +902,11 @@ fn at_work_since(view: &TeamView, item: &str, agent: Option<&str>) -> Option<i64
 /// How a work row says its run stands, by `weft_core`'s state for it.
 fn work_status(view: &TeamView, w: &team::Run, now: i64, zone: i64) -> (String, Tone) {
     match w.state {
-        RunState::Trial => (word("team.test_run").to_string(), Tone::Muted),
+        RunState::Trial => (word("state.ended").to_string(), Tone::Muted),
+        RunState::Testing => (format!("● {}", word("team.testing")), Tone::Teal),
         RunState::Done => (format!("✓ {}", word("team.done")), Tone::Teal),
         RunState::NotDone => (format!("□ {}", word("team.not_done")), Tone::Red),
-        // Its team stopped before it was ready: Start goes on with it.
-        RunState::Stopped => (word("team.stopped").to_string(), Tone::Faint),
+        RunState::Stopped => (format!("□ {}", word("team.stopped")), Tone::Muted),
         RunState::Held if w.needs > 0 => {
             let said = match w.needs {
                 1 => word("team.held_need_one").to_string(),
@@ -914,6 +937,7 @@ fn work_status(view: &TeamView, w: &team::Run, now: i64, zone: i64) -> (String, 
 /// A work's stage: its steps in the order sent, then what comes next or what
 /// it waits for on its own. One not done ends with what was last said of it.
 fn stage_of(view: &TeamView, w: &team::Run) -> Vec<(String, Tone)> {
+    let stopped = format!("□ {}", word("team.stopped"));
     let mut out: Vec<(String, Tone)> = Vec::new();
     let next = |out: &mut Vec<(String, Tone)>, sep: &str| {
         if !out.is_empty() {
@@ -930,6 +954,7 @@ fn stage_of(view: &TeamView, w: &team::Run) -> Vec<(String, Tone)> {
                 GivenState::Working => ("●", Tone::Teal),
                 GivenState::Failed => ("■", Tone::Amber),
                 GivenState::Done => ("✓", Tone::Muted),
+                GivenState::Stopped => (stopped.as_str(), Tone::Muted),
                 _ => ("?", Tone::Muted),
             };
             let copies = match e.copies.unwrap_or(1) {
@@ -965,6 +990,18 @@ fn stage_of(view: &TeamView, w: &team::Run) -> Vec<(String, Tone)> {
     out
 }
 
+/// What the coach is at: proposing while its change waits for the person,
+/// coaching while its round runs.
+fn coach_state(view: &TeamView) -> Option<&'static str> {
+    let offers = view.cards.iter().any(|c| c.kind == CardKind::Proposal && !c.read);
+    let round = view.coach.as_ref().is_some_and(|c| c.round);
+    match (offers, round) {
+        (true, _) => Some(word("team.proposing")),
+        (_, true) => Some(word("team.coaching")),
+        _ => None,
+    }
+}
+
 /// The team's coach, and what its screen shows: what went wrong since its
 /// last round, the change it proposed, every change it made.
 fn coach_of(view: &TeamView, title: &dyn Fn(&str) -> String, now: i64, zone: i64) -> Option<Coach> {
@@ -979,11 +1016,7 @@ fn coach_of(view: &TeamView, title: &dyn Fn(&str) -> String, now: i64, zone: i64
         when: said_at(card.at.unwrap_or(0), now, zone),
         testing: card.testing,
     });
-    let state = match (&proposed, c.round) {
-        (Some(_), _) => Some(word("team.proposing").to_string()),
-        (None, true) => Some(word("team.coaching").to_string()),
-        _ => None,
-    };
+    let state = coach_state(view).map(str::to_string);
     let since_day = c.at.map(|at| day(at, now, zone));
     let since = match &since_day {
         Some(day) => fill("team.went_wrong_since", &[("when", &day.to_uppercase())]),
@@ -1157,7 +1190,9 @@ fn rows_of(
         let agent = r.agent.clone();
         let queued = r.queued.first();
         let ready = || Some((format!("○ {}", word("turn.ready")), Tone::Teal));
+        let coach = (kind == Kind::Coach).then(|| coach_state(view)).flatten();
         let state = match (kind, r.mark) {
+            _ if coach.is_some() => coach.map(|said| (format!("● {said}"), Tone::Teal)),
             (_, Some(Mark::Working)) if r.at_work > 1 => {
                 let said = fill("team.n_working", &[("n", &r.at_work.to_string())]);
                 Some((format!("● {said}"), Tone::Teal))
@@ -1587,7 +1622,7 @@ mod tests {
         view["items"]["ask_1"]["state"] = "stopped".into();
         let team = Team::of(&TeamView::read(&told(view)), &titles, NOON, 0);
         let w = team.work.iter().find(|w| w.item == "ask_1").unwrap();
-        assert_eq!((w.status.as_str(), w.tone), ("stopped", Tone::Faint));
+        assert_eq!((w.status.as_str(), w.tone), ("□ stopped", Tone::Muted));
     }
 
     #[test]
@@ -1610,7 +1645,7 @@ mod tests {
         let mut view = delivery();
         view["items"]["ask_2"]["trial"] = true.into();
         let tried = Team::of(&TeamView::read(&told(view)), &titles, NOON, 0);
-        assert_eq!((tried.work[2].status.as_str(), tried.work[2].tone), ("test run", Tone::Muted));
+        assert_eq!((tried.work[2].status.as_str(), tried.work[2].tone), ("ended", Tone::Muted));
     }
 
     const MIN: i64 = 60_000;
@@ -1736,6 +1771,9 @@ mod tests {
         assert_eq!(team.rows.lines[0].app, "Claude Code", "no effort, none said");
         let mut quiet = game_research();
         quiet["cards"] = json!([]);
+        let team = Team::of(&TeamView::read(&quiet), &game_titles, NOON, 0);
+        assert_eq!(team.rows.lines[7].state, Some(("● coaching".into(), Tone::Teal)));
+        quiet["coach"]["round"] = json!(false);
         let team = Team::of(&TeamView::read(&quiet), &game_titles, NOON, 0);
         assert_eq!(team.rows.lines[7].state, Some(("○ ready".into(), Tone::Teal)), "never asked");
         assert_eq!((team.rows.lines[7].kind, team.rows.lines[7].dot), (Kind::Coach, Dot::None));
@@ -2011,7 +2049,7 @@ mod tests {
         let starts: Vec<&str> = team.starts.iter().map(|s| s.said.as_str()).collect();
         assert_eq!(
             starts,
-            ["watches tools/board · next in 2 min", "every 30 min · next in 12 min", "or Run now"]
+            ["watches tools/board · next in 2 min", "every 30 min · next in 12 min", "or Start"]
         );
 
         let mut view = delivery();
@@ -2024,7 +2062,7 @@ mod tests {
         let starts: Vec<&str> = team.starts.iter().map(|s| s.said.as_str()).collect();
         assert_eq!(
             starts,
-            ["every day · next at 11:00", "every 7 days · next in 3 days", "or Run now"]
+            ["every day · next at 11:00", "every 7 days · next in 3 days", "or Start"]
         );
     }
 
@@ -2109,7 +2147,7 @@ mod tests {
                 "Mon–Fri at 15:00 Paris time",
                 "every day at 09:30",
                 "Mon, Wed at 18:00 New York time",
-                "or Run now",
+                "or Start",
             ]
         );
     }
@@ -2322,7 +2360,12 @@ mod tests {
         let edges = t.rows.edges.iter().map(|e| json!([e.from, e.to, e.back]));
         let work = t.work.iter().map(|w| {
             let stage: String = w.stage.iter().map(|(said, _)| said.as_str()).collect();
-            json!([w.item, w.title, w.status, stage, w.when, w.over, w.done, w.files])
+            let given = w.given.iter().map(|g| json!([g.agent, g.text, g.asides]));
+            let given: Vec<Value> = given.collect();
+            json!([
+                w.item, w.title, w.status, stage, w.when, w.at, w.over, w.done, w.files, w.resumes,
+                w.test, given
+            ])
         });
         json!({
             "name": t.name, "title": t.title, "does": t.does, "standing": standing,
@@ -2353,6 +2396,6 @@ mod tests {
             }
             read += 1;
         }
-        assert!(read >= 5, "{read} samples");
+        assert!(read >= 6, "{read} samples");
     }
 }

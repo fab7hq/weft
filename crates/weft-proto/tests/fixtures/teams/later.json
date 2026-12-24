@@ -702,9 +702,35 @@
         "? unknown",
         "builder ● ×2 › reviewer ◌ after builder",
         "",
+        "",
         false,
         false,
-        null
+        null,
+        false,
+        false,
+        [
+          [
+            "builder",
+            "● working",
+            [
+              "Codex · since 11:58"
+            ]
+          ],
+          [
+            "reviewer",
+            "after builder",
+            [
+              "Claude Code"
+            ]
+          ],
+          [
+            "promoter",
+            "after reviewer",
+            [
+              "Grok Build"
+            ]
+          ]
+        ]
       ],
       [
         "i2",
@@ -712,9 +738,35 @@
         "■ asks",
         "builder ✓ › reviewer ✓ › promoter ◌ next",
         "Today 09:00",
+        "Today 09:00",
         false,
         false,
-        null
+        null,
+        false,
+        false,
+        [
+          [
+            "builder",
+            "Added.",
+            [
+              "Codex · done 10:00"
+            ]
+          ],
+          [
+            "reviewer",
+            "Nothing wrong.",
+            [
+              "Claude Code · done 11:00"
+            ]
+          ],
+          [
+            "promoter",
+            "not asked yet",
+            [
+              "Grok Build"
+            ]
+          ]
+        ]
       ],
       [
         "i1",
@@ -722,9 +774,21 @@
         "✓ done",
         "builder ✓",
         "Yesterday 10:00",
+        "Yesterday 10:00",
         true,
         true,
-        3
+        3,
+        false,
+        false,
+        [
+          [
+            "builder",
+            "Fixed.",
+            [
+              "Codex · done Yesterday 10:51"
+            ]
+          ]
+        ]
       ]
     ]
   }

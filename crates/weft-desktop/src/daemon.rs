@@ -1527,6 +1527,7 @@ impl ProjectClient {
         let (said, pane) = match &verb {
             V::Start { .. } => ("start", None),
             V::Stop { .. } => ("stop", None),
+            V::StopTest { .. } => ("stop_test", None),
             V::Make { .. } => ("make", None),
             V::Test { .. } => ("test", None),
             V::Apply { pane, .. } => ("apply", Some(*pane)),

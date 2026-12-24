@@ -363,6 +363,10 @@ impl Element {
         self.style("align-items", "flex-start")
     }
 
+    pub fn items_end(self) -> Self {
+        self.style("align-items", "flex-end")
+    }
+
     pub fn items_baseline(self) -> Self {
         self.style("align-items", "baseline")
     }

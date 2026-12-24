@@ -291,7 +291,10 @@ words! {
 words! {
     /// How a run stands, as its work row says it.
     RunState {
+        /// A test round that ended.
         Trial = "trial",
+        /// A test round at work.
+        Testing = "testing",
         Done = "done",
         NotDone = "not_done",
         Stopped = "stopped",

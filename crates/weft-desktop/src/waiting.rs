@@ -487,31 +487,31 @@ mod waiting_button_tests {
     use super::*;
     use crate::action::{Action, TeamAct};
 
-    fn run_now() -> Element {
-        let mut el = div().layer("btn Run now").text("Run now");
-        el.action = Some(Action::from(TeamAct::RunNow));
+    fn start() -> Element {
+        let mut el = div().layer("btn Start").text("Start");
+        el.action = Some(Action::from(TeamAct::Start));
         el
     }
 
     #[test]
     fn a_button_that_waits_is_unchanged_at_first_then_shows_a_bar_and_a_refusal_beside_it() {
         let now = Instant::now();
-        let at_rest = waiting_button(run_now(), &Waits::No, palette::CANVAS, now);
+        let at_rest = waiting_button(start(), &Waits::No, palette::CANVAS, now);
         assert!(at_rest.action.is_some());
 
-        let just = waiting_button(run_now(), &Waits::Since(now), palette::CANVAS, now);
+        let just = waiting_button(start(), &Waits::Since(now), palette::CANVAS, now);
         assert!(just.action.is_none(), "no second press");
         assert!(just.find_layer("busy bar").is_none(), "unchanged for the first moment");
         assert!(!just.styles.iter().any(|(k, _)| k == "opacity"));
 
         let since = now - BUSY_AFTER;
-        let late = waiting_button(run_now(), &Waits::Since(since), palette::CANVAS, now);
+        let late = waiting_button(start(), &Waits::Since(since), palette::CANVAS, now);
         assert!(late.action.is_none());
         assert!(late.find_layer("busy bar").is_some(), "its bar, once it waits that long");
 
         let refused = Waits::Refused("team.md:4 bad".into());
-        let said = waiting_button(run_now(), &refused, palette::CANVAS, now);
-        assert!(said.find_layer("btn Run now").unwrap().action.is_some(), "at rest again");
+        let said = waiting_button(start(), &refused, palette::CANVAS, now);
+        assert!(said.find_layer("btn Start").unwrap().action.is_some(), "at rest again");
         assert_eq!(said.find_layer("refusal").unwrap().all_text(), "✗ team.md:4 bad");
     }
 }

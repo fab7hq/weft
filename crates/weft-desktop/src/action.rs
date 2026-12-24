@@ -539,18 +539,22 @@ pub enum TeamAct {
     SaveProposal(String),
     /// One of the coach's changes, by its commit, undone.
     Undo(String),
+    /// The work the team open is on ends, for its Resume; or only its test
+    /// round.
     Stop,
-    /// A run starts now.
-    RunNow,
+    StopTest,
+    /// A new work starts now.
+    Start,
     /// An act of a NEEDS YOU row, by its id.
     Row {
         act: crate::team::RowAct,
         id: String,
     },
-    /// One piece of the team's work, its own page; Resume on a held team;
-    /// and an Eval of that work, asked.
+    /// One piece of the team's work, its own page; Resume on a held team, or
+    /// on one stopped work; and an Eval of that work, asked.
     Work(String),
     Resume,
+    ResumeWork(String),
     Eval(String),
     /// The older work, folded out or in.
     Earlier,

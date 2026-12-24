@@ -1980,6 +1980,7 @@ fn style(d: Div, k: &str, v: &str) -> std::result::Result<Div, Div> {
         "align-items" => match v {
             "center" => d.items_center(),
             "flex-start" => d.items_start(),
+            "flex-end" => d.items_end(),
             "baseline" => d.items_baseline(),
             _ => d,
         },

@@ -49,10 +49,14 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str, item: &str
     }
 }
 
-/// What the person may do: a held team goes on first; what it made of the
+/// What the person may do: a stopped work, or a held team, goes on first; what it made of the
 /// work may be read, until they decided on it.
 fn act(w: &Work, standing: Standing, opening: bool) -> Option<Element> {
-    if standing == Standing::Held && !w.over {
+    if w.resumes {
+        let act = TeamAct::ResumeWork(w.item.clone());
+        return Some(button("btn Resume", word("team.resume"), act, Tone::Primary, Size::Sheet));
+    }
+    if standing == Standing::Held && !w.over && !w.test {
         let act = TeamAct::Resume;
         return Some(button("btn Resume", word("team.resume"), act, Tone::Primary, Size::Sheet));
     }

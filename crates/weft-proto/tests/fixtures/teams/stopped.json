@@ -540,22 +540,45 @@
       [
         "i3",
         "Retention job",
-        "stopped",
+        "□ stopped",
         "",
+        "Today 11:00",
         "Today 11:00",
         true,
         false,
-        null
+        null,
+        false,
+        false,
+        []
       ],
       [
         "i2",
         "Missing PROD stop",
-        "stopped",
+        "□ stopped",
         "builder ✓ › reviewer ✓",
+        "Today 09:00",
         "Today 09:00",
         true,
         false,
-        null
+        null,
+        false,
+        false,
+        [
+          [
+            "builder",
+            "Added.",
+            [
+              "Codex · done 10:00"
+            ]
+          ],
+          [
+            "reviewer",
+            "Nothing wrong.",
+            [
+              "Claude Code · done 11:00"
+            ]
+          ]
+        ]
       ],
       [
         "i1",
@@ -563,9 +586,21 @@
         "✓ done",
         "builder ✓",
         "Yesterday 10:00",
+        "Yesterday 10:00",
         true,
         true,
-        3
+        3,
+        false,
+        false,
+        [
+          [
+            "builder",
+            "Fixed.",
+            [
+              "Codex · done Yesterday 10:51"
+            ]
+          ]
+        ]
       ]
     ]
   }

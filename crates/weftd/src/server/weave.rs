@@ -2667,6 +2667,13 @@ impl Session {
             }
             return self.test_proposal(at, weave, i);
         }
+        // What else the coach wrote is not what the person said yes to: refused
+        // before anything is done.
+        if act == "weave.accept"
+            && let Some(no) = self.coach_changes(at, &name)
+        {
+            return no;
+        }
         // A tested change ends its test round.
         if self.tests(at, weave, i) {
             self.stop_round(at, &name);
@@ -2676,10 +2683,6 @@ impl Session {
             weave = w;
         }
         if act == "weave.accept" {
-            // What else the coach wrote is not what the person said yes to.
-            if let Some(no) = self.coach_changes(at, &name) {
-                return no;
-            }
             let card = &self.projects[at].teams.on[weave].cards[i];
             let diff = card["diff"].as_str().unwrap_or_default().to_string();
             let line = card["line"].as_str().unwrap_or_default().to_string();
@@ -11982,9 +11985,12 @@ done
         helper_says(&d, "Reply in one line.\n");
         let card = d.lead_verb(coach, learned("one line")).unwrap()["card"].clone();
         d.call(act("weave.test_proposal", &card, None)).unwrap();
+        // Weft tells the coach its test round began: its turn goes on from it.
+        d.typed(coach, "a test round of demo started");
         let own = d.root.join(".fab7/weaves/demo/agents/coach.md");
         std::fs::write(&own, format!("{COACH_MD}Anything goes.\n")).unwrap();
         assert_eq!(d.call(act("weave.accept", &card, None)), Err("coaching".into()));
+        assert!(!d.round().is_null(), "refused, it leaves the test round running");
         d.signal(d.hook(coach, "coach-1", "turn_ended"));
         d.wait_for("the round ended", |d| d.state()["coach"]["round"] == false);
         d.call(act("weave.accept", &card, None)).unwrap();

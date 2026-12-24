@@ -194,12 +194,12 @@ fn a_teams_view_is_kept_as_the_daemon_tells_it() {
 }
 
 #[test]
-fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
+fn a_teams_page_has_settings_remove_edit_and_stop_its_rows_its_work_and_no_bar() {
     let (_tmp, mut app, _wire) = with_teams(vec![delivery()]);
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
     let el = app.render();
     let head = layer(&el, "team head").unwrap();
-    assert_eq!(layers(head, &["btn "]), ["btn Change", "btn Settings", "btn Delete", "btn Stop"]);
+    assert_eq!(layers(head, &["btn "]), ["btn Settings", "btn Remove", "btn Edit", "btn Stop"]);
     // Its lead gone, it waits for the person: the bell and its rows say so.
     assert!(!texts(head).iter().any(|t| t.starts_with('■')), "{:?}", texts(head));
     assert!(layer(&el, "tree bar").is_none(), "no Ask · Eval · Seal on a team's page");
@@ -231,7 +231,7 @@ fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
         texts(layer(rows, "line builder").unwrap()),
         ["builder", "↗", "Claude Code", "■ 2 asks"]
     );
-    assert_eq!(texts(layer(rows, "starts").unwrap()), ["watches tools/board", "or Run now"]);
+    assert_eq!(texts(layer(rows, "starts").unwrap()), ["watches tools/board", "or Start"]);
 
     // A work says its title and how it stands, not what the lead decided.
     let work = texts(layer(&el, "work").expect("WORK"));
@@ -703,7 +703,7 @@ fn row_act(app: &WeftDesktopApp, row: &str) -> crate::action::Action {
 }
 
 #[test]
-fn a_drafts_page_offers_delete_and_continue_its_team_and_its_files() {
+fn a_drafts_page_offers_remove_and_continue_its_team_and_its_files() {
     let mut draft = research();
     (draft["draft"], draft["trial"]) = (json!(true), json!(false));
     draft["team"]["on"] = json!([{"every": "1d", "say": "Go."}]);
@@ -715,7 +715,7 @@ fn a_drafts_page_offers_delete_and_continue_its_team_and_its_files() {
     assert_eq!(texts(layer(&el, "row team research").unwrap()), ["○", "research", "draft"]);
     let head = layer(&el, "team head").unwrap();
     assert_eq!(texts(head), ["research", "Answers", "○ draft", "Continue"]);
-    assert!(["btn Stop", "btn Start", "btn Change"].iter().all(|b| layer(head, b).is_none()));
+    assert!(["btn Stop", "btn Start", "btn Edit"].iter().all(|b| layer(head, b).is_none()));
     let page = layer(&el, "team").unwrap();
     assert!(layer(page, "team rows").is_some());
     assert!(["needs you", "offered", "work"].iter().all(|l| layer(page, l).is_none()));
@@ -742,10 +742,10 @@ fn a_drafts_page_offers_delete_and_continue_its_team_and_its_files() {
     // Delete asks first, then takes it away; once the daemon says so, its
     // page leaves.
     app.dispatch(TeamAct::Show { project: root(), weave: "research".into() });
-    assert_eq!(layer(&app.render(), "btn Delete").unwrap().action, Some(TeamAct::Delete.into()));
+    assert_eq!(layer(&app.render(), "btn Remove").unwrap().action, Some(TeamAct::Delete.into()));
     app.dispatch(TeamAct::Delete);
     let asked = layer(&app.render(), "Sure dialog").expect("asked first").all_text();
-    assert!(asked.contains("Delete the draft"), "{asked}");
+    assert!(asked.contains("Remove the draft"), "{asked}");
     app.dispatch(BarAct::Proceed);
     let (id, verb) = weave_call(&mut wire);
     assert_eq!(verb, WeaveVerb::Delete { folder: folder(), name: "research".into() });
@@ -774,7 +774,7 @@ fn a_saved_team_is_deleted_only_once_the_person_says_so() {
     let el = app.render();
     let sure = layer(&el, "Sure dialog").expect("asked again");
     assert_eq!(
-        layer(sure, "btn Delete").and_then(|b| b.action.clone()),
+        layer(sure, "btn Remove").and_then(|b| b.action.clone()),
         Some(BarAct::Proceed.into())
     );
     app.dispatch(BarAct::Proceed);
@@ -801,7 +801,7 @@ fn a_draft_refused_its_delete_stays_and_says_why() {
     // Said beside Delete, which is at rest again, until the person acts.
     let el = app.render();
     let refused = layer(&el, "refused").expect("the refusal beside its button");
-    assert!(layer(refused, "btn Delete").unwrap().action.is_some());
+    assert!(layer(refused, "btn Remove").unwrap().action.is_some());
     // A few words by its code, whole.
     let said = layer(refused, "refusal").unwrap();
     assert_eq!(said.all_text(), "✗ No such team");
@@ -817,7 +817,7 @@ fn change_opens_the_same_picker_on_the_team_and_its_panel_saves_what_changed() {
     app.dispatch(TeamAct::Change);
     let el = app.render();
     let shown = texts(layer(&el, "make team").expect("the picker"));
-    assert!(shown.contains(&"Change delivery".to_string()), "{shown:?}");
+    assert!(shown.contains(&"Edit delivery".to_string()), "{shown:?}");
     assert!(shown.contains(&weft_core::words::word("team.pick_agent_change").to_string()));
     let row = layer(&el, "row team delivery").unwrap();
     assert_eq!(style(row, "background"), Some(palette::SELECTED_BG), "the team stays open");
@@ -1324,7 +1324,7 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
         .map(str::to_string)
         .collect::<Vec<_>>();
     // Its lead gone, the run waits for the person: Stop ends it.
-    assert_eq!(head, ["btn Change", "btn Coach", "btn Settings", "btn Delete", "btn Stop"]);
+    assert_eq!(head, ["btn Coach", "btn Settings", "btn Remove", "btn Edit", "btn Stop"]);
     app.dispatch(TeamAct::Coach);
     assert_eq!(act_call(&mut wire), ("weave.coach".into(), Some("delivery".into()), None));
     assert!(matches!(app.places.page(), Some(ActiveSheet::Coach { .. })));
@@ -1505,30 +1505,27 @@ fn plants(next: i64) -> Value {
 }
 
 #[test]
-fn a_saved_team_waits_ready_for_its_next_run_and_run_now_starts_one() {
+fn a_saved_team_waits_ready_for_its_next_run_and_start_makes_one() {
     let next = crate::tree_view::now_millis() + 60 * 60 * 1000;
     let (_tmp, mut app, mut wire) = with_teams(vec![plants(next)]);
     app.dispatch(TeamAct::Show { project: root(), weave: "plants".into() });
     let el = app.render();
     let head = layer(&el, "team head").unwrap();
-    assert_eq!(
-        layers(head, &["btn "]),
-        ["btn Change", "btn Settings", "btn Delete", "btn Run now"]
-    );
+    assert_eq!(layers(head, &["btn "]), ["btn Settings", "btn Remove", "btn Edit", "btn Start"]);
     let standing = texts(head).into_iter().find(|t| t.starts_with('○')).unwrap();
     assert!(standing.starts_with("○ ready · next "), "{standing}");
     // The tree says when it runs next, not that it is ready.
     let row = texts(layer(&el, "row team plants").unwrap());
     let zone = app.store.clients[0].zone;
     assert_eq!(row.last().unwrap(), &crate::tree_view::clock(next, zone));
-    assert_eq!(texts(layer(&el, "starts").unwrap()), ["every day at 07:00", "or Run now"]);
+    assert_eq!(texts(layer(&el, "starts").unwrap()), ["every day at 07:00", "or Start"]);
 
-    app.dispatch(TeamAct::RunNow);
+    app.dispatch(TeamAct::Start);
     let (_, verb) = weave_call(&mut wire);
     assert_eq!(verb, WeaveVerb::Run { folder: folder(), name: "plants".into() });
     // It waits for Weft: no second press, and nothing changes yet.
     let el = app.render();
-    let run = layer(&el, "btn Run now").unwrap();
+    let run = layer(&el, "btn Start").unwrap();
     assert!(run.action.is_none(), "one press");
     assert!(layer(run, "busy bar").is_none(), "nothing flickers at first");
 }
@@ -1545,7 +1542,7 @@ fn a_draft_says_when_its_first_run_comes_once_it_is_saved() {
         ["every day at 07:00", "first run at 07:00 once saved"]
     );
     let head = layer(&el, "team head").unwrap();
-    assert_eq!(layers(head, &["btn "]), ["btn Delete", "btn Continue"]);
+    assert_eq!(layers(head, &["btn "]), ["btn Remove", "btn Continue"]);
 }
 
 /// `btn` on the page in front: whether it can be pressed.
@@ -1560,15 +1557,15 @@ fn an_act_on_one_team_leaves_the_same_act_on_another_free() {
     let (_tmp, mut app, mut wire) = with_teams(vec![research(), other]);
     let show = |weave: &str| TeamAct::Show { project: root(), weave: weave.into() };
     app.dispatch(show("research"));
-    app.dispatch(TeamAct::RunNow);
+    app.dispatch(TeamAct::Start);
     app.dispatch(TeamAct::Delete);
     app.dispatch(BarAct::Proceed);
     let (run, _) = weave_call(&mut wire);
-    assert!(!presses(&app, "btn Run now") && !presses(&app, "btn Delete"), "its own wait");
+    assert!(!presses(&app, "btn Start") && !presses(&app, "btn Remove"), "its own wait");
 
     app.dispatch(show("garden"));
-    assert!(presses(&app, "btn Run now") && presses(&app, "btn Delete"), "another team's do not");
-    app.dispatch(TeamAct::RunNow);
+    assert!(presses(&app, "btn Start") && presses(&app, "btn Remove"), "another team's do not");
+    app.dispatch(TeamAct::Start);
     let (_, verb) = weave_call(&mut wire);
     let (_, verb) = match verb {
         WeaveVerb::Delete { .. } => weave_call(&mut wire),
@@ -1584,7 +1581,7 @@ fn an_act_on_one_team_leaves_the_same_act_on_another_free() {
     assert!(layer(&app.render(), "refusal").is_none());
 }
 
-/// The connection drops while Run now works: the app sends nothing twice. It
+/// The connection drops while Start works: the app sends nothing twice. It
 /// asks what became of it once Weft is there again, and says when that is not
 /// known.
 #[test]
@@ -1595,27 +1592,27 @@ fn an_act_the_connection_dropped_under_is_asked_after_and_never_sent_again() {
     let drop_and_return = |app: &mut WeftDesktopApp, wire: Wire| {
         wire.hang_up();
         pumped(app, |a| !a.store.clients[0].is_connected());
-        assert!(!presses(app, "btn Run now"), "it waits on");
+        assert!(!presses(app, "btn Start"), "it waits on");
         let mut back = ProjectClient::disconnected(root(), "p");
         let wire = Wire::on(&mut back);
         back.weaves = std::mem::take(&mut app.store.clients[0].weaves);
         app.integrate_connected_client(back);
         wire
     };
-    app.dispatch(TeamAct::RunNow);
+    app.dispatch(TeamAct::Start);
     let sent = wire.act_id();
-    app.dispatch(TeamAct::RunNow);
+    app.dispatch(TeamAct::Start);
     let mut wire = drop_and_return(&mut app, wire);
     let asked: Vec<_> =
         wire.calls().into_iter().filter(|(_, c)| c.changes() || became(c)).collect();
     let [(id, Call::Became { act })] = &asked[..] else { panic!("{asked:?}") };
     assert_eq!(act, &sent, "asked after, and nothing sent again");
-    assert!(!presses(&app, "btn Run now"));
+    assert!(!presses(&app, "btn Start"));
     wire.answer(*id, json!({"weave": "research", "run": true}));
     pumped(&mut app, |a| a.acts.is_empty());
-    assert!(presses(&app, "btn Run now"), "done: at rest");
+    assert!(presses(&app, "btn Start"), "done: at rest");
 
-    app.dispatch(TeamAct::RunNow);
+    app.dispatch(TeamAct::Start);
     let mut wire = drop_and_return(&mut app, wire);
     let id = wire.calls().into_iter().find(|(_, c)| became(c)).expect("asked after").0;
     wire.refuse_as(id, "unknown_act_id", "this Weft knows no act");
@@ -1625,11 +1622,11 @@ fn an_act_the_connection_dropped_under_is_asked_after_and_never_sent_again() {
         texts(layer(&el, "not known").expect("said over the page")),
         [
             "?",
-            "Run now · not known if it was done",
+            "Start · not known if it was done",
             "The connection dropped before Weft answered. Check before you press it again."
         ]
     );
-    assert!(presses(&app, "btn Run now"), "the person may");
+    assert!(presses(&app, "btn Start"), "the person may");
     app.dispatch(crate::action::SheetAct::NotKnownSeen);
     assert!(layer(&app.render(), "not known").is_none());
 }
@@ -1689,4 +1686,62 @@ fn a_team_deleted_elsewhere_is_said_on_its_page_and_passed_by_back() {
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
     let page = texts(layer(&app.render(), "team").expect("its page"));
     assert_eq!(page, ["delivery", "removed", "weft"]);
+}
+
+/// The sample team at rest: a round of it stopped, and its test round and its
+/// coach at work beside it.
+fn resting() -> Value {
+    let sample = include_str!("../../../../weft-proto/tests/fixtures/teams/resting.json");
+    serde_json::from_str::<Value>(sample).unwrap()["view"].clone()
+}
+
+#[test]
+fn a_stopped_work_resumes_from_its_row_and_its_page_while_the_team_can_start_another() {
+    let (_tmp, mut app, mut wire) = with_teams(vec![resting()]);
+    let weave = "game-research";
+    app.dispatch(TeamAct::Show { project: root(), weave: weave.into() });
+    let el = app.render();
+    let head = layer(&el, "team head").unwrap();
+    let head = layers(head, &["btn "]);
+    assert_eq!(head, ["btn Coach", "btn Settings", "btn Remove", "btn Edit", "btn Start"]);
+    let buttons = |work: &str| layers(layer(&el, &format!("work {work}")).unwrap(), &["btn "]);
+    assert_eq!(buttons("Test round"), ["btn Stop test"]);
+    assert_eq!(buttons("Round · Nov 30"), ["btn Resume"]);
+    assert_eq!(buttons("Round · Nov 29"), Vec::<&str>::new());
+
+    app.dispatch(layer(&el, "btn Resume").unwrap().action.clone().unwrap());
+    assert_eq!(act_call(&mut wire), ("weave.resume".into(), Some("r2".into()), None));
+    assert!(!presses(&app, "btn Resume"), "one press");
+    assert!(presses(&app, "btn Start") && presses(&app, "btn Stop test"), "no other's wait");
+
+    app.dispatch(TeamAct::StopTest);
+    let (id, verb) = weave_call(&mut wire);
+    assert_eq!(verb, WeaveVerb::StopTest { folder: folder(), name: weave.into() });
+    wire.refuse_as(id, "not_running", "no test round runs");
+    pumped(&mut app, |a| layer(&a.render(), "refusal").is_some());
+
+    app.dispatch(TeamAct::Work("r2".into()));
+    let el = app.render();
+    let page = layer(&el, "sheet TeamWork").unwrap();
+    assert_eq!(layers(page, &["btn "]).last(), Some(&"btn Resume"));
+    assert!(!presses(&app, "btn Resume"), "the same act: it waits here too");
+
+    // A test round's page has none: its Stop is on its row.
+    app.dispatch(crate::action::SheetAct::Back);
+    app.dispatch(TeamAct::Work("t1".into()));
+    assert!(layer(&app.render(), "btn Resume").is_none());
+}
+
+#[test]
+fn a_work_that_waits_for_its_resume_is_never_folded_away() {
+    let mut view = resting();
+    for n in 0..5 {
+        let old = json!({"item": format!("o{n}"), "state": "done", "over": true});
+        view["work"].as_array_mut().unwrap().insert(0, old);
+    }
+    let (_tmp, app, _wire) = with_teams(vec![view]);
+    let team = app.team_model(&root(), "game-research").unwrap();
+    let folded: Vec<&str> =
+        team.earlier().into_iter().map(|i| team.work[i].item.as_str()).collect();
+    assert_eq!(folded, ["o1", "o0", "r1"]);
 }

@@ -138,11 +138,12 @@ impl WeftDesktopApp {
                 let verb = WeaveVerb::Make { folder, harness, name: Some(weave.clone()) };
                 self.weave_verb(&project, &weave, verb);
             }
-            TeamAct::Stop | TeamAct::RunNow => {
+            TeamAct::Stop | TeamAct::StopTest | TeamAct::Start => {
                 let Some((root, name)) = self.team_open() else { return };
                 let folder = Self::folder(&root);
                 let verb = match a {
                     TeamAct::Stop => WeaveVerb::Stop { folder, name: name.clone() },
+                    TeamAct::StopTest => WeaveVerb::StopTest { folder, name: name.clone() },
                     _ => WeaveVerb::Run { folder, name: name.clone() },
                 };
                 self.weave_verb(&root, &name, verb);
@@ -156,6 +157,10 @@ impl WeftDesktopApp {
             TeamAct::Resume => {
                 let Some((project, weave)) = self.team_open() else { return };
                 self.weave_act(&project, "weave.resume", &weave, None);
+            }
+            TeamAct::ResumeWork(item) => {
+                let Some((project, _)) = self.team_open() else { return };
+                self.weave_act(&project, "weave.resume", &item, None);
             }
             TeamAct::Eval(item) => {
                 let Some((project, _)) = self.team_open() else { return };
@@ -369,7 +374,7 @@ impl WeftDesktopApp {
             // It is gone, and its pages with it, wherever the person is now.
             ("delete", Ok(_)) => self.places.retain(|p| p.team() != Some((root, name))),
             // Said beside the button that waited, while its page is in front.
-            ("run" | "apply" | "delete" | "make", Err(why))
+            ("run" | "stop_test" | "apply" | "delete" | "make", Err(why))
                 if self.shows_button_of(root, name, verb) =>
             {
                 if let Some(a) = act.and_then(|id| self.acts.sent_as(id)) {

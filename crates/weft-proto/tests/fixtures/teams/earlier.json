@@ -307,9 +307,13 @@
         "● working",
         "helper ✓",
         "Today 13:20",
+        "Today 13:20",
         false,
         false,
-        null
+        null,
+        false,
+        false,
+        []
       ]
     ]
   }

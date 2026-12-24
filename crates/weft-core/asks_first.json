@@ -14,7 +14,7 @@
   "delete_draft": {
     "question": "confirm.delete_draft",
     "what": "confirm.delete_draft_what",
-    "yes": "act.delete",
+    "yes": "act.remove",
     "cost": "danger"
   },
   "delete_message": {
@@ -26,7 +26,7 @@
   "delete_team": {
     "question": "confirm.delete_team",
     "what": "confirm.delete_team_what",
-    "yes": "act.delete",
+    "yes": "act.remove",
     "cost": "danger"
   },
   "drop_change": {

@@ -41,8 +41,8 @@ const fn ask(
 
 #[rustfmt::skip]
 pub const ASKS_FIRST: &[AskFirst] = &[
-    ask("delete_team", "confirm.delete_team", "confirm.delete_team_what", "act.delete", Cost::Danger),
-    ask("delete_draft", "confirm.delete_draft", "confirm.delete_draft_what", "act.delete", Cost::Danger),
+    ask("delete_team", "confirm.delete_team", "confirm.delete_team_what", "act.remove", Cost::Danger),
+    ask("delete_draft", "confirm.delete_draft", "confirm.delete_draft_what", "act.remove", Cost::Danger),
     ask("drop_step", "confirm.drop_step", "confirm.drop_step_what", "act.drop", Cost::Danger),
     ask("drop_change", "confirm.drop_change", "confirm.drop_change_what", "act.drop", Cost::Danger),
     ask("delete_message", "confirm.delete_message", "confirm.delete_message_what", "act.delete", Cost::Danger),

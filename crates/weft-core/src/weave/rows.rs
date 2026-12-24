@@ -289,15 +289,16 @@ impl<'a> Runs<'a> {
 /// "state", "over", "at_work", "needs", "stage", "next", "wake", "last",
 /// "assigned"}`.
 ///
-/// `state` is one of `trial`, `done`, `not_done`, `stopped`, `held`,
-/// `needs_you`, `pending` (set for a time, `wake`) or `working`; `over` says
+/// `state` is one of `trial` (a test round that ended), `testing`, `done`,
+/// `not_done`, `stopped`, `held`, `needs_you`, `pending` (set for a time,
+/// `wake`) or `working`; `over` says
 /// nothing more is asked on it; `last` is, on one not done, the last agent
 /// that reported and what it said, `{"agent", "said"}`, its step left out of
 /// the stage; `needs` counts what is unread on it. `stage` is its steps in
 /// the order sent, a list of groups one after the other, each group the steps
 /// sent while one of them was still at work, an agent's copies one entry
-/// `{"agent", "mark", "copies", "try"}`, `mark` one of `working`, `failed`
-/// or `done`. `next` is what comes next on an open run that waits for no time,
+/// `{"agent", "mark", "copies", "try"}`, `mark` one of `working`, `failed`,
+/// `stopped` or `done`. `next` is what comes next on an open run that waits for no time,
 /// `{"agent", "after", "why"}`: its queued step, else the first step
 /// `team.md` lists that it has not asked. `assigned` is who it was given to:
 /// see [`assigned`].
@@ -319,6 +320,7 @@ pub fn work(view: &Value) -> Vec<Value> {
             "stopped" => "stopped",
             _ if held => "held",
             _ if needs > 0 => "needs_you",
+            _ if i["trial"] == true => "testing",
             _ if wake.is_some() => "pending",
             _ => "working",
         };
@@ -395,6 +397,7 @@ fn stage(item: &Value) -> Vec<Value> {
         let mark = match s["state"].as_str() {
             _ if at_work(s) => "working",
             Some("failed") => "failed",
+            Some("stopped") => "stopped",
             _ => "done",
         };
         // Which send of it this is, while it is at work.
@@ -407,8 +410,9 @@ fn stage(item: &Value) -> Vec<Value> {
                     Some(e) => {
                         e["try"] = e["try"].as_u64().unwrap_or(1).max(tried as u64).into();
                         e["copies"] = (e["copies"].as_u64().unwrap_or(1) + 1).into();
-                        let rank =
-                            |m: &Value| ["done", "failed", "working"].iter().position(|k| m == *k);
+                        let rank = |m: &Value| {
+                            ["done", "stopped", "failed", "working"].iter().position(|k| m == *k)
+                        };
                         if rank(&mark.into()) > rank(&e["mark"]) {
                             e["mark"] = mark.into();
                         }
@@ -449,8 +453,9 @@ fn assigned(runs: &Runs, id: &str, item: &Value) -> Vec<Value> {
     let for_each =
         |agent: &str| steps_of().any(|s| s["agent"] == agent && !s["for_each"].is_null());
     let queued = runs.view["queued"].as_array();
-    let queued =
-        |agent: &str| queued.into_iter().flatten().any(|q| q["item"] == id && q["agent"] == agent);
+    let queue =
+        |agent: &str| queued.into_iter().flatten().find(|q| q["item"] == id && q["agent"] == agent);
+    let queued = |agent: &str| queue(agent).is_some();
     let mut out: Vec<Value> = Vec::new();
     for agent in &asked {
         let mine: Vec<&Value> = steps().filter(|s| s["agent"] == *agent).collect();
@@ -482,7 +487,9 @@ fn assigned(runs: &Runs, id: &str, item: &Value) -> Vec<Value> {
     let waiting = declared.filter(|a| on(a) && !asked.contains(a));
     out.extend(waiting.map(|agent| {
         let state = if queued(agent) { "queued" } else { "waits" };
-        json!({"agent": agent, "app": app(agent), "state": state,
+        let words = queue(agent).and_then(|q| q["text"].as_str());
+        let title = words.and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()));
+        json!({"agent": agent, "app": app(agent), "state": state, "title": title,
                "after": runs.after(agent, &id.into())})
     }));
     out

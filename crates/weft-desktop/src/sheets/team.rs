@@ -308,29 +308,30 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         Standing::Stopped => Some(("○", word("team.stopped").to_string(), palette::DIM)),
     };
     let b = |layer: &str, key: &str, act: TeamAct| btn(layer, word(key), act, false, false);
-    // Change changes the team; Coach, there when it has a coach, opens its
-    // coach; Delete, after asking, takes it out. A draft never runs: it is
-    // deleted, or made on with Continue.
-    let change = sign("btn Change", "team.change", Icon::Edit, TeamAct::Change);
-    // Run now while nothing of it is at work; Stop ends the run at work.
+    // Coach, there when it has a coach, opens its coach; Remove, after
+    // asking, takes the team out; Edit changes it. A draft never runs: it is
+    // removed, or made on with Continue.
+    let remove = sign("btn Remove", "act.remove", Icon::Bin, TeamAct::Delete);
+    // Start makes a new work; while one goes on, Stop takes its place.
     let at_work = matches!(
         team.standing,
         Standing::Working | Standing::Held | Standing::Stopping | Standing::WaitsForYou
     );
     let acts = match team.draft {
-        true => vec![
-            sign("btn Delete", "team.delete", Icon::Bin, TeamAct::Delete),
-            btn("btn Continue", word("team.continue"), TeamAct::Continue, true, false),
-        ],
-        false => [change]
-            .into_iter()
-            .chain(team.coach.as_ref().map(|_| b("btn Coach", "team.coach", TeamAct::Coach)))
+        true => {
+            vec![remove, btn("btn Continue", word("team.continue"), TeamAct::Continue, true, false)]
+        }
+        false => team
+            .coach
+            .iter()
+            .map(|_| b("btn Coach", "team.coach", TeamAct::Coach))
             .chain([
                 sign("btn Settings", "team.settings", Icon::Settings, TeamAct::Settings),
-                sign("btn Delete", "team.delete", Icon::Bin, TeamAct::Delete),
+                remove,
+                sign("btn Edit", "team.edit", Icon::Edit, TeamAct::Change),
                 match at_work {
                     true => sign("btn Stop", "team.stop", Icon::Stop, TeamAct::Stop),
-                    false => btn("btn Run now", word("team.run_now"), TeamAct::RunNow, true, false),
+                    false => btn("btn Start", word("act.start"), TeamAct::Start, true, false),
                 },
             ])
             .collect(),
@@ -459,33 +460,43 @@ fn with_file(props: &SheetProps, project: &Path, page: Element) -> Element {
         .child(viewer)
 }
 
-/// A work on two lines: its title and how it stands, its stage and what was
-/// decided on it and when it started. A click opens the work's own screen.
-/// What it needs of the person is under it, with its act.
+/// A work on two lines: its title and its stage; then how it stands over
+/// what was decided on it and its time; last its Resume once stopped, or Stop
+/// on a test round. A click opens the work's own screen. What it needs of the
+/// person is under it, with its act.
 fn work_row(w: &Work) -> Element {
-    let top = div()
-        .self_stretch()
-        .flex_row()
-        .gap(16)
-        .items_center()
-        .child(line(w.title.clone()).flex_1().style("min-width", "0px"))
-        .child(
-            div().shrink_0().font_mono().font_size(12).color(colour(w.tone)).text(w.status.clone()),
-        );
-    let when = toned(&w.ended()).shrink_0().font_mono().font_size(11);
-    let stage =
-        toned(&w.stage).flex_1().style("min-width", "0px").font_mono().style("font-size", "11.5px");
+    let stage = toned(&w.stage).self_stretch().font_mono().style("font-size", "11.5px");
+    let what = div()
+        .flex_1()
+        .style("min-width", "0px")
+        .flex_col()
+        .gap(3)
+        .child(line(w.title.clone()).self_stretch())
+        .child(stage);
+    let status = div().font_mono().font_size(12).color(colour(w.tone)).text(w.status.clone());
+    let when = toned(&w.ended()).font_mono().font_size(11);
+    let stands = div().shrink_0().flex_col().items_end().gap(3).child(status).child(when);
+    let act = match (w.resumes, w.test && !w.over) {
+        (true, _) => {
+            let act = TeamAct::ResumeWork(w.item.clone());
+            Some(btn("btn Resume", word("team.resume"), act, false, false))
+        }
+        (_, true) => Some(sign("btn Stop test", "team.stop", Icon::Stop, TeamAct::StopTest)),
+        _ => None,
+    };
     let open = TeamAct::Work(w.item.clone());
     div()
         .layer(format!("work {}", w.title))
         .on_click(open)
         .self_stretch()
-        .flex_col()
-        .gap(3)
+        .flex_row()
+        .items_center()
+        .gap(14)
         .pad(8, 14)
         .font_size(14)
-        .child(top)
-        .child(div().self_stretch().flex_row().gap(16).items_center().child(stage).child(when))
+        .child(what)
+        .child(stands)
+        .children(act)
 }
 
 /// A row ends with ✕, which puts it away, and Proceed, which does what
