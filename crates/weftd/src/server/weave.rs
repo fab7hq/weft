@@ -8532,10 +8532,15 @@ done
         assert_eq!(d.state()["staged"], serde_json::json!([]));
 
         let dropped = d.lead_verb(lead, ask("Never mind.")).unwrap()["staged"].clone();
-        let items = d.state()["items"].clone();
+        // Its work and their steps: a step's session is recorded when a view is next made, whatever is done.
+        let work = |state: serde_json::Value| -> Vec<(String, usize)> {
+            let steps = |i: &serde_json::Value| i["steps"].as_array().map_or(0, Vec::len);
+            state["items"].as_object().unwrap().iter().map(|(k, i)| (k.clone(), steps(i))).collect()
+        };
+        let before = work(d.state());
         d.call(act("weave.drop", &dropped, None)).unwrap();
         assert_eq!(d.state()["staged"], serde_json::json!([]));
-        assert_eq!(d.state()["items"], items, "a dropped step leaves no work");
+        assert_eq!(work(d.state()), before, "a dropped step leaves no work");
         assert_eq!(d.call(act("weave.send", &dropped, None)), Err("gone".into()));
     }
 

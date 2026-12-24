@@ -1470,7 +1470,11 @@ impl GpuiDesktopView {
                 stateful = stateful.overflow_y_scroll();
             }
             if let Some(at) = el.shows {
-                stateful = stateful.track_scroll(&self.shown_scroll(&id_str, at));
+                let (handle, moved) = self.shown_scroll(&id_str, at);
+                if moved && handle.bounds().size.width == px(0.0) {
+                    Self::draw_again(path, cx);
+                }
+                stateful = stateful.track_scroll(&handle);
             }
             if let Some(tab) = el.drag.clone() {
                 stateful = stateful.on_drag(tab, |tab, _, _, cx| cx.new(|_| DragChip(tab.clone())));
@@ -1781,19 +1785,39 @@ impl GpuiDesktopView {
         self.scrolls.borrow().get(key).is_none_or(|(h, _)| at_end(h))
     }
 
+    /// The part of the window that holds `path` is drawn once more after this
+    /// frame. A scroll learns its width as it is first drawn, too late to
+    /// scroll by it, and what holds it is not drawn again until it changes.
+    fn draw_again(path: &str, cx: &mut Context<Self>) {
+        let (view, path) = (cx.weak_entity(), path.to_string());
+        cx.defer(move |cx| {
+            let _ = view.update(cx, |view, cx| {
+                let parts = view.parts.borrow();
+                let holds = |p: &str| {
+                    path.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with('/'))
+                };
+                match parts.iter().filter(|(p, _)| holds(p)).max_by_key(|(p, _)| p.len()) {
+                    Some((_, part)) => part.update(cx, |_, cx| cx.notify()),
+                    None => cx.notify(),
+                }
+            });
+        });
+    }
+
     /// The scroll of an element that keeps its child `at` in view: scrolled
     /// to it when it first shows, whenever another is picked and whenever
     /// the element's width changes, and left where the person scrolls it
-    /// otherwise.
-    fn shown_scroll(&self, key: &str, at: usize) -> ScrollHandle {
+    /// otherwise. Also whether it was scrolled to it now.
+    fn shown_scroll(&self, key: &str, at: usize) -> (ScrollHandle, bool) {
         let mut scrolls = self.scrolls.borrow_mut();
         let (handle, shown) = scrolls.entry(key.to_string()).or_default();
         let now = format!("{at} {:?}", handle.bounds().size.width);
-        if shown.as_deref() != Some(now.as_str()) {
+        let moved = shown.as_deref() != Some(now.as_str());
+        if moved {
             handle.scroll_to_item(at);
             *shown = Some(now);
         }
-        handle.clone()
+        (handle.clone(), moved)
     }
 }
 
@@ -2878,6 +2902,53 @@ mod tests {
             }
             assert!(width > tabs.size.width, "twelve tabs are wider than the strip");
             let front = at(labels.last().unwrap());
+            assert!(
+                front.left() >= tabs.left() && front.right() <= tabs.right(),
+                "the tab in front {front:?} is in view in {tabs:?}"
+            );
+        });
+    }
+
+    /// An agent opened from a page over the panes, in a tab at the end of a
+    /// strip too long to show it: drawn once, its tab is in view.
+    #[test]
+    fn a_tab_opened_from_a_page_over_the_panes_is_in_view_at_once() {
+        windowed(|cx| {
+            let (_tmp, shared, view, _wire, cx) = opened_view(cx);
+            cx.simulate_resize(size(px(960.0), px(640.0)));
+            let draw = |cx: &mut VisualTestContext| {
+                view.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            };
+            draw(cx);
+            let page =
+                crate::app::ActiveSheet::Settings { tab: crate::action::SettingsTab::General };
+            {
+                let mut g = shared.lock().unwrap();
+                g.app.places.push(page);
+                g.dirty = true;
+            }
+            draw(cx);
+            {
+                let mut g = shared.lock().unwrap();
+                let app = &mut g.app;
+                let root = app.store.clients[0].root.clone();
+                for n in 1..=11 {
+                    let pane = 100 + n;
+                    app.store.clients[0].panes.push(PaneView::new(pane, format!("agent-{n:02}")));
+                    app.ensure_tab_in_active_pane(SavedPaneTab { project: root.clone(), pane });
+                }
+                app.places.push_agent(root, 111);
+                g.dirty = true;
+            }
+            draw(cx);
+            let label = {
+                let g = shared.lock().unwrap();
+                let strip = g.app.render().find_layer("tabs").expect("the tabs").clone();
+                strip.children.last().unwrap().layer_name.clone().unwrap()
+            };
+            let tabs = cx.debug_bounds("tabs").expect("the strip");
+            let front = cx.debug_bounds(Box::leak(label.into_boxed_str())).expect("the front tab");
             assert!(
                 front.left() >= tabs.left() && front.right() <= tabs.right(),
                 "the tab in front {front:?} is in view in {tabs:?}"
