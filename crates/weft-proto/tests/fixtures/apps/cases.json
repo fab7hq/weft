@@ -1,0 +1,70 @@
+{
+  "about": "What the desktop and the web app do alike with places, acts, menus and dialogs. Two teams, alpha and beta, are at rest. Each app's test runs every case.",
+  "cases": [
+    {
+      "name": "Back goes one place back",
+      "steps": [["team", "alpha"], ["settings"], ["at", "settings"], ["back"], ["at", "team alpha"]]
+    },
+    {
+      "name": "an answer opens what it started where the person asked",
+      "steps": [["new team"], ["press", "make"], ["answer", "make"], ["at", "agent"]]
+    },
+    {
+      "name": "a late answer does not move a person who went elsewhere",
+      "steps": [["new team"], ["press", "make"], ["team", "alpha"], ["answer", "make"], ["at", "team alpha"]]
+    },
+    {
+      "name": "a deleted team leaves the way back",
+      "steps": [
+        ["team", "alpha"], ["press", "delete"], ["press", "proceed"], ["sent", "delete alpha"],
+        ["answer", "delete"], ["not at", "team alpha"]
+      ]
+    },
+    {
+      "name": "an act on one team leaves the same act on another free",
+      "steps": [
+        ["team", "alpha"], ["press", "run"], ["works", "run"],
+        ["team", "beta"], ["rests", "run"], ["press", "run"], ["sent", "run alpha", "run beta"],
+        ["team", "alpha"], ["works", "run"]
+      ]
+    },
+    {
+      "name": "an act that works takes no second press",
+      "steps": [["team", "alpha"], ["press", "run"], ["works", "run"], ["press", "run"], ["sent", "run alpha"]]
+    },
+    {
+      "name": "a refusal is said on its own team's page, until the person acts again",
+      "steps": [
+        ["team", "alpha"], ["press", "run"], ["refuse", "run", "held"], ["says", "refused.held"], ["rests", "run"],
+        ["press", "run"], ["says"]
+      ]
+    },
+    {
+      "name": "the connection drops and Weft knows the act was done",
+      "steps": [
+        ["team", "alpha"], ["press", "run"], ["drop", "done"], ["rests", "run"], ["says"], ["sent", "run alpha"]
+      ]
+    },
+    {
+      "name": "the connection drops and Weft does not know the act",
+      "steps": [
+        ["team", "alpha"], ["press", "run"], ["drop", "unknown"], ["rests", "run"],
+        ["says", "refused.unknown_act_id"], ["sent", "run alpha"]
+      ]
+    },
+    {
+      "name": "Escape closes the dialog and leaves its page, with nothing sent",
+      "steps": [
+        ["team", "alpha"], ["press", "delete"], ["dialog", true], ["escape"], ["dialog", false],
+        ["at", "team alpha"], ["sent"]
+      ]
+    },
+    {
+      "name": "one menu opens in the place of another, and Escape closes it alone",
+      "steps": [
+        ["team", "alpha"], ["menu", "notices"], ["open", "notices"], ["menu", "window"], ["open", "window"],
+        ["escape"], ["open"], ["at", "team alpha"]
+      ]
+    }
+  ]
+}

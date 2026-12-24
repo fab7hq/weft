@@ -14,6 +14,8 @@ mod team;
 pub(crate) mod tests;
 // Named `tests.rs`, as every test file is, so it is read as tests.
 #[cfg(test)]
+mod cases_tests;
+#[cfg(test)]
 #[path = "files/tests.rs"]
 mod files_tests;
 #[cfg(test)]
