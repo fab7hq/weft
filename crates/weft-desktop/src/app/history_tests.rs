@@ -99,7 +99,7 @@ fn a_row_opens_beside_history_and_back_leaves_both() {
     let (_tmp, mut app, _wire) = opened();
     app.dispatch(TreeAct::SelectEval { project: weft(), eval: "evl_3".into() });
     assert!(
-        matches!(&app.active_sheet, Some(ActiveSheet::EvalView { eval, .. }) if eval == "evl_3")
+        matches!(app.places.page(), Some(ActiveSheet::EvalView { eval, .. }) if eval == "evl_3")
     );
     assert!(chosen(&side(&app), "row past login redirect"));
 
@@ -115,9 +115,9 @@ fn a_row_opens_beside_history_and_back_leaves_both() {
     assert!(tree.find_layer("tree").is_some() && tree.find_layer("sheet Unit").is_none());
     // A sheet of another kind is not History's to close.
     app.dispatch(TreeAct::History(weft()));
-    app.active_sheet = Some(ActiveSheet::Updates);
+    app.places.open(ActiveSheet::Updates);
     app.dispatch(TreeAct::LeaveHistory);
-    assert_eq!(app.active_sheet, Some(ActiveSheet::Updates));
+    assert_eq!(app.places.page(), Some(&ActiveSheet::Updates));
 }
 
 #[test]

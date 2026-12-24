@@ -317,7 +317,7 @@ fn updates_say_checking_and_updating_and_rest_the_others() {
         ..Default::default()
     };
     app.clients[0].setup = Some(pending);
-    app.active_sheet = Some(ActiveSheet::Updates);
+    app.places.open(ActiveSheet::Updates);
     let sheet = app.render().find_layer("sheet Updates").unwrap().clone();
     for name in ["Weft", "RingFrame"] {
         let r = sheet.find_layer(&format!("update row {name}")).unwrap().all_text();
@@ -347,12 +347,12 @@ fn updates_say_checking_and_updating_and_rest_the_others() {
     assert!(rf.find_layer("btn Update RingFrame").is_none(), "no button while it runs");
     assert!(sheet.find_layer("btn Update all").unwrap().action.is_none(), "Update all waits");
     // In Agent apps, a harness's step runs as it goes, and its act rests.
-    app.active_sheet = Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
+    app.places.open(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
     let apps = app.render();
     let claude = apps.find_layer("harness Claude Code").unwrap();
     assert!(claude.find_layer("breathing dot").is_some());
     assert!(claude.find_layer("working time").is_some(), "{}", claude.all_text());
-    app.active_sheet = Some(ActiveSheet::Updates);
+    app.places.open(ActiveSheet::Updates);
     // Pressed again while it runs, nothing more is asked.
     app.dispatch(SheetAct::SetupRun("claude".into()));
     assert!(wire.calls().iter().all(|(_, c)| !matches!(c, Call::Setup { .. })));
@@ -414,7 +414,7 @@ fn a_program_found_is_checked_on_its_row() {
     };
     let view = |state| SetupView { rows: vec![row(state)], ..Default::default() };
     app.clients[0].setup = Some(view(SetupState::NotFound));
-    app.active_sheet = Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
+    app.places.open(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
     app.locate("codex", std::path::Path::new("/opt/bin/codex"));
     let (id, _) = call_of(&mut wire, |c| matches!(c, Call::Setup { act, .. } if act == "locate"));
     let r = app.render().find_layer("harness Codex").unwrap().clone();

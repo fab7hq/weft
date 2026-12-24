@@ -8,7 +8,7 @@ use weft_core::words::{fill, word};
 
 use super::SheetProps;
 use super::team::btn;
-use crate::action::TeamAct;
+use crate::action::{SheetAct, TeamAct};
 use crate::gpui::{Element, div, palette};
 
 /// The sheet's title and the line under it.
@@ -123,7 +123,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, change: Option<&str>) -
         .gap(10)
         .pad(0, 20)
         .border_top(palette::LINE)
-        .child(btn("btn Cancel", word("act.cancel"), TeamAct::Cancel, false, true))
+        .child(btn("btn Cancel", word("act.cancel"), SheetAct::Back, false, true))
         .child(match picked {
             // No agent here can start a team yet: Start rests.
             None => crate::gpui::Element {

@@ -50,6 +50,7 @@ use crate::daemon::{Answered, Doing, PaneView, ProjectClient, Then};
 use crate::gpui::{Element, div, palette};
 use crate::header::{HeaderProps, render_header};
 use crate::panes_view::{DropTarget, PanesProps, drag_tab, render_panes_workspace};
+use crate::places::Places;
 use crate::sheets::{MenuProps, SheetProps, render_menu_popover, render_sheet};
 use crate::text_field::{Shape, TextField};
 use crate::tree_view::{Listed, TreeProps, TreeSelection, render_tree};
@@ -310,12 +311,6 @@ pub struct WeftDesktopApp {
     pub history_of: Option<PathBuf>,
     /// The ended sessions read, each as its project and its row's key.
     past_read: Vec<(PathBuf, String)>,
-    /// The Details a stage was opened from, the nearest last, each with its
-    /// name: what `‹` goes back to.
-    pub sheet_back: Vec<(ActiveSheet, String)>,
-    /// The page an agent was opened from, its name, and the agent: what the
-    /// line above that agent's pane goes back to, while it is in front.
-    pub pane_back: Option<(ActiveSheet, String, (PathBuf, u32))>,
     /// The last button clicked, and when: a second click on it at once is
     /// one click.
     pub last_click: Option<(crate::action::Action, std::time::Instant)>,
@@ -349,7 +344,8 @@ pub struct WeftDesktopApp {
     /// What each dialog or menu that is open was opened from, and where the
     /// keyboard was.
     openers: Vec<(u8, Option<crate::action::Action>)>,
-    pub active_sheet: Option<ActiveSheet>,
+    /// Where the person is: the page shown, and what Back leads to.
+    pub places: Places,
     pub bottom_bar: BottomBarState,
     /// The act now done was confirmed by the person.
     confirmed: bool,
@@ -431,8 +427,6 @@ impl WeftDesktopApp {
             pointer: (0.0, 0.0),
             history_of: None,
             past_read: Vec::new(),
-            sheet_back: Vec::new(),
-            pane_back: None,
             last_click: None,
             acts: Default::default(),
             dispatching: false,
@@ -447,7 +441,7 @@ impl WeftDesktopApp {
             focus: Focus::Terminal,
             marked: None,
             openers: Vec::new(),
-            active_sheet: None,
+            places: Places::default(),
             bottom_bar: BottomBarState::None,
             confirmed: false,
             quit_requested: false,
@@ -620,7 +614,7 @@ impl WeftDesktopApp {
 
     /// What was said in the ended session shown.
     fn past_talk(&self) -> Option<crate::gpui::Element> {
-        let Some(ActiveSheet::SessionDetail { project, session }) = &self.active_sheet else {
+        let Some(ActiveSheet::SessionDetail { project, session }) = self.places.page() else {
             return None;
         };
         let c = self.client(project)?;
@@ -661,7 +655,7 @@ impl WeftDesktopApp {
     /// as RingFrame says it.
     pub(crate) fn want_settings(&mut self) {
         use crate::action::SettingsTab;
-        if self.active_sheet != Some(ActiveSheet::Settings { tab: SettingsTab::Eval }) {
+        if self.places.page() != Some(&ActiveSheet::Settings { tab: SettingsTab::Eval }) {
             return;
         }
         let Some(c) = self.machine_link_mut() else { return };
@@ -862,6 +856,7 @@ impl WeftDesktopApp {
             self.offer_allow();
             self.offer_updates();
             self.drop_gone_tabs();
+            self.settle_places();
             self.settle();
             self.note_running();
             self.coach_in_front();
@@ -1138,10 +1133,9 @@ impl WeftDesktopApp {
     /// by itself, once, when nothing else is open.
     fn offer_updates(&mut self) {
         let wants = self.setup_view().is_some_and(|v| v.wants_setting_up());
-        if wants && !self.updates_offered && self.active_sheet.is_none() {
+        if wants && !self.updates_offered && self.places.page().is_none() {
             self.updates_offered = true;
-            self.active_sheet =
-                Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
+            self.places.open(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
         }
     }
 
@@ -1199,21 +1193,32 @@ impl WeftDesktopApp {
     fn take_answer(&mut self, root: &Path, a: Answered) {
         // A refusal is said in a few words, by its code.
         let said = words::refused(&a.code);
+        // What opens by its answer opens only where it was asked: the person
+        // who went elsewhere stays there.
+        let from = a.act.as_deref().and_then(|id| self.acts.sent_as(id)).map(|a| a.from.clone());
+        let here = from.is_none_or(|from| from == self.here());
         // No Eval starts until the person has seen what stops with projects'
         // own settings: Settings says it.
         if a.code == "settings_review" {
-            self.active_sheet =
-                Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Eval });
-            self.want_settings();
+            if let Then::Working(w) = &a.then {
+                self.eval_opened(root, w.work.as_deref(), None);
+            }
+            if here {
+                self.places.push(ActiveSheet::Settings { tab: crate::action::SettingsTab::Eval });
+                self.want_settings();
+            } else {
+                self.fail(said);
+            }
             return;
         }
         match (a.then, a.answer) {
             (Then::Started { .. }, Ok(v)) => {
                 if let Some(pane) = v["pane"].as_u64() {
-                    self.ensure_tab_in_active_pane(SavedPaneTab {
-                        project: root.to_path_buf(),
-                        pane: pane as u32,
-                    });
+                    let tab = SavedPaneTab { project: root.to_path_buf(), pane: pane as u32 };
+                    match here {
+                        true => self.ensure_tab_in_active_pane(tab),
+                        false => self.add_tab_behind(tab),
+                    }
                     let _ = self.save_state();
                 }
             }
@@ -1226,7 +1231,8 @@ impl WeftDesktopApp {
                 }
             }
             (Then::Weave { name, verb, pane }, answer) => {
-                self.weave_answered(root, &name, verb, pane, answer, (&a.code, a.act.as_deref()))
+                let act = a.act.as_deref();
+                self.weave_answered(root, &name, verb, pane, answer, (&a.code, act, here))
             }
             // Undo opens on what it read: where the work started is picked.
             (Then::Commits { eval }, Ok(v)) => {
@@ -1461,7 +1467,7 @@ impl WeftDesktopApp {
 
     /// Read the open Eval view again while it is being judged.
     fn refresh_eval_view(&mut self) {
-        let Some(ActiveSheet::EvalView { project, eval, .. }) = self.active_sheet.clone() else {
+        let Some(ActiveSheet::EvalView { project, eval, .. }) = self.places.page().cloned() else {
             return;
         };
         let then = Then::EvalView { eval: eval.clone() };
@@ -1551,13 +1557,13 @@ impl WeftDesktopApp {
 
     /// Whether an agent has the window beside the list: no page is open over it.
     fn agent_in_front(&self) -> bool {
-        self.active_sheet.is_none() && self.active_tab().is_some()
+        self.places.page().is_none() && self.active_tab().is_some()
     }
 
     /// Whether the list may hide: beside an agent or a page. With neither,
     /// it is the page; Settings has the window to itself.
     fn list_hides(&self) -> bool {
-        match &self.active_sheet {
+        match self.places.page() {
             Some(ActiveSheet::Settings { .. }) => false,
             Some(_) => true,
             None => self.agent_in_front(),
@@ -1720,6 +1726,19 @@ impl WeftDesktopApp {
         }
     }
 
+    /// A tab of its own, not in front.
+    fn add_tab_behind(&mut self, tab: SavedPaneTab) {
+        let panes = &mut self.state.panes;
+        let same = |t: &SavedPaneTab| t.project == tab.project && t.pane == tab.pane;
+        if panes.groups.iter().any(|g| g.tabs.iter().any(same)) {
+            return;
+        }
+        match panes.groups.get_mut(panes.focused_group) {
+            Some(g) => g.tabs.push(tab),
+            None => self.ensure_tab_in_active_pane(tab),
+        }
+    }
+
     pub fn ensure_tab_in_active_pane(&mut self, tab: SavedPaneTab) {
         self.state.panes.hidden.retain(|h| h.project != tab.project || h.pane != tab.pane);
         if self.state.panes.groups.is_empty() {
@@ -1742,16 +1761,11 @@ impl WeftDesktopApp {
     /// What the tree's TEAMS show as open: a team, or New team in a
     /// project.
     fn tree_team(&self) -> crate::tree_view::TeamShown<'_> {
-        match &self.active_sheet {
-            Some(
-                ActiveSheet::Team { project, weave }
-                | ActiveSheet::TeamWork { project, weave, .. }
-                | ActiveSheet::TeamSettings { project, weave }
-                | ActiveSheet::Coach { project, weave }
-                | ActiveSheet::CoachWrong { project, weave, .. }
-                | ActiveSheet::CoachChange { project, weave, .. }
-                | ActiveSheet::TeamAgent { project, weave, .. },
-            ) => crate::tree_view::TeamShown { project: Some(project), weave: Some(weave) },
+        let page = self.places.page();
+        if let Some((project, weave)) = page.and_then(ActiveSheet::team) {
+            return crate::tree_view::TeamShown { project: Some(project), weave: Some(weave) };
+        }
+        match page {
             Some(ActiveSheet::MakeTeam { project, change }) => {
                 crate::tree_view::TeamShown { project: Some(project), weave: change.as_deref() }
             }
@@ -1790,7 +1804,7 @@ impl WeftDesktopApp {
             }),
             menu_open: self.menu_open,
             agent: self.list_hides(),
-            settings: matches!(self.active_sheet, Some(ActiveSheet::Settings { .. })),
+            settings: matches!(self.places.page(), Some(ActiveSheet::Settings { .. })),
         });
 
         let mut body = div()
@@ -1846,17 +1860,17 @@ impl WeftDesktopApp {
             _ => None,
         };
 
-        let settings = matches!(self.active_sheet, Some(ActiveSheet::Settings { .. }));
+        let settings = matches!(self.places.page(), Some(ActiveSheet::Settings { .. }));
         let list = self.state.settings.sidebar_open || !self.list_hides();
         if list && !projects.is_empty() && seal.is_none() && !settings {
             // A sheet over the panes is what is shown, not the tab behind it.
-            let front = self.active_tab().filter(|_| self.active_sheet.is_none());
+            let front = self.active_tab().filter(|_| self.places.page().is_none());
             body = body.child(match self.history() {
                 Some(client) => crate::history::render(&crate::history::HistoryProps {
                     client,
                     query: self.search.text(),
                     searching: self.focus == Focus::Search,
-                    shown: self.active_sheet.as_ref(),
+                    shown: self.places.page(),
                 }),
                 None => render_tree(&TreeProps {
                     projects: &projects,
@@ -1883,7 +1897,7 @@ impl WeftDesktopApp {
             unfolded_steps: &self.unfolded_steps,
             talks: &self.talks,
             focus: self.focus,
-            foot: self.active_sheet.is_none().then(|| self.foot()).flatten(),
+            foot: self.places.page().is_none().then(|| self.foot()).flatten(),
             files: &self.files,
             making: &making,
             width: self.panes_width(),
@@ -1894,11 +1908,12 @@ impl WeftDesktopApp {
                 || self.project_menu.is_some(),
         };
         let coach = self.coach_shown().map(|_| words::word("team.coach_name"));
-        let eval_head = match &self.active_sheet {
+        let eval_head = match self.places.page() {
             Some(ActiveSheet::EvalView { project, eval, .. }) => self.eval_head(project, eval),
             _ => None,
         };
-        let sheet = self.active_sheet.as_ref().map(|sheet| {
+        let back = self.back_name();
+        let sheet = self.places.page().map(|sheet| {
             render_sheet(&SheetProps {
                 sheet,
                 projects: &projects,
@@ -1909,7 +1924,7 @@ impl WeftDesktopApp {
                 harnesses: &harnesses,
                 bottom_bar: &self.bottom_bar,
                 remote_pick: self.remote_pick.as_deref(),
-                back: self.sheet_back.last().map(|(_, name)| name.as_str()),
+                back: back.as_deref(),
                 choice: self.choice.as_deref(),
                 setting_editing: self.setting_editing.as_ref(),
                 setting_text: self.setting_field.text(),
@@ -1939,15 +1954,15 @@ impl WeftDesktopApp {
             (None, Some(sheet)) => body = body.child(sheet),
             (None, None) => {
                 let workspace = render_panes_workspace(&panes);
-                body = body.child(match &self.pane_back {
-                    Some((_, name, _)) => crate::gpui::div()
+                body = body.child(match &back {
+                    Some(name) => crate::gpui::div()
                         .flex_1()
                         .self_stretch()
                         .flex_col()
                         .child(crate::sheets::back_line(
                             "pane back",
                             name,
-                            crate::action::SheetAct::BackToPage,
+                            crate::action::SheetAct::Back,
                         ))
                         .child(workspace),
                     None => workspace,

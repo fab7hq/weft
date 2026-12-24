@@ -243,7 +243,7 @@ fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
         .into()
     );
     app.dispatch(pane);
-    assert_eq!(app.active_sheet, None);
+    assert_eq!(app.places.page(), None);
     assert!(layer(&app.render(), "tab delivery · builder").is_some());
     // Back to the team, from a line above its agent.
     let back = layer(&app.render(), "pane back").expect("a way back").clone();
@@ -256,7 +256,7 @@ fn a_teams_page_has_change_settings_and_stop_its_rows_its_work_and_no_bar() {
         Some("‹ delivery")
     );
     app.dispatch(back.action.unwrap());
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
+    assert!(matches!(app.places.page(), Some(ActiveSheet::Team { .. })));
     assert!(layer(&app.render(), "pane back").is_none(), "gone with the page back");
 }
 
@@ -331,7 +331,7 @@ fn each_row_answers_through_the_daemon_with_one_confirmation() {
 
     // Open puts the agent's pane in front.
     app.dispatch(TeamAct::Row { act: RowAct::Open, id: "delivery/c-2".into() });
-    assert_eq!(app.active_sheet, None);
+    assert_eq!(app.places.page(), None);
     assert_eq!(app.active_tab().map(|t| t.pane), Some(2));
 }
 
@@ -393,7 +393,7 @@ fn settings_switch_eval_and_the_coach_on_their_own_one_at_a_time() {
     let close = layer(page, "btn Close").expect("its Close");
     app.dispatch(close.action.clone().unwrap());
     assert_eq!(app.team_open(), Some((root(), "delivery".to_string())));
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
+    assert!(matches!(app.places.page(), Some(ActiveSheet::Team { .. })));
 }
 
 #[test]
@@ -467,7 +467,7 @@ fn new_team_picks_the_agent_that_makes_it_and_shows_its_pane_with_the_panel_besi
         pumped(&mut app, |a| a.active_tab().is_some_and(|t| t.pane == 10));
         10
     };
-    assert_eq!(app.active_sheet, None, "the agent's pane, as Start an agent shows it");
+    assert_eq!(app.places.page(), None, "the agent's pane, as Start an agent shows it");
 
     // No view names the pane yet: TEAM and FILES are empty, Test and Save
     // wait; there is no Cancel.
@@ -727,7 +727,7 @@ fn a_drafts_page_offers_delete_and_continue_its_team_and_its_files() {
     let WeaveVerb::Make { name, .. } = verb else { panic!("{verb:?}") };
     assert_eq!(name.as_deref(), Some("research"));
     wire.answer(id, json!({"pane": 7, "change": "research"}));
-    pumped(&mut app, |a| a.active_sheet.is_none());
+    pumped(&mut app, |a| a.places.page().is_none());
 
     // Delete asks first, then takes it away; once the daemon says so, its
     // page leaves.
@@ -740,7 +740,7 @@ fn a_drafts_page_offers_delete_and_continue_its_team_and_its_files() {
     let (id, verb) = weave_call(&mut wire);
     assert_eq!(verb, WeaveVerb::Delete { folder: folder(), name: "research".into() });
     wire.answer(id, json!({"weave": "research", "deleted": true}));
-    pumped(&mut app, |a| a.active_sheet.is_none());
+    pumped(&mut app, |a| a.places.page().is_none());
     wire.event(Event::Weave { state: json!({"weave": "research", "gone": true}) });
     pumped(&mut app, |a| a.clients[0].weaves.len() == 1);
     assert!(layer(&app.render(), "row team research").is_none());
@@ -812,9 +812,9 @@ fn change_opens_the_same_picker_on_the_team_and_its_panel_saves_what_changed() {
     let row = layer(&el, "row team delivery").unwrap();
     assert_eq!(style(row, "background"), Some(palette::SELECTED_BG), "the team stays open");
     // Cancel is the team's page again.
-    app.dispatch(TeamAct::Cancel);
+    app.dispatch(crate::action::SheetAct::Back);
     assert!(
-        matches!(&app.active_sheet, Some(ActiveSheet::Team { weave, .. }) if weave == "delivery")
+        matches!(app.places.page(), Some(ActiveSheet::Team { weave, .. }) if weave == "delivery")
     );
 
     app.dispatch(TeamAct::Change);
@@ -1048,7 +1048,7 @@ fn an_agent_of_the_team_opens_with_its_file() {
     }
     assert_eq!(layers(page, &["btn "]), ["btn Close"], "changed with Change alone");
     app.dispatch(layer(page, "btn Close").unwrap().action.clone().unwrap());
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
+    assert!(matches!(app.places.page(), Some(ActiveSheet::Team { .. })));
 
     // Taken out of the team while its page is open.
     app.dispatch(agent("scout"));
@@ -1072,8 +1072,8 @@ fn a_steps_ended_session_opens_though_it_is_in_no_list() {
     let step = layer(&el, "step poet").unwrap().action.clone().expect("it opens");
     app.dispatch(step);
     assert_eq!(
-        app.active_sheet,
-        Some(ActiveSheet::SessionDetail {
+        app.places.page(),
+        Some(&ActiveSheet::SessionDetail {
             project: root(),
             session: "antigravity/78342b7f".into()
         })
@@ -1089,9 +1089,9 @@ fn a_steps_ended_session_opens_though_it_is_in_no_list() {
     assert!(texts(&el).iter().any(|t| t == "‹ Poem"), "{:?}", texts(&el));
     app.dispatch(crate::action::SheetAct::Back);
     assert!(
-        matches!(app.active_sheet, Some(ActiveSheet::TeamWork { .. })),
+        matches!(app.places.page(), Some(ActiveSheet::TeamWork { .. })),
         "{:?}",
-        app.active_sheet
+        app.places.page()
     );
 }
 
@@ -1166,13 +1166,13 @@ fn one_piece_of_work_says_who_did_what_and_is_read_and_decided_on_its_own_page()
     let back = layer(&app.render(), "pane back").expect("a way back").clone();
     assert_eq!(back.all_text(), "‹ Answer on /health");
     app.dispatch(back.action.unwrap());
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::TeamWork { .. })));
+    assert!(matches!(app.places.page(), Some(ActiveSheet::TeamWork { .. })));
     let el = app.render();
     let page = layer(&el, "sheet TeamWork").unwrap();
     app.dispatch(layer(page, "step builder").unwrap().action.clone().unwrap());
-    assert!(app.pane_back.is_some());
+    assert_eq!(app.places.depth(), 3, "the team, its work, and the agent");
     app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
-    assert!(app.pane_back.is_none(), "gone once another page opens");
+    assert_eq!(app.places.depth(), 1, "from the list, a team starts again");
     app.dispatch(TeamAct::Work("ask_3".into()));
     let el = app.render();
     let page = layer(&el, "sheet TeamWork").unwrap();
@@ -1189,15 +1189,15 @@ fn one_piece_of_work_says_who_did_what_and_is_read_and_decided_on_its_own_page()
     );
     app.dispatch(crate::action::BarAct::Cancel);
     // Proceeded, its page opens over the work, the way back named.
-    app.open_from_sheet(ActiveSheet::EvalOpening {
+    app.places.push(ActiveSheet::EvalOpening {
         project: root(),
         unit: "item:ask_3".into(),
         title: "Answer on /health".into(),
     });
     let el = app.render();
     assert_eq!(layer(&el, "eval crumb").unwrap().all_text(), "‹ Answer on /health");
-    app.dispatch(crate::action::SheetAct::EvalBack);
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::TeamWork { .. })), "back to the work");
+    app.dispatch(crate::action::SheetAct::Back);
+    assert!(matches!(app.places.page(), Some(ActiveSheet::TeamWork { .. })), "back to the work");
 
     // While it reads, the running sign, which takes no second click.
     let of = json!({"basis": {"unit": "item:ask_3", "revision": "r1", "request": "q"}, "files": 2});
@@ -1223,10 +1223,10 @@ fn one_piece_of_work_says_who_did_what_and_is_read_and_decided_on_its_own_page()
     assert!(texts(found).contains(&"1 found ›".to_string()), "{:?}", texts(found));
     app.dispatch(found.action.clone().unwrap());
     assert!(
-        matches!(&app.active_sheet, Some(ActiveSheet::EvalView { eval, .. }) if eval == "evl_9")
+        matches!(app.places.page(), Some(ActiveSheet::EvalView { eval, .. }) if eval == "evl_9")
     );
-    app.dispatch(crate::action::SheetAct::EvalBack);
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::TeamWork { .. })), "back to the work");
+    app.dispatch(crate::action::SheetAct::Back);
+    assert!(matches!(app.places.page(), Some(ActiveSheet::TeamWork { .. })), "back to the work");
 
     judged(&mut app, Some("rejected"));
     let el = app.render();
@@ -1292,7 +1292,7 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
     assert_eq!(head, ["btn Change", "btn Coach", "btn Settings", "btn Delete", "btn Stop"]);
     app.dispatch(TeamAct::Coach);
     assert_eq!(act_call(&mut wire), ("weave.coach".into(), Some("delivery".into()), None));
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::Coach { .. })));
+    assert!(matches!(app.places.page(), Some(ActiveSheet::Coach { .. })));
     // Its pane in front, so what the person types goes to it.
     assert_eq!(app.active_tab().map(|t| t.pane), Some(9));
     let el = app.render();
@@ -1357,7 +1357,7 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
     // Close, as every sheet, is the team's page.
     let close = layer(layer(&el, "coach").unwrap(), "btn Close").expect("its Close");
     app.dispatch(close.action.clone().unwrap());
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::Team { .. })));
+    assert!(matches!(app.places.page(), Some(ActiveSheet::Team { .. })));
 }
 
 /// What the coach's page lists opens: each time a kind of thing went wrong,
@@ -1386,7 +1386,7 @@ fn what_the_coach_lists_opens_on_its_own_page() {
     assert!(at("It times out") < at("No test covers it"), "newest first");
     assert_eq!(layer(page, "case").unwrap().action, Some(TeamAct::Work("ask_3".into()).into()));
     app.dispatch(layer(page, "btn Close").unwrap().action.clone().unwrap());
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::Coach { .. })), "back to the coach");
+    assert!(matches!(app.places.page(), Some(ActiveSheet::Coach { .. })), "back to the coach");
 
     let el = app.render();
     app.dispatch(layer(&el, "proposed").unwrap().action.clone().unwrap());
@@ -1399,7 +1399,7 @@ fn what_the_coach_lists_opens_on_its_own_page() {
         ["  ## How you work", "- Build it.", "+ Read the board first."]
     );
 
-    app.dispatch(TeamAct::CoachAgain);
+    app.dispatch(crate::action::SheetAct::Back);
     let el = app.render();
     let made = layer(&el, "change builder reads the board first").unwrap();
     app.dispatch(made.action.clone().unwrap());
@@ -1592,4 +1592,57 @@ fn an_act_the_connection_dropped_under_is_asked_after_and_never_sent_again() {
 
 fn became(c: &Call) -> bool {
     matches!(c, Call::Became { .. })
+}
+
+/// An answer that comes late opens nothing over where the person went: the
+/// agent it started waits behind in a tab, and a deleted team leaves the way
+/// back.
+#[test]
+fn a_late_answer_does_not_move_a_person_who_went_elsewhere() {
+    use crate::action::{SheetAct, WindowAct};
+    let (_tmp, mut app, mut wire) = with_teams(vec![told(ready())]);
+    app.dispatch(TeamAct::OpenPane { project: root(), pane: 1 });
+    app.dispatch(TeamAct::New(root()));
+    app.dispatch(TeamAct::Make);
+    let (id, _) = weave_call(&mut wire);
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    let front = app.active_tab();
+    wire.event(turn_of(10, "claude", None));
+    wire.answer(id, json!({"pane": 10, "change": null}));
+    let tab = |a: &WeftDesktopApp| {
+        a.state.panes.groups.iter().any(|g| g.tabs.iter().any(|t| t.pane == 10))
+    };
+    pumped(&mut app, tab);
+    assert!(matches!(app.places.page(), Some(ActiveSheet::Team { .. })), "still on the team");
+    assert_eq!(app.active_tab(), front);
+
+    app.dispatch(TeamAct::Settings);
+    app.dispatch(TeamAct::Delete);
+    app.dispatch(BarAct::Proceed);
+    let (id, verb) = weave_call(&mut wire);
+    assert!(matches!(verb, WeaveVerb::Delete { .. }), "{verb:?}");
+    app.dispatch(WindowAct::OpenUpdates);
+    wire.answer(id, json!({}));
+    pumped(&mut app, |a| a.places.depth() == 1);
+    assert_eq!(app.places.page(), Some(&ActiveSheet::Updates), "not moved");
+    app.dispatch(SheetAct::Back);
+    assert_eq!(app.places.page(), None, "its pages went with it");
+}
+
+/// A team deleted on another device: its open page says so, and Back passes
+/// what of it is under another page.
+#[test]
+fn a_team_deleted_elsewhere_is_said_on_its_page_and_passed_by_back() {
+    let (_tmp, mut app, mut wire) = with_teams(vec![told(ready())]);
+    app.clients[0].opened = true;
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    app.dispatch(crate::action::WindowAct::OpenUpdates);
+    wire.event(Event::Weave { state: json!({"weave": "delivery", "gone": true}) });
+    pumped(&mut app, |a| a.clients[0].weaves.is_empty());
+    app.dispatch(crate::action::SheetAct::Back);
+    assert_eq!(app.places.page(), None);
+
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    let page = texts(layer(&app.render(), "team").expect("its page"));
+    assert_eq!(page, ["delivery", "removed", "weft"]);
 }

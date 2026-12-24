@@ -407,20 +407,31 @@ fn agent_of<'a>(
 /// What a tab shows: the agent's status shape when it is not plainly
 /// running, its name (a team's agent by its team's and its own), and ⚡
 /// in Turbo.
+/// An agent by its team, or by its project and app.
+fn agent_name(client: Option<&ProjectClient>, pane: u32, (project, app): (&str, &str)) -> String {
+    match client.and_then(|c| crate::team::pane_of(&c.weaves, pane)) {
+        Some((team, agent)) => format!("{team} · {agent}"),
+        None => format!("{project} · {app}"),
+    }
+}
+
+/// An agent's name, as its tab says it.
+pub fn tab_name(clients: &[ProjectClient], tab: &SavedPaneTab) -> Option<String> {
+    let i = resolve_tab_info(clients, tab)?;
+    let client = clients.iter().find(|c| c.root == tab.project);
+    Some(agent_name(client, tab.pane, (&i.project, &i.harness)))
+}
+
 fn tab_label(
     props: &PanesProps,
     tab: &SavedPaneTab,
 ) -> (String, Option<(&'static str, &'static str)>, bool) {
     let client = props.clients.iter().find(|c| c.root == tab.project);
-    let team = client.and_then(|c| crate::team::pane_of(&c.weaves, tab.pane));
     match resolve_tab_info(props.clients, tab) {
         Some(i) => {
             let stands = client.and_then(|c| c.stands(tab.pane));
             let shape = crate::tree_view::shape(stands.map_or(Mark::Ended, |(mark, _)| mark));
-            let name = match team {
-                Some((team, agent)) => format!("{team} · {agent}"),
-                None => format!("{} · {}", i.project, i.harness),
-            };
+            let name = agent_name(client, tab.pane, (&i.project, &i.harness));
             (name, Some(shape), i.turbo && i.running)
         }
         // An agent no longer known here has ended, as far as Weft can tell.

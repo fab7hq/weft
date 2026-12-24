@@ -414,11 +414,11 @@ fn renders_header_and_collapsible_tree() {
     let alone = app.render();
     assert!(alone.find_layer("the list's toggle").is_none());
     assert!(alone.find_layer("tree").is_some());
-    app.active_sheet = Some(ActiveSheet::Team { project: weft(), weave: "delivery".into() });
+    app.places.open(ActiveSheet::Team { project: weft(), weave: "delivery".into() });
     let page = app.render();
     assert!(page.find_layer("the list's toggle").is_some());
     assert!(page.find_layer("tree").is_none(), "hidden beside a page");
-    app.active_sheet = None;
+    app.places.close();
     app.state.settings.sidebar_open = true;
     app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 2 });
     let root = app.render();
@@ -525,7 +525,7 @@ fn an_agent_starts_from_the_plus_and_its_tab_opens_when_the_daemon_gives_its_pan
     app.dispatch(SheetAct::PickStart("antigravity".into()));
     let start = app.render().find_layer("btn Start").unwrap().action.clone().unwrap();
     app.dispatch(start);
-    assert!(app.active_sheet.is_none(), "the page closes on start");
+    assert!(app.places.page().is_none(), "the page closes on start");
     let (id, call) = wire.call();
     assert!(matches!(call, Call::StartSession { ref harness, .. } if harness == "antigravity"));
     assert!(app.state.panes.groups.is_empty(), "no tab before the daemon says which pane");
@@ -818,17 +818,17 @@ fn a_units_stage_opens_from_its_row_and_leads_back_to_it() {
     let back = app.render().find_layer("sheet back").expect("a way back").all_text();
     assert_eq!(back, "‹ health endpoint");
     app.dispatch(SheetAct::Back);
-    assert!(matches!(&app.active_sheet, Some(ActiveSheet::Unit { unit, .. }) if unit == "ask_3"));
+    assert!(matches!(app.places.page(), Some(ActiveSheet::Unit { unit, .. }) if unit == "ask_3"));
     assert!(app.render().find_layer("sheet back").is_none(), "the unit is where it began");
 
     app.dispatch(SheetAct::EvalView { project: weft(), eval: "evl_3".into() });
     assert!(app.render().all_text().contains("‹ health endpoint"));
-    app.dispatch(SheetAct::EvalBack);
-    assert!(matches!(&app.active_sheet, Some(ActiveSheet::Unit { .. })));
+    app.dispatch(SheetAct::Back);
+    assert!(matches!(app.places.page(), Some(ActiveSheet::Unit { .. })));
     // Chosen from the tree, a unit starts again: nothing to go back to.
     app.dispatch(TreeAct::SelectSeal { project: weft(), seal: "sel_4".into() });
     app.dispatch(TreeAct::SelectWork { project: weft(), unit: "ask_1".into() });
-    assert!(app.sheet_back.is_empty());
+    assert_eq!(app.places.depth(), 1);
 }
 
 /// A tab is an agent of its project: once the daemon has said which panes a
@@ -943,7 +943,7 @@ fn updates_with_no_project_shows_what_weft_s_own_link_was_told() {
     // Updates is Weft's versions: a harness is set up in Agent apps.
     assert!(upd.find_layer("update row Claude Code").is_none());
     assert!(upd.find_layer("btn Set up claude").is_none());
-    app.active_sheet = Some(ActiveSheet::Settings { tab: SettingsTab::Apps });
+    app.places.open(ActiveSheet::Settings { tab: SettingsTab::Apps });
     let apps = app.render();
     let row = apps.find_layer("harness Claude Code").unwrap();
     assert!(row.all_text().contains("plugin is not in it yet"), "{}", row.all_text());
@@ -1092,7 +1092,7 @@ fn updates_says_each_state_with_cores_own_mark_and_words() {
     }
 
     // Each harness, and what it needs, is in Settings › Agent apps.
-    app.active_sheet = Some(ActiveSheet::Settings { tab: SettingsTab::Apps });
+    app.places.open(ActiveSheet::Settings { tab: SettingsTab::Apps });
     let dom = app.render();
     let apps = dom.find_layer("harnesses").unwrap();
     let claude = apps.find_layer("harness Claude Code").unwrap();
@@ -1619,7 +1619,7 @@ fn screens(app: &mut WeftDesktopApp) -> Vec<Element> {
         TreeAct::SelectSeal { project: weft(), seal: "sel_4".into() }.into(),
         WindowAct::OpenUpdates.into(),
         WindowAct::OpenRemote.into(),
-        SheetAct::Close.into(),
+        SheetAct::Back.into(),
         SheetAct::Seal { project: weft(), eval: "evl_3".into() }.into(),
         WindowAct::RequestQuit.into(),
     ] {
@@ -1788,7 +1788,7 @@ fn a_seal_opened_again_claims_nothing_until_checked_again() {
     wire.answer(id, json!({"seal_id": "sel_4", "codes": []}));
     pumped(&mut app, |a| !a.clients[0].read.is_empty());
     assert!(app.render().all_text().contains(words::word("web.seal.holds")));
-    app.dispatch(SheetAct::Close);
+    app.dispatch(SheetAct::Back);
     app.dispatch(TreeAct::SelectSeal { project: weft(), seal: "sel_4".into() });
     let text = app.render().all_text();
     assert!(!text.contains(words::word("web.seal.holds")), "the old check is not shown");
@@ -2042,7 +2042,7 @@ fn the_eval_view_lists_its_items_and_shows_the_one_picked_in_plain_prose() {
     app.dispatch(SheetAct::EvalOpen("reads".into()));
     let reads = app.render().find_layer("reads").expect("open").all_text();
     assert!(reads.contains("First read · A failed sign-in"), "{reads}");
-    app.dispatch(SheetAct::EvalBack);
+    app.dispatch(SheetAct::Back);
     assert!(app.render().find_layer("reads").is_none());
 
     // Its lines, the ones a reading quoted brighter.
@@ -2065,7 +2065,7 @@ fn the_eval_view_lists_its_items_and_shows_the_one_picked_in_plain_prose() {
     let lit = lines.find_layer("line lit").expect("the quoted line is brighter");
     assert!(lit.all_text().contains("log.warn(email)"));
     // Read again and refused: why, where the lines would be, with Try again.
-    app.dispatch(SheetAct::EvalBack);
+    app.dispatch(SheetAct::Back);
     app.dispatch(SheetAct::EvalOpen("lines".into()));
     let (id, _) = wire
         .calls()
@@ -2079,10 +2079,10 @@ fn the_eval_view_lists_its_items_and_shows_the_one_picked_in_plain_prose() {
     assert!(failed.contains("This could not be read: RingFrame said no"), "{failed}");
     assert!(failed.contains(words::word("wait.try_again")));
     // Back to the item, then to where it was opened from.
-    app.dispatch(SheetAct::EvalBack);
+    app.dispatch(SheetAct::Back);
     assert!(app.render().find_layer("eval detail").is_some());
-    app.dispatch(SheetAct::EvalBack);
-    assert_eq!(app.active_sheet, None);
+    app.dispatch(SheetAct::Back);
+    assert_eq!(app.places.page(), None);
 }
 
 #[test]
@@ -2467,7 +2467,7 @@ fn a_failed_step_shows_its_own_last_lines_under_its_row() {
         }],
         ..Default::default()
     });
-    app.active_sheet = Some(ActiveSheet::Settings { tab: SettingsTab::Apps });
+    app.places.open(ActiveSheet::Settings { tab: SettingsTab::Apps });
     let dom = app.render();
     let out = dom.find_layer("failed step output").expect("its lines").all_text();
     assert!(out.contains("not found in marketplace") && out.contains("Run it again."), "{out}");
@@ -2491,19 +2491,19 @@ fn agent_apps_opens_by_itself_once_when_nothing_is_set_up_and_something_could_be
         view: serde_json::to_value(view(SetupState::Ready { version: None })).unwrap(),
     });
     pumped(&mut app, |a| a.clients[0].setup.is_some());
-    assert!(app.active_sheet.is_none());
+    assert!(app.places.page().is_none());
     // Nothing ready and it could be set up: Settings › Agent apps opens,
     // where it is set up.
     wire.event(Event::Setup { view: serde_json::to_value(view(SetupState::NotSetUp)).unwrap() });
-    pumped(&mut app, |a| a.active_sheet.is_some());
-    assert_eq!(app.active_sheet, Some(ActiveSheet::Settings { tab: SettingsTab::Apps }));
+    pumped(&mut app, |a| a.places.page().is_some());
+    assert_eq!(app.places.page(), Some(&ActiveSheet::Settings { tab: SettingsTab::Apps }));
     // Closed: it does not open again by itself.
-    app.dispatch(SheetAct::Close);
+    app.dispatch(SheetAct::Back);
     wire.event(Event::Setup { view: serde_json::to_value(view(SetupState::NotSetUp)).unwrap() });
     pumped(&mut app, |a| a.clients[0].setup.is_some());
     std::thread::sleep(Duration::from_millis(50));
     app.pump();
-    assert!(app.active_sheet.is_none(), "once");
+    assert!(app.places.page().is_none(), "once");
 }
 
 #[test]
@@ -2650,7 +2650,7 @@ fn updates_does_not_open_on_a_view_still_being_asked() {
     };
     wire.event(Event::Setup { view: serde_json::to_value(asking).unwrap() });
     pumped(&mut app, |a| a.clients[0].setup.is_some());
-    assert!(app.active_sheet.is_none(), "not until each has answered");
+    assert!(app.places.page().is_none(), "not until each has answered");
     let answered = SetupView {
         rows: vec![
             row("claude", SetupState::Ready { version: None }),
@@ -2662,7 +2662,7 @@ fn updates_does_not_open_on_a_view_still_being_asked() {
     pumped(&mut app, |a| {
         a.clients[0].setup.as_ref().is_some_and(|v| v.rows[0].state != SetupState::Checking)
     });
-    assert!(app.active_sheet.is_none(), "claude is ready");
+    assert!(app.places.page().is_none(), "claude is ready");
 }
 
 #[test]
@@ -2825,7 +2825,7 @@ fn settings_opens_on_general_and_its_switches_set_the_machine_s_settings() {
     app.dispatch(WindowAct::ToggleMenu);
     assert!(app.render().find_layer("menu Settings").is_some(), "in ☰");
     app.dispatch(WindowAct::OpenSettings);
-    assert!(matches!(app.active_sheet, Some(ActiveSheet::Settings { tab: SettingsTab::General })));
+    assert!(matches!(app.places.page(), Some(ActiveSheet::Settings { tab: SettingsTab::General })));
     let dom = app.render();
     let sheet = dom.find_layer("sheet Settings").expect("the Settings sheet");
     for tab in ["General", "Eval", "Agent apps"] {
@@ -2909,7 +2909,7 @@ fn what_stops_with_projects_own_settings_waits_for_the_person() {
     assert!(bar.contains("weft added one to every Seal."), "{bar}");
     assert!(dom.find_layer("settings sections").is_none(), "one thing at a time");
     app.dispatch(dom.find_layer("btn Close").unwrap().action.clone().unwrap());
-    assert!(app.active_sheet.is_none());
+    assert!(app.places.page().is_none());
 
     app.dispatch(WindowAct::OpenSettings);
     let go = app.render().find_layer("btn Proceed").unwrap().action.clone().unwrap();
@@ -2938,8 +2938,8 @@ fn an_eval_held_by_projects_own_settings_opens_what_stops() {
     app.client_mut(&weft()).unwrap().tell(call, Then::Working(working)).unwrap();
     let (id, _) = wire.call();
     wire.refuse_as(id, "settings_review", "look at Settings first");
-    pumped(&mut app, |a| a.active_sheet.is_some());
-    assert_eq!(app.active_sheet, Some(ActiveSheet::Settings { tab: SettingsTab::Eval }));
+    pumped(&mut app, |a| a.places.page().is_some());
+    assert_eq!(app.places.page(), Some(&ActiveSheet::Settings { tab: SettingsTab::Eval }));
 }
 
 /// Eval: the app that reads and each reader, every

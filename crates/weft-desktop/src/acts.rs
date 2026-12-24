@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::action::Action;
+use crate::places::Here;
 use crate::request::Need;
 
 /// What an act is on, when its action does not say it.
@@ -40,6 +41,8 @@ pub struct Act {
     /// Its ids, as Weft was sent them, and each one's link.
     pub ids: Vec<(PathBuf, String)>,
     pub since: Instant,
+    /// Where the person was: its answer moves them only if they still are.
+    pub from: Here,
     pub stands: Stands,
 }
 
@@ -52,9 +55,9 @@ impl Acts {
     }
 
     /// An act was sent, in the place of an earlier one the same.
-    pub fn began(&mut self, action: Action, on: On, ids: Vec<(PathBuf, String)>) {
+    pub fn began(&mut self, action: Action, on: On, ids: Vec<(PathBuf, String)>, from: Here) {
         self.0.retain(|a| a.action != action || a.on != on);
-        self.0.push(Act { action, on, ids, since: Instant::now(), stands: Stands::Works });
+        self.0.push(Act { action, on, ids, since: Instant::now(), from, stands: Stands::Works });
     }
 
     /// The act Weft was sent with this id.

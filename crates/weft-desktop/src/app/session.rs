@@ -39,7 +39,7 @@ impl WeftDesktopApp {
     /// Whether the agent in front shows: its pane, its Eval's page, or its
     /// page as a team's coach.
     pub(super) fn front_shows(&self) -> bool {
-        self.active_sheet.is_none()
+        self.places.page().is_none()
             || self.eval_in_front().is_some()
             || self.opening_in_front()
             || self.coach_shown().is_some()

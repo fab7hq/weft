@@ -9,7 +9,7 @@ use weft_core::words::{fill, word};
 
 use super::SheetProps;
 use super::team::{eyebrow, model, sign, small};
-use crate::action::TeamAct;
+use crate::action::{SheetAct, TeamAct};
 use crate::gpui::{Element, div, edge_bar, palette, terminal_el};
 use crate::icons::Icon;
 use crate::team::{Change, Coach, Proposed, Wrong};
@@ -145,7 +145,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         .style("padding", "16px 20px");
     let Some(team) = model(props, project, weave) else { return sheet };
     let Some(coach) = &team.coach else { return sheet };
-    let back = TeamAct::Show { project: project.to_path_buf(), weave: weave.to_string() };
+    let back = SheetAct::Back;
     let title = div()
         .font_size(18)
         .font_weight(600)

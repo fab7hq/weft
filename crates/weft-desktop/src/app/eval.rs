@@ -16,6 +16,7 @@ use crate::action::Focus;
 use crate::daemon::{Doing, Then, Working};
 use crate::eval_dialog::{Choice, EvalAsk, EvalMenu, Props, Reader};
 use crate::gpui::Element;
+use crate::places::Place;
 use crate::seal_dialog::Sealed;
 use crate::tree_view::now_millis;
 
@@ -210,9 +211,9 @@ impl WeftDesktopApp {
                 let session = self.session_of(&project, &unit);
                 let title = session
                     .and_then(|s| self.session_title(&project, s))
-                    .or_else(|| self.active_sheet.as_ref().map(|s| self.sheet_name(s)))
+                    .or_else(|| self.places.page().map(|s| self.sheet_name(s)))
                     .unwrap_or_default();
-                self.open_from_sheet(ActiveSheet::EvalOpening { project, unit, title });
+                self.places.push(ActiveSheet::EvalOpening { project, unit, title });
             }
             None => {}
         }
@@ -221,17 +222,25 @@ impl WeftDesktopApp {
     /// An Eval opened, or would not: its opening page becomes its page, or
     /// goes, and the bar says why.
     pub(super) fn eval_opened(&mut self, root: &Path, unit: Option<&str>, eval: Option<&str>) {
-        let shown = matches!(&self.active_sheet,
-            Some(ActiveSheet::EvalOpening { project, unit: u, .. }) if project == root && Some(u.as_str()) == unit);
-        if !shown {
-            return;
-        }
+        let held = |p: &&ActiveSheet| {
+            matches!(p, ActiveSheet::EvalOpening { project, unit: u, .. }
+                if project == root && Some(u.as_str()) == unit)
+        };
+        let Some(opening) = self.places.pages().find(held).cloned() else { return };
+        let shown = self.places.page() == Some(&opening);
         match eval {
             Some(eval) => {
-                self.active_sheet = None;
-                self.show_eval(root.to_path_buf(), eval.to_string(), Vec::new());
+                let (project, eval) = (root.to_path_buf(), eval.to_string());
+                let at = Vec::new();
+                let page =
+                    ActiveSheet::EvalView { project: project.clone(), eval: eval.clone(), at };
+                self.places.replace(&opening, page);
+                if shown {
+                    self.show_eval(project, eval, Vec::new());
+                }
             }
-            None => self.sheet_act(crate::action::SheetAct::EvalBack),
+            None if shown => self.sheet_act(crate::action::SheetAct::Back),
+            None => self.places.retain(|p| *p != Place::Page(opening.clone())),
         }
     }
 
@@ -248,13 +257,13 @@ impl WeftDesktopApp {
         if let Some(c) = self.client_mut(&project) {
             let _ = c.read("eval", &eval, None, Then::EvalView { eval: eval.clone() });
         }
-        self.open_from_sheet(ActiveSheet::EvalView { project, eval, at });
+        self.places.push(ActiveSheet::EvalView { project, eval, at });
         self.settle();
     }
 
     /// The Eval whose page shows, when it is of the agent in front.
     pub(super) fn eval_in_front(&self) -> Option<&str> {
-        let Some(ActiveSheet::EvalView { project, eval, .. }) = &self.active_sheet else {
+        let Some(ActiveSheet::EvalView { project, eval, .. }) = self.places.page() else {
             return None;
         };
         let (root, s) = self.front_agent()?;
@@ -265,7 +274,7 @@ impl WeftDesktopApp {
 
     /// Whether the page shows an Eval of the agent in front that opens.
     pub(super) fn opening_in_front(&self) -> bool {
-        let Some(ActiveSheet::EvalOpening { project, unit, .. }) = &self.active_sheet else {
+        let Some(ActiveSheet::EvalOpening { project, unit, .. }) = self.places.page() else {
             return false;
         };
         self.front_agent()

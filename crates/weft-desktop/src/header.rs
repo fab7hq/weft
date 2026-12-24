@@ -99,7 +99,7 @@ pub fn render_header(props: &HeaderProps) -> Element {
             div()
                 .layer("settings back")
                 .role("button")
-                .on_click(SheetAct::Close)
+                .on_click(SheetAct::Back)
                 .pad(4, 0)
                 .font_size(15)
                 .color(palette::BLUE_BORDER)

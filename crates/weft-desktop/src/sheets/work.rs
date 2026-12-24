@@ -29,7 +29,7 @@ fn boxed(text: String, size: u32, colour: &str) -> Element {
         .text(text)
 }
 
-fn link(text: String, action: TreeAct, colour: &str) -> Element {
+fn link(text: String, action: impl Into<crate::action::Action>, colour: &str) -> Element {
     div().on_click(action).font_size(12).color(colour).text(text)
 }
 
@@ -77,7 +77,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, unit_id: &str) -> Eleme
             crumb = crumb
                 .child(link(
                     format!("{} · {said}", fill("tree.eval", &[("n", &ev.n.to_string())])),
-                    TreeAct::SelectEval { project: project.to_path_buf(), eval: ev.eval.clone() },
+                    SheetAct::EvalView { project: project.to_path_buf(), eval: ev.eval.clone() },
                     palette::BLUE_BORDER,
                 ))
                 .child(dim("›"))

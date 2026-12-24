@@ -93,7 +93,7 @@ impl WeftDesktopApp {
             MENU
         } else if !self.bar_is_free() {
             DIALOG
-        } else if self.active_sheet.is_some() {
+        } else if self.places.page().is_some() {
             PAGE
         } else {
             FRONT
@@ -320,11 +320,14 @@ impl WeftDesktopApp {
         if on_field {
             return false;
         }
-        if level > FRONT {
+        if level == PAGE {
+            self.dispatch(SheetAct::Back);
+            return true;
+        }
+        if level == DIALOG {
             let window = self.render();
             let away = self.top(&window).into_iter().find_map(|el| first_of(el, AWAY));
-            // Settings' own is in the header.
-            if let Some(away) = away.or_else(|| first_of(&window, &["settings back"])).cloned() {
+            if let Some(away) = away.cloned() {
                 self.dispatch(away);
                 return true;
             }

@@ -18,6 +18,7 @@ pub mod keys;
 pub mod markdown_view;
 pub mod notices;
 pub mod panes_view;
+pub mod places;
 pub mod request;
 pub mod seal_dialog;
 pub mod session_view;

@@ -2931,7 +2931,7 @@ mod tests {
                 let then =
                     crate::daemon::Then::Window { eval: "evl_3".into(), window: window.clone() };
                 g.app.clients[0].read.insert(then, serde_json::json!({ "text": text }));
-                if let Some(crate::app::ActiveSheet::EvalView { at, .. }) = &mut g.app.active_sheet
+                if let Some(crate::app::ActiveSheet::EvalView { at, .. }) = g.app.places.page_mut()
                 {
                     *at = vec![key, "lines".into()];
                 }
@@ -2976,7 +2976,7 @@ mod tests {
             for sheet in sheets {
                 let scrolls = {
                     let mut g = shared.lock().unwrap();
-                    g.app.active_sheet = Some(sheet.clone());
+                    g.app.places.open(sheet.clone());
                     g.dirty = true;
                     let mut names = Vec::new();
                     scrolls_in(&g.app.render(), &mut names);
@@ -3010,7 +3010,7 @@ mod tests {
             {
                 let mut g = shared.lock().unwrap();
                 g.app.each_reader = true;
-                g.app.active_sheet = Some(ActiveSheet::Settings { tab: SettingsTab::Eval });
+                g.app.places.open(ActiveSheet::Settings { tab: SettingsTab::Eval });
                 g.dirty = true;
             }
             for wide in [1600.0, 960.0] {

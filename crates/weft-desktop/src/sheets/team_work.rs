@@ -9,7 +9,7 @@ use weft_core::words::{fill, word};
 
 use super::SheetProps;
 use super::team::{colour, model, now, toned};
-use crate::action::{TeamAct, TreeAct};
+use crate::action::{SheetAct, TeamAct, TreeAct};
 use crate::gpui::{Element, div, palette, span};
 use crate::team::{Given, Said, Standing, Tone as Ink, Work, found_tone};
 use crate::ui::{
@@ -23,7 +23,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str, item: &str
     let (Some((w, team)), Some(client)) = (found, props.client(project)) else { return page };
     let of = fill("team.work_of", &[("team", &team.title), ("at", &w.when)]);
     let status = if w.held { format!("■ {}", word("team.held")) } else { w.status.clone() };
-    let close = TeamAct::Show { project: project.to_path_buf(), weave: weave.to_string() };
+    let close = SheetAct::Back;
     let head = team_page_head(w.title.clone(), (status, colour(w.tone)), of, close);
 
     let mut body = sheet_body().gap(14).style("padding", "12px 20px");
@@ -130,8 +130,8 @@ fn facts(project: &Path, w: &Work) -> Element {
     facts.child(of_eval).children(seal)
 }
 
-fn opens(project: &Path, e: &ItemEval) -> TreeAct {
-    TreeAct::SelectEval { project: project.to_path_buf(), eval: e.eval.clone() }
+fn opens(project: &Path, e: &ItemEval) -> SheetAct {
+    SheetAct::EvalView { project: project.to_path_buf(), eval: e.eval.clone() }
 }
 
 /// What its team said of it at its end.

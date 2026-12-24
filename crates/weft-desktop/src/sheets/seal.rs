@@ -6,7 +6,7 @@ use std::path::Path;
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
-use crate::action::{SheetAct, TreeAct};
+use crate::action::SheetAct;
 use crate::daemon::Then;
 use crate::gpui::{Element, div, palette};
 use crate::ui::{
@@ -37,7 +37,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, seal_id: &str) -> Eleme
         }
         body = body.child(
             div()
-                .on_click(TreeAct::SelectEval {
+                .on_click(SheetAct::EvalView {
                     project: project.to_path_buf(),
                     eval: ev.eval.clone(),
                 })

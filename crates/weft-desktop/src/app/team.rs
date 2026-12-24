@@ -10,6 +10,7 @@ use serde_json::Value;
 use weft_proto::WeaveVerb;
 
 use super::{ActiveSheet, WeftDesktopApp};
+use weft_core::state::SavedPaneTab;
 use weft_core::words::{fill, word};
 
 use crate::action::{Focus, TeamAct, TeamSetting};
@@ -22,18 +23,7 @@ impl WeftDesktopApp {
     /// The team open, on its page or one that opens from it, by its project
     /// and name.
     pub(crate) fn team_open(&self) -> Option<(PathBuf, String)> {
-        match &self.active_sheet {
-            Some(
-                ActiveSheet::Team { project, weave }
-                | ActiveSheet::TeamWork { project, weave, .. }
-                | ActiveSheet::TeamSettings { project, weave }
-                | ActiveSheet::Coach { project, weave }
-                | ActiveSheet::CoachWrong { project, weave, .. }
-                | ActiveSheet::CoachChange { project, weave, .. }
-                | ActiveSheet::TeamAgent { project, weave, .. },
-            ) => Some((project.clone(), weave.clone())),
-            _ => None,
-        }
+        self.places.page()?.team().map(|(root, name)| (root.to_path_buf(), name.to_string()))
     }
 
     /// A team as the daemon last said it.
@@ -55,7 +45,7 @@ impl WeftDesktopApp {
 
     /// The team whose coach's page shows, with the coach in front.
     pub(super) fn coach_shown(&self) -> Option<String> {
-        let Some(ActiveSheet::Coach { project, weave }) = &self.active_sheet else { return None };
+        let Some(ActiveSheet::Coach { project, weave }) = self.places.page() else { return None };
         let team = self.team_model(project, weave)?;
         let front = self.active_tab()?;
         let coach = team.coach.and_then(|c| c.pane) == Some(front.pane);
@@ -65,7 +55,7 @@ impl WeftDesktopApp {
     /// On the coach's screen, its pane in front once a round has one, so
     /// what the person types goes to it.
     pub(super) fn coach_in_front(&mut self) {
-        let Some(ActiveSheet::Coach { project, weave }) = self.active_sheet.clone() else {
+        let Some(ActiveSheet::Coach { project, weave }) = self.places.page().cloned() else {
             return;
         };
         let pane = self.team_model(&project, &weave).and_then(|t| t.coach?.pane);
@@ -128,18 +118,18 @@ impl WeftDesktopApp {
                 let sheet = |v: &crate::files::Viewer| v.project == project && v.pane == SHEET;
                 self.files.viewers.retain(|v| !sheet(v));
                 (self.team.notice, self.team.earlier) = (None, false);
-                self.active_sheet = Some(ActiveSheet::Team { project, weave });
+                self.places.open(ActiveSheet::Team { project, weave });
             }
             TeamAct::New(project) => {
                 self.leave_team_edit();
                 self.team.harness = None;
-                self.active_sheet = Some(ActiveSheet::MakeTeam { project, change: None });
+                self.places.open(ActiveSheet::MakeTeam { project, change: None });
             }
             TeamAct::Change => {
                 let Some((project, weave)) = self.team_open() else { return };
                 self.leave_team_edit();
                 self.team.harness = None;
-                self.active_sheet = Some(ActiveSheet::MakeTeam { project, change: Some(weave) });
+                self.places.push(ActiveSheet::MakeTeam { project, change: Some(weave) });
             }
             TeamAct::Continue => {
                 let Some((project, weave)) = self.team_open() else { return };
@@ -162,7 +152,7 @@ impl WeftDesktopApp {
             TeamAct::Work(item) => {
                 let Some((project, weave)) = self.team_open() else { return };
                 self.leave_team_edit();
-                self.active_sheet = Some(ActiveSheet::TeamWork { project, weave, item });
+                self.places.push(ActiveSheet::TeamWork { project, weave, item });
             }
             TeamAct::Resume => {
                 let Some((project, weave)) = self.team_open() else { return };
@@ -178,25 +168,23 @@ impl WeftDesktopApp {
                 if self.team_model(&project, &weave).is_some_and(|t| t.running) {
                     self.weave_act(&project, "weave.coach", &weave, None);
                 }
-                self.active_sheet = Some(ActiveSheet::Coach { project, weave });
-                self.coach_in_front();
-            }
-            TeamAct::CoachAgain => {
-                let Some((project, weave)) = self.team_open() else { return };
-                self.active_sheet = Some(ActiveSheet::Coach { project, weave });
+                self.places.push(ActiveSheet::Coach { project, weave });
                 self.coach_in_front();
             }
             TeamAct::Wrong(kind) => {
                 let Some((project, weave)) = self.team_open() else { return };
-                self.active_sheet = Some(ActiveSheet::CoachWrong { project, weave, kind });
+                self.places.push(ActiveSheet::CoachWrong { project, weave, kind });
             }
             TeamAct::Edits(id) => {
                 let Some((project, weave)) = self.team_open() else { return };
-                self.active_sheet = Some(ActiveSheet::CoachChange { project, weave, id });
+                self.places.push(ActiveSheet::CoachChange { project, weave, id });
             }
             TeamAct::Agent { project, weave, agent } => {
                 self.leave_team_edit();
-                self.active_sheet = Some(ActiveSheet::TeamAgent { project, weave, agent });
+                // Its team is under it, wherever it was opened from.
+                self.places
+                    .push(ActiveSheet::Team { project: project.clone(), weave: weave.clone() });
+                self.places.push(ActiveSheet::TeamAgent { project, weave, agent });
             }
             TeamAct::Earlier => self.team.earlier = !self.team.earlier,
             TeamAct::DropProposal(id) => {
@@ -210,10 +198,7 @@ impl WeftDesktopApp {
             TeamAct::TestProposal(id) => self.coach_act("weave.test_proposal", &id),
             TeamAct::SaveProposal(id) => self.coach_act("weave.accept", &id),
             TeamAct::Undo(commit) => self.coach_act("weave.undo", &commit),
-            TeamAct::OpenPane { project, pane } => {
-                self.active_sheet = None;
-                self.bring_to_front(project, pane);
-            }
+            TeamAct::OpenPane { project, pane } => self.pane_of_team(project, pane),
             TeamAct::CloseRow => self.team.open = None,
             TeamAct::SendRow => {
                 let Some((root, _)) = self.team_open() else { return };
@@ -233,7 +218,7 @@ impl WeftDesktopApp {
             }
             TeamAct::Pick(_) => {}
             TeamAct::Make => {
-                let Some(ActiveSheet::MakeTeam { project, change }) = self.active_sheet.clone()
+                let Some(ActiveSheet::MakeTeam { project, change }) = self.places.page().cloned()
                 else {
                     return;
                 };
@@ -244,13 +229,6 @@ impl WeftDesktopApp {
                     name: change.clone(),
                 };
                 self.weave_verb(&project, change.as_deref().unwrap_or_default(), verb);
-            }
-            TeamAct::Cancel => {
-                let Some(ActiveSheet::MakeTeam { project, change }) = self.active_sheet.take()
-                else {
-                    return;
-                };
-                self.active_sheet = change.map(|weave| ActiveSheet::Team { project, weave });
             }
             TeamAct::Test { project, pane } => {
                 let name = self.made_by(&project, pane);
@@ -265,7 +243,7 @@ impl WeftDesktopApp {
             TeamAct::Settings => {
                 let Some((project, weave)) = self.team_open() else { return };
                 self.leave_team_edit();
-                self.active_sheet = Some(ActiveSheet::TeamSettings { project, weave });
+                self.places.push(ActiveSheet::TeamSettings { project, weave });
             }
             TeamAct::Switch(setting) => {
                 let Some((root, name)) = self.team_open() else { return };
@@ -355,11 +333,19 @@ impl WeftDesktopApp {
             }
             RowAct::Open => {
                 if let Some(pane) = row.pane {
-                    self.active_sheet = None;
-                    self.bring_to_front(root, pane);
+                    self.pane_of_team(root, pane);
                 }
             }
         }
+    }
+
+    /// The pane of one of a team's agents, over the team's page it was
+    /// opened from.
+    fn pane_of_team(&mut self, project: PathBuf, pane: u32) {
+        if self.places.page().is_some() {
+            self.places.push_agent(project.clone(), pane);
+        }
+        self.bring_to_front(project, pane);
     }
 
     /// The daemon answered one of a team's verbs.
@@ -370,24 +356,25 @@ impl WeftDesktopApp {
         verb: &str,
         pane: Option<u32>,
         answer: Result<Value, String>,
-        (code, act): (&str, Option<&str>),
+        (code, act, here): (&str, Option<&str>, bool),
     ) {
         match (verb, answer) {
             // The agent that makes the team is in front, as a started one is.
             ("make", Ok(v)) => {
                 let Some(pane) = v["pane"].as_u64().map(|p| p as u32) else { return };
                 self.team.made.push(Made { project: root.to_path_buf(), pane });
-                self.active_sheet = None;
+                if !here {
+                    return self.add_tab_behind(SavedPaneTab { project: root.to_path_buf(), pane });
+                }
+                self.places.close();
                 self.focus = self.rest();
                 self.bring_to_front(root.to_path_buf(), pane);
             }
             ("apply", Ok(_)) => {
                 self.team.made.retain(|m| m.project != root || Some(m.pane) != pane)
             }
-            // The draft is gone, and its page with it.
-            ("delete", Ok(_)) if self.team_open().is_some_and(|(p, w)| p == root && w == name) => {
-                self.active_sheet = None;
-            }
+            // It is gone, and its pages with it, wherever the person is now.
+            ("delete", Ok(_)) => self.places.retain(|p| p.team() != Some((root, name))),
             // Said beside the button that waited, while its page is in front.
             ("run" | "apply" | "delete" | "make", Err(why))
                 if self.shows_button_of(root, name, verb) =>

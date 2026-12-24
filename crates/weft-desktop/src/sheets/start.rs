@@ -27,7 +27,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, picked: Option<&str>) -
                 .font_size(16)
                 .text(fill("web.start.in", &[("project", &name)])),
         )
-        .child(icon_only("start close", Icon::Close, word("act.cancel")).on_click(SheetAct::Close));
+        .child(icon_only("start close", Icon::Close, word("act.cancel")).on_click(SheetAct::Back));
     let mut list = div()
         .layer("start list")
         .self_stretch()

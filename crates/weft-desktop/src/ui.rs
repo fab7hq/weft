@@ -80,7 +80,7 @@ pub fn icon_only(layer: impl Into<String>, which: Icon, says: &str) -> Element {
 
 /// A sheet's Close.
 pub fn close_button() -> Element {
-    button("btn Close", words::word("act.close"), SheetAct::Close, Tone::Plain, Size::Sheet)
+    button("btn Close", words::word("act.close"), SheetAct::Back, Tone::Plain, Size::Sheet)
 }
 
 /// A sheet: its head, its body, which scrolls, and its foot of acts.

@@ -8,7 +8,7 @@ use std::path::Path;
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
-use crate::action::{Action, FileAct, Focus, TeamAct, TeamSetting};
+use crate::action::{Action, FileAct, Focus, SheetAct, TeamAct, TeamSetting};
 use crate::files::SHEET;
 use crate::gpui::{Element, Run, div, palette, rich, svg_el, textarea_el};
 use crate::icons::Icon;
@@ -280,7 +280,17 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         .style("min-width", "0px")
         .style("overflow-y", "auto")
         .style("padding", "16px 24px");
-    let Some(team) = model(props, project, weave) else { return pane };
+    let Some(team) = model(props, project, weave) else {
+        // Deleted elsewhere while its page is open: the page says so.
+        let known = props.client(project).is_some_and(|c| c.opened);
+        let title = crate::team::title_of(weave);
+        let gone = (word("team.file_gone").to_string(), palette::DIM);
+        let of = crate::daemon::ProjectClient::name_of(project);
+        return match known {
+            true => pane.child(crate::ui::team_page_head(title, gone, of, SheetAct::Back)),
+            false => pane,
+        };
+    };
     // A team that waits for the person says so in the bell and its rows.
     let zone = props.client(project).map_or(0, |c| c.zone);
     let next = team.next.map(|n| {
@@ -625,8 +635,7 @@ pub(super) fn render_settings(props: &SheetProps, project: &Path, weave: &str) -
             word("team.learn"),
             word("team.learn_about"),
         ));
-    let close = icon_only("btn Close", Icon::Close, word("team.close"))
-        .on_click(TeamAct::Show { project: project.to_path_buf(), weave: weave.to_string() });
+    let close = icon_only("btn Close", Icon::Close, word("team.close")).on_click(SheetAct::Back);
     let title = fill("team.settings_title", &[("team", &team.title)]);
     let head = div()
         .self_stretch()

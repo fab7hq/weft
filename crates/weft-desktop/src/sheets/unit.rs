@@ -7,7 +7,7 @@ use weft_core::offers::Step;
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
-use crate::action::{SheetAct, TreeAct};
+use crate::action::{Action, SheetAct, TreeAct};
 use crate::gpui::{Element, div, palette};
 use crate::tree_view::status_colour;
 use crate::ui::{note, page_head, row_list, section_label, sheet, sheet_body, sheet_head};
@@ -41,13 +41,13 @@ pub(super) fn render(props: &SheetProps, project: &Path, unit: &str) -> Element 
         .map(|s| {
             n += 1;
             // The whole row opens its stage; the right side says so, or is the Eval view's link.
-            type Row = (String, Element, Option<String>, Option<TreeAct>, Option<Element>);
+            type Row = (String, Element, Option<String>, Option<Action>, Option<Element>);
             let (label, text, aside, opens, right): Row = match s {
                 Step::Ask { unit, title, follow_up, aside } => (
                     word(if *follow_up { "act.follow_up" } else { "act.ask" }).into(),
                     div().font_size(14).text(title.clone()),
                     Some(aside.clone()),
-                    Some(TreeAct::SelectAsk { project: at.clone(), unit: unit.clone() }),
+                    Some(TreeAct::SelectAsk { project: at.clone(), unit: unit.clone() }.into()),
                     Some(chevron()),
                 ),
                 Step::Eval { eval, n, report, aside } => {
@@ -61,7 +61,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, unit: &str) -> Element 
                         fill("tree.eval", &[("n", &n.to_string())]),
                         said,
                         Some(aside.clone()),
-                        Some(TreeAct::SelectEval { project: at.clone(), eval: eval.clone() }),
+                        Some(SheetAct::EvalView { project: at.clone(), eval: eval.clone() }.into()),
                         Some(
                             div()
                                 .on_click(SheetAct::EvalView {
@@ -82,7 +82,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, unit: &str) -> Element 
                         None => decision.clone(),
                     }),
                     Some(aside.clone()),
-                    Some(TreeAct::SelectSeal { project: at.clone(), seal: seal.clone() }),
+                    Some(TreeAct::SelectSeal { project: at.clone(), seal: seal.clone() }.into()),
                     Some(chevron()),
                 ),
                 Step::NotSealed => (

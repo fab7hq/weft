@@ -96,7 +96,7 @@ impl WeftDesktopApp {
     pub(super) fn open_notice_of(&mut self, about: Notified) {
         match about {
             Notified::Agent { project, pane } => {
-                self.active_sheet = None;
+                self.places.close();
                 self.show_request(&project, pane);
                 self.bring_to_front(project, pane);
                 self.settle();

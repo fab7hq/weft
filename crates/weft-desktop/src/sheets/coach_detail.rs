@@ -8,7 +8,7 @@ use weft_core::words::{fill, word};
 use super::SheetProps;
 use super::coach::proposal_acts;
 use super::team::model;
-use crate::action::TeamAct;
+use crate::action::{SheetAct, TeamAct};
 use crate::gpui::{Element, div, palette};
 use crate::icons::Icon;
 use crate::team::{Case, Edit};
@@ -42,7 +42,7 @@ pub(super) fn render_wrong(props: &SheetProps, project: &Path, weave: &str, kind
         .flatten()
         .collect();
     let of = of.join(" · ");
-    let head = team_page_head(title, (times, palette::MUTED), of, TeamAct::CoachAgain);
+    let head = team_page_head(title, (times, palette::MUTED), of, SheetAct::Back);
     let rows: Vec<Element> = wrong.into_iter().flat_map(|w| &w.cases).map(case).collect();
     page.child(head).child(body().children((!rows.is_empty()).then(|| row_list(rows))))
 }
@@ -100,7 +100,7 @@ pub(super) fn render_change(props: &SheetProps, project: &Path, weave: &str, id:
         _ => return super::coach::render(props, project, weave),
     };
     let of = [team.title.as_str(), word("team.coach"), when].join(" · ");
-    let head = team_page_head(line.clone(), stands, of, TeamAct::CoachAgain);
+    let head = team_page_head(line.clone(), stands, of, SheetAct::Back);
     let mut body = body();
     for edit in edits {
         body = body.child(section_label(edit.file.clone())).child(lines_of(edit));

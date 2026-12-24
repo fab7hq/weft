@@ -570,8 +570,11 @@ fn a_seal_asks_for_a_git_note_only_when_ticked_and_only_for_itself() {
 #[test]
 fn a_git_note_not_added_is_said_on_the_evals_page_once() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.active_sheet =
-        Some(ActiveSheet::EvalView { project: weft(), eval: "evl_3".into(), at: Vec::new() });
+    app.places.open(ActiveSheet::EvalView {
+        project: weft(),
+        eval: "evl_3".into(),
+        at: Vec::new(),
+    });
     let committed =
         json!({"questions": [], "git": {"commit": "3f2a91c0d4", "repo": "weft"}, "eval": "evl_3"});
     open_seal(&mut app, &mut wire, committed);

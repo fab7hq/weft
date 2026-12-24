@@ -148,7 +148,7 @@ fn what_stops(props: &SheetProps) -> Option<Element> {
         .style("padding-bottom", "8px")
         .child(div().font_weight(600).font_size(15).text(word("settings.review.title")))
         .child(div().font_size(13).color(palette::MUTED).text(every));
-    let close = button("btn Close", word("act.close"), SheetAct::Close, Tone::Plain, Size::Sheet);
+    let close = button("btn Close", word("act.close"), SheetAct::Back, Tone::Plain, Size::Sheet);
     let proceed = SheetAct::RetireProjects;
     let proceed = button("btn Proceed", word("act.proceed"), proceed, Tone::Primary, Size::Sheet);
     let why = word("settings.review.why");

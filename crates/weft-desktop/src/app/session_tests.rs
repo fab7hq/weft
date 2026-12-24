@@ -693,11 +693,11 @@ fn the_eval_dialog_says_what_is_read_and_proceed_sends_what_it_showed() {
     wire.answer(opening.expect("opening"), json!({"eval": "evl_1"}));
     pumped(
         &mut app,
-        |a| matches!(&a.active_sheet, Some(ActiveSheet::EvalView { eval, .. }) if eval == "evl_1"),
+        |a| matches!(a.places.page(), Some(ActiveSheet::EvalView { eval, .. }) if eval == "evl_1"),
     );
     // Back to the session, as it was.
-    app.dispatch(SheetAct::EvalBack);
-    assert!(app.active_sheet.is_none());
+    app.dispatch(SheetAct::Back);
+    assert!(app.places.page().is_none());
     assert_eq!(app.message_field().text(), "a draft");
 }
 

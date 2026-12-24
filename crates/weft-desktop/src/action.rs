@@ -208,8 +208,6 @@ pub enum SheetAct {
     /// An agent opened from the page shown: its pane, with a line back to
     /// the page.
     OpenAgent(Box<Action>),
-    /// Back to the page an agent was opened from.
-    BackToPage,
     /// The line of a Git note that was not added, put away.
     NoteSeen,
     /// Put the rejected work this Eval read back as it was: its dialog.
@@ -217,7 +215,6 @@ pub enum SheetAct {
         project: PathBuf,
         eval: String,
     },
-    Close,
     /// The agent app to start.
     PickStart(String),
     /// Open an app's own login in a terminal, or end the one that runs.
@@ -271,8 +268,6 @@ pub enum SheetAct {
         project: PathBuf,
         words: String,
     },
-    /// Back from an item's lines or reads; else, to the Eval's Details.
-    EvalBack,
     /// A judge of a running Eval, in front to be watched.
     WatchJudge {
         project: PathBuf,
@@ -283,7 +278,8 @@ pub enum SheetAct {
         project: PathBuf,
         eval: String,
     },
-    /// Back to the Details this one was opened from.
+    /// Back to the place this page was opened over, the same from every page:
+    /// its ‹, its ✕, its Close and Escape. An Eval's item closes first.
     Back,
     Resume {
         project: PathBuf,
@@ -487,8 +483,6 @@ pub enum TeamAct {
     Continue,
     /// The team open's coach: its screen, and a round started.
     Coach,
-    /// The coach's screen again, from what opened over it.
-    CoachAgain,
     /// One kind of what went wrong, each time it happened.
     Wrong(String),
     /// One of the coach's changes, by its card or its commit: its lines.
@@ -528,8 +522,6 @@ pub enum TeamAct {
     Pick(String),
     /// The agent picked, started to make or change the team.
     Make,
-    /// The picker closed.
-    Cancel,
     /// What a making pane made, run for one round.
     Test {
         project: PathBuf,

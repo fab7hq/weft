@@ -237,7 +237,7 @@ fn a_failed_update_is_said_until_its_app_reads_ready() {
         ..Default::default()
     };
     app.clients[0].setup = Some(view(SetupState::NotSetUp));
-    app.active_sheet = Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
+    app.places.open(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
     wire.event(Event::Progress {
         job: job(json!({"id": "job_a", "kind": "update", "on": {"harness": "antigravity"},
                         "steps": [], "age_ms": 1, "end": {"ok": false, "why": "directory not empty"}})),
@@ -271,7 +271,7 @@ fn updates_show_each_updates_steps_and_count() {
         )],
         ..Default::default()
     });
-    app.active_sheet = Some(ActiveSheet::Updates);
+    app.places.open(ActiveSheet::Updates);
     let mut found = step("step.finding_release", "done");
     found["ms"] = json!(3_000);
     wire.event(Event::Progress {
@@ -301,10 +301,10 @@ fn updates_show_each_updates_steps_and_count() {
     assert!(steps.find_layer("step next").unwrap().all_text().contains("Installing"));
     assert_eq!(rf.find_layer("working time").unwrap().all_text(), "0:12");
     assert!(sheet.find_layer("update row Claude Code").is_none(), "a harness is Agent apps'");
-    app.active_sheet = Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
+    app.places.open(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
     let apps = app.render();
     let claude = apps.find_layer("harness Claude Code").unwrap().all_text();
-    app.active_sheet = Some(ActiveSheet::Updates);
+    app.places.open(ActiveSheet::Updates);
     assert!(claude.contains("step 2 of 3"), "{claude}");
     assert!(claude.contains("running: claude plugin install rf@fab7"), "{claude}");
     assert!(claude.contains("0:05"), "{claude}");

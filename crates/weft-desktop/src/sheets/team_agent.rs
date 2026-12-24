@@ -7,7 +7,7 @@ use weft_core::words::word;
 
 use super::SheetProps;
 use super::team::{colour, model};
-use crate::action::TeamAct;
+use crate::action::SheetAct;
 use crate::gpui::{Element, div, palette};
 use crate::ui::{section_label, sheet_body, team_page_head};
 
@@ -15,7 +15,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str, agent: &st
     let page = div().layer("sheet TeamAgent").flex_1().self_stretch().flex_col();
     let view = props.client(project).and_then(|c| c.weaves.iter().find(|w| w.weave == weave));
     let (Some(view), Some(team)) = (view, model(props, project, weave)) else { return page };
-    let close = TeamAct::Show { project: project.to_path_buf(), weave: weave.to_string() };
+    let close = SheetAct::Back;
     let Some(a) = crate::team::member(view, agent) else {
         // Taken out of the team since.
         let gone = (word("team.file_gone").to_string(), palette::DIM);

@@ -14,6 +14,7 @@ use crate::acts::Stands;
 use crate::daemon::{Doing, Then, Working};
 use crate::eval_dialog::EvalMenu;
 use crate::panes_view::{join_all_panes, move_tab_to_next_pane, split_pane_down, split_pane_right};
+use crate::places::{Here, Place};
 use crate::text_field::TextField;
 use crate::tree_view::TreeSelection;
 
@@ -53,7 +54,7 @@ impl WeftDesktopApp {
         self.dispatching = false;
         let ids: Vec<_> = self.owed_acts().difference(&before).cloned().collect();
         if !ids.is_empty() {
-            self.acts.began(held, on, ids);
+            self.acts.began(held, on, ids, self.here());
         }
     }
 
@@ -109,27 +110,14 @@ impl WeftDesktopApp {
             Action::File(_) => {}
         }
         // A login goes with the page it is under.
-        if !matches!(self.active_sheet, Some(ActiveSheet::Settings { .. })) {
+        if !matches!(self.places.page(), Some(ActiveSheet::Settings { .. })) {
             self.end_sign_in();
         }
         if !tree && self.front() != front {
             self.select_front();
         }
         self.keyboard_follows(keyboard);
-        // The way back goes once anything else is opened: an agent of
-        // another team, or none, or a page.
-        let team = |(project, pane): &(PathBuf, u32)| {
-            let views = &self.client(project)?.weaves;
-            Some((project.clone(), crate::team::pane_of(views, *pane)?.0))
-        };
-        let kept = self.pane_back.as_ref().is_some_and(|(.., at)| {
-            let front = self.front();
-            let same_team = || front.as_ref().and_then(team).is_some_and(|t| team(at) == Some(t));
-            self.active_sheet.is_none() && (front.as_ref() == Some(at) || same_team())
-        });
-        if !kept {
-            self.pane_back = None;
-        }
+        self.settle_places();
         self.settle();
     }
 
@@ -184,8 +172,7 @@ impl WeftDesktopApp {
             WindowAct::ToggleTurbo => self.turn("turbo", !self.turbo()),
             WindowAct::OpenSettings => {
                 self.menu_open = false;
-                self.active_sheet =
-                    Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::General });
+                self.open_over(ActiveSheet::Settings { tab: crate::action::SettingsTab::General });
                 self.clients
                     .iter_mut()
                     .chain(self.own_link.iter_mut())
@@ -221,7 +208,7 @@ impl WeftDesktopApp {
                 if let Some(c) = self.setup_link_mut() {
                     let _ = c.setup("look", "", "");
                 }
-                self.active_sheet = Some(ActiveSheet::Updates);
+                self.open_over(ActiveSheet::Updates);
             }
             WindowAct::ToggleNotices => {
                 self.notices_open = !self.notices_open;
@@ -232,7 +219,7 @@ impl WeftDesktopApp {
             WindowAct::OpenNotice(about) => self.open_notice_of(about),
             WindowAct::OpenRemote => {
                 self.remote_pick = None;
-                self.active_sheet = Some(ActiveSheet::Remote);
+                self.open_over(ActiveSheet::Remote);
             }
             WindowAct::RequestQuit => {
                 if self.clients.iter().any(|c| c.panes.iter().any(|p| p.running)) {
@@ -270,8 +257,7 @@ impl WeftDesktopApp {
                 let harnesses = self.harnesses();
                 let mut names = harnesses.iter().map(|h| h.name.as_str());
                 let harness = names.find(|h| self.not_ready(h).is_none()).map(String::from);
-                self.sheet_back.clear();
-                self.active_sheet = Some(ActiveSheet::Start { project, harness });
+                self.places.open(ActiveSheet::Start { project, harness });
             }
             TreeAct::StartAgent { project, harness } => {
                 // One not ready is offered greyed; were it asked for anyway, it says why.
@@ -284,7 +270,7 @@ impl WeftDesktopApp {
                         &[("harness", &title), ("why", &why)],
                     ));
                 } else {
-                    self.active_sheet = None;
+                    self.places.close();
                     self.start_agent_in_project(&project, &harness, None);
                 }
             }
@@ -308,17 +294,18 @@ impl WeftDesktopApp {
                 }
             }
             TreeAct::SelectWork { project, unit } => {
-                self.sheet_back.clear();
-                self.active_sheet = Some(ActiveSheet::Unit { project, unit });
+                self.places.open(ActiveSheet::Unit { project, unit });
             }
             TreeAct::SelectAsk { project, unit } => {
                 if let Some(c) = self.client_mut(&project) {
                     let _ = c.read("source", &unit, None, Then::Source { unit: unit.clone() });
                     let _ = c.read("wording", &unit, None, Then::Wording { unit: unit.clone() });
                 }
-                self.open_from_sheet(ActiveSheet::WorkDetail { project, unit });
+                self.places.push(ActiveSheet::WorkDetail { project, unit });
             }
+            // From the list: nothing is under it.
             TreeAct::SelectEval { project, eval } => {
+                self.places.close();
                 self.show_eval(project, eval, Vec::new());
             }
             TreeAct::History(p) => {
@@ -330,9 +317,8 @@ impl WeftDesktopApp {
                 self.search.set_text("");
                 let Some(root) = self.history_of.take() else { return };
                 // What it opened beside itself closes with it.
-                if self.active_sheet.as_ref().is_some_and(|s| crate::history::opens(s, &root)) {
-                    self.active_sheet = None;
-                    self.sheet_back.clear();
+                if self.places.page().is_some_and(|s| crate::history::opens(s, &root)) {
+                    self.places.close();
                 }
                 self.focus = self.rest();
             }
@@ -341,7 +327,7 @@ impl WeftDesktopApp {
                 if let Some(c) = self.client_mut(&project) {
                     let _ = c.read("seal", &seal, None, Then::Seal { seal: seal.clone() });
                 }
-                self.open_from_sheet(ActiveSheet::SealDetail { project, seal });
+                self.places.push(ActiveSheet::SealDetail { project, seal });
             }
             TreeAct::ClearSearch => {
                 self.search.set_text("");
@@ -350,24 +336,78 @@ impl WeftDesktopApp {
         }
     }
 
-    /// The Eval view of `eval`, read again from the daemon, with `at` picked.
-    /// Open `next` over the Details shown, which `‹` then goes back to.
-    pub(super) fn open_from_sheet(&mut self, next: ActiveSheet) {
-        if let Some(shown) = self.active_sheet.take() {
-            let details = matches!(
-                shown,
-                ActiveSheet::Unit { .. }
-                    | ActiveSheet::TeamWork { .. }
-                    | ActiveSheet::WorkDetail { .. }
-                    | ActiveSheet::SealDetail { .. }
-                    | ActiveSheet::SessionDetail { .. }
-            );
-            if details && shown != next {
-                let name = self.sheet_name(&shown);
-                self.sheet_back.push((shown, name));
+    /// One of the machine's own pages, over what is shown; it takes the place
+    /// of another of them.
+    fn open_over(&mut self, page: ActiveSheet) {
+        let own = |p: &Place| matches!(p, Place::Page(p) if p.project().is_none());
+        self.places.retain(|p| !own(p));
+        self.places.push(page);
+    }
+
+    /// Whether what a place names is there still.
+    fn there(&self, place: &Place) -> bool {
+        let Some(root) = place.project() else { return true };
+        let Some(c) = self.client(root) else { return false };
+        match (place, place.team()) {
+            (Place::Agent(_, pane), _) => !c.opened || c.view(*pane).is_some(),
+            (_, Some((_, name))) => !c.opened || c.weaves.iter().any(|w| w.weave == name),
+            _ => true,
+        }
+    }
+
+    /// One place back, and what that place has in front.
+    fn go_back(&mut self) {
+        if let Some(ActiveSheet::EvalView { at, .. }) = self.places.page_mut()
+            && at.len() > 1
+        {
+            return at.truncate(1);
+        }
+        let mut places = std::mem::take(&mut self.places);
+        places.back(|p| self.there(p));
+        self.places = places;
+        match self.places.top() {
+            Some(Place::Agent(project, pane)) => {
+                let (project, pane) = (project.clone(), *pane);
+                self.bring_to_front(project, pane);
+            }
+            Some(Place::Page(ActiveSheet::Coach { .. })) => self.coach_in_front(),
+            _ => {}
+        }
+        self.focus = self.rest();
+    }
+
+    /// What `‹` names: the place Back leads to.
+    pub(super) fn back_name(&self) -> Option<String> {
+        match self.places.before(|p| self.there(p))? {
+            Place::Page(p) => Some(self.sheet_name(p)),
+            Place::Agent(project, pane) => {
+                let tab = SavedPaneTab { project: project.clone(), pane: *pane };
+                crate::panes_view::tab_name(&self.clients, &tab)
             }
         }
-        self.active_sheet = Some(next);
+    }
+
+    /// An agent opened from a page has its way back while it, or another of
+    /// its team, is in front.
+    pub(super) fn settle_places(&mut self) {
+        let Some(Place::Agent(project, pane)) = self.places.top() else { return };
+        let (was, front) = ((project.clone(), *pane), self.front());
+        let team = |(project, pane): &(PathBuf, u32)| {
+            let views = &self.client(project)?.weaves;
+            Some((project.clone(), crate::team::pane_of(views, *pane)?.0))
+        };
+        match front {
+            Some(f) if f == was => {}
+            Some(f) if team(&f).is_some_and(|t| team(&was) == Some(t)) => {
+                self.places.agent_is(f.0, f.1)
+            }
+            _ => self.places.close(),
+        }
+    }
+
+    /// Where the person is now.
+    pub(super) fn here(&self) -> Here {
+        Here { place: self.places.top().cloned(), front: self.front() }
     }
 
     /// What a Details sheet is called, as `‹` names it.
@@ -650,35 +690,27 @@ impl WeftDesktopApp {
 
     pub(super) fn sheet_act(&mut self, a: SheetAct) {
         match a {
-            SheetAct::Back => {
-                if let Some((sheet, _)) = self.sheet_back.pop() {
-                    self.active_sheet = Some(sheet);
-                }
-            }
+            SheetAct::Back => self.go_back(),
+            // What it opens goes over the page it was opened from: an agent,
+            // or an ended session's own page.
             SheetAct::OpenAgent(open) => {
-                let page = self.active_sheet.clone();
-                let back = self.sheet_back.clone();
-                self.dispatch(*open);
-                let Some(page) = page else { return };
-                let name = self.sheet_name(&page);
-                match (&self.active_sheet, self.front()) {
-                    (None, Some(front)) => self.pane_back = Some((page, name, front)),
-                    // An ended session opens as a page of its own: the way
-                    // back is the page's.
-                    (Some(shown), _) if *shown != page => {
-                        self.sheet_back = back;
-                        self.sheet_back.push((page, name));
+                let under = self.places.clone();
+                self.act(*open);
+                let opened = self.places.page().cloned();
+                match (opened, self.front()) {
+                    (Some(page), _) => {
+                        self.places = under;
+                        self.places.push(page);
                     }
-                    _ => {}
-                }
-            }
-            SheetAct::BackToPage => {
-                if let Some((page, ..)) = self.pane_back.take() {
-                    self.active_sheet = Some(page);
+                    (None, Some((project, pane))) => {
+                        self.places = under;
+                        self.places.push_agent(project, pane);
+                    }
+                    (None, None) => {}
                 }
             }
             SheetAct::SettingsTab(tab) => {
-                if let Some(ActiveSheet::Settings { tab: shown }) = &mut self.active_sheet {
+                if let Some(ActiveSheet::Settings { tab: shown }) = self.places.page_mut() {
                     *shown = tab;
                 }
                 self.choice = None;
@@ -758,20 +790,13 @@ impl WeftDesktopApp {
                 };
                 self.turn(key, !on);
             }
-            // Close is the screen it was opened from: the team's page it
-            // came from, else the pane.
-            SheetAct::Close => {
-                self.sheet_back.clear();
-                self.active_sheet = None;
-                self.focus = self.rest();
-            }
             SheetAct::Undo { project, eval } => self.offer_undo(&project, eval),
             SheetAct::NoteSeen => self.note_failed = None,
             SheetAct::Seal { project, eval } => self.offer_seal(project, eval),
             SheetAct::EvalView { project, eval } => self.show_eval(project, eval, Vec::new()),
             SheetAct::EvalItem { project, eval, item } => self.show_eval(project, eval, vec![item]),
             SheetAct::EvalOpen(key) => {
-                let Some(ActiveSheet::EvalView { project, eval, at }) = &mut self.active_sheet
+                let Some(ActiveSheet::EvalView { project, eval, at }) = self.places.page_mut()
                 else {
                     return;
                 };
@@ -788,7 +813,7 @@ impl WeftDesktopApp {
                 let Some(v) = view else { return };
                 let picked = first.as_deref().and_then(|k| v.item(k)).or(v.items.first());
                 let Some(item) = picked.cloned() else { return };
-                if let Some(ActiveSheet::EvalView { at, .. }) = &mut self.active_sheet {
+                if let Some(ActiveSheet::EvalView { at, .. }) = self.places.page_mut() {
                     *at = vec![item.key.clone(), key.clone()];
                 }
                 if key == "lines"
@@ -801,24 +826,8 @@ impl WeftDesktopApp {
                 }
             }
             SheetAct::Quote { project, words } => self.quote(&project, &words),
-            SheetAct::EvalBack => match &mut self.active_sheet {
-                Some(ActiveSheet::EvalView { at, .. }) if at.len() > 1 => {
-                    at.truncate(1);
-                }
-                // Opened from other Details: back to them.
-                Some(ActiveSheet::EvalView { .. } | ActiveSheet::EvalOpening { .. })
-                    if !self.sheet_back.is_empty() =>
-                {
-                    self.sheet_act(SheetAct::Back);
-                }
-                Some(ActiveSheet::EvalView { .. } | ActiveSheet::EvalOpening { .. }) => {
-                    self.active_sheet = None;
-                    self.settle();
-                }
-                _ => {}
-            },
             SheetAct::WatchJudge { project, pane } => {
-                self.active_sheet = None;
+                self.places.close();
                 self.bring_to_front(project, pane);
             }
             SheetAct::StopEval { project, eval } => {
@@ -833,7 +842,7 @@ impl WeftDesktopApp {
             }
             SheetAct::Resume { project, harness, session } => {
                 if self.start_agent_in_project(&project, &harness, Some(&session)) {
-                    self.active_sheet = None;
+                    self.places.close();
                     self.history_of = None;
                 }
             }
@@ -845,7 +854,7 @@ impl WeftDesktopApp {
                 }
             }
             SheetAct::PickStart(name) => {
-                if let Some(ActiveSheet::Start { harness, .. }) = &mut self.active_sheet {
+                if let Some(ActiveSheet::Start { harness, .. }) = self.places.page_mut() {
                     *harness = Some(name);
                 }
             }
@@ -969,7 +978,7 @@ impl WeftDesktopApp {
     /// A setup act, asked once of the machine; said when it cannot be.
     /// An app's own login, in a terminal under Settings.
     pub(super) fn sign_in(&mut self, harness: &str) {
-        self.active_sheet = Some(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
+        self.open_over(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
         self.focus = Focus::Terminal;
         let light = self.light;
         let asked = self.setup_link_mut().map(|c| c.sign_in(harness, light));
@@ -1256,14 +1265,13 @@ impl WeftDesktopApp {
         let key = row.map(|r| r.key()).or_else(|| named.map(str::to_string));
         let session = if row.is_none() { named.unwrap_or(session) } else { session };
         if let Some(pane) = pane {
-            self.active_sheet = None;
+            self.places.close();
             self.show_request(project, pane);
             self.bring_to_front(project.to_path_buf(), pane);
             self.settle();
         } else if let Some(key) = key {
             self.read_past_talk(project, key);
-            self.sheet_back.clear();
-            self.active_sheet = Some(ActiveSheet::SessionDetail {
+            self.places.open(ActiveSheet::SessionDetail {
                 project: project.to_path_buf(),
                 session: session.to_string(),
             });

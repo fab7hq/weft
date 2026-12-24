@@ -132,7 +132,7 @@ fn list_pane(v: &EvalView, crumb: &str, e: Option<&Eval>, picked: Option<&str>) 
                 .child(
                     div()
                         .layer("eval crumb")
-                        .on_click(SheetAct::EvalBack)
+                        .on_click(SheetAct::Back)
                         .flex_1()
                         .style("min-width", "0")
                         .style("white-space", "nowrap")
@@ -270,7 +270,7 @@ fn detail_pane(project: &Path, it: &Item, reads_open: bool, quotes: bool) -> Ele
             div()
                 .layer("link reads")
                 .on_click(if reads_open {
-                    SheetAct::EvalBack
+                    SheetAct::Back
                 } else {
                     SheetAct::EvalOpen("reads".into())
                 })
@@ -331,7 +331,7 @@ fn lines_pane(
         .child(
             div()
                 .layer("lines back")
-                .on_click(SheetAct::EvalBack)
+                .on_click(SheetAct::Back)
                 .color(palette::BLUE_BORDER)
                 .text(format!("‹ {}", it.text)),
         );
@@ -594,7 +594,7 @@ pub(super) fn render_view(
             div().self_stretch().flex_1().flex_col().style("padding", "20px").gap(12).children([
                 div()
                     .layer("eval crumb")
-                    .on_click(SheetAct::EvalBack)
+                    .on_click(SheetAct::Back)
                     .color(palette::BLUE_BORDER)
                     .text(format!("‹ {crumb}")),
                 shown,

@@ -169,7 +169,7 @@ fn an_evals_items_move_with_the_arrows_and_escape_leaves_its_page() {
     app.message_field().type_text("no");
     assert!(!app.key("down"));
     press(&mut app, &["escape"]);
-    assert!(app.active_sheet.is_none());
+    assert!(app.places.page().is_none());
     assert_eq!(app.message_text(), "no");
 }
 
