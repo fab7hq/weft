@@ -11,7 +11,6 @@ use weft_proto::WeaveVerb;
 
 use super::{ActiveSheet, WeftDesktopApp};
 use weft_core::state::SavedPaneTab;
-use weft_core::words::{fill, word};
 
 use crate::action::{Focus, TeamAct, TeamSetting};
 use crate::acts::Stands;
@@ -188,10 +187,8 @@ impl WeftDesktopApp {
             }
             TeamAct::Earlier => self.team.earlier = !self.team.earlier,
             TeamAct::DropProposal(id) => {
-                let (question, what) =
-                    (word("confirm.drop_change"), word("confirm.drop_change_what"));
                 let yes = TeamAct::DropProposal(id.clone());
-                if !self.asks_first(question.into(), what.into(), "act.drop", yes) {
+                if !self.asks_first("drop_change", &[], yes) {
                     self.coach_act("weave.drop_proposal", &id);
                 }
             }
@@ -260,13 +257,10 @@ impl WeftDesktopApp {
             TeamAct::Delete => {
                 let Some((root, name)) = self.team_open() else { return };
                 let Some(team) = self.team_model(&root, &name) else { return };
-                let (question, what) = match team.draft {
-                    true => ("confirm.delete_draft", "confirm.delete_draft_what"),
-                    false => ("confirm.delete_team", "confirm.delete_team_what"),
-                };
-                let question = fill(question, &[("team", &team.title)]);
-                let what = fill(what, &[("folder", &format!(".fab7/weaves/{name}"))]);
-                if self.asks_first(question, what, "act.delete", TeamAct::Delete) {
+                let act = if team.draft { "delete_draft" } else { "delete_team" };
+                let folder = format!(".fab7/weaves/{name}");
+                let about = [("team", team.title.as_str()), ("folder", folder.as_str())];
+                if self.asks_first(act, &about, TeamAct::Delete) {
                     return;
                 }
                 let verb = WeaveVerb::Delete { folder: Self::folder(&root), name: name.clone() };
@@ -304,9 +298,8 @@ impl WeftDesktopApp {
         let Some(row) = team.needs_you.into_iter().find(|r| r.id == id) else { return };
         match act {
             RowAct::Drop => {
-                let (question, what) = (word("confirm.drop_step"), word("confirm.drop_step_what"));
                 let yes = TeamAct::Row { act, id: id.clone() };
-                if !self.asks_first(question.into(), what.into(), "act.drop", yes) {
+                if !self.asks_first("drop_step", &[], yes) {
                     self.weave_act(&root, "weave.drop", &id, None);
                 }
             }

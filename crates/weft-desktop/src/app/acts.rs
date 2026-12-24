@@ -885,9 +885,8 @@ impl WeftDesktopApp {
                 self.remote_act(serde_json::json!({"act": "change_tunnel"}))
             }
             SheetAct::AskRemoveDevice { device, name } => {
-                let question = words::fill("desktop.remote.remove_sure", &[("device", &name)]);
-                let what = words::word("desktop.remote.remove_what").to_string();
-                self.asks_first(question, what, "act.remove", SheetAct::RemoveDevice(device));
+                let about = [("device", name.as_str())];
+                self.asks_first("remove_device", &about, SheetAct::RemoveDevice(device));
             }
             SheetAct::RemoveDevice(device) => {
                 self.remote_act(serde_json::json!({"act": "remove", "device": device}));

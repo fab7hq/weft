@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use weft_core::conversation::{Item, Kind};
 use weft_core::queue::{Message, State};
 use weft_core::session::{Runs, Session};
-use weft_core::words::word;
 use weft_proto::SessionVerb;
 
 use super::WeftDesktopApp;
@@ -178,11 +177,9 @@ impl WeftDesktopApp {
             SessionAct::Stop => SessionVerb::Cancel,
             SessionAct::Inbox { id, act } => {
                 if act == "delete" {
-                    let (question, what) =
-                        (word("confirm.delete_message"), word("confirm.delete_message_what"));
                     let again = SessionAct::Inbox { id: id.clone(), act };
                     let yes = crate::session_view::session_act(&project, pane, again);
-                    if self.asks_first(question.into(), what.into(), "act.delete", yes) {
+                    if self.asks_first("delete_message", &[], yes) {
                         return;
                     }
                 }

@@ -1,6 +1,7 @@
 //! The bar along the window's foot, shown while something waits on the person: a staged prompt, a Seal's
 //! disposition, a device asking to connect, a device to remove, quitting.
 
+use weft_core::asks_first::asks_first;
 use weft_core::session::{Mark, Session};
 use weft_core::words::{fill, word};
 
@@ -485,13 +486,14 @@ fn headed(said: &str, about: String) -> Element {
 fn render_end_bar(project: &std::path::Path, pane: u32, s: &Session) -> Element {
     let works = (s.turn == Some(true)).then(|| note(word("desktop.end.works"), palette::AMBER));
     let end = BarAct::EndAgent { project: project.to_path_buf(), pane };
+    let (asks, about) = (asks_first("end_agent"), [("harness", s.harness.as_str())]);
     asking_bar("End agent bar", palette::AMBER)
-        .child(title(fill("desktop.end.title", &[("harness", &s.harness)])))
-        .child(note(word("desktop.end.what"), palette::MUTED))
+        .child(title(asks.question(&about)))
+        .child(note(asks.what(&about), palette::MUTED))
         .children(works)
         .child(bar_acts(vec![
             button("btn Close", word("act.close"), BarAct::Cancel, Tone::Plain, Size::Sheet),
-            button("btn End", word("desktop.end.yes"), end, Tone::Warn, Size::Sheet),
+            button("btn End", asks.yes(), end, Tone::Warn, Size::Sheet),
         ]))
 }
 
@@ -515,14 +517,15 @@ fn render_allow_device_bar(
 
 fn render_close_project_bar(project: &std::path::Path) -> Element {
     let name = ProjectClient::name_of(project);
+    let (asks, about) = (asks_first("close_project"), [("project", name.as_str())]);
     asking_bar("Close project bar", palette::BLUE_BORDER)
-        .child(title(fill("desktop.close.ask", &[("project", &name)])))
-        .child(note(word("desktop.close.what"), palette::MUTED))
+        .child(title(asks.question(&about)))
+        .child(note(asks.what(&about), palette::MUTED))
         .child(bar_acts(vec![
             button("btn Cancel", word("act.cancel"), BarAct::Cancel, Tone::Plain, Size::Sheet),
             button(
                 "btn Close it",
-                word("desktop.close.yes"),
+                asks.yes(),
                 BarAct::ConfirmCloseProject(project.to_path_buf()),
                 Tone::Primary,
                 Size::Sheet,

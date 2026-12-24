@@ -1,0 +1,80 @@
+{
+  "close_project": {
+    "question": "desktop.close.ask",
+    "what": "desktop.close.what",
+    "yes": "desktop.close.yes",
+    "cost": "go"
+  },
+  "delete_account": {
+    "question": "web.settings.delete_ask",
+    "what": "web.settings.delete_what",
+    "yes": "act.proceed",
+    "cost": "danger"
+  },
+  "delete_draft": {
+    "question": "confirm.delete_draft",
+    "what": "confirm.delete_draft_what",
+    "yes": "act.delete",
+    "cost": "danger"
+  },
+  "delete_message": {
+    "question": "confirm.delete_message",
+    "what": "confirm.delete_message_what",
+    "yes": "act.delete",
+    "cost": "danger"
+  },
+  "delete_team": {
+    "question": "confirm.delete_team",
+    "what": "confirm.delete_team_what",
+    "yes": "act.delete",
+    "cost": "danger"
+  },
+  "drop_change": {
+    "question": "confirm.drop_change",
+    "what": "confirm.drop_change_what",
+    "yes": "act.drop",
+    "cost": "danger"
+  },
+  "drop_step": {
+    "question": "confirm.drop_step",
+    "what": "confirm.drop_step_what",
+    "yes": "act.drop",
+    "cost": "danger"
+  },
+  "end_agent": {
+    "question": "desktop.end.title",
+    "what": "desktop.end.what",
+    "yes": "desktop.end.yes",
+    "cost": "warn"
+  },
+  "forget_device": {
+    "question": "web.settings.forget_ask",
+    "what": "web.settings.forget_what",
+    "yes": "act.proceed",
+    "cost": "warn"
+  },
+  "remove_device": {
+    "question": "desktop.remote.remove_sure",
+    "what": "desktop.remote.remove_what",
+    "yes": "act.remove",
+    "cost": "danger"
+  },
+  "remove_machine": {
+    "question": "web.machines.remove_sure",
+    "what": "web.machines.remove_what",
+    "yes": "act.proceed",
+    "cost": "warn"
+  },
+  "sign_out": {
+    "question": "web.settings.sign_out_ask",
+    "what": "web.settings.sign_out_what",
+    "yes": "act.proceed",
+    "cost": "go"
+  },
+  "sign_out_everywhere": {
+    "question": "web.settings.everywhere_ask",
+    "what": "web.settings.everywhere_what",
+    "yes": "act.proceed",
+    "cost": "go"
+  }
+}

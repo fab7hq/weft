@@ -895,15 +895,16 @@ impl WeftDesktopApp {
     /// yes and it goes on; else its confirmation opens, holding it.
     pub(crate) fn asks_first(
         &mut self,
-        question: String,
-        what: String,
         act: &str,
+        about: &[(&str, &str)],
         yes: impl Into<crate::action::Action>,
     ) -> bool {
         if self.confirmed {
             return false;
         }
-        let (act, yes) = (words::word(act).to_string(), Box::new(yes.into()));
+        let asks = weft_core::asks_first::asks_first(act);
+        let (question, what) = (asks.question(about), asks.what(about));
+        let (act, yes) = (asks.yes().to_string(), Box::new(yes.into()));
         self.bottom_bar = BottomBarState::Sure { question, what, act, yes };
         true
     }
