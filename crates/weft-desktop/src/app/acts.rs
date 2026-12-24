@@ -13,10 +13,21 @@ use crate::action::{
 use crate::acts::Stands;
 use crate::daemon::{Doing, Then, Working};
 use crate::eval_dialog::EvalMenu;
+use crate::gpui::Element;
 use crate::panes_view::{join_all_panes, move_tab_to_next_pane, split_pane_down, split_pane_right};
 use crate::places::{Here, Place};
 use crate::text_field::TextField;
 use crate::tree_view::TreeSelection;
+
+/// What the button of `action` says in this window: its words, or an icon's.
+fn named(el: &Element, action: &Action) -> Option<String> {
+    if el.action.as_ref() == Some(action) {
+        let said = el.aria_label.clone().unwrap_or_else(|| el.all_text());
+        let said = said.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+        return Some(said).filter(|s| !s.is_empty());
+    }
+    el.children.iter().find_map(|c| named(c, action))
+}
 
 impl WeftDesktopApp {
     /// Do what a click or a key asked.
@@ -48,13 +59,15 @@ impl WeftDesktopApp {
             return;
         }
         self.acts.read();
+        // Named as its button does, before the press changes what is shown.
+        let name = named(&self.drawn(), &action);
         let before = self.owed_acts();
         self.acts.dispatching = true;
         self.act(action);
         self.acts.dispatching = false;
         let ids: Vec<_> = self.owed_acts().difference(&before).cloned().collect();
         if !ids.is_empty() {
-            self.acts.began(held, on, ids, self.here());
+            self.acts.began((held, on), name, ids, self.here());
         }
     }
 
@@ -776,6 +789,7 @@ impl WeftDesktopApp {
             }
             SheetAct::Undo { project, eval } => self.offer_undo(&project, eval),
             SheetAct::NoteSeen => self.acts.note_failed = None,
+            SheetAct::NotKnownSeen => self.acts.not_known = None,
             SheetAct::Seal { project, eval } => self.offer_seal(project, eval),
             SheetAct::EvalView { project, eval } => self.show_eval(project, eval, Vec::new()),
             SheetAct::EvalItem { project, eval, item } => self.show_eval(project, eval, vec![item]),

@@ -1128,6 +1128,30 @@ fn work_that_changed_no_file_has_nothing_for_an_eval() {
     }
 }
 
+/// An Eval nothing was read in found nothing out: the work may be read again.
+#[test]
+fn work_whose_eval_failed_offers_an_eval_again() {
+    let of = json!({"basis": {"unit": "item:ask_3", "revision": "r1", "request": "q"}, "files": 2});
+    let report = json!({"report": {"faults": 1, "cannot_settle": 0}});
+    for (end, data, on) in [
+        ("eval.failed", json!({"reader": "claude", "why": "refused"}), true),
+        ("eval.completed", report, false),
+    ] {
+        let (_tmp, mut app, _wire) = with_teams(vec![ready()]);
+        app.store.clients[0].work.record = weft_core::work::record(&[
+            json!({"type": "eval.opened", "id": "evl_9", "time": "2026-12-20T11:01:00.000Z",
+                   "data": of}),
+            json!({"type": end, "id": "evl_9", "time": "2026-12-20T11:02:00.000Z", "links": [],
+                   "data": data}),
+        ]);
+        app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+        app.dispatch(TeamAct::Work("ask_3".into()));
+        let el = app.render();
+        let page = layer(&el, "sheet TeamWork").expect("its page");
+        assert_eq!(layer(page, "btn Eval").unwrap().action.is_some(), on, "{end}");
+    }
+}
+
 /// The daemon's own name for an item is what its row and its page say.
 #[test]
 fn one_piece_of_work_says_who_did_what_and_is_read_and_decided_on_its_own_page() {
@@ -1596,8 +1620,18 @@ fn an_act_the_connection_dropped_under_is_asked_after_and_never_sent_again() {
     let id = wire.calls().into_iter().find(|(_, c)| became(c)).expect("asked after").0;
     wire.refuse_as(id, "unknown_act_id", "this Weft knows no act");
     pumped(&mut app, |a| a.acts.working().next().is_none());
-    let said = layer(&app.render(), "refused").expect("said at its button").all_text();
-    assert!(said.contains(weft_core::words::word("refused.unknown_act_id")), "{said}");
+    let el = app.render();
+    assert_eq!(
+        texts(layer(&el, "not known").expect("said over the page")),
+        [
+            "?",
+            "Run now · not known if it was done",
+            "The connection dropped before Weft answered. Check before you press it again."
+        ]
+    );
+    assert!(presses(&app, "btn Run now"), "the person may");
+    app.dispatch(crate::action::SheetAct::NotKnownSeen);
+    assert!(layer(&app.render(), "not known").is_none());
 }
 
 fn became(c: &Call) -> bool {

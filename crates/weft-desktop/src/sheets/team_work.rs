@@ -77,7 +77,7 @@ fn act(w: &Work, standing: Standing, opening: bool) -> Option<Element> {
     }
     // One Eval for each result, and Eval reads changed files: with an Eval
     // of this result, or no file, it has nothing to do.
-    let settled = w.read.now.is_some() || w.files == Some(0);
+    let settled = w.read.now.as_ref().is_some_and(|e| !e.failed) || w.files == Some(0);
     Some(match settled {
         true => Element { action: None, ..eval(Tone::Plain) }.style("opacity", "0.45"),
         false => eval(Tone::Primary),
@@ -122,6 +122,7 @@ fn facts(project: &Path, w: &Work) -> Element {
         return facts.children(w.done.then(none));
     };
     let (said, ink) = match &read.found {
+        Some(found) if read.failed => (format!("{found} ›"), palette::RED),
         Some(found) => (format!("{found} ›"), palette::BLUE_BORDER),
         None => (format!("● {}", word("eval.reading")), palette::TEAL),
     };

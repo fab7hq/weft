@@ -29,15 +29,14 @@ pub enum Stands {
     Works,
     /// Weft refused it, or could not do it: why.
     Refused(String),
-    /// The connection dropped before Weft answered, and the Weft there now
-    /// does not know it.
-    NotKnown,
 }
 
 #[derive(Debug, Clone)]
 pub struct Act {
     pub action: Action,
     pub on: On,
+    /// What its button says; none when no button asked it.
+    pub name: Option<String>,
     /// Its ids, as Weft was sent them, and each one's link.
     pub ids: Vec<(PathBuf, String)>,
     pub since: Instant,
@@ -57,6 +56,10 @@ pub struct Acts {
     /// What the machine would not do, said where it was asked until the
     /// person acts again.
     pub failed: Option<String>,
+    /// The act the connection dropped under before Weft answered, which the
+    /// Weft there now does not know: kept over every page until the person
+    /// puts it away, or presses it again.
+    pub not_known: Option<Act>,
     /// The Eval whose Seal is recorded without the Git note asked for, and
     /// what to say of it, until it is put away.
     pub note_failed: Option<(String, (String, String))>,
@@ -73,9 +76,20 @@ impl Acts {
     }
 
     /// An act was sent, in the place of an earlier one the same.
-    pub fn began(&mut self, action: Action, on: On, ids: Vec<(PathBuf, String)>, from: Here) {
-        self.list.retain(|a| a.action != action || a.on != on);
-        self.list.push(Act { action, on, ids, since: Instant::now(), from, stands: Stands::Works });
+    pub fn began(
+        &mut self,
+        (action, on): (Action, On),
+        name: Option<String>,
+        ids: Vec<(PathBuf, String)>,
+        from: Here,
+    ) {
+        let same = |a: &Act| a.action == action && a.on == on;
+        self.list.retain(|a| !same(a));
+        if self.not_known.as_ref().is_some_and(same) {
+            self.not_known = None;
+        }
+        let since = Instant::now();
+        self.list.push(Act { action, on, name, ids, since, from, stands: Stands::Works });
     }
 
     /// The act Weft was sent with this id.
@@ -85,6 +99,11 @@ impl Acts {
 
     pub fn working(&self) -> impl Iterator<Item = &Act> {
         self.list.iter().filter(|a| a.stands == Stands::Works)
+    }
+
+    /// It is over, and nothing is said beside its button.
+    pub fn end(&mut self, act: &Act) {
+        self.list.retain(|a| a.ids != act.ids);
     }
 
     /// Those that work no more are at rest; what one said of its end stays.

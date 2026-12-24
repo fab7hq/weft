@@ -589,7 +589,7 @@ fn a_git_note_not_added_is_said_on_the_evals_page_once() {
     let said = line.all_text();
     assert!(said.contains("was not added to 3f2a91c in weft"), "{said}");
     assert!(said.contains("fatal: File exists. Your Seal is recorded."), "{said}");
-    app.dispatch(line.find_layer("btn Close note").unwrap().action.clone().unwrap());
+    app.dispatch(line.find_layer("btn Close note failed").unwrap().action.clone().unwrap());
     assert!(app.render().find_layer("note failed").is_none());
     assert!(seals(&mut wire).is_empty(), "nothing is sealed again");
 }

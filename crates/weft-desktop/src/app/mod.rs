@@ -911,8 +911,21 @@ impl WeftDesktopApp {
         }
     }
 
-    /// What an answer was for, done now it has come.
+    /// What an answer was for, done now it has come. One that says nothing is
+    /// known of an act is said over the page, by the act's name.
     fn take_answer(&mut self, root: &Path, a: Answered) {
+        let lost = (a.answer.is_err() && a.code == "unknown_act_id")
+            .then(|| self.acts.sent_as(a.act.as_deref()?).cloned())
+            .flatten();
+        self.answered(root, a);
+        if let Some(act) = lost {
+            self.acts.end(&act);
+            self.acts.failed = None;
+            self.acts.not_known = Some(act);
+        }
+    }
+
+    fn answered(&mut self, root: &Path, a: Answered) {
         // A refusal is said in a few words, by its code.
         let said = words::refused(&a.code);
         // What opens by its answer opens only where it was asked: the person
@@ -1677,12 +1690,12 @@ impl WeftDesktopApp {
                 covered: panes.covered,
             })
         });
-        match (seal, sheet) {
-            (Some(seal), _) => body = body.child(seal),
-            (None, Some(sheet)) => body = body.child(sheet),
+        let main = match (seal, sheet) {
+            (Some(seal), _) => seal,
+            (None, Some(sheet)) => sheet,
             (None, None) => {
                 let workspace = render_panes_workspace(&panes);
-                body = body.child(match &back {
+                match &back {
                     Some(name) => crate::gpui::div()
                         .flex_1()
                         .self_stretch()
@@ -1694,9 +1707,30 @@ impl WeftDesktopApp {
                         ))
                         .child(workspace),
                     None => workspace,
-                });
+                }
             }
-        }
+        };
+        body = body.child(match &self.acts.not_known {
+            Some(act) => {
+                let note = crate::ui::note_over(
+                    "not known",
+                    crate::gpui::span("?"),
+                    &match &act.name {
+                        Some(name) => words::fill("act.not_known", &[("act", name)]),
+                        None => words::refused("unknown_act_id").to_string(),
+                    },
+                    words::word("act.not_known_what"),
+                    crate::action::SheetAct::NotKnownSeen,
+                );
+                div()
+                    .flex_1()
+                    .self_stretch()
+                    .style("min-width", "0")
+                    .flex_col()
+                    .children([note, main])
+            }
+            None => main,
+        });
 
         if self.dialogs.menu == Some(Menu::Notices) {
             // What is under the list is dim while it is open.
@@ -1807,9 +1841,6 @@ impl WeftDesktopApp {
         match self.acts.of(action, &self.acts_on(action)) {
             Some(a) if a.stands == Stands::Works && self.works(a) => Waits::Since(a.since),
             Some(Act { stands: Stands::Refused(why), .. }) => Waits::Refused(why.clone()),
-            Some(Act { stands: Stands::NotKnown, .. }) => {
-                Waits::Refused(words::refused("unknown_act_id").to_string())
-            }
             _ => Waits::No,
         }
     }

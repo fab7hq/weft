@@ -372,12 +372,8 @@ impl WeftDesktopApp {
             ("run" | "apply" | "delete" | "make", Err(why))
                 if self.shows_button_of(root, name, verb) =>
             {
-                let stands = match code {
-                    "unknown_act_id" => Stands::NotKnown,
-                    _ => Stands::Refused(refusal_said(&why, code)),
-                };
                 if let Some(a) = act.and_then(|id| self.acts.sent_as(id)) {
-                    a.stands = stands;
+                    a.stands = Stands::Refused(refusal_said(&why, code));
                 }
             }
             (_, Err(why)) => self.fail(refusal_said(&why, code)),

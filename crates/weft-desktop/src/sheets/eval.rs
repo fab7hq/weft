@@ -214,6 +214,9 @@ fn detail_pane(project: &Path, it: &Item, reads_open: bool, quotes: bool) -> Ele
                 .style("line-height", "29px")
                 .text(it.big.clone()),
         );
+    if !it.gone.is_empty() {
+        pane = pane.child(removed(&it.gone));
+    }
     for w in &it.why {
         pane = pane.child(note(w.clone(), palette::MUTED).font_size(14));
     }
@@ -296,6 +299,51 @@ fn detail_pane(project: &Path, it: &Item, reads_open: bool, quotes: bool) -> Ele
         pane = pane.child(reads);
     }
     pane
+}
+
+/// The checks a change took out, as its lines.
+fn removed(lines: &[String]) -> Element {
+    div()
+        .layer("removed")
+        .self_stretch()
+        .shrink_0()
+        .style("padding", "12px 14px")
+        .bg(palette::TERMINAL_BG)
+        .style("border-radius", "4px")
+        .font_mono()
+        .style("line-height", "22px")
+        .style("white-space", "pre")
+        .style("overflow-x", "auto")
+        .color(palette::MUTED)
+        .text(lines.iter().map(|l| format!("- {l}")).collect::<Vec<_>>().join("\n"))
+}
+
+/// It ended with nothing read: why, in the place of what it found.
+fn failed_pane(failed: &eval_view::Failed) -> Element {
+    let big = div()
+        .layer("detail big")
+        .self_stretch()
+        .font_size(20)
+        .font_weight(600)
+        .style("line-height", "29px")
+        .text(word("eval_view.failed"));
+    div()
+        .layer("eval detail")
+        .flex_1()
+        .style("min-width", "0")
+        .flex_col()
+        .gap(14)
+        .style("padding", "48px 48px 24px 48px")
+        .style("overflow-y", "auto")
+        .child(
+            div()
+                .layer("detail head")
+                .color(palette::RED)
+                .font_weight(600)
+                .text(format!("■ {}", word("eval_view.kind.failed"))),
+        )
+        .child(big)
+        .children(failed.said.iter().map(|l| note(l.clone(), palette::MUTED).font_size(14)))
 }
 
 /// The lines that show an item, the ones a reading quoted brighter.
@@ -635,7 +683,7 @@ pub(super) fn render_view(
                         });
                         progress_pane(project, p, &judges, job)
                     }
-                    None => div().flex_1(),
+                    None => v.failed.as_ref().map_or_else(|| div().flex_1(), failed_pane),
                 },
             };
             div()
@@ -654,35 +702,13 @@ pub(super) fn render_view(
         .self_stretch()
         .flex_col()
         .children(props.eval_head.map(|h| page_head(project, eval_id, title, h)))
-        .children(props.note_failed.filter(|(of, _)| of == eval_id).map(|(_, n)| note_line(n)))
+        .children(props.note_failed.filter(|(of, _)| of == eval_id).map(|(_, (what, why))| {
+            // A Seal that is recorded without the Git note it asked for.
+            let mark = span("■").color(palette::AMBER);
+            crate::ui::note_over("note failed", mark, what, why, SheetAct::NoteSeen)
+        }))
         .child(panes.font_size(14).style("line-height", "21px"))
         .children(props.foot.clone())
-}
-
-/// A Seal that is recorded without the Git note it asked for, and why.
-fn note_line((what, why): &(String, String)) -> Element {
-    let said = div()
-        .flex_1()
-        .style("min-width", "0")
-        .flex_col()
-        .child(div().font_size(13).style("line-height", "19px").text(what.clone()))
-        .child(div().font_size(12).color(palette::MUTED).text(why.clone()));
-    div()
-        .layer("note failed")
-        .self_stretch()
-        .shrink_0()
-        .flex_row()
-        .items_center()
-        .gap(10)
-        .pad(8, 20)
-        .bg(palette::SURFACE_ALT)
-        .border_bottom(palette::LINE)
-        .child(span("■").color(palette::AMBER))
-        .child(said)
-        .child(
-            crate::ui::icon_only("btn Close note", crate::icons::Icon::Close, word("act.close"))
-                .on_click(SheetAct::NoteSeen),
-        )
 }
 
 /// What stands over the page: the work it read, and how its agent, the Eval
@@ -725,6 +751,8 @@ fn page_head(project: &Path, eval: &str, title: Option<String>, h: &Head) -> Ele
     };
     let eval_said = if h.reading {
         span(format!("● {}", h.eval)).color(palette::TEAL)
+    } else if h.failed {
+        span(h.eval.clone()).color(palette::RED)
     } else {
         span(h.eval.clone())
     };

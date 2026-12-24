@@ -49,7 +49,8 @@
       "name": "the connection drops and Weft does not know the act",
       "steps": [
         ["team", "alpha"], ["press", "run"], ["drop", "unknown"], ["rests", "run"],
-        ["says", "refused.unknown_act_id"], ["sent", "run alpha"]
+        ["says", "act.not_known_what"], ["sent", "run alpha"],
+        ["back"], ["says", "act.not_known_what"], ["team", "alpha"], ["press", "run"], ["says"]
       ]
     },
     {

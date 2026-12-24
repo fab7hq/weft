@@ -137,7 +137,8 @@ impl Case {
             "works" => assert!(!self.takes(name), "{name} works"),
             "rests" => assert!(self.takes(name), "{name} rests"),
             "says" => {
-                let said = self.layer("refused").map(|l| l.all_text());
+                let said = self.layer("refused").or(self.layer("not known"));
+                let said = said.map(|l| l.all_text());
                 match name {
                     "" => assert_eq!(said, None),
                     key => {

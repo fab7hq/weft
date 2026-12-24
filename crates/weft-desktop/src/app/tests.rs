@@ -1972,6 +1972,42 @@ pub(crate) fn answer_view(
     pumped(app, |a| !a.store.clients[0].owes_any(|t| matches!(t, Then::EvalView { .. })));
 }
 
+/// Checks a change took out of a test are shown as its lines, with no dots:
+/// no read said it. An Eval nothing was read in says why, and has no item.
+#[test]
+fn an_eval_shows_the_checks_taken_out_and_why_nothing_was_read() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    let mut view = an_eval_view();
+    let it = &mut view.items[0];
+    (it.key, it.dots, it.sure) = ("gone|a.test.js".into(), vec![], String::new());
+    it.gone = vec!["expect(rows).toHaveLength(3)".into(), "expect(day).toBe(1)".into()];
+    open_view(&mut app, &mut wire, &view);
+    let el = app.render();
+    let detail = el.find_layer("eval detail").unwrap();
+    assert_eq!(
+        detail.find_layer("removed").unwrap().text.as_deref(),
+        Some("- expect(rows).toHaveLength(3)\n- expect(day).toBe(1)")
+    );
+    assert!(detail.find_layer("dots").is_none() && detail.find_layer("how sure").is_none());
+
+    let reader =
+        weft_core::eval_view::Failed { refused: true, lines: Some(10_412), ..Default::default() };
+    let failed = weft_core::eval_view::EvalView {
+        title: "fix login".into(),
+        failed: Some(reader.by("Claude Code")),
+        ..Default::default()
+    };
+    app.dispatch(SheetAct::Back);
+    open_view(&mut app, &mut wire, &failed);
+    let el = app.render();
+    let said = el.find_layer("eval detail").unwrap().all_text();
+    assert_eq!(
+        said,
+        "■ Failed Nothing was read. Claude Code answered, but its answers did not match the files. \
+         It had 10,412 lines to read."
+    );
+}
+
 /// Sealed work is not sealed again: its Eval view offers no Seal….
 #[test]
 fn a_sealed_evals_view_offers_no_seal() {

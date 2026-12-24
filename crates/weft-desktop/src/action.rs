@@ -210,6 +210,8 @@ pub enum SheetAct {
     OpenAgent(Box<Action>),
     /// The line of a Git note that was not added, put away.
     NoteSeen,
+    /// What was said of an act not known to be done is read.
+    NotKnownSeen,
     /// Put the rejected work this Eval read back as it was: its dialog.
     Undo {
         project: PathBuf,

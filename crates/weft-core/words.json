@@ -8,6 +8,8 @@
   "act.eval_view": "Eval view",
   "act.follow_up": "Follow up",
   "act.layout": "Layout",
+  "act.not_known": "{act} · not known if it was done",
+  "act.not_known_what": "The connection dropped before Weft answered. Check before you press it again.",
   "act.proceed": "Proceed",
   "act.remove": "Remove",
   "act.seal": "Seal",

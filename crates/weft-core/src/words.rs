@@ -299,6 +299,12 @@ pub const WORDS: &[(&str, &str)] = &[
     ("refused.turn_runs", "A turn runs"),
     ("refused.unknown_act", "Unknown act"),
     ("refused.unknown_act_id", "Not known if it was done"),
+    // An act the connection dropped under, named by its button, until read.
+    ("act.not_known", "{act} · not known if it was done"),
+    (
+        "act.not_known_what",
+        "The connection dropped before Weft answered. Check before you press it again.",
+    ),
     ("refused.unknown_agent", "No such agent"),
     ("refused.unknown_harness", "No such app"),
     ("refused.unknown_item", "No such work"),

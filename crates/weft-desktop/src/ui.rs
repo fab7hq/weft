@@ -78,6 +78,37 @@ pub fn icon_only(layer: impl Into<String>, which: Icon, says: &str) -> Element {
         .child(icon(which, palette::MUTED))
 }
 
+/// A note over a page, until it is put away: its sign, what happened, and
+/// what to know of it.
+pub fn note_over(
+    layer: &str,
+    sign: Element,
+    what: &str,
+    why: &str,
+    seen: impl Into<crate::action::Action>,
+) -> Element {
+    let said = div()
+        .flex_1()
+        .style("min-width", "0")
+        .flex_col()
+        .child(div().font_size(13).style("line-height", "19px").text(what))
+        .child(div().font_size(12).color(palette::MUTED).text(why));
+    let close = icon_only(format!("btn Close {layer}"), Icon::Close, words::word("act.close"));
+    div()
+        .layer(layer)
+        .self_stretch()
+        .shrink_0()
+        .flex_row()
+        .items_center()
+        .gap(10)
+        .pad(8, 20)
+        .bg(palette::SURFACE_ALT)
+        .border_bottom(palette::LINE)
+        .child(sign)
+        .child(said)
+        .child(close.on_click(seen))
+}
+
 /// A sheet's Close.
 pub fn close_button() -> Element {
     button("btn Close", words::word("act.close"), SheetAct::Back, Tone::Plain, Size::Sheet)
