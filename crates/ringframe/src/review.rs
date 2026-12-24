@@ -80,6 +80,11 @@ impl Ledger {
         self.of(kind, eval_id).is_some()
     }
 
+    /// Completed, withdrawn, or failed with nothing read.
+    fn ended(&self, eval_id: &str) -> bool {
+        ["eval.completed", "eval.voided", "eval.failed"].iter().any(|k| self.has(k, eval_id))
+    }
+
     fn opened_as(&self, eval_id: &str) -> Option<&Value> {
         self.opened().find(|e| e["id"] == eval_id)
     }
@@ -112,12 +117,12 @@ impl Ledger {
             .filter(|e| e["type"] == "eval.opened" && e["data"]["basis"]["unit"].is_string())
     }
 
-    /// The unit's Eval that is neither completed nor withdrawn.
+    /// The unit's Eval that has not ended.
     fn open_on(&self, key: &str) -> Option<String> {
         self.opened()
             .filter(|e| e["data"]["basis"]["unit"] == key)
             .map(|e| str_of(e, "id"))
-            .find(|id| !self.has("eval.completed", id) && !self.has("eval.voided", id))
+            .find(|id| !self.ended(id))
     }
 
     /// The unit's last completed Eval that no one withdrew.
@@ -523,7 +528,7 @@ pub(crate) fn submit(
     tasks::submit_from(ws, task, answer)
 }
 
-/// Stop an open review. Cancelled again, it stays as it was.
+/// Stop an open review. One that was cancelled or failed stays as it was.
 pub(crate) fn cancel(
     ws: &Workspace,
     eval_id: &str,
@@ -540,7 +545,7 @@ pub(crate) fn cancel(
             "eval.completed",
             format!("{eval_id} has completed"),
         )?;
-        if !so_far.has("eval.voided", eval_id) {
+        if !so_far.ended(eval_id) {
             evaluate::void_eval(ws, eval_id, reason, Some(actor))?;
         }
         Ok(())

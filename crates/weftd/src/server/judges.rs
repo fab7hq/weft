@@ -98,11 +98,13 @@ struct Held {
     to_type: bool,
     /// The turn its line started has ended.
     over: bool,
+    /// Its reader has waited for the person since RingFrame was last told.
+    waited: bool,
 }
 
 impl Held {
     fn new(task: api::Task) -> Self {
-        Held { task, since: Instant::now(), typed: 0, to_type: true, over: false }
+        Held { task, since: Instant::now(), typed: 0, to_type: true, over: false, waited: false }
     }
 }
 
@@ -131,6 +133,8 @@ struct SeatLook {
     /// Its task, whether its turn is over or its lease has passed, and how
     /// often it was typed.
     held: Option<(String, bool, bool, usize)>,
+    /// Its reader waited for the person.
+    waited: bool,
 }
 
 /// Everything a step reads, taken from the bench so it runs off the run loop.
@@ -171,6 +175,7 @@ impl Bench {
                     launch: s.launch.clone(),
                     read: s.read.iter().cloned().collect(),
                     gone: s.gone,
+                    waited: s.held.as_ref().is_some_and(|h| h.waited),
                     held: s.held.as_ref().map(|h| {
                         (h.task.task_id.clone(), h.over, h.since.elapsed() >= LEASE, h.typed)
                     }),
@@ -184,6 +189,16 @@ impl Bench {
             seats,
             seen: self.seen.clone(),
             reclaim: self.reclaim,
+        }
+    }
+
+    /// The time a reader waits for the person's answer is not its own: its
+    /// lease starts again when they have answered.
+    fn wait_for_the_person(&mut self, waits: &dyn Fn(u32) -> bool) {
+        for s in self.seats.iter_mut().filter(|s| waits(s.pane)) {
+            if let Some(h) = &mut s.held {
+                (h.since, h.waited) = (Instant::now(), true);
+            }
         }
     }
 
@@ -265,10 +280,14 @@ fn step(look: &Look) -> Vec<Did> {
 }
 
 fn step_or_refused(look: &Look) -> Result<Vec<Did>, crate::ringframe::Error> {
-    use crate::ringframe::{eval_return, eval_return_out, eval_task, eval_task_in};
+    use crate::ringframe::{eval_keep_out, eval_return, eval_return_out, eval_task, eval_task_in};
     let root = &look.root;
     if look.reclaim {
         eval_return_out(root, &look.eval_id)?;
+    }
+    // First, so no wait for the person is taken for a reader that is late.
+    for (task, ..) in look.seats.iter().filter(|s| s.waited).filter_map(|s| s.held.as_ref()) {
+        eval_keep_out(root, task)?;
     }
     let mut did = Vec::new();
     let mut idle: Vec<&SeatLook> = Vec::new();
@@ -315,7 +334,9 @@ fn step_or_refused(look: &Look) -> Result<Vec<Did>, crate::ringframe::Error> {
                     continue 'seats;
                 }
                 api::EvalStep::Waiting { .. } => {}
-                api::EvalStep::Settled { .. } => return Ok(vec![Did::Done]),
+                api::EvalStep::Settled { .. } | api::EvalStep::Failed { .. } => {
+                    return Ok(vec![Did::Done]);
+                }
             }
         }
         still_idle.push(s.pane);
@@ -331,7 +352,9 @@ fn step_or_refused(look: &Look) -> Result<Vec<Did>, crate::ringframe::Error> {
                     break;
                 }
                 api::EvalStep::Waiting { .. } => {}
-                api::EvalStep::Settled { .. } => return Ok(vec![Did::Done]),
+                api::EvalStep::Settled { .. } | api::EvalStep::Failed { .. } => {
+                    return Ok(vec![Did::Done]);
+                }
             }
         }
         let Some(task) = taken else { break };
@@ -450,6 +473,7 @@ impl Session {
         (bench.stepping, bench.again, bench.looked) = (true, false, Instant::now());
         let look = bench.look(&root);
         bench.reclaim = false;
+        bench.seats.iter_mut().filter_map(|s| s.held.as_mut()).for_each(|h| h.waited = false);
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let did = step(&look);
@@ -587,6 +611,13 @@ impl Session {
     /// On the tick: a judge past its lease, or an Eval not asked for a while,
     /// is asked about again.
     pub(super) fn look_at_judges(&mut self, at: usize) {
+        let p = &mut self.projects[at];
+        let agents = &p.agents;
+        let waits =
+            |pane: u32| agents.iter().any(|a| a.pane == pane && a.now() == Some(Turn::Waiting));
+        for bench in &mut p.benches {
+            bench.wait_for_the_person(&waits);
+        }
         let due: Vec<String> = self.projects[at]
             .benches
             .iter()
@@ -752,7 +783,7 @@ pub(super) mod tests {
         let doc = match task.kind.as_str() {
             "question" => crate::ringframe::tests::questions_for(&brief),
             "requirements" => json!({"requirements": list("asks").iter().map(|a| {
-                json!({"ask": a["id"], "kind": "local", "text": "the uptime export",
+                json!({"kind": "local", "text": "the uptime export",
                        "quote": a["text"].as_str().unwrap().trim()})
             }).collect::<Vec<_>>()}),
             _ => {
@@ -804,6 +835,44 @@ pub(super) mod tests {
         assert_eq!(kept[1].1.get("confirm").map(String::as_str), Some("codex"));
         assert_eq!(evals(&[Bench::new("e1".into(), all("codex"), 2)]), json!({"e1": all("codex")}));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// An answer the person gives after twenty minutes is still its reader's:
+    /// neither Weft nor RingFrame counts the wait. A reader that asked for
+    /// nothing in that time is closed.
+    #[test]
+    fn a_reader_that_waits_for_the_person_keeps_its_task() {
+        fixture_home();
+        for waits in [true, false] {
+            let repo = folder(&format!("judges-wait-{waits}"), true);
+            assert_eq!(set_up(&repo), None);
+            std::fs::write(repo.join("a.js"), "export const uptime = () => 1;\n").unwrap();
+            let (eval_id, _) =
+                opened(&repo, &a_session(&repo, "Add the uptime export.", &["a.js"]));
+            let stage = weft_core::eval_stages::resolve(None, None, "sh");
+            let mut bench = Bench::new(eval_id.clone(), hosts(&stage), 1);
+            let Some(Did::Start { task }) = step(&bench.look(&repo)).pop() else {
+                panic!("a reader starts")
+            };
+            let id = task.task_id.clone();
+            bench.seats.push(Seat::new(1, launch_of(&bench.hosts, &task), task, false));
+            // Twenty minutes later, by both clocks.
+            let ago = Duration::from_secs(20 * 60);
+            let state = repo.join(format!(".fab7/rf/tmp/eval-{eval_id}/state.json"));
+            let mut kept: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+            let handed = kept["handed"][&id][0].as_f64().unwrap() - ago.as_secs_f64();
+            kept["handed"][&id][0] = json!(handed);
+            std::fs::write(&state, kept.to_string()).unwrap();
+            let Some(then) = Instant::now().checked_sub(ago) else { return };
+            bench.seat(1).unwrap().held.as_mut().unwrap().since = then;
+
+            bench.wait_for_the_person(&|_| waits);
+            let did = step(&bench.look(&repo));
+            let closed = did.iter().any(|d| matches!(d, Did::Close { pane: 1 }));
+            assert_eq!(closed, !waits);
+            assert_eq!(did.is_empty(), waits, "nothing else starts while it waits");
+            let _ = std::fs::remove_dir_all(repo);
+        }
     }
 
     /// Readers stepped as Weft steps them, each answering its task at once:

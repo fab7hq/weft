@@ -1155,6 +1155,11 @@ impl Session {
                     if let Ok((_, of)) = self.eval_of(at, Some(unit)) {
                         (v.title, v.agent) = self.unit_named(at, &of.unit);
                     }
+                    let by = |f: weft_core::eval_view::Failed| {
+                        let title = self.harness_title(at, &f.reader);
+                        f.by(&title)
+                    };
+                    v.failed = v.failed.map(by);
                     Answer::Ok(serde_json::to_value(&v).unwrap_or(serde_json::Value::Null))
                 }
                 None if root.join(".fab7/rf/evals").join(unit).join("record.json").exists() => {

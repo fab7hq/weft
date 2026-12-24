@@ -65,9 +65,13 @@ pub fn eval_view(project_root: &Path, eval_id: &str) -> Option<weft_core::eval_v
     // is done with (accepted or failed).
     let mut outputs = Vec::new();
     let mut done = Vec::new();
+    let mut failed = None;
     for line in std::fs::read_to_string(rf.join("ledger.jsonl")).unwrap_or_default().lines() {
         let Ok(e) = serde_json::from_str::<Value>(line) else { continue };
         let d = &e["data"];
+        if e["type"] == "eval.failed" && e["id"] == eval_id {
+            failed = Some(d.clone());
+        }
         if e["type"] != "eval.task" || d["eval_id"] != eval_id {
             continue;
         }
@@ -99,6 +103,7 @@ pub fn eval_view(project_root: &Path, eval_id: &str) -> Option<weft_core::eval_v
         evidence: &evidence,
         brief: &brief,
         record: record.as_ref(),
+        failed: failed.as_ref(),
         outputs: &outputs,
         planned: &planned,
         done: &done,

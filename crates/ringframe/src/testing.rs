@@ -238,7 +238,7 @@ pub fn questions_for(brief: &str) -> Value {
         })
         .enumerate()
         .map(|(n, (key, kind))| {
-            let mut q = json!({"ask": kind, "behaviour": format!("Behaviour number {n} changed."),
+            let mut q = json!({"kind": kind, "behaviour": format!("Behaviour number {n} changed."),
                                "why": format!("Reason number {n} for asking."), "items": [key]});
             if kind == "what_did_you_mean" {
                 q["quote"] = json!(words);
@@ -356,7 +356,7 @@ fn listed_requirements(file: &Value) -> Value {
     let asks = file["asks"].as_array().cloned().unwrap_or_default();
     json!({"requirements": asks.iter().map(|a| {
         let words: String = a["text"].as_str().unwrap_or_default().trim().chars().take(300).collect();
-        json!({"ask": a["id"], "kind": "local", "text": format!("what {} asked for", a["id"]),
+        json!({"kind": "local", "text": format!("what {} asked for", a["id"]),
                "quote": words})
     }).collect::<Vec<_>>()})
 }

@@ -2083,6 +2083,7 @@ fn a_running_eval_is_one_ring_an_arc_per_reading_and_its_steps() {
         evidence: &evidence,
         brief: &brief,
         record: None,
+        failed: None,
         outputs: &[rd1],
         planned: &planned,
         done: &done,

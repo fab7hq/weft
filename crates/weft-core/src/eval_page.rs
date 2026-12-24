@@ -21,6 +21,9 @@ pub struct Head {
     pub eval: String,
     /// It reads still.
     pub reading: bool,
+    /// It ended with nothing read.
+    #[serde(default)]
+    pub failed: bool,
     pub seal: String,
     /// The person may decide on it.
     pub may_seal: bool,
@@ -78,6 +81,9 @@ pub struct ItemEval {
     pub found: Option<String>,
     /// It found nothing, and could check everything.
     pub clear: bool,
+    /// It ended with nothing read, which `found` says: another may be started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
     /// `accepted`, `rejected · broke something`; none until they decided.
     pub seal: Option<String>,
     pub decision: Option<String>,
@@ -116,8 +122,12 @@ pub fn results(record: &Record, id: &str, ready_at: Option<i64>) -> Results {
             Some(why) => format!("{d} · {why}"),
             None => d.clone(),
         });
-        let (found, clear) = crate::past::found(Some(e));
-        ItemEval { eval: e.id.clone(), at: at(e), found, clear, seal, decision }
+        let (found, clear) = match e.failed() {
+            true => (Some(word("past.failed").to_string()), false),
+            false => crate::past::found(Some(e)),
+        };
+        let failed = e.failed();
+        ItemEval { eval: e.id.clone(), at: at(e), found, clear, failed, seal, decision }
     };
     // One read twice says its last Eval alone.
     let before = all.into_iter().rev().filter(|e| e.completed() && at(e) < since).map(read);
@@ -162,6 +172,10 @@ pub fn head(
         Some(found) if moved => (fill("eval.as_of", &[("found", &found), ("at", &began)]), false),
         Some(found) => (found, false),
         None if e.voided => (word("eval.stopped").into(), false),
+        None if e.failed() => {
+            let at = at(e.failed_at.as_deref().unwrap_or_default());
+            (fill("eval.failed", &[("at", &at)]), false)
+        }
         None => (word("eval.reading").into(), true),
     };
     let sealed = record.seals.iter().rev().find(|s| s.eval.as_deref() == Some(e.id.as_str()));
@@ -173,7 +187,8 @@ pub fn head(
     let may_undo = e.of.as_ref().is_some_and(|of| of.unit.starts_with("session:"))
         && sealed.is_some_and(|s| s.disposition == "rejected");
     let not_read = e.not_read.clone();
-    Head { n: e.n, scope, agent, eval, reading, seal, may_seal, may_undo, not_read }
+    let failed = e.failed();
+    Head { n: e.n, scope, agent, eval, reading, failed, seal, may_seal, may_undo, not_read }
 }
 
 #[cfg(test)]
@@ -219,6 +234,7 @@ mod tests {
             at: at(10),
             found: Some("1 found".into()),
             clear: false,
+            failed: false,
             seal: Some("rejected · broke something".into()),
             decision: Some("rejected".into()),
         };
@@ -274,5 +290,23 @@ mod tests {
         assert_eq!((h.seal.as_str(), h.may_seal), ("rejected 11:55", false));
         assert!(h.may_undo);
         assert_eq!(h.agent.as_deref(), Some("ended"));
+    }
+
+    /// One that read nothing is no result: no Seal, and another may be made.
+    #[test]
+    fn an_eval_that_failed_is_said_and_is_nothing_to_decide_on() {
+        let basis = json!({"basis": {"unit": "item:i1", "revision": "r"}, "files": 1});
+        let events = [
+            event("eval.opened", "evl_1", 24, basis),
+            event("eval.failed", "evl_1", 39, json!({"why": "no_answer"})),
+        ];
+        let r = record(&events);
+        let at = millis("2026-12-20T11:59:00.000Z").unwrap();
+        let h = head(&r.evals[0], &r, ("claude", None), None, (at, 0));
+        assert_eq!((h.eval.as_str(), h.failed, h.reading), ("failed 11:39", true, false));
+        assert!(!h.may_seal && !h.may_undo);
+        assert_eq!(r.to_decide().count(), 0);
+        let now = results(&r, "i1", None).now.unwrap();
+        assert_eq!((now.found.as_deref(), now.failed, now.clear), (Some("failed"), true, false));
     }
 }

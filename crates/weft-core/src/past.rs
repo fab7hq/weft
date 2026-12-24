@@ -1,5 +1,5 @@
 //! What History lists beside the ended sessions: each Eval with what the
-//! person decided on it, or that it was stopped, those an earlier Weft made
+//! person decided on it, or that it was stopped or failed, those an earlier Weft made
 //! among them. Newest first, found by title, agent, decision or reason.
 
 use serde::{Deserialize, Serialize};
@@ -27,9 +27,10 @@ pub struct Row {
     /// When it was decided, else read, else asked, in milliseconds since the
     /// epoch.
     pub at: i64,
-    /// `rejected · broke something`, `no decision` or `stopped`.
+    /// `rejected · broke something`, `no decision`, `stopped` or `failed`.
     pub decided: String,
-    /// `1 found`, or `nothing found`; none when it was stopped.
+    /// `1 found`, or `nothing found`; none when it was
+    /// stopped or failed.
     #[serde(default)]
     pub found: Option<String>,
     /// It was read and nothing was found.
@@ -65,12 +66,16 @@ pub(crate) fn found(e: Option<&Eval>) -> (Option<String>, bool) {
 pub fn past(work: &Work, units: &[Unit], named: &dyn Fn(&str) -> (String, String)) -> Past {
     let at = |t: &str| crate::turns::millis(t).unwrap_or_default();
     let (evals, seals) = (&work.record.evals, &work.record.seals);
-    let own = evals.iter().filter(|e| e.completed() || e.voided).filter_map(|e| {
+    let own = evals.iter().filter(|e| !e.open()).filter_map(|e| {
         let (title, by) = named(&e.of.as_ref()?.unit);
         let (id, earlier) = (e.id.clone(), false);
-        if e.voided {
-            let at = e.voided_at.as_deref().map(at).unwrap_or_default();
-            let decided = word("eval.stopped").to_string();
+        if e.voided || e.failed() {
+            let (when, key) = match e.voided {
+                true => (&e.voided_at, "eval.stopped"),
+                false => (&e.failed_at, "past.failed"),
+            };
+            let at = when.as_deref().map(at).unwrap_or_default();
+            let decided = word(key).to_string();
             return Some(Row { id, earlier, title, by, at, decided, found: None, clean: false });
         }
         let seal = seals.iter().rev().find(|s| s.eval.as_deref() == Some(e.id.as_str()));

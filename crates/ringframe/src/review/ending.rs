@@ -89,6 +89,69 @@ fn two_reviews_of_one_file_cannot_close_one_another() {
     });
 }
 
+/// Every task still open answered with nothing that checks, or by nobody.
+/// The requirements are listed first, so only the readings are lost.
+fn nothing_read(ws: &Workspace, eval_id: &str, answers: bool) -> Value {
+    for _ in 0..40 {
+        let got = tasks::take(ws, eval_id, None).unwrap();
+        if got["state"] != "running" {
+            return got;
+        }
+        let task = str_of(&got["task"], "task_id");
+        if got["task"]["kind"] == "requirements" {
+            answer_task(ws, &task);
+            assert_eq!(tasks::submit(ws, &task).unwrap().0, 0);
+        } else if answers {
+            let answer = str_of(&task_parts(ws, &task).0, "output");
+            std::fs::write(answer, r#"{"windows": [], "requirements": []}"#).unwrap();
+            assert_ne!(tasks::submit(ws, &task).unwrap().0, 0);
+            tasks::hand_back(ws, &task).unwrap();
+        } else {
+            tasks::hand_back(ws, &task).unwrap();
+        }
+    }
+    panic!("the Eval did not end");
+}
+
+/// With no reading there is no result: it is said as failed, with why and how
+/// much there was to read, and the next review starts where this one did.
+#[test]
+fn a_review_nothing_was_read_in_fails_and_moves_nothing() {
+    eval_bench(|ws| {
+        let long = "one more line of the log\n".repeat(10_000);
+        for (answers, why) in [(true, "refused"), (false, "no_answer")] {
+            let session = format!("s_{why}");
+            let path = format!("{why}.txt");
+            let mut unit = asked(ws, &session, "Write the log.");
+            works(ws, &mut unit, &[(&path, &long)]);
+            let id = review(ws, &unit);
+            let ended = nothing_read(ws, &id, answers);
+            assert_eq!((&ended["state"], &ended["why"]), (&json!("failed"), &json!(why)));
+            assert_eq!(evaluate::load_record(ws, &id).unwrap(), None, "nothing is found");
+            let events = store::events(ws).unwrap();
+            let of =
+                |kind: &str| events.iter().filter(|e| e["type"] == kind && e["id"] == *id).count();
+            assert_eq!((of("eval.failed"), of("eval.completed")), (1, 0));
+            let failed = events.iter().find(|e| e["type"] == "eval.failed" && e["id"] == *id);
+            assert!(failed.unwrap()["data"]["size"]["lines"].as_u64().unwrap() > 10_000);
+
+            let recorded = ledger_of(ws);
+            assert_eq!(tasks::take(ws, &id, None).unwrap()["state"], "failed", "asked again");
+            crate::api::review_cancel(ws, &id, &revision_of(ws, &id), "not now").unwrap();
+            assert_eq!(ledger_of(ws), recorded, "it stays as it ended");
+            let listed = evaluate::list_records(ws).unwrap();
+            let row = listed.iter().find(|e| e["eval_id"] == *id).unwrap();
+            assert_eq!(row["state"], "failed");
+
+            let next = review(ws, &unit);
+            assert_ne!(next, id);
+            assert_eq!(change_of(ws, &next), change_of(ws, &id), "the same work is read again");
+            settled(ws, &next, true);
+        }
+        assert_eq!(store::verify(ws).unwrap(), Vec::<Value>::new());
+    });
+}
+
 #[test]
 fn cancelling_a_review_leaves_an_open_ask_open() {
     eval_bench(|ws| {

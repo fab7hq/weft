@@ -184,6 +184,7 @@ fn the_eval_view_shows_its_readers_steps_counted() {
         evidence: &json!({}),
         brief: &brief,
         record: None,
+        failed: None,
         outputs: &[],
         planned: &planned,
         done: &[],

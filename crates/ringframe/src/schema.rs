@@ -48,6 +48,7 @@ fn enum_values(key: &str) -> &'static [&'static str] {
         "data.state" => &["delivery_failed", "handoff_ready", "native_accepted", "unavailable"],
         "data.submission" => &["not_applicable", "unobserved"],
         "submission.state" => &["attributed", "observed"],
+        "data.why" => &["no_answer", "refused"],
         "data.disposition" => &["abandoned", "accepted", "deferred", "rejected"],
         other => panic!("no enumeration for {other}"),
     }
@@ -105,6 +106,7 @@ fn required(event_type: &str) -> Option<Vec<&'static str>> {
         "eval.opened" => return Some(vec!["brief", "basis", "anchor", "subject"]),
         "eval.gathered" => return Some(vec!["eval_id", "context_map", "host"]),
         "eval.voided" => return Some(vec!["reason"]),
+        "eval.failed" => return Some(vec!["basis", "why", "size", "reader"]),
         "eval.task" => {
             return Some(vec![
                 "eval_id",
@@ -144,7 +146,7 @@ fn required(event_type: &str) -> Option<Vec<&'static str>> {
 
 /// Every event type the record can hold. A type with no required-key list is
 /// not a type this release writes or reads.
-pub const EVENT_TYPES: [&str; 15] = [
+pub const EVENT_TYPES: [&str; 16] = [
     "ask.requested",
     "ask.compiled",
     "ask.confirmed",
@@ -155,6 +157,7 @@ pub const EVENT_TYPES: [&str; 15] = [
     "eval.opened",
     "eval.gathered",
     "eval.completed",
+    "eval.failed",
     "eval.voided",
     "eval.task",
     "seal.created",
@@ -300,6 +303,7 @@ pub fn validate_event(ev: &Value) -> Result<(), LedgerError> {
                 return Err(fail("data.reason", "must say why"));
             }
         }
+        "eval.failed" => check_enum("data.why", "data.why", &data["why"])?,
         "eval.completed" => {
             if !data["report"].is_object() {
                 return Err(fail("data.report", "must be the report's counts"));

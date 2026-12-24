@@ -239,6 +239,8 @@ pub enum EvalStep {
     /// Every task is in, and the record is settled: its report's counts
     /// (`tasks::report_counts`).
     Settled { report: Value },
+    /// It ended with nothing read: `refused` or `no_answer`.
+    Failed { why: String },
 }
 
 /// The questions an Eval left for the person, in order, each with its id,
@@ -275,6 +277,9 @@ fn eval_step(ws: &Workspace, eval_id: &str, out: Value) -> Result<EvalStep, Erro
     if out["state"] == "done" {
         let record = evaluate::load_record(ws, eval_id)?.unwrap_or_default();
         return Ok(EvalStep::Settled { report: tasks::report_counts(&record) });
+    }
+    if out["state"] == "failed" {
+        return Ok(EvalStep::Failed { why: str_of(&out, "why") });
     }
     if out["state"] == "waiting" {
         let checks = out["checks"].as_array().into_iter().flatten();
@@ -337,6 +342,11 @@ pub fn eval_task_in(ws: &Workspace, task_id: &str) -> Result<bool, Error> {
 /// failed.
 pub fn eval_return(ws: &Workspace, task_id: &str) -> Result<(), Error> {
     Ok(tasks::hand_back(ws, task_id)?)
+}
+
+/// A task's reader waited for the person: the time it has starts again.
+pub fn eval_keep_out(ws: &Workspace, task_id: &str) -> Result<(), Error> {
+    Ok(tasks::keep_out(ws, task_id)?)
 }
 
 /// The judges' sessions are gone, as when the program that ran them started

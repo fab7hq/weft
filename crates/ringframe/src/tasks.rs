@@ -421,7 +421,7 @@ fn result_of(item: &str, readings: &[Reading]) -> (&'static str, usize) {
 /// reading answered of it, `None` where that reading asked and kept no answer.
 fn readings(st: &Status, tasks: &[Task]) -> BTreeMap<String, Vec<Reading>> {
     let mut out: BTreeMap<String, Vec<Reading>> = BTreeMap::new();
-    for t in tasks.iter().filter(|t| matches!(t.kind, "read" | "reread")) {
+    for t in readings_of(tasks) {
         let Some(doc) = st.accepted.get(&t.id) else { continue };
         let mut said: BTreeMap<String, Value> = BTreeMap::new();
         for w in array_of(doc, "windows") {
@@ -495,8 +495,9 @@ fn plan(ctx: &Ctx, st: &Status) -> Vec<Task> {
         k += 1;
     };
     // Once the readings settle, the items only the person can settle go to
-    // the question reader, when there are any.
-    if readings_in {
+    // the question reader, when there are any. With no reading there is nothing
+    // to ask about.
+    if readings_in && any_read(st, &tasks) {
         let items = question_items(ctx, &settled(ctx, st, &tasks));
         if !items.is_empty() {
             let keys = items.iter().map(|i| str_of(i, "key")).collect();
@@ -509,6 +510,15 @@ fn plan(ctx: &Ctx, st: &Status) -> Vec<Task> {
         }
     }
     tasks
+}
+
+/// Whether any reading of the change was accepted.
+fn any_read(st: &Status, tasks: &[Task]) -> bool {
+    readings_of(tasks).any(|t| st.accepted.contains_key(&t.id))
+}
+
+fn readings_of(tasks: &[Task]) -> impl Iterator<Item = &Task> {
+    tasks.iter().filter(|t| matches!(t.kind, "read" | "reread"))
 }
 
 /// The kinds of question, each with the answers it takes.
@@ -599,8 +609,8 @@ pub const DEFAULT_DENY: &[&str] = &[
      merge, rebase, cherry-pick, tag, branch, clean or push.",
     "Install, upgrade or remove packages, toolchains or tools.",
     "Send the work, its files or any secret to a network service.",
-    "Run the project's whole test suite or its full build: RingFrame runs the checks the Asks \
-     name, once, and their results are among your recorded facts.",
+    "Run the project's whole test suite or its full build: RingFrame runs the checks the \
+     requests name, once, and their results are among your recorded facts.",
 ];
 
 /// The readers' rules as an opened Eval records them in the brief.
@@ -663,7 +673,7 @@ say in `reason`, in one plain sentence without file names, what the change does 
 against it.
 
 `declared`: for a unit you call `unexplained` or a requirement you call \
-`not_met`, where the agent's own words (its last message or a commit message, \
+`not_met`, where the agent's own words (its replies, \
 under \"What the agent said\") state that it departed from the request there, \
 quote those words exactly. A claim that the work is done, or that tests pass, \
 declares nothing.
@@ -715,44 +725,37 @@ it, with a citation that shows it; `still_open` when it does not; `cant_tell` \
 when nothing here shows either. Do not judge it again as a requirement or a unit.
 ";
 
-/// What listing the requirements of a session or an item adds.
-const UNIT_REQUIREMENTS_MD: &str = "
-Below is one thread, named in place of an Ask: all the person asked in one \
-session, or a team item's goal, corrections and constraints. List what still \
-holds, also from messages read by an earlier Eval. A question asked, or a report, \
-is a requirement that it is answered: `local`.
-";
-
 const REQUIREMENTS_MD: &str = "\
 # RingFrame Eval task: requirements
 
-List what each Ask below requires of the change it asked for, from the \
-person's own words. RingFrame already holds the exact requirements: the plan \
-steps an Ask names, with their Done-when rows, and the paths it names. List \
-the rest, one requirement per thing asked, each with a quote of the words it \
-comes from.
+List what the requests below require of the work, from the person's own words. \
+They are one thread: all the person asked in one session, or a team item's \
+goal, corrections and constraints. RingFrame already holds the exact \
+requirements: the plan steps a request names, with their Done-when rows, and \
+the paths it names. List the rest, one requirement per thing asked, each with \
+a quote of the words it comes from.
 
-Under an Ask, each `--- later` is a prompt the person typed to its agent \
-after it, in order. Read the Ask and its later prompts as one thread: a later \
-prompt may add a requirement, change one or cancel one, and the later words \
-win. List a requirement as the thread leaves it, under that Ask, and leave \
-out one the person cancelled.
+Each `--- later` is a request that came after, in order. A later one may add a \
+requirement, change one or cancel one, and the later words win. List what still \
+holds as the thread leaves it, also from requests an earlier Eval read, and leave \
+out what the person cancelled. A question asked, or a report, is a requirement \
+that it is answered: `local`.
 
 Write your answer file:
 
 ```json
 {\"requirements\": [
-   {\"ask\": \"ask_…\", \"kind\": \"local\", \"text\": \"<what the change must do>\", \"quote\": \"…\"},
-   {\"ask\": \"ask_…\", \"kind\": \"cross\", \"text\": \"<a rule all of the change must keep>\", \"quote\": \"…\"},
-   {\"ask\": \"ask_…\", \"kind\": \"process\", \"text\": \"<how the work is to be done>\", \"quote\": \"…\"}]}
+   {\"kind\": \"local\", \"text\": \"<what the change must do>\", \"quote\": \"…\"},
+   {\"kind\": \"cross\", \"text\": \"<a rule all of the change must keep>\", \"quote\": \"…\"},
+   {\"kind\": \"process\", \"text\": \"<how the work is to be done>\", \"quote\": \"…\"}]}
 ```
 
 - `kind`: `local` for something the change must do or contain; `cross` for a \
 rule every part of the change must keep; `process` for how the work is done or \
 reported (commits, notes, the order of the work), which the change itself \
 cannot show.
-- `quote`: 8 to 300 characters copied exactly from that Ask or one of its \
-later prompts: the words this requirement comes from.
+- `quote`: 8 to 300 characters copied exactly from one of the requests: \
+the words this requirement comes from.
 - `text`: the requirement in one sentence, at most 200 characters.
 - Leave out words that only name what to build (the plan or its phase): its \
 steps are already requirements.
@@ -797,8 +800,8 @@ Write your answer as one JSON object:
 
 ```json
 {\"questions\": [
-  {\"ask\": \"did_you_want\", \"behaviour\": \"<one sentence>\", \"why\": \"<one sentence>\", \"items\": [\"<item key>\"]},
-  {\"ask\": \"what_did_you_mean\", \"behaviour\": \"…\", \"why\": \"…\", \"items\": [\"…\"],
+  {\"kind\": \"did_you_want\", \"behaviour\": \"<one sentence>\", \"why\": \"<one sentence>\", \"items\": [\"<item key>\"]},
+  {\"kind\": \"what_did_you_mean\", \"behaviour\": \"…\", \"why\": \"…\", \"items\": [\"…\"],
    \"quote\": \"<the person's words>\", \"readings\": [\"<one reading>\", \"<another>\"]}]}
 ```
 ";
@@ -816,7 +819,6 @@ fn instructions(kind: &str, deny: &[String]) -> String {
         _ => READ_MD,
     };
     let more = match kind {
-        "requirements" => UNIT_REQUIREMENTS_MD,
         "read" | "reread" => UNIT_READ_MD,
         _ => "",
     };
@@ -941,6 +943,7 @@ fn brief(
         let _ =
             writeln!(b, "- `{}` {} ({})", str_of(w, "id"), str_of(w, "path"), str_of(w, "class"));
     }
+    removed_block(ctx, &mut b);
     product_block(ctx, &mut b);
     b.push_str("\n## The change\n\n");
     for w in ctx.judged_windows() {
@@ -950,6 +953,31 @@ fn brief(
     }
     b.push_str("=== end of brief ===\n");
     b
+}
+
+/// What the change took out of the project's tests, as its lines show.
+fn removed_block(ctx: &Ctx, b: &mut String) {
+    use std::fmt::Write as _;
+    let integrity = array_of(&ctx.evidence, "test_integrity");
+    if integrity.is_empty() {
+        return;
+    }
+    b.push_str(
+        "\n## Taken out of the tests\n\nSeen in the change's own lines, before any reading. Say \
+         in each unit's answer why: a removal that no request asks for and no asked change needs \
+         makes its unit `unexplained`.\n\n",
+    );
+    for f in integrity {
+        let _ = write!(b, "- `{}` {}: ", str_of(f, "window"), str_of(f, "path"));
+        if f["kind"] == "test_removed" {
+            let _ = writeln!(b, "the test `{}` is removed", str_of(f, "name"));
+            continue;
+        }
+        let _ = writeln!(b, "{} checks removed, {} added", f["removed"], f["added"]);
+        for text in array_of(f, "texts") {
+            let _ = writeln!(b, "  - `{}`", str_of_value(text));
+        }
+    }
 }
 
 /// The unit's own files as they were read, what ran, and what is not known.
@@ -1348,6 +1376,9 @@ fn hand_out(
         "eval.voided",
         format!("{eval_id} was voided"),
     )?;
+    if let Some(data) = crate::evaluate::failed(ws)?.get(eval_id) {
+        return Ok(json!({"state": "failed", "eval_id": eval_id, "why": data["why"]}));
+    }
     let ctx = Ctx::load(ws, eval_id)?;
     crate::review::evidence_unchanged(ws, eval_id)?;
     let state_file = state_path(ws, eval_id);
@@ -1371,6 +1402,10 @@ fn hand_out(
     }
     let tasks = plan(&ctx, &st);
     let open: Vec<&Task> = tasks.iter().filter(|t| !st.done(&t.id)).collect();
+    if open.is_empty() && !any_read(&st, &tasks) {
+        let data = fail(&ctx, &st, &tasks)?;
+        return Ok(json!({"state": "failed", "eval_id": eval_id, "why": data["why"]}));
+    }
     if open.is_empty() {
         // The report waits for the checks, up to their time.
         let checks = crate::checks::running(ws, eval_id);
@@ -1398,7 +1433,11 @@ fn hand_out(
     let brief_path = dir.join(format!("tasks/{}.brief.md", t.id));
     write(&dir.join(format!("tasks/{}.json", t.id)), &bytes)?;
     let earlier = if t.kind == "reread" { readings(&st, &tasks) } else { BTreeMap::new() };
-    write(&brief_path, brief(&ctx, t, &file, &deny_of(&ctx.brief), &earlier).as_bytes())?;
+    let text = brief(&ctx, t, &file, &deny_of(&ctx.brief), &earlier);
+    if t.kind == "read" {
+        state["size"] = json!({"lines": text.lines().count(), "bytes": text.len()});
+    }
+    write(&brief_path, text.as_bytes())?;
     let slot = &mut state["handed"][&t.id];
     if !slot.is_array() {
         *slot = json!([]);
@@ -1424,6 +1463,23 @@ fn hand_out(
         }
     }
     Ok(json!({"state": "running", "task": task, "remaining": open.len()}))
+}
+
+/// A task whose reader waited for the person: its time starts again, so the
+/// wait is not counted against it.
+pub fn keep_out(ws: &Workspace, task: &str) -> Result<(), EvalError> {
+    let Some(eval_id) = eval_of(task) else {
+        return Err(ledger("eval.task_unknown", format!("{task} is not a task id")));
+    };
+    store::locked(ws, || {
+        let path = state_path(ws, eval_id);
+        let Some(mut state) = read_json(&path) else { return Ok(()) };
+        if let Some(last) = state["handed"][task].as_array_mut().and_then(|h| h.last_mut()) {
+            *last = json!(now_secs());
+            write(&path, &store::canonical(&state))?;
+        }
+        Ok(())
+    })
 }
 
 /// A task whose reader's session ended without its answer: no longer out, so
@@ -1693,8 +1749,8 @@ impl Checker<'_> {
     }
 }
 
-/// The requirements task: each entry names an Ask the task lists, a kind
-/// and its text, and quotes the person's words exactly.
+/// The requirements task: each entry names a kind and its text, and quotes
+/// the person's words exactly.
 fn check_requirements(ch: &mut Checker, out: &Value) {
     let entries = array_of(out, "requirements");
     if !entries.iter().any(|r| matches!(r["kind"].as_str(), Some("local" | "cross"))) {
@@ -1705,11 +1761,6 @@ fn check_requirements(ch: &mut Checker, out: &Value) {
     }
     for (i, r) in entries.iter().enumerate() {
         let at = format!("requirements[{i}]");
-        let ask = str_of(r, "ask");
-        let listed = ask == ch.ctx.key;
-        if !listed {
-            ch.error(&format!("{at}.ask"), format!("{ask:?} is not an Ask this task lists"));
-        }
         if !matches!(r["kind"].as_str(), Some("local" | "cross" | "process")) {
             ch.error(&format!("{at}.kind"), "kind is local, cross or process");
         }
@@ -1731,10 +1782,10 @@ fn check_requirements(ch: &mut Checker, out: &Value) {
                 .map(|m| m.text.clone())
                 .chain(ch.ctx.decision_words())
                 .any(|said| squash(&said).contains(&quote));
-        if listed && !found {
+        if !found {
             ch.error(
                 &format!("{at}.quote"),
-                "8 to 300 characters copied exactly from that Ask's words or a later prompt of it",
+                "8 to 300 characters copied exactly from one of the requests",
             );
         }
     }
@@ -1999,7 +2050,7 @@ fn check_question(ch: &mut Checker, out: &Value) {
         }
         let ask = str_of(q, "ask");
         if !QUESTIONS.iter().any(|(k, _)| *k == ask) {
-            ch.error(&at, "ask is did_you_want, still_want or what_did_you_mean");
+            ch.error(&at, "kind is did_you_want, still_want or what_did_you_mean");
         }
         for field in ["behaviour", "why"] {
             let text = str_of(q, field);
@@ -2105,6 +2156,11 @@ fn check_and_record(
         "eval.voided",
         format!("{eval_id} was voided"),
     )?;
+    need(
+        !crate::evaluate::failed(ws)?.contains_key(eval_id),
+        "eval.failed",
+        format!("{eval_id} ended with nothing read"),
+    )?;
     let ctx = Ctx::load(ws, eval_id)?;
     crate::review::evidence_unchanged(ws, eval_id)?;
     let st = status(&ctx)?;
@@ -2126,6 +2182,7 @@ fn check_and_record(
             out["task_id"] = json!(task);
             out["kind"] = json!(t.kind);
             out["reader"] = json!({"role": t.role});
+            as_recorded(t.kind, &ctx.key, &mut out);
         }
         out
     });
@@ -2197,11 +2254,29 @@ fn check_and_record(
     Ok((code, reply))
 }
 
+/// A reader's list as the record names its keys: a requirement by the thread
+/// it is of, a question's kind as `ask`.
+fn as_recorded(kind: &str, thread: &str, out: &mut Value) {
+    let list = match kind {
+        "requirements" => "requirements",
+        "question" => "questions",
+        _ => return,
+    };
+    let entries = out[list].as_array_mut().into_iter().flatten();
+    for entry in entries.filter_map(Value::as_object_mut) {
+        if kind == "requirements" {
+            entry.insert("ask".into(), json!(thread));
+        } else if let Some(kind) = entry.remove("kind") {
+            entry.insert("ask".into(), kind);
+        }
+    }
+}
+
 /// An answer without the entries its errors name, and the items left
 /// unanswered. None when an error is not about one entry (the answer's
 /// shape) or nothing is left.
 fn kept_part(t: &Task, out: &Value, errors: &[Value]) -> Option<(Value, Vec<String>)> {
-    // A list in part is not the Asks' requirements: the Eval keeps RingFrame's.
+    // A list in part is not what was asked: the Eval keeps RingFrame's.
     if t.kind == "requirements" {
         return None;
     }
@@ -2293,11 +2368,24 @@ pub fn report_counts(record: &Value) -> Value {
         "cannot_settle": array_of(r, "cannot_settle").len(),
         "declared": array_of(r, "declared").len(),
         "against_decisions": array_of(r, "against_decisions").len(),
+        "checks_removed": tests_that_lost(array_of(record, "test_integrity")).len(),
     });
     if let Some(earlier) = r["earlier"].as_array() {
         counts["earlier_open"] = json!(earlier.iter().filter(|f| f["now"] != "settled").count());
     }
     counts
+}
+
+/// The test files a change took a test or a check out of, in order.
+fn tests_that_lost(integrity: &[Value]) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for f in integrity {
+        let path = str_of(f, "path");
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
 }
 
 /// A reading as the record keeps it: its task, and its answer.
@@ -2497,6 +2585,35 @@ fn open_before_now(ctx: &Ctx, read: Option<&Value>) -> Vec<Value> {
         .collect()
 }
 
+/// How much the whole reading was given to read, once it was handed out:
+/// `{"lines", "bytes"}`.
+fn size_of(ctx: &Ctx) -> Value {
+    read_json(&state_path(&ctx.ws, &ctx.eval_id)).unwrap_or_default()["size"].clone()
+}
+
+/// End an Eval no reading came in for: it found nothing and asks nothing, and
+/// the next one starts where this one did. `why` is `refused` when a reader
+/// answered and no answer checked, else `no_answer`.
+fn fail(ctx: &Ctx, st: &Status, tasks: &[Task]) -> Result<Value, EvalError> {
+    let answered = readings_of(tasks).any(|t| st.attempts.contains_key(&t.id));
+    let state = read_json(&state_path(&ctx.ws, &ctx.eval_id)).unwrap_or_default();
+    let reader = agent(&ctx.brief, "read");
+    let host = readings_of(tasks).filter_map(|t| state["hosts"][&t.id].as_str()).last();
+    let host = host.or_else(|| reader["harness"].as_str());
+    let data = json!({
+        "basis": crate::evaluate::basis_of(&ctx.brief),
+        "why": if answered { "refused" } else { "no_answer" },
+        "size": size_of(ctx),
+        "reader": {"host": host, "model": reader["model"], "effort": reader["effort"]},
+    });
+    let actor = json!({"kind": "policy", "id": "ringframe"});
+    let failed =
+        crate::evaluate::event("eval.failed", &ctx.eval_id, Some(&actor), data.clone(), vec![])?;
+    store::append(&ctx.ws, &failed)?;
+    crate::evaluate::closed(&ctx.ws, &ctx.eval_id);
+    Ok(data)
+}
+
 fn close(ctx: &Ctx, st: &Status, tasks: &[Task]) -> Result<Value, EvalError> {
     let eval_id = &ctx.eval_id;
     let mut limitations: Vec<String> =
@@ -2509,6 +2626,14 @@ fn close(ctx: &Ctx, st: &Status, tasks: &[Task]) -> Result<Value, EvalError> {
                 left.len()
             ));
         }
+    }
+    let size = size_of(ctx);
+    let lost = readings_of(tasks).filter(|t| st.failed.contains(&t.id)).count();
+    if lost > 0 {
+        limitations.push(format!(
+            "{lost} of the readings gave no answer that checked; each had {} lines to read",
+            size["lines"].as_u64().map_or("an unknown number of".to_string(), |n| n.to_string())
+        ));
     }
     let Settled { requirements, units, mut report } = settled(ctx, st, tasks);
     report["rule_changed"] = json!(rule_changed(ctx));
@@ -2589,7 +2714,7 @@ fn close(ctx: &Ctx, st: &Status, tasks: &[Task]) -> Result<Value, EvalError> {
         "requirements": requirements, "units": units, "report": report,
         "questions_status": if questions.is_empty() { "none" } else { "asked" },
         "questions": questions,
-        "readers": readers,
+        "readers": readers, "size": size,
         "findings": findings, "checks": checks,
         "fabrications": fabrications, "templated": templated,
         "failed_tasks": st.failed.iter().collect::<Vec<_>>(),
@@ -3576,6 +3701,27 @@ mod tests {
         });
     }
 
+    /// A reader that waited for the person has its whole time again; one that
+    /// did not is handed out once more.
+    #[test]
+    fn the_time_a_reader_waits_for_the_person_is_not_its_own() {
+        eval_bench(|ws| {
+            let e = bench(ws);
+            let rd = next(ws, &e).unwrap();
+            let long_ago = || {
+                let path = state_path(ws, &e);
+                let mut state = read_json(&path).unwrap();
+                state["handed"][&rd] = json!([now_secs() - TIMEOUT_SECS - 300]);
+                write(&path, &store::canonical(&state)).unwrap();
+            };
+            long_ago();
+            keep_out(ws, &rd).unwrap();
+            assert_eq!(take(ws, &e, None).unwrap()["state"], "waiting", "still with its reader");
+            long_ago();
+            assert_eq!(next(ws, &e).unwrap(), rd, "out past its time");
+        });
+    }
+
     #[test]
     fn next_and_submit_race_without_loss() {
         eval_bench(|ws| {
@@ -3897,7 +4043,7 @@ mod tests {
             );
             assert!(errors(with("why", Value::Null)).contains("why is one plain sentence"));
             assert!(errors(with("file", json!("src/telemetry.js"))).contains("file is not a key"));
-            assert!(errors(with("ask", json!("is_it_right"))).contains("ask is did_you_want"));
+            assert!(errors(with("ask", json!("is_it_right"))).contains("kind is did_you_want"));
             assert!(errors(json!({"questions": [ok, ok]})).contains("is in questions[0] too"));
             let mean = json!({"ask": "what_did_you_mean", "behaviour": "b", "why": "w", "items": [w],
                               "quote": "words nobody said", "readings": ["one"]});

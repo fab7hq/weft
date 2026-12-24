@@ -26,6 +26,8 @@ pub enum EvalLine {
     More { eval: String, files: usize },
     /// The person stopped the last one at this time.
     Stopped { at: i64, files: usize },
+    /// The last one ended at this time with nothing read.
+    Failed { eval: String, at: i64, files: usize },
 }
 
 /// A unit's line: `files` is how many it changed since its last completed
@@ -34,15 +36,20 @@ pub fn line(record: &Record, unit: &str, files: usize) -> EvalLine {
     let of = |e: &&crate::work::Eval| e.of.as_ref().is_some_and(|of| of.unit == unit);
     let mut evals = record.evals.iter().filter(of).rev().peekable();
     let newest = evals.peek().copied();
-    if let Some(e) = newest.filter(|e| !e.completed() && !e.voided) {
+    if let Some(e) = newest.filter(|e| e.open()) {
         let since = millis(&e.opened_at).unwrap_or_default();
         return EvalLine::Reading { eval: e.id.clone(), files: e.files, since };
     }
-    let at = newest.filter(|e| !e.completed()).and_then(|e| millis(e.voided_at.as_deref()?));
-    if let Some(at) = at.filter(|_| files > 0) {
-        return EvalLine::Stopped { at, files };
+    if let Some(e) = newest.filter(|e| !e.completed() && files > 0) {
+        if let Some(at) = e.failed_at.as_deref().and_then(millis) {
+            return EvalLine::Failed { eval: e.id.clone(), at, files };
+        }
+        if let Some(at) = e.voided_at.as_deref().and_then(millis) {
+            return EvalLine::Stopped { at, files };
+        }
     }
-    let last = evals.find(|e| !e.voided).and_then(|e| Some((e.id.clone(), e.found()?)));
+    let last =
+        evals.find(|e| !e.voided && !e.failed()).and_then(|e| Some((e.id.clone(), e.found()?)));
     match last {
         None if files > 0 => EvalLine::Check { files },
         None => EvalLine::Nothing,
@@ -68,14 +75,21 @@ impl EvalLine {
         match self {
             EvalLine::Reading { eval, .. }
             | EvalLine::Found { eval, .. }
-            | EvalLine::More { eval, .. } => Some(eval),
+            | EvalLine::More { eval, .. }
+            | EvalLine::Failed { eval, .. } => Some(eval),
             _ => None,
         }
     }
 
     /// Whether an Eval can be started.
     pub fn ready(&self) -> bool {
-        matches!(self, EvalLine::Check { .. } | EvalLine::More { .. } | EvalLine::Stopped { .. })
+        matches!(
+            self,
+            EvalLine::Check { .. }
+                | EvalLine::More { .. }
+                | EvalLine::Stopped { .. }
+                | EvalLine::Failed { .. }
+        )
     }
 
     /// The line in words, for the session of `agent`: `now` and what is in
@@ -90,10 +104,12 @@ impl EvalLine {
             }
             EvalLine::Found { found, .. } => found.clone(),
             EvalLine::More { files, .. } => n("evline.more", *files),
-            EvalLine::Stopped { at, files } => {
+            EvalLine::Stopped { at, files } | EvalLine::Failed { at, files, .. } => {
+                let failed = matches!(self, EvalLine::Failed { .. });
+                let key = if failed { "evline.failed" } else { "evline.stopped" };
                 let at = crate::turns::stamp(at + zone);
-                let stopped = fill("evline.stopped", &[("at", &at[11..16])]);
-                format!("{stopped} · {}", n("evline.check", *files))
+                let ended = fill(key, &[("at", &at[11..16])]);
+                format!("{ended} · {}", n("evline.check", *files))
             }
         }
     }
@@ -114,6 +130,25 @@ mod tests {
 
     use super::*;
     use crate::work::record;
+
+    /// One that read nothing is said with its time, opens, and lets the next
+    /// be started on what there was to check; what was found before stays.
+    #[test]
+    fn a_failed_eval_is_said_and_the_next_may_start() {
+        let mut events = vec![
+            opened("evl_1", "session:a", 10),
+            completed("evl_1", 12, json!({"faults": 1})),
+            opened("evl_2", "session:a", 26),
+            event("eval.failed", "evl_2", 39, json!({"why": "refused"})),
+        ];
+        let now = line(&record(&events), "session:a", 3);
+        assert_eq!(now.said("claude", 0, 0), "failed at 11:39 · 3 files to check");
+        assert_eq!((now.eval(), now.ready()), (Some("evl_2"), true));
+        let unchanged = line(&record(&events), "session:a", 0);
+        assert_eq!(unchanged.eval(), Some("evl_1"), "nothing to check: what was found stands");
+        events.push(opened("evl_3", "session:a", 40));
+        assert!(matches!(line(&record(&events), "session:a", 3), EvalLine::Reading { .. }));
+    }
 
     fn event(kind: &str, id: &str, minute: u32, data: Value) -> Value {
         let time = format!("2026-12-20T11:{minute:02}:00.000Z");

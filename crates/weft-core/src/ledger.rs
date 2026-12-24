@@ -20,6 +20,9 @@ pub struct Report {
     /// What earlier Evals of its unit found, open still.
     #[serde(default)]
     pub earlier_open: usize,
+    /// The test files the change took a test or a check out of.
+    #[serde(default)]
+    pub checks_removed: usize,
 }
 
 impl Report {
@@ -34,6 +37,7 @@ impl Report {
             declared: n("declared"),
             against_decisions: n("against_decisions"),
             earlier_open: n("earlier_open"),
+            checks_removed: n("checks_removed"),
         })
     }
 
@@ -41,7 +45,7 @@ impl Report {
     pub fn plain(&self) -> String {
         use crate::words::fill;
         let mut parts = Vec::new();
-        let found = self.faults + self.earlier_open;
+        let found = self.faults + self.earlier_open + self.checks_removed;
         if found > 0 {
             parts.push(fill("report.found", &[("n", &found.to_string())]));
         }
@@ -697,6 +701,7 @@ mod tests {
             declared: 1,
             against_decisions: 1,
             earlier_open: 0,
+            checks_removed: 0,
         };
         assert_eq!(all.plain(), "2 found · 1 not settled · 1 against your decisions");
         assert_eq!(

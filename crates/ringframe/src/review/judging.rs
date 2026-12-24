@@ -47,10 +47,9 @@ fn submit(ws: &Workspace, task: &str, answer: Value) -> Option<String> {
 fn list(ws: &Workspace, eval_id: &str, quotes: &[&str]) -> Option<String> {
     let task = take(ws, eval_id);
     assert_eq!(task.kind, "requirements");
-    let key = evaluate::load_brief(ws, eval_id).unwrap()["unit"]["key"].clone();
     let all: Vec<Value> = quotes
         .iter()
-        .map(|q| json!({"ask": key, "kind": "local", "quote": q, "text": format!("do: {q}")}))
+        .map(|q| json!({"kind": "local", "quote": q, "text": format!("do: {q}")}))
         .collect();
     submit(ws, &task.id, json!({"requirements": all}))
 }
@@ -179,7 +178,72 @@ fn what_only_a_worker_proposed_is_no_requirement() {
         unit.replies = vec![reply("I propose a second file, two.txt, as well.")];
         let id = review(ws, &unit);
         let errors = list(ws, &id, &["I propose a second file"]).expect("refused");
-        assert!(errors.contains("copied exactly from that Ask's words"), "{errors}");
+        assert!(errors.contains("copied exactly from one of the requests"), "{errors}");
+    });
+}
+
+/// What the change took out of a test is a fact its reader answers, and the
+/// record counts it.
+#[test]
+fn checks_taken_out_of_a_test_are_put_to_the_reader() {
+    eval_bench(|ws| {
+        let gone = "  expect(total([1, 2])).toBe(3);\n  expect(total([])).toBe(0);\n";
+        let test = |body: &str| format!("test('total', () => {{\n{body}  run();\n}});\n");
+        commit(&ws.root, &[("tests/total.test.js", Some(&test(gone)))], "before");
+        let unit = worked(ws, "Tidy the total.", &[("tests/total.test.js", &test(""))]);
+        let id = review(ws, &unit);
+        assert_eq!(list(ws, &id, &["Tidy the total."]), None);
+        let task = take(ws, &id);
+        let (_, told) = task.brief.split_once("## Taken out of the tests").expect("told");
+        let told = told.split("\n## ").next().unwrap();
+        assert!(told.contains("tests/total.test.js: 2 checks removed, 0 added"), "{told}");
+        assert!(told.contains("`expect(total([1, 2])).toBe(3);`"), "{told}");
+        assert!(told.contains("`expect(total([])).toBe(0);`"), "{told}");
+        answer_task(ws, &task.id);
+        assert_eq!(tasks::submit(ws, &task.id).unwrap().0, 0);
+        let record = settled(ws, &id, true);
+        assert_eq!(tasks::report_counts(&record)["checks_removed"], 1, "one test file");
+        assert_eq!(array_of(&array_of(&record, "test_integrity")[0], "texts").len(), 2);
+    });
+}
+
+/// No reader is told of Asks or of commit messages: a unit has neither.
+#[test]
+fn the_readers_are_spoken_to_in_the_words_of_a_unit() {
+    eval_bench(|ws| {
+        let unit =
+            worked(ws, "Add one.txt, please.", &[("one.txt", "a line long enough to quote\n")]);
+        let id = review(ws, &unit);
+        let mut kinds = Vec::new();
+        loop {
+            let got = tasks::take(ws, &id, None).unwrap();
+            if got["state"] != "running" {
+                break;
+            }
+            let task = str_of(&got["task"], "task_id");
+            let brief = std::fs::read_to_string(str_of(&got["task"], "brief")).unwrap();
+            let old = [
+                "an Ask",
+                "the Ask",
+                "each Ask",
+                "that Ask",
+                "Asks",
+                "ask_",
+                "\"ask\"",
+                "commit message",
+            ];
+            let said: Vec<_> = old.iter().filter(|w| brief.contains(**w)).collect();
+            assert!(said.is_empty(), "{said:?}: {brief}");
+            kinds.push(str_of(&got["task"], "kind"));
+            if kinds.last().is_some_and(|k| k == "requirements") {
+                answer_task(ws, &task);
+            } else {
+                crate::testing::answer_task_wrong(ws, &task);
+            }
+            assert_eq!(tasks::submit(ws, &task).unwrap().0, 0);
+        }
+        kinds.dedup();
+        assert_eq!(kinds, ["requirements", "read", "reread", "question"]);
     });
 }
 

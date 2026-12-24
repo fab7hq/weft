@@ -121,6 +121,63 @@ pub struct Item {
     /// and has changed since.
     #[serde(default)]
     pub rule: Option<Rule>,
+    /// The lines the change took out of a test, as they stood.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<String>,
+}
+
+/// Why an Eval ended with nothing read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Failed {
+    /// The harness that read.
+    pub reader: String,
+    /// It answered, and no answer checked; else it gave none.
+    pub refused: bool,
+    /// How many lines it had to read, when that is known.
+    #[serde(default)]
+    pub lines: Option<u64>,
+    /// The same in words, a sentence each.
+    #[serde(default)]
+    pub said: Vec<String>,
+}
+
+impl Failed {
+    /// As the `eval.failed` of the record says it.
+    fn of(data: &Value) -> Failed {
+        let failed = Failed {
+            reader: s(&data["reader"], "host"),
+            refused: s(data, "why") == "refused",
+            lines: data["size"]["lines"].as_u64(),
+            said: Vec::new(),
+        };
+        let reader = failed.reader.clone();
+        failed.by(&reader)
+    }
+
+    /// Said of the reader by its title.
+    pub fn by(mut self, title: &str) -> Failed {
+        let key = match self.refused {
+            true => "eval_view.failed_refused",
+            false => "eval_view.failed_no_answer",
+        };
+        self.said = vec![fill(key, &[("harness", title)])];
+        let size = self.lines.map(|n| fill("eval_view.failed_size", &[("n", &thousands(n))]));
+        self.said.extend(size);
+        self
+    }
+}
+
+/// `10412` as `10,412`.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// A rule an item names: where it is written, and its words.
@@ -242,6 +299,9 @@ pub struct EvalView {
     pub checks_passed: bool,
     #[serde(default)]
     pub limitations: Vec<String>,
+    /// It ended with nothing read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<Failed>,
 }
 
 /// RingFrame's files for one Eval, as they are on disk now.
@@ -256,6 +316,8 @@ pub struct Sources<'a> {
     pub brief: &'a Value,
     /// `record.json`, once the Eval has closed.
     pub record: Option<&'a Value>,
+    /// What its `eval.failed` says, once it ended with nothing read.
+    pub failed: Option<&'a Value>,
     /// Every accepted task output so far.
     pub outputs: &'a [Value],
     /// The tasks handed out so far, and those in (accepted or failed).
@@ -545,6 +607,8 @@ struct Report<'a> {
     /// Changes an earlier Eval of this work said a rule explained, whose rule
     /// has changed since.
     changed: Vec<&'a Value>,
+    /// What the change took out of its tests.
+    removed: &'a [Value],
 }
 
 impl Report<'_> {
@@ -733,6 +797,7 @@ fn items_of(reads: &[Read1], rep: &Report<'_>) -> (Vec<Item>, Vec<(String, Strin
             windows,
             reads: r.reads(),
             rule,
+            ..Item::default()
         };
         match kind {
             Kind::Look => look.push(item),
@@ -741,6 +806,7 @@ fn items_of(reads: &[Read1], rep: &Report<'_>) -> (Vec<Item>, Vec<(String, Strin
             _ => settled.push(item),
         }
     }
+    look.extend(removed(reads, rep.removed, &look, &mut quoted));
     for c in &rep.failed_checks {
         let text = fill("eval_view.check_failed", &[("check", c)]);
         look.push(Item {
@@ -821,6 +887,72 @@ fn items_of(reads: &[Read1], rep: &Report<'_>) -> (Vec<Item>, Vec<(String, Strin
     (items, quoted)
 }
 
+/// The tests a change took tests or checks out of, an item for each file: a
+/// fact of its lines. One whose change is listed already is not listed twice.
+fn removed(
+    reads: &[Read1],
+    all: &[Value],
+    listed: &[Item],
+    quoted: &mut Vec<(String, String)>,
+) -> Vec<Item> {
+    let mut paths: Vec<String> = Vec::new();
+    for f in all {
+        let (path, window) = (s(f, "path"), s(f, "window"));
+        if !paths.contains(&path) && !listed.iter().any(|i| i.windows.contains(&window)) {
+            paths.push(path);
+        }
+    }
+    let item = |path: &String| {
+        let of = || all.iter().filter(|f| s(f, "path") == *path);
+        let tests = of().filter(|f| s(f, "kind") == "test_removed").count();
+        let net = |f: &Value| {
+            let n = |k: &str| f[k].as_u64().unwrap_or(0);
+            n("removed").saturating_sub(n("added")) as usize
+        };
+        let checks: usize = of().map(net).sum();
+        // A test that is gone took its checks with it.
+        let (n, key) = match tests {
+            0 => (checks, "eval_view.checks_removed"),
+            n => (n, "eval_view.tests_removed"),
+        };
+        let file = path.rsplit('/').next().unwrap_or(path);
+        let one = if n == 1 { "_one" } else { "" };
+        let say = |key: String| fill(&key, &[("n", &n.to_string()), ("file", file)]);
+        let mut windows: Vec<String> = Vec::new();
+        let mut gone: Vec<String> = Vec::new();
+        for f in of() {
+            let window = s(f, "window");
+            if !windows.contains(&window) {
+                windows.push(window.clone());
+            }
+            let texts = match strs(f, "texts") {
+                texts if texts.is_empty() => vec![s(f, "text")],
+                texts => texts,
+            };
+            for text in texts.into_iter().filter(|t| !t.is_empty()) {
+                quoted.push((window.clone(), text.clone()));
+                if !gone.contains(&text) {
+                    gone.push(text);
+                }
+            }
+        }
+        let read = reads.iter().find(|r| r.unit && windows.iter().any(|w| w == r.id()));
+        Item {
+            key: format!("gone|{path}"),
+            kind: Kind::Look,
+            text: say(format!("{key}{one}")),
+            count: 1,
+            head: word("eval_view.head.removed").into(),
+            big: say(format!("{key}_big{one}")),
+            windows,
+            reads: read.map(Read1::reads).unwrap_or_default(),
+            gone,
+            ..Item::default()
+        }
+    };
+    paths.iter().map(item).collect()
+}
+
 /// The changes quoted, in the order first pointed at.
 fn windows_of(quoted: Vec<(String, String)>, path: impl Fn(&str) -> String) -> Vec<Window> {
     let mut out: Vec<Window> = Vec::new();
@@ -854,9 +986,16 @@ impl EvalView {
         let title = list(src.brief, "asks").first().map(|a| s(a, "title"));
         let title = title.or_else(|| said().map(|t| crate::offers::first_line(&t)));
         let title = title.unwrap_or_default();
-        match src.record {
-            Some(record) => EvalView { title, ..EvalView::of_record(src.eval_id, record) },
-            None => EvalView::live(src, title),
+        match (src.record, src.failed) {
+            (Some(record), _) => EvalView { title, ..EvalView::of_record(src.eval_id, record) },
+            (None, Some(failed)) => EvalView {
+                eval_id: src.eval_id.to_string(),
+                title,
+                closed: true,
+                failed: Some(Failed::of(failed)),
+                ..EvalView::default()
+            },
+            (None, None) => EvalView::live(src, title),
         }
     }
 
@@ -933,6 +1072,7 @@ impl EvalView {
             again: BTreeSet::new(),
             failed_checks,
             changed: list(report, "rule_changed").iter().collect(),
+            removed: list(record, "test_integrity"),
         };
         let (items, quoted) = items_of(&reads, &rep);
         let paths: BTreeMap<String, String> =
@@ -978,6 +1118,7 @@ impl EvalView {
             checks_running: Vec::new(),
             checks_passed: checks_passed(record),
             limitations: strs(record, "limitations"),
+            failed: None,
         }
     }
 
@@ -1093,6 +1234,7 @@ impl EvalView {
             checks_running: src.checks_running.to_vec(),
             checks_passed: false,
             limitations: Vec::new(),
+            failed: None,
         }
     }
 
@@ -1236,6 +1378,9 @@ pub struct Payload {
     pub lines: BTreeMap<String, Lines>,
     /// While it runs.
     pub progress: Option<Progress>,
+    /// It ended with nothing read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<Failed>,
 }
 
 /// One change's file and its lines.
@@ -1267,11 +1412,15 @@ pub fn payload(view: &EvalView, hunks: &BTreeMap<String, String>) -> Payload {
         eval_id: view.eval_id.clone(),
         title: view.title.clone(),
         closed: view.closed,
-        headline: if view.closed { view.headline() } else { String::new() },
+        headline: match view.closed && view.failed.is_none() {
+            true => view.headline(),
+            false => String::new(),
+        },
         waiting: view.waiting,
         items: view.items.clone(),
         lines,
         progress: view.running().cloned(),
+        failed: view.failed.clone(),
     }
 }
 
@@ -1339,11 +1488,83 @@ mod tests {
             evidence: &none,
             brief: &brief,
             record: Some(&record),
+            failed: None,
             outputs: &[],
             planned: &[],
             done: &[],
             checks_running: &[],
         })
+    }
+
+    /// A check taken out of a test is seen in the change, whatever its reader
+    /// says of it, and once: a change listed already is not listed again.
+    #[test]
+    fn checks_taken_out_of_a_test_are_to_look_at() {
+        let gone = |window: &str, path: &str, n: usize, texts: &[&str]| {
+            json!({"kind": "assert_removed", "window": window, "path": path, "removed": n,
+                   "added": 0, "text": texts[0], "texts": texts})
+        };
+        let serves = json!({"answer": {"answer": "serves", "reason": "It tidies the test."}});
+        let unexplained = json!({"answer": {"answer": "unexplained", "reason": "It drops a check.",
+            "quote": "expect(b)"}});
+        let record = json!({
+            "units": [
+                {"id": "w1", "path": "tests/uptime.test.js", "result": "explained", "readings": [serves]},
+                {"id": "w2", "path": "tests/b.test.js", "result": "unexplained",
+                 "readings": [unexplained, unexplained]},
+            ],
+            "test_integrity": [
+                gone("w1", "tests/uptime.test.js", 2, &["expect(rows).toHaveLength(3)", "expect(day).toBe(1)"]),
+                gone("w2", "tests/b.test.js", 1, &["expect(b)"]),
+                {"kind": "test_removed", "window": "w3", "path": "tests/c.test.js", "line": 1,
+                 "name": "adds", "text": "test('adds', () => {"},
+                gone("w3", "tests/c.test.js", 4, &["expect(c)"]),
+            ],
+        });
+        let v = EvalView::of_record("evl_1", &record);
+        let look: Vec<&str> =
+            v.items.iter().filter(|i| i.kind.to_look_at()).map(|i| i.text.as_str()).collect();
+        let want = [
+            "It drops a check.",
+            "2 checks removed from uptime.test.js",
+            "1 test removed from c.test.js",
+        ];
+        assert_eq!(look, want);
+        let it = v.item("gone|tests/uptime.test.js").unwrap();
+        assert_eq!(it.big, "2 checks were removed from uptime.test.js.");
+        assert_eq!(it.gone, ["expect(rows).toHaveLength(3)", "expect(day).toBe(1)"]);
+        assert_eq!((it.windows.as_slice(), it.dots.len()), (&["w1".to_string()][..], 0));
+        assert_eq!(it.reads[0].said, "It tidies the test.");
+        assert_eq!(v.window("w1").unwrap().quotes, it.gone, "its lines are lit");
+    }
+
+    #[test]
+    fn an_eval_with_nothing_read_says_why_and_how_much_there_was() {
+        let none = json!({});
+        let said = |why: &str, size: Value| {
+            let failed = json!({"why": why, "size": size, "reader": {"host": "claude"}});
+            let v = EvalView::build(Sources {
+                eval_id: "evl_1",
+                changes: &none,
+                evidence: &none,
+                brief: &none,
+                record: None,
+                failed: Some(&failed),
+                outputs: &[],
+                planned: &[],
+                done: &[],
+                checks_running: &[],
+            });
+            assert!(v.closed && v.items.is_empty() && v.running().is_none());
+            v.failed.unwrap().by("Claude Code").said
+        };
+        let refused = said("refused", json!({"lines": 10_412, "bytes": 400_000}));
+        let want = [
+            "Claude Code answered, but its answers did not match the files.",
+            "It had 10,412 lines to read.",
+        ];
+        assert_eq!(refused, want);
+        assert_eq!(said("no_answer", Value::Null), ["Claude Code gave no answer."]);
     }
 
     fn listed(v: &EvalView) -> Vec<(Kind, String)> {
@@ -1669,6 +1890,7 @@ mod tests {
             evidence: &e,
             brief: &brief,
             record: None,
+            failed: None,
             outputs,
             planned: &planned,
             done: &done,

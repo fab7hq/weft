@@ -42,6 +42,10 @@ pub struct Eval {
     /// When it was withdrawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voided_at: Option<String>,
+    /// When it ended with nothing read: it found nothing, and the next one of
+    /// its unit starts where it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_at: Option<String>,
     /// How many things its page has to look at, and how many it has that no
     /// reading could tell, once its record has been read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,10 +78,20 @@ impl Eval {
         self.report.is_some()
     }
 
+    pub fn failed(&self) -> bool {
+        self.failed_at.is_some()
+    }
+
+    /// It reads still.
+    pub fn open(&self) -> bool {
+        !self.completed() && !self.voided && !self.failed()
+    }
+
     /// How many things it has to look at, and how many it could not check.
     pub fn counts(&self) -> Option<(usize, usize)> {
         let r = self.report?;
-        let counted = (r.faults + r.against_decisions + r.earlier_open, r.cannot_settle);
+        let look = r.faults + r.against_decisions + r.earlier_open + r.checks_removed;
+        let counted = (look, r.cannot_settle);
         Some(self.listed.unwrap_or(counted))
     }
 
@@ -168,6 +182,7 @@ pub fn record(events: &[Value]) -> Record {
                 of: Of::read(data),
                 files: data["files"].as_u64().unwrap_or(0) as usize,
                 voided_at: None,
+                failed_at: None,
                 listed: None,
                 id,
             }),
@@ -188,6 +203,7 @@ pub fn record(events: &[Value]) -> Record {
                         of: Of::read(data),
                         files: 0,
                         voided_at: None,
+                        failed_at: None,
                         listed: None,
                     });
                 }
@@ -206,6 +222,11 @@ pub fn record(events: &[Value]) -> Record {
             "eval.voided" => {
                 if let Some(v) = out.evals.iter_mut().find(|v| v.id == id) {
                     (v.voided, v.voided_at) = (true, Some(text(e, "time")));
+                }
+            }
+            "eval.failed" => {
+                if let Some(v) = out.evals.iter_mut().find(|v| v.id == id) {
+                    v.failed_at = Some(text(e, "time"));
                 }
             }
             "seal.created" => {

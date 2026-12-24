@@ -399,7 +399,7 @@ pub fn list_records(ws: &Workspace) -> Result<Vec<Value>, EvalError> {
         briefs.push((str_of(&brief, "time"), brief, bytes));
     }
     briefs.sort_by(|a, b| a.0.cmp(&b.0));
-    let voided = voided(ws)?;
+    let (voided, failed) = (voided(ws)?, failed(ws)?);
     let mut out = Vec::new();
     for (_, brief, bytes) in briefs {
         let eval_id = str_of(&brief, "eval_id");
@@ -411,6 +411,8 @@ pub fn list_records(ws: &Workspace) -> Result<Vec<Value>, EvalError> {
             "voided"
         } else if rec.is_some() {
             "completed"
+        } else if failed.contains_key(&eval_id) {
+            "failed"
         } else {
             "opened"
         };
@@ -452,6 +454,13 @@ pub fn voided(ws: &Workspace) -> Result<BTreeMap<String, Value>, EvalError> {
         .filter(|e| e["type"] == "eval.voided")
         .map(|e| (str_of(e, "id"), json!({"reason": e["data"]["reason"], "time": e["time"]})))
         .collect())
+}
+
+/// Every Eval that ended with nothing read, by id: what its `eval.failed`
+/// says.
+pub(crate) fn failed(ws: &Workspace) -> Result<BTreeMap<String, Value>, EvalError> {
+    let events = store::events(ws)?.into_iter().filter(|e| e["type"] == "eval.failed");
+    Ok(events.map(|e| (str_of(&e, "id"), e["data"].clone())).collect())
 }
 
 /// Withdraw an Eval that should not be built on. It stays in the record; it is

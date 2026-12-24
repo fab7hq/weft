@@ -631,9 +631,10 @@ fn integrity(windows: &[Window]) -> Vec<Value> {
         let came = w.added.iter().filter(|(_, t)| is_assert(t)).count();
         if gone.len() > came {
             let (line, text) = gone[0];
+            let texts: Vec<&str> = gone.iter().map(|(_, t)| t.trim()).collect();
             findings.push(json!({"kind": "assert_removed", "window": w.id, "path": w.path,
                                  "line": line, "removed": gone.len(), "added": came,
-                                 "text": text.trim()}));
+                                 "text": text.trim(), "texts": texts}));
         }
     }
     findings

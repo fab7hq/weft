@@ -1636,6 +1636,7 @@ mod tests {
             at: NOON,
             found: Some("1 found".into()),
             clear: false,
+            failed: false,
             seal: Some("rejected · broke something".into()),
             decision: Some("rejected".into()),
         });

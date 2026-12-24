@@ -231,6 +231,11 @@ pub fn eval_task_in(project: &Path, task_id: &str) -> Result<bool, Error> {
     api::eval_task_in(&workspace(project)?, task_id).map_err(refused)
 }
 
+/// The reader of this task waits for the person: its time starts again.
+pub fn eval_keep_out(project: &Path, task_id: &str) -> Result<(), Error> {
+    api::eval_keep_out(&workspace(project)?, task_id).map_err(refused)
+}
+
 /// A judge's session ended without its task's answer: the task goes out again.
 pub fn eval_return(project: &Path, task_id: &str) -> Result<(), Error> {
     api::eval_return(&workspace(project)?, task_id).map_err(refused)
@@ -494,6 +499,7 @@ pub(crate) mod tests {
                     let _ = std::fs::remove_dir_all(repo);
                     return;
                 }
+                api::EvalStep::Failed { why } => panic!("nothing was read: {why}"),
                 api::EvalStep::Waiting { .. } => panic!("nothing is out, so a task is ready"),
                 api::EvalStep::Task(t) => {
                     kinds.insert(t.kind.clone());
@@ -533,7 +539,7 @@ pub(crate) mod tests {
             })
             .enumerate()
             .map(|(n, (key, kind))| {
-                let mut q = serde_json::json!({"ask": kind, "items": [key],
+                let mut q = serde_json::json!({"kind": kind, "items": [key],
                     "behaviour": format!("Behaviour number {n} changed."),
                     "why": format!("Reason number {n} for asking.")});
                 if kind == "what_did_you_mean" {
@@ -555,7 +561,7 @@ pub(crate) mod tests {
         }
         if kind == "requirements" {
             return serde_json::json!({"requirements": list("asks").iter().map(|a| {
-                serde_json::json!({"ask": a["id"], "kind": "local", "text": "the uptime export",
+                serde_json::json!({"kind": "local", "text": "the uptime export",
                                    "quote": a["text"].as_str().unwrap().trim()})
             }).collect::<Vec<_>>()});
         }

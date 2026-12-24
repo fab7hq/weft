@@ -158,11 +158,7 @@ pub fn work_detail(
     prompt: Option<&str>,
     zone: i64,
 ) -> WorkDetail {
-    let judging = record
-        .evals
-        .iter()
-        .rev()
-        .find(|e| !e.completed() && !e.voided && e.asks.contains(&unit.ask_id));
+    let judging = record.evals.iter().rev().find(|e| e.open() && e.asks.contains(&unit.ask_id));
     let eval = match (judging, &unit.check) {
         (Some(j), _) => Some(CrumbEval { eval: j.id.clone(), n: j.n, report: None }),
         (None, Some(c)) => record.evals.iter().find(|e| e.id == c.eval_id).map(|e| CrumbEval {

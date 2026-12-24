@@ -18,7 +18,8 @@ pub(crate) fn read(ws: &Workspace) -> Result<Value, AskError> {
     let mut evals = Vec::new();
     for opened in of("eval.opened") {
         let ended = |kind| of(kind).find(|e| e["id"] == opened["id"]);
-        evals.push(eval(ws, opened, ended("eval.completed"), ended("eval.voided"))?);
+        let (done, voided) = (ended("eval.completed"), ended("eval.voided"));
+        evals.push(eval(ws, opened, done, voided, ended("eval.failed"))?);
     }
     Ok(json!({
         "schema": SCHEMA, "asks": ask::list_asks(ws)?, "evals": evals,
@@ -31,12 +32,14 @@ fn eval(
     opened: &Value,
     completed: Option<&Value>,
     voided: Option<&Value>,
+    failed: Option<&Value>,
 ) -> Result<Value, AskError> {
     let eval_id = str_of(opened, "id");
-    let state = match (voided, completed) {
-        (Some(_), _) => "voided",
-        (None, Some(_)) => "completed",
-        (None, None) => "opened",
+    let state = match (voided, completed, failed) {
+        (Some(_), _, _) => "voided",
+        (_, Some(_), _) => "completed",
+        (_, _, Some(_)) => "failed",
+        _ => "opened",
     };
     // The report in full, its citations with it, is in the record.
     let record = evaluate::load_record(ws, &eval_id)?.unwrap_or_default();
@@ -46,6 +49,7 @@ fn eval(
         "completed_at": completed.map(|e| &e["time"]), "report": record["report"],
         "questions": array_of(&record, "questions"),
         "voided": voided.map(|e| json!({"at": e["time"], "reason": e["data"]["reason"]})),
+        "failed": failed.map(|e| json!({"at": e["time"], "why": e["data"]["why"]})),
     }))
 }
 
