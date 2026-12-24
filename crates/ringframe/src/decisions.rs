@@ -46,14 +46,16 @@ pub fn for_seal(record: &Value, answers: &Value, seal_id: &str) -> Result<Vec<Va
             items.iter().filter_map(|i| i.strip_prefix(p).map(str::to_string)).collect()
         };
         let windows = of("w|");
-        // A question about a decision that came back, or one carried as not
-        // sure, answers that decision again.
-        let supersedes = of("c|").into_iter().next().or_else(|| {
-            against
-                .iter()
-                .find(|d| array_of(d, "windows").iter().any(|w| windows.contains(&str_of_value(w))))
-                .map(|d| str_of(d, "decision"))
-        });
+        // A question about decisions that came back, or ones carried as not
+        // sure, answers each of them again.
+        let mut supersedes = of("c|");
+        for d in against {
+            let back = array_of(d, "windows").iter().any(|w| windows.contains(&str_of_value(w)));
+            let id = str_of(d, "decision");
+            if back && !supersedes.contains(&id) {
+                supersedes.push(id);
+            }
+        }
         let answer = a["answer"].as_str().unwrap_or("not_sure");
         let mut decision = json!({
             "id": format!("{seal_id}/d{}", n + 1), "question": q["id"], "ask": q["ask"],
@@ -109,10 +111,18 @@ pub(crate) fn answered_items(ws: &Workspace) -> BTreeSet<String> {
     out
 }
 
+/// The decisions `d` takes the place of. One of an older record names one, or
+/// none, not a list.
+pub(crate) fn superseded_by(d: &Value) -> Vec<String> {
+    match &d["supersedes"] {
+        Value::String(one) => vec![one.clone()],
+        many => many.as_array().into_iter().flatten().map(str_of_value).collect(),
+    }
+}
+
 /// The newest decision of each chain: one no later decision supersedes.
 fn newest(all: Vec<Value>) -> Vec<Value> {
-    let superseded: BTreeSet<String> =
-        all.iter().filter_map(|d| d["supersedes"].as_str().map(str::to_string)).collect();
+    let superseded: BTreeSet<String> = all.iter().flat_map(superseded_by).collect();
     all.into_iter().filter(|d| !superseded.contains(&str_of(d, "id"))).collect()
 }
 
@@ -172,12 +182,38 @@ mod tests {
             (json!("not_wanted"), json!(4200))
         );
         assert_eq!(d[0]["windows"], json!(["w_a"]));
-        assert_eq!(d[0]["supersedes"], "sel_0/d1", "a decision that came back is answered again");
+        assert_eq!(
+            d[0]["supersedes"],
+            json!(["sel_0/d1"]),
+            "a decision that came back is answered again"
+        );
         assert_eq!(d[1]["answer"], "not_sure", "left without an answer");
         assert_eq!(d[1]["requirements"], json!(["S2"]));
         assert_eq!(d[2]["words"], "only the form");
-        assert_eq!(d[2]["supersedes"], "sel_1/d2", "a carried question answers its decision");
+        assert_eq!(
+            d[2]["supersedes"],
+            json!(["sel_1/d2"]),
+            "a carried question answers its decision"
+        );
         assert_eq!(for_seal(&json!({}), &json!({}), "sel_9").unwrap(), Vec::<Value>::new());
+    }
+
+    /// One question can hold two earlier decisions; its answer takes the
+    /// place of both.
+    #[test]
+    fn an_answer_takes_the_place_of_every_decision_its_question_covers() {
+        let record = json!({
+            "questions": [{"id": "q1", "ask": "did_you_want", "behaviour": "It reports usage.",
+                           "items": ["c|a/d1", "c|b/d1", "w|w_a"]}],
+            "report": {"against_decisions": [{"decision": "c/d1", "windows": ["w_a"]},
+                                             {"decision": "a/d1", "windows": ["w_a"]}]}});
+        let answers = json!({"answers": [{"question": "q1", "answer": "wanted"}]});
+        let new = for_seal(&record, &answers, "sel_9").unwrap().remove(0);
+        assert_eq!(new["supersedes"], json!(["a/d1", "b/d1", "c/d1"]));
+        let old = ["a/d1", "b/d1", "c/d1", "d/d1"].map(|id| json!({"id": id}));
+        let left: Vec<_> = newest(old.into_iter().chain([new]).collect());
+        let ids: Vec<String> = left.iter().map(|d| str_of(d, "id")).collect();
+        assert_eq!(ids, ["d/d1", "sel_9/d1"]);
     }
 
     #[test]
@@ -218,8 +254,9 @@ mod tests {
             json!({"id": "a/d1", "supersedes": null}),
             json!({"id": "b/d1", "supersedes": "a/d1"}),
             json!({"id": "c/d1", "supersedes": null}),
+            json!({"id": "d/d1", "supersedes": []}),
         ];
         let ids: Vec<String> = newest(all).iter().map(|d| str_of(d, "id")).collect();
-        assert_eq!(ids, ["b/d1", "c/d1"]);
+        assert_eq!(ids, ["b/d1", "c/d1", "d/d1"]);
     }
 }

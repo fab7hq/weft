@@ -4250,6 +4250,50 @@ mod tests {
         });
     }
 
+    /// A decision asked again keeps its files: answered, it rests on them as
+    /// they are now, and the next change to one asks it again.
+    #[test]
+    fn a_decision_answered_again_rests_on_the_same_files_and_is_asked_again_when_they_change() {
+        eval_bench(|ws| {
+            let (mut unit, _, seal) =
+                sealed_with(ws, json!({"answers": [{"question": "q1", "answer": "wanted"}]}));
+            let first = created(ws, &seal)["data"]["decisions"][0].clone();
+            unit.messages.push(message("Turn the telemetry off."));
+            works(ws, &mut unit, &[("src/telemetry.js", "export const off = true;\n")]);
+            let e = opened(ws, &unit);
+            let off = window_for(ws, &e, "src/telemetry.js");
+            let met = |id: &str| {
+                json!({"id": id, "vote": "met", "reason": format!("{id} still holds"),
+                       "citations": [{"window": off, "quote": "export const off"}]})
+            };
+            let qs = read_to_questions(ws, &e, &serves, &met).expect("the decision, asked again");
+            submit_ok(ws, &qs, answer(ws, &qs, &serves, &serves, json!([])));
+            assert!(next(ws, &e).is_err());
+            let rec = crate::evaluate::load_record(ws, &e).unwrap().unwrap();
+            let asked = array_of(&rec, "questions")
+                .iter()
+                .find(|q| array_of(q, "items") == [json!(format!("c|{}", str_of(&first, "id")))])
+                .unwrap_or_else(|| panic!("asked again alone: {rec}"));
+            let answers = json!({"answers": [{"question": asked["id"], "answer": "wanted"}]});
+            let again = seal_with(ws, &e, "accepted", Some(answers)).unwrap();
+            let data = created(ws, &again)["data"].clone();
+            let second = array_of(&data, "decisions")
+                .iter()
+                .find(|d| d["question"] == asked["id"])
+                .unwrap()
+                .clone();
+            assert_eq!(second["pins"][0]["path"], json!("src/telemetry.js"), "{second}");
+            assert_ne!(second["pins"][0]["sha256"], first["pins"][0]["sha256"], "as it is now");
+
+            unit.messages.push(message("Turn it on again."));
+            works(ws, &mut unit, &[("src/telemetry.js", "export const off = false;\n")]);
+            let e = review(ws, &unit);
+            let brief = Ctx::load(ws, &e).unwrap().brief;
+            let carried = array_of(&brief, "carried");
+            assert!(carried.iter().any(|d| d["id"] == second["id"]), "asked again: {brief}");
+        });
+    }
+
     /// A decision is pinned to the files of its windows; once one of them
     /// changes, the product's knowledge shows it stale.
     #[test]
@@ -4446,7 +4490,7 @@ mod tests {
             )
             .unwrap();
             let d = &created(ws, &again)["data"]["decisions"][0];
-            assert_eq!(d["supersedes"], json!(old));
+            assert_eq!(d["supersedes"], json!([old]));
             let standing: Vec<String> =
                 crate::decisions::standing(ws).iter().map(|d| str_of(d, "id")).collect();
             assert_eq!(standing, [str_of(d, "id")], "only the newer stands");

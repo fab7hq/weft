@@ -339,12 +339,6 @@ pub fn stale_files_each(
 /// The pins of a decision: the files of its windows, as the Eval's change
 /// kept them. `changes` is the Eval's change view.
 pub fn pins_for(ws: &Workspace, changes: &Value, windows: &[String]) -> Vec<Value> {
-    let kept: BTreeMap<String, &str> = changes["repos"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|r| Some((r["name"].as_str()?.to_string(), r["subject"]["ref"].as_str()?)))
-        .collect();
     let mut files = BTreeSet::new();
     for u in changes["units"].as_array().into_iter().flatten() {
         let mine = u["windows"].as_array().into_iter().flatten().filter_map(Value::as_str);
@@ -356,16 +350,29 @@ pub fn pins_for(ws: &Workspace, changes: &Value, windows: &[String]) -> Vec<Valu
             }
         }
     }
+    files.into_iter().filter_map(|(repo, path)| pin_kept(ws, changes, &repo, &path)).collect()
+}
+
+/// The files `pins` name, pinned again: as the Eval's change kept them, else
+/// as they are on disk. One that is gone has no pin.
+pub fn pins_again(ws: &Workspace, changes: &Value, pins: &Value) -> Vec<Value> {
+    let files = pins.as_array().into_iter().flatten();
     files
-        .into_iter()
-        .filter_map(|(repo, path)| {
-            let root = repo_root(ws, &repo);
-            let kept = Path::new(kept.get(&repo)?).join("b").join(&path);
-            let sha256 = digest::sha256_bytes(&std::fs::read(kept).ok()?);
-            let commit = commit_of(&root, "HEAD")?;
-            Some(json!({"repo": repo, "path": path, "commit": commit, "sha256": sha256}))
+        .filter_map(|p| {
+            let (repo, path) = (p["repo"].as_str()?, p["path"].as_str()?);
+            pin_kept(ws, changes, repo, path)
+                .or_else(|| pin(&repo_root(ws, repo), repo, None, path))
         })
         .collect()
+}
+
+/// A pin on a file as the Eval's change kept it after the work.
+fn pin_kept(ws: &Workspace, changes: &Value, repo: &str, path: &str) -> Option<Value> {
+    let of = changes["repos"].as_array()?.iter().find(|r| r["name"] == repo)?;
+    let kept = Path::new(of["subject"]["ref"].as_str()?).join("b").join(path);
+    let sha256 = digest::sha256_bytes(&std::fs::read(kept).ok()?);
+    let commit = commit_of(&repo_root(ws, repo), "HEAD")?;
+    Some(json!({"repo": repo, "path": path, "commit": commit, "sha256": sha256}))
 }
 
 /// The pins of a decision about requirements: the plan document each comes

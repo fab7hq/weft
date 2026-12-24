@@ -114,7 +114,8 @@ fn strings_of(list: &Value, key: &str) -> Vec<String> {
 }
 
 /// Each decision with `pins`: the files of its windows as the Eval's change
-/// had them. A decision about requirements alone has none. With no Eval, or
+/// had them, and those the decisions it takes the place of rested on, as they
+/// are now. A decision about requirements alone has none. With no Eval, or
 /// its change view gone, nothing is pinned.
 pub(crate) fn pinned(ws: &Workspace, record: Option<&Value>, decisions: Vec<Value>) -> Vec<Value> {
     let changes = record.and_then(|r| {
@@ -123,6 +124,7 @@ pub(crate) fn pinned(ws: &Workspace, record: Option<&Value>, decisions: Vec<Valu
         serde_json::from_slice::<Value>(&bytes).ok()
     });
     let questions = record.map(|r| r["questions"].clone()).unwrap_or(Value::Null);
+    let earlier = crate::decisions::all(ws);
     decisions
         .into_iter()
         .map(|mut d| {
@@ -148,6 +150,16 @@ pub(crate) fn pinned(ws: &Workspace, record: Option<&Value>, decisions: Vec<Valu
                     && !pins.contains(&p)
                 {
                     pins.push(p);
+                }
+            }
+            let before = crate::decisions::superseded_by(&d);
+            for old in earlier.iter().filter(|o| before.iter().any(|b| o["id"] == json!(b))) {
+                let Some(c) = &changes else { break };
+                for p in crate::knowledge::pins_again(ws, c, &old["pins"]) {
+                    let held = |h: &Value| h["repo"] == p["repo"] && h["path"] == p["path"];
+                    if !pins.iter().any(held) {
+                        pins.push(p);
+                    }
                 }
             }
             d["pins"] = json!(pins);
