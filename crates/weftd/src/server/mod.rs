@@ -119,9 +119,6 @@ struct Project {
     waiting: Vec<Waiting>,
     known: config::Known,
     evals: eval::Evals,
-    /// The sessions its teams ran, which are no agent of the person's either:
-    /// `.fab7/weft/weave/sessions.json`.
-    teamed: std::collections::HashSet<String>,
     setup: prepare::Setup,
     /// Closed: no window had it open and none of its agents was running when
     /// the last one left. Its place in the list stays, so every other
@@ -131,14 +128,7 @@ struct Project {
     /// Reopened after an unclean end, at this time: kept open
     /// with no window until someone acts in it or dismisses it.
     reopened: Option<i64>,
-    /// Its teams that ran when an earlier daemon ended are yet to run again.
-    resume: bool,
-    /// The weaves whose lead runs here.
-    weaves: Vec<weave::Running>,
-    /// What clients are shown of every weave here, running or not.
-    weave_shown: weave::Shown,
-    /// The panes Weft opened with the `weave` skill.
-    making: Vec<weave_make::Making>,
+    teams: weave::Teams,
 }
 
 impl Project {
@@ -148,7 +138,7 @@ impl Project {
 
     /// An agent runs, or a team is on: its triggers fire with no pane open.
     fn in_use(&self) -> bool {
-        self.runs_agents() || self.weaves.iter().any(|w| !w.trial)
+        self.runs_agents() || self.teams.on.iter().any(|w| !w.trial)
     }
 }
 
@@ -1401,7 +1391,7 @@ impl Session {
             self.wake_weaves(at);
             self.find_stalls(at);
             self.find_asking(at);
-            if std::mem::take(&mut self.projects[at].resume) {
+            if std::mem::take(&mut self.projects[at].teams.resume) {
                 self.resume_weaves(at);
             }
             self.coach_rounds(at);
@@ -1695,14 +1685,10 @@ impl Session {
                     ledger,
                     waiting: Vec::new(),
                     evals: eval::Evals { judged, unseated, ..Default::default() },
-                    teamed,
+                    teams: weave::Teams::of(teamed),
                     setup: Default::default(),
                     closed: false,
                     reopened: None,
-                    resume: true,
-                    weaves: Vec::new(),
-                    weave_shown: Default::default(),
-                    making: Vec::new(),
                 });
                 let at = self.projects.len() - 1;
                 self.write_projects();

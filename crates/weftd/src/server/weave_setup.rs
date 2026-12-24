@@ -77,7 +77,7 @@ impl Session {
     /// Read one weave's folder again, as clients are shown it.
     pub(super) fn read_weave(&mut self, at: usize, name: &str) {
         let shown = shown(&self.projects[at].root, &self.projects[at].known.harnesses, name);
-        self.projects[at].weave_shown.folders.insert(name.to_string(), shown);
+        self.projects[at].teams.shown.folders.insert(name.to_string(), shown);
     }
 
     /// Read every weave folder of the project (each `.fab7/weaves/<name>/`
@@ -93,7 +93,7 @@ impl Session {
             .filter(|n| regular(&dir.join(n).join("team.md")))
             .collect();
         names.sort();
-        self.projects[at].weave_shown.folders.clear();
+        self.projects[at].teams.shown.folders.clear();
         for name in names {
             self.read_weave(at, &name);
         }
@@ -121,12 +121,12 @@ impl Session {
         };
         self.read_weave(at, name);
         let making = self.making_of_weave(at, name);
-        let tester = making.map(|m| self.projects[at].making[m].pane);
+        let tester = making.map(|m| self.projects[at].teams.making[m].pane);
         let p = &self.projects[at];
-        let running = p.weaves.iter().find(|w| w.name == name);
+        let running = p.teams.on.iter().find(|w| w.name == name);
         if running.is_some_and(|w| !w.trial) {
-            match making.filter(|m| p.making[*m].change.is_some()) {
-                Some(m) => self.projects[at].making[m].stopped = true,
+            match making.filter(|m| p.teams.making[*m].change.is_some()) {
+                Some(m) => self.projects[at].teams.making[m].stopped = true,
                 None => {
                     let why = format!("weave {name} is running: Change it, and Test it there");
                     return Answer::No("running", why);
@@ -145,11 +145,11 @@ impl Session {
         self.end_run(at, name);
         let started = self.run_weave(at, read, true);
         let Answer::Ok(started) = started else { return started };
-        let Some(weave) = self.projects[at].weaves.iter().position(|w| w.name == name) else {
+        let Some(weave) = self.projects[at].teams.on.iter().position(|w| w.name == name) else {
             return Answer::No("not_running", name.into());
         };
         let p = &mut self.projects[at];
-        let running = &mut p.weaves[weave];
+        let running = &mut p.teams.on[weave];
         running.tester = tester;
         let on = running.folder.team.on.clone();
         let say = on.iter().find_map(|t| t.say().map(str::to_string));

@@ -265,7 +265,7 @@ impl Session {
             turns: p.roster.turns.moves(),
             gone: p.roster.gone.len(),
             judged: p.evals.judged.len(),
-            teamed: (p.teamed.len(), super::weave::team_panes(p)),
+            teamed: (p.teams.sessions.len(), super::weave::team_panes(p)),
             ledger: p.ledger.moves(),
             firsts: p.roster.first_prompts.moves,
             agents: p.held().collect(),
@@ -315,7 +315,9 @@ impl Session {
         // A team's session is its team's: reached from the team, not AGENTS,
         // once no running team holds its pane.
         let held = super::weave::team_panes(p);
-        rows.retain(|r| !p.teamed.contains(&r.id) || r.pane.is_some_and(|n| held.contains(&n)));
+        rows.retain(|r| {
+            !p.teams.sessions.contains(&r.id) || r.pane.is_some_and(|n| held.contains(&n))
+        });
         weft_core::sessions::first_prompt_titles(&mut rows, &p.roster.first_prompts.titles);
         let built = Some(from(p));
         let index = &mut p.roster.index;

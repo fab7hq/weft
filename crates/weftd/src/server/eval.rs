@@ -225,7 +225,7 @@ impl Session {
     pub(super) fn unit_title(&self, at: usize, unit: &str) -> String {
         let id = unit.split_once(':').map_or(unit, |(_, id)| id);
         let p = &self.projects[at];
-        let item = p.weaves.iter().flat_map(|w| &w.items).find(|i| i.id == id);
+        let item = p.teams.on.iter().flat_map(|w| &w.items).find(|i| i.id == id);
         let titled = item.and_then(|i| i.title().map(str::to_string)).or_else(|| {
             self.own.sessions_of(id).find_map(|(_, s)| p.roster.first_prompts.title(s))
         });
@@ -248,7 +248,8 @@ impl Session {
         let named = |unit: &str| {
             let (title, harness) = self.unit_named(at, unit);
             let id = unit.split_once(':').map_or(unit, |(_, id)| id);
-            let team = self.projects[at].weaves.iter().find(|w| w.items.iter().any(|i| i.id == id));
+            let team =
+                self.projects[at].teams.on.iter().find(|w| w.items.iter().any(|i| i.id == id));
             (title, team.map_or(harness, |w| w.name.replace('-', " ")))
         };
         let past = weft_core::past::past(&work, &units, &named);

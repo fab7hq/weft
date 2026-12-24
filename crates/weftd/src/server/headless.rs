@@ -1081,7 +1081,7 @@ impl Session {
                     }
                     return;
                 }
-                if self.projects[at].weaves.is_empty() {
+                if self.projects[at].teams.on.is_empty() {
                     return;
                 }
                 if let Some(id) = arrived {

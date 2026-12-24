@@ -84,7 +84,7 @@ impl Session {
         let skill = h.skills.as_ref().map_or_else(|| "weave".into(), |s| s.plugin("weave"));
         let names: Vec<String> = match &change {
             Some(name) => vec![name.clone()],
-            None => self.projects[at].weave_shown.folders.keys().cloned().collect(),
+            None => self.projects[at].teams.shown.folders.keys().cloned().collect(),
         };
         let before = names
             .into_iter()
@@ -108,7 +108,7 @@ impl Session {
         }
         let read = std::time::Instant::now();
         let making = Making { pane, change: change.clone(), before, read, stopped: false };
-        self.projects[at].making.push(making);
+        self.projects[at].teams.making.push(making);
         self.tell_weaves(at);
         Answer::Ok(json!({"pane": pane, "change": change}))
     }
@@ -129,7 +129,7 @@ impl Session {
         pane.zip(token.filter(|t| !t.is_empty())).and_then(|(pane, token)| {
             self.projects.iter().filter(|p| !p.closed).find_map(|p| {
                 p.roster.agents.iter().find(|a| a.is(pane, token))?;
-                p.making.iter().find(|m| m.pane == pane)
+                p.teams.making.iter().find(|m| m.pane == pane)
             })
         })
     }
@@ -137,8 +137,8 @@ impl Session {
     /// The making of a weave of project `at`, once its folder is there.
     pub(super) fn making_of_weave(&self, at: usize, name: &str) -> Option<usize> {
         let p = &self.projects[at];
-        let names: Vec<&String> = p.weave_shown.folders.keys().collect();
-        p.making.iter().position(|m| m.weave(&names).as_deref() == Some(name))
+        let names: Vec<&String> = p.teams.shown.folders.keys().collect();
+        p.teams.making.iter().position(|m| m.weave(&names).as_deref() == Some(name))
     }
 
     /// `weft weave status`: a weave as clients are shown it, its folder read
@@ -166,8 +166,8 @@ impl Session {
             return Answer::No("not_making", format!("pane {pane} is making no team"));
         };
         let p = &self.projects[at];
-        let names: Vec<&String> = p.weave_shown.folders.keys().collect();
-        let Some(name) = p.making[m].weave(&names) else {
+        let names: Vec<&String> = p.teams.shown.folders.keys().collect();
+        let Some(name) = p.teams.making[m].weave(&names) else {
             return Answer::No("nothing_made", "no team's folder is written yet".into());
         };
         let harnesses: Vec<String> = p.known.harnesses.iter().map(|h| h.name.clone()).collect();
@@ -179,16 +179,18 @@ impl Session {
             }
         };
         let root = p.root.clone();
-        let starts = p.making[m].change.is_none() || p.making[m].stopped || is_draft(&root, &name);
+        let starts = p.teams.making[m].change.is_none()
+            || p.teams.making[m].stopped
+            || is_draft(&root, &name);
         self.stop_round(at, &name);
-        let running = self.projects[at].weaves.iter().position(|w| w.name == name);
+        let running = self.projects[at].teams.on.iter().position(|w| w.name == name);
         let answer = match (starts, running) {
             (true, _) => {
                 let _ = std::fs::remove_file(draft_file(&root, &name));
                 self.run_weave(at, read, false)
             }
             (false, Some(w)) => {
-                let running = &mut self.projects[at].weaves[w];
+                let running = &mut self.projects[at].teams.on[w];
                 // A trigger whose times changed starts its period again; the
                 // others keep theirs.
                 (running.next, running.last, running.failing) = weft_core::weave::carry_schedule(
@@ -204,7 +206,7 @@ impl Session {
             (false, None) => Answer::Ok(json!({})),
         };
         let Answer::Ok(_) = answer else { return answer };
-        self.projects[at].making.remove(m);
+        self.projects[at].teams.making.remove(m);
         self.read_weave(at, &name);
         self.tell_weaves(at);
         Answer::Ok(json!({"weave": name, "applied": true}))
@@ -240,7 +242,7 @@ impl Session {
         let root = weft_core::state::normalize_project_path(folder);
         self.projects.iter().enumerate().filter(|(_, p)| !p.closed).find_map(|(at, p)| {
             let inside = root.starts_with(&p.root);
-            Some((at, p.making.iter().position(|m| m.pane == pane).filter(|_| inside)?))
+            Some((at, p.teams.making.iter().position(|m| m.pane == pane).filter(|_| inside)?))
         })
     }
 
@@ -250,16 +252,16 @@ impl Session {
     pub(super) fn read_making(&mut self, at: usize) {
         let now = std::time::Instant::now();
         let p = &mut self.projects[at];
-        if !p.making.iter().any(|m| now.duration_since(m.read) >= READ_EVERY) {
+        if !p.teams.making.iter().any(|m| now.duration_since(m.read) >= READ_EVERY) {
             return;
         }
-        for m in &mut p.making {
+        for m in &mut p.teams.making {
             m.read = now;
         }
         self.read_weaves(at);
         let p = &self.projects[at];
-        let names: Vec<&String> = p.weave_shown.folders.keys().collect();
-        for m in &p.making {
+        let names: Vec<&String> = p.teams.shown.folders.keys().collect();
+        for m in &p.teams.making {
             let Some(name) = m.weave(&names) else { continue };
             if m.change.is_some() && !is_draft(&p.root, &name) {
                 continue;
@@ -273,13 +275,13 @@ impl Session {
     /// its test round ends, and a running team stopped for that round runs
     /// again as it was.
     pub(super) fn making_exited(&mut self, at: usize, pane: u32) {
-        let Some(m) = self.projects[at].making.iter().position(|m| m.pane == pane) else {
+        let Some(m) = self.projects[at].teams.making.iter().position(|m| m.pane == pane) else {
             return;
         };
         let p = &self.projects[at];
-        let names: Vec<&String> = p.weave_shown.folders.keys().collect();
-        let name = p.making[m].weave(&names);
-        let making = self.projects[at].making.remove(m);
+        let names: Vec<&String> = p.teams.shown.folders.keys().collect();
+        let name = p.teams.making[m].weave(&names);
+        let making = self.projects[at].teams.making.remove(m);
         let Some(name) = name else { return };
         self.stop_round(at, &name);
         if let Some(files) = making.before.get(&name).filter(|_| making.stopped) {
@@ -297,8 +299,8 @@ impl Session {
     /// go (the folder reads), and whether its test round is at work.
     pub(super) fn making_view(&self, at: usize, name: &str, view: &Value) -> Option<Value> {
         let p = &self.projects[at];
-        let names: Vec<&String> = p.weave_shown.folders.keys().collect();
-        let m = p.making.iter().find(|m| m.weave(&names).as_deref() == Some(name))?;
+        let names: Vec<&String> = p.teams.shown.folders.keys().collect();
+        let m = p.teams.making.iter().find(|m| m.weave(&names).as_deref() == Some(name))?;
         let now = super::weave_setup::folder_files(&p.root, name);
         let was: BTreeMap<&str, &str> = m
             .before
@@ -319,7 +321,7 @@ impl Session {
         let ready =
             view["problems"].as_array().is_none_or(Vec::is_empty) && !view["team"].is_null();
         // At work until its lead says its work ready, or a card says it stuck.
-        let round = p.weaves.iter().find(|w| w.name == name && w.trial);
+        let round = p.teams.on.iter().find(|w| w.name == name && w.trial);
         let testing = round.is_some_and(|w| !w.tested && w.cards.is_empty());
         let kind = if m.change.is_some() { "change" } else { "new" };
         let folder = format!(".fab7/weaves/{name}");
@@ -330,7 +332,7 @@ impl Session {
     /// The files of every team here, where they are on the disk.
     pub(super) fn team_files(&self, at: usize) -> Vec<PathBuf> {
         let p = &self.projects[at];
-        let names = p.weave_shown.folders.keys();
+        let names = p.teams.shown.folders.keys();
         names
             .flat_map(|name| {
                 let dir = p.root.join(".fab7/weaves").join(name);
@@ -344,11 +346,11 @@ impl Session {
     /// panel is beside it, measured from the files as they are now.
     pub(super) fn remake(&mut self, at: usize, pane: u32, harness: &str, session: &str) {
         let p = &self.projects[at];
-        if p.making.iter().any(|m| m.pane == pane) {
+        if p.teams.making.iter().any(|m| m.pane == pane) {
             return;
         }
         let made = (harness.to_string(), session.to_string());
-        let mut names = p.weave_shown.folders.keys();
+        let mut names = p.teams.shown.folders.keys();
         let Some(name) =
             names.find(|&n| draft_session(&p.root, n).as_ref() == Some(&made)).cloned()
         else {
@@ -358,7 +360,7 @@ impl Session {
         let before = BTreeMap::from([(name.clone(), files)]);
         let read = std::time::Instant::now();
         let making = Making { pane, change: Some(name), before, read, stopped: false };
-        self.projects[at].making.push(making);
+        self.projects[at].teams.making.push(making);
         self.tell_weaves(at);
     }
 
@@ -366,8 +368,9 @@ impl Session {
     /// the disk: its devices open them as they open a file its agent named.
     pub(super) fn making_files(&self, at: usize, pane: u32) -> Vec<PathBuf> {
         let p = &self.projects[at];
-        let names: Vec<&String> = p.weave_shown.folders.keys().collect();
-        let Some(name) = p.making.iter().find(|m| m.pane == pane).and_then(|m| m.weave(&names))
+        let names: Vec<&String> = p.teams.shown.folders.keys().collect();
+        let Some(name) =
+            p.teams.making.iter().find(|m| m.pane == pane).and_then(|m| m.weave(&names))
         else {
             return Vec::new();
         };
