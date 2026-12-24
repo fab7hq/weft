@@ -798,6 +798,107 @@ impl Work {
         self.spawned.clear();
         (tells, self.taken_back.drain(..).map(|gone| gone.step.id).collect())
     }
+
+    /// The lead stopped the subagent `target` names: its step will not report.
+    /// None when no open step is its.
+    pub fn native_stop(&mut self, target: &str) -> Option<Vec<Tell>> {
+        let (child, agent) = self.aimed(target);
+        let on = |s: &Step| {
+            s.native_open()
+                && match &child {
+                    Some(c) => s.child.as_ref() == Some(c),
+                    None => Some(&s.agent) == agent.as_ref(),
+                }
+        };
+        let mut items = self.items.iter().enumerate();
+        let at = items.find_map(|(i, it)| Some((i, it.steps.iter().position(&on)?)))?;
+        self.items[at.0].steps[at.1].asks = false;
+        Some(self.stop_step(at, "its lead stopped its subagent"))
+    }
+
+    /// A native step's subagent ended: its report is what it told its lead by
+    /// itself, else what it `said` last. The lead has it already.
+    pub fn native_report(
+        &mut self,
+        (item, step): (usize, usize),
+        said: Option<&str>,
+        now: i64,
+    ) -> Mail {
+        let id = self.items[item].id.clone();
+        let step = &mut self.items[item].steps[step];
+        (step.state, step.reported_at, step.asks) = (step.state.on_report(), Some(now), false);
+        let told = step.told.join("\n\n");
+        let said = Some(told.as_str()).filter(|t| !t.trim().is_empty()).or(said);
+        let text = said.filter(|s| !s.trim().is_empty()).unwrap_or("(it said nothing)");
+        Mail {
+            id: String::new(),
+            from: format!("agent:{}", step.who()),
+            item: id,
+            step: step.id.clone(),
+            text: text.into(),
+            kind: MailKind::Report,
+            state: MailState::Received,
+        }
+    }
+
+    /// A subagent `child` ran the command `read`: the open step whose file it
+    /// names is its, by its id.
+    pub fn file_read(
+        &mut self,
+        read: &str,
+        child: String,
+        now: std::time::Instant,
+    ) -> Option<String> {
+        let named = |s: &Step| read.contains(&format!("steps/{}.md", s.id));
+        let mut steps = self.items.iter_mut().flat_map(|i| &mut i.steps);
+        let step = steps.find(|s| s.native_open() && named(s))?;
+        if step.child.is_none() {
+            (step.child, step.heard_at) = (Some(child), Some(now));
+        }
+        Some(step.id.clone())
+    }
+
+    /// The native steps whose subagent has said nothing for `after`, each
+    /// once until it is heard again.
+    pub fn quiet_natives(
+        &mut self,
+        now: std::time::Instant,
+        after: std::time::Duration,
+    ) -> Vec<Named> {
+        let mut quiet = Vec::new();
+        for item in &mut self.items {
+            for s in item.steps.iter_mut().filter(|s| s.native_open() && !s.stalled) {
+                if s.heard_at.is_some_and(|h| now.duration_since(h) >= after) {
+                    s.stalled = true;
+                    item.stalls += 1;
+                    quiet.push((item.id.clone(), s.id.clone(), s.who()));
+                }
+            }
+        }
+        quiet
+    }
+
+    /// With no lead to tell, what a clock says is `agent`'s next item. Due
+    /// again while the same still waits, it is one step.
+    pub fn clock_says(&mut self, agent: &str, say: &str, now: i64) {
+        let mut waits = self.queued.iter().chain(&self.staged);
+        if !waits.any(|q| q.woke == Some(Woke::Trigger) && q.text == say) {
+            let step = Staged::new(agent, None, say.into(), None, now);
+            self.queued.push(Staged { woke: Some(Woke::Trigger), ..step });
+        }
+    }
+
+    /// As [`Work::clock_says`], of what a watch found: it joins what it found
+    /// before while that still waits.
+    pub fn watch_found(&mut self, agent: &str, words: String, now: i64) {
+        match self.queued.iter_mut().find(|q| q.woke == Some(Woke::Watch)) {
+            Some(q) => q.text = format!("{}\n{words}", q.text),
+            None => {
+                let step = Staged::new(agent, None, words, None, now);
+                self.queued.push(Staged { woke: Some(Woke::Watch), ..step });
+            }
+        }
+    }
 }
 
 /// What the lead is told of a step Weft could not prove its agent received,
@@ -807,6 +908,61 @@ pub fn unproven_said(who: &str, ask: &str, why: &str) -> String {
         "Weft could not prove {who} received step {ask} ({why}). Its report, when it comes, \
          proves it did."
     )
+}
+
+/// The team's coach, as it stands.
+#[derive(Default)]
+pub struct Coach {
+    /// Its pane, once a round started it; the person may type in it too.
+    pub pane: Option<u32>,
+    /// A round runs: until its turn ends.
+    pub round: bool,
+    /// A round waits for the lead's idle; `true` when the person asked for
+    /// it, else it also waits while the team changed lately.
+    pub due: Option<bool>,
+    /// When the latest round started, and what it reads from: the round
+    /// before's start, or all of it the first time.
+    pub at: i64,
+    pub reads_from: i64,
+    /// Every change made, oldest first: `{commit, line, at, undone}`.
+    pub changes: Vec<serde_json::Value>,
+    /// Weft's own defects it named: `{text, at}`.
+    pub issues: Vec<serde_json::Value>,
+    /// Changes in a row that were refused: the second goes on the bell.
+    pub bad: u32,
+    /// When what went wrong was last counted for `auto_coach`.
+    pub counted: Option<std::time::Instant>,
+}
+
+impl Coach {
+    /// Whether the round due may start: none runs, and one of its own (not
+    /// the person's) keeps to the pace its changes may come at.
+    pub fn may_round(&self, persons: bool, now: i64) -> bool {
+        !self.round && (persons || coach_may_change(&self.changes, now))
+    }
+
+    /// A round starts, and reads what went wrong since the one before.
+    pub fn begins(&mut self, now: i64) {
+        (self.due, self.round) = (None, true);
+        (self.reads_from, self.at) = (self.at, now);
+    }
+}
+
+pub const HOUR_MS: i64 = 3600 * 1000;
+
+/// Whether the team's coach may make a change of its own now: none in the
+/// last hour, and fewer than six in the last day.
+pub fn coach_may_change(changes: &[serde_json::Value], now: i64) -> bool {
+    let since =
+        |ms: i64| changes.iter().filter(|c| now - c["at"].as_i64().unwrap_or(0) < ms).count();
+    since(HOUR_MS) == 0 && since(24 * HOUR_MS) < 6
+}
+
+/// The person undid the `i`th change. Whether the last two are both undone.
+pub fn undone(changes: &mut [Value], i: usize, now: i64) -> bool {
+    changes[i]["undone"] = true.into();
+    changes[i]["undone_at"] = now.into();
+    changes.len() >= 2 && changes.iter().rev().take(2).all(|c| c["undone"] == true)
 }
 
 /// What stands between a run and its end.
@@ -1074,9 +1230,19 @@ mod tests {
                         assert!(work.received(&id, &Ok(true)).is_none() || verdict.is_err());
                     }
                     7 => {
-                        let Some((i, s)) = one else { continue };
-                        let step = &mut work.items[i].steps[s];
-                        (step.state, step.reported_at) = (step.state.on_report(), Some(0));
+                        let Some(at) = one else { continue };
+                        let step = &work.items[at.0].steps[at.1];
+                        let child = step.child.clone().filter(|_| step.native_open());
+                        if let Some(child) = child.filter(|_| any(2) == 0) {
+                            assert!(work.native_stop(&child).is_some(), "{seed} {log:?}");
+                        } else {
+                            let mail = work.native_report(at, None, 0);
+                            assert!(
+                                !work.mail.iter().any(|m| m.step == mail.step),
+                                "{seed} {log:?}"
+                            );
+                            work.mail.push(mail);
+                        }
                     }
                     8 => {
                         let Some(at) = one else { continue };
@@ -1093,7 +1259,7 @@ mod tests {
                         }
                         match work.started(Some("analyst")) {
                             Some(Started::Step(i, s)) => {
-                                work.items[i].steps[s].child = Some(format!("c{n}"));
+                                work.items[i].steps[s].child = Some(format!("c{n:03}"));
                             }
                             Some(Started::TakenBack(k)) if any(2) == 0 => {
                                 work.bring_back(k);

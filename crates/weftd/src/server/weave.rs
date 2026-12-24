@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use weft_core::turns::Turn;
 use weft_core::weave::state::{ItemState, MailKind, MailState, NotAsked, StepState, Waits, Woke};
 use weft_core::weave::work::{
-    self, GONE, Item, Mail, NATIVE, Next, Staged, Started, Step, Tell, Work,
+    self, Coach, GONE, Item, Mail, NATIVE, Next, Staged, Started, Step, Tell, Work,
 };
 use weft_core::weave::{Folder, Route, Trigger};
 use weft_proto::WeaveVerb;
@@ -146,30 +146,6 @@ pub(super) struct Own {
     pub pane: u32,
     pub going: Vec<String>,
     pub over: bool,
-}
-
-/// The team's coach, as it stands.
-#[derive(Default)]
-pub(super) struct Coach {
-    /// Its pane, once a round started it; the person may type in it too.
-    pub pane: Option<u32>,
-    /// A round runs: until its turn ends.
-    pub round: bool,
-    /// A round waits for the lead's idle; `true` when the person asked for
-    /// it, else it also waits while the team changed lately.
-    pub due: Option<bool>,
-    /// When the latest round started, and what it reads from: the round
-    /// before's start, or all of it the first time.
-    pub at: i64,
-    pub reads_from: i64,
-    /// Every change made, oldest first: `{commit, line, at, undone}`.
-    pub changes: Vec<serde_json::Value>,
-    /// Weft's own defects it named: `{text, at}`.
-    pub issues: Vec<serde_json::Value>,
-    /// Changes in a row that were refused: the second goes on the bell.
-    pub bad: u32,
-    /// When what went wrong was last counted for `auto_coach`.
-    pub counted: Option<std::time::Instant>,
 }
 
 impl Session {
@@ -1898,21 +1874,7 @@ impl Session {
         };
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
-        let item_id = running.work.items[item].id.clone();
-        let step = &mut running.work.items[item].steps[step];
-        (step.state, step.reported_at, step.asks) = (step.state.on_report(), Some(now_ms()), false);
-        let told = step.told.join("\n\n");
-        let said = Some(told.as_str()).filter(|t| !t.trim().is_empty()).or(said);
-        let text = said.filter(|s| !s.trim().is_empty()).unwrap_or("(it said nothing)");
-        let mail = Mail {
-            id: String::new(),
-            from: format!("agent:{}", step.who()),
-            item: item_id,
-            step: step.id.clone(),
-            text: text.into(),
-            kind: MailKind::Report,
-            state: MailState::Received,
-        };
+        let mail = running.work.native_report((item, step), said, now_ms());
         let (item, text) = (mail.item.clone(), mail.text.clone());
         post(&p.root, running, mail);
         // Its own app keeps what it said: no session of the item's does.
@@ -2062,14 +2024,9 @@ impl Session {
             if sent.pane.is_some() && running.lead != sent.pane {
                 continue;
             }
-            let mut steps = running.work.items.iter_mut().flat_map(|i| &mut i.steps);
-            let named = |s: &Step| read.contains(&format!("steps/{}.md", s.id));
-            let Some(step) = steps.find(|s| s.native_open() && named(s)) else { continue };
-            if step.child.is_none() {
-                let child: String = child.chars().take(CHILD_CHARS).collect();
-                (step.child, step.heard_at) = (Some(child), Some(std::time::Instant::now()));
-            }
-            let ask = step.id.clone();
+            let child: String = child.chars().take(CHILD_CHARS).collect();
+            let now = std::time::Instant::now();
+            let Some(ask) = running.work.file_read(read, child, now) else { continue };
             self.weave_step_received(at, &ask, Ok(true));
             let p = &mut self.projects[at];
             keep(&p.root, &p.teams.on[w]);
@@ -2383,12 +2340,7 @@ impl Session {
                 };
                 if running.work.folder.lead().is_none() {
                     let agent = running.work.folder.agents[0].name.clone();
-                    // Due again while the same still waits, it is one step.
-                    let mut waits = running.work.queued.iter().chain(&running.work.staged);
-                    if !waits.any(|q| q.woke == Some(Woke::Trigger) && q.text == say) {
-                        let step = Staged::new(&agent, None, say.into(), None, now);
-                        running.work.queued.push(Staged { woke: Some(Woke::Trigger), ..step });
-                    }
+                    running.work.clock_says(&agent, say, now);
                     continue;
                 }
                 let mail = trigger_mail(&from, say);
@@ -2449,15 +2401,7 @@ impl Session {
                 if !changed.is_empty() && alone {
                     let agent = running.work.folder.agents[0].name.clone();
                     let words = outside_text(&format!("watch {watch}"), &changed.join("\n"));
-                    // What it finds while the last still waits joins it.
-                    let found = |q: &&mut Staged| q.woke == Some(Woke::Watch);
-                    match running.work.queued.iter_mut().find(found) {
-                        Some(q) => q.text = format!("{}\n{words}", q.text),
-                        None => {
-                            let step = Staged::new(&agent, None, words, None, now_ms());
-                            running.work.queued.push(Staged { woke: Some(Woke::Watch), ..step });
-                        }
-                    }
+                    running.work.watch_found(&agent, words, now_ms());
                 } else if !changed.is_empty() {
                     let mail = Mail {
                         id: String::new(),
@@ -2662,14 +2606,11 @@ impl Session {
         else {
             return;
         };
-        if running.coach.round || running.trial || running.held || running.stopping {
-            return;
-        }
-        if proposal_waits(running) {
+        if running.trial || running.held || running.stopping || proposal_waits(running) {
             return;
         }
         let now = now_ms();
-        if !persons && !coach_may_change(&running.coach.changes, now) {
+        if !running.coach.may_round(persons, now) {
             return;
         }
         if self.pane_state(at, lead) == Some(Turn::Working) {
@@ -2683,10 +2624,8 @@ impl Session {
         let _ = git_in(&root, &["add", "-A", "-f", "--", &folder], None);
         let message = format!("weave {name}: as it was before its coach's round");
         let _ = git_in(&root, &["commit", "-q", "-m", &message, "--", &folder], None);
-        let c = &mut running.coach;
-        (c.due, c.round) = (None, true);
-        (c.reads_from, c.at) = (c.at, now);
-        let pane = c.pane;
+        running.coach.begins(now);
+        let pane = running.coach.pane;
         keep(&root, running);
         let words = coach_words(&name);
         let live = pane.filter(|p| self.projects[at].seat(*p).is_some_and(|s| s.running));
@@ -2823,11 +2762,8 @@ impl Session {
             Ok(folder) => folder,
             Err(why) => return Answer::No("weave_unreadable", why),
         };
-        running.coach.changes[i]["undone"] = true.into();
-        running.coach.changes[i]["undone_at"] = now_ms().into();
         let old = std::mem::replace(&mut running.work.folder, folder);
-        let changes = &running.coach.changes;
-        let two = changes.len() >= 2 && changes.iter().rev().take(2).all(|c| c["undone"] == true);
+        let two = work::undone(&mut running.coach.changes, i, now_ms());
         let off = two && running.work.folder.team.auto_coach;
         if off {
             let card = card_id(running);
@@ -2880,10 +2816,8 @@ impl Session {
             Ok(folder) => folder,
             Err(why) => return Answer::No("weave_unreadable", why),
         };
-        state["coach"]["changes"][i]["undone"] = true.into();
-        state["coach"]["changes"][i]["undone_at"] = now_ms().into();
-        let changes = state["coach"]["changes"].as_array().cloned().unwrap_or_default();
-        let two = changes.len() >= 2 && changes.iter().rev().take(2).all(|c| c["undone"] == true);
+        let changes = state["coach"]["changes"].as_array_mut();
+        let two = changes.is_some_and(|c| work::undone(c, i, now_ms()));
         let off = two && folder.team.auto_coach;
         if off && let Some(cards) = state["cards"].as_array_mut() {
             let n = cards.iter().filter_map(card_number).max().unwrap_or(0) + 1;
@@ -3003,29 +2937,8 @@ impl Session {
     fn native_stopped(&mut self, at: usize, w: usize, target: &str) {
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[w];
-        let (child, agent) = running.work.aimed(target);
-        let on = |s: &Step| {
-            s.native_open()
-                && match &child {
-                    Some(c) => s.child.as_ref() == Some(c),
-                    None => Some(&s.agent) == agent.as_ref(),
-                }
-        };
-        let Some((i, k)) = running
-            .work
-            .items
-            .iter()
-            .enumerate()
-            .find_map(|(i, item)| item.steps.iter().position(&on).map(|k| (i, k)))
-        else {
-            return;
-        };
-        let why = "its lead stopped its subagent";
-        let step = &mut running.work.items[i].steps[k];
-        (step.state, step.cause, step.asks) = (StepState::Stopped, Some(why.to_string()), false);
-        let said = format!("step {} to {} is stopped: {why}", step.id, step.who());
-        let item = running.work.items[i].id.clone();
-        tell(&p.root, running, serde_json::Value::Null, item, said);
+        let Some(tells) = running.work.native_stop(target) else { return };
+        tell_all(&p.root, running, tells);
         keep(&p.root, running);
         self.start_queued(at, w);
         self.tell_weaves(at);
@@ -3070,16 +2983,7 @@ impl Session {
         for running in &mut p.teams.on {
             let after = running.work.folder.team.limits.silent_after;
             // A native agent's subagent, tied to its step, heard as a pane is.
-            let mut quiet = Vec::new();
-            for item in &mut running.work.items {
-                for s in item.steps.iter_mut().filter(|s| s.native_open() && !s.stalled) {
-                    if s.heard_at.is_some_and(|h| now.duration_since(h) >= after) {
-                        s.stalled = true;
-                        item.stalls += 1;
-                        quiet.push((item.id.clone(), s.id.clone(), s.who()));
-                    }
-                }
-            }
+            let quiet = running.work.quiet_natives(now, after);
             for (item, step, agent) in quiet {
                 let said = format!(
                     "the native agent {agent} has said nothing for {} min on step {step}",
@@ -4035,16 +3939,6 @@ fn proposal_waits(running: &Running) -> bool {
 
 /// What went wrong that starts a round of `auto_coach`'s.
 const FRICTION_ROUND: u64 = 3;
-const HOUR_MS: i64 = 3600 * 1000;
-
-/// Whether the team's coach may make a change of its own now: none in the
-/// last hour, and fewer than six in the last day.
-fn coach_may_change(changes: &[serde_json::Value], now: i64) -> bool {
-    let since =
-        |ms: i64| changes.iter().filter(|c| now - c["at"].as_i64().unwrap_or(0) < ms).count();
-    since(HOUR_MS) == 0 && since(24 * HOUR_MS) < 6
-}
-
 /// Something that went wrong, as the coach reads it.
 fn note(running: &mut Running, kind: &str, item: Option<&str>, agent: Option<&str>, text: &str) {
     running.friction.push(serde_json::json!({"kind": kind, "item": item, "agent": agent,
@@ -11603,16 +11497,16 @@ done
     /// The coach's own changes: one an hour, six a day.
     #[test]
     fn the_coach_changes_once_an_hour_and_six_times_a_day() {
-        let now = 100 * super::HOUR_MS;
+        let now = 100 * super::work::HOUR_MS;
         let at = |hours_ago: f64| serde_json::json!({"at": now - (hours_ago * 3_600_000.0) as i64});
-        assert!(super::coach_may_change(&[], now));
-        assert!(!super::coach_may_change(&[at(0.5)], now), "one in the last hour");
+        assert!(super::work::coach_may_change(&[], now));
+        assert!(!super::work::coach_may_change(&[at(0.5)], now), "one in the last hour");
         let five: Vec<_> = [2.0, 4.0, 6.0, 8.0, 10.0].map(at).into();
-        assert!(super::coach_may_change(&five, now), "five in a day");
+        assert!(super::work::coach_may_change(&five, now), "five in a day");
         let six: Vec<_> = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0].map(at).into();
-        assert!(!super::coach_may_change(&six, now), "six in a day");
+        assert!(!super::work::coach_may_change(&six, now), "six in a day");
         let older: Vec<_> = [2.0, 4.0, 6.0, 8.0, 10.0, 25.0].map(at).into();
-        assert!(super::coach_may_change(&older, now), "the sixth was over a day ago");
+        assert!(super::work::coach_may_change(&older, now), "the sixth was over a day ago");
     }
 
     /// Two Undos in a row of the coach's changes turn `auto_coach` off, with
