@@ -250,6 +250,11 @@ impl Agent {
         !matches!(self.runs, Runs::Ended | Runs::Handing(Next::Nothing | Next::Closed))
     }
 
+    /// Whether nothing sent to it still waits to be handed over.
+    pub(super) fn has_all(&self) -> bool {
+        self.queue.0.iter().all(|m| m.state != State::Waiting)
+    }
+
     /// Its turn, as a pane's is said: waiting when only its person can help.
     pub(super) fn now(&self) -> Option<Turn> {
         let stands = matches!(self.runs, Runs::Untrusted) || self.signed_out;
@@ -1398,7 +1403,8 @@ mod tests {
 
     /// A harness that speaks ACP with `headless` as its first word, and else
     /// is a terminal. Each process writes a line as it starts and one as it
-    /// ends, so that two at once would show.
+    /// ends, so that two at once would show. What it waits for only its test
+    /// writes: it goes when the test's process has.
     const APP: &str = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 echo "$WEFT_PANE_TOKEN" > token
@@ -1417,24 +1423,24 @@ while read -r line; do
   case "$line" in
     *'"initialize"'*) echo "{\"id\":$id,\"result\":{\"agentCapabilities\":{}}}" ;;
     *'"session/set_config_option"'*) echo "picked $line" >> log ;;
-    *'"session/new"'*) while [ -e slow ]; do sleep 0.05; done; if mkdir first 2> /dev/null; then s=s1; else s=s$$; fi
+    *'"session/new"'*) while [ -e slow ]; do kill -0 $PPID 2> /dev/null || exit; sleep 0.05; done; if mkdir first 2> /dev/null; then s=s1; else s=s$$; fi
       echo "{\"id\":$id,\"result\":{\"sessionId\":\"$s\"}}" ;;
     *'"session/load"'*) echo "loads" >> log; echo "{\"id\":$id,\"result\":{}}" ;;
     *'Eval task'*) task=$(echo "$line" | sed 's/.*Eval task \([^:]*\):.*/\1/')
-      while [ ! -e "done-$task" ]; do sleep 0.05; done
+      while [ ! -e "done-$task" ]; do kill -0 $PPID 2> /dev/null || exit; sleep 0.05; done
       echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
     *ask*) echo "$id" > prompt; more=; case "$line" in *wider*) more=',"cwd":"/"' ;; *slowly*) touch slowly ;; esac
       echo '{"id":"q1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"title":"rm","rawInput":{"command":"rm it","description":"step '$id'"'$more'}},"options":[{"optionId":"y","kind":"allow_once"},{"optionId":"n","kind":"reject_once"}]}}' ;;
     *'"q1"'*) echo "answered $line" >> log; [ -e slowly ] && { sleep 0.5; echo refused >> log; }; echo "{\"id\":$(cat prompt),\"result\":{\"stopReason\":\"end_turn\"}}" ;;
     *stay*) ;;
     *think*) echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_thought_chunk","content":{"text":"hm"}}}}'
-      while [ ! -e tool ]; do sleep 0.05; done
+      while [ ! -e tool ]; do kill -0 $PPID 2> /dev/null || exit; sleep 0.05; done
       echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t9","title":"Bash","rawInput":{"command":"cargo test -p login"}}}}'
-      while [ ! -e ran ]; do sleep 0.05; done
+      while [ ! -e ran ]; do kill -0 $PPID 2> /dev/null || exit; sleep 0.05; done
       echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t9","status":"completed"}}}'
-      while [ ! -e write ]; do sleep 0.05; done
+      while [ ! -e write ]; do kill -0 $PPID 2> /dev/null || exit; sleep 0.05; done
       echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"done"}}}}'
-      while [ ! -e end ]; do sleep 0.05; done
+      while [ ! -e end ]; do kill -0 $PPID 2> /dev/null || exit; sleep 0.05; done
       echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
     *edit*) echo "$id" > prompt
       echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"run","rawInput":{"command":"edit"}}}}'
@@ -1446,7 +1452,7 @@ while read -r line; do
     *delegate*)
       echo '{"method":"_x.ai/session_notification","params":{"sessionId":"s1","update":{"sessionUpdate":"subagent_spawned","subagent_id":"c1"}}}'
       echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
-      (while [ ! -e child-done ]; do sleep 0.05; done
+      (while [ ! -e child-done ]; do kill -0 $PPID 2> /dev/null || exit; sleep 0.05; done
        echo '{"method":"_x.ai/session_notification","params":{"sessionId":"s1","update":{"sessionUpdate":"subagent_finished","subagent_id":"c1"}}}') & ;;
     *die*) exit ;;
     *'"session/cancel"'*) ;;

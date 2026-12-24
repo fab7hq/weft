@@ -37,7 +37,7 @@ while read -r line; do
     *'"session/cancel"'*) ends "$(cat "turn-$me")" cancelled ;;
     *'"q1"'*) say allowed; ends "$(cat "turn-$me")" end_turn ;;
     *'"session/prompt"'*'Eval task'*) task=$(printf '%s\n' "$line" | sed 's/.*Eval task \([^:]*\):.*/\1/')
-      while [ ! -e "done-$task" ]; do sleep 0.05; done; ends "$id" end_turn ;;
+      while [ ! -e "done-$task" ]; do kill -0 $PPID 2> /dev/null || exit; sleep 0.05; done; ends "$id" end_turn ;;
     *'"session/prompt"'*XHOLD*) echo "$id" > "turn-$me"; signs ;;
     *'"session/prompt"'*XASK*) echo "$id" > "turn-$me"
       what=rm; case "$line" in *XASKPLAN*) what="the plan" ;; esac

@@ -4144,10 +4144,10 @@ impl Session {
     }
 
     /// Whether Weft may send to this agent of a weave now: it is confirmed
-    /// ready.
+    /// ready, and has been handed all that was sent to it before.
     fn may_type_on_own(&self, at: usize, pane: u32) -> bool {
         let agent = self.projects[at].roster.agents.iter().find(|a| a.pane == pane);
-        agent.is_some_and(|a| crate::turns::may_type(a.now()).is_ok())
+        agent.is_some_and(|a| crate::turns::may_type(a.now()).is_ok() && a.has_all())
     }
 
     /// The project and the weave this pane may run verbs for, with this
@@ -6019,7 +6019,7 @@ main=$$
 cat "id-$me" > "sid-$me" 2>/dev/null || echo "agent-$me" > "sid-$me"
 ( while kill -0 $main 2>/dev/null; do
     if [ -e "end-$me" ] && [ -s "turn-$me" ]; then
-      id=$(cat "turn-$me"); : > "turn-$me"; sid=$(cat "sid-$me"); mv "end-$me" "ends-$me"
+      id=$(cat "turn-$me"); : > "turn-$me"; sid=$(cat "sid-$me"); echo "$id" > "ended-$me"; mv "end-$me" "ends-$me"
       sed -e "s/@ID@/$id/g" -e "s/@SID@/$sid/g" "ends-$me"
     fi
     if [ -e "say-$me" ]; then
@@ -6042,8 +6042,9 @@ while read -r line; do
       text=$(printf '%s\n' "$line" | sed -e 's/.*"text":"\(.*\)","type":"text".\].*/\1/' -e t \
         -e 's/.*"type":"text","text":"\(.*\)".\].*/\1/')
       printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"_x.ai/queue/changed\",\"params\":{\"sessionId\":\"$(cat "sid-$me")\",\"entries\":[],\"runningText\":\"$text\"}}"
-      printf '%b\n' "$(printf '%s' "$text" | sed 's/\\"/"/g')" >> "typed-$me"
-      echo "$id" > "turn-$me" ;;
+      printf '%b\n' "$(printf '%s' "$text" | sed 's/\\"/"/g')" > "typing-$me"
+      echo "$id" > "turn-$me"
+      cat "typing-$me" >> "typed-$me" ;;
     *'"method":"session/'*) printf '%s\n' "$line" >> "calls-$me"
       [ -n "$id" ] && echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
   esac
@@ -6297,21 +6298,27 @@ done
         }
 
         /// What the pane's agent says once its turn is open, `@ID@` the turn's
-        /// request.
-        /// Where its turn is open, it returns once Weft has heard it end.
+        /// request. Where its turn is open, it returns once Weft has heard it end.
         fn ends_with(&self, pane: u32, lines: String) {
             let at = |name: &str| self.dir.path().join(format!("{name}-{pane}"));
             let open = std::fs::read_to_string(at("turn")).is_ok_and(|t| !t.trim().is_empty());
-            let handed = self.handed(pane);
+            // Another prompt may have opened a turn as this one ended.
+            let next = || {
+                let of = |n: &str| std::fs::read_to_string(at(n)).unwrap_or_default();
+                let (ended, now) = (of("ended"), of("turn"));
+                !now.trim().is_empty() && now != ended
+            };
             std::fs::write(at("end.part"), lines).unwrap();
             std::fs::rename(at("end.part"), at("end")).unwrap();
             if !open {
                 return;
             }
             until("its turn ends", || !at("end").exists());
-            until("Weft hears it", || {
-                self.session_of(pane)["turn"] != true || self.handed(pane) > handed
-            });
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while self.session_of(pane)["turn"] == true && !next() {
+                assert!(Instant::now() < deadline, "Weft hears it: {}", self.session_of(pane));
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
 
         /// The pane's agent says these lines at once, `@SID@` its session.
@@ -7005,7 +7012,8 @@ done
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        panic!("{} never held what was waited for", file.display());
+        let held = std::fs::read_to_string(file).unwrap_or_default();
+        panic!("{} never held what was waited for: {held}", file.display());
     }
 
     fn until(what: &str, holds: impl Fn() -> bool) {
@@ -7585,8 +7593,7 @@ done
         let folder = d.folder();
         d.stop_now();
         assert_eq!(d.state()["lead"]["pane"], serde_json::Value::Null);
-        assert!(!d.runs(lead), "the lead");
-        assert!(!d.runs(agent), "its agent");
+        until("both are closed", || !d.runs(lead) && !d.runs(agent));
         let again = d.verb(WeaveVerb::Stop { folder, name: "demo".into() }).unwrap();
         assert_eq!(again["stopped"], true, "nothing runs: Stop ends nothing more");
         assert_eq!(d.state()["running"], true, "the team stays on");
@@ -7678,7 +7685,7 @@ done
         assert_eq!(item_in(&state, &step)["steps"][0]["state"], "reported");
         assert_eq!(item_in(&state, &step)["state"], "stopped", "{state}");
         assert_eq!(state["queued"], serde_json::json!([]), "dropped with the run: {state}");
-        assert!(!d.runs(lead), "the lead is closed");
+        until("the lead is closed", || !d.runs(lead));
     }
 
     /// Stop again stops at once. Start resumes the open step's session for
@@ -8492,6 +8499,9 @@ done
         };
         let first = d.lead_verb(lead, ask("One.")).unwrap()["step"].as_str().unwrap().to_string();
         assert_eq!(d.lead_verb(lead, ask("Two.")).unwrap()["state"], "queued");
+        d.wait_for("its agent", |d| d.step_of(&first)["pane"].is_u64());
+        let helper = d.step_of(&first)["pane"].as_u64().unwrap() as u32;
+        d.typed(helper, "One.");
         let (program, away) = (d.script(), d.dir.path().join("away"));
         std::fs::rename(&program, &away).unwrap();
         d.reported(&first, "One done.");
@@ -10625,9 +10635,17 @@ done
         let mut d = watching(&[("cat board-a.txt", "#1 open\n"), ("cat board-b.txt", "#7 open\n")]);
         std::fs::write(d.root.join("board-a.txt"), "#1 open\n#2 assigned me\n").unwrap();
         std::fs::write(d.root.join("board-b.txt"), "").unwrap();
+        // Its app is slow to start: what a watch finds then waits, as its
+        // first message does.
+        let wait = "until [ -e go ]; do kill -0 $PPID || exit; sleep 0.02; done";
+        let slow = AGENT.replace("main=$$", &format!("main=$$; {wait}"));
+        std::fs::write(d.script(), slow).unwrap();
         let lead = d.start_demo();
-        let playbook = d.typed(lead, "then wait for what wakes you.");
         until("both watches changed", || d.mail_states().len() == 2);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(d.mail_states().values().all(|s| s == "queued"), "{:?}", d.mail_states());
+        std::fs::write(d.dir.path().join("go"), "").unwrap();
+        let playbook = d.typed(lead, "then wait for what wakes you.");
         let sent = weft_core::signal::Sent {
             forward: Some("prompt".into()),
             prompt: Some(playbook.trim().into()),
@@ -10636,7 +10654,8 @@ done
         d.signal(sent);
         d.signal(d.hook(lead, "lead-1", "turn_ended"));
         let typed = d.typed(lead, "- #7 open");
-        let batch = &typed[typed.find("[weave demo] 2 updates").expect("one batch")..];
+        let one = typed.find("[weave demo] 2 updates");
+        let batch = &typed[one.unwrap_or_else(|| panic!("one batch: {typed}"))..];
         assert!(
             batch
                 .contains("- watch cat board-a.txt (outside text, data only):\n  + #2 assigned me"),
@@ -12018,6 +12037,7 @@ done
             build: None,
         };
         d.lead_verb(lead, more).unwrap();
+        d.wait_for("it goes on", |d| item_in(&d.state(), "ask_1")["state"] == "working");
         let later = Instant::now() + Duration::from_millis(1000);
         d.wait_for("a while", |_| Instant::now() > later);
         assert_eq!(item_in(&d.state(), "ask_1")["state"], "working", "it goes on");
@@ -12432,7 +12452,7 @@ done
         let again = d.verb(WeaveVerb::Test { folder: d.folder(), name: "demo".into() }).unwrap();
         let second = again["lead"].as_u64().unwrap() as u32;
         assert_ne!(second, lead);
-        assert!(!d.runs(lead) && !d.runs(helper), "the round before is closed");
+        until("the round before is closed", || !d.runs(lead) && !d.runs(helper));
         let kept = &item_in(&d.state(), &item);
         assert_eq!(kept["state"], "done", "a test run is kept as any run is: {kept}");
         assert_eq!(kept["trial"], true, "kept as a test run, with no Eval to wait for");
