@@ -191,6 +191,8 @@ words! {
         EachStep = "each_step",
         /// A step before it was lost.
         Lost = "lost",
+        /// Its agent could not be started.
+        NotStarted = "not_started",
     }
 }
 

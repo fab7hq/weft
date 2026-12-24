@@ -599,9 +599,10 @@ impl Team {
         let mut needs_you: Vec<(Owner, Row)> = Vec::new();
         for st in &view.staged {
             let first = st.text.lines().next().unwrap_or_default().trim().to_string();
-            let about = match st.lost.is_empty() {
-                true => word("team.staged_about").to_string(),
-                false => fill("team.staged_without", &[("agents", &st.lost.join(", "))]),
+            let about = match (st.why, st.lost.is_empty()) {
+                (Waits::NotStarted, _) => fill("team.staged_not_started", &[("agent", &st.agent)]),
+                (_, true) => word("team.staged_about").to_string(),
+                (_, false) => fill("team.staged_without", &[("agents", &st.lost.join(", "))]),
             };
             let at = st.at.unwrap_or(0);
             needs_you.push((
@@ -1322,8 +1323,6 @@ pub struct Making {
     pub folder: String,
     /// The team as its folder reads now; none before a view names the pane.
     pub team: Option<Team>,
-    /// Save waits for Weft, or Weft refused it.
-    pub saving: crate::waiting::Waits,
 }
 
 impl Making {
@@ -1376,7 +1375,6 @@ impl Making {
             files,
             folder: m.folder.clone(),
             team: Some(team),
-            saving: Default::default(),
         })
     }
 
@@ -1494,6 +1492,9 @@ mod tests {
         lost["staged"][0]["lost"] = json!(["analyst.2"]);
         let row = &Team::of(&TeamView::read(&lost), &titles, NOON, 0).needs_you[0];
         assert_eq!(row.about, "analyst.2 gave no report. Proceed goes on without it");
+        lost["staged"][0]["why"] = json!("not_started");
+        let row = &Team::of(&TeamView::read(&lost), &titles, NOON, 0).needs_you[0];
+        assert_eq!(row.about, "Weft could not start promoter. Proceed tries again");
         assert_eq!(team.needs_you[0].agent.as_deref(), Some("promoter"), "the bell names it");
         // A click opens the step; Edit and Drop live in the opened step.
         let r = &team.needs_you[0];

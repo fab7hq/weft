@@ -166,6 +166,7 @@ pub(super) struct Coach {
 }
 
 /// A lead's step the gate stopped for the person's Send.
+#[derive(Clone)]
 pub(super) struct Staged {
     pub id: String,
     /// When the lead asked it, in milliseconds.
@@ -329,6 +330,23 @@ impl Step {
 }
 
 impl Staged {
+    /// A step not yet sent: what waits on nobody's bound.
+    fn new(agent: &str, item: Option<String>, text: String, build: Option<String>) -> Self {
+        Self {
+            id: String::new(),
+            at: now_ms(),
+            agent: agent.into(),
+            worker: None,
+            item,
+            from: None,
+            text,
+            build,
+            why: Waits::Unknown,
+            edited: false,
+            read: false,
+        }
+    }
+
     /// As [`Step::who`].
     pub fn who(&self) -> String {
         called(&self.agent, self.worker)
@@ -930,21 +948,30 @@ impl Session {
             }
             ("weave.send", _) => {
                 let s = running.staged.remove(i);
-                keep(&p.root, running);
+                let again = s.clone();
                 let (from, after) = (s.from.clone(), s.item.clone());
                 let changed = s.edited.then(|| {
                     let said = one_line(&s.text, EVIDENCE_CHARS);
                     format!("rewrote the lead's step for {} before it went: \"{said}\"", s.who())
                 });
                 let who = called(&s.agent, s.worker);
-                self.send_step(
+                let sent = self.send_step(
                     (client, call_id),
                     (at, weave),
                     &who,
                     (from, after),
                     (s.text, s.build),
                     By::Person(changed, s.at),
-                )
+                );
+                // Not sent, it is still the person's to send.
+                if let Answer::No("not_started", _) = sent {
+                    let p = &mut self.projects[at];
+                    let running = &mut p.weaves[weave];
+                    let i = i.min(running.staged.len());
+                    running.staged.insert(i, Staged { why: Waits::NotStarted, ..again });
+                    keep(&p.root, running);
+                }
+                sent
             }
             _ => Answer::No("unknown_act", format!("{act} is no answer to a staged step")),
         }
@@ -965,6 +992,42 @@ impl Session {
         running.staged.push(staged);
         keep(&p.root, running);
         Answer::Ok(answer)
+    }
+
+    /// Send a step nobody waits for the answer of. One whose agent cannot be
+    /// started goes in front of the person, who can send it once it can; its
+    /// lead is told.
+    fn send_or_stage(&mut self, (at, weave): (usize, usize), step: Staged, by: By) {
+        let (who, item) = (step.who(), step.item.clone());
+        let words = (step.text.clone(), step.build.clone());
+        let after = (step.from.clone(), item.clone());
+        let Answer::No(code, why) = self.send_step(NOBODY, (at, weave), &who, after, words, by)
+        else {
+            return;
+        };
+        let running = &self.projects[at].weaves[weave];
+        // The same words due again while the first still wait are one step.
+        let same = |s: &Staged| {
+            s.why == Waits::NotStarted && s.who() == who && s.item == item && s.text == step.text
+        };
+        if running.staged.iter().any(same) {
+            return;
+        }
+        let why_waits = match code {
+            "not_started" => Waits::NotStarted,
+            _ => Waits::Unknown,
+        };
+        self.stage_step(at, weave, Staged { why: why_waits, edited: false, read: false, ..step });
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        if let Some(item) = item
+            && running.lead.is_some()
+        {
+            let said = format!("your step for {who} was not sent and waits for the person: {why}");
+            tell(&p.root, running, serde_json::Value::Null, item, said);
+            keep(&p.root, running);
+        }
+        self.tell_weaves(at);
     }
 
     /// The item's pane of this agent, or this copy of it, while it runs.
@@ -1481,8 +1544,14 @@ impl Session {
             }
         } else {
             let p = &mut self.projects[at];
+            // The person tries a lead that could not start again.
+            p.weaves[weave].cards.retain(|c| c["kind"] != "lead_gone");
             post(&p.root, &mut p.weaves[weave], trigger_mail("Run now", &say));
             self.deliver(at, weave);
+            if self.projects[at].weaves[weave].lead.is_none() {
+                self.tell_weaves(at);
+                return Answer::No("not_started", format!("Weft could not start {name}'s lead"));
+            }
         }
         self.tell_weaves(at);
         Answer::Ok(serde_json::json!({"weave": name, "run": true}))
@@ -1524,6 +1593,12 @@ impl Session {
 
     /// Run a weave as `folder` reads: its lead started, and its state kept.
     pub(super) fn run_weave(&mut self, at: usize, folder: Folder, trial: bool) -> Answer {
+        self.run_from(at, folder, trial, false)
+    }
+
+    /// The same; `again` when Weft takes up a team it ran before: held as it
+    /// was, and a lead that cannot start is put in front of the person.
+    fn run_from(&mut self, at: usize, folder: Folder, trial: bool, again: bool) -> Answer {
         let name = folder.team.name.clone();
         let name = name.as_str();
         let since = crate::turns::now_millis();
@@ -1540,7 +1615,8 @@ impl Session {
         let mail_made = mail_made(&self.projects[at].root, name);
         // The lead starts with a run: a test round, or work a run left.
         let open = items.iter().any(|i| i.state.open());
-        let lead_now = folder.lead().is_some() && (trial || open || !mail.is_empty());
+        let held = again && kept_state(&self.projects[at].root, name)["held"] == true;
+        let lead_now = folder.lead().is_some() && !held && (trial || open || !mail.is_empty());
         let running = Running {
             name: name.into(),
             lead: None,
@@ -1587,7 +1663,7 @@ impl Session {
             trial,
             tester: None,
             tested: false,
-            held: false,
+            held,
             ran: false,
             runs: Some(runs),
         };
@@ -1611,13 +1687,30 @@ impl Session {
         }
         let weave = self.projects[at].weaves.len() - 1;
         if lead_now && !self.begin_lead(at, weave) {
-            self.end_run(at, name);
+            match again {
+                true => self.lead_gone(at, weave),
+                false => self.end_run(at, name),
+            }
             return Answer::No("not_started", format!("Weft could not start {name}'s lead"));
         }
         self.read_weave(at, name);
         self.start_queued(at, weave);
         let lead = self.projects[at].weaves[weave].lead;
         Answer::Ok(serde_json::json!({"weave": name, "lead": lead}))
+    }
+
+    /// The team has no lead, and Weft starts none: one card says so, and the
+    /// person starts it again.
+    fn lead_gone(&mut self, at: usize, weave: usize) {
+        let p = &mut self.projects[at];
+        let running = &mut p.weaves[weave];
+        running.lead = None;
+        if !running.cards.iter().any(|c| c["kind"] == "lead_gone") {
+            let card = card_id(running);
+            let card = serde_json::json!({"id": card, "kind": "lead_gone", "at": now_ms()});
+            running.cards.push(card);
+        }
+        keep(&p.root, running);
     }
 
     /// A run starts: the lead's pane, typed its playbook and the team's
@@ -1708,8 +1801,15 @@ impl Session {
                 let _ = take_change(&root, &name);
                 write_whole(&state_file(&root, &name), state.to_string());
             }
-            if !self.projects[at].weaves.iter().any(|w| w.name == name) {
-                let _ = self.open_weave(&root, &name, false);
+            if self.projects[at].weaves.iter().any(|w| w.name == name) {
+                continue;
+            }
+            // One that does not read, or whose lead cannot start, says so
+            // where it is shown.
+            let harnesses: Vec<String> =
+                self.projects[at].harnesses.iter().map(|h| h.name.clone()).collect();
+            if let Ok(folder) = read_folder(&root, &name, &harnesses) {
+                self.run_from(at, folder, false, true);
             }
         }
         self.tell_weaves(at);
@@ -1753,6 +1853,7 @@ impl Session {
         // the team's record. What waited on its panes went with them.
         let mut kept = state_value(name, Some(&running));
         kept["running"] = false.into();
+        kept["held"] = false.into();
         kept["lead"] = serde_json::Value::Null;
         kept["staged"] = serde_json::json!([]);
         without_panes(&mut kept);
@@ -2332,6 +2433,15 @@ impl Session {
             return Answer::No("gone", "that team is not held".into());
         };
         self.go_on(at, weave);
+        // Held through a restart, it has no lead yet for the work it left.
+        let running = &self.projects[at].weaves[weave];
+        let open = running.items.iter().any(|i| i.state.open());
+        if running.lead.is_none() && running.folder.lead().is_some() && open {
+            match self.begin_lead(at, weave) {
+                true => {}
+                false => self.lead_gone(at, weave),
+            }
+        }
         self.deliver(at, weave);
         self.tell_weaves(at);
         Answer::nothing()
@@ -2426,9 +2536,8 @@ impl Session {
             let _ = self.ready((at, weave), &item, said, (Vec::new(), false));
         }
         for plan in builds {
-            let build = (format!("Build {plan}."), Some(plan));
-            let by = By::Trigger;
-            self.send_step(NOBODY, (at, weave), &agent, (None, Some(id.clone())), build, by);
+            let build = Staged::new(&agent, Some(id.clone()), format!("Build {plan}."), Some(plan));
+            self.send_or_stage((at, weave), build, By::Trigger);
         }
         self.start_queued(at, weave);
     }
@@ -2497,10 +2606,8 @@ impl Session {
                 }
                 _ => {}
             }
-            let agent = next.who();
-            let Staged { item, from, text, build, at: asked, .. } = next;
-            let by = By::Lead(asked);
-            self.send_step(NOBODY, (at, weave), &agent, (from, item), (text, build), by);
+            let by = By::Lead(next.at);
+            self.send_or_stage((at, weave), next, by);
         }
     }
 
@@ -2586,7 +2693,7 @@ impl Session {
                 keep(&p.root, running);
             }
             for (agent, words, by) in to_send {
-                self.send_step(NOBODY, (at, weave), &agent, (None, None), (words, None), by);
+                self.send_or_stage((at, weave), Staged::new(&agent, None, words, None), by);
             }
             self.deliver(at, weave);
         }
@@ -3464,18 +3571,8 @@ impl Session {
             0 => self.start_member(at, &lead, None, &root),
             _ => None,
         };
-        let p = &mut self.projects[at];
-        let running = &mut p.weaves[weave];
-        let Some(pane) = restarted else {
-            let card = card_id(running);
-            running
-                .cards
-                .push(serde_json::json!({"id": card, "kind": "lead_gone", "at": now_ms()}));
-            running.lead = None;
-            keep(&p.root, running);
-            return;
-        };
-        running.lead_heals += 1;
+        let Some(pane) = restarted else { return self.lead_gone(at, weave) };
+        self.projects[at].weaves[weave].lead_heals += 1;
         self.type_new_lead(at, weave, pane, "You were restarted.");
     }
 
@@ -3545,7 +3642,7 @@ impl Session {
     /// reloads it: the lead is replaced at its next idle when its prompt
     /// changed; an agent's pane whose prompt changed closes after its step,
     /// at once when idle, and is never resumed; the queue is looked at again.
-    fn reload(&mut self, at: usize, weave: usize, old: &Folder) {
+    pub(super) fn reload(&mut self, at: usize, weave: usize, old: &Folder) {
         let p = &mut self.projects[at];
         let running = &mut p.weaves[weave];
         let new = &running.folder;
@@ -3977,7 +4074,10 @@ impl Session {
             let gone = running.cards.iter().any(|c| c["kind"] == "lead_gone");
             let waits = running.mail.iter().any(|m| m.state == MailState::Queued);
             let starts = running.folder.lead().is_some() && !running.trial && !running.stopping;
-            if starts && waits && !gone && self.begin_lead(at, weave) {
+            if starts && waits && !gone {
+                if !self.begin_lead(at, weave) {
+                    self.lead_gone(at, weave);
+                }
                 self.tell_weaves(at);
             }
             return;
@@ -6120,6 +6220,11 @@ done
             self.root.join(".fab7").display().to_string()
         }
 
+        /// The program every scripted agent runs.
+        fn script(&self) -> std::path::PathBuf {
+            self.dir.path().join("agent.sh")
+        }
+
         fn start_demo(&mut self) -> u32 {
             let folder = self.folder();
             let started = self.verb(WeaveVerb::Start { folder, name: "demo".into() }).unwrap();
@@ -7153,6 +7258,81 @@ done
         assert!(ran.contains("demo"), "Weft's record keeps it on: {ran}");
     }
 
+    /// A daemon that opens a project whose team ran with this state kept.
+    fn taken_up(state: &serde_json::Value, before: impl Fn(&Daemon)) -> Daemon {
+        let mut d = Daemon::start();
+        let kept = d.root.join(".fab7/weft/weave/demo/state.json");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(&kept, state.to_string()).unwrap();
+        let ran = serde_json::json!([[d.root.display().to_string(), "demo"]]);
+        std::fs::write(d.dir.path().join("weft/teams.json"), ran.to_string()).unwrap();
+        before(&d);
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        d
+    }
+
+    fn run_now(d: &Daemon) -> WeaveVerb {
+        WeaveVerb::Run { folder: d.root.display().to_string(), name: "demo".into() }
+    }
+
+    /// A lead that cannot start when Weft takes its team up again, its app
+    /// gone: the team stays on, one card says so, and Run now says it too
+    /// until the app is there.
+    #[test]
+    fn a_lead_that_cannot_start_is_said_and_its_team_stays_on() {
+        let state = serde_json::json!({"weave": "demo", "running": true, "trial": false,
+            "lead": {"pane": 0, "since": 1, "received": true}, "staged": [], "queued": [],
+            "triggers": [], "cards": [],
+            "items": {"ask_1": {"from": null, "state": "working", "at": 1, "steps": []}}});
+        let away = |d: &Daemon| d.dir.path().join("away");
+        let mut d = taken_up(&state, |d| std::fs::rename(d.script(), away(d)).unwrap());
+        let gone = |d: &Daemon| {
+            let cards = d.state()["cards"].clone();
+            cards.as_array().unwrap().iter().filter(|c| c["kind"] == "lead_gone").count()
+        };
+        until("it is said", || gone(&d) == 1);
+        let state = d.state();
+        assert_eq!((&state["running"], &state["lead"]["pane"]), (&true.into(), &json_null()));
+        let ran = std::fs::read_to_string(d.dir.path().join("weft/teams.json")).unwrap();
+        assert!(ran.contains("demo"), "still on: {ran}");
+
+        let run = run_now(&d);
+        assert_eq!(d.verb(run.clone()), Err("not_started".into()));
+        assert_eq!(gone(&d), 1, "said once");
+        std::fs::rename(away(&d), d.script()).unwrap();
+        d.verb(run).unwrap();
+        assert!(d.state()["lead"]["pane"].is_u64());
+        assert_eq!(gone(&d), 0);
+    }
+
+    /// A held team is held after a restart: nothing it queued goes, and no
+    /// lead starts, until the person says it goes on.
+    #[test]
+    fn a_held_team_is_held_after_a_restart_until_it_goes_on() {
+        let state = serde_json::json!({"weave": "demo", "running": true, "trial": false,
+            "held": true, "lead": {"pane": 0, "since": 1, "received": true}, "staged": [],
+            "triggers": [],
+            "cards": [{"id": "demo/c-1", "kind": "failed", "item": "ask_1", "at": 2,
+                       "why": "helper's step failed: overloaded"}],
+            "queued": [{"id": "demo/q-3", "agent": "helper", "item": null, "from": null,
+                        "text": "Deploy it.", "why": "held", "at": 5, "build": null}],
+            "items": {"ask_1": {"from": null, "state": "working", "at": 1, "steps": []}}});
+        let mut d = taken_up(&state, |_| {});
+        std::thread::sleep(Duration::from_millis(500));
+        let held = d.state();
+        assert_eq!((&held["held"], &held["lead"]["pane"]), (&true.into(), &json_null()), "{held}");
+        assert_eq!(held["queued"][0]["text"], "Deploy it.");
+        assert_eq!(d.verb(run_now(&d)), Err("held".into()));
+
+        d.call(act("weave.resume", &"demo".into(), None)).unwrap();
+        let on = d.state();
+        assert_eq!((&on["held"], &on["queued"]), (&false.into(), &serde_json::json!([])), "{on}");
+        assert!(on["lead"]["pane"].is_u64(), "its lead goes on from its runs: {on}");
+        let steps = on["items"].as_object().unwrap().values();
+        assert_eq!(steps.filter(|i| i["title"] == "Deploy it.").count(), 1, "{on}");
+    }
+
     /// Weft stopping while the team runs loses nothing that waits: a wake
     /// that fired and was not yet read by the lead, a step that waits for the
     /// person's Send, a wake still to come and a coach's round they asked for
@@ -7317,6 +7497,44 @@ done
         until("a new lead", || {
             d.state()["lead"]["pane"].as_u64().is_some_and(|p| p != u64::from(lead))
         });
+    }
+
+    /// The same act asked for again is done once and answered as the first
+    /// was, also to a client that connected since; one this daemon never saw
+    /// is said not to be known, and is not done.
+    #[test]
+    fn an_act_with_an_id_is_done_once_and_its_answer_is_told_again() {
+        let mut d = Daemon::start();
+        let (folder, demo) = (d.folder(), String::from("demo"));
+        let run = || {
+            let verb = WeaveVerb::Run { folder: folder.clone(), name: demo.clone() };
+            Box::new(Call::Weave { pane: None, token: None, verb })
+        };
+        let once = |act: &str| Call::Once { act: act.into(), call: run() };
+        let first = d.call(once("a1")).unwrap();
+        assert_eq!(first["run"], true);
+        assert_eq!(d.call(once("a1")).unwrap(), first, "the same answer");
+        let mut w = d.watcher();
+        assert_eq!(w.call(Call::Became { act: "a1".into() }), first, "to another client");
+        let mail = d.root.join(".fab7/weft/weave/demo/mail.jsonl");
+        let runs = |d: &str| d.lines().filter(|l| l.contains("Run now")).count();
+        let ids = |t: &str| {
+            let rows = t.lines().filter(|l| l.contains("Run now"));
+            let ids = rows.filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok());
+            ids.map(|m| m["id"].to_string()).collect::<std::collections::BTreeSet<_>>().len()
+        };
+        assert_eq!(ids(&read_when(&mail, |t| runs(t) > 0)), 1, "one run");
+
+        assert_eq!(d.call(Call::Became { act: "a2".into() }), Err("unknown_act_id".into()));
+        assert_eq!(ids(&read(&mail)), 1, "asking after it does not do it");
+        d.call(once("a2")).unwrap();
+        assert_eq!(ids(&read(&mail)), 2, "another id is another act");
+        let refused = Call::Once {
+            act: "a3".into(),
+            call: Box::new(Call::Resolve { pending: "none".into(), yes: true }),
+        };
+        let why = d.call(refused.clone()).unwrap_err();
+        assert_eq!(d.call(refused), Err(why), "a refusal is told again too");
     }
 
     /// Stop ends the run: its lead and every agent it started.
@@ -8221,6 +8439,45 @@ done
             eval: None,
             draft: None,
         }
+    }
+
+    /// A step whose agent's program is gone when its turn comes is neither
+    /// lost nor sent: it waits for the person, through a restart too, and
+    /// goes once the program is there.
+    #[test]
+    fn a_step_whose_agent_cannot_start_waits_for_the_person() {
+        let team_md = TEAM_MD
+            .replace("starts_work: true\n", "starts_work: true\nlimits:\n  agents_at_once: 1\n");
+        let mut d = Daemon::with_weave(&team_md);
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        let ask = |text: &str| WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: text.into(),
+            build: None,
+        };
+        let first = d.lead_verb(lead, ask("One.")).unwrap()["step"].as_str().unwrap().to_string();
+        assert_eq!(d.lead_verb(lead, ask("Two.")).unwrap()["state"], "queued");
+        let (program, away) = (d.script(), d.dir.path().join("away"));
+        std::fs::rename(&program, &away).unwrap();
+        d.reported(&first, "One done.");
+        d.wait_for("the step waits for the person", |d| {
+            d.state()["staged"][0]["why"] == "not_started"
+        });
+        let staged = d.state()["staged"][0].clone();
+        assert_eq!((&staged["text"], &staged["agent"]), (&"Two.".into(), &"helper".into()));
+
+        assert_eq!(d.call(act("weave.send", &staged["id"], None)), Err("not_started".into()));
+        assert_eq!(d.state()["staged"][0]["id"], staged["id"], "still there to send");
+
+        std::fs::rename(&away, &program).unwrap();
+        let sent = d.call(act("weave.send", &staged["id"], None)).unwrap();
+        assert_eq!(sent["state"], "sent");
+        assert_eq!(d.state()["staged"], serde_json::json!([]));
     }
 
     #[test]
@@ -12539,5 +12796,28 @@ done
             d.typed(agent, "Answer in two words.").contains("Answer in two words."),
             "its next step takes it"
         );
+    }
+
+    /// Save of a Change to a team that runs reloads it, as any save does:
+    /// its lead is replaced at its next idle, with the team as it is now.
+    #[test]
+    fn a_change_saved_into_a_running_team_replaces_its_lead_at_its_idle() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        let pane = make(&mut d, Some("demo"));
+        let mut w = d.watcher();
+        let twice = TEAM_MD.replace("reply OK.", "reply OK twice.");
+        std::fs::write(d.root.join(".fab7/weaves/demo/team.md"), twice).unwrap();
+        w.told("the change", |v| {
+            v["making"]["files"]["team.md"] == "changed" && v["making"]["ready"] == true
+        });
+        let folder = d.root.display().to_string();
+        d.verb(WeaveVerb::Apply { folder, pane }).unwrap();
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        until("the lead is replaced at its idle", || d.state()["lead"]["pane"] != lead);
+        let new = d.state()["lead"]["pane"].as_u64().unwrap() as u32;
+        let told = d.typed(new, "then wait for what wakes you.");
+        assert!(told.contains("reply OK twice."), "its playbook as saved: {told}");
     }
 }

@@ -146,6 +146,7 @@ parts! {
         read: bool,
         /// The agents before it that gave no report.
         lost: Vec<String>,
+        why: Waits,
     }
 
     Card {

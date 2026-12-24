@@ -196,8 +196,8 @@ impl Session {
                     &read.team.on,
                     (&running.next, &running.last, &running.failing),
                 );
-                running.folder = read;
-                super::weave::keep(&root, running);
+                let old = std::mem::replace(&mut running.folder, read);
+                self.reload(at, w, &old);
                 Answer::Ok(json!({}))
             }
             // A stopped team keeps the change for when it starts.
