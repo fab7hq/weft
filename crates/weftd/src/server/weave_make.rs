@@ -194,11 +194,11 @@ impl Session {
                 // A trigger whose times changed starts its period again; the
                 // others keep theirs.
                 (running.next, running.last, running.failing) = weft_core::weave::carry_schedule(
-                    &running.folder.team.on,
+                    &running.work.folder.team.on,
                     &read.team.on,
                     (&running.next, &running.last, &running.failing),
                 );
-                let old = std::mem::replace(&mut running.folder, read);
+                let old = std::mem::replace(&mut running.work.folder, read);
                 self.reload(at, w, &old);
                 Answer::Ok(json!({}))
             }

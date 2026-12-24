@@ -8,14 +8,13 @@ use std::path::{Path, PathBuf};
 
 use weft_core::turns::Turn;
 use weft_core::weave::state::{ItemState, MailKind, MailState, NotAsked, StepState, Waits};
+use weft_core::weave::work::{self, GONE, Item, Mail, NATIVE, Staged, Step, TakenBack, Work};
 use weft_core::weave::{Folder, Route, Trigger};
 use weft_proto::WeaveVerb;
 
 use super::headless::new_id;
 use super::own::Says;
 use super::{Answer, Session, Waiting, Wake, write_whole};
-
-mod settle;
 
 /// The teams of a project.
 pub(super) struct Teams {
@@ -61,16 +60,12 @@ pub(super) struct Running {
     pub lead: Option<u32>,
     /// When it started, as receipts count time.
     pub since: i64,
+    /// What it was asked, and how each part stands.
+    pub work: Work,
     /// What was typed into the lead at its start.
     pub prompt: String,
     /// Its pane said it received that prompt.
     pub received: bool,
-    /// The weave's folder as it read at the start.
-    pub folder: Folder,
-    /// Its work items, oldest first.
-    pub items: Vec<Item>,
-    /// Every message for the lead, oldest first.
-    pub mail: Vec<Mail>,
     /// The batch last typed into the lead, until its pane reports it.
     pub batch: Option<String>,
     /// What waits for the person: items said ready.
@@ -79,12 +74,8 @@ pub(super) struct Running {
     pub cards_made: usize,
     /// The last mail id given, in this run or one before: each is its own.
     pub mail_made: usize,
-    /// Steps the gate put in front of the person, oldest first, and how many
-    /// it has staged.
-    pub staged: Vec<Staged>,
+    /// How many steps the gate has put in front of the person.
     pub next_staged: usize,
-    /// Steps waiting for a working agent pane to end, oldest first.
-    pub queued: Vec<Staged>,
     /// Agent panes whose last step was reported, and since when.
     pub idle: Vec<(u32, std::time::Instant)>,
     /// Agent panes the person typed in: never closed for being idle.
@@ -126,8 +117,6 @@ pub(super) struct Running {
     /// Each watch's last output, and whether it is failing (told once).
     pub last: Vec<Option<String>>,
     pub failing: Vec<bool>,
-    /// Agent panes that exited a second time and were not restarted.
-    pub exited: Vec<u32>,
     /// Native steps taken back before a subagent started them, newest
     /// last: a late spawn, start or report of one brings it back. Not kept
     /// on disk.
@@ -186,205 +175,6 @@ pub(super) struct Coach {
     /// When what went wrong was last counted for `auto_coach`.
     pub counted: Option<std::time::Instant>,
 }
-
-/// A lead's step the gate stopped for the person's Send.
-#[derive(Clone)]
-pub(super) struct Staged {
-    pub id: String,
-    /// When the lead asked it, in milliseconds.
-    pub at: i64,
-    pub agent: String,
-    /// Which of the agent's copies on the item it is for ([`Step::worker`]).
-    pub worker: Option<u32>,
-    /// The item it would be a step of; none for new work.
-    pub item: Option<String>,
-    pub from: Option<String>,
-    pub text: String,
-    /// The plan it builds, for a Build.
-    pub build: Option<String>,
-    /// Which bound stopped it ([`weft_core::weave::Gate`]).
-    pub why: Waits,
-    /// The person changed its words.
-    pub edited: bool,
-    /// The person read it (the bell's Notifications): it no longer counts.
-    pub read: bool,
-}
-
-/// A message for the lead: an agent's report, kept whole, typed trimmed; or
-/// a trigger's words.
-pub(super) struct Mail {
-    pub id: String,
-    /// `report`, `trigger` or `watch`.
-    pub kind: MailKind,
-    /// `agent:<name>#<pane>`.
-    pub from: String,
-    pub item: String,
-    pub step: String,
-    pub text: String,
-    /// `queued`, `typed`, then `received` once the lead's pane reports the
-    /// batch it was in.
-    pub state: MailState,
-}
-
-/// A work item: the unit of work its root step starts.
-pub(super) struct Item {
-    /// Weft's own, given before its first step is sent; a run from before
-    /// had its first Ask's.
-    pub id: String,
-    /// When it started, in milliseconds.
-    pub at: i64,
-    /// What the team learned from its Seal, applied by Weft.
-    pub learned: Option<String>,
-    pub from: Option<String>,
-    /// Oldest first; each `follows` the one before.
-    pub steps: Vec<Step>,
-    /// `open`, `working` once a step arrived; `done` once the lead says so
-    /// and nothing it was asked is left, `not_done` when it ends without
-    /// what it was for, `stopped` when the person stopped its run. `ready`
-    /// and `sealed` are a run's from before.
-    pub state: ItemState,
-    /// What it was to be asked and never got, until another step to that
-    /// agent takes its place: `{agent, why}`, `why` being `cancelled` or
-    /// `over_limit`.
-    pub cancelled: Vec<serde_json::Value>,
-    /// The agents its lead ended it without, in so many words.
-    pub without: Vec<String>,
-    /// What the person changed of its steps, in plain words, oldest first.
-    pub by_person: Vec<String>,
-    /// How many times one of its agents went silent.
-    pub stalls: usize,
-    /// Started in a test round: it has no Eval or Seal.
-    pub trial: bool,
-    /// What its lead last decided of it, in its own first line; in a team
-    /// of one, what its agent said it decided.
-    pub said: Option<String>,
-    /// When it was said ready or done, in milliseconds.
-    pub ready_at: Option<i64>,
-}
-
-impl Item {
-    /// What it is called: its first step's words, else what was said of it.
-    pub fn title(&self) -> Option<&str> {
-        let first = self.steps.first().map(|s| s.title.as_str()).filter(|t| !t.is_empty());
-        first.or(self.said.as_deref())
-    }
-}
-
-/// A native step taken back, with its item when that went with it.
-pub(super) struct TakenBack {
-    pub item: String,
-    pub whole: Option<Item>,
-    pub step: Step,
-}
-
-pub(super) struct Step {
-    /// Weft's own of this one send, a UUID; a run from before had its Ask's.
-    pub id: String,
-    /// Its sends before this one, each failed, by its id and the subagent it
-    /// was tied to: what comes late for one is not this one's.
-    pub tried: Vec<(String, Option<String>)>,
-    /// The Ask RingFrame recorded it as.
-    pub ask: Option<String>,
-    /// Its words' first line.
-    pub title: String,
-    /// When each send of it that failed did, oldest first.
-    pub failed_at: Vec<i64>,
-    /// What a native agent sent its lead by itself, its report whatever it
-    /// ends on.
-    pub told: Vec<String>,
-    pub agent: String,
-    /// Which copy of the agent on its item, from 1, for an agent the team
-    /// runs once for each of many: its steps are its own, in its own session.
-    pub worker: Option<u32>,
-    /// The agent's pane it was typed into.
-    pub pane: u32,
-    /// For a plan step, the plans held when it was sent: one held at its
-    /// turn's end and not then is the plan it wrote.
-    pub plans: Option<Vec<String>>,
-    /// `sending`; then `delivered` once RingFrame says the pane received
-    /// this Ask, `not_the_ask` when it received something else, or
-    /// `unproven` when RingFrame could not say; `reported` at its turn's end
-    /// once delivered; `failed` when its harness ended the turn on an error;
-    /// `stopped` when the team stopped before it reported, or, for a native
-    /// step, when its lead's session ended.
-    pub state: StepState,
-    /// The first line of its report, as kept for a run from before this one
-    /// began: that report's mail is not read again.
-    pub reply: Option<String>,
-    /// Why it failed, in its harness's words.
-    pub cause: Option<String>,
-    /// What was typed for it, to type again once after it failed.
-    pub typed: Option<Vec<u8>>,
-    pub retried: bool,
-    /// When it was typed and reported, in milliseconds.
-    pub sent_at: Option<i64>,
-    pub reported_at: Option<i64>,
-    /// The open steps of its pane it superseded: its report answers them too.
-    pub answers: Vec<String>,
-    /// It is a `/goal`: a turn's end is no report while the goal goes on.
-    pub goal: bool,
-    /// A native agent's step: the sub-agent its start named, its id or a
-    /// text that holds it; its own hooks and its end are this step's.
-    pub child: Option<String>,
-    /// A native agent's step whose sub-agent waits for the person.
-    pub asks: bool,
-    /// A native step the lead knows of: one turn of its has ended since.
-    pub known: bool,
-    /// The lead's turn ends since it knew of this native step with no
-    /// spawn of its agent and no subagent on it.
-    pub missed: u8,
-    /// A native step's subagent last heard from, since it was tied.
-    pub heard_at: Option<std::time::Instant>,
-    /// That subagent was told stalled, until it is heard from again.
-    pub stalled: bool,
-    /// It ended with no report, and a later step took its place.
-    pub replaced: bool,
-    /// Its agent's session, `{"harness", "session"}`, kept from when it is
-    /// known: what the step opens once its pane is gone.
-    pub session: Option<serde_json::Value>,
-}
-
-impl Step {
-    /// Who it is for, as its lead names it: `analyst`, or `analyst.2`.
-    pub fn who(&self) -> String {
-        called(&self.agent, self.worker)
-    }
-}
-
-impl Staged {
-    /// A step not yet sent: what waits on nobody's bound.
-    fn new(agent: &str, item: Option<String>, text: String, build: Option<String>) -> Self {
-        Self {
-            id: String::new(),
-            at: now_ms(),
-            agent: agent.into(),
-            worker: None,
-            item,
-            from: None,
-            text,
-            build,
-            why: Waits::Unknown,
-            edited: false,
-            read: false,
-        }
-    }
-
-    /// As [`Step::who`].
-    pub fn who(&self) -> String {
-        called(&self.agent, self.worker)
-    }
-}
-
-fn called(agent: &str, worker: Option<u32>) -> String {
-    worker.map_or_else(|| agent.to_string(), |n| format!("{agent}.{n}"))
-}
-
-/// The pane of a step from an earlier run: gone, and never one running now.
-const GONE: u32 = u32::MAX;
-
-/// The pane of a native agent's step: it runs in the lead's session, in no
-/// pane of its own.
-pub(super) const NATIVE: u32 = u32::MAX - 1;
 
 impl Session {
     /// One of `weft`'s weave verbs.
@@ -519,8 +309,8 @@ impl Session {
     ) -> Answer {
         let running = &self.projects[at].teams.on[weave];
         let named = agent;
-        let Some((a, copy)) = worker_named(&running.folder, agent) else {
-            let names: Vec<&str> = running.folder.takers().map(|a| a.name.as_str()).collect();
+        let Some((a, copy)) = running.work.folder.worker_named(agent) else {
+            let names: Vec<&str> = running.work.folder.takers().map(|a| a.name.as_str()).collect();
             let why = format!("no agent {agent} in weave {}: {}", running.name, names.join(", "));
             return Answer::No("unknown_agent", why);
         };
@@ -530,7 +320,7 @@ impl Session {
             return Answer::No("opens_with_command", why);
         }
         let item = match &after {
-            Some(id) => match running.items.iter().find(|i| i.id == *id) {
+            Some(id) => match running.work.items.iter().find(|i| i.id == *id) {
                 Some(item) => Some(item),
                 None => return unknown_item(id),
             },
@@ -538,16 +328,16 @@ impl Session {
         };
         let agent = a.name.clone();
         let agent = agent.as_str();
-        if copy.is_some() && !workers(running, item, agent).contains(&copy) {
-            let on = workers(running, item, agent);
-            let on: Vec<String> = on.into_iter().map(|w| called(agent, w)).collect();
+        if copy.is_some() && !running.work.workers(item, agent).contains(&copy) {
+            let on = running.work.workers(item, agent);
+            let on: Vec<String> = on.into_iter().map(|w| work::called(agent, w)).collect();
             let why = match on.is_empty() {
                 true => format!("no {named} here: name the item it is on, --after <item>"),
                 false => format!("no {named} on this item: it has {}", on.join(", ")),
             };
             return Answer::No("unknown_agent", why);
         }
-        let worker = copy.or_else(|| new_worker(running, item, agent));
+        let worker = copy.or_else(|| running.work.new_worker(item, agent));
         if let Some(plan) = &build {
             let held = crate::ringframe::plans(&self.projects[at].root);
             match (&item, held.contains(plan)) {
@@ -563,7 +353,7 @@ impl Session {
             }
         }
         // The team's steps: a step waits for those it comes after.
-        let wait = after_steps(running, item, agent);
+        let wait = running.work.after_steps(item, agent);
         if let weft_core::weave::Wait::Never(missing) = &wait {
             let why = format!(
                 "{agent} comes after {}, never asked on this item: ask {} first, or decide otherwise",
@@ -572,13 +362,18 @@ impl Session {
             );
             return Answer::No("not_after", why);
         }
-        let steps = item.map(|i| steps_of(running, i));
-        let at_work = native_at_work(running, agent);
-        let lost = item.map(|i| lost_before(running, i, agent)).unwrap_or_default();
+        let steps = item.map(|i| running.work.steps_of(i));
+        let at_work = running.work.native_at_work(agent);
+        let lost = item.map(|i| running.work.lost_before(i, agent)).unwrap_or_default();
         let gate = match wait {
             _ if running.held || running.stopping || at_work => weft_core::weave::Gate::Queued,
             weft_core::weave::Wait::Held(_) => weft_core::weave::Gate::Queued,
-            _ => match weft_core::weave::gate(&running.folder.team, a, steps, working(running)) {
+            _ => match weft_core::weave::gate(
+                &running.work.folder.team,
+                a,
+                steps,
+                running.work.working(),
+            ) {
                 refused @ weft_core::weave::Gate::Refused(_) => refused,
                 _ if !lost.is_empty() => weft_core::weave::Gate::Staged(Waits::Lost),
                 gate => gate,
@@ -588,7 +383,7 @@ impl Session {
             weft_core::weave::Wait::Held(names) => Some(names),
             _ => None,
         };
-        let refused = item.map(|i| over_limit(running, i)).unwrap_or_default();
+        let refused = item.map(|i| running.work.over_limit(i)).unwrap_or_default();
         let item = item.map(|i| i.id.clone());
         let of = item.clone();
         // What holds it is said below.
@@ -609,7 +404,7 @@ impl Session {
             weft_core::weave::Gate::Refused(_) => {
                 let p = &mut self.projects[at];
                 let running = &mut p.teams.on[weave];
-                settle::cancel(running, of.as_deref(), &held.who(), NotAsked::OverLimit);
+                running.work.cancel(of.as_deref(), &held.who(), NotAsked::OverLimit);
                 keep(&p.root, running);
                 Answer::No("over_limit", refused)
             }
@@ -647,7 +442,7 @@ impl Session {
                                                 "agent": queued.who(),
                                                 "id": queued.id, "state": "queued", "why": why,
                                                 "waits_for": held_by});
-                running.queued.push(queued);
+                running.work.queued.push(queued);
                 keep(&p.root, running);
                 Answer::Ok(answer)
             }
@@ -678,17 +473,17 @@ impl Session {
         by: By,
     ) -> Answer {
         let running = &self.projects[at].teams.on[weave];
-        let Some((a, copy)) = worker_named(&running.folder, agent) else {
+        let Some((a, copy)) = running.work.folder.worker_named(agent) else {
             return Answer::No(
                 "unknown_agent",
                 format!("no agent {agent} in weave {}", running.name),
             );
         };
-        let item = after.as_ref().and_then(|id| running.items.iter().find(|i| i.id == *id));
+        let item = after.as_ref().and_then(|id| running.work.items.iter().find(|i| i.id == *id));
         let a = a.clone();
         let agent = a.name.as_str();
-        let worker = copy.or_else(|| new_worker(running, item, agent));
-        let who = called(agent, worker);
+        let worker = copy.or_else(|| running.work.new_worker(item, agent));
+        let who = work::called(agent, worker);
         let native = a.execution.native;
         let live = item.filter(|_| !native).and_then(|i| self.live_pane(at, i, &who));
         let resumed = match live {
@@ -700,7 +495,7 @@ impl Session {
                 // A native agent runs where its lead does.
                 let root = &self.projects[at].root;
                 let runs_in = match native {
-                    true => running.folder.lead().map(|l| work_folder(root, l)),
+                    true => running.work.folder.lead().map(|l| work_folder(root, l)),
                     false => Some(work_folder(root, &a)),
                 };
                 let at_home = runs_in.is_none_or(|f| same_folder(&f, root));
@@ -726,7 +521,7 @@ impl Session {
             return Answer::No("goal_unsupported", why);
         }
         let invoke = harness.and_then(|h| h.skills.as_ref().map(|s| s.invoke.clone()));
-        let need = need_of(&running.folder);
+        let need = need_of(&running.work.folder);
         let fresh = live.is_none() && resumed.is_none();
         let words = step_words(&a, (need, fresh.then_some(earlier.as_str())), &text, invoke);
         let words = match build.as_deref().filter(|plan| !words.contains(plan)) {
@@ -761,7 +556,7 @@ impl Session {
             By::Watch => ("team", false),
             By::Lead(_) | By::Person(None, _) => ("lead", false),
         };
-        let folder = &self.projects[at].teams.on[weave].folder;
+        let folder = &self.projects[at].teams.on[weave].work.folder;
         let harness = folder.lead().unwrap_or(&a).execution.harness.clone();
         let team = (work_folder(&root, &a), harness, folder.team.body.clone());
         let led = match by {
@@ -828,16 +623,16 @@ impl Session {
             }
         }
         // One open step per pane: this one supersedes the pane's open steps.
-        for open in running.items.iter_mut().flat_map(|i| &mut i.steps) {
-            if open.pane == pane && !native && !ended(open) {
+        for open in running.work.items.iter_mut().flat_map(|i| &mut i.steps) {
+            if open.pane == pane && !native && !open.ended() {
                 open.state = StepState::Superseded;
                 step.answers.push(open.id.clone());
             }
         }
-        match running.items.iter_mut().find(|i| i.id == item) {
+        match running.work.items.iter_mut().find(|i| i.id == item) {
             Some(found) => {
                 // One that exited and is asked again needs the person no more.
-                if let Some(gone) = settle::replace(found, &who) {
+                if let Some(gone) = found.replace(&who) {
                     running.cards.retain(|c| c["kind"] != "exited" || c["pane"] != gone);
                 }
                 found.steps.push(step);
@@ -848,7 +643,7 @@ impl Session {
                 found.by_person.extend(by_person);
                 found.said = said.or(found.said.take());
             }
-            None => running.items.push(Item {
+            None => running.work.items.push(Item {
                 id: item.clone(),
                 at: now_ms(),
                 learned: None,
@@ -864,7 +659,7 @@ impl Session {
                 trial: running.trial,
             }),
         }
-        hold_staged(running);
+        running.work.hold_staged();
         // Kept before it goes: whatever ends Weft now, its step is on record.
         keep(&p.root, running);
         let Some((line, file)) = spawn else {
@@ -941,7 +736,7 @@ impl Session {
             weaves
                 .iter()
                 .enumerate()
-                .find_map(|(w, r)| Some((w, r.staged.iter().position(|s| s.id == id)?)))
+                .find_map(|(w, r)| Some((w, r.work.staged.iter().position(|s| s.id == id)?)))
         });
         let Some((weave, i)) = found else {
             return Answer::No("gone", "that step is no longer staged".into());
@@ -950,16 +745,16 @@ impl Session {
         let running = &mut p.teams.on[weave];
         match (act, text) {
             ("weave.edit", Some(words)) if !words.trim().is_empty() => {
-                running.staged[i].text = words.to_string();
-                running.staged[i].edited = true;
+                running.work.staged[i].text = words.to_string();
+                running.work.staged[i].edited = true;
                 keep(&p.root, running);
                 Answer::nothing()
             }
             ("weave.drop", _) => {
-                let s = running.staged.remove(i);
-                let of = running.items.iter_mut().find(|i| s.item.as_ref() == Some(&i.id));
+                let s = running.work.staged.remove(i);
+                let of = running.work.items.iter_mut().find(|i| s.item.as_ref() == Some(&i.id));
                 let dropped = of.map(|item| {
-                    item.cancelled.push(settle::cancelled(&s.who(), NotAsked::Cancelled));
+                    item.cancelled.push(work::cancelled(&s.who(), NotAsked::Cancelled));
                     let said = one_line(&s.text, EVIDENCE_CHARS);
                     item.by_person.push(format!("dropped a step for {}: \"{said}\"", s.who()));
                     (item.id.clone(), format!("Do not do this: {}", s.text))
@@ -971,14 +766,14 @@ impl Session {
                 Answer::nothing()
             }
             ("weave.send", _) => {
-                let s = running.staged.remove(i);
+                let s = running.work.staged.remove(i);
                 let again = s.clone();
                 let (from, after) = (s.from.clone(), s.item.clone());
                 let changed = s.edited.then(|| {
                     let said = one_line(&s.text, EVIDENCE_CHARS);
                     format!("rewrote the lead's step for {} before it went: \"{said}\"", s.who())
                 });
-                let who = called(&s.agent, s.worker);
+                let who = work::called(&s.agent, s.worker);
                 let sent = self.send_step(
                     (client, call_id),
                     (at, weave),
@@ -991,8 +786,8 @@ impl Session {
                 if let Answer::No("not_started", _) = sent {
                     let p = &mut self.projects[at];
                     let running = &mut p.teams.on[weave];
-                    let i = i.min(running.staged.len());
-                    running.staged.insert(i, Staged { why: Waits::NotStarted, ..again });
+                    let i = i.min(running.work.staged.len());
+                    running.work.staged.insert(i, Staged { why: Waits::NotStarted, ..again });
                     keep(&p.root, running);
                 }
                 sent
@@ -1008,12 +803,12 @@ impl Session {
         let running = &mut p.teams.on[weave];
         running.next_staged += 1;
         staged.id = format!("{}/st-{}", running.name, running.next_staged);
-        let of = running.items.iter().find(|i| Some(&i.id) == staged.item.as_ref());
-        let lost = of.map(|i| lost_before(running, i, &staged.agent)).unwrap_or_default();
+        let of = running.work.items.iter().find(|i| Some(&i.id) == staged.item.as_ref());
+        let lost = of.map(|i| running.work.lost_before(i, &staged.agent)).unwrap_or_default();
         let answer = serde_json::json!({"item": staged.item, "step": null, "state": "staged",
                                         "agent": staged.who(), "staged": staged.id,
                                         "why": staged.why, "lost": lost});
-        running.staged.push(staged);
+        running.work.staged.push(staged);
         keep(&p.root, running);
         Answer::Ok(answer)
     }
@@ -1034,7 +829,7 @@ impl Session {
         let same = |s: &Staged| {
             s.why == Waits::NotStarted && s.who() == who && s.item == item && s.text == step.text
         };
-        if running.staged.iter().any(same) {
+        if running.work.staged.iter().any(same) {
             return;
         }
         let why_waits = match code {
@@ -1070,7 +865,7 @@ impl Session {
     ) {
         let p = &mut self.projects[at];
         for running in &mut p.teams.on {
-            let steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
+            let steps = running.work.items.iter_mut().flat_map(|i| &mut i.steps);
             let Some(step) = steps.into_iter().find(|s| s.id == id) else { continue };
             if !step.state.unarrived() {
                 return;
@@ -1100,7 +895,7 @@ impl Session {
             }
             if verdict == Ok(true)
                 && let Some(item) =
-                    running.items.iter_mut().find(|i| i.steps.iter().any(|s| s.id == id))
+                    running.work.items.iter_mut().find(|i| i.steps.iter().any(|s| s.id == id))
             {
                 item.state = ItemState::Working;
             }
@@ -1123,7 +918,7 @@ impl Session {
         for running in &mut p.teams.on {
             let mut changed = false;
             for (message, state) in &held {
-                let steps = running.items.iter_mut().flat_map(|i| {
+                let steps = running.work.items.iter_mut().flat_map(|i| {
                     let item = i.id.clone();
                     i.steps.iter_mut().map(move |s| (item.clone(), s))
                 });
@@ -1161,7 +956,7 @@ impl Session {
         for running in &mut p.teams.on {
             let before = running.cards.len();
             running.cards.retain(|c| !(is_held(c) && c["message"] == old));
-            let steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
+            let steps = running.work.items.iter_mut().flat_map(|i| &mut i.steps);
             let step = steps.into_iter().find(|s| s.id == old && s.state.unarrived());
             let found = step.is_some();
             if let Some(s) = step {
@@ -1183,7 +978,7 @@ impl Session {
             let running = &mut p.teams.on[weave];
             let before = running.cards.len();
             running.cards.retain(|c| !(is_held(c) && c["message"] == id));
-            let steps = running.items.iter().enumerate().flat_map(|(i, item)| {
+            let steps = running.work.items.iter().enumerate().flat_map(|(i, item)| {
                 item.steps.iter().enumerate().map(move |(s, step)| (i, s, step))
             });
             let step = steps.into_iter().find(|(_, _, s)| s.id == id && s.state.unarrived());
@@ -1193,7 +988,7 @@ impl Session {
             } else if running.lead == Some(pane) && running.cards.len() != before {
                 // What it was told of is on record, and not told again.
                 running.batch = None;
-                for m in running.mail.iter_mut().filter(|m| m.state == MailState::Typed) {
+                for m in running.work.mail.iter_mut().filter(|m| m.state == MailState::Typed) {
                     m.state = MailState::Dropped;
                     append_mail(&p.root, &running.name, m);
                 }
@@ -1207,9 +1002,9 @@ impl Session {
     pub(super) fn team_step_stopped(&mut self, at: usize, pane: u32, why: &str) {
         for weave in 0..self.projects[at].teams.on.len() {
             let running = &self.projects[at].teams.on[weave];
-            let step = step_in(running, pane);
+            let step = running.work.step_in(pane);
             if let Some((i, s)) = step
-                && running.items[i].steps[s].state == StepState::Delivered
+                && running.work.items[i].steps[s].state == StepState::Delivered
             {
                 self.stop_step(at, weave, (i, s), why);
             }
@@ -1219,8 +1014,8 @@ impl Session {
     fn stop_step(&mut self, at: usize, weave: usize, (item, step): (usize, usize), why: &str) {
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
-        let id = running.items[item].id.clone();
-        let s = &mut running.items[item].steps[step];
+        let id = running.work.items[item].id.clone();
+        let s = &mut running.work.items[item].steps[step];
         (s.state, s.cause) = (StepState::Stopped, Some(why.to_string()));
         let (pane, said) = (s.pane, format!("step {} to {} is stopped: {why}", s.id, s.who()));
         running.heard.retain(|(p, _)| *p != pane);
@@ -1233,16 +1028,16 @@ impl Session {
     fn unask(&mut self, (at, weave): (usize, usize), id: &str) -> Answer {
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
-        let queued = running.queued.iter().position(|q| q.id == id);
-        let staged = running.staged.iter().position(|s| s.id == id);
+        let queued = running.work.queued.iter().position(|q| q.id == id);
+        let staged = running.work.staged.iter().position(|s| s.id == id);
         let taken = match (queued, staged) {
-            (Some(i), _) => Some(running.queued.remove(i)),
-            (_, Some(i)) => Some(running.staged.remove(i)),
+            (Some(i), _) => Some(running.work.queued.remove(i)),
+            (_, Some(i)) => Some(running.work.staged.remove(i)),
             _ => None,
         };
         let Some(taken) = taken else {
             // A native step no subagent has started: taken back too.
-            if self.withdraw_native(at, weave, id, not_started) {
+            if self.withdraw_native(at, weave, id, Step::not_started) {
                 return Answer::Ok(serde_json::json!({"step": id, "state": "taken_back"}));
             }
             return Answer::No(
@@ -1250,7 +1045,7 @@ impl Session {
                 format!("no queued or staged step {id}, nor a native step no subagent started"),
             );
         };
-        settle::cancel(running, taken.item.as_deref(), &taken.who(), NotAsked::Cancelled);
+        running.work.cancel(taken.item.as_deref(), &taken.who(), NotAsked::Cancelled);
         keep(&p.root, running);
         Answer::Ok(serde_json::json!({"step": id, "state": "taken_back"}))
     }
@@ -1268,22 +1063,22 @@ impl Session {
     ) -> bool {
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
-        let found = running.items.iter().enumerate().find_map(|(i, item)| {
+        let found = running.work.items.iter().enumerate().find_map(|(i, item)| {
             let s = item.steps.iter().position(|s| s.id == ask && may(s))?;
             Some((i, s))
         });
         let Some((i, s)) = found else { return false };
         // Kept, and its file with it: a spawn on its way may still start it.
-        let step = running.items[i].steps.remove(s);
-        let item = running.items[i].id.clone();
-        let whole = running.items[i].steps.is_empty().then(|| running.items.remove(i));
+        let step = running.work.items[i].steps.remove(s);
+        let item = running.work.items[i].id.clone();
+        let whole = running.work.items[i].steps.is_empty().then(|| running.work.items.remove(i));
         // The lost step it took the place of is lost again.
         let who = step.who();
-        let on = running.items.iter_mut().find(|i| i.id == item);
+        let on = running.work.items.iter_mut().find(|i| i.id == item);
         let before = on.and_then(|i| i.steps.iter_mut().rev().find(|s| s.who() == who));
         match before.filter(|s| s.replaced) {
             Some(lost) => lost.replaced = false,
-            None => settle::cancel(running, Some(&item), &who, NotAsked::Cancelled),
+            None => running.work.cancel(Some(&item), &who, NotAsked::Cancelled),
         }
         running.taken_back.push(TakenBack { item, whole, step });
         keep(&p.root, running);
@@ -1301,25 +1096,25 @@ impl Session {
         let TakenBack { item, whole, mut step } = running.taken_back.remove(k);
         step.missed = 0;
         // Its number may be another copy's by now.
-        let on = running.items.iter().find(|x| x.id == item);
-        if step.worker.is_some() && workers(running, on, &step.agent).contains(&step.worker) {
-            step.worker = new_worker(running, on, &step.agent);
+        let on = running.work.items.iter().find(|x| x.id == item);
+        if step.worker.is_some() && running.work.workers(on, &step.agent).contains(&step.worker) {
+            step.worker = running.work.new_worker(on, &step.agent);
         }
         let (ask, agent) = (step.id.clone(), step.who());
         let i = match whole {
             Some(mut whole) => {
                 whole.steps.push(step);
-                running.items.push(whole);
-                running.items.len() - 1
+                running.work.items.push(whole);
+                running.work.items.len() - 1
             }
             None => {
-                let i = running.items.iter().position(|x| x.id == item)?;
-                settle::replace(&mut running.items[i], &agent);
-                running.items[i].steps.push(step);
+                let i = running.work.items.iter().position(|x| x.id == item)?;
+                running.work.items[i].replace(&agent);
+                running.work.items[i].steps.push(step);
                 i
             }
         };
-        let s = running.items[i].steps.len() - 1;
+        let s = running.work.items[i].steps.len() - 1;
         let said =
             format!("step {ask} to {agent} was taken back, but its subagent came: it is back");
         tell(&p.root, running, serde_json::Value::Null, item, said);
@@ -1336,17 +1131,17 @@ impl Session {
         weave: usize,
         sent: &weft_core::signal::Sent,
     ) -> Option<(usize, usize)> {
-        if let Some(found) = native_step(&mut self.projects[at].teams.on[weave], sent) {
+        if let Some(found) = self.projects[at].teams.on[weave].work.native_step(sent) {
             return Some(found);
         }
         let agent = sent.agent.as_deref()?;
         let running = &self.projects[at].teams.on[weave];
-        if native_at_work(running, agent) {
+        if running.work.native_at_work(agent) {
             return None;
         }
         let k = running.taken_back.iter().rposition(|t| t.step.agent == agent)?;
         self.bring_back(at, weave, k)?;
-        native_step(&mut self.projects[at].teams.on[weave], sent)
+        self.projects[at].teams.on[weave].work.native_step(sent)
     }
 
     /// Keep `text` for the lead at `when`, about `item`.
@@ -1359,7 +1154,7 @@ impl Session {
     ) -> Answer {
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
-        if !running.items.iter().any(|i| i.id == item) {
+        if !running.work.items.iter().any(|i| i.id == item) {
             return unknown_item(item);
         }
         let now = crate::turns::now_millis();
@@ -1419,27 +1214,28 @@ impl Session {
     ) -> Answer {
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
-        let Some(i) = running.items.iter().position(|i| i.id == item) else {
+        let Some(i) = running.work.items.iter().position(|i| i.id == item) else {
             return unknown_item(item);
         };
         // Said again with no step since: it is as ready as it was.
-        let state = running.items[i].state;
+        let state = running.work.items[i].state;
         if matches!(state, ItemState::Ready | ItemState::Done | ItemState::Sealed) {
             return Answer::Ok(serde_json::json!({"item": item, "state": state}));
         }
-        if let Some(a) = without.iter().find(|a| worker_named(&running.folder, a).is_none()) {
+        if let Some(a) = without.iter().find(|a| running.work.folder.worker_named(a).is_none()) {
             return Answer::No("unknown_agent", format!("no agent {a} in weave {}", running.name));
         }
-        let left = settle::unsettled(running, &running.items[i], &without);
+        let left = running.work.unsettled(&running.work.items[i], &without);
         if !not_done && !left.is_empty() {
-            return Answer::No("not_settled", settle::said(item, &left));
+            return Answer::No("not_settled", work::said(item, &left));
         }
         if not_done {
             note(running, "not_done", Some(item), None, &said_of(&text));
         }
-        let agents: Vec<&str> = running.items[i].steps.iter().map(|s| s.agent.as_str()).collect();
-        let read_only = running.folder.changes_nothing(&agents);
-        let found = &mut running.items[i];
+        let agents: Vec<&str> =
+            running.work.items[i].steps.iter().map(|s| s.agent.as_str()).collect();
+        let read_only = running.work.folder.changes_nothing(&agents);
+        let found = &mut running.work.items[i];
         found.state = if not_done { ItemState::NotDone } else { ItemState::Done };
         found.said = Some(said_of(&text));
         found.ready_at = Some(now_ms());
@@ -1466,7 +1262,7 @@ impl Session {
         }
         keep(&p.root, running);
         // The team's setting: the Eval of what it changed starts on its own.
-        let evals = running.folder.team.auto_eval && !not_done && !read_only;
+        let evals = running.work.folder.team.auto_eval && !not_done && !read_only;
         if evals && self.eval_on_its_own(at, item) {
             return Answer::Ok(
                 serde_json::json!({"item": item, "state": state, "eval": "started"}),
@@ -1494,7 +1290,7 @@ impl Session {
         let running = &self.projects[at].teams.on[weave];
         let state = state_value(&running.name, Some(running));
         if let Some(step) = step {
-            let report = running.mail.iter().rev().find(|m| m.step == step);
+            let report = running.work.mail.iter().rev().find(|m| m.step == step);
             return match report {
                 Some(m) => Answer::Ok(serde_json::json!({"step": step, "reply": m.text})),
                 None => Answer::No("unknown_step", format!("no report of step {step} yet")),
@@ -1508,7 +1304,8 @@ impl Session {
                 None => unknown_item(&item),
             };
         }
-        let unread: Vec<_> = running.mail.iter().filter(|m| unread(m)).map(mail_value).collect();
+        let unread: Vec<_> =
+            running.work.mail.iter().filter(|m| unread(m)).map(mail_value).collect();
         Answer::Ok(serde_json::json!({"weave": state, "unread": unread}))
     }
 
@@ -1557,10 +1354,10 @@ impl Session {
         if running.held {
             return Answer::No("held", format!("{name} is held: answer what holds it first"));
         }
-        let team = &running.folder.team;
+        let team = &running.work.folder.team;
         let say = team.on.iter().find_map(Trigger::say).unwrap_or(&team.does).to_string();
-        if running.folder.lead().is_none() {
-            let agent = running.folder.agents[0].name.clone();
+        if running.work.folder.lead().is_none() {
+            let agent = running.work.folder.agents[0].name.clone();
             let by = By::Trigger;
             let sent = self.send_step(NOBODY, (at, weave), &agent, (None, None), (say, None), by);
             if let Answer::No(code, why) = sent {
@@ -1594,7 +1391,7 @@ impl Session {
         }
         if let Some(weave) = self.projects[at].teams.on.iter().position(|w| w.name == name) {
             let running = &self.projects[at].teams.on[weave];
-            if running.lead.is_some() || running.folder.lead().is_none() || running.trial {
+            if running.lead.is_some() || running.work.folder.lead().is_none() || running.trial {
                 return Answer::No("running", format!("weave {name} is running already"));
             }
             // Armed with no run, or its lead put to the person: its lead
@@ -1642,19 +1439,15 @@ impl Session {
         let held = again && kept_state(&self.projects[at].root, name)["held"] == true;
         let lead_now = folder.lead().is_some() && !held && (trial || open || !mail.is_empty());
         let running = Running {
+            work: Work { folder, items, mail, staged, queued, exited: Vec::new() },
             name: name.into(),
             lead: None,
             since,
             prompt: String::new(),
             received: false,
-            folder,
-            items,
-            mail,
             batch: None,
             cards,
-            staged,
             next_staged,
-            queued,
             idle: Vec::new(),
             typed_in: Vec::new(),
             closed_idle,
@@ -1681,7 +1474,6 @@ impl Session {
             next: kept(&self.projects[at].root, name, "next", |v| v.as_i64()),
             last: kept(&self.projects[at].root, name, "last", |v| v.as_str().map(str::to_string)),
             failing: Vec::new(),
-            exited: Vec::new(),
             taken_back: Vec::new(),
             spawned: Vec::new(),
             trial,
@@ -1698,12 +1490,12 @@ impl Session {
         self.projects[at].teams.on.push(running);
         // A step kept in its agent's inbox is the person's to send yet.
         let steps = self.projects[at].teams.on.last().into_iter();
-        let steps = steps.flat_map(|w| &w.items).flat_map(|i| &i.steps);
+        let steps = steps.flat_map(|w| &w.work.items).flat_map(|i| &i.steps);
         let held: Vec<(u32, String)> =
             steps.filter_map(|s| Some((self.holder_of(at, &s.id)?, s.id.clone()))).collect();
         for (pane, id) in held {
             let running = self.projects[at].teams.on.last_mut().unwrap();
-            let mut steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
+            let mut steps = running.work.items.iter_mut().flat_map(|i| &mut i.steps);
             if let Some(s) = steps.find(|s| s.id == id) {
                 (s.state, s.cause, s.pane) = (StepState::Sending, None, pane);
             }
@@ -1741,7 +1533,7 @@ impl Session {
     /// runs so far. Whether it started.
     fn begin_lead(&mut self, at: usize, weave: usize) -> bool {
         let running = &mut self.projects[at].teams.on[weave];
-        let folder = running.folder.clone();
+        let folder = running.work.folder.clone();
         let runs = running.runs.take();
         let runs = runs.unwrap_or_else(|| kept_runs(&self.projects[at].root, &folder.team.name));
         let Some((lead, prompt)) = self.start_lead(at, &folder, &runs) else { return false };
@@ -1765,12 +1557,12 @@ impl Session {
         let running = &self.projects[at].teams.on[weave];
         let Some(lead) = running.lead else { return };
         let calm = !running.trial && !running.stopping && !running.held && !running.replace_lead;
-        let mail =
-            running.batch.is_some() || running.mail.iter().any(|m| m.state != MailState::Received);
-        let items = running.items.iter();
+        let mail = running.batch.is_some()
+            || running.work.mail.iter().any(|m| m.state != MailState::Received);
+        let items = running.work.items.iter();
         let open = items.clone().any(|i| i.state.open());
-        let out = items.flat_map(|i| &i.steps).any(|s| !ended(s) || native_open(s));
-        let queued = !running.staged.is_empty() || !running.queued.is_empty();
+        let out = items.flat_map(|i| &i.steps).any(|s| !s.ended() || s.native_open());
+        let queued = !running.work.staged.is_empty() || !running.work.queued.is_empty();
         if !(calm && running.ran) || mail || open || out || queued {
             return;
         }
@@ -1860,13 +1652,14 @@ impl Session {
             Some(serde_json::json!({"harness": seat.harness, "session": seat.session?}))
         };
         let sessions: std::collections::HashMap<String, serde_json::Value> = running
+            .work
             .items
             .iter()
             .flat_map(|i| &i.steps)
             .filter_map(|s| Some((s.id.clone(), session(s.pane).or_else(|| s.session.clone())?)))
             .collect();
         let mut panes: Vec<u32> = running.lead.into_iter().chain(running.coach.pane).collect();
-        panes.extend(running.items.iter().flat_map(|i| i.steps.iter().map(|s| s.pane)));
+        panes.extend(running.work.items.iter().flat_map(|i| i.steps.iter().map(|s| s.pane)));
         panes.sort_unstable();
         panes.dedup();
         for pane in panes {
@@ -1916,7 +1709,7 @@ impl Session {
             let said = "The person stopped this run. Start nothing new. In this one turn, note \
                         where each open item stands (weft weave), then end your turn.";
             tell(&p.root, running, serde_json::Value::Null, String::new(), said.into());
-            running.wrap = running.mail.last().map(|m| m.id.clone());
+            running.wrap = running.work.mail.last().map(|m| m.id.clone());
         }
         keep(&p.root, running);
         self.deliver(at, weave);
@@ -1929,8 +1722,8 @@ impl Session {
     /// working turn ended; whether one ended.
     fn end_stopped(&mut self, at: usize) -> bool {
         let at_work = |r: &Running| {
-            let mut steps = r.items.iter().flat_map(|i| &i.steps);
-            steps.any(|s| !ended(s) && !r.mail.iter().any(|m| m.step == s.id))
+            let mut steps = r.work.items.iter().flat_map(|i| &i.steps);
+            steps.any(|s| !s.ended() && !r.work.mail.iter().any(|m| m.step == s.id))
         };
         let done: Vec<String> = self.projects[at]
             .teams
@@ -1956,12 +1749,12 @@ impl Session {
         let running = &mut p.teams.on[weave];
         let trial = running.trial;
         if !trial {
-            let open = running.items.iter_mut().filter(|i| i.state.open());
+            let open = running.work.items.iter_mut().filter(|i| i.state.open());
             open.for_each(|i| i.state = ItemState::Stopped);
-            running.mail.retain(|m| m.state == MailState::Received);
+            running.work.mail.retain(|m| m.state == MailState::Received);
             (running.batch, running.wakes) = (None, Vec::new());
-            running.queued.clear();
-            running.staged.clear();
+            running.work.queued.clear();
+            running.work.staged.clear();
             keep(&p.root, running);
         }
         let root = p.root.clone();
@@ -1994,15 +1787,16 @@ impl Session {
                 keep(&p.root, &p.teams.on[weave]);
                 continue;
             }
-            let open = step_in(running, pane).filter(|&(i, s)| {
-                let state = running.items[i].steps[s].state;
+            let open = running.work.step_in(pane).filter(|&(i, s)| {
+                let state = running.work.items[i].steps[s].state;
                 // One with no terminal says when a message arrived.
                 let unsaid = self.projects[at].roster.agents.iter().any(|a| a.pane == pane);
                 let over =
                     matches!(state, StepState::Failed | StepState::Superseded | StepState::Stopped);
-                !over && (!unsaid || !running.items[i].steps[s].state.unarrived())
+                !over && (!unsaid || !running.work.items[i].steps[s].state.unarrived())
             });
-            let mine = lead || running.items.iter().any(|i| i.steps.iter().any(|s| s.pane == pane));
+            let mine =
+                lead || running.work.items.iter().any(|i| i.steps.iter().any(|s| s.pane == pane));
             if failed && lead {
                 self.hold(at, weave, None, said.unwrap_or("the lead's turn ended on an error"));
             } else if failed && let Some((item, step)) = open {
@@ -2022,7 +1816,11 @@ impl Session {
                 if ended {
                     let running = &mut self.projects[at].teams.on[weave];
                     let wrapped = running.wrap.as_ref().is_some_and(|id| {
-                        running.mail.iter().any(|m| &m.id == id && m.state == MailState::Received)
+                        running
+                            .work
+                            .mail
+                            .iter()
+                            .any(|m| &m.id == id && m.state == MailState::Received)
                     });
                     if wrapped {
                         running.wrap = None;
@@ -2032,7 +1830,8 @@ impl Session {
                 let running = &mut self.projects[at].teams.on[weave];
                 running.heard.retain(|(p, _)| *p != pane);
                 running.stalled.retain(|p| *p != pane);
-                let goes_on = running.items[item].steps[step].goal && sent.goal_going == Some(true);
+                let goes_on =
+                    running.work.items[item].steps[step].goal && sent.goal_going == Some(true);
                 let state = sent.state.as_deref();
                 let mut waits = false;
                 if let Some(own) = running.own.iter_mut().find(|o| o.pane == pane) {
@@ -2100,7 +1899,7 @@ impl Session {
         let Some(running) = self.projects[at].teams.on.iter().find(|w| w.lead == Some(pane)) else {
             return;
         };
-        let mut steps = running.items.iter().flat_map(|i| &i.steps);
+        let mut steps = running.work.items.iter().flat_map(|i| &i.steps);
         let step =
             steps.find(|s| s.pane == NATIVE && s.agent == agent && s.state == StepState::Sending);
         let Some((id, words)) = step.and_then(|s| Some((s.id.clone(), s.typed.clone()?))) else {
@@ -2123,7 +1922,7 @@ impl Session {
             return false;
         };
         let running = &self.projects[at].teams.on[w];
-        let mut steps = running.items.iter().flat_map(|i| &i.steps);
+        let mut steps = running.work.items.iter().flat_map(|i| &i.steps);
         let sending = |s: &&Step| s.pane == NATIVE && s.state == StepState::Sending;
         let Some(ask) = spawn_names(prompt) else {
             // A line the lead reworded, still naming its step.
@@ -2160,8 +1959,8 @@ impl Session {
         };
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
-        let item_id = running.items[item].id.clone();
-        let step = &mut running.items[item].steps[step];
+        let item_id = running.work.items[item].id.clone();
+        let step = &mut running.work.items[item].steps[step];
         (step.state, step.reported_at, step.asks) = (step.state.on_report(), Some(now_ms()), false);
         let told = step.told.join("\n\n");
         let said = Some(told.as_str()).filter(|t| !t.trim().is_empty()).or(said);
@@ -2192,12 +1991,14 @@ impl Session {
         let child: String = child.chars().take(CHILD_CHARS).collect();
         let running = &mut self.projects[at].teams.on[w];
         let free = |s: &Step| {
-            native_open(s) && s.child.is_none() && sent.agent.as_ref().is_none_or(|a| &s.agent == a)
+            s.native_open()
+                && s.child.is_none()
+                && sent.agent.as_ref().is_none_or(|a| &s.agent == a)
         };
         // A step its spawn named first: that spawn is what started.
         let steps =
             || {
-                running.items.iter().enumerate().flat_map(|(i, it)| {
+                running.work.items.iter().enumerate().flat_map(|(i, it)| {
                     it.steps.iter().enumerate().map(move |(s, step)| (i, s, step))
                 })
             };
@@ -2206,7 +2007,7 @@ impl Session {
         let found = found.or_else(|| {
             let agent = sent.agent.as_deref()?;
             let running = &self.projects[at].teams.on[w];
-            if native_at_work(running, agent) {
+            if running.work.native_at_work(agent) {
                 return None;
             }
             let k = running.taken_back.iter().rposition(|t| t.step.agent == agent)?;
@@ -2214,7 +2015,7 @@ impl Session {
         });
         if let Some((i, s)) = found {
             let p = &mut self.projects[at];
-            let step = &mut p.teams.on[w].items[i].steps[s];
+            let step = &mut p.teams.on[w].work.items[i].steps[s];
             (step.child, step.heard_at) = (Some(child), Some(std::time::Instant::now()));
             keep(&p.root, &p.teams.on[w]);
             self.tell_weaves(at);
@@ -2233,7 +2034,7 @@ impl Session {
             _ => return,
         };
         for running in &mut self.projects[at].teams.on {
-            if running.lead == Some(pane) || step_in(running, pane).is_none() {
+            if running.lead == Some(pane) || running.work.step_in(pane).is_none() {
                 continue;
             }
             let known = running.own.iter().position(|o| o.pane == pane);
@@ -2263,7 +2064,7 @@ impl Session {
     /// at work through it, so its pane is heard. Nothing of the pane moves.
     pub(super) fn pane_child_heard(&mut self, at: usize, pane: u32) {
         for running in &mut self.projects[at].teams.on {
-            if running.lead == Some(pane) || step_in(running, pane).is_none() {
+            if running.lead == Some(pane) || running.work.step_in(pane).is_none() {
                 continue;
             }
             running.stalled.retain(|p| *p != pane);
@@ -2275,9 +2076,9 @@ impl Session {
     /// The item whose step is open in this pane.
     pub(super) fn item_at(&self, at: usize, pane: u32) -> Option<String> {
         self.projects[at].teams.on.iter().find_map(|running| {
-            let (item, step) = step_in(running, pane)?;
-            let item = &running.items[item];
-            (!ended(&item.steps[step])).then(|| item.id.clone())
+            let (item, step) = running.work.step_in(pane)?;
+            let item = &running.work.items[item];
+            (!item.steps[step].ended()).then(|| item.id.clone())
         })
     }
 
@@ -2285,8 +2086,8 @@ impl Session {
     /// they all work on one.
     pub(super) fn native_item_at(&self, at: usize, lead: u32) -> Option<String> {
         let weaves = self.projects[at].teams.on.iter().filter(|r| r.lead == Some(lead));
-        let open = |i: &&Item| i.steps.iter().any(|s| s.pane == NATIVE && !ended(s));
-        let mut items = weaves.flat_map(|r| &r.items).filter(open);
+        let open = |i: &&Item| i.steps.iter().any(|s| s.pane == NATIVE && !s.ended());
+        let mut items = weaves.flat_map(|r| &r.work.items).filter(open);
         let one = items.next()?.id.clone();
         items.next().is_none().then_some(one)
     }
@@ -2311,7 +2112,7 @@ impl Session {
             } else {
                 let p = &mut self.projects[at];
                 let running = &mut p.teams.on[weave];
-                let s = &mut running.items[item].steps[step];
+                let s = &mut running.work.items[item].steps[step];
                 (s.heard_at, s.stalled) = (Some(std::time::Instant::now()), false);
                 s.told.extend(
                     sent.said.clone().filter(|_| sent.forward.as_deref() == Some("native_said")),
@@ -2340,9 +2141,9 @@ impl Session {
             if sent.pane.is_some() && running.lead != sent.pane {
                 continue;
             }
-            let mut steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
+            let mut steps = running.work.items.iter_mut().flat_map(|i| &mut i.steps);
             let named = |s: &Step| read.contains(&format!("steps/{}.md", s.id));
-            let Some(step) = steps.find(|s| native_open(s) && named(s)) else { continue };
+            let Some(step) = steps.find(|s| s.native_open() && named(s)) else { continue };
             if step.child.is_none() {
                 let child: String = child.chars().take(CHILD_CHARS).collect();
                 (step.child, step.heard_at) = (Some(child), Some(std::time::Instant::now()));
@@ -2366,7 +2167,7 @@ impl Session {
         said: Option<&str>,
     ) {
         let running = &mut self.projects[at].teams.on[weave];
-        let s = &mut running.items[item].steps[step];
+        let s = &mut running.work.items[item].steps[step];
         let cause =
             said.filter(|c| !c.trim().is_empty()).unwrap_or("its app ended the turn on an error");
         (s.state, s.cause) = (StepState::Failed, Some(cause.to_string()));
@@ -2387,8 +2188,8 @@ impl Session {
             running.held = true;
             let (item, ask, pane) = match step {
                 Some((i, s)) => {
-                    let st = &running.items[i].steps[s];
-                    (Some(running.items[i].id.clone()), Some(st.id.clone()), Some(st.pane))
+                    let st = &running.work.items[i].steps[s];
+                    (Some(running.work.items[i].id.clone()), Some(st.id.clone()), Some(st.pane))
                 }
                 None => (None, None, running.lead),
             };
@@ -2408,7 +2209,7 @@ impl Session {
         running.held = false;
         running.cards.retain(|c| c["kind"] != "failed");
         let (mut again, mut spawns) = (Vec::new(), Vec::new());
-        let items = running.items.iter_mut().flat_map(|i| {
+        let items = running.work.items.iter_mut().flat_map(|i| {
             let item = i.id.clone();
             i.steps.iter_mut().map(move |s| (item.clone(), s))
         });
@@ -2460,8 +2261,8 @@ impl Session {
         self.go_on(at, weave);
         // Held through a restart, it has no lead yet for the work it left.
         let running = &self.projects[at].teams.on[weave];
-        let open = running.items.iter().any(|i| i.state.open());
-        if running.lead.is_none() && running.folder.lead().is_some() && open {
+        let open = running.work.items.iter().any(|i| i.state.open());
+        if running.lead.is_none() && running.work.folder.lead().is_some() && open {
             match self.begin_lead(at, weave) {
                 true => {}
                 false => self.lead_gone(at, weave),
@@ -2481,7 +2282,7 @@ impl Session {
             running.received = true;
         } else if running.batch.as_deref().is_some_and(|b| b.trim() == prompt.trim()) {
             (running.batch, running.ran) = (None, true);
-            for m in running.mail.iter_mut().filter(|m| m.state == MailState::Typed) {
+            for m in running.work.mail.iter_mut().filter(|m| m.state == MailState::Typed) {
                 m.state = MailState::Received;
                 append_mail(&p.root, &running.name, m);
             }
@@ -2496,14 +2297,14 @@ impl Session {
     /// final text the hook carried.
     fn report(&mut self, at: usize, weave: usize, item: usize, step: usize, said: Option<&str>) {
         let running = &self.projects[at].teams.on[weave];
-        let s = &running.items[item].steps[step];
+        let s = &running.work.items[item].steps[step];
         let (ask, agent, pane) = (s.id.clone(), s.who(), s.pane);
-        if running.mail.iter().any(|m| m.step == ask) {
+        if running.work.mail.iter().any(|m| m.step == ask) {
             return;
         }
         let said = said.filter(|s| !s.trim().is_empty()).map(str::to_string);
         let text = said.unwrap_or_else(|| "(it said nothing)".into());
-        let written: Vec<String> = match &running.items[item].steps[step].plans {
+        let written: Vec<String> = match &running.work.items[item].steps[step].plans {
             Some(before) => {
                 let now = crate::ringframe::plans(&self.projects[at].root);
                 now.into_iter().filter(|p| !before.contains(p)).collect()
@@ -2512,10 +2313,10 @@ impl Session {
         };
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
-        let id = running.items[item].id.clone();
+        let id = running.work.items[item].id.clone();
         // A plan is the lead's to build; a team of one's agent decided it by
         // writing it, so it is built.
-        let alone = running.folder.lead().is_none();
+        let alone = running.work.folder.lead().is_none();
         let mut builds = Vec::new();
         for plan in written {
             match alone {
@@ -2530,7 +2331,7 @@ impl Session {
                 }
             }
         }
-        let found = &mut running.items[item];
+        let found = &mut running.work.items[item];
         found.steps[step].state = found.steps[step].state.on_report();
         found.steps[step].reported_at = Some(now_ms());
         // A team of one has no lead to say an item is ready: its agent's
@@ -2561,7 +2362,13 @@ impl Session {
             let _ = self.ready((at, weave), &item, said, (Vec::new(), false));
         }
         for plan in builds {
-            let build = Staged::new(&agent, Some(id.clone()), format!("Build {plan}."), Some(plan));
+            let build = Staged::new(
+                &agent,
+                Some(id.clone()),
+                format!("Build {plan}."),
+                Some(plan),
+                now_ms(),
+            );
             self.send_or_stage((at, weave), build, By::Trigger);
         }
         self.start_queued(at, weave);
@@ -2569,44 +2376,39 @@ impl Session {
 
     /// Send what is queued while fewer than `limits.agents_at_once` panes work.
     fn start_queued(&mut self, at: usize, weave: usize) {
-        hold_staged(&mut self.projects[at].teams.on[weave]);
+        self.projects[at].teams.on[weave].work.hold_staged();
         loop {
             let running = &mut self.projects[at].teams.on[weave];
-            let limit = running.folder.team.limits.agents_at_once as usize;
+            let limit = running.work.folder.team.limits.agents_at_once as usize;
             let paused = running.held || running.stopping;
-            if paused || running.queued.is_empty() || working(running) >= limit {
+            if paused || running.work.queued.is_empty() || running.work.working() >= limit {
                 return;
             }
             // The first that waits for no earlier step any more.
-            let free = running.queued.iter().position(|q| {
-                let item = running.items.iter().find(|i| Some(&i.id) == q.item.as_ref());
-                !matches!(after_steps(running, item, &q.agent), weft_core::weave::Wait::Held(_))
-                    && !busy(running, q.item.as_ref(), &q.who())
-                    && !native_at_work(running, &q.agent)
+            let free = running.work.queued.iter().position(|q| {
+                let item = running.work.items.iter().find(|i| Some(&i.id) == q.item.as_ref());
+                !matches!(running.work.after_steps(item, &q.agent), weft_core::weave::Wait::Held(_))
+                    && !running.work.busy(q.item.as_ref(), &q.who())
+                    && !running.work.native_at_work(&q.agent)
             });
             let Some(free) = free else { return };
-            let next = running.queued.remove(free);
+            let next = running.work.queued.remove(free);
             // The gate again: the item may have reached its limit meanwhile.
-            let a = step_taker(&running.folder, &next.agent);
-            let item = running.items.iter().find(|i| Some(&i.id) == next.item.as_ref());
-            let steps = item.map(|i| steps_of(running, i));
-            let gate = a.map(|a| weft_core::weave::gate(&running.folder.team, a, steps, 0));
-            let lost = item.map(|i| lost_before(running, i, &next.agent)).unwrap_or_default();
+            let a = running.work.folder.step_taker(&next.agent);
+            let item = running.work.items.iter().find(|i| Some(&i.id) == next.item.as_ref());
+            let steps = item.map(|i| running.work.steps_of(i));
+            let gate = a.map(|a| weft_core::weave::gate(&running.work.folder.team, a, steps, 0));
+            let lost = item.map(|i| running.work.lost_before(i, &next.agent)).unwrap_or_default();
             match (gate, item) {
                 (Some(weft_core::weave::Gate::Refused(_)), Some(i)) => {
                     let said = format!(
                         "your queued step for {} was not sent: {}",
                         next.who(),
-                        over_limit(running, i)
+                        running.work.over_limit(i)
                     );
                     let id = i.id.clone();
                     let p = &mut self.projects[at];
-                    settle::cancel(
-                        &mut p.teams.on[weave],
-                        Some(&id),
-                        &next.who(),
-                        NotAsked::OverLimit,
-                    );
+                    p.teams.on[weave].work.cancel(Some(&id), &next.who(), NotAsked::OverLimit);
                     tell(&p.root, &mut p.teams.on[weave], serde_json::Value::Null, id, said);
                     keep(&p.root, &p.teams.on[weave]);
                     continue;
@@ -2633,7 +2435,7 @@ impl Session {
             }
             let by = match next.item {
                 // With no lead, a new item in the queue is what a watch found.
-                None if self.projects[at].teams.on[weave].folder.lead().is_none() => By::Watch,
+                None if self.projects[at].teams.on[weave].work.folder.lead().is_none() => By::Watch,
                 _ => By::Lead(next.at),
             };
             self.send_or_stage((at, weave), next, by);
@@ -2657,7 +2459,7 @@ impl Session {
                     && let Some(session) = &seat.session
                 {
                     let (harness, session) = (seat.harness.clone(), session.clone());
-                    for ask in asks_in(running, pane) {
+                    for ask in running.work.asks_in(pane) {
                         running.closed_idle.push((ask, harness.clone(), session.clone()));
                     }
                 }
@@ -2676,7 +2478,7 @@ impl Session {
         for weave in 0..self.projects[at].teams.on.len() {
             let p = &mut self.projects[at];
             let running = &mut p.teams.on[weave];
-            let on = running.folder.team.on.clone();
+            let on = running.work.folder.team.on.clone();
             let before = running.next.clone();
             let here = jiff::tz::TimeZone::system();
             let fired = weft_core::weave::due(&on, &mut running.next, now, &here);
@@ -2710,8 +2512,8 @@ impl Session {
                         format!("every {} min", every.as_secs() / 60)
                     }
                 };
-                if running.folder.lead().is_none() {
-                    let agent = running.folder.agents[0].name.clone();
+                if running.work.folder.lead().is_none() {
+                    let agent = running.work.folder.agents[0].name.clone();
                     to_send.push((agent, say.to_string(), By::Trigger));
                     continue;
                 }
@@ -2722,7 +2524,11 @@ impl Session {
                 keep(&p.root, running);
             }
             for (agent, words, by) in to_send {
-                self.send_or_stage((at, weave), Staged::new(&agent, None, words, None), by);
+                self.send_or_stage(
+                    (at, weave),
+                    Staged::new(&agent, None, words, None, now_ms()),
+                    by,
+                );
             }
             self.deliver(at, weave);
         }
@@ -2742,18 +2548,18 @@ impl Session {
         let p = &mut self.projects[at];
         let Some(w) = p.teams.on.iter().position(|r| r.name == weave) else { return };
         let running = &mut p.teams.on[w];
-        let Some(Trigger::Watch { watch, .. }) = running.folder.team.on.get(trigger).cloned()
+        let Some(Trigger::Watch { watch, .. }) = running.work.folder.team.on.get(trigger).cloned()
         else {
             return;
         };
-        let alone = running.folder.lead().is_none();
+        let alone = running.work.folder.lead().is_none();
         // A test round's work comes from Test alone: what changed is found
         // again once it is over.
         if alone && running.trial {
             return;
         }
-        running.last.resize(running.folder.team.on.len(), None);
-        running.failing.resize(running.folder.team.on.len(), false);
+        running.last.resize(running.work.folder.team.on.len(), None);
+        running.failing.resize(running.work.folder.team.on.len(), false);
         match output {
             Err(why) => {
                 if !running.failing[trigger] {
@@ -2772,12 +2578,18 @@ impl Session {
                     .unwrap_or_default();
                 running.last[trigger] = Some(now);
                 if !changed.is_empty() && alone {
-                    let agent = running.folder.agents[0].name.clone();
+                    let agent = running.work.folder.agents[0].name.clone();
                     let words = outside_text(&format!("watch {watch}"), &changed.join("\n"));
                     // What it finds while the last still waits joins it.
-                    match running.queued.iter_mut().find(|q| q.item.is_none()) {
+                    match running.work.queued.iter_mut().find(|q| q.item.is_none()) {
                         Some(q) => q.text = format!("{}\n{words}", q.text),
-                        None => running.queued.push(Staged::new(&agent, None, words, None)),
+                        None => running.work.queued.push(Staged::new(
+                            &agent,
+                            None,
+                            words,
+                            None,
+                            now_ms(),
+                        )),
                     }
                 } else if !changed.is_empty() {
                     let mail = Mail {
@@ -2870,7 +2682,7 @@ impl Session {
         let name = running.name.clone();
         let diff = running.cards[i]["diff"].as_str().unwrap_or_default().to_string();
         let harnesses: Vec<String> = p.known.harnesses.iter().map(|h| h.name.clone()).collect();
-        let folder = match apply_proposal(&p.root, &running.folder, &diff, &harnesses) {
+        let folder = match apply_proposal(&p.root, &running.work.folder, &diff, &harnesses) {
             Ok(folder) => folder,
             Err((code, why)) => return Answer::No(code, why),
         };
@@ -2899,12 +2711,12 @@ impl Session {
         let p = &mut self.projects[at];
         let harnesses: Vec<String> = p.known.harnesses.iter().map(|h| h.name.clone()).collect();
         let running = &mut p.teams.on[weave];
-        let folder = commit_proposal(&p.root, &running.folder, diff, line, &harnesses)?;
+        let folder = commit_proposal(&p.root, &running.work.folder, diff, line, &harnesses)?;
         let commit = git_in(&p.root, &["rev-parse", "HEAD"], None).unwrap_or_default();
         running.coach.changes.push(serde_json::json!({"commit": commit.trim(), "line": line,
             "at": now_ms(), "undone": false}));
         running.coach.bad = 0;
-        let old = std::mem::replace(&mut running.folder, folder);
+        let old = std::mem::replace(&mut running.work.folder, folder);
         keep(&p.root, running);
         let name = running.name.clone();
         self.read_weave(at, &name);
@@ -2923,7 +2735,7 @@ impl Session {
         if running.trial {
             return Answer::No("trial", "a test round has no coach's round".into());
         }
-        if running.folder.coach().is_none() {
+        if running.work.folder.coach().is_none() {
             let why = "the team has no coach: an agent with role: coach";
             return Answer::No("no_coach", why.into());
         }
@@ -2951,7 +2763,7 @@ impl Session {
                 (running.coach.pane, running.coach.round) = (None, false);
                 keep(&p.root, running);
             }
-            let auto = running.folder.team.auto_coach && running.folder.coach().is_some();
+            let auto = running.work.folder.team.auto_coach && running.work.folder.coach().is_some();
             let due = running.coach.counted.is_none_or(|t| t.elapsed() >= EVERY);
             if auto && due && !running.trial && !running.coach.round && running.coach.due.is_none()
             {
@@ -2979,7 +2791,7 @@ impl Session {
     fn coach_round(&mut self, at: usize, weave: usize) {
         let running = &self.projects[at].teams.on[weave];
         let (Some(persons), Some(lead), Some(a)) =
-            (running.coach.due, running.lead, running.folder.coach().cloned())
+            (running.coach.due, running.lead, running.work.folder.coach().cloned())
         else {
             return;
         };
@@ -3041,6 +2853,7 @@ impl Session {
         let changes = weft_core::weave::rows::changes(&view);
         let record = p.ledger.record();
         let seals: Vec<serde_json::Value> = running
+            .work
             .items
             .iter()
             .flat_map(|i| seals_since(&record, i, since).into_iter().map(move |s| (i, s)))
@@ -3145,10 +2958,10 @@ impl Session {
         };
         running.coach.changes[i]["undone"] = true.into();
         running.coach.changes[i]["undone_at"] = now_ms().into();
-        let old = std::mem::replace(&mut running.folder, folder);
+        let old = std::mem::replace(&mut running.work.folder, folder);
         let changes = &running.coach.changes;
         let two = changes.len() >= 2 && changes.iter().rev().take(2).all(|c| c["undone"] == true);
-        let off = two && running.folder.team.auto_coach;
+        let off = two && running.work.folder.team.auto_coach;
         if off {
             let card = card_id(running);
             running.cards.push(serde_json::json!({"id": card, "kind": "coach_off",
@@ -3238,7 +3051,7 @@ impl Session {
         let Some(running) = p.teams.on.iter_mut().find(|w| w.lead == Some(pane)) else { return };
         let agent = sent.agent.as_deref().filter(|a| !a.is_empty());
         let ours =
-            |a: &str| running.folder.agents.iter().any(|x| x.name == a && x.execution.native);
+            |a: &str| running.work.folder.agents.iter().any(|x| x.name == a && x.execution.native);
         match agent {
             Some(a) if ours(a) => {
                 if !running.spawned.iter().any(|s| s == a) {
@@ -3279,11 +3092,11 @@ impl Session {
     /// to; a hidden one ties that subagent to its agent's waiting step,
     /// unproven. Either is a spawn of its agent in the lead's turn.
     fn native_followed(&mut self, at: usize, w: usize, target: &str, prompt: Option<&str>) {
-        let (child, agent) = aimed(&self.projects[at].teams.on[w], target);
+        let (child, agent) = self.projects[at].teams.on[w].work.aimed(target);
         let named = prompt.and_then(|p| {
             let running = &self.projects[at].teams.on[w];
             let sending = |s: &&Step| s.pane == NATIVE && s.state == StepState::Sending;
-            let mut steps = running.items.iter().flat_map(|i| &i.steps);
+            let mut steps = running.work.items.iter().flat_map(|i| &i.steps);
             spawn_names(p)
                 .or_else(|| steps.find(|s| sending(s) && p.contains(&s.id)).map(|s| s.id.clone()))
         });
@@ -3297,17 +3110,17 @@ impl Session {
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[w];
         let agent = agent.or_else(|| {
-            let steps = running.items.iter().flat_map(|i| &i.steps);
+            let steps = running.work.items.iter().flat_map(|i| &i.steps);
             steps.into_iter().find(|s| Some(&s.id) == named.as_ref()).map(|s| s.agent.clone())
         });
         if let Some(a) = agent.as_ref().filter(|a| !running.spawned.contains(a)) {
             running.spawned.push(a.clone());
         }
-        let mut steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
+        let mut steps = running.work.items.iter_mut().flat_map(|i| &mut i.steps);
         let step = match named.as_ref() {
-            Some(ask) => steps.find(|s| &s.id == ask && native_open(s)),
+            Some(ask) => steps.find(|s| &s.id == ask && s.native_open()),
             None if prompt.is_none() => steps
-                .find(|s| native_open(s) && s.child.is_none() && Some(&s.agent) == agent.as_ref()),
+                .find(|s| s.native_open() && s.child.is_none() && Some(&s.agent) == agent.as_ref()),
             None => None,
         };
         if let (Some(step), Some(child)) = (step, child) {
@@ -3323,15 +3136,16 @@ impl Session {
     fn native_stopped(&mut self, at: usize, w: usize, target: &str) {
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[w];
-        let (child, agent) = aimed(running, target);
+        let (child, agent) = running.work.aimed(target);
         let on = |s: &Step| {
-            native_open(s)
+            s.native_open()
                 && match &child {
                     Some(c) => s.child.as_ref() == Some(c),
                     None => Some(&s.agent) == agent.as_ref(),
                 }
         };
         let Some((i, k)) = running
+            .work
             .items
             .iter()
             .enumerate()
@@ -3340,10 +3154,10 @@ impl Session {
             return;
         };
         let why = "its lead stopped its subagent";
-        let step = &mut running.items[i].steps[k];
+        let step = &mut running.work.items[i].steps[k];
         (step.state, step.cause, step.asks) = (StepState::Stopped, Some(why.to_string()), false);
         let said = format!("step {} to {} is stopped: {why}", step.id, step.who());
-        let item = running.items[i].id.clone();
+        let item = running.work.items[i].id.clone();
         tell(&p.root, running, serde_json::Value::Null, item, said);
         keep(&p.root, running);
         self.start_queued(at, w);
@@ -3358,8 +3172,8 @@ impl Session {
         let running = &mut p.teams.on[weave];
         let spawned = std::mem::take(&mut running.spawned);
         let (mut remind, mut late) = (Vec::new(), Vec::new());
-        for item in &mut running.items {
-            for s in item.steps.iter_mut().filter(|s| unstarted(s)) {
+        for item in &mut running.work.items {
+            for s in item.steps.iter_mut().filter(|s| s.unstarted()) {
                 if spawned.contains(&s.agent) {
                     s.missed = 0;
                 } else if !s.known {
@@ -3381,7 +3195,7 @@ impl Session {
         }
         keep(&p.root, running);
         for (item, ask, agent) in late {
-            if !self.withdraw_native(at, weave, &ask, unstarted) {
+            if !self.withdraw_native(at, weave, &ask, Step::unstarted) {
                 continue;
             }
             let p = &mut self.projects[at];
@@ -3401,11 +3215,11 @@ impl Session {
         let now = std::time::Instant::now();
         let p = &mut self.projects[at];
         for running in &mut p.teams.on {
-            let after = running.folder.team.limits.silent_after;
+            let after = running.work.folder.team.limits.silent_after;
             // A native agent's subagent, tied to its step, heard as a pane is.
             let mut quiet = Vec::new();
-            for item in &mut running.items {
-                for s in item.steps.iter_mut().filter(|s| native_open(s) && !s.stalled) {
+            for item in &mut running.work.items {
+                for s in item.steps.iter_mut().filter(|s| s.native_open() && !s.stalled) {
                     if s.heard_at.is_some_and(|h| now.duration_since(h) >= after) {
                         s.stalled = true;
                         item.stalls += 1;
@@ -3426,9 +3240,9 @@ impl Session {
             // A pane whose step closed works on nothing: it is no longer
             // heard, whatever it said after.
             let closed = |pane: u32| {
-                step_in(running, pane).is_none_or(|(i, s)| {
-                    let s = &running.items[i].steps[s];
-                    ended(s) || s.reported_at.is_some()
+                running.work.step_in(pane).is_none_or(|(i, s)| {
+                    let s = &running.work.items[i].steps[s];
+                    s.ended() || s.reported_at.is_some()
                 })
             };
             let gone: Vec<u32> =
@@ -3436,11 +3250,13 @@ impl Session {
             running.heard.retain(|(p, _)| !gone.contains(p));
             for pane in stalled(&running.heard, &running.stalled, after, now) {
                 running.stalled.push(pane);
-                let Some((item, step)) = step_in(running, pane) else { continue };
-                running.items[item].stalls += 1;
-                let agent = running.items[item].steps[step].agent.clone();
-                let (item, step) =
-                    (running.items[item].id.clone(), running.items[item].steps[step].id.clone());
+                let Some((item, step)) = running.work.step_in(pane) else { continue };
+                running.work.items[item].stalls += 1;
+                let agent = running.work.items[item].steps[step].agent.clone();
+                let (item, step) = (
+                    running.work.items[item].id.clone(),
+                    running.work.items[item].steps[step].id.clone(),
+                );
                 let mut said = format!(
                     "the agent in pane {pane} has said nothing for {} min on step {step}",
                     after.as_secs() / 60
@@ -3471,7 +3287,7 @@ impl Session {
     pub(super) fn find_asking(&mut self, at: usize) {
         for weave in 0..self.projects[at].teams.on.len() {
             let running = &self.projects[at].teams.on[weave];
-            let lead = running.folder.lead().map(|a| a.name.clone());
+            let lead = running.work.folder.lead().map(|a| a.name.clone());
             let mut panes: Vec<(u32, String, String, String)> = running
                 .lead
                 .into_iter()
@@ -3479,7 +3295,7 @@ impl Session {
                 .collect();
             // Each agent pane's newest step, while it is open.
             let mut newest: Vec<(&Item, &Step)> = Vec::new();
-            for item in &running.items {
+            for item in &running.work.items {
                 for step in &item.steps {
                     newest.retain(|(_, s)| s.pane != step.pane || s.sent_at > step.sent_at);
                     if !newest.iter().any(|(_, s)| s.pane == step.pane) {
@@ -3487,7 +3303,7 @@ impl Session {
                     }
                 }
             }
-            for (item, step) in newest.into_iter().filter(|(_, s)| !ended(s)) {
+            for (item, step) in newest.into_iter().filter(|(_, s)| !s.ended()) {
                 if !panes.iter().any(|(p, ..)| *p == step.pane) {
                     panes.push((step.pane, step.agent.clone(), item.id.clone(), step.id.clone()));
                 }
@@ -3544,7 +3360,7 @@ impl Session {
                 self.heal_lead(at, weave);
                 return;
             }
-            if let Some((item, _)) = step_in(running, pane) {
+            if let Some((item, _)) = running.work.step_in(pane) {
                 self.heal_agent(at, weave, item, pane);
                 return;
             }
@@ -3554,12 +3370,12 @@ impl Session {
     fn heal_agent(&mut self, at: usize, weave: usize, item: usize, pane: u32) {
         let p = &self.projects[at];
         let running = &p.teams.on[weave];
-        let id = running.items[item].id.clone();
+        let id = running.work.items[item].id.clone();
         if p.seat(pane).is_none() {
             return;
         }
         let last = self.last_error(at, pane);
-        let step = running.items[item].steps.iter().rev().find(|s| s.pane == pane);
+        let step = running.work.items[item].steps.iter().rev().find(|s| s.pane == pane);
         let who = step.map(Step::who).unwrap_or_default();
         let key = format!("{id}/{who}");
         let healed = running.heals.get(&key).copied().unwrap_or(0);
@@ -3576,9 +3392,11 @@ impl Session {
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
         let Some(new) = restarted else {
-            running.exited.push(pane);
+            running.work.exited.push(pane);
             running.heard.retain(|(p, _)| *p != pane);
-            for s in running.items[item].steps.iter_mut().filter(|s| s.pane == pane && !ended(s)) {
+            for s in
+                running.work.items[item].steps.iter_mut().filter(|s| s.pane == pane && !s.ended())
+            {
                 (s.state, s.cause) = (StepState::Stopped, Some("its app exited twice".into()));
             }
             let said = format!(
@@ -3598,7 +3416,7 @@ impl Session {
             return;
         };
         *running.heals.entry(key).or_default() += 1;
-        for s in running.items[item].steps.iter_mut().filter(|s| s.pane == pane) {
+        for s in running.work.items[item].steps.iter_mut().filter(|s| s.pane == pane) {
             s.pane = new;
         }
         keep(&p.root, running);
@@ -3612,7 +3430,7 @@ impl Session {
     fn heal_lead(&mut self, at: usize, weave: usize) {
         self.end_native(at, weave, "its lead's session ended");
         let running = &self.projects[at].teams.on[weave];
-        let Some(lead) = running.folder.lead().cloned() else { return };
+        let Some(lead) = running.work.folder.lead().cloned() else { return };
         let root = self.projects[at].root.clone();
         let restarted = match running.lead_heals {
             0 => self.start_member(at, &lead, None, &root),
@@ -3630,8 +3448,8 @@ impl Session {
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
         let mut told = Vec::new();
-        for item in &mut running.items {
-            for s in item.steps.iter_mut().filter(|s| native_open(s)) {
+        for item in &mut running.work.items {
+            for s in item.steps.iter_mut().filter(|s| s.native_open()) {
                 (s.state, s.cause, s.asks) = (StepState::Stopped, Some(why.to_string()), false);
                 told.push((item.id.clone(), s.id.clone(), s.who()));
             }
@@ -3660,7 +3478,7 @@ impl Session {
             .unwrap_or_default();
         let prompt = format!(
             "{}\n\n{why} The weave's state now (weft weave):\n{snapshot}",
-            lead_prompt(&running.folder, &p.known.harnesses)
+            lead_prompt(&running.work.folder, &p.known.harnesses)
         );
         (running.lead, running.prompt, running.received, running.batch) =
             (Some(pane), prompt.clone(), false, None);
@@ -3674,7 +3492,7 @@ impl Session {
     /// state is all a lead knows.
     fn replace_lead(&mut self, at: usize, weave: usize, old: u32) {
         let running = &self.projects[at].teams.on[weave];
-        let Some(lead) = running.folder.lead().cloned() else { return };
+        let Some(lead) = running.work.folder.lead().cloned() else { return };
         let root = self.projects[at].root.clone();
         let started = self.start_member(at, &lead, None, &root);
         let running = &mut self.projects[at].teams.on[weave];
@@ -3692,14 +3510,14 @@ impl Session {
     pub(super) fn reload(&mut self, at: usize, weave: usize, old: &Folder) {
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
-        let new = &running.folder;
+        let new = &running.work.folder;
         let changed = lead_prompt(old, &p.known.harnesses) != lead_prompt(new, &p.known.harnesses);
         running.replace_lead |= running.lead.is_some() && changed;
         let agent = |f: &'_ Folder, name: &str| f.agents.iter().find(|a| a.name == name).cloned();
         let changed =
             |name: &str| need_of(old) != need_of(new) || agent(old, name) != agent(new, name);
         let (mut closing, mut theirs) = (Vec::new(), Vec::new());
-        for item in &running.items {
+        for item in &running.work.items {
             // A native agent's step goes on in the lead's session.
             let theirs_now = |s: &&Step| changed(&s.agent) && s.pane != NATIVE;
             for step in item.steps.iter().filter(theirs_now) {
@@ -3707,7 +3525,7 @@ impl Session {
                 theirs.push(step.id.clone());
                 if running.idle.iter().any(|(p, _)| *p == pane) {
                     closing.push(pane);
-                } else if !ended(step) && !running.stale.contains(&pane) {
+                } else if !step.ended() && !running.stale.contains(&pane) {
                     running.stale.push(pane);
                 }
             }
@@ -3789,7 +3607,7 @@ impl Session {
         let (harness, id) = key.split_once('/')?;
         let p = &self.projects[at];
         let is = |v: &serde_json::Value| v["harness"] == harness && v["session"] == id;
-        let running = p.teams.on.iter().flat_map(|w| &w.items).flat_map(|i| &i.steps);
+        let running = p.teams.on.iter().flat_map(|w| &w.work.items).flat_map(|i| &i.steps);
         let ran = running.filter_map(|s| s.session.as_ref()).any(is);
         let kept = || {
             p.teams.shown.folders.keys().any(|name| {
@@ -3819,7 +3637,8 @@ impl Session {
                 ))
             })
             .collect();
-        let steps = p.teams.on.iter_mut().flat_map(|w| &mut w.items).flat_map(|i| &mut i.steps);
+        let steps =
+            p.teams.on.iter_mut().flat_map(|w| &mut w.work.items).flat_map(|i| &mut i.steps);
         for step in steps.filter(|s| s.session.is_none()) {
             step.session = seats.get(&step.pane).cloned();
         }
@@ -3961,7 +3780,7 @@ impl Session {
                 c["read"] = true.into();
                 found += 1;
             }
-            for s in running.staged.iter_mut().filter(|s| id.is_none_or(|id| s.id == id)) {
+            for s in running.work.staged.iter_mut().filter(|s| id.is_none_or(|id| s.id == id)) {
                 s.read = true;
                 found += 1;
             }
@@ -4051,11 +3870,11 @@ impl Session {
             // A trigger whose times changed starts its period again; the
             // others keep theirs.
             (running.next, running.last, running.failing) = weft_core::weave::carry_schedule(
-                &running.folder.team.on,
+                &running.work.folder.team.on,
                 &read.team.on,
                 (&running.next, &running.last, &running.failing),
             );
-            let old = std::mem::replace(&mut running.folder, read);
+            let old = std::mem::replace(&mut running.work.folder, read);
             keep(&p.root, running);
             self.reload(at, weave, &old);
         }
@@ -4097,11 +3916,13 @@ impl Session {
     pub(super) fn weave_typed_in(&mut self, at: usize, pane: u32) {
         let p = &mut self.projects[at];
         for running in &mut p.teams.on {
-            let Some((item, step)) = step_in(running, pane) else { continue };
+            let Some((item, step)) = running.work.step_in(pane) else { continue };
             if !running.typed_in.contains(&pane) {
                 running.typed_in.push(pane);
-                let (id, agent) =
-                    (running.items[item].id.clone(), running.items[item].steps[step].agent.clone());
+                let (id, agent) = (
+                    running.work.items[item].id.clone(),
+                    running.work.items[item].steps[step].agent.clone(),
+                );
                 note(running, "typed", Some(&id), Some(&agent), "the person typed in its pane");
                 keep(&p.root, running);
             }
@@ -4120,8 +3941,9 @@ impl Session {
             // A trigger or Run now with no run going: the lead starts, and
             // takes the mail once ready.
             let gone = running.cards.iter().any(|c| c["kind"] == "lead_gone");
-            let waits = running.mail.iter().any(|m| m.state == MailState::Queued);
-            let starts = running.folder.lead().is_some() && !running.trial && !running.stopping;
+            let waits = running.work.mail.iter().any(|m| m.state == MailState::Queued);
+            let starts =
+                running.work.folder.lead().is_some() && !running.trial && !running.stopping;
             if starts && waits && !gone {
                 if !self.begin_lead(at, weave) {
                     self.lead_gone(at, weave);
@@ -4133,15 +3955,15 @@ impl Session {
         if running.replace_lead {
             // Replacing closes the lead's pane: never while its turn works,
             // however long that is, nor while its native agents work in it.
-            let natives = running.items.iter().flat_map(|i| &i.steps).any(native_open);
+            let natives = running.work.items.iter().flat_map(|i| &i.steps).any(Step::native_open);
             let working = natives || self.pane_state(at, lead) == Some(Turn::Working);
             if !working && self.may_type_on_own(at, lead) {
                 self.replace_lead(at, weave, lead);
             }
             return;
         }
-        let queued: Vec<usize> = (0..running.mail.len())
-            .filter(|i| running.mail[*i].state == MailState::Queued)
+        let queued: Vec<usize> = (0..running.work.mail.len())
+            .filter(|i| running.work.mail[*i].state == MailState::Queued)
             .collect();
         if queued.is_empty() || running.batch.is_some() || !self.may_type_on_own(at, lead) {
             return;
@@ -4150,12 +3972,12 @@ impl Session {
         let running = &mut p.teams.on[weave];
         let batch = batch_text(running, &queued);
         // What a trigger says is the team's own; what a watch saw is data.
-        let woke = queued.iter().map(|i| &running.mail[*i]);
+        let woke = queued.iter().map(|i| &running.work.mail[*i]);
         let woke = woke.filter(|m| matches!(m.kind, MailKind::Trigger | MailKind::Watch));
         let woken: Vec<_> = woke.map(|m| (m.text.clone(), m.kind == MailKind::Trigger)).collect();
         for i in queued {
-            running.mail[i].state = MailState::Typed;
-            append_mail(&p.root, &running.name, &running.mail[i]);
+            running.work.mail[i].state = MailState::Typed;
+            append_mail(&p.root, &running.name, &running.work.mail[i]);
         }
         running.batch = Some(batch.clone());
         keep(&p.root, running);
@@ -4182,7 +4004,8 @@ impl Session {
         self.projects.iter().enumerate().filter(|(_, p)| !p.closed).find_map(|(at, p)| {
             p.vouches(pane, token).then_some(())?;
             let leads = |w: &Running| w.lead == Some(pane);
-            let its_own = |w: &Running| w.folder.lead().is_none() && step_in(w, pane).is_some();
+            let its_own =
+                |w: &Running| w.work.folder.lead().is_none() && w.work.step_in(pane).is_some();
             let weave = p.teams.on.iter().position(|w| leads(w) || its_own(w))?;
             Some((at, weave, p.teams.on[weave].lead.is_some()))
         })
@@ -4211,7 +4034,7 @@ fn outside_text(from: &str, text: &str) -> String {
 /// The queued mail, under one header, each report trimmed.
 fn batch_text(running: &Running, queued: &[usize]) -> String {
     let mut text = format!("[weave {}] {} updates\n", running.name, queued.len());
-    for m in queued.iter().map(|i| &running.mail[*i]) {
+    for m in queued.iter().map(|i| &running.work.mail[*i]) {
         if m.kind == MailKind::Trigger || m.kind == MailKind::System {
             text.push_str(&format!("- {}: {}\n", m.from, m.text));
             continue;
@@ -4220,7 +4043,7 @@ fn batch_text(running: &Running, queued: &[usize]) -> String {
             text.push_str(&format!("- {}\n", outside_text(&m.from, &m.text)));
             continue;
         }
-        let item = running.items.iter().find(|i| i.id == m.item);
+        let item = running.work.items.iter().find(|i| i.id == m.item);
         let step = item.and_then(|i| i.steps.iter().find(|s| s.id == m.step));
         let agent = step.map_or_else(|| "an agent".to_string(), Step::who);
         let from =
@@ -4254,18 +4077,6 @@ fn said_of(text: &str) -> String {
 /// A text's first line with words: not blank, not a code fence.
 fn first_words(text: &str) -> Option<&str> {
     text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("```"))
-}
-
-/// Why a step on `item` was refused: its limit, and what the lead may do.
-fn over_limit(running: &Running, item: &Item) -> String {
-    let limit = running.folder.team.limits.steps_per_item;
-    format!(
-        "item {} has had {} steps, its limit (limits.steps_per_item: {limit}): decide what next, \
-         weft ready --item {} --not-done \"<what is left, and why>\", or leave it",
-        item.id,
-        steps_of(running, item),
-        item.id
-    )
 }
 
 /// What only a lead decides is told to the lead, a line of its mail; with
@@ -4467,7 +4278,7 @@ pub(super) fn post(root: &Path, running: &mut Running, mut mail: Mail) {
     running.mail_made += 1;
     mail.id = format!("m-{}", running.mail_made);
     append_mail(root, &running.name, &mail);
-    running.mail.push(mail);
+    running.work.mail.push(mail);
     keep(root, running);
 }
 
@@ -4713,12 +4524,6 @@ fn closed_session<'a>(
     closed.iter().find(|(id, ..)| *id == step.id)
 }
 
-/// The steps typed into a pane.
-fn asks_in(running: &Running, pane: u32) -> Vec<String> {
-    let steps = running.items.iter().flat_map(|i| &i.steps);
-    steps.filter(|s| s.pane == pane).map(|s| s.id.clone()).collect()
-}
-
 /// What the lead is told of a step Weft could not prove its agent received,
 /// with why, so "not received" can be told from "received, not proven".
 fn unproven_said(who: &str, ask: &str, why: &str) -> String {
@@ -4728,212 +4533,13 @@ fn unproven_said(who: &str, ask: &str, why: &str) -> String {
     )
 }
 
-/// A native step its spawn has not started: no subagent proved it, started
-/// on it or was heard on it.
-fn not_started(s: &Step) -> bool {
-    s.pane == NATIVE
-        && s.state == StepState::Sending
-        && s.child.is_none()
-        && s.reported_at.is_none()
-}
-
-/// A native step no subagent is on yet, its spawn seen or not.
-fn unstarted(s: &Step) -> bool {
-    s.pane == NATIVE
-        && s.child.is_none()
-        && s.reported_at.is_none()
-        && matches!(s.state, StepState::Sending | StepState::Delivered)
-}
-
 /// Whether a card shows a message that stands in an agent's inbox.
 fn is_held(card: &serde_json::Value) -> bool {
     matches!(card["kind"].as_str(), Some("not_sent" | "unconfirmed"))
 }
 
-/// Whether a step is over: reported, superseded, received as other words,
-/// failed, stopped, or its pane gone (it will never report).
-fn ended(s: &Step) -> bool {
-    s.state.ended() || s.pane == GONE
-}
-
-/// Whether the item's newest step of `who` is still open: its pane works
-/// on it.
-fn busy(running: &Running, item: Option<&String>, who: &str) -> bool {
-    let item = running.items.iter().find(|i| Some(&i.id) == item);
-    item.and_then(|i| i.steps.iter().rev().find(|s| s.who() == who)).is_some_and(|s| !ended(s))
-}
-
-/// The agent `name` is, and which copy of it when it names one: `analyst`,
-/// `analyst.2`.
-fn worker_named<'a>(
-    folder: &'a Folder,
-    name: &str,
-) -> Option<(&'a weft_core::weave::Agent, Option<u32>)> {
-    if let Some(a) = step_taker(folder, name) {
-        return Some((a, None));
-    }
-    let (agent, n) = name.rsplit_once('.')?;
-    Some((step_taker(folder, agent)?, Some(n.parse().ok()?)))
-}
-
-/// The copies of `agent` an item has: with a step, or one still to go.
-fn workers(running: &Running, item: Option<&Item>, agent: &str) -> Vec<Option<u32>> {
-    let Some(item) = item else { return Vec::new() };
-    let to_go = running.queued.iter().chain(&running.staged);
-    let to_go = to_go.filter(|q| q.item.as_ref() == Some(&item.id) && q.agent == agent);
-    let steps = item.steps.iter().filter(|s| s.agent == agent).map(|s| s.worker);
-    let mut all: Vec<_> = steps.chain(to_go.map(|q| q.worker)).flatten().map(Some).collect();
-    all.sort_unstable();
-    all.dedup();
-    all
-}
-
-/// The number of a new copy of `agent` on `item`, for one the team runs once
-/// for each of many.
-fn new_worker(running: &Running, item: Option<&Item>, agent: &str) -> Option<u32> {
-    let last = workers(running, item, agent).into_iter().flatten().max();
-    for_each(running, agent).then(|| last.unwrap_or(0) + 1)
-}
-
-/// The agents a step to `agent` comes after whose step ended with no report
-/// and was not asked again: whether it goes without them is the person's.
-fn lost_before(running: &Running, item: &Item, agent: &str) -> Vec<String> {
-    let steps = running.folder.team.steps();
-    let Some(step) = steps.iter().find(|s| s.agent == agent) else { return Vec::new() };
-    let lost = item.steps.iter().filter(|s| step.after.contains(&s.agent) && settle::lost(s));
-    lost.map(Step::who).collect()
-}
-
-/// A step in front of the person whose earlier steps are at work again waits
-/// for them, and one held for a lost step that was made good goes on.
-fn hold_staged(running: &mut Running) {
-    for s in std::mem::take(&mut running.staged) {
-        let item = running.items.iter().find(|i| Some(&i.id) == s.item.as_ref());
-        let held = matches!(after_steps(running, item, &s.agent), weft_core::weave::Wait::Held(_));
-        let made_good = s.why == Waits::Lost
-            && item.is_some_and(|i| lost_before(running, i, &s.agent).is_empty());
-        match item.is_some() && (held || made_good) {
-            true => running.queued.push(Staged { why: Waits::After, ..s }),
-            false => running.staged.push(s),
-        }
-    }
-}
-
-/// Whether a step to `agent` on `item` (none: new work) may go by the
-/// team's steps: every copy of the steps it comes after is over, and none
-/// is still to go.
-fn after_steps(running: &Running, item: Option<&Item>, agent: &str) -> weft_core::weave::Wait {
-    let steps = item.into_iter().flat_map(|i| &i.steps).map(|s| (s.agent.as_str(), ended(s)));
-    let to_go = running.queued.iter().chain(&running.staged);
-    let to_go = to_go.filter(|q| q.item.is_some() && q.item.as_ref() == item.map(|i| &i.id));
-    let done: Vec<(&str, bool)> = steps.chain(to_go.map(|q| (q.agent.as_str(), false))).collect();
-    weft_core::weave::waits(&running.folder.team, agent, &done)
-}
-
-/// An item's steps as its limit counts them: sent, and queued.
-fn steps_of(running: &Running, item: &Item) -> usize {
-    let queued = running.queued.iter().filter(|q| q.item.as_ref() == Some(&item.id)).count();
-    item.steps.len() + queued
-}
-
-/// The weave's agents working: each pane with a step not yet reported, each
-/// native agent's open step, and each step being compiled.
-fn working(running: &Running) -> usize {
-    let steps = || running.items.iter().flat_map(|i| &i.steps);
-    let mut panes: Vec<u32> = steps()
-        // A step of a run before this one: its pane is gone, nothing works there.
-        .filter(|s| s.pane != GONE && s.pane != NATIVE)
-        // One taken over, stopped or failed works no more.
-        .filter(|s| !ended(s) && !running.mail.iter().any(|m| m.step == s.id))
-        .map(|s| s.pane)
-        .collect();
-    panes.sort();
-    panes.dedup();
-    let native = steps().filter(|s| native_open(s)).count();
-    panes.len() + native
-}
-
-/// Whether the team runs `agent` once for each of many.
-fn for_each(running: &Running, agent: &str) -> bool {
-    running.folder.team.steps().iter().any(|s| s.agent == agent && s.for_each.is_some())
-}
-
-/// Whether `agent` runs native and has a step open: it takes one at a time.
-fn native_at_work(running: &Running, agent: &str) -> bool {
-    let mut steps = running.items.iter().flat_map(|i| &i.steps);
-    steps.any(|s| s.agent == agent && native_open(s))
-}
-
-/// A native agent's step until its end reports: its subagent works on
-/// whatever words it was handed, proven or not.
-fn native_open(s: &Step) -> bool {
-    s.pane == NATIVE
-        && s.reported_at.is_none()
-        && matches!(
-            s.state,
-            StepState::Sending | StepState::Delivered | StepState::Unproven | StepState::NotTheAsk
-        )
-}
-
 /// The most of a native start's text a step keeps: enough for the id in it.
 const CHILD_CHARS: usize = 4096;
-
-/// The subagent a lead's follow-up or stop names, and its agent: the one a
-/// step is tied to whose id holds the target, else the agent of the team the
-/// target's last path part names, with the subagent tied to its newest step.
-fn aimed(running: &Running, target: &str) -> (Option<String>, Option<String>) {
-    let steps = || running.items.iter().flat_map(|i| &i.steps).filter(|s| s.pane == NATIVE);
-    let tied = steps().rfind(|s| s.child.as_deref().is_some_and(|c| c.contains(target)));
-    if let Some(s) = tied {
-        return (s.child.clone(), Some(s.agent.clone()));
-    }
-    let name = target.trim_end_matches('/').rsplit('/').next().unwrap_or(target);
-    let ours = running.folder.agents.iter().any(|a| a.name == name && a.execution.native);
-    if !ours {
-        return (None, None);
-    }
-    let child = steps().filter(|s| s.agent == name).rev().find_map(|s| s.child.clone());
-    (child, Some(name.to_string()))
-}
-
-/// The open step of the native agent a sub-agent's hook is about: the one
-/// its start bound to it, else, when the hook names its agent, that agent's
-/// oldest open step no other sub-agent holds, bound to it now.
-fn native_step(running: &mut Running, sent: &weft_core::signal::Sent) -> Option<(usize, usize)> {
-    let id = sent.child.as_deref().filter(|c| !c.is_empty());
-    let at = |test: &dyn Fn(&Step) -> bool| {
-        running.items.iter().enumerate().find_map(|(i, item)| {
-            item.steps.iter().position(|s| native_open(s) && test(s)).map(|s| (i, s))
-        })
-    };
-    let bound = id.and_then(|id| at(&|s| s.child.as_deref().is_some_and(|c| c.contains(id))));
-    // One tied to a step that is over comes late for that one, and is not the
-    // step's that took its place.
-    let steps = running.items.iter().flat_map(|i| &i.steps);
-    let late = id.is_some_and(|id| {
-        steps.clone().any(|s| {
-            let tried = s.tried.iter().filter_map(|(_, child)| child.as_deref());
-            s.child.as_deref().into_iter().chain(tried).any(|c| c.contains(id))
-        })
-    });
-    let found = bound.or_else(|| {
-        let agent = sent.agent.as_deref().filter(|_| !late)?;
-        at(&|s| s.agent == agent && s.child.is_none())
-    })?;
-    let step = &mut running.items[found.0].steps[found.1];
-    if step.child.is_none() {
-        step.child = id.map(str::to_string);
-    }
-    Some(found)
-}
-
-/// The newest step typed into this pane: its item and its place.
-fn step_in(running: &Running, pane: u32) -> Option<(usize, usize)> {
-    let all = running.items.iter().enumerate().flat_map(|(i, item)| {
-        item.steps.iter().enumerate().map(move |(s, step)| (i, s, step.pane))
-    });
-    all.filter(|(_, _, p)| *p == pane).map(|(i, s, _)| (i, s)).next_back()
-}
 
 /// What a new agent is told of the item's earlier steps. A report of one
 /// line, as it is. Any other, to an agent at home, by its first line and
@@ -4944,7 +4550,7 @@ fn earlier_reports(root: &Path, running: &Running, item: &Item, at_home: bool) -
     let reports: Vec<(&Step, &Mail)> = item
         .steps
         .iter()
-        .filter_map(|s| Some((s, running.mail.iter().find(|m| m.step == s.id)?)))
+        .filter_map(|s| Some((s, running.work.mail.iter().find(|m| m.step == s.id)?)))
         .collect();
     if reports.is_empty() {
         return String::new();
@@ -4992,11 +4598,6 @@ fn report_file(root: &Path, name: &str, ask: &str) -> PathBuf {
 /// names none.
 fn work_folder(root: &Path, a: &weft_core::weave::Agent) -> PathBuf {
     a.execution.repos.first().map_or_else(|| root.to_path_buf(), |r| root.join(r))
-}
-
-/// An agent of the weave that takes steps: any but its lead.
-fn step_taker<'a>(folder: &'a Folder, agent: &str) -> Option<&'a weft_core::weave::Agent> {
-    folder.takers().find(|a| a.name == agent)
 }
 
 /// What a team of one is for, its `team.md` body, which its agent is told
@@ -5322,7 +4923,7 @@ fn team_sessions_file(root: &Path) -> PathBuf {
 /// The panes the project's running teams hold: their leads, coaches and steps.
 pub(super) fn team_panes(p: &super::Project) -> Vec<u32> {
     let panes = p.teams.on.iter().flat_map(|r| {
-        let steps = r.items.iter().flat_map(|i| i.steps.iter().map(|s| s.pane));
+        let steps = r.work.items.iter().flat_map(|i| i.steps.iter().map(|s| s.pane));
         r.lead.into_iter().chain(r.coach.pane).chain(steps)
     });
     panes.collect()
@@ -5603,7 +5204,7 @@ fn kept_runs(root: &Path, name: &str) -> String {
 fn state_text(name: &str, running: Option<&Running>) -> String {
     let mut state = state_value(name, running);
     if let Some(r) = running {
-        let unread = r.mail.iter().filter(|m| unread(m)).map(mail_value);
+        let unread = r.work.mail.iter().filter(|m| unread(m)).map(mail_value);
         state["unread"] = unread.collect::<Vec<_>>().into();
     }
     let mut text = serde_json::to_string_pretty(&state).unwrap_or_default();
@@ -5616,7 +5217,7 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
         .map(|r| serde_json::json!({"pane": r.lead, "since": r.since, "received": r.received}));
     let items: serde_json::Map<String, serde_json::Value> = running
         .into_iter()
-        .flat_map(|r| &r.items)
+        .flat_map(|r| &r.work.items)
         .map(|i| {
             let reply = |s: &Step| running.and_then(|r| first_line_of_report(r, &s.id));
             (i.id.clone(), item_value(i, &reply))
@@ -5625,11 +5226,12 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
     let cards = running.map(|r| r.cards.clone()).unwrap_or_default();
     let staged: Vec<_> = running
         .into_iter()
-        .flat_map(|r| &r.staged)
+        .flat_map(|r| &r.work.staged)
         .map(|s| {
-            let item = running
-                .and_then(|r| Some((r, r.items.iter().find(|i| Some(&i.id) == s.item.as_ref())?)));
-            let lost = item.map(|(r, i)| lost_before(r, i, &s.agent)).unwrap_or_default();
+            let item = running.and_then(|r| {
+                Some((r, r.work.items.iter().find(|i| Some(&i.id) == s.item.as_ref())?))
+            });
+            let lost = item.map(|(r, i)| r.work.lost_before(i, &s.agent)).unwrap_or_default();
             serde_json::json!({"id": s.id, "agent": s.agent, "item": s.item, "from": s.from,
                                     "worker": s.worker, "lost": lost,
                                     "text": s.text, "why": s.why, "at": s.at,
@@ -5638,7 +5240,7 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
         .collect();
     let queued: Vec<_> = running
         .into_iter()
-        .flat_map(|r| &r.queued)
+        .flat_map(|r| &r.work.queued)
         .map(|s| {
             serde_json::json!({"id": s.id, "agent": s.agent, "item": s.item, "text": s.text,
                                     "worker": s.worker,
@@ -5697,7 +5299,7 @@ fn item_value(i: &Item, reply: &dyn Fn(&Step) -> Option<String>) -> serde_json::
 /// The first line with words of what the step's agent said last, once its
 /// turn ended and it was reported.
 fn first_line_of_report(r: &Running, step: &str) -> Option<String> {
-    let report = r.mail.iter().rev().find(|m| m.kind == MailKind::Report && m.step == step)?;
+    let report = r.work.mail.iter().rev().find(|m| m.kind == MailKind::Report && m.step == step)?;
     first_words(&report.text).map(str::to_string)
 }
 
@@ -5765,7 +5367,7 @@ fn pane_mark(
     turns: &std::collections::HashMap<u32, Option<Turn>>,
 ) -> Option<&'static str> {
     let turn = *turns.get(&pane)?;
-    Some(if r.exited.contains(&pane) {
+    Some(if r.work.exited.contains(&pane) {
         "stopped_twice"
     } else if r.stalled.contains(&pane) {
         "silent"
@@ -5805,25 +5407,25 @@ fn agent_state(
         return (state, vec![pane]);
     }
     let steps: Vec<&Step> =
-        r.items.iter().flat_map(|i| &i.steps).filter(|s| s.agent == name).collect();
+        r.work.items.iter().flat_map(|i| &i.steps).filter(|s| s.agent == name).collect();
     let mut panes: Vec<u32> =
         steps.iter().map(|s| s.pane).filter(|p| turns.contains_key(p)).collect();
     panes.sort_unstable();
     panes.dedup();
-    let exited = steps.iter().any(|s| r.exited.contains(&s.pane) && !s.replaced);
+    let exited = steps.iter().any(|s| r.work.exited.contains(&s.pane) && !s.replaced);
     let state = if exited {
         "stopped_twice"
     } else if steps.iter().any(|s| r.stalled.contains(&s.pane)) {
         "silent"
-    } else if r.staged.iter().any(|s| s.agent == name)
+    } else if r.work.staged.iter().any(|s| s.agent == name)
         || panes.iter().any(|p| turn(p) == Some(Turn::Waiting))
-        || steps.iter().any(|s| s.asks && native_open(s))
+        || steps.iter().any(|s| s.asks && s.native_open())
     {
         "waits_for_you"
     } else if panes
         .iter()
         .any(|p| turn(p) == Some(Turn::Working) || r.heard.iter().any(|(h, _)| h == p))
-        || native_at_work(r, name)
+        || r.work.native_at_work(name)
     {
         "working"
     } else {
@@ -5967,7 +5569,7 @@ mod tests {
         assert!(!kept.items[0].state.open());
         let step = &kept.items[0].steps[0];
         assert_eq!(step.state, StepState::Unknown);
-        assert!(super::settle::lost(step), "another may be asked in its place");
+        assert!(step.lost(), "another may be asked in its place");
         assert_eq!(kept.queued[0].why, Waits::Unknown);
         assert_eq!(kept.mail[0].kind, MailKind::Unknown);
     }

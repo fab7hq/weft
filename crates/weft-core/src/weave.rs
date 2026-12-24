@@ -10,6 +10,7 @@ use serde::{Deserialize, Deserializer};
 
 pub mod rows;
 pub mod state;
+pub mod work;
 
 /// A weave's folder, read.
 #[derive(Debug, Clone, PartialEq)]

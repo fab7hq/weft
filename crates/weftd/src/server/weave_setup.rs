@@ -151,7 +151,7 @@ impl Session {
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
         running.tester = tester;
-        let on = running.folder.team.on.clone();
+        let on = running.work.folder.team.on.clone();
         let say = on.iter().find_map(|t| t.say().map(str::to_string));
         let words = match &say {
             Some(say) => format!("with \"{say}\""),
@@ -163,7 +163,7 @@ impl Session {
                 super::weave::post(&p.root, running, mail);
             }
             (Some(say), None) => {
-                let agent = running.folder.agents[0].name.clone();
+                let agent = running.work.folder.agents[0].name.clone();
                 let text = (say.clone(), None);
                 self.send_step(NOBODY, (at, weave), &agent, (None, None), text, By::Trial);
             }
