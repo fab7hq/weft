@@ -52,6 +52,21 @@ pub enum Next {
     Refused,
 }
 
+/// What becomes of a failed step the person or its agent's next good turn
+/// lets go on.
+pub enum GoesAgain {
+    /// Under a new id `step`, with these `words`. `child` is the subagent
+    /// that worked on it, of a native one.
+    Sent { item: String, step: String, child: Option<String>, words: Vec<u8> },
+    /// Its session cannot go on: it stays failed.
+    Lost(Tell),
+}
+
+/// Said before the words of a step that goes again in its own session, which
+/// holds the work so far.
+const GO_ON: &str =
+    "Your last turn on this step ended on an error. Go on with it from where it stopped.";
+
 /// What a subagent that just started works on.
 pub enum Started {
     /// Its item and its place.
@@ -274,6 +289,11 @@ pub const GONE: u32 = u32::MAX;
 pub const NATIVE: u32 = u32::MAX - 1;
 
 impl Step {
+    /// Whether nothing closed it: it may go on.
+    pub fn unsettled(&self) -> bool {
+        self.state.in_flight() || matches!(self.state, StepState::Failed | StepState::Stopped)
+    }
+
     /// A native step its spawn has not started: no subagent proved it, started
     /// on it or was heard on it.
     pub fn not_started(&self) -> bool {
@@ -683,6 +703,47 @@ impl Work {
         (s.state, s.cause) = (StepState::Failed, Some(cause.to_string()));
         s.failed_at.push(now);
         format!("{}'s step failed: {cause}", s.who())
+    }
+
+    /// The failed steps that have not gone again: each by its id, who it is
+    /// for and whether it is a native agent's.
+    pub fn to_go_again(&self) -> Vec<(String, String, bool)> {
+        let steps = self.items.iter().flat_map(|i| &i.steps);
+        let again = steps.filter(|s| {
+            s.state == StepState::Failed && !s.retried && !s.replaced && s.typed.is_some()
+        });
+        again.map(|s| (s.id.clone(), s.who(), s.pane == NATIVE)).collect()
+    }
+
+    /// The failed step `id` goes again, once: in the pane its session runs in
+    /// and under a new id, as what comes late for the failed send is not its.
+    /// With none, its session cannot go on.
+    pub fn go_again(&mut self, id: &str, to: Option<(u32, String)>, now: i64) -> Option<GoesAgain> {
+        let item = self.items.iter_mut().find(|i| i.steps.iter().any(|s| s.id == id))?;
+        let step = item.steps.iter_mut().find(|s| s.id == id)?;
+        step.retried = true;
+        let Some((pane, new)) = to else {
+            let who = step.who();
+            let said = format!(
+                "step {id} to {who} failed, and its session cannot go on: ask {who} again on the \
+                 item, or go on without it"
+            );
+            return Some(GoesAgain::Lost(Tell::lead(&item.id, said)));
+        };
+        let child = step.child.take();
+        step.tried.push((std::mem::replace(&mut step.id, new), child.clone()));
+        (step.state, step.sent_at, step.pane) = (StepState::Sending, Some(now), pane);
+        let words = step.typed.clone()?;
+        if pane == NATIVE {
+            (step.known, step.missed) = (false, 0);
+            step.told.clear();
+        }
+        // A command its app takes a goal or a plan by stays the first word.
+        let words = match words.first() {
+            Some(b'/') => words,
+            _ => [GO_ON.as_bytes(), b"\n\n", &words].concat(),
+        };
+        Some(GoesAgain::Sent { item: item.id.clone(), step: step.id.clone(), child, words })
     }
 
     /// The step will not report: `why` it is stopped.

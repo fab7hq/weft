@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use weft_core::turns::Turn;
 use weft_core::weave::state::{ItemState, MailKind, MailState, NotAsked, StepState, Waits, Woke};
 use weft_core::weave::work::{
-    self, Coach, GONE, Item, Mail, NATIVE, Next, Staged, Started, Step, Tell, Work,
+    self, Coach, GONE, GoesAgain, Item, Mail, NATIVE, Next, Staged, Started, Step, Tell, Work,
 };
 use weft_core::weave::{Folder, Route, Trigger};
 use weft_proto::WeaveVerb;
@@ -1584,6 +1584,7 @@ impl Session {
         // Its runs and what they put in front of the person stay: they are
         // the team's record. What waited on its panes went with them.
         let mut kept = state_value(name, Some(&running));
+        keep_words(&mut kept, &running);
         kept["running"] = false.into();
         kept["held"] = false.into();
         kept["lead"] = serde_json::Value::Null;
@@ -2076,53 +2077,76 @@ impl Session {
     }
 
     /// The team goes on after a hold: its card goes, and each failed step
-    /// not yet typed again is typed again once, into its own pane.
+    /// not yet sent again goes again once, in the session that worked on it:
+    /// its agent as it runs, or taken up again where it ended. One whose
+    /// session cannot go on stays failed, and the lead is told.
     fn go_on(&mut self, at: usize, weave: usize) {
         let running = &mut self.projects[at].teams.on[weave];
         running.held = false;
         running.cards.retain(|c| c["kind"] != "failed");
-        let (mut again, mut spawns) = (Vec::new(), Vec::new());
-        let items = running.work.items.iter_mut().flat_map(|i| {
-            let item = i.id.clone();
-            i.steps.iter_mut().map(move |s| (item.clone(), s))
-        });
-        for (item, step) in items {
-            if step.state != StepState::Failed || step.retried || step.pane == GONE {
+        for (id, who, native) in running.work.to_go_again() {
+            let pane = match native {
+                true => Some(NATIVE),
+                false => self.step_session(at, weave, &id),
+            };
+            let Some(new) = new_id() else { continue };
+            let p = &mut self.projects[at];
+            let running = &mut p.teams.on[weave];
+            let Some(again) = running.work.go_again(&id, pane.map(|p| (p, new)), now_ms()) else {
+                continue;
+            };
+            let (item, step, child, words) = match again {
+                GoesAgain::Lost(tell_lead) => {
+                    tell_all(&p.root, running, vec![tell_lead]);
+                    continue;
+                }
+                GoesAgain::Sent { item, step, child, words } => (item, step, child, words),
+            };
+            if !native {
+                let pane = pane.unwrap_or(GONE);
+                running.heard.push((pane, std::time::Instant::now()));
+                running.closed_idle.retain(|(a, ..)| *a != id);
+                let mut send = typed_into(pane, &running.name, "");
+                send.id = step;
+                (send.what, send.payload) = (format!("weave {}: {who}", running.name), words);
+                // Kept before it goes, as any send.
+                keep(&p.root, running);
+                self.send_waiting(at, send);
                 continue;
             }
-            let Some(payload) = step.typed.clone() else { continue };
-            // Another send: what comes late for the failed one is not its.
-            let Some(id) = new_id() else { continue };
-            step.tried.push((std::mem::replace(&mut step.id, id), step.child.take()));
-            (step.state, step.retried) = (StepState::Sending, true);
-            step.sent_at = Some(now_ms());
-            if step.pane == NATIVE {
-                (step.known, step.missed) = (false, 0);
-                step.told.clear();
-                spawns.push((item, step.id.clone(), step.who(), payload));
-                continue;
-            }
-            let mut send = typed_into(step.pane, &running.name, "");
-            send.id = step.id.clone();
-            (send.what, send.payload) =
-                (format!("weave {}: {}", running.name, step.who()), payload);
-            running.heard.push((step.pane, std::time::Instant::now()));
-            again.push(send);
-        }
-        let p = &mut self.projects[at];
-        let running = &mut p.teams.on[weave];
-        for (item, id, agent, payload) in spawns {
-            let file = step_file(&p.root, &running.name, &id);
-            write_whole(&file, String::from_utf8_lossy(&payload).to_string());
-            let line = spawn_line(&id, &file);
-            let said = format!("step {id} to {agent} goes again: spawn it with: {line}");
+            let file = step_file(&p.root, &running.name, &step);
+            write_whole(&file, String::from_utf8_lossy(&words).to_string());
+            let line = spawn_line(&step, &file);
+            let said = match child {
+                Some(child) => format!(
+                    "step {step} to {who} goes again. Its subagent {child} has the work so far: \
+                     send it this line, so that it goes on from there: {line} If your app cannot, \
+                     spawn {who} with the same line"
+                ),
+                None => format!("step {step} to {who} goes again: spawn it with: {line}"),
+            };
             tell(&p.root, running, serde_json::Value::Null, item, said);
         }
-        keep(&p.root, running);
-        for send in again {
-            self.send_waiting(at, send);
-        }
+        keep(&self.projects[at].root, &self.projects[at].teams.on[weave]);
         self.start_queued(at, weave);
+    }
+
+    /// The pane of the session that worked on this step, running: as it is,
+    /// or taken up again where it ended.
+    fn step_session(&mut self, at: usize, weave: usize, step: &str) -> Option<u32> {
+        let p = &self.projects[at];
+        let running = &p.teams.on[weave];
+        let s = running.work.items.iter().flat_map(|i| &i.steps).find(|s| s.id == step)?;
+        if let Some(seat) = p.seat(s.pane) {
+            return if seat.running { Some(s.pane) } else { self.resume_agent(at, s.pane) };
+        }
+        let (_, harness, session) = running.closed_idle.iter().find(|(id, ..)| id == step)?;
+        let a = running.work.folder.step_taker(&s.agent)?.clone();
+        if a.execution.harness != *harness {
+            return None;
+        }
+        let (session, folder) = (session.clone(), work_folder(&p.root, &a));
+        self.start_member(at, &a, Some(session), &folder)
     }
 
     /// The person's Resume on a held team.
@@ -4843,8 +4867,8 @@ fn restored(root: &Path, name: &str) -> Restored {
                         true => Some("the team stopped before its report".into()),
                         false => text(&st["cause"]),
                     },
-                    typed: None,
-                    retried: true,
+                    typed: text(&st["words"]).map(String::into_bytes),
+                    retried: st["retried"] == true,
                     sent_at: st["sent_at"].as_i64(),
                     reported_at: st["reported_at"].as_i64(),
                     answers: st["answers"]
@@ -4951,10 +4975,25 @@ fn state_text(name: &str, running: Option<&Running>) -> String {
     if let Some(r) = running {
         let unread = r.work.mail.iter().filter(|m| unread(m)).map(mail_value);
         state["unread"] = unread.collect::<Vec<_>>().into();
+        keep_words(&mut state, r);
     }
     let mut text = serde_json::to_string_pretty(&state).unwrap_or_default();
     text.push('\n');
     text
+}
+
+/// The words of each step that may go again, beside it: only its own record
+/// needs them.
+fn keep_words(state: &mut serde_json::Value, r: &Running) {
+    for s in r.work.items.iter().flat_map(|i| i.steps.iter().map(move |s| (i, s))) {
+        let (item, s) = s;
+        let Some(words) = s.typed.as_ref().filter(|_| s.unsettled()) else { continue };
+        let steps = state["items"][&item.id]["steps"].as_array_mut().into_iter().flatten();
+        for step in steps.filter(|v| v["id"] == s.id.as_str()) {
+            step["words"] = String::from_utf8_lossy(words).into_owned().into();
+            step["retried"] = s.retried.into();
+        }
+    }
 }
 
 fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
@@ -6753,6 +6792,41 @@ done
         assert_eq!(steps.filter(|i| i["title"] == "Deploy it.").count(), 1, "{on}");
     }
 
+    /// A step that failed before Weft stopped goes again in the session that
+    /// worked on it, told to go on from there; one whose session is not known
+    /// stays failed, and starts nothing.
+    #[test]
+    fn a_failed_step_goes_again_in_its_own_session_after_a_restart() {
+        let step = |id: &str, session: serde_json::Value| {
+            serde_json::json!({"id": id, "agent": "helper", "pane": 4, "state": "failed",
+                "title": "Count.", "cause": "overloaded", "words": format!("Count {id}."),
+                "retried": false, "session": session, "tried": [], "failed_at": [2]})
+        };
+        let known = serde_json::json!({"harness": "claude-code", "session": "s-old"});
+        let state = serde_json::json!({"weave": "demo", "running": true, "trial": false,
+            "held": true, "lead": {"pane": 0, "since": 1, "received": true}, "staged": [],
+            "triggers": [], "queued": [],
+            "cards": [{"id": "demo/c-1", "kind": "failed", "item": "one", "at": 2, "why": "x"}],
+            "items": {"one": {"from": null, "state": "working", "at": 1,
+                              "steps": [step("known", known)]},
+                      "two": {"from": null, "state": "working", "at": 1,
+                              "steps": [step("lost", json_null())]}}});
+        let mut d = taken_up(&state, |_| {});
+        until("taken up, held", || d.state()["lead"]["pane"].is_null());
+        d.call(act("weave.resume", &"demo".into(), None)).unwrap();
+        let now = d.state();
+        let sent = &now["items"]["one"]["steps"][0];
+        assert_eq!((&sent["state"], &sent["tried"][0][0]), (&"sending".into(), &"known".into()));
+        assert_ne!(sent["id"], "known", "another send");
+        let pane = sent["pane"].as_u64().unwrap() as u32;
+        let typed = d.typed(pane, "Count known.");
+        assert!(typed.contains("Go on with it from where it stopped."), "{typed}");
+        let sid = read_when(&d.dir.path().join(format!("sid-{pane}")), |t| t.ends_with('\n'));
+        assert_eq!(sid.trim(), "s-old", "its own session");
+        let lost = &now["items"]["two"]["steps"][0];
+        assert_eq!((&lost["state"], &lost["pane"]), (&"failed".into(), &json_null()), "{lost}");
+    }
+
     /// Weft stopping while the team runs loses nothing that waits: a wake
     /// that fired and was not yet read by the lead, a step that waits for the
     /// person's Send, a wake still to come and a coach's round they asked for
@@ -7572,6 +7646,7 @@ done
         });
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(d.typed(helper, "First.").matches("First.").count(), 2, "{typed}");
+        assert!(typed.contains("Go on with it from where it stopped."), "{typed}");
         assert!(d.state()["cards"].as_array().unwrap().iter().all(|c| c["kind"] != "failed"));
     }
 
