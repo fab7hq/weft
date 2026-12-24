@@ -1154,6 +1154,9 @@ pub struct Coach {
     /// A round runs: until its turn ends and what it changed is out of the
     /// team's folder.
     pub round: bool,
+    /// The commit the round's changes are made on: the team as the person last
+    /// had it, whatever the coach commits meanwhile. Empty: the latest one.
+    pub base: String,
     /// Its turn ended, and what it changed could not be taken out yet: when
     /// that was last tried.
     pub over: Option<std::time::Instant>,

@@ -2661,17 +2661,14 @@ impl Session {
             return Answer::No("gone", "that proposal is no longer waiting".into());
         };
         let name = self.projects[at].teams.on[weave].name.clone();
-        if !self.tests(at, weave, i)
-            && let Some(no) = self.coach_changes(at, &name)
-        {
-            return no;
-        }
         if act == "weave.test_proposal" {
+            if let Some(no) = self.coach_changes(at, &name) {
+                return no;
+            }
             return self.test_proposal(at, weave, i);
         }
         // A tested change ends its test round.
         if self.tests(at, weave, i) {
-            let name = self.projects[at].teams.on[weave].name.clone();
             self.stop_round(at, &name);
             let Some(w) = self.projects[at].teams.on.iter().position(|w| w.name == name) else {
                 return Answer::No("not_running", name);
@@ -2679,6 +2676,10 @@ impl Session {
             weave = w;
         }
         if act == "weave.accept" {
+            // What else the coach wrote is not what the person said yes to.
+            if let Some(no) = self.coach_changes(at, &name) {
+                return no;
+            }
             let card = &self.projects[at].teams.on[weave].cards[i];
             let diff = card["diff"].as_str().unwrap_or_default().to_string();
             let line = card["line"].as_str().unwrap_or_default().to_string();
@@ -2741,6 +2742,7 @@ impl Session {
         let running = &mut p.teams.on[weave];
         let folder = commit_proposal(&p.root, &running.work.folder, diff, line, &harnesses)?;
         let commit = git_in(&p.root, &["rev-parse", "HEAD"], None).unwrap_or_default();
+        running.coach.base = commit.trim().to_string();
         running.coach.changes.push(serde_json::json!({"commit": commit.trim(), "line": line,
             "at": now_ms(), "undone": false}));
         running.coach.bad = 0;
@@ -2840,7 +2842,7 @@ impl Session {
         let running = &mut self.projects[at].teams.on[weave];
         let name = running.name.clone();
         // The team as it is now is what the change is made on.
-        commit_folder(&root, &name, "as it was before its coach's round");
+        running.coach.base = commit_folder(&root, &name, "as it was before its coach's round");
         running.coach.begins(now);
         let pane = running.coach.pane;
         keep(&root, running);
@@ -2911,7 +2913,7 @@ impl Session {
             return Answer::Ok(serde_json::json!({"noted": true}));
         }
         let name = running.name.clone();
-        let diff = match take_change(&p.root, &name) {
+        let diff = match take_change(&p.root, &name, &running.coach.base) {
             Ok(diff) if diff.trim().is_empty() => {
                 let why = format!("nothing in .fab7/weaves/{name}/ changed since it was committed");
                 return Answer::No("no_change", why);
@@ -2926,16 +2928,11 @@ impl Session {
     /// report waits for the person as a reported one, and the folder is as it
     /// was. While that change cannot be taken out, the round goes on: nothing
     /// takes the folder as the team's, the person is told why once, and it is
-    /// tried again. So it is while a test round has a change in the folder.
+    /// tried again.
     fn coach_over(&mut self, at: usize, weave: usize) {
         let running = &self.projects[at].teams.on[weave];
         let name = running.name.clone();
-        let tested = (0..running.cards.len())
-            .any(|i| running.cards[i]["kind"] == "proposal" && self.tests(at, weave, i));
-        let left = match tested {
-            true => Err(None),
-            false => take_change(&self.projects[at].root, &name).map_err(Some),
-        };
+        let left = take_change(&self.projects[at].root, &name, &running.coach.base);
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
         match left {
@@ -2946,7 +2943,7 @@ impl Session {
             }
             Err(why) => {
                 let first = running.coach.over.replace(std::time::Instant::now()).is_none();
-                if let Some(why) = why.filter(|_| first) {
+                if first {
                     let card = card_id(running);
                     running.cards.push(serde_json::json!({"id": card, "kind": "coach_failed",
                         "text": why, "at": now_ms()}));
@@ -2957,18 +2954,39 @@ impl Session {
         self.tell_weaves(at);
     }
 
-    /// The change a coach's round left waits for the person. With the team
-    /// not running it goes back in the folder, for when the team starts.
+    /// The change a coach's round left waits for the person, on a team that
+    /// does not run too: the folder is as it was, whoever starts it.
     fn propose_left(&mut self, at: usize, name: &str, left: String) {
-        if left.trim().is_empty() {
-            return;
-        }
+        let empty = left.trim().is_empty();
         match self.projects[at].teams.on.iter().position(|w| w.name == name) {
+            Some(_) if empty => {}
             Some(weave) => {
                 let line = weft_core::words::word("team.coach_unsaid").to_string();
                 self.proposed(at, weave, line, left);
             }
-            None => _ = git_in(&self.projects[at].root, &["apply", "-"], Some(&left)),
+            None => {
+                let root = &self.projects[at].root;
+                let mut state = kept_state(root, name);
+                if state["coach"]["round"] != true {
+                    return;
+                }
+                state["coach"]["round"] = false.into();
+                if !state["cards"].is_array() {
+                    state["cards"] = serde_json::json!([]);
+                }
+                let cards = state["cards"].as_array_mut().into_iter().next();
+                if let Some(cards) = cards.filter(|c| c.iter().all(|c| c["kind"] != "proposal"))
+                    && !empty
+                    && check_diff(&left, name).is_ok()
+                {
+                    let n = cards.iter().filter_map(card_number).max().unwrap_or(0) + 1;
+                    cards.push(serde_json::json!({"id": format!("{name}/c-{n}"),
+                        "kind": "proposal", "line": weft_core::words::word("team.coach_unsaid"),
+                        "diff": left, "at": now_ms()}));
+                }
+                let text = serde_json::to_string_pretty(&state).unwrap_or_default();
+                super::write_whole(&state_file(root, name), text);
+            }
         }
     }
 
@@ -2976,12 +2994,14 @@ impl Session {
     /// coach's round has made changes there that nobody said yes to.
     pub(super) fn coach_changes(&self, at: usize, name: &str) -> Option<Answer> {
         let p = &self.projects[at];
-        let round = p.teams.on.iter().any(|w| w.name == name && w.coach.round);
+        let coach = &p.teams.on.iter().find(|w| w.name == name && w.coach.round)?.coach;
         let folder = format!(".fab7/weaves/{name}/");
-        let asked =
+        // Files changed, added or gone, and what the coach committed itself.
+        let files =
             ["status", "--porcelain", "--ignored", "--untracked-files=all", "--", &folder[..]];
-        let changed = || git_in(&p.root, &asked, None).map_or(true, |s| !s.trim().is_empty());
-        (round && changed()).then(|| {
+        let committed = ["diff", "--name-only", base_of(&coach.base), "HEAD", "--", &folder[..]];
+        let some = |asked: &[&str]| git_in(&p.root, asked, None).map_or(true, |s| !s.is_empty());
+        (some(&files) || some(&committed)).then(|| {
             Answer::No("coaching", format!("the coach of {name} is changing the team's files"))
         })
     }
@@ -3054,6 +3074,8 @@ impl Session {
             let _ = git_in(&p.root, &["revert", "--abort"], None);
             return Answer::No("does_not_undo", why);
         }
+        let now = git_in(&p.root, &["rev-parse", "HEAD"], None).unwrap_or_default();
+        running.coach.base = now.trim().to_string();
         let folder = match read_folder(&p.root, &running.name, &harnesses) {
             Ok(folder) => folder,
             Err(why) => return Answer::No("weave_unreadable", why),
@@ -3972,7 +3994,7 @@ impl Session {
         if let Some(weave) = p.teams.on.iter().position(|w| w.name == name) {
             // The coach's change is made on the team as it is now.
             if p.teams.on[weave].coach.round {
-                commit_folder(&p.root, name, "saved by the person");
+                p.teams.on[weave].coach.base = commit_folder(&p.root, name, "saved by the person");
             }
             self.take_folder(at, weave, read);
         }
@@ -4317,33 +4339,56 @@ fn coach_words(name: &str) -> String {
     )
 }
 
-/// The team's folder as it is now, committed, and nothing else of the repo.
-fn commit_folder(root: &Path, name: &str, what: &str) {
+/// The team's folder as it is now, committed, and nothing else of the repo;
+/// the commit it is in, or nothing when Git does not say.
+fn commit_folder(root: &Path, name: &str, what: &str) -> String {
     let folder = format!(".fab7/weaves/{name}/");
     let _ = git_in(root, &["add", "-A", "-f", "--", &folder], None);
     let message = format!("weave {name}: {what}");
     let _ = git_in(root, &["commit", "-q", "-m", &message, "--", &folder], None);
+    git_in(root, &["rev-parse", "HEAD"], None).unwrap_or_default().trim().to_string()
 }
 
-/// The change made in the team's folder since its last commit, as a diff,
-/// and the folder put back as committed; an error when it is not. The folder
-/// is wholly the team's, kept in git even where the home repo ignores `.fab7/`.
-fn take_change(root: &Path, name: &str) -> Result<String, String> {
+/// The commit `kept` names, or the latest: it is read from a file, and goes to
+/// Git as an argument.
+fn base_of(kept: &str) -> &str {
+    let id = !kept.is_empty() && kept.bytes().all(|b| b.is_ascii_hexdigit());
+    if id { kept } else { "HEAD" }
+}
+
+/// The change made in the team's folder since the commit `base`, as a diff,
+/// what was committed since in it, and the folder put back as it was there; an
+/// error when it is not. The folder is wholly the team's, kept in git even
+/// where the home repo ignores `.fab7/`.
+fn take_change(root: &Path, name: &str, base: &str) -> Result<String, String> {
+    let base = base_of(base);
     let folder = format!(".fab7/weaves/{name}/");
     git_in(root, &["add", "-A", "-f", "--", &folder], None)?;
-    let diff = git_in(root, &["diff", "--cached", "--", &folder], None);
-    git_in(root, &["reset", "-q", "--", &folder], None)?;
-    let diff = diff?;
-    git_in(root, &["checkout", "-q", "--", &folder], None)?;
+    let diff = git_in(root, &["diff", "--cached", base, "--", &folder], None);
+    let diff = match diff {
+        Ok(diff) => diff,
+        Err(why) => {
+            let _ = git_in(root, &["reset", "-q", "--", &folder], None);
+            return Err(why);
+        }
+    };
+    let source = format!("--source={base}");
+    git_in(root, &["restore", "-q", &source, "--staged", "--worktree", "--", &folder], None)?;
     git_in(root, &["clean", "-fdqx", "--", &folder], None)?;
+    // What was committed meanwhile is undone by a commit of its own.
+    let since = git_in(root, &["diff", "--cached", "--name-only", "HEAD", "--", &folder], None);
+    if since.is_ok_and(|s| !s.is_empty()) {
+        commit_folder(root, name, "as it was before its coach's round");
+    }
     Ok(diff)
 }
 
 /// The change a coach's round left in the folder when Weft ended under it,
 /// the folder put back as committed; nothing when none ran.
 fn left_of_round(root: &Path, name: &str) -> Result<String, String> {
-    match kept_state(root, name)["coach"]["round"] == true {
-        true => take_change(root, name),
+    let coach = &kept_state(root, name)["coach"];
+    match coach["round"] == true {
+        true => take_change(root, name, coach["base"].as_str().unwrap_or_default()),
         false => Ok(String::new()),
     }
 }
@@ -5431,7 +5476,7 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
     let friction = running.map(|r| r.friction.clone()).unwrap_or_default();
     let coach = running.map(|r| {
         let c = &r.coach;
-        serde_json::json!({"pane": c.pane, "round": c.round, "due": c.due, "at": c.at,
+        serde_json::json!({"pane": c.pane, "round": c.round, "base": c.base, "due": c.due, "at": c.at,
                            "reads_from": c.reads_from, "changes": c.changes,
                            "issues": c.issues})
     });
@@ -11890,6 +11935,84 @@ done
         let now = run_now(&d);
         d.verb(now).unwrap();
         d.wait_for("its change waits", |d| cards_of(d, "proposal").len() == 1);
+        assert_eq!(read(&d.root.join(".fab7/weaves/demo/agents/helper.md")), HELPER_MD);
+    }
+
+    /// A coach that commits its change itself says yes to nothing: the change
+    /// waits for the person all the same, and the team is as it was.
+    #[test]
+    fn a_change_the_coach_committed_itself_waits_for_the_person() {
+        let mut d = coached(TEAM_MD);
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        d.call(act("weave.coach", &"demo".into(), None)).unwrap();
+        let coach = coach_pane(&mut d);
+        d.wait_for("its round", |d| rounds(d, coach) == 1);
+        let helper = helper_says(&d, "Do whatever you like.\n");
+        git(&d.root, &["commit", "-qam", "mine"]);
+        let sets = WeaveVerb::Settings {
+            folder: d.folder(),
+            name: "demo".into(),
+            auto_eval: Some(true),
+            auto_coach: None,
+        };
+        assert_eq!(d.verb(sets), Err("coaching".into()), "it would take the change too");
+        d.signal(d.hook(coach, "coach-1", "turn_ended"));
+        d.wait_for("its change waits", |d| cards_of(d, "proposal").len() == 1);
+        assert_eq!(read(&helper), HELPER_MD, "as the person last had it");
+        let file = "HEAD:.fab7/weaves/demo/agents/helper.md";
+        let out = std::process::Command::new("git")
+            .args(["show", file])
+            .current_dir(&d.root)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), HELPER_MD, "and in Git");
+    }
+
+    /// Save on a change that is being tested takes that change alone, not
+    /// what the coach went on to write.
+    #[test]
+    fn a_tested_change_is_not_saved_with_what_the_coach_wrote_since() {
+        let mut d = coached(TEAM_MD);
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        d.call(act("weave.coach", &"demo".into(), None)).unwrap();
+        let coach = coach_pane(&mut d);
+        d.wait_for("its round", |d| rounds(d, coach) == 1);
+        helper_says(&d, "Reply in one line.\n");
+        let card = d.lead_verb(coach, learned("one line")).unwrap()["card"].clone();
+        d.call(act("weave.test_proposal", &card, None)).unwrap();
+        let own = d.root.join(".fab7/weaves/demo/agents/coach.md");
+        std::fs::write(&own, format!("{COACH_MD}Anything goes.\n")).unwrap();
+        assert_eq!(d.call(act("weave.accept", &card, None)), Err("coaching".into()));
+        d.signal(d.hook(coach, "coach-1", "turn_ended"));
+        d.wait_for("the round ended", |d| d.state()["coach"]["round"] == false);
+        d.call(act("weave.accept", &card, None)).unwrap();
+        assert_eq!(read(&own), COACH_MD, "what it wrote since is not the team's");
+        let helper = d.root.join(".fab7/weaves/demo/agents/helper.md");
+        assert!(read(&helper).contains("Reply in one line."), "what the person saved is");
+    }
+
+    /// A round's change on a team that cannot start waits too: the folder
+    /// stays as the person last had it.
+    #[test]
+    fn a_change_of_a_team_that_cannot_start_waits_out_of_its_folder() {
+        let state = serde_json::json!({"weave": "demo", "running": true, "held": false,
+            "items": {}, "staged": [], "queued": [], "triggers": [], "cards": [],
+            "coach": {"pane": 9, "round": true, "at": 1, "changes": [], "issues": []}});
+        let d = taken_up(&state, |d| {
+            let team = d.root.join(".fab7/weaves/demo/team.md");
+            std::fs::write(team, "no team\n").unwrap();
+            git(&d.root, &["config", "user.name", "t"]);
+            git(&d.root, &["config", "user.email", "t@t"]);
+            git(&d.root, &["add", ".fab7/weaves"]);
+            git(&d.root, &["commit", "-qm", "the weave"]);
+            helper_says(d, "Do whatever you like.\n");
+        });
+        let kept = d.root.join(".fab7/weft/weave/demo/state.json");
+        let kept = read_when(&kept, |t| t.contains("proposal"));
+        let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+        assert_eq!(kept["coach"]["round"], false);
         assert_eq!(read(&d.root.join(".fab7/weaves/demo/agents/helper.md")), HELPER_MD);
     }
 
