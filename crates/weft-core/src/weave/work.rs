@@ -21,7 +21,47 @@ pub struct Work {
     pub queued: Vec<Staged>,
     /// Agent panes that exited a second time and were not restarted.
     pub exited: Vec<u32>,
+    /// Native steps taken back before a subagent started them, newest
+    /// last: a late spawn, start or report of one brings it back. Not kept
+    /// on disk.
+    pub taken_back: Vec<TakenBack>,
+    /// The native agents the lead spawned in its turn going on.
+    pub spawned: Vec<String>,
 }
+
+/// What is to be told: to the lead a line on this item, or with no lead to
+/// the person as `card`, which is null for what only a lead decides.
+pub struct Tell {
+    pub card: Value,
+    pub item: String,
+    pub said: String,
+}
+
+impl Tell {
+    fn lead(item: &str, said: String) -> Self {
+        Tell { card: Value::Null, item: item.into(), said }
+    }
+}
+
+/// What becomes of the first waiting step that can go.
+pub enum Next {
+    Send(Staged),
+    /// It waits for the person.
+    Stage(Staged),
+    /// Its item was at its limit.
+    Refused,
+}
+
+/// What a subagent that just started works on.
+pub enum Started {
+    /// Its item and its place.
+    Step(usize, usize),
+    /// One taken back, by its place there.
+    TakenBack(usize),
+}
+
+/// An item's step: its item, its id and who it is for.
+pub type Named = (String, String, String);
 
 /// A lead's step the gate stopped for the person's Send.
 #[derive(Clone)]
@@ -552,6 +592,221 @@ impl Work {
             found.cancelled.push(said);
         }
     }
+
+    /// The first waiting step that can go, taken from the queue: it waits for
+    /// no earlier step, its agent is free, and fewer than
+    /// `limits.agents_at_once` work. The gate holds again, as its item may
+    /// have reached its limit meanwhile. None when nothing can go now.
+    pub fn next(&mut self, trial: bool) -> Option<(Next, Vec<Tell>)> {
+        if self.working() >= self.folder.team.limits.agents_at_once as usize {
+            return None;
+        }
+        let free = self.queued.iter().position(|q| {
+            let item = self.items.iter().find(|i| Some(&i.id) == q.item.as_ref());
+            !matches!(self.after_steps(item, &q.agent), super::Wait::Held(_))
+                && !self.busy(q.item.as_ref(), &q.who())
+                && !self.native_at_work(&q.agent)
+        })?;
+        let next = self.queued.remove(free);
+        let who = next.who();
+        let a = self.folder.step_taker(&next.agent);
+        let item = self.items.iter().find(|i| Some(&i.id) == next.item.as_ref());
+        let steps = item.map(|i| self.steps_of(i));
+        let gate = a.map(|a| super::gate(&self.folder.team, a, steps, 0));
+        let lost = item.map(|i| self.lost_before(i, &next.agent)).unwrap_or_default();
+        Some(match (gate, item) {
+            (Some(super::Gate::Refused(_)), Some(i)) => {
+                let said =
+                    format!("your queued step for {who} was not sent: {}", self.over_limit(i));
+                let id = i.id.clone();
+                self.cancel(Some(&id), &who, NotAsked::OverLimit);
+                (Next::Refused, vec![Tell::lead(&id, said)])
+            }
+            // In a test round, the person said yes to the round with Test.
+            _ if trial => (Next::Send(next), Vec::new()),
+            (_, Some(i)) if !lost.is_empty() => {
+                let lost = lost.join(" and ");
+                let said = format!(
+                    "your step for {who} waits for the person: {lost} ended with no report. \
+                     Ask {lost} again on the item, and {who} waits for that instead"
+                );
+                (Next::Stage(Staged { why: Waits::Lost, ..next }), vec![Tell::lead(&i.id, said)])
+            }
+            (Some(super::Gate::Staged(why)), _) => {
+                (Next::Stage(Staged { why, ..next }), Vec::new())
+            }
+            _ => (Next::Send(next), Vec::new()),
+        })
+    }
+
+    /// Whether the step `id` arrived as it was sent, as far as anything
+    /// proves. None when no step here waits for that.
+    pub fn received(&mut self, id: &str, verdict: &Result<bool, String>) -> Option<Vec<Tell>> {
+        let item = self.items.iter_mut().find(|i| i.steps.iter().any(|s| s.id == id))?;
+        let step = item.steps.iter_mut().find(|s| s.id == id)?;
+        if !step.state.unarrived() {
+            return None;
+        }
+        let why = match verdict {
+            Ok(true) => {
+                (step.state, item.state) = (StepState::Delivered, ItemState::Working);
+                return Some(Vec::new());
+            }
+            Ok(false) => {
+                step.state = StepState::NotTheAsk;
+                None
+            }
+            Err(why) => {
+                (step.state, step.cause) = (StepState::Unproven, Some(why.clone()));
+                Some(why)
+            }
+        };
+        let who = match step.pane {
+            NATIVE => format!("native agent {}", step.who()),
+            pane => format!("the agent in pane {pane}"),
+        };
+        let pane = (step.pane != NATIVE).then_some(step.pane);
+        let card = json!({"kind": step.state, "step": id, "pane": pane});
+        let said = match why {
+            None => format!("{who} received other words than step {id}"),
+            Some(why) => unproven_said(&who, id, why),
+        };
+        Some(vec![Tell { card, item: String::new(), said }])
+    }
+
+    /// The step's turn ended on an error: what the hold it puts on its team
+    /// says of it.
+    pub fn fail(&mut self, (item, step): (usize, usize), said: Option<&str>, now: i64) -> String {
+        let s = &mut self.items[item].steps[step];
+        let cause =
+            said.filter(|c| !c.trim().is_empty()).unwrap_or("its app ended the turn on an error");
+        (s.state, s.cause) = (StepState::Failed, Some(cause.to_string()));
+        s.failed_at.push(now);
+        format!("{}'s step failed: {cause}", s.who())
+    }
+
+    /// The step will not report: `why` it is stopped.
+    pub fn stop_step(&mut self, (item, step): (usize, usize), why: &str) -> Vec<Tell> {
+        let id = self.items[item].id.clone();
+        let s = &mut self.items[item].steps[step];
+        (s.state, s.cause) = (StepState::Stopped, Some(why.to_string()));
+        vec![Tell::lead(&id, format!("step {} to {} is stopped: {why}", s.id, s.who()))]
+    }
+
+    /// Take back the native step `ask` while it `may` be: the lost step it
+    /// took the place of is lost again. A spawn on its way may still start it.
+    pub fn withdraw(&mut self, ask: &str, may: fn(&Step) -> bool) -> bool {
+        let found = self.items.iter().enumerate().find_map(|(i, item)| {
+            Some((i, item.steps.iter().position(|s| s.id == ask && may(s))?))
+        });
+        let Some((i, s)) = found else { return false };
+        let step = self.items[i].steps.remove(s);
+        let item = self.items[i].id.clone();
+        let whole = self.items[i].steps.is_empty().then(|| self.items.remove(i));
+        let who = step.who();
+        let on = self.items.iter_mut().find(|i| i.id == item);
+        let before = on.and_then(|i| i.steps.iter_mut().rev().find(|s| s.who() == who));
+        match before.filter(|s| s.replaced) {
+            Some(lost) => lost.replaced = false,
+            None => self.cancel(Some(&item), &who, NotAsked::Cancelled),
+        }
+        self.taken_back.push(TakenBack { item, whole, step });
+        true
+    }
+
+    /// The `k`th step taken back came after all: where it stands now.
+    pub fn bring_back(&mut self, k: usize) -> Option<((usize, usize), Vec<Tell>)> {
+        let TakenBack { item, whole, mut step } = self.taken_back.remove(k);
+        // Its item may have gone with a later step of it.
+        let whole = whole.or_else(|| {
+            self.taken_back.iter_mut().filter(|t| t.item == item).find_map(|t| t.whole.take())
+        });
+        step.missed = 0;
+        // Its number may be another copy's by now.
+        let on = self.items.iter().find(|x| x.id == item);
+        if step.worker.is_some() && self.workers(on, &step.agent).contains(&step.worker) {
+            step.worker = self.new_worker(on, &step.agent);
+        }
+        let (ask, agent) = (step.id.clone(), step.who());
+        let i = match whole {
+            Some(mut whole) => {
+                whole.steps.push(step);
+                self.items.push(whole);
+                self.items.len() - 1
+            }
+            None => {
+                let i = self.items.iter().position(|x| x.id == item)?;
+                self.items[i].replace(&agent);
+                self.items[i].steps.push(step);
+                i
+            }
+        };
+        let said =
+            format!("step {ask} to {agent} was taken back, but its subagent came: it is back");
+        Some(((i, self.items[i].steps.len() - 1), vec![Tell::lead(&item, said)]))
+    }
+
+    /// The open native step a subagent of `agent` that just started is: one
+    /// its spawn named first, else one still free, else one taken back.
+    pub fn started(&self, agent: Option<&str>) -> Option<Started> {
+        let free =
+            |s: &Step| s.native_open() && s.child.is_none() && agent.is_none_or(|a| s.agent == a);
+        let steps = || {
+            let all = self.items.iter().enumerate();
+            all.flat_map(|(i, it)| it.steps.iter().enumerate().map(move |(s, step)| (i, s, step)))
+        };
+        let named = steps().find(|(_, _, s)| free(s) && s.state == StepState::Delivered);
+        if let Some((i, s, _)) = named.or_else(|| steps().find(|(_, _, s)| free(s))) {
+            return Some(Started::Step(i, s));
+        }
+        let agent = agent.filter(|a| !self.native_at_work(a))?;
+        self.taken_back.iter().rposition(|t| t.step.agent == agent).map(Started::TakenBack)
+    }
+
+    /// The lead's turn ended. A native step it knew of and did not spawn is
+    /// named to it once, then is late: those to remind it of, and those late.
+    pub fn lead_turn_ended(&mut self) -> (Vec<Named>, Vec<Named>) {
+        let spawned = std::mem::take(&mut self.spawned);
+        let (mut remind, mut late) = (Vec::new(), Vec::new());
+        for item in &mut self.items {
+            for s in item.steps.iter_mut().filter(|s| s.unstarted()) {
+                if spawned.contains(&s.agent) {
+                    s.missed = 0;
+                } else if !s.known {
+                    s.known = true;
+                } else {
+                    s.missed += 1;
+                    let at = (item.id.clone(), s.id.clone(), s.who());
+                    if s.missed == 1 { remind.push(at) } else { late.push(at) }
+                }
+            }
+        }
+        (remind, late)
+    }
+
+    /// The lead's session ended, and its subagents with it: no native step
+    /// reports, and none taken back comes. With the ids of those taken back.
+    pub fn end_natives(&mut self, why: &str) -> (Vec<Tell>, Vec<String>) {
+        let mut tells = Vec::new();
+        for item in &mut self.items {
+            for s in item.steps.iter_mut().filter(|s| s.native_open()) {
+                (s.state, s.cause, s.asks) = (StepState::Stopped, Some(why.to_string()), false);
+                let said = format!("step {} to {} is stopped: {why}", s.id, s.who());
+                tells.push(Tell::lead(&item.id, said));
+            }
+        }
+        self.spawned.clear();
+        (tells, self.taken_back.drain(..).map(|gone| gone.step.id).collect())
+    }
+}
+
+/// What the lead is told of a step Weft could not prove its agent received,
+/// with why, so "not received" can be told from "received, not proven".
+pub fn unproven_said(who: &str, ask: &str, why: &str) -> String {
+    format!(
+        "Weft could not prove {who} received step {ask} ({why}). Its report, when it comes, \
+         proves it did."
+    )
 }
 
 /// What stands between a run and its end.
@@ -664,6 +919,8 @@ mod tests {
             staged: Vec::new(),
             queued: Vec::new(),
             exited: Vec::new(),
+            taken_back: Vec::new(),
+            spawned: Vec::new(),
         }
     }
 
@@ -720,5 +977,149 @@ mod tests {
         assert_eq!(work.steps_of(&work.items[0]), 2);
         assert!(work.over_limit(&work.items[0]).contains("has had 2 steps"));
         assert!(work.over_limit(&work.items[0]).contains("limits.steps_per_item: 4"));
+    }
+
+    /// Both steps of an item are taken back, and it with the second: the first
+    /// comes after all, then the second, and both are on it again.
+    #[test]
+    fn a_step_taken_back_before_its_item_went_comes_back_with_it() {
+        let mut work = team();
+        for id in ["a", "b"] {
+            let step = step(if id == "a" { "analyst" } else { "writer" }, None, StepState::Sending);
+            work.items[0].steps.push(Step { id: id.into(), pane: NATIVE, ..step });
+        }
+        assert!(work.withdraw("a", Step::unstarted) && work.withdraw("b", Step::unstarted));
+        assert!(work.items.is_empty());
+        for agent in ["analyst", "writer"] {
+            let Some(Started::TakenBack(k)) = work.started(Some(agent)) else { panic!("{agent}") };
+            assert!(work.bring_back(k).is_some(), "{agent}");
+        }
+        let ids: Vec<_> = work.items[0].steps.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!((work.items.len(), ids), (1, vec!["a", "b"]));
+    }
+
+    /// Any order of what can happen to a team's steps: each step asked is in
+    /// one place at any time, and is sent once.
+    #[test]
+    fn no_order_of_events_loses_a_step_or_sends_it_twice() {
+        for seed in 1..=2_000u64 {
+            let mut rng = seed;
+            let mut any = |n: usize| {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                (rng % n.max(1) as u64) as usize
+            };
+            let mut work = team();
+            work.folder.team.limits.steps_per_item = 12;
+            work.folder.team.limits.agents_at_once = 3;
+            let (mut asked, mut sent, mut refused) = (Vec::new(), Vec::new(), Vec::new());
+            let mut gone = 0;
+            let mut log = Vec::new();
+            for n in 0..60 {
+                let act = any(10);
+                log.push(act);
+                let open: Vec<(usize, usize)> = work
+                    .items
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, it)| (0..it.steps.len()).map(move |s| (i, s)))
+                    .filter(|&(i, s)| !work.items[i].steps[s].ended())
+                    .collect();
+                let one = (!open.is_empty()).then(|| open[any(open.len())]);
+                match act {
+                    0..=2 => {
+                        let agent = ["analyst", "writer"][any(2)];
+                        let item = work.items.first().map(|i| i.id.clone());
+                        let on = work.items.first();
+                        let worker = work.new_worker(on, agent);
+                        let step = Staged::new(agent, item, format!("t{n}"), None, 0);
+                        work.queued.push(Staged { id: format!("t{n}"), worker, ..step });
+                        asked.push(format!("t{n}"));
+                    }
+                    // What can go goes, to a pane or as a native step.
+                    3..=5 => {
+                        work.hold_staged();
+                        match work.next(false) {
+                            Some((Next::Send(q), _)) => {
+                                sent.push(q.id.clone());
+                                let who = q.who();
+                                let step = Step {
+                                    id: q.id.clone(),
+                                    agent: q.agent.clone(),
+                                    worker: q.worker,
+                                    pane: if any(2) == 0 { NATIVE } else { n },
+                                    state: StepState::Sending,
+                                    ..Default::default()
+                                };
+                                let on =
+                                    work.items.iter().position(|i| Some(&i.id) == q.item.as_ref());
+                                let i = on.unwrap_or_else(|| {
+                                    work.items.push(Item { id: q.id, ..Default::default() });
+                                    work.items.len() - 1
+                                });
+                                work.items[i].replace(&who);
+                                work.items[i].steps.push(step);
+                            }
+                            Some((Next::Stage(q), _)) => work.staged.push(q),
+                            Some((Next::Refused, tells)) => refused.push(tells.len()),
+                            None => {}
+                        }
+                    }
+                    6 => {
+                        let Some((i, s)) = one else { continue };
+                        let id = work.items[i].steps[s].id.clone();
+                        let verdict = [Ok(true), Ok(false), Err("why".to_string())][any(3)].clone();
+                        work.received(&id, &verdict);
+                        assert!(work.received(&id, &Ok(true)).is_none() || verdict.is_err());
+                    }
+                    7 => {
+                        let Some((i, s)) = one else { continue };
+                        let step = &mut work.items[i].steps[s];
+                        (step.state, step.reported_at) = (step.state.on_report(), Some(0));
+                    }
+                    8 => {
+                        let Some(at) = one else { continue };
+                        match any(3) {
+                            0 => _ = work.fail(at, None, 0),
+                            1 => _ = work.stop_step(at, "why"),
+                            _ => gone += work.end_natives("why").1.len(),
+                        }
+                    }
+                    _ => {
+                        if let Some((i, s)) = one {
+                            let id = work.items[i].steps[s].id.clone();
+                            work.withdraw(&id, Step::unstarted);
+                        }
+                        match work.started(Some("analyst")) {
+                            Some(Started::Step(i, s)) => {
+                                work.items[i].steps[s].child = Some(format!("c{n}"));
+                            }
+                            Some(Started::TakenBack(k)) if any(2) == 0 => {
+                                work.bring_back(k);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let kept = work.items.iter().flat_map(|i| &i.steps);
+                let whole = work.taken_back.iter().map(|t| &t.step);
+                let waits = work.queued.iter().chain(&work.staged).map(|q| &q.id);
+                let mut all: Vec<_> = kept.chain(whole).map(|s| &s.id).chain(waits).collect();
+                let places = all.len();
+                all.sort();
+                all.dedup();
+                assert_eq!(all.len(), places, "one is in two places: {seed} {log:?}");
+                let mut once = sent.clone();
+                once.sort();
+                once.dedup();
+                assert_eq!(once.len(), sent.len(), "one was sent twice: {seed} {log:?}");
+            }
+            let here = work.items.iter().map(|i| i.steps.len()).sum::<usize>()
+                + work.taken_back.len()
+                + work.queued.len()
+                + work.staged.len();
+            assert_eq!(here + refused.len() + gone, asked.len(), "one is lost: {seed} {log:?}");
+        }
     }
 }
