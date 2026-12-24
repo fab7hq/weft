@@ -35,6 +35,7 @@ mod prepare;
 mod remote;
 mod sends;
 mod sign_in;
+mod signals;
 mod weave;
 mod weave_make;
 mod weave_setup;
@@ -111,62 +112,17 @@ struct Project {
     root: PathBuf,
     /// When this daemon opened it, as receipts count time.
     opened: i64,
-    /// Its agents, each numbered as its pane.
-    agents: Vec<headless::Agent>,
-    /// The id the next agent started here is given.
-    next_pane: u32,
+    roster: agents::Roster,
     /// The record, followed here rather than in every client. One reader, and
     /// clients are told what it says.
     ledger: crate::ledger::Ledger,
-    /// Each session's first prompt, as RingFrame titles it: what names an
-    /// agent no Ask has titled.
-    first_prompts: agents::Firsts,
     waiting: Vec<Waiting>,
-    /// Which harness takes which act here, and what each harness answers
-    /// about itself. Both are the machine's, so both are asked here.
-    routing: weft_core::routing::Routing,
-    /// Whether clients tell the person when an agent needs them.
-    notify: bool,
-    /// Whether agents started here get their harness's turbo flags.
-    turbo: bool,
-    readiness: HashMap<String, weft_core::readiness::Readiness>,
-    /// The judges of each Eval opened here.
-    benches: Vec<judges::Bench>,
-    /// The units whose Eval RingFrame is opening now: a second Eval of one
-    /// is refused until the first has opened or failed.
-    opening: std::collections::HashSet<String>,
-    /// The sessions judges ran here, which are no agent of the person's:
-    /// `.fab7/weft/judges.json`.
-    judged: std::collections::HashSet<String>,
+    known: config::Known,
+    evals: eval::Evals,
     /// The sessions its teams ran, which are no agent of the person's either:
     /// `.fab7/weft/weave/sessions.json`.
     teamed: std::collections::HashSet<String>,
-    /// The Evals the last Weft was judging here, with each role's harness:
-    /// seated again when a window opens the project.
-    unseated: Vec<(String, judges::Hosts)>,
-    /// The harnesses Weft has a file for, read when the project opened, and
-    /// the files it could not read.
-    harnesses: weft_core::harness::Harnesses,
-    unread: Vec<String>,
-    /// Each agent's state, from its hooks' receipts; the session index built
-    /// from them; and what clients were last told of both.
-    turns: crate::turns::Turns,
-    index: agents::Index,
-    told: agents::Told,
-    /// When ended sessions were last archived here.
-    archived: Option<std::time::Instant>,
-    /// Harness processes a receipt named and that have since gone: one
-    /// gone with its start time never comes back, so it is not asked again.
-    gone: std::collections::HashSet<(u32, String)>,
-    /// What this project still needs before RingFrame is set up in it, if it
-    /// is not; when that was last asked, and whether it is being asked now.
-    setup: Option<weft_core::workspace::Needs>,
-    /// Why an Ask could not finish here, as RingFrame last said, if it could not.
-    gap: Option<String>,
-    asked: std::time::Instant,
-    asking: bool,
-    /// The person's pick of it is being made ready.
-    preparing: bool,
+    setup: prepare::Setup,
     /// Closed: no window had it open and none of its agents was running when
     /// the last one left. Its place in the list stays, so every other
     /// project keeps its number; the next window to open its path gets a new
@@ -177,8 +133,6 @@ struct Project {
     reopened: Option<i64>,
     /// Its teams that ran when an earlier daemon ended are yet to run again.
     resume: bool,
-    /// The lines the last Eval looked at offered for its own files.
-    skip_offered: Vec<weft_core::skip::Fix>,
     /// The weaves whose lead runs here.
     weaves: Vec<weave::Running>,
     /// What clients are shown of every weave here, running or not.
@@ -189,7 +143,7 @@ struct Project {
 
 impl Project {
     fn runs_agents(&self) -> bool {
-        self.agents.iter().any(|a| a.running())
+        self.roster.agents.iter().any(|a| a.running())
     }
 
     /// An agent runs, or a team is on: its triggers fire with no pane open.
@@ -478,17 +432,7 @@ pub struct Session {
     socket: PathBuf,
     /// Weft's own session receipts, beside `config`.
     receipts: PathBuf,
-    /// The prompts RingFrame keeps, one queue per project.
-    forwarders: crate::forward::Forwarders,
-    /// The file lines already forwarded as a prompt, by harness and session.
-    forwarded: std::collections::HashSet<String>,
-    /// The harnesses whose own stream is open.
-    streams: std::collections::HashSet<String>,
-    /// The sessions, by harness, whose turn an open stream has spoken of: a
-    /// hook no longer moves it.
-    streamed: std::collections::HashSet<(String, String)>,
-    /// The project each session not started here was first heard in.
-    homes: std::collections::HashMap<(String, String), PathBuf>,
+    heard: signals::Heard,
     clients: Clients,
     tx: Sender<Wake>,
     next_pending: u64,
@@ -518,9 +462,7 @@ pub struct Session {
     update: Option<Newer>,
     /// What each agent app last said it offers to run on.
     models: models::Kept,
-    /// The app's own login that runs, and how many have run.
-    sign_in: Option<sign_in::SignIn>,
-    sign_ins: u64,
+    sign_ins: sign_in::SignIns,
     _held: Option<crate::versions::Held>,
     /// What takes a while, told as it goes: made here, kept on the board.
     jobs: jobs::Jobs,
@@ -852,11 +794,7 @@ impl Session {
             projects: Vec::new(),
             socket: socket.to_path_buf(),
             receipts,
-            forwarders: crate::forward::Forwarders::default(),
-            forwarded: Default::default(),
-            streams: Default::default(),
-            streamed: Default::default(),
-            homes: Default::default(),
+            heard: Default::default(),
             clients: Clients::default(),
             tx,
             next_pending: 1,
@@ -870,8 +808,7 @@ impl Session {
             dismissed: None,
             update: None,
             models: models::Kept::read(config),
-            sign_in: None,
-            sign_ins: 0,
+            sign_ins: Default::default(),
             _held: crate::versions::hold_own(),
             jobs,
             board: jobs::Board::default(),
@@ -992,7 +929,7 @@ impl Session {
                     };
                     for at in projects {
                         if let Some(p) = self.projects.get_mut(at).filter(|_| !fixture) {
-                            p.readiness.insert(harness.clone(), state);
+                            p.known.readiness.insert(harness.clone(), state);
                         }
                         self.tell_readiness(at);
                     }
@@ -1009,17 +946,19 @@ impl Session {
                 Wake::HarnessFiles => {
                     let (harnesses, unread) = self.harness_files_read();
                     for p in &mut self.projects {
-                        (p.harnesses, p.unread) = (harnesses.clone(), unread.clone());
+                        (p.known.harnesses, p.known.unread) = (harnesses.clone(), unread.clone());
                     }
                 }
                 Wake::Program { harness, program } => {
                     for p in &mut self.projects {
-                        p.harnesses = std::mem::take(&mut p.harnesses)
+                        p.known.harnesses = std::mem::take(&mut p.known.harnesses)
                             .with_programs(|n| (n == harness).then(|| program.clone()));
                     }
                 }
                 Wake::Workspace { project, setup, gap } => self.set_up(project, setup, gap),
-                Wake::SkipOffered { project, lines } => self.projects[project].skip_offered = lines,
+                Wake::SkipOffered { project, lines } => {
+                    self.projects[project].evals.skip_offered = lines
+                }
                 Wake::Answer { client, call_id, answer } => self.answer((client, call_id), answer),
                 Wake::ConfigChecked { client, call_id, key, value } => {
                     let answer = self.change_config(&key, value.as_ref());
@@ -1047,10 +986,10 @@ impl Session {
                 Wake::Signal(sent) => self.signal(*sent),
                 Wake::Heard { harness, heard } => self.heard(harness, heard),
                 Wake::Unheard { harness } => {
-                    self.streams.remove(&harness);
-                    self.streamed.retain(|(h, _)| *h != harness);
+                    self.heard.streams.remove(&harness);
+                    self.heard.streamed.retain(|(h, _)| *h != harness);
                     for p in &mut self.projects {
-                        p.index.stale = true;
+                        p.roster.index.stale = true;
                     }
                 }
                 Wake::FirstPrompts { project, reader, titles } => {
@@ -1058,7 +997,7 @@ impl Session {
                 }
                 Wake::Pruned(removed) => {
                     for p in &mut self.projects {
-                        p.turns.forget(&removed);
+                        p.roster.turns.forget(&removed);
                     }
                 }
             }
@@ -1241,7 +1180,7 @@ impl Session {
         let tx = self.tx.clone();
         let config_path = self.config.clone();
         let harnesses = match to {
-            Viewer::Project(at) => self.projects[at].harnesses.clone(),
+            Viewer::Project(at) => self.projects[at].known.harnesses.clone(),
             Viewer::Client(_) => self.harness_files(),
         };
         let given = self.harnesses.clone();
@@ -1418,7 +1357,7 @@ impl Session {
     fn look_at(&mut self, at: usize, name: &str) {
         use weft_core::readiness::Readiness;
         let (tx, name) = (self.tx.clone(), name.to_string());
-        let found = self.projects[at].harnesses.find(&name).cloned();
+        let found = self.projects[at].known.harnesses.find(&name).cloned();
         let out = self.outside.clone();
         std::thread::spawn(move || {
             let out = out.as_ref();
@@ -1445,7 +1384,7 @@ impl Session {
     }
 
     fn tell_readiness(&mut self, at: usize) {
-        let states = readiness_json(&self.projects[at].readiness);
+        let states = readiness_json(&self.projects[at].known.readiness);
         self.clients.broadcast(at, &Out::Readiness { states });
     }
 
@@ -1484,7 +1423,7 @@ impl Session {
     /// person fixes it, and the project is set up as soon as they all hold.
     fn recheck(&mut self, at: usize) {
         let p = &mut self.projects[at];
-        if p.setup.is_none() || p.asking || p.asked.elapsed() < RECHECK_EVERY {
+        if p.setup.needs.is_none() || p.setup.asking || p.setup.asked.elapsed() < RECHECK_EVERY {
             return;
         }
         self.ask_set_up(at);
@@ -1499,7 +1438,7 @@ impl Session {
 
     fn ask_set_up(&mut self, at: usize) {
         let p = &mut self.projects[at];
-        p.asking = true;
+        p.setup.asking = true;
         let (tx, root) = (self.tx.clone(), p.root.clone());
         std::thread::spawn(move || {
             let (setup, gap) = set_up_and_gap(&root, None);
@@ -1512,7 +1451,7 @@ impl Session {
     /// at a time.
     fn prepare(&mut self, at: usize) {
         let p = &mut self.projects[at];
-        if std::mem::replace(&mut p.preparing, true) {
+        if std::mem::replace(&mut p.setup.preparing, true) {
             return;
         }
         let (tx, root, jobs) = (self.tx.clone(), p.root.clone(), self.jobs.clone());
@@ -1531,11 +1470,12 @@ impl Session {
         gap: Option<String>,
     ) {
         let Some(p) = self.projects.get_mut(at) else { return };
-        (p.asking, p.asked, p.preparing) = (false, std::time::Instant::now(), false);
-        if p.setup == setup && p.gap == gap {
+        (p.setup.asking, p.setup.asked, p.setup.preparing) =
+            (false, std::time::Instant::now(), false);
+        if p.setup.needs == setup && p.setup.gap == gap {
             return;
         }
-        (p.setup, p.gap) = (setup, gap.clone());
+        (p.setup.needs, p.setup.gap) = (setup, gap.clone());
         self.clients.broadcast(at, &Out::Workspace { setup, gap });
     }
 
@@ -1733,50 +1673,33 @@ impl Session {
                 let judged = judges::sessions(&root);
                 let teamed = weave::team_sessions(&root);
                 let unseated = judges::benched(&root);
+                // Harnesses a test hands over are its fixture of a machine
+                // set up for RingFrame; the files' harnesses are asked.
+                let ready = |h: &weft_core::harness::Harness| {
+                    (h.name.clone(), weft_core::readiness::Readiness::Ready)
+                };
+                let given = self.harnesses.as_ref().filter(|_| self.assume_ready);
+                let readiness = given.map(|h| h.iter().map(ready).collect()).unwrap_or_default();
                 self.projects.push(Project {
                     opened: crate::turns::now_millis(),
-                    routing: config.routing(),
-                    notify: config.notify(),
-                    turbo: config.turbo(),
-                    root,
-                    agents: Vec::new(),
-                    next_pane: 0,
-                    ledger,
-                    first_prompts: Default::default(),
-                    waiting: Vec::new(),
-                    // Harnesses a test hands over are its fixture of a machine
-                    // set up for RingFrame; the files' harnesses are asked.
-                    readiness: match self.harnesses.as_ref().filter(|_| self.assume_ready) {
-                        Some(h) => h
-                            .iter()
-                            .map(|h| (h.name.clone(), weft_core::readiness::Readiness::Ready))
-                            .collect(),
-                        None => HashMap::new(),
+                    known: config::Known {
+                        routing: config.routing(),
+                        notify: config.notify(),
+                        turbo: config.turbo(),
+                        readiness,
+                        harnesses,
+                        unread,
                     },
-                    benches: Vec::new(),
-                    opening: Default::default(),
-                    judged,
+                    root,
+                    roster: agents::Roster::new(turns),
+                    ledger,
+                    waiting: Vec::new(),
+                    evals: eval::Evals { judged, unseated, ..Default::default() },
                     teamed,
-                    unseated,
-                    turns,
-                    harnesses,
-                    unread,
-                    index: Default::default(),
-                    told: Default::default(),
-                    archived: None,
-                    gone: Default::default(),
-                    // Set up for RingFrame on the way in, when it can be,
-                    // off the run loop: the person is not asked, and the tree
-                    // says what is missing.
-                    setup: None,
-                    gap: None,
-                    asked: std::time::Instant::now(),
-                    asking: false,
-                    preparing: false,
+                    setup: Default::default(),
                     closed: false,
                     reopened: None,
                     resume: true,
-                    skip_offered: Vec::new(),
                     weaves: Vec::new(),
                     weave_shown: Default::default(),
                     making: Vec::new(),
@@ -1795,16 +1718,18 @@ impl Session {
         self.projects[at].ledger.refresh();
         let Out::Units { units, records, work } = self.board_of(at) else { unreachable!() };
         let weaves = self.weave_views(at);
-        let told = &self.projects[at].told;
+        let told = &self.projects[at].roster.told;
         let (sessions, earlier) = (&told.shown, told.earlier);
         // Everything comes back in the answer — the board, the agents,
         // and each terminal's screen with its history — rather than as
         // events sent before it. A client that waits for its answer
         // cannot miss what it asked for, and events from here on carry
         // only what changes: output numbered after the screen's.
-        let sessions_now: Vec<_> = self.projects[at].agents.iter().map(|a| a.state()).collect();
+        let sessions_now: Vec<_> =
+            self.projects[at].roster.agents.iter().map(|a| a.state()).collect();
         let project = &self.projects[at];
         let screens: Vec<_> = project
+            .roster
             .agents
             .iter()
             .filter_map(|a| Some((a.pane, a.terminal()?)))
@@ -1845,21 +1770,21 @@ impl Session {
                     )
                 })
                 .collect::<Vec<_>>(),
-            "readiness": readiness_json(&self.projects[at].readiness),
-            "routing": routing_json(&self.projects[at].routing),
+            "readiness": readiness_json(&self.projects[at].known.readiness),
+            "routing": routing_json(&self.projects[at].known.routing),
             "agents": {"sessions": sessions, "earlier": earlier, "zone": crate::turns::zone()},
-            "notify": self.projects[at].notify,
-            "turbo": self.projects[at].turbo,
+            "notify": self.projects[at].known.notify,
+            "turbo": self.projects[at].known.turbo,
             "start_at_login": self.start_at_login(),
             "reopened": self.projects[at].reopened,
             "update": self.update.as_ref().map(|u| &u.version),
-            "harnesses": &self.projects[at].harnesses,
+            "harnesses": &self.projects[at].known.harnesses,
             // Harness files that would not read, to be said once.
-            "unread": &self.projects[at].unread,
+            "unread": &self.projects[at].known.unread,
             // Why this workspace could not finish an Ask, if it could not.
-            "gap": self.projects[at].gap,
+            "gap": self.projects[at].setup.gap,
             // What it still needs before RingFrame is set up in it.
-            "setup": self.projects[at].setup,
+            "setup": self.projects[at].setup.needs,
             // What takes a while here and on the machine, as `progress` says.
             "jobs": self.board.of(at, std::time::Instant::now()),
             // Every weave here, running or not, as `weave.state` says each.
@@ -1922,8 +1847,8 @@ impl Session {
                 // An act routed to a harness with no pane yet still needs its
                 // readiness, or it reads as "could not ask" rather than as a
                 // missing pane.
-                for harness in self.projects[at].routing.harnesses() {
-                    if !self.projects[at].readiness.contains_key(&harness) {
+                for harness in self.projects[at].known.routing.harnesses() {
+                    if !self.projects[at].known.readiness.contains_key(&harness) {
                         self.look_at(at, &harness);
                     }
                 }
@@ -1935,7 +1860,7 @@ impl Session {
                 // RingFrame is asked, off the run loop, whether it is set up
                 // here and whether an Ask could finish here; the window is
                 // answered with the rest once it has said.
-                self.projects[at].asking = true;
+                self.projects[at].setup.asking = true;
                 let (tx, root) = (self.tx.clone(), self.projects[at].root.clone());
                 std::thread::spawn(move || {
                     let (setup, gap) = set_up_and_gap(&root, None);
@@ -2069,10 +1994,12 @@ impl Session {
                 // offered once it says it is set up.
                 let unasked: Vec<String> = {
                     let p = &self.projects[at];
-                    p.harnesses
+                    p.known
+                        .harnesses
                         .iter()
                         .filter(|h| {
-                            self.outside.on_path(&h.program) && !p.readiness.contains_key(&h.name)
+                            self.outside.on_path(&h.program)
+                                && !p.known.readiness.contains_key(&h.name)
                         })
                         .map(|h| h.name.clone())
                         .collect()
@@ -2081,7 +2008,7 @@ impl Session {
                     self.look_at(at, &name);
                 }
                 let p = &self.projects[at];
-                let found = starts(self.outside.as_ref(), &p.harnesses, &p.readiness);
+                let found = starts(self.outside.as_ref(), &p.known.harnesses, &p.known.readiness);
                 return Ok(Answer::Ok(serde_json::json!({"starts": found})));
             }
             Call::Turbo { on } => {

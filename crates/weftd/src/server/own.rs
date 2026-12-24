@@ -105,7 +105,7 @@ impl Session {
         if p.judges(pane) {
             return None;
         }
-        let (harness, session, folder) = p.agents.iter().find(|a| a.pane == pane)?.who();
+        let (harness, session, folder) = p.roster.agents.iter().find(|a| a.pane == pane)?.who();
         Some(Who { harness, session, folder })
     }
 
@@ -297,7 +297,7 @@ impl Session {
         let of = |h: &weft_core::harness::Harness| {
             Some((h.name.clone(), (h.conversation.clone()?, h.config_home())))
         };
-        Transcripts(self.projects[at].harnesses.iter().filter_map(of).collect())
+        Transcripts(self.projects[at].known.harnesses.iter().filter_map(of).collect())
     }
 
     /// `read review`: what an Eval of the session in this pane, or of `unit`,
@@ -349,7 +349,7 @@ impl Session {
     /// at did not offer is refused, and nothing is written.
     pub(super) fn add_skip_line(&self, at: usize, fix: &weft_core::skip::Fix) -> Answer {
         let p = &self.projects[at];
-        if !p.skip_offered.contains(fix) {
+        if !p.evals.skip_offered.contains(fix) {
             let said = format!("Weft did not propose {} in {}", fix.line, fix.file);
             return Answer::No("not_proposed", said);
         }

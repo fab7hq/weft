@@ -3,6 +3,43 @@
 
 use super::*;
 
+/// The agents of a project, what is known of each, and what clients were told
+/// of them.
+pub(super) struct Roster {
+    /// Each numbered as its pane.
+    pub agents: Vec<super::headless::Agent>,
+    /// The id the next agent started here is given.
+    pub next_pane: u32,
+    /// Each session's first prompt, as RingFrame titles it: what names an
+    /// agent no Ask has titled.
+    pub first_prompts: Firsts,
+    /// Each agent's state, from its hooks' receipts; the session index built
+    /// from them; and what clients were last told of both.
+    pub turns: crate::turns::Turns,
+    pub index: Index,
+    pub told: Told,
+    /// When ended sessions were last archived here.
+    pub archived: Option<std::time::Instant>,
+    /// Harness processes a receipt named and that have since gone: one
+    /// gone with its start time never comes back, so it is not asked again.
+    pub gone: std::collections::HashSet<(u32, String)>,
+}
+
+impl Roster {
+    pub fn new(turns: crate::turns::Turns) -> Self {
+        Roster {
+            agents: Vec::new(),
+            next_pane: 0,
+            first_prompts: Default::default(),
+            turns,
+            index: Default::default(),
+            told: Default::default(),
+            archived: None,
+            gone: Default::default(),
+        }
+    }
+}
+
 /// A project's session index as last built, and what it was built from.
 #[derive(Default)]
 pub(super) struct Index {
@@ -162,15 +199,16 @@ impl Session {
     pub(super) fn read_first_prompts(&mut self, at: usize) {
         const EVERY: std::time::Duration = std::time::Duration::from_secs(5);
         let p = &mut self.projects[at];
-        if p.first_prompts.asked.is_some_and(|asked| asked.elapsed() < EVERY) {
+        if p.roster.first_prompts.asked.is_some_and(|asked| asked.elapsed() < EVERY) {
             return;
         }
-        let Some(mut reader) = p.first_prompts.reader.take() else { return };
-        p.first_prompts.asked = Some(std::time::Instant::now());
+        let Some(mut reader) = p.roster.first_prompts.reader.take() else { return };
+        p.roster.first_prompts.asked = Some(std::time::Instant::now());
         let record = p.ledger.record();
         let reviewed = record.evals.iter().filter_map(|e| e.of.as_ref()?.unit.split_once(':'));
         let reviewed = reviewed.flat_map(|(_, id)| self.own.sessions_of(id).cloned());
         let listed: Vec<(String, String)> = p
+            .roster
             .index
             .rows
             .iter()
@@ -180,7 +218,7 @@ impl Session {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
-        let (tx, root, harnesses) = (self.tx.clone(), p.root.clone(), p.harnesses.clone());
+        let (tx, root, harnesses) = (self.tx.clone(), p.root.clone(), p.known.harnesses.clone());
         std::thread::spawn(move || {
             let titles = reader.of(&root, &harnesses, &listed);
             let _ = tx.send(Wake::FirstPrompts { project: at, reader, titles });
@@ -196,7 +234,7 @@ impl Session {
         titles: std::collections::BTreeMap<String, String>,
     ) {
         let Some(p) = self.projects.get_mut(at).filter(|p| !p.closed) else { return };
-        let firsts = &mut p.first_prompts;
+        let firsts = &mut p.roster.first_prompts;
         firsts.reader = Some(reader);
         if firsts.titles != titles {
             firsts.titles = titles;
@@ -217,59 +255,60 @@ impl Session {
     fn index_now(&mut self, at: usize) {
         self.note_team_sessions(at);
         let p = &mut self.projects[at];
-        for proc in &p.index.live {
+        for proc in &p.roster.index.live {
             let key = (proc.pid, proc.start.clone());
-            if !p.gone.contains(&key) && !crate::process::alive(proc) {
-                p.gone.insert(key);
+            if !p.roster.gone.contains(&key) && !crate::process::alive(proc) {
+                p.roster.gone.insert(key);
             }
         }
         let from = |p: &Project| Built {
-            turns: p.turns.moves(),
-            gone: p.gone.len(),
-            judged: p.judged.len(),
+            turns: p.roster.turns.moves(),
+            gone: p.roster.gone.len(),
+            judged: p.evals.judged.len(),
             teamed: (p.teamed.len(), super::weave::team_panes(p)),
             ledger: p.ledger.moves(),
-            firsts: p.first_prompts.moves,
+            firsts: p.roster.first_prompts.moves,
             agents: p.held().collect(),
         };
         let now = from(p);
-        if !p.index.stale && p.index.built.as_ref() == Some(&now) {
+        if !p.roster.index.stale && p.roster.index.built.as_ref() == Some(&now) {
             return;
         }
-        let mut heard = p.turns.heard();
+        let mut heard = p.roster.turns.heard();
         let mut live = Vec::new();
         for h in &mut heard {
             let Some(proc) = h.process.as_ref() else { continue };
             // A process gone with its start time never comes back.
             let key = (proc.pid, proc.start.clone());
-            if p.gone.contains(&key) {
+            if p.roster.gone.contains(&key) {
                 continue;
             }
             if !crate::process::alive(proc) {
-                p.gone.insert(key);
+                p.roster.gone.insert(key);
                 continue;
             }
             live.push(proc.clone());
             // A harness's shared server holds every session, so it is no
             // session's process, however old the receipt that names it.
-            let server = p.harnesses.find(&h.session.harness).map(|f| f.server_args.as_slice());
+            let server =
+                p.known.harnesses.find(&h.session.harness).map(|f| f.server_args.as_slice());
             if crate::process::is_server(proc, server.unwrap_or(&[])) {
                 h.process = None;
             }
         }
-        let streamed = &self.streamed;
+        let streamed = &self.heard.streamed;
         let p = &mut self.projects[at];
         // A judge's session is no agent of the person's.
         let theirs: Vec<_> = heard
             .into_iter()
-            .filter(|h| !p.judged.contains(&h.session.id))
+            .filter(|h| !p.evals.judged.contains(&h.session.id))
             .map(|h| {
                 let key = (h.session.harness.clone(), h.session.id.clone());
                 weft_core::sessions::Heard { streamed: streamed.contains(&key), ..h }
             })
             .collect();
         let agents: Vec<_> = p.held().filter(|(_, judge)| !judge).map(|(map, _)| map).collect();
-        let gone = &p.gone;
+        let gone = &p.roster.gone;
         let alive =
             |proc: &weft_core::sessions::Process| !gone.contains(&(proc.pid, proc.start.clone()));
         let mut rows = weft_core::sessions::index(&theirs, &agents, &p.ledger.units(), &alive);
@@ -277,9 +316,9 @@ impl Session {
         // once no running team holds its pane.
         let held = super::weave::team_panes(p);
         rows.retain(|r| !p.teamed.contains(&r.id) || r.pane.is_some_and(|n| held.contains(&n)));
-        weft_core::sessions::first_prompt_titles(&mut rows, &p.first_prompts.titles);
+        weft_core::sessions::first_prompt_titles(&mut rows, &p.roster.first_prompts.titles);
         let built = Some(from(p));
-        let index = &mut p.index;
+        let index = &mut p.roster.index;
         if rows != index.rows {
             index.rows = rows;
             index.version += 1;
@@ -295,16 +334,16 @@ impl Session {
         self.index_now(at);
         let zone = crate::turns::zone();
         let p = &mut self.projects[at];
-        let told = &mut p.told;
-        let (version, first, was_earlier) = (p.index.version, !told.told, told.earlier);
+        let told = &mut p.roster.told;
+        let (version, first, was_earlier) = (p.roster.index.version, !told.told, told.earlier);
         let (mut changed, mut gone) = (Vec::new(), Vec::new());
         if first || told.version != version {
-            let shown = carried(&p.index.rows);
+            let shown = carried(&p.roster.index.rows);
             let was: HashMap<String, &Row> = told.shown.iter().map(|r| (r.key(), r)).collect();
             changed = shown.iter().filter(|r| was.get(&r.key()) != Some(r)).cloned().collect();
             let keys: std::collections::HashSet<String> = shown.iter().map(Row::key).collect();
             gone = told.shown.iter().map(Row::key).filter(|k| !keys.contains(k)).collect();
-            told.earlier = p.index.rows.len() - shown.len();
+            told.earlier = p.roster.index.rows.len() - shown.len();
             (told.shown, told.version) = (shown, version);
         }
         let still = changed.is_empty() && gone.is_empty() && told.earlier == was_earlier;
@@ -327,9 +366,10 @@ impl Session {
     ) -> Answer {
         let p = &self.projects[at];
         let shown: std::collections::HashSet<String> =
-            p.told.shown.iter().map(|r| r.key()).collect();
+            p.roster.told.shown.iter().map(|r| r.key()).collect();
         let q = q.map(str::trim).filter(|q| !q.is_empty());
         let found: Vec<&weft_core::sessions::Row> = p
+            .roster
             .index
             .rows
             .iter()
@@ -354,11 +394,11 @@ impl Session {
     pub(super) fn archive_when_due(&mut self, at: usize) {
         const EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
         let p = &mut self.projects[at];
-        if p.closed || p.archived.is_some_and(|a| a.elapsed() < EVERY) {
+        if p.closed || p.roster.archived.is_some_and(|a| a.elapsed() < EVERY) {
             return;
         }
-        p.archived = Some(std::time::Instant::now());
-        let keep = crate::routing::read_at(&self.config, &p.harnesses).keep_days();
+        p.roster.archived = Some(std::time::Instant::now());
+        let keep = crate::routing::read_at(&self.config, &p.known.harnesses).keep_days();
         let archive = self.config.with_file_name("archive").join("sessions");
         self.archive(at, keep, &archive, crate::turns::now_millis());
     }
@@ -384,10 +424,10 @@ impl Session {
             }
         }
         let before = now - keep as i64 * DAY_MILLIS;
-        let dir = p.turns.dir().to_path_buf();
+        let dir = p.roster.turns.dir().to_path_buf();
         let Some(key) = dir.file_name() else { return };
         let mut moved = Vec::new();
-        for r in &p.index.rows {
+        for r in &p.roster.index.rows {
             let old = r.state != weft_core::sessions::State::Running && r.last < before;
             if !old || !weft_core::sessions::is_id(&r.id) || working.contains(&r.id) {
                 continue;
@@ -403,12 +443,12 @@ impl Session {
         for harness in moved.iter().filter_map(|f| f.parent()) {
             let _ = std::fs::remove_dir(harness);
         }
-        p.turns.forget(&moved);
+        p.roster.turns.forget(&moved);
     }
 
     /// One agent's state, read now.
     pub(super) fn pane_state(&self, at: usize, pane: u32) -> Option<Turn> {
-        self.projects[at].agents.iter().find(|a| a.pane == pane)?.now()
+        self.projects[at].roster.agents.iter().find(|a| a.pane == pane)?.now()
     }
 
     /// One hook, as `weft signal` sent it. An event
@@ -425,15 +465,15 @@ impl Session {
         // Its harness's own stream gives this session's turn; a subagent's
         // own hook, in the same session, is its own turn's.
         if sent.child.is_none()
-            && self.streamed.contains(&(sent.harness.clone(), sent.session.clone()))
+            && self.heard.streamed.contains(&(sent.harness.clone(), sent.session.clone()))
         {
             sent.state = None;
         }
-        once(&mut self.forwarded, &mut sent);
+        once(&mut self.heard.forwarded, &mut sent);
         if let Some(pane) = sent.pane {
             let token = sent.token.as_deref().unwrap_or_default();
             let Some(at) = self.projects.iter().position(|p| {
-                !p.closed && !token.is_empty() && p.agents.iter().any(|a| a.is(pane, token))
+                !p.closed && !token.is_empty() && p.roster.agents.iter().any(|a| a.is(pane, token))
             }) else {
                 return;
             };
@@ -447,14 +487,14 @@ impl Session {
         // A session stays in the project it was first heard in: its app's
         // working folder moves with each command it runs.
         let key = (sent.harness.clone(), sent.session.clone());
-        let root = match self.homes.get(&key) {
+        let root = match self.heard.homes.get(&key) {
             Some(root) => root.clone(),
             None => {
                 let home = crate::receipts::home(&self.receipts, &sent.harness, &sent.session);
                 let Some(root) = home.or_else(|| project_of(sent.workspace.as_deref()?)) else {
                     return;
                 };
-                self.homes.insert(key, root.clone());
+                self.heard.homes.insert(key, root.clone());
                 root
             }
         };
@@ -478,10 +518,10 @@ impl Session {
         self.write_receipt(&root, &sent);
         // A shared server's open stream speaks of every session it holds,
         // this one too, even if its turn began before the stream opened.
-        if let Some(at) = at.filter(|_| sent.shared && self.streams.contains(&sent.harness))
-            && self.streamed.insert((sent.harness.clone(), sent.session.clone()))
+        if let Some(at) = at.filter(|_| sent.shared && self.heard.streams.contains(&sent.harness))
+            && self.heard.streamed.insert((sent.harness.clone(), sent.session.clone()))
         {
-            self.projects[at].index.stale = true;
+            self.projects[at].roster.index.stale = true;
         }
         if let Some(at) = at {
             self.tell_agents(at);
@@ -492,7 +532,7 @@ impl Session {
         {
             (sent.forward, sent.prompt) = (None, None);
         }
-        self.forwarders.send(&root, sent);
+        self.heard.forwarders.send(&root, sent);
     }
 }
 
@@ -506,8 +546,8 @@ impl Session {
             return;
         }
         let dir = crate::receipts::project_dir(&self.receipts, root);
-        for p in self.projects.iter_mut().filter(|p| !p.closed && p.turns.dir() == dir) {
-            p.turns.reread(&sent.harness, &sent.session);
+        for p in self.projects.iter_mut().filter(|p| !p.closed && p.roster.turns.dir() == dir) {
+            p.roster.turns.reread(&sent.harness, &sent.session);
         }
     }
 
@@ -517,16 +557,18 @@ impl Session {
     /// never on a timer.
     pub(super) fn listen(&mut self, at: usize, harness: &str) {
         use crate::harness::OnThisMachine;
-        if self.streams.contains(harness) {
+        if self.heard.streams.contains(harness) {
             return;
         }
-        let Some(h) = self.projects.get(at).and_then(|p| p.harnesses.find(harness)) else { return };
+        let Some(h) = self.projects.get(at).and_then(|p| p.known.harnesses.find(harness)) else {
+            return;
+        };
         let Some(listen) = h.listen.clone() else { return };
         let socket = h.config_home().join(&listen.socket);
         if !socket.exists() {
             return;
         }
-        self.streams.insert(harness.to_string());
+        self.heard.streams.insert(harness.to_string());
         let (tx, harness) = (self.tx.clone(), harness.to_string());
         std::thread::spawn(move || {
             eprintln!("weft: listening to {harness}'s stream at {}", socket.display());
@@ -557,8 +599,8 @@ impl Session {
         };
         let known = self.projects.iter().position(|p| !p.closed && file(&p.root).exists());
         let Some(at) = known else { return };
-        if self.streamed.insert((harness.clone(), session.clone())) {
-            self.projects[at].index.stale = true;
+        if self.heard.streamed.insert((harness.clone(), session.clone())) {
+            self.projects[at].roster.index.stale = true;
         }
         let root = self.projects[at].root.clone();
         let sent = weft_core::signal::Sent {
@@ -611,7 +653,7 @@ impl Session {
     /// An agent's harness, its session, and the files its conversation
     /// pointed at.
     fn talks(&mut self, at: usize, pane: u32) -> Option<Talks<'_>> {
-        let a = self.projects[at].agents.iter_mut().find(|a| a.pane == pane)?;
+        let a = self.projects[at].roster.agents.iter_mut().find(|a| a.pane == pane)?;
         Some((&a.harness, a.session.as_deref(), &mut a.files))
     }
 
@@ -648,7 +690,8 @@ impl Session {
         before: Option<String>,
         after: Option<String>,
     ) -> Answer {
-        let row = self.projects[at].index.rows.iter().find(|r| r.key() == key && !r.id.is_empty());
+        let row =
+            self.projects[at].roster.index.rows.iter().find(|r| r.key() == key && !r.id.is_empty());
         let found = row.map(|r| (r.harness.clone(), r.id.clone()));
         let Some((harness, id)) = found.or_else(|| self.team_step_session(at, key)) else {
             return Answer::No("no_session", "there is no such session here".into());
@@ -672,7 +715,7 @@ impl Session {
             return Answer::No("bad_request", "that cursor is not one weftd gave".into());
         };
         let p = &self.projects[at];
-        let h = p.harnesses.find(harness);
+        let h = p.known.harnesses.find(harness);
         let Some((h, mapping)) = h.and_then(|h| Some((h, h.conversation.as_ref()?))) else {
             return Answer::Ok(c::Answer::Unreadable.json());
         };

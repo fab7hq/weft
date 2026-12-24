@@ -28,7 +28,7 @@ impl Session {
     /// A harness's title as people read it, or its name when no harness file
     /// has it.
     pub(super) fn harness_title(&self, at: usize, name: &str) -> String {
-        self.projects[at].harnesses.find(name).map_or(name, |h| h.title.as_str()).to_string()
+        self.projects[at].known.harnesses.find(name).map_or(name, |h| h.title.as_str()).to_string()
     }
 
     /// Put a built prompt in front of everyone watching, and answer with its id.

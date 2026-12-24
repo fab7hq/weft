@@ -106,11 +106,11 @@ pub(super) struct Seat {
 impl Project {
     /// What holds a session here, and whether it reads an Eval.
     pub(super) fn held(&self) -> impl Iterator<Item = (Started, bool)> {
-        self.agents.iter().map(|a| (a.listed(), a.judge.is_some()))
+        self.roster.agents.iter().map(|a| (a.listed(), a.judge.is_some()))
     }
 
     pub(super) fn seat(&self, pane: u32) -> Option<Seat> {
-        let a = self.agents.iter().find(|a| a.pane == pane)?;
+        let a = self.roster.agents.iter().find(|a| a.pane == pane)?;
         let session = a.session.clone().filter(|_| a.begun);
         Some(Seat { harness: a.harness.clone(), session, running: a.here() })
     }
@@ -118,12 +118,12 @@ impl Project {
     /// Whether what runs in this pane reads an Eval: it is no agent of the
     /// person's, and what it does is no one's work.
     pub(super) fn judges(&self, pane: u32) -> bool {
-        self.agents.iter().any(|a| a.pane == pane && a.judge.is_some())
+        self.roster.agents.iter().any(|a| a.pane == pane && a.judge.is_some())
     }
 
     /// Whether this pane's token is this one.
     pub(super) fn vouches(&self, pane: u32, token: &str) -> bool {
-        !token.is_empty() && self.agents.iter().any(|a| a.is(pane, token))
+        !token.is_empty() && self.roster.agents.iter().any(|a| a.is(pane, token))
     }
 }
 
@@ -607,8 +607,11 @@ impl Session {
         for file in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
             let text = std::fs::read_to_string(&file).unwrap_or_default();
             let Ok(mut kept) = serde_json::from_str::<Kept>(&text) else { continue };
-            let here =
-                project.harnesses.find(&kept.harness).filter(|_| kept.project == project.root);
+            let here = project
+                .known
+                .harnesses
+                .find(&kept.harness)
+                .filter(|_| kept.project == project.root);
             let Some(harness) = here else { continue };
             // A team's next lead is told its mail again: only steps wait here.
             kept.messages.0.retain(|m| !m.team || steps.contains(&m.id));
@@ -616,15 +619,15 @@ impl Session {
                 let _ = std::fs::remove_file(&file);
                 continue;
             }
-            let pane = project.next_pane;
+            let pane = project.roster.next_pane;
             let agent = Agent::new(pane, harness, kept.folder, kept.session, &dir);
             let Some(mut agent) = agent else { continue };
             (agent.queue, agent.kept) = (kept.messages, file);
             agent.stops_taking();
-            project.next_pane += 1;
-            project.agents.push(agent);
+            project.roster.next_pane += 1;
+            project.roster.agents.push(agent);
         }
-        let panes: Vec<u32> = self.projects[at].agents.iter().map(|a| a.pane).collect();
+        let panes: Vec<u32> = self.projects[at].roster.agents.iter().map(|a| a.pane).collect();
         panes.into_iter().for_each(|pane| self.count_for_eval(at, pane));
     }
 
@@ -675,7 +678,8 @@ impl Session {
         let now = now_millis();
         let mut late = Vec::new();
         for (at, p) in self.projects.iter_mut().enumerate().filter(|(_, p)| !p.closed) {
-            for a in p.agents.iter_mut().filter(|a| a.signs_at_once && a.queue.overdue(now)) {
+            for a in p.roster.agents.iter_mut().filter(|a| a.signs_at_once && a.queue.overdue(now))
+            {
                 a.queue.unsigned(now);
                 late.push((at, a.pane));
             }
@@ -687,7 +691,7 @@ impl Session {
     }
 
     fn agent(&mut self, at: usize, pane: u32) -> Option<&mut Agent> {
-        self.projects.get_mut(at)?.agents.iter_mut().find(|a| a.pane == pane)
+        self.projects.get_mut(at)?.roster.agents.iter_mut().find(|a| a.pane == pane)
     }
 
     pub(super) fn tell_agent(&mut self, at: usize, pane: u32) {
@@ -751,7 +755,7 @@ impl Session {
     ) -> Result<u32, Answer> {
         let inboxes = Self::inboxes(&self.config);
         let project = &mut self.projects[at];
-        let Some(h) = project.harnesses.find(harness) else {
+        let Some(h) = project.known.harnesses.find(harness) else {
             return Err(Answer::No("unknown_harness", format!("no harness {harness} here")));
         };
         let h = h.clone();
@@ -760,12 +764,12 @@ impl Session {
                 return Err(no("no_session", "that is no session's id"));
             }
             let holds = |a: &&Agent| a.harness == harness && a.session.as_ref() == Some(id);
-            if let Some(pane) = project.agents.iter().find(holds).map(|a| a.pane) {
+            if let Some(pane) = project.roster.agents.iter().find(holds).map(|a| a.pane) {
                 self.resume(at, pane);
                 return Ok(pane);
             }
             // One writer per session: one another program runs is its own.
-            if project.index.runs(harness, id) {
+            if project.roster.index.runs(harness, id) {
                 return Err(Answer::No("running", format!("{id} is running in another program")));
             }
         }
@@ -773,7 +777,7 @@ impl Session {
             let why = format!("there is no folder {}", folder.display());
             return Err(Answer::No("no_folder", why));
         }
-        let agent = Agent::new(project.next_pane, &h, folder.into(), session, &inboxes);
+        let agent = Agent::new(project.roster.next_pane, &h, folder.into(), session, &inboxes);
         let Some(mut agent) = agent else {
             return Err(no("not_started", "the system gave no randomness for the agent's token"));
         };
@@ -784,8 +788,8 @@ impl Session {
             agent.starts_on(offers);
         }
         let pane = agent.pane;
-        project.next_pane += 1;
-        project.agents.push(agent);
+        project.roster.next_pane += 1;
+        project.roster.agents.push(agent);
         self.count_for_eval(at, pane);
         self.acted_in(at);
         self.go(at, pane);
@@ -813,7 +817,7 @@ impl Session {
         let mut out = Vec::new();
         for (at, p) in self.projects.iter().enumerate() {
             let runs = |a: &&Agent| matches!(a.runs, Runs::Headless { .. });
-            let agents = p.agents.iter().filter(|a| a.signed_out && a.harness == harness);
+            let agents = p.roster.agents.iter().filter(|a| a.signed_out && a.harness == harness);
             out.extend(agents.filter(runs).map(|a| (at, a.pane)));
         }
         for (at, pane) in out {
@@ -832,14 +836,14 @@ impl Session {
 
     /// Why an agent's process ended, in its own words.
     pub(super) fn last_error(&self, at: usize, pane: u32) -> String {
-        let a = self.projects[at].agents.iter().find(|a| a.pane == pane);
+        let a = self.projects[at].roster.agents.iter().find(|a| a.pane == pane);
         a.and_then(|a| a.error.clone()).unwrap_or_default()
     }
 
     /// Run it with no terminal, when its harness trusts the folder.
     fn go(&mut self, at: usize, pane: u32) {
         let Some((h, mut start, kept)) = self.starting(at, pane) else { return };
-        let (tx, turbo) = (self.tx.clone(), self.projects[at].turbo);
+        let (tx, turbo) = (self.tx.clone(), self.projects[at].known.turbo);
         let Some(a) = self.agent(at, pane) else { return };
         a.run += 1;
         (a.turn, a.turbo) = (Some(false), turbo);
@@ -889,7 +893,7 @@ impl Session {
         let start =
             Start { folder: a.folder.clone(), resume, env, words: Vec::new(), only_lists: false };
         let harness = a.harness.clone();
-        Some((self.projects[at].harnesses.find(&harness)?.clone(), start, kept))
+        Some((self.projects[at].known.harnesses.find(&harness)?.clone(), start, kept))
     }
 
     /// End its process, then do what comes next: one process holds a session
@@ -953,7 +957,7 @@ impl Session {
         if !a.queue.0.is_empty() {
             return self.tell_agent(at, pane);
         }
-        self.projects[at].agents.retain(|a| a.pane != pane);
+        self.projects[at].roster.agents.retain(|a| a.pane != pane);
         // A session making a team, closed: the team stays as written.
         self.making_exited(at, pane);
         let closed = session::Session { pane, runs: session::Runs::Closed, ..Default::default() };
@@ -1006,7 +1010,7 @@ impl Session {
     }
 
     pub(super) fn agent_did(&mut self, at: usize, pane: u32, run: u64, did: Did) {
-        let turbo = self.projects[at].turbo;
+        let turbo = self.projects[at].known.turbo;
         if self.agent(at, pane).is_none_or(|a| a.run != run) {
             return;
         }
@@ -1137,7 +1141,7 @@ impl Session {
         }
         // It takes prompts: what it had to ask is answered, or it had nothing.
         if asked && a.turn == Some(false) {
-            if let Some(h) = self.projects[at].harnesses.find(&sent.harness).cloned()
+            if let Some(h) = self.projects[at].known.harnesses.find(&sent.harness).cloned()
                 && let Some(a) = self.agent(at, pane)
             {
                 a.settled.extend(a.unanswered(&h));
@@ -1153,8 +1157,8 @@ impl Session {
         let mut answered = Vec::new();
         for (at, p) in self.projects.iter().enumerate().filter(|(_, p)| !p.closed) {
             let asking = |a: &&Agent| a.asks_first() && matches!(a.runs, Runs::Terminal { .. });
-            for a in p.agents.iter().filter(asking) {
-                let h = p.harnesses.find(&a.harness);
+            for a in p.roster.agents.iter().filter(asking) {
+                let h = p.known.harnesses.find(&a.harness);
                 let done = |h: &Harness| {
                     (a.works || !crate::trust::asks(h, &a.folder)) && a.unanswered(h).is_empty()
                 };
@@ -1321,7 +1325,7 @@ impl Session {
 
     /// How a message of this agent's stands while it is in its inbox.
     pub(super) fn held_as(&self, at: usize, pane: u32, id: &str) -> Option<StepState> {
-        let a = self.projects[at].agents.iter().find(|a| a.pane == pane)?;
+        let a = self.projects[at].roster.agents.iter().find(|a| a.pane == pane)?;
         match a.queue.0.iter().find(|m| m.id == id)?.state {
             State::NotSent => Some(StepState::NotSent),
             State::Unconfirmed => Some(StepState::Unconfirmed),
@@ -1331,7 +1335,7 @@ impl Session {
 
     /// The messages in this agent's inbox, by their ids.
     pub(super) fn inbox_of(&self, at: usize, pane: u32) -> Vec<String> {
-        let a = self.projects[at].agents.iter().find(|a| a.pane == pane);
+        let a = self.projects[at].roster.agents.iter().find(|a| a.pane == pane);
         let held = a.into_iter().flat_map(|a| &a.queue.0).filter(|m| m.in_inbox());
         held.map(|m| m.id.clone()).collect()
     }
@@ -1339,7 +1343,7 @@ impl Session {
     /// The agent whose inbox holds this message.
     pub(super) fn holder_of(&self, at: usize, id: &str) -> Option<u32> {
         let holds = |a: &&Agent| a.queue.0.iter().any(|m| m.id == id);
-        self.projects[at].agents.iter().find(holds).map(|a| a.pane)
+        self.projects[at].roster.agents.iter().find(holds).map(|a| a.pane)
     }
 
     /// The person's own act on a message in the inbox.

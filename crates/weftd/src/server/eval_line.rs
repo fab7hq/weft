@@ -34,7 +34,7 @@ impl Session {
     /// when that is known.
     pub(super) fn count_for_eval(&mut self, at: usize, pane: u32) {
         let (unit, moves) = (self.unit_here(at, pane), self.projects[at].ledger.moves());
-        let agent = self.projects[at].agents.iter_mut().find(|a| a.pane == pane);
+        let agent = self.projects[at].roster.agents.iter_mut().find(|a| a.pane == pane);
         let Some(of) = agent.filter(|a| a.judge.is_none()).map(|a| &mut a.eval_line) else {
             return;
         };
@@ -66,7 +66,9 @@ impl Session {
         files: Option<usize>,
     ) {
         let record = self.projects[at].ledger.record();
-        let Some(a) = self.projects[at].agents.iter_mut().find(|a| a.pane == pane) else { return };
+        let Some(a) = self.projects[at].roster.agents.iter_mut().find(|a| a.pane == pane) else {
+            return;
+        };
         let of = &mut a.eval_line;
         let Some(unit) = of.unit.as_ref().filter(|_| of.count == count) else { return };
         let now = files.map(|files| line(&record, &format!("session:{unit}"), files));
@@ -81,7 +83,7 @@ impl Session {
     pub(super) fn eval_lines_follow(&mut self, at: usize) {
         let p = &self.projects[at];
         let moves = p.ledger.moves();
-        let behind = p.agents.iter().filter(|a| a.eval_line.moves != moves);
+        let behind = p.roster.agents.iter().filter(|a| a.eval_line.moves != moves);
         let behind: Vec<u32> = behind.filter(|a| a.judge.is_none()).map(|a| a.pane).collect();
         for pane in behind {
             self.count_for_eval(at, pane);

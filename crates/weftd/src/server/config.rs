@@ -6,6 +6,22 @@
 
 use super::*;
 
+/// What a project knows of the machine: its settings, its harnesses and what
+/// each answers about itself.
+pub(super) struct Known {
+    /// Which harness takes which act here.
+    pub routing: weft_core::routing::Routing,
+    /// Whether clients tell the person when an agent needs them.
+    pub notify: bool,
+    /// Whether agents started here get their harness's turbo flags.
+    pub turbo: bool,
+    pub readiness: std::collections::HashMap<String, weft_core::readiness::Readiness>,
+    /// The harnesses Weft has a file for, read when the project opened, and
+    /// the files it could not read.
+    pub harnesses: weft_core::harness::Harnesses,
+    pub unread: Vec<String>,
+}
+
 impl Session {
     /// This machine's settings: the file's tables as written, what applies,
     /// what Weft did not read, what projects' own tables still say, and what
@@ -78,7 +94,7 @@ impl Session {
     /// stopped and the person has not looked at what that changes: either
     /// could send work to another reader, or allow a reader more.
     pub(super) fn settings_for_eval(&self, at: usize) -> Result<weft_core::config::Config, Answer> {
-        let read = crate::routing::read_at(&self.config, &self.projects[at].harnesses);
+        let read = crate::routing::read_at(&self.config, &self.projects[at].known.harnesses);
         if read.unreadable {
             let why = "config.toml cannot be read: no Eval starts until it is mended";
             return Err(Answer::No("settings_unreadable", why.into()));
@@ -219,14 +235,14 @@ impl Session {
     fn reread_config(&mut self) {
         for at in 0..self.projects.len() {
             let p = &mut self.projects[at];
-            let config = crate::routing::read_at(&self.config, &p.harnesses);
-            p.routing = config.routing();
-            p.notify = config.notify();
+            let config = crate::routing::read_at(&self.config, &p.known.harnesses);
+            p.known.routing = config.routing();
+            p.known.notify = config.notify();
             // How long ended sessions are kept may have moved: looked at again.
-            p.archived = None;
+            p.roster.archived = None;
             let turbo = config.turbo();
-            let moved = turbo != p.turbo;
-            p.turbo = turbo;
+            let moved = turbo != p.known.turbo;
+            p.known.turbo = turbo;
             if moved {
                 self.clients.broadcast(at, &Out::Turbo { on: turbo });
             }

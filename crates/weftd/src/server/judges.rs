@@ -378,7 +378,7 @@ impl Session {
         stage: &weft_core::eval_stages::Stage,
         opening: Option<jobs::Handle>,
     ) {
-        if self.projects[at].benches.iter().any(|b| b.eval_id == eval_id) {
+        if self.projects[at].evals.benches.iter().any(|b| b.eval_id == eval_id) {
             if let Some(job) = opening {
                 job.end(Ok(()));
             }
@@ -411,7 +411,7 @@ impl Session {
         ];
         let steps = steps.iter().map(|k| jobs::step(k, &[], None)).collect();
         bench.readers = Some(self.jobs.begin("readers", on, Some(at), None, steps));
-        self.projects[at].benches.push(bench);
+        self.projects[at].evals.benches.push(bench);
     }
 
     /// How many of the judges an Eval's opening started have been handed
@@ -419,7 +419,7 @@ impl Session {
     /// task is sent. It has opened once they all have, or once
     /// it started none.
     fn tell_judges_started(&mut self, at: usize) {
-        for bench in &mut self.projects[at].benches {
+        for bench in &mut self.projects[at].evals.benches {
             let Some((job, told)) = &mut bench.opening else { continue };
             let total = bench.seats.len();
             // Its first step has not said yet what it starts.
@@ -449,8 +449,8 @@ impl Session {
     /// The project opened in a Weft started again: the Evals the last one
     /// was judging here get judges again.
     pub(super) fn resume_judges(&mut self, at: usize) {
-        for (eval_id, hosts) in std::mem::take(&mut self.projects[at].unseated) {
-            let stages = self.projects[at].routing.eval_stages.as_ref();
+        for (eval_id, hosts) in std::mem::take(&mut self.projects[at].evals.unseated) {
+            let stages = self.projects[at].known.routing.eval_stages.as_ref();
             let judges = weft_core::eval_stages::resolve(stages, None, "").judges;
             let bench = Bench { reclaim: true, ..Bench::new(eval_id.clone(), hosts, judges) };
             self.bench(at, bench);
@@ -462,7 +462,7 @@ impl Session {
     /// once more after, when something happened while it was asked.
     fn step_judges(&mut self, at: usize, eval_id: &str) {
         let root = self.projects[at].root.clone();
-        let Some(bench) = self.projects[at].benches.iter_mut().find(|b| b.eval_id == eval_id)
+        let Some(bench) = self.projects[at].evals.benches.iter_mut().find(|b| b.eval_id == eval_id)
         else {
             return;
         };
@@ -484,11 +484,12 @@ impl Session {
 
     /// Do what a step decided.
     pub(super) fn judged(&mut self, at: usize, eval_id: &str, did: Vec<Did>, seen: Option<Seen>) {
-        let Some(i) = self.projects[at].benches.iter().position(|b| b.eval_id == eval_id) else {
+        let Some(i) = self.projects[at].evals.benches.iter().position(|b| b.eval_id == eval_id)
+        else {
             return;
         };
-        self.projects[at].benches[i].stepping = false;
-        let bench = &self.projects[at].benches[i];
+        self.projects[at].evals.benches[i].stepping = false;
+        let bench = &self.projects[at].evals.benches[i];
         if let (Some(job), Some((steps, harness))) = (&bench.readers, seen) {
             job.steps(steps);
             job.on(weft_proto::JobOn {
@@ -499,7 +500,7 @@ impl Session {
             });
         }
         for d in did {
-            let bench = &mut self.projects[at].benches[i];
+            let bench = &mut self.projects[at].evals.benches[i];
             match d {
                 Did::Give { pane, task } => {
                     bench.seen.insert(task.role.clone(), launch_of(&bench.hosts, &task));
@@ -523,7 +524,7 @@ impl Session {
                 }
                 Did::Start { task } => self.start_judge(at, i, task),
                 Did::Done => {
-                    let bench = self.projects[at].benches.remove(i);
+                    let bench = self.projects[at].evals.benches.remove(i);
                     for job in bench.opening.iter().map(|(j, _)| j).chain(&bench.readers) {
                         job.end(Ok(()));
                     }
@@ -535,7 +536,7 @@ impl Session {
                 }
             }
         }
-        if self.projects[at].benches[i].again {
+        if self.projects[at].evals.benches[i].again {
             self.step_judges(at, eval_id);
         }
         self.type_judges(at);
@@ -546,7 +547,7 @@ impl Session {
     /// effort RingFrame handed it out with. One that does not start holds the
     /// task as gone, so the next step hands it back.
     fn start_judge(&mut self, at: usize, i: usize, task: api::Task) {
-        let bench = &mut self.projects[at].benches[i];
+        let bench = &mut self.projects[at].evals.benches[i];
         let launch = launch_of(&bench.hosts, &task);
         bench.seen.insert(task.role.clone(), launch.clone());
         let eval_id = bench.eval_id.clone();
@@ -557,7 +558,7 @@ impl Session {
             // No pane: a seat for no pane, so the task is handed back.
             None => Seat::new(u32::MAX, launch, task, true),
         };
-        let bench = &mut self.projects[at].benches[i];
+        let bench = &mut self.projects[at].evals.benches[i];
         bench.seats.push(seat);
         if pane.is_none() {
             bench.again = true;
@@ -569,8 +570,8 @@ impl Session {
     pub(super) fn type_judges(&mut self, at: usize) {
         let p = &mut self.projects[at];
         let mut sends = Vec::new();
-        for seat in p.benches.iter_mut().flat_map(|b| &mut b.seats) {
-            let runs = p.agents.iter().any(|a| a.pane == seat.pane);
+        for seat in p.evals.benches.iter_mut().flat_map(|b| &mut b.seats) {
+            let runs = p.roster.agents.iter().any(|a| a.pane == seat.pane);
             if let Some(h) = seat.held.as_mut().filter(|h| runs && h.to_type) {
                 (h.to_type, h.over, h.typed) = (false, false, h.typed + 1);
                 sends.push((seat.pane, h.task.prompt.clone()));
@@ -598,7 +599,7 @@ impl Session {
 
     /// A judge's process exited: its task, if it held one, is handed out again.
     pub(super) fn judge_exited(&mut self, at: usize, pane: u32) {
-        let found = self.projects[at].benches.iter_mut().find_map(|b| {
+        let found = self.projects[at].evals.benches.iter_mut().find_map(|b| {
             let seat = b.seat(pane)?;
             seat.gone = true;
             Some(b.eval_id.clone())
@@ -612,13 +613,14 @@ impl Session {
     /// is asked about again.
     pub(super) fn look_at_judges(&mut self, at: usize) {
         let p = &mut self.projects[at];
-        let agents = &p.agents;
+        let agents = &p.roster.agents;
         let waits =
             |pane: u32| agents.iter().any(|a| a.pane == pane && a.now() == Some(Turn::Waiting));
-        for bench in &mut p.benches {
+        for bench in &mut p.evals.benches {
             bench.wait_for_the_person(&waits);
         }
         let due: Vec<String> = self.projects[at]
+            .evals
             .benches
             .iter()
             .filter(|b| {
@@ -640,6 +642,7 @@ impl Session {
     /// The Eval whose judge this pane is, after `f` saw the task it holds.
     fn held_by(&mut self, at: usize, pane: u32, f: impl FnOnce(&mut Held)) -> Option<String> {
         let bench = self.projects[at]
+            .evals
             .benches
             .iter_mut()
             .find(|b| b.seats.iter().any(|s| s.pane == pane))?;
@@ -695,9 +698,9 @@ fn evals(benches: &[Bench]) -> serde_json::Value {
 
 /// Keep the sessions judges ran here, and the Evals being judged.
 fn keep(p: &Project) {
-    let mut sessions: Vec<&String> = p.judged.iter().collect();
+    let mut sessions: Vec<&String> = p.evals.judged.iter().collect();
     sessions.sort();
-    let evals = evals(&p.benches);
+    let evals = evals(&p.evals.benches);
     let mut text =
         serde_json::to_string_pretty(&serde_json::json!({"sessions": sessions, "evals": evals}))
             .unwrap_or_default();
@@ -711,7 +714,7 @@ impl Session {
     /// never shown as the person's agent, here or after a restart.
     pub(super) fn judge_session(&mut self, at: usize, pane: u32, session: &str) {
         let p = &mut self.projects[at];
-        if !p.judges(pane) || !p.judged.insert(session.to_string()) {
+        if !p.judges(pane) || !p.evals.judged.insert(session.to_string()) {
             return;
         }
         keep(p);

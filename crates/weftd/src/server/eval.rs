@@ -8,6 +8,24 @@ use weft_core::work::{Eval, Of};
 
 use super::*;
 
+/// The Evals of a project under way, and their judges.
+#[derive(Default)]
+pub(super) struct Evals {
+    /// The judges of each Eval opened here.
+    pub benches: Vec<super::judges::Bench>,
+    /// The units whose Eval RingFrame is opening now: a second Eval of one
+    /// is refused until the first has opened or failed.
+    pub opening: std::collections::HashSet<String>,
+    /// The sessions judges ran here, which are no agent of the person's:
+    /// `.fab7/weft/judges.json`.
+    pub judged: std::collections::HashSet<String>,
+    /// The Evals the last Weft was judging here, with each role's harness:
+    /// seated again when a window opens the project.
+    pub unseated: Vec<(String, super::judges::Hosts)>,
+    /// The lines the last Eval looked at offered for its own files.
+    pub skip_offered: Vec<weft_core::skip::Fix>,
+}
+
 /// An Eval as it was asked for.
 pub(super) struct Wanted {
     /// The unit, as RingFrame names it: `session:<id>` or `item:<id>`.
@@ -70,7 +88,7 @@ impl Session {
         if self.own.runs(&id) {
             return no("works", "its turn still runs: an Eval reads finished work");
         }
-        if !self.projects[at].opening.insert(want.unit.clone()) {
+        if !self.projects[at].evals.opening.insert(want.unit.clone()) {
             return no("opening", "its Eval is already opening");
         }
         // An earlier one that could not open is said no more.
@@ -131,7 +149,7 @@ impl Session {
     fn cannot_read(&self, at: usize, stage: &Stage) -> Option<Answer> {
         let p = &self.projects[at];
         stage.harnesses().into_iter().find_map(|name| {
-            let Some(h) = p.harnesses.find(name) else {
+            let Some(h) = p.known.harnesses.find(name) else {
                 return Some(no("no_harness", format!("{name} is not set up here")));
             };
             let asks = crate::trust::asks(h, &p.root);
@@ -146,7 +164,7 @@ impl Session {
         Opening { call: (client, call_id), unit, stage, job }: Opening,
         opened: Result<String, Answer>,
     ) {
-        self.projects[at].opening.remove(&unit);
+        self.projects[at].evals.opening.remove(&unit);
         if self.projects[at].closed {
             return job.end(Err("the project closed".into()));
         }
@@ -208,9 +226,9 @@ impl Session {
         let id = unit.split_once(':').map_or(unit, |(_, id)| id);
         let p = &self.projects[at];
         let item = p.weaves.iter().flat_map(|w| &w.items).find(|i| i.id == id);
-        let titled = item
-            .and_then(|i| i.title().map(str::to_string))
-            .or_else(|| self.own.sessions_of(id).find_map(|(_, s)| p.first_prompts.title(s)));
+        let titled = item.and_then(|i| i.title().map(str::to_string)).or_else(|| {
+            self.own.sessions_of(id).find_map(|(_, s)| p.roster.first_prompts.title(s))
+        });
         titled.unwrap_or_else(|| {
             self.own.harness_of(id).map_or_else(|| unit.to_string(), |h| self.harness_title(at, &h))
         })

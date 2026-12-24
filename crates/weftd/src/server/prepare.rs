@@ -14,6 +14,28 @@ use weft_core::workspace::Needs;
 
 use super::jobs::{self, Handle, Jobs};
 
+/// Whether a project is set up for RingFrame. It is set up on the way in,
+/// when it can be, off the run loop: the person is not asked, and the tree
+/// says what is missing.
+pub(super) struct Setup {
+    /// What it still needs, if it is not.
+    pub needs: Option<Needs>,
+    /// Why an Eval could not be opened here, as RingFrame last said.
+    pub gap: Option<String>,
+    /// When that was last asked, and whether it is being asked now.
+    pub asked: std::time::Instant,
+    pub asking: bool,
+    /// The person's pick of it is being made ready.
+    pub preparing: bool,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        let asked = std::time::Instant::now();
+        Setup { needs: None, gap: None, asked, asking: false, preparing: false }
+    }
+}
+
 /// Whether a refusal of RingFrame's set-up at `root` is one preparing mends.
 fn mends(root: &Path, code: &str) -> bool {
     match code {

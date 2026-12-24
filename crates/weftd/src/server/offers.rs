@@ -19,7 +19,7 @@ impl Session {
         }
         let commits = self.commits_of(at, &e.id)?;
         let session = of.unit.strip_prefix("session:").unwrap_or_default();
-        let mut panes = self.projects[at].agents.iter().map(|a| a.pane);
+        let mut panes = self.projects[at].roster.agents.iter().map(|a| a.pane);
         let pane = panes.find(|p| self.unit_here(at, *p).as_deref() == Some(session));
         let pane = pane.ok_or_else(|| Answer::No("no_pane", "its session is not open".into()))?;
         Ok((pane, self.unit_title(at, &of.unit), commits))

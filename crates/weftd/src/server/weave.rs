@@ -686,7 +686,7 @@ impl Session {
             }
             _ => String::new(),
         };
-        let harness = self.projects[at].harnesses.find(&a.execution.harness);
+        let harness = self.projects[at].known.harnesses.find(&a.execution.harness);
         let route = match &build {
             _ if native => Route::Direct,
             Some(_) => Route::Goal,
@@ -1585,7 +1585,7 @@ impl Session {
             return Answer::Ok(serde_json::json!({"weave": name, "lead": lead}));
         }
         let harnesses: Vec<String> =
-            self.projects[at].harnesses.iter().map(|h| h.name.clone()).collect();
+            self.projects[at].known.harnesses.iter().map(|h| h.name.clone()).collect();
         let folder = match read_folder(&root, name, &harnesses) {
             Ok(folder) => folder,
             Err(problems) => return Answer::No("weave_unreadable", problems),
@@ -1770,7 +1770,7 @@ impl Session {
     ) -> Option<(Option<u32>, String)> {
         let root = self.projects[at].root.clone();
         let pane = self.start_member(at, folder.lead()?, None, &root)?;
-        let lead = lead_prompt(folder, &self.projects[at].harnesses);
+        let lead = lead_prompt(folder, &self.projects[at].known.harnesses);
         let prompt = match runs.is_empty() {
             true => lead,
             false => format!(
@@ -1809,7 +1809,7 @@ impl Session {
             // One that does not read, or whose lead cannot start, says so
             // where it is shown.
             let harnesses: Vec<String> =
-                self.projects[at].harnesses.iter().map(|h| h.name.clone()).collect();
+                self.projects[at].known.harnesses.iter().map(|h| h.name.clone()).collect();
             if let Ok(folder) = read_folder(&root, &name, &harnesses) {
                 self.run_from(at, folder, false, true);
             }
@@ -1974,7 +1974,7 @@ impl Session {
             let open = step_in(running, pane).filter(|&(i, s)| {
                 let state = running.items[i].steps[s].state;
                 // One with no terminal says when a message arrived.
-                let unsaid = self.projects[at].agents.iter().any(|a| a.pane == pane);
+                let unsaid = self.projects[at].roster.agents.iter().any(|a| a.pane == pane);
                 let over =
                     matches!(state, StepState::Failed | StepState::Superseded | StepState::Stopped);
                 !over && (!unsaid || !running.items[i].steps[s].state.unarrived())
@@ -2054,7 +2054,7 @@ impl Session {
         if sent.started {
             self.native_started(at, &sent);
         }
-        let agent = self.projects[at].agents.iter().find(|a| a.pane == pane);
+        let agent = self.projects[at].roster.agents.iter().find(|a| a.pane == pane);
         if agent.is_some_and(|a| a.terminal().is_none()) {
             sent.state = None;
             if sent.forward.as_deref() == Some("prompt") {
@@ -2799,7 +2799,7 @@ impl Session {
             let root = self.projects[at].root.clone();
             let _ = take_change(&root, &name);
             let harnesses: Vec<String> =
-                self.projects[at].harnesses.iter().map(|h| h.name.clone()).collect();
+                self.projects[at].known.harnesses.iter().map(|h| h.name.clone()).collect();
             let folder = match read_folder(&root, &name, &harnesses) {
                 Ok(folder) => folder,
                 Err(why) => return Answer::No("weave_unreadable", why),
@@ -2846,7 +2846,7 @@ impl Session {
         }
         let name = running.name.clone();
         let diff = running.cards[i]["diff"].as_str().unwrap_or_default().to_string();
-        let harnesses: Vec<String> = p.harnesses.iter().map(|h| h.name.clone()).collect();
+        let harnesses: Vec<String> = p.known.harnesses.iter().map(|h| h.name.clone()).collect();
         let folder = match apply_proposal(&p.root, &running.folder, &diff, &harnesses) {
             Ok(folder) => folder,
             Err((code, why)) => return Answer::No(code, why),
@@ -2874,7 +2874,7 @@ impl Session {
         line: &str,
     ) -> Result<(), (&'static str, String)> {
         let p = &mut self.projects[at];
-        let harnesses: Vec<String> = p.harnesses.iter().map(|h| h.name.clone()).collect();
+        let harnesses: Vec<String> = p.known.harnesses.iter().map(|h| h.name.clone()).collect();
         let running = &mut p.weaves[weave];
         let folder = commit_proposal(&p.root, &running.folder, diff, line, &harnesses)?;
         let commit = git_in(&p.root, &["rev-parse", "HEAD"], None).unwrap_or_default();
@@ -3109,7 +3109,7 @@ impl Session {
             return self.undo_stopped(at, commit);
         };
         let p = &mut self.projects[at];
-        let harnesses: Vec<String> = p.harnesses.iter().map(|h| h.name.clone()).collect();
+        let harnesses: Vec<String> = p.known.harnesses.iter().map(|h| h.name.clone()).collect();
         let running = &mut p.weaves[weave];
         let commit = running.coach.changes[i]["commit"].as_str().unwrap_or_default().to_string();
         if let Err(why) = git_in(&p.root, &["revert", "--no-edit", &commit], None) {
@@ -3167,7 +3167,7 @@ impl Session {
             });
         let Some((name, mut state, i)) = found else { return gone() };
         let root = p.root.clone();
-        let harnesses: Vec<String> = p.harnesses.iter().map(|h| h.name.clone()).collect();
+        let harnesses: Vec<String> = p.known.harnesses.iter().map(|h| h.name.clone()).collect();
         if let Err(why) = git_in(&root, &["revert", "--no-edit", commit], None) {
             let _ = git_in(&root, &["revert", "--abort"], None);
             return Answer::No("does_not_undo", why);
@@ -3636,7 +3636,7 @@ impl Session {
             .unwrap_or_default();
         let prompt = format!(
             "{}\n\n{why} The weave's state now (weft weave):\n{snapshot}",
-            lead_prompt(&running.folder, &p.harnesses)
+            lead_prompt(&running.folder, &p.known.harnesses)
         );
         (running.lead, running.prompt, running.received, running.batch) =
             (Some(pane), prompt.clone(), false, None);
@@ -3669,7 +3669,7 @@ impl Session {
         let p = &mut self.projects[at];
         let running = &mut p.weaves[weave];
         let new = &running.folder;
-        let changed = lead_prompt(old, &p.harnesses) != lead_prompt(new, &p.harnesses);
+        let changed = lead_prompt(old, &p.known.harnesses) != lead_prompt(new, &p.known.harnesses);
         running.replace_lead |= running.lead.is_some() && changed;
         let agent = |f: &'_ Folder, name: &str| f.agents.iter().find(|a| a.name == name).cloned();
         let changed =
@@ -3784,6 +3784,7 @@ impl Session {
     fn steps_keep_sessions(&mut self, at: usize) {
         let p = &mut self.projects[at];
         let seats: std::collections::HashMap<u32, serde_json::Value> = p
+            .roster
             .agents
             .iter()
             .filter_map(|a| {
@@ -3804,7 +3805,7 @@ impl Session {
     /// by name.
     pub(super) fn weave_views(&mut self, at: usize) -> Vec<serde_json::Value> {
         self.steps_keep_sessions(at);
-        let agents = self.projects[at].agents.iter().filter(|a| a.here());
+        let agents = self.projects[at].roster.agents.iter().filter(|a| a.here());
         let turns: std::collections::HashMap<u32, Option<Turn>> =
             agents.map(|a| (a.pane, a.now())).collect();
         let p = &self.projects[at];
@@ -4008,7 +4009,7 @@ impl Session {
             }
         }
         let harnesses: Vec<String> =
-            self.projects[at].harnesses.iter().map(|h| h.name.clone()).collect();
+            self.projects[at].known.harnesses.iter().map(|h| h.name.clone()).collect();
         let read = match super::weave_setup::read_files(name, &files, &harnesses) {
             Ok(read) => read,
             Err(problems) => {
@@ -4145,7 +4146,7 @@ impl Session {
     /// Whether Weft may send to this agent of a weave now: it is confirmed
     /// ready.
     fn may_type_on_own(&self, at: usize, pane: u32) -> bool {
-        let agent = self.projects[at].agents.iter().find(|a| a.pane == pane);
+        let agent = self.projects[at].roster.agents.iter().find(|a| a.pane == pane);
         agent.is_some_and(|a| crate::turns::may_type(a.now()).is_ok())
     }
 

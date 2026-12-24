@@ -54,6 +54,7 @@ impl Session {
     fn installed_at(&self, at: usize) -> Installed {
         let p = &self.projects[at];
         let not_ready = p
+            .known
             .readiness
             .iter()
             .filter(|(_, r)| **r != weft_core::readiness::Readiness::Ready)
@@ -62,19 +63,20 @@ impl Session {
         Installed {
             root: p.root.clone(),
             on_path: p
+                .known
                 .harnesses
                 .iter()
                 .filter(|h| self.outside.on_path(&h.program))
                 .map(|h| h.name.clone())
                 .collect(),
-            harnesses: p.harnesses.clone(),
+            harnesses: p.known.harnesses.clone(),
             not_ready,
         }
     }
 
     /// Read one weave's folder again, as clients are shown it.
     pub(super) fn read_weave(&mut self, at: usize, name: &str) {
-        let shown = shown(&self.projects[at].root, &self.projects[at].harnesses, name);
+        let shown = shown(&self.projects[at].root, &self.projects[at].known.harnesses, name);
         self.projects[at].weave_shown.folders.insert(name.to_string(), shown);
     }
 
@@ -110,7 +112,7 @@ impl Session {
         };
         let at = self.project_at(root);
         let harnesses: Vec<String> =
-            self.projects[at].harnesses.iter().map(|h| h.name.clone()).collect();
+            self.projects[at].known.harnesses.iter().map(|h| h.name.clone()).collect();
         let read = match read_folder_problems(&self.projects[at].root, name, &harnesses) {
             Ok(read) => read,
             Err(problems) => {

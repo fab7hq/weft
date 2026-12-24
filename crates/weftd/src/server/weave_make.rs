@@ -69,7 +69,7 @@ impl Session {
         // A draft goes on in the session that made it, while its app can
         // resume it; else a new one changes it.
         let made = change.as_deref().and_then(|n| draft_session(&root, n));
-        let resumable = |(h, id): &(String, String)| self.projects[at].index.goes_on(h, id);
+        let resumable = |(h, id): &(String, String)| self.projects[at].roster.index.goes_on(h, id);
         if let (Some((h, id)), Some(name)) = (made.filter(resumable), &change) {
             let pane = match self.agent_start(at, &h, Some(id.clone()), &root, (Vec::new(), None)) {
                 Ok(pane) => pane,
@@ -78,7 +78,7 @@ impl Session {
             self.remake(at, pane, &h, &id);
             return Answer::Ok(json!({"pane": pane, "change": name}));
         }
-        let Some(h) = self.projects[at].harnesses.find(harness) else {
+        let Some(h) = self.projects[at].known.harnesses.find(harness) else {
             return Answer::No("unknown_harness", format!("no harness {harness} here"));
         };
         let skill = h.skills.as_ref().map_or_else(|| "weave".into(), |s| s.plugin("weave"));
@@ -128,7 +128,7 @@ impl Session {
     fn making_by(&self, pane: Option<u32>, token: Option<&str>) -> Option<&Making> {
         pane.zip(token.filter(|t| !t.is_empty())).and_then(|(pane, token)| {
             self.projects.iter().filter(|p| !p.closed).find_map(|p| {
-                p.agents.iter().find(|a| a.is(pane, token))?;
+                p.roster.agents.iter().find(|a| a.is(pane, token))?;
                 p.making.iter().find(|m| m.pane == pane)
             })
         })
@@ -170,7 +170,7 @@ impl Session {
         let Some(name) = p.making[m].weave(&names) else {
             return Answer::No("nothing_made", "no team's folder is written yet".into());
         };
-        let harnesses: Vec<String> = p.harnesses.iter().map(|h| h.name.clone()).collect();
+        let harnesses: Vec<String> = p.known.harnesses.iter().map(|h| h.name.clone()).collect();
         let read = match read_folder_problems(&p.root, &name, &harnesses) {
             Ok(read) => read,
             Err(problems) => {
@@ -284,7 +284,7 @@ impl Session {
         self.stop_round(at, &name);
         if let Some(files) = making.before.get(&name).filter(|_| making.stopped) {
             let harnesses: Vec<String> =
-                self.projects[at].harnesses.iter().map(|h| h.name.clone()).collect();
+                self.projects[at].known.harnesses.iter().map(|h| h.name.clone()).collect();
             if let Ok(folder) = super::weave_setup::read_files(&name, files, &harnesses) {
                 let _ = self.run_weave(at, folder, false);
             }
