@@ -6,12 +6,15 @@
 </p>
 
 <p align="center">
-  <img alt="Weft's walkthrough of one change: each one-line request goes out unchanged with its rules, a Plan, a /goal and a fix, Eval checks the work against the Asks, and Seal records the decision." src="assets/weft-sdlc.gif" width="880">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/weft-eval-dark.webp">
+    <img alt="Weft desktop workspace showing an independent Eval report with cited lines, confidence dots, and standing decisions beside a finished agent turn." src="assets/weft-eval-light.webp" width="880">
+  </picture>
 </p>
-<p align="center"><sub>Weft's own screens, illustrative, with sample data.
+<p align="center"><sub>Weft desktop, illustrative, with sample data.
 <a href="https://docs.getfab7.com/weft/getting-started">Get started</a> ·
 <a href="https://docs.getfab7.com/weft/teams">Teams</a> ·
-<a href="https://docs.getfab7.com/weft/sdlc">Map your SDLC</a></sub></p>
+<a href="https://docs.getfab7.com/adlc">Your ADLC</a></sub></p>
 
 Weft checks what your coding agents call "done". When you ask for one, an Eval
 has an independent reader you pick read the whole change against your messages,
@@ -41,6 +44,14 @@ carried across it.
 Works with Claude Code, Codex, Antigravity and Grok Build.
 
 ## Install
+
+Ask your coding agent to install and configure Weft from [`docs.getfab7.com/weft/llms.txt`](https://docs.getfab7.com/weft/llms.txt):
+
+```text
+Install and setup Weft for me, follow https://docs.getfab7.com/weft/llms.txt
+```
+
+Or run the installer directly:
 
 ```sh
 curl -fsSL https://github.com/fab7hq/weft/releases/latest/download/install.sh | sh
