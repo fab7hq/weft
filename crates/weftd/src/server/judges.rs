@@ -393,7 +393,8 @@ impl Session {
 
     /// An Eval's judges, from now on: its readers at work are told as a job.
     fn bench(&mut self, at: usize, mut bench: Bench) {
-        self.projects[at].ledger.refresh();
+        // Before its opening is over, so no window sees it neither open nor read.
+        self.tell_board(at);
         let record = self.projects[at].ledger.record();
         let of = record.evals.iter().find(|e| e.id == bench.eval_id).and_then(|e| e.of.as_ref());
         bench.work = of.map(|of| of.unit.clone());

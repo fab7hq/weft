@@ -965,3 +965,40 @@ fn leaving_settings_or_close_ends_the_login() {
         assert_eq!((ended.count(), app.signing_in().is_none()), (1, true), "{close}");
     }
 }
+
+/// The reader closes when the Eval is done with it: the person is on the
+/// page they watched it from, not in an empty project.
+#[test]
+fn a_watched_reader_that_closes_goes_back_to_its_evals_page() {
+    let (_tmp, mut app, mut wire) = talking(at_rest());
+    app.store.clients[0].opened = true;
+    let page = ActiveSheet::EvalView { project: weft(), eval: "evl_3".into(), at: Vec::new() };
+    for (reader, own_tab_stays) in [(20, true), (21, false)] {
+        let state = with(json!({"pane": reader, "session": "r", "judge": "evl_3"}));
+        wire.event(Event::Session { state: state.clone() });
+        pumped(&mut app, |a| a.store.clients[0].agent(reader).is_some());
+        if !own_tab_stays {
+            // The reader's is the only tab there is.
+            app.state.panes.groups.clear();
+        }
+        app.places.open(page.clone());
+        app.dispatch(SheetAct::WatchJudge { project: weft(), pane: reader });
+        assert_eq!(app.active_tab().map(|t| t.pane), Some(reader), "it is watched");
+        assert!(app.places.page().is_none(), "with the panes in front");
+        assert!(app.back_name().is_some(), "and a way back");
+
+        let mut closed = state;
+        closed["runs"] = json!("closed");
+        wire.event(Event::Session { state: closed });
+        pumped(&mut app, |a| a.store.clients[0].agent(reader).is_none());
+        assert_eq!(app.places.page(), Some(&page), "tab stays: {own_tab_stays}");
+        let read = wire.calls().into_iter().find(|(_, c)| {
+            matches!(c, Call::Read { what, unit, .. } if what == "eval" && unit == "evl_3")
+        });
+        let (id, _) = read.expect("read again: it may be done");
+        wire.answer(id, json!({}));
+        let then = Then::EvalView { eval: "evl_3".into() };
+        pumped(&mut app, |a| a.store.clients[0].read.contains_key(&then));
+        app.store.clients[0].read.clear();
+    }
+}

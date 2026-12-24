@@ -392,8 +392,14 @@ impl WeftDesktopApp {
     }
 
     /// An agent opened from a page has its way back while it, or another of
-    /// its team, is in front.
+    /// its team, is in front. One that closed goes back to its page by itself.
     pub(super) fn settle_places(&mut self) {
+        if let Some(top @ Place::Agent(..)) = self.places.top()
+            && !self.there(top)
+        {
+            self.go_back();
+            return self.refresh_eval_view();
+        }
         let Some(Place::Agent(project, pane)) = self.places.top() else { return };
         let (was, front) = ((project.clone(), *pane), self.front());
         let team = |(project, pane): &(PathBuf, u32)| {
@@ -825,7 +831,8 @@ impl WeftDesktopApp {
             }
             SheetAct::Quote { project, words } => self.quote(&project, &words),
             SheetAct::WatchJudge { project, pane } => {
-                self.places.close();
+                // Over the Eval's page, which it goes back to.
+                self.places.push_agent(project.clone(), pane);
                 self.bring_to_front(project, pane);
             }
             SheetAct::StopEval { project, eval } => {

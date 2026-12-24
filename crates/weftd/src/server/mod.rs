@@ -1375,10 +1375,7 @@ impl Session {
             self.coach_rounds(at);
             self.read_making(at);
             self.tell_weaves(at);
-            if self.projects[at].ledger.refresh() {
-                let board = self.board_of(at);
-                self.clients.broadcast(at, &board);
-            }
+            self.tell_board(at);
             self.eval_lines_follow(at);
             self.archive_when_due(at);
             self.tell_agents(at);
@@ -1542,6 +1539,15 @@ impl Session {
 
     /// The board and the records behind it. Read here so that nothing opens a
     /// file to draw a frame.
+    /// Tell the windows what the record says, when it has moved since they
+    /// were last told.
+    fn tell_board(&mut self, at: usize) {
+        if self.projects[at].ledger.to_tell() {
+            let board = self.board_of(at);
+            self.clients.broadcast(at, &board);
+        }
+    }
+
     fn board_of(&mut self, at: usize) -> Out {
         let units = self.projects[at].ledger.units();
         let root = self.projects[at].root.clone();

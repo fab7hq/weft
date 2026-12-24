@@ -103,6 +103,8 @@ struct Client {
     told: BTreeSet<Option<u32>>,
     /// Each session's last state, by its pane.
     states: BTreeMap<u64, Value>,
+    /// The Evals this window was last told of, and whether each still reads.
+    evals: BTreeMap<String, bool>,
 }
 
 impl Client {
@@ -116,7 +118,14 @@ impl Client {
             std::thread::sleep(Duration::from_millis(20));
         };
         let lines = Lines::new(stream.try_clone().expect("clone"));
-        Client { stream, lines, id: 0, told: BTreeSet::new(), states: BTreeMap::new() }
+        Client {
+            stream,
+            lines,
+            id: 0,
+            told: BTreeSet::new(),
+            states: BTreeMap::new(),
+            evals: BTreeMap::new(),
+        }
     }
 
     /// What an event tells of the sessions, noted.
@@ -130,8 +139,24 @@ impl Client {
                     self.states.insert(pane, state.clone());
                 }
             }
+            Line::Event(Event::Units { work, .. }) => {
+                let evals = work.record.evals.iter();
+                self.evals = evals.map(|e| (e.id.clone(), e.open())).collect();
+            }
             _ => {}
         }
+    }
+
+    /// History is read, as a window does each time something moved.
+    fn read_past(&mut self) {
+        self.ask(Call::Read {
+            what: "past".into(),
+            unit: String::new(),
+            pane: None,
+            before: None,
+            after: None,
+            q: None,
+        });
     }
 
     fn call(&mut self, call: Call) -> u64 {
@@ -317,6 +342,8 @@ fn the_judges_of_an_eval_are_sessions_weft_starts() {
     let unit = works(&mut c, at, work, &files);
     c.call(support::eval_open(&unit, "r1"));
     c.until("a judge starts", |c| !c.judges().is_empty());
+    // No answer is in yet: the window knows of it from its opening alone.
+    c.until("the window is told that the Eval reads", |c| c.evals.values().any(|reads| *reads));
     // While it starts, Weft goes on: another window is answered.
     let began = Instant::now();
     let mut other = Client::connect(&socket);
@@ -383,6 +410,8 @@ fn the_judges_of_an_eval_are_sessions_weft_starts() {
                 go(&dir, pane);
             }
         }
+        // What one asks to read is no reason for the others not to be told.
+        c.read_past();
         if let Some(done) = events(&root, "eval.completed").first() {
             break done["id"].as_str().expect("an Eval id").to_string();
         }
@@ -410,6 +439,7 @@ fn the_judges_of_an_eval_are_sessions_weft_starts() {
 
     // The Eval settled: every judge closes.
     c.until("every judge closes", |c| c.judges().is_empty());
+    c.until("the window is told that it is done", |c| c.evals.get(&eval) == Some(&false));
 
     // Each judge started in the project's folder, and nothing of the Eval
     // was sent to the work's own session.

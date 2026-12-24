@@ -19,6 +19,8 @@ pub struct Ledger {
     head: Option<[u8; 32]>,
     events: Vec<Value>,
     moves: u64,
+    /// How many of its moves the windows were told of.
+    told: u64,
     /// What the events project to, built on first ask after each move: the
     /// run loop asks many times a second, and the ledger seldom moves.
     units: OnceLock<Arc<Vec<Unit>>>,
@@ -35,6 +37,7 @@ impl Ledger {
             head: None,
             events: Vec::new(),
             moves: 0,
+            told: 0,
             units: OnceLock::new(),
             record: OnceLock::new(),
             listed: Mutex::default(),
@@ -45,6 +48,13 @@ impl Ledger {
     /// from it is built again only when this changed.
     pub fn moves(&self) -> u64 {
         self.moves
+    }
+
+    /// Read it again: whether it moved since the windows were last told,
+    /// whoever read it in between. They are told of it now.
+    pub fn to_tell(&mut self) -> bool {
+        self.refresh();
+        std::mem::replace(&mut self.told, self.moves) != self.moves
     }
 
     pub fn units(&self) -> Arc<Vec<Unit>> {
