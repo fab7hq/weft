@@ -735,6 +735,8 @@ impl Session {
         let (says, asked) = match &by {
             By::Person(Some(_), _) | By::Trial => ("person", true),
             By::Trigger => ("team", build.is_none()),
+            // Outside text is never what was asked.
+            By::Watch => ("team", false),
             By::Lead(_) | By::Person(None, _) => ("lead", false),
         };
         let folder = &self.projects[at].weaves[weave].folder;
@@ -2606,7 +2608,11 @@ impl Session {
                 }
                 _ => {}
             }
-            let by = By::Lead(next.at);
+            let by = match next.item {
+                // With no lead, a new item in the queue is what a watch found.
+                None if self.projects[at].weaves[weave].folder.lead().is_none() => By::Watch,
+                _ => By::Lead(next.at),
+            };
             self.send_or_stage((at, weave), next, by);
         }
     }
@@ -2723,7 +2729,6 @@ impl Session {
         if alone && running.trial {
             return;
         }
-        let mut found = None;
         running.last.resize(running.folder.team.on.len(), None);
         running.failing.resize(running.folder.team.on.len(), false);
         match output {
@@ -2746,7 +2751,11 @@ impl Session {
                 if !changed.is_empty() && alone {
                     let agent = running.folder.agents[0].name.clone();
                     let words = outside_text(&format!("watch {watch}"), &changed.join("\n"));
-                    found = Some(Staged::new(&agent, None, words, None));
+                    // What it finds while the last still waits joins it.
+                    match running.queued.iter_mut().find(|q| q.item.is_none()) {
+                        Some(q) => q.text = format!("{}\n{words}", q.text),
+                        None => running.queued.push(Staged::new(&agent, None, words, None)),
+                    }
                 } else if !changed.is_empty() {
                     let mail = Mail {
                         id: String::new(),
@@ -2762,9 +2771,8 @@ impl Session {
             }
         }
         keep(&p.root, running);
-        if let Some(step) = found {
-            self.send_or_stage((at, w), step, By::Trigger);
-        }
+        // A hold, the limits and the person's yes hold it as any other step.
+        self.start_queued(at, w);
         self.deliver(at, w);
     }
 
@@ -4463,8 +4471,8 @@ fn unknown_item(item: &str) -> Answer {
 }
 
 /// Who sent a step: the lead within the limits, the person from a staged
-/// step, the test round the person asked for, or a trigger of a team of one
-/// agent, by its name.
+/// step, the test round the person asked for, or a trigger or a watch of a
+/// team of one agent, by its name.
 pub(super) enum By {
     /// When it asked for the step.
     Lead(i64),
@@ -4473,6 +4481,8 @@ pub(super) enum By {
     Person(Option<String>, i64),
     Trial,
     Trigger,
+    /// What a watch of a team of one agent found: outside text.
+    Watch,
 }
 
 /// The panes heard from last more than `after` ago and not yet told stalled.
@@ -10684,6 +10694,55 @@ done
             "{typed}"
         );
         assert!(d.mail_states().is_empty(), "no mail with nobody to read it");
+        // An Eval of the item never takes it for what was asked.
+        let units = d.dir.path().join("weft/units");
+        let words = || {
+            let of = std::fs::read_dir(&units).into_iter().flatten().flatten();
+            let kept = of.filter_map(|u| std::fs::read(u.path().join("unit.json")).ok());
+            let units = kept.filter_map(|u| serde_json::from_slice::<serde_json::Value>(&u).ok());
+            let words = units.flat_map(|u| u["words"].as_array().cloned().unwrap_or_default());
+            words.collect::<Vec<_>>()
+        };
+        let found = |w: &serde_json::Value| w["text"].as_str().unwrap().contains("#2 assigned me");
+        until("its words are kept", || words().iter().any(found));
+        assert!(words().iter().filter(|w| found(w)).all(|w| w["asked"] != true), "{:?}", words());
+    }
+
+    /// What a watch finds is held as any other step: a held team sends
+    /// nothing, and an agent whose steps need the person waits for their yes.
+    #[test]
+    fn a_hold_and_the_persons_yes_hold_what_a_watch_finds() {
+        let found = |d: &Daemon| {
+            let path = d.root.display().to_string();
+            std::fs::remove_file(d.root.join(".fab7/weaves/demo/agents/lead.md")).unwrap();
+            std::fs::write(d.root.join("board.txt"), "#1 open\n#2 assigned me\n").unwrap();
+            path
+        };
+        let mut asks = watching(&[("cat board.txt", "#1 open\n")]);
+        found(&asks);
+        let helper = asks.root.join(".fab7/weaves/demo/agents/helper.md");
+        let needs =
+            HELPER_MD.replace("harness: claude-code", "harness: claude-code\n  needs_me: true");
+        std::fs::write(helper, needs).unwrap();
+        asks.verb(WeaveVerb::Start { folder: asks.folder(), name: "demo".into() }).unwrap();
+        until("it waits for the person", || asks.state()["staged"][0]["why"] == "needs_me");
+        assert_eq!(asks.state()["items"], serde_json::json!({}), "nothing sent");
+
+        let mut held = watching(&[("cat board.txt", "#1 open\n")]);
+        let path = found(&held);
+        let kept = held.root.join(".fab7/weft/weave/demo/state.json");
+        let text = std::fs::read_to_string(&kept).unwrap();
+        let mut state: serde_json::Value = serde_json::from_str(&text).unwrap();
+        state["running"] = true.into();
+        state["held"] = true.into();
+        std::fs::write(&kept, state.to_string()).unwrap();
+        let ran = serde_json::json!([[path, "demo"]]);
+        std::fs::write(held.dir.path().join("weft/teams.json"), ran.to_string()).unwrap();
+        held.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        until("it is queued", || held.state()["queued"].as_array().is_some_and(|q| q.len() == 1));
+        assert_eq!(held.state()["items"], serde_json::json!({}), "nothing sent");
+        held.call(act("weave.resume", &"demo".into(), None)).unwrap();
+        until("it goes on", || held.state()["items"].as_object().is_some_and(|i| i.len() == 1));
     }
 
     #[test]
