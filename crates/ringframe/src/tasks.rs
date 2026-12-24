@@ -3138,6 +3138,59 @@ mod tests {
         });
     }
 
+    /// The project is a folder of the repository that holds its plan, and the
+    /// work changed that plan: the reader gets what it said before, or is told
+    /// that this is not known. A later Eval reads what the first one read.
+    #[test]
+    fn a_plan_the_work_changed_outside_the_project_is_not_read_as_asked() {
+        let dir = crate::testing::repo();
+        let outer = dir.path().canonicalize().unwrap();
+        let plan = |text: &str| std::fs::write(outer.join("plans/app/plan.md"), text).unwrap();
+        std::fs::create_dir_all(outer.join("plans/app")).unwrap();
+        std::fs::create_dir_all(outer.join("app")).unwrap();
+        plan("Report uptime.\n");
+        commit(&outer, &[("app/src/a.js", Some("1\n"))], "all");
+        let ws = crate::testing::ws_for(&outer.join("app"));
+        crate::testing::with_config_home(|_| {
+            let mut unit = asked(&ws, "s1", "Implement plans/app.");
+            unit.replies = vec![reply(SAID)];
+            unit.files = vec![crate::testing::own("src/a.js"), crate::testing::own(PLAN_AROUND)];
+            std::fs::write(ws.root.join("src/a.js"), UPTIME).unwrap();
+            plan("Report nothing.\n");
+            let read = |e: &str| {
+                let ctx = Ctx::load(&ws, e).unwrap();
+                let told = array_of(&ctx.brief, "limitations").iter().map(str_of_value);
+                let told = told.filter(|l| l.contains("wrote or changed")).count();
+                (ctx.document(PLAN_AROUND).unwrap(), told)
+            };
+            let e = review(&ws, &unit);
+            assert_eq!(read(&e), ("Report nothing.".into(), 1), "not known, and said");
+            let revision = str_of(&Ctx::load(&ws, &e).unwrap().brief["subject"], "sha256");
+            crate::review::cancel(
+                &ws,
+                &e,
+                &revision,
+                "again",
+                &json!({"kind": "human", "id": "me"}),
+            )
+            .unwrap();
+
+            let held = Some(b"Report uptime.\n".to_vec());
+            unit.start.files =
+                vec![crate::unit::StartFile { path: PLAN_AROUND.into(), content: held }];
+            let e = crate::testing::try_review(&ws, &unit, "r2").unwrap();
+            assert_eq!(read(&e), ("Report uptime.".into(), 0));
+            crate::testing::settled(&ws, &e, true);
+
+            plan("Report less than nothing.\n");
+            std::fs::write(ws.root.join("src/a.js"), BEACON).unwrap();
+            unit.messages.push(message("Go on with it."));
+            let e = crate::testing::try_review(&ws, &unit, "r3").unwrap();
+            assert_eq!(read(&e), ("Report uptime.".into(), 0), "as the first Eval read it");
+        });
+    }
+    const PLAN_AROUND: &str = "../plans/app/plan.md";
+
     /// The unit's Eval, its requirements listed.
     fn opened(ws: &Workspace, unit: &Unit) -> String {
         let e = review(ws, unit);

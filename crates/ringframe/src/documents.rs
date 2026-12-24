@@ -427,12 +427,9 @@ pub struct Basis {
 /// The documents `words` name, and the decision records and specifications
 /// each links, in the order they are named. A plan is named by its path, its
 /// folder or its name; one kept in a repository around the project counts, as
-/// the agent finds it there too. `read` gives a document's text.
-pub fn basis(
-    ws: &Workspace,
-    words: &str,
-    read: &dyn Fn(&Path, &str) -> Option<String>,
-) -> Vec<Basis> {
+/// the agent finds it there too. `read` gives the text of a document at its
+/// path from the project's root.
+pub fn basis(ws: &Workspace, words: &str, read: &dyn Fn(&str) -> Option<String>) -> Vec<Basis> {
     let mut out: Vec<Basis> = Vec::new();
     let mut add = |path: String, linked_by: Option<&String>| {
         if !out.iter().any(|b| b.path == path) {
@@ -452,7 +449,7 @@ pub fn basis(
         add(format!("{up}{path}"), None);
     }
     for (up, root, path) in &named {
-        let Some(text) = read(root, path) else { continue };
+        let Some(text) = read(&format!("{up}{path}")) else { continue };
         for l in linked(path, &text).into_iter().filter(|l| inside(root, l).is_some()) {
             add(format!("{up}{l}"), Some(&format!("{up}{path}")));
         }
@@ -678,7 +675,7 @@ mod tests {
     }
 
     fn rests_on(ws: &Workspace, words: &str) -> Vec<String> {
-        let read = |root: &Path, path: &str| std::fs::read_to_string(root.join(path)).ok();
+        let read = |path: &str| std::fs::read_to_string(ws.root.join(path)).ok();
         basis(ws, words, &read).into_iter().map(|b| b.path).collect()
     }
 

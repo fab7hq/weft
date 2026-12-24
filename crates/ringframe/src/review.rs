@@ -336,7 +336,15 @@ fn prepare(
     };
     let asked_before: Vec<String> =
         steps(said(false)).difference(&steps(said(true))).cloned().collect();
-    let (documents, kept_documents) = rests_on(ws, eval_id, &unit, &said)?;
+    let start = |file: &Value| {
+        let n = unit_repos.iter().position(|(name, _)| file["repo"] == name.as_str())?;
+        let (path, repo) = (str_of(file, "path"), str_of(file, "repo"));
+        let inner = path.strip_prefix(&format!("{repo}/")).unwrap_or(&path);
+        let at = format!("files/{n}/a/{inner}");
+        contents.iter().find(|(kept, _)| *kept == at).map(|(_, bytes)| bytes.clone())
+    };
+    let (documents, kept_documents) =
+        rests_on(ws, eval_id, (&unit, &start), last, &said, &mut limitations)?;
     kept.extend(kept_documents);
     let thread = [json!({"ask_id": key})];
     let asked = Words {
@@ -389,31 +397,49 @@ fn prepare(
     Ok(Prepared { eval_id: eval_id.to_string(), brief, data })
 }
 
+/// What one of the unit's files held at its start.
+type StartOf<'a> = &'a dyn Fn(&Value) -> Option<Vec<u8>>;
+
 /// The documents the requests rest on, each kept as the reader is to read
-/// it: one the work changed as it stood at the unit's start, any other as it
-/// is. `said` gives all the requests, or only those no earlier Eval read.
+/// it. One the work itself changed says what it said before: as the unit's
+/// last Eval read it, else as it was at the unit's start. When that is not
+/// known it is read as it is, and that is a limitation. `said` gives all the
+/// requests, or only those no earlier Eval read.
 fn rests_on(
     ws: &Workspace,
     eval_id: &str,
-    unit: &Value,
+    (unit, start): (&Value, StartOf<'_>),
+    last: Option<&Last>,
     said: &dyn Fn(bool) -> String,
+    limitations: &mut Vec<String>,
 ) -> Result<(Vec<Value>, Vec<Value>), EvalError> {
-    let commit = str_of(&unit["start"], "commit");
-    let read = |root: &Path, path: &str| {
-        let changed = root == ws.root && array_of(unit, "files").iter().any(|f| f["path"] == path);
-        let before = || {
-            let blob = format!("{commit}:{path}");
-            let bytes = evaluate::git_bytes(root, &["cat-file", "blob", &blob], &[0]).ok()?;
-            Some(String::from_utf8_lossy(&bytes).into_owned())
-        };
-        let before = (changed && !commit.is_empty()).then(before).flatten();
-        before.or_else(|| std::fs::read_to_string(root.join(path)).ok())
+    let earlier = last.and_then(|l| Some((l, evaluate::load_brief(ws, &l.eval_id).ok()?)));
+    let read_before = |path: &str| {
+        let (last, brief) = earlier.as_ref()?;
+        let d = array_of(brief, "documents").iter().find(|d| d["path"] == path)?;
+        let kept = ws.rf_dir().join(format!("evals/{}", last.eval_id)).join(str_of(d, "kept"));
+        std::fs::read_to_string(kept).ok()
+    };
+    let own = |path: &str| array_of(unit, "files").iter().find(|f| f["path"] == path);
+    let before = |file: &Value| {
+        read_before(&str_of(file, "path"))
+            .or_else(|| start(file).map(|b| String::from_utf8_lossy(&b).into_owned()))
+    };
+    let read = |path: &str| {
+        let (root, inner) = crate::documents::place(ws, path);
+        own(path).and_then(before).or_else(|| std::fs::read_to_string(root.join(inner)).ok())
     };
     let new = crate::documents::basis(ws, &said(true), &read);
     let (mut documents, mut kept) = (Vec::new(), Vec::new());
     for d in crate::documents::basis(ws, &said(false), &read) {
-        let (root, path) = crate::documents::place(ws, &d.path);
-        let Some(text) = read(&root, &path) else { continue };
+        let Some(text) = read(&d.path) else { continue };
+        if own(&d.path).is_some_and(|f| before(f).is_none()) {
+            limitations.push(format!(
+                "this work wrote or changed {}, and what it said before is not known: it is read \
+                 as it is now",
+                d.path
+            ));
+        }
         let at = format!("documents/{}", d.path.replace("../", "around/"));
         let text = crate::documents::as_read(&text);
         let role = "eval_document";
