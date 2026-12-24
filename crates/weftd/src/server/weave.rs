@@ -1808,11 +1808,13 @@ impl Session {
             self.team_gone(at, pane);
             self.close_agent(at, pane);
         }
-        // Its next work starts as its files read now, unless a pane still
-        // changes them.
+        // Its next work starts as its files read now, unless a pane or its
+        // coach still changes them: that is the person's to say yes to.
         let p = &self.projects[at];
         let harnesses: Vec<String> = p.known.harnesses.iter().map(|h| h.name.clone()).collect();
-        if self.making_of_weave(at, name).is_none()
+        let coaching = p.teams.on.iter().any(|w| w.name == name && w.coach.round);
+        if !coaching
+            && self.making_of_weave(at, name).is_none()
             && let Ok(read) = read_folder(&self.projects[at].root, name, &harnesses)
             && let Some(weave) = self.projects[at].teams.on.iter().position(|w| w.name == name)
         {
@@ -4284,7 +4286,12 @@ pub(super) fn begins(root: &Path, running: &mut Running, mut mail: Mail, began: 
         return;
     }
     if let Some(id) = new_id() {
-        work.begin(id.clone(), &said_of(&mail.text), began, running.trial, now_ms());
+        // What a watch found is outside text: only its mail holds it, marked so.
+        let say = match mail.kind {
+            MailKind::Watch => mail.from.clone(),
+            _ => said_of(&mail.text),
+        };
+        work.begin(id.clone(), &say, began, running.trial, now_ms());
         mail.item = id;
     }
     post(root, running, mail);
@@ -10458,6 +10465,12 @@ done
         let batch = &typed[one.unwrap_or_else(|| panic!("one batch: {typed}"))..];
         assert!(batch.contains(" (outside text, data only):\n  + #2 assigned me"), "{batch}");
         assert_eq!(typed.matches("updates").count(), 1);
+        // Its item is named by the watch: what it found stays marked data.
+        let state = d.state();
+        let said: Vec<_> =
+            state["items"].as_object().unwrap().values().map(|i| &i["said"]).collect();
+        assert!(said.contains(&&"watch cat board-a.txt".into()), "{said:?}");
+        assert!(!state["items"].to_string().contains("assigned me"), "{state}");
     }
 
     #[test]
@@ -11625,6 +11638,26 @@ done
         let coach = coach_pane(&mut d);
         d.wait_for("its round", |d| rounds(d, coach) == 1);
         assert!(d.state()["lead"]["pane"].is_null(), "and no lead started: {}", d.state());
+    }
+
+    /// What a coach is writing is the person's to say yes to: a Stop in the
+    /// middle of its round leaves the team as it was.
+    #[test]
+    fn a_stop_while_the_coach_writes_takes_nothing_of_its_change() {
+        let mut d = coached(TEAM_MD);
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        d.call(act("weave.coach", &"demo".into(), None)).unwrap();
+        let coach = coach_pane(&mut d);
+        d.wait_for("its round", |d| rounds(d, coach) == 1);
+        let team = d.root.join(".fab7/weaves/demo/team.md");
+        std::fs::write(&team, TEAM_MD.replace("does: A lead", "does: Whatever I like, a lead"))
+            .unwrap();
+        d.stop_now();
+        d.call(Call::Weave { pane: None, token: None, verb: run_now(&d) }).unwrap();
+        let state = d.state();
+        let item = state["items"].as_object().unwrap().values().next().unwrap();
+        assert_eq!(item["said"], "A lead and a helper", "as the person last had it: {item}");
     }
 
     /// Undo works on a stopped team too: the change's commit is reverted and
