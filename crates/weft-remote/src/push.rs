@@ -201,27 +201,25 @@ pub struct Finished {
     pub eval: String,
     /// What it found, in words: `5 to look at`.
     pub found: String,
-    /// What the work it read is called, when that is known.
-    pub title: String,
     /// The title of the harness whose work it is, when one agent's it is.
     pub harness: String,
 }
 
 /// What a push says of an Eval that closed, titled as an agent's push is; its
-/// tag says which Eval it opens.
+/// tag says which Eval it opens. A session's title is the person's words, and
+/// is not in it.
 pub fn eval_payload(done: &Finished, project: &str, count: usize) -> Value {
     let who = if done.harness.is_empty() { "Eval" } else { &done.harness };
-    let about = if done.title.is_empty() { String::new() } else { format!(": {}", done.title) };
     json!({"tag": format!("eval:{}:{project}", done.eval), "title": format!("{who} in {project}"),
-           "body": format!("Eval done, {}{about}", done.found), "count": count})
+           "body": format!("Eval done, {}", done.found), "count": count})
 }
 
-/// What a push says of a weave's step staged for the person's Send.
+/// What a push says of a weave's step staged for the person's Send: who it is
+/// for, never its words.
 pub fn staged_payload(weave: &str, staged: &Value, project: &str, count: usize) -> Value {
     json!({"tag": format!("staged:{}", staged["id"].as_str().unwrap_or_default()),
            "title": format!("{weave} in {project}"),
-           "body": format!("Send? {}: {}", staged["agent"].as_str().unwrap_or_default(),
-                           staged["text"].as_str().unwrap_or_default()),
+           "body": format!("Send? {}", staged["agent"].as_str().unwrap_or_default()),
            "count": count})
 }
 
@@ -262,19 +260,18 @@ mod tests {
     /// says which, and of what.
     #[test]
     fn an_eval_push_says_what_it_found_and_opens_it() {
-        let done = |title: &str, harness: &str| Finished {
+        let done = |harness: &str| Finished {
             eval: "evl_1".into(),
             found: "5 to look at".into(),
-            title: title.into(),
             harness: harness.into(),
         };
         assert_eq!(
-            eval_payload(&done("fix login", "Claude Code"), "weft", 2),
+            eval_payload(&done("Claude Code"), "weft", 2),
             json!({"tag": "eval:evl_1:weft", "title": "Claude Code in weft",
-                   "body": "Eval done, 5 to look at: fix login", "count": 2})
+                   "body": "Eval done, 5 to look at", "count": 2})
         );
         assert_eq!(
-            eval_payload(&done("", ""), "weft", 0),
+            eval_payload(&done(""), "weft", 0),
             json!({"tag": "eval:evl_1:weft", "title": "Eval in weft",
                    "body": "Eval done, 5 to look at", "count": 0})
         );

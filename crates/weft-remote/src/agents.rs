@@ -266,23 +266,22 @@ impl Project {
     /// The Evals closed since last asked, each once.
     pub fn finished(&mut self) -> Vec<crate::push::Finished> {
         let all = self.work.record.to_decide().filter_map(|e| {
-            let (title, harness) = self.read_by(e);
+            let harness = self.read_by(e);
             let harness = self.titles.get(&harness).cloned().unwrap_or(harness);
-            Some(crate::push::Finished { eval: e.id.clone(), found: e.found()?, title, harness })
+            Some(crate::push::Finished { eval: e.id.clone(), found: e.found()?, harness })
         });
         let all: Vec<_> = all.collect();
         all.into_iter().filter(|done| self.told.insert(done.eval.clone())).collect()
     }
 
-    /// What the work an Eval read is called, and the harness whose it is,
-    /// each empty when it is not known.
-    fn read_by(&self, e: &Eval) -> (String, String) {
+    /// The harness whose work an Eval read, empty when it is not known.
+    fn read_by(&self, e: &Eval) -> String {
         let session = e.of.as_ref().and_then(|of| of.unit.strip_prefix("session:"));
         if let Some(row) = session.and_then(|id| self.session_row(id)) {
-            return (row.title.clone().unwrap_or_default(), row.harness.clone());
+            return row.harness.clone();
         }
         let asked = self.work.of_eval(&e.id).map(|unit| self.root_of(unit));
-        asked.map(|root| (root.title, root.harness)).unwrap_or_default()
+        asked.map(|root| root.harness).unwrap_or_default()
     }
 
     /// What stands over the page of an Eval of `harness`'s work, and the
@@ -740,7 +739,6 @@ mod tests {
             [Finished {
                 eval: "evl_1".into(),
                 found: "nothing found".into(),
-                title: "fix login".into(),
                 harness: "Claude Code".into(),
             }]
         );
@@ -813,7 +811,7 @@ mod tests {
         assert_eq!((head.n, head.eval.as_str(), head.may_seal), (1, "5 to look at", true));
         assert_eq!(serde_json::to_value(&head.not_read).unwrap(), left);
         assert_eq!(agent, Some(agent_id(&p.key, 7)));
-        assert_eq!(p.finished()[0].title, "fix login");
+        assert_eq!(p.finished()[0].harness, "Claude Code");
     }
 
     /// A step staged is pushed once, with a tag and words of its own; what a
@@ -837,10 +835,7 @@ mod tests {
                 (tag.as_str(), v["title"].as_str().unwrap(), v["body"].as_str().unwrap())
             })
             .collect();
-        assert_eq!(
-            said,
-            [("staged:delivery/st-2", "delivery in weft", "Send? builder: Fix #601.")]
-        );
+        assert_eq!(said, [("staged:delivery/st-2", "delivery in weft", "Send? builder")]);
         assert_eq!(pushed[0].1["count"], 2);
         assert_eq!(p.weave_pushes(2), [], "told once");
     }
