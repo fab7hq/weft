@@ -10,7 +10,7 @@ use weft_core::words::word;
 use weft_proto::SessionVerb;
 
 use super::WeftDesktopApp;
-use crate::action::{Focus, FootMenu, SessionAct, SheetAct};
+use crate::action::{Focus, FootMenu, Menu, SessionAct, SheetAct};
 use crate::daemon::Then;
 use crate::gpui::Element;
 use crate::panes_view::file_list;
@@ -106,7 +106,10 @@ impl WeftDesktopApp {
             draft: self.message_text(),
             typing,
             files,
-            menu: self.foot_menu,
+            menu: match self.menu {
+                Some(Menu::Foot(menu)) => Some(menu),
+                _ => None,
+            },
             width: self.panes_width(),
             split: self.state.panes.groups.len() > 1,
             coach_of: coach.as_deref(),
@@ -167,7 +170,7 @@ impl WeftDesktopApp {
         let Some(s) = self.client(&project).and_then(|c| c.agent(pane)).cloned() else { return };
         let does = match act {
             SessionAct::Menu(menu) => {
-                self.foot_menu = (self.foot_menu != Some(menu)).then_some(menu);
+                self.toggle(Menu::Foot(menu));
                 return;
             }
             SessionAct::Model(id) => SessionVerb::Pick { model: Some(id), effort: None },
@@ -183,9 +186,9 @@ impl WeftDesktopApp {
                         return;
                     }
                 }
-                self.foot_menu = (s.inbox.len() > 1).then_some(FootMenu::Inbox);
+                self.menu = (s.inbox.len() > 1).then_some(Menu::Foot(FootMenu::Inbox));
                 if act == "edit" {
-                    self.foot_menu = None;
+                    self.menu = None;
                     let verb = SessionVerb::Inbox { id, act: act.into() };
                     let call = weft_proto::Call::Session { pane, verb };
                     self.ask_of(&project, call, Then::Draft { pane });

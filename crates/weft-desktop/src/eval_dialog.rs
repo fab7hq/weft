@@ -27,7 +27,6 @@ pub struct EvalAsk {
     pub harness: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
-    pub menu: Option<EvalMenu>,
 }
 
 impl EvalAsk {
@@ -76,6 +75,8 @@ pub struct Choice {
 
 pub struct Props<'a> {
     pub ask: &'a EvalAsk,
+    /// Its list that is open.
+    pub menu: Option<EvalMenu>,
     pub client: &'a ProjectClient,
     /// What its project is called, and its agent.
     pub project: &'a str,
@@ -163,7 +164,7 @@ fn rows(p: &Props, read: &Value) -> Vec<Element> {
 /// `Read by`, the harness, its model and its effort, each with its list.
 fn read_by(p: &Props) -> Element {
     let r = &p.reader;
-    let menu = p.ask.menu;
+    let menu = p.menu;
     let open = |m: EvalMenu| BarAct::EvalMenu(m);
     let harness = div()
         .layer("eval reader")

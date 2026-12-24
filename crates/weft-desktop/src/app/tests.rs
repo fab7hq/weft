@@ -1217,7 +1217,7 @@ fn the_menu_and_quit() {
         "no daemon has said anything yet"
     );
     app.dispatch(WindowAct::ClosePopovers);
-    assert!(!app.menu_open);
+    assert!(app.menu.is_none());
     app.dispatch(WindowAct::RequestQuit);
     assert_eq!(app.bottom_bar, BottomBarState::QuitConfirm);
     let quit = app.render();
@@ -2579,7 +2579,7 @@ fn the_bell_lists_each_waiting_agent_until_it_waits_no_more() {
     let row = app.render().find_layer("notice weft · claude").unwrap().action.clone().unwrap();
     app.dispatch(row);
     assert_eq!(app.active_tab().map(|t| t.pane), Some(a));
-    assert!(!app.notices_open);
+    assert!(app.menu.is_none());
     assert!(!wire.calls().iter().any(|(_, c)| matches!(c, Call::Act { .. })), "only shown");
     assert_eq!(count(&app).as_deref(), Some("2"), "looked at is not answered");
 }
@@ -3231,7 +3231,7 @@ fn a_tabs_right_click_menu_closes_it_the_others_or_those_after_it() {
     assert!(root.find_layer("popover backdrop").is_some());
     let right = menu.find_layer("tab menu Close tabs to the right").unwrap().action.clone();
     app.dispatch(right.expect("a tab after it"));
-    assert!(app.tab_menu.is_none(), "the menu closes");
+    assert!(app.menu.is_none(), "the menu closes");
     let tabs = |app: &WeftDesktopApp| -> Vec<u32> {
         app.state.panes.groups[0].tabs.iter().map(|t| t.pane).collect()
     };
@@ -3250,7 +3250,7 @@ fn a_tabs_right_click_menu_closes_it_the_others_or_those_after_it() {
     assert!(menu.find_layer("tab menu Close tabs to the right").is_none());
     assert!(menu.find_layer("tab menu Close").is_some());
     app.dispatch(WindowAct::ClosePopovers);
-    assert!(app.tab_menu.is_none());
+    assert!(app.menu.is_none());
 }
 
 /// The tree selects the agent in front, however it came to the front: a

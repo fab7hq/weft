@@ -399,6 +399,43 @@ pub enum PaneAct {
     AttachFile,
 }
 
+/// The one menu or list that is open: another opens in its place, and what a
+/// person does elsewhere closes it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Menu {
+    /// The window's `☰`.
+    Window,
+    /// The bell's Notifications.
+    Notices,
+    /// A project's row's ⋯.
+    Project(PathBuf),
+    /// A pane's layout, by its group.
+    Layout(usize),
+    /// A tab's right-click menu.
+    Tab(crate::panes_view::TabMenu),
+    Foot(FootMenu),
+    /// Who reads an Eval, in its dialog.
+    Reader(crate::eval_dialog::EvalMenu),
+    /// The choices of a setting, by its dotted key.
+    Choice(String),
+}
+
+impl Menu {
+    /// Its layer.
+    pub fn layer(&self) -> String {
+        match self {
+            Menu::Window => "menu popover".into(),
+            Menu::Notices => "notifications".into(),
+            Menu::Project(_) => "project menu".into(),
+            Menu::Layout(_) => "layout menu".into(),
+            Menu::Tab(_) => "tab menu".into(),
+            Menu::Foot(FootMenu::Inbox) => "inbox".into(),
+            Menu::Foot(_) | Menu::Reader(_) => "pick list".into(),
+            Menu::Choice(key) => format!("choices {key}"),
+        }
+    }
+}
+
 /// What opens over the foot of the agent in front.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FootMenu {

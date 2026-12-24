@@ -4,7 +4,7 @@
 use weft_core::session::Runs;
 
 use super::*;
-use crate::action::{Action, BarAct, Notified, PaneAct, SessionAct, SheetAct, WindowAct};
+use crate::action::{Action, BarAct, Menu, Notified, PaneAct, SessionAct, SheetAct, WindowAct};
 use crate::keys::Shortcut;
 
 /// Two clicks on one button closer than this are one.
@@ -22,17 +22,6 @@ enum Stop {
     Act(Action),
     Field(Focus),
 }
-
-/// The menus, each a list the arrows move in.
-const MENUS: &[&str] = &[
-    "tab menu",
-    "notifications",
-    "menu popover",
-    "layout menu",
-    "project menu",
-    "pick list",
-    "inbox",
-];
 
 /// What else the arrows move in.
 const LISTS: &[&str] = &["request options", "answers", "eval items"];
@@ -82,14 +71,7 @@ pub(super) fn mark(el: &mut Element, act: &Action) -> bool {
 
 impl WeftDesktopApp {
     fn level(&self) -> u8 {
-        let picking = matches!(&self.bottom_bar, BottomBarState::EvalAsk(a) if a.menu.is_some());
-        let menus = self.menu_open
-            || self.notices_open
-            || self.project_menu.is_some()
-            || self.layout_menu_pane.is_some()
-            || self.tab_menu.is_some()
-            || self.foot_menu.is_some();
-        if menus || picking {
+        if self.menu.is_some() {
             MENU
         } else if !self.bar_is_free() {
             DIALOG
@@ -105,7 +87,10 @@ impl WeftDesktopApp {
         let body = window.children.get(1);
         let page = body.and_then(|b| b.children.last());
         match self.level() {
-            MENU => MENUS.iter().find_map(|m| window.find_layer(m)).into_iter().collect(),
+            MENU => {
+                let menu = self.menu.as_ref().and_then(|m| window.find_layer(&m.layer()));
+                menu.into_iter().collect()
+            }
             DIALOG => {
                 let seal = window.find_layer("Seal dialog");
                 seal.or(window.children.get(2)).into_iter().collect()
@@ -265,8 +250,13 @@ impl WeftDesktopApp {
     fn arrow(&mut self, down: bool) -> bool {
         let window = self.render();
         let now = self.at();
+        let menu = self.menu.as_ref().map(Menu::layer);
         let lists = self.top(&window).into_iter().flat_map(|top| {
-            MENUS.iter().chain(LISTS).filter_map(|l| top.find_layer(l)).collect::<Vec<_>>()
+            menu.iter()
+                .map(String::as_str)
+                .chain(LISTS.iter().copied())
+                .filter_map(|l| top.find_layer(l))
+                .collect::<Vec<_>>()
         });
         let free = self.level() == MENU
             || (self.focus == Focus::Message && self.message_text().is_empty());
@@ -308,13 +298,7 @@ impl WeftDesktopApp {
         let on_field = !matches!(self.focus, Focus::Button | Focus::Terminal | Focus::Message);
         let level = self.level();
         if level == MENU {
-            match &self.bottom_bar {
-                BottomBarState::EvalAsk(ask) if ask.menu.is_some() => {
-                    let menu = ask.menu.unwrap();
-                    self.dispatch(BarAct::EvalMenu(menu));
-                }
-                _ => self.dispatch(WindowAct::ClosePopovers),
-            }
+            self.dispatch(WindowAct::ClosePopovers);
             return true;
         }
         if on_field {

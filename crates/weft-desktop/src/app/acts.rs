@@ -8,7 +8,7 @@ use weft_core::words;
 
 use super::{ActiveSheet, BottomBarState, SealQuestions, WeftDesktopApp};
 use crate::action::{
-    Action, Answer, BarAct, Focus, PaneAct, SessionAct, SheetAct, TreeAct, WindowAct,
+    Action, Answer, BarAct, Focus, Menu, PaneAct, SessionAct, SheetAct, TreeAct, WindowAct,
 };
 use crate::acts::Stands;
 use crate::daemon::{Doing, Then, Working};
@@ -77,7 +77,7 @@ impl WeftDesktopApp {
         if self.bar_is_free() {
             self.failed = None;
         }
-        // A popover closes on anything but its own toggles.
+        // The menu closes on anything but what opens one, or works in it.
         if !matches!(
             action,
             Action::Window(
@@ -86,6 +86,8 @@ impl WeftDesktopApp {
                     | WindowAct::ToggleStartAtLogin
                     | WindowAct::ToggleNotices
             ) | Action::Tree(TreeAct::ToggleProjectMenu(_))
+                | Action::Bar(BarAct::EvalMenu(_))
+                | Action::Sheet(SheetAct::OpenChoice(_))
                 | Action::Pane(
                     PaneAct::ToggleLayoutMenu(_)
                         | PaneAct::Session {
@@ -94,12 +96,13 @@ impl WeftDesktopApp {
                         }
                 )
         ) {
-            self.close_popovers();
+            self.menu = None;
         }
         // The tree follows the agent in front, unless the tree itself was clicked.
         let front = self.front();
         let tree = matches!(action, Action::Tree(_));
         let keyboard = self.keyboard();
+        let asks = self.bar_is_free();
         match action {
             Action::Window(a) => self.window_act(a),
             Action::Tree(a) => self.tree_act(a),
@@ -108,6 +111,10 @@ impl WeftDesktopApp {
             Action::Pane(a) => self.pane_act(a),
             Action::Team(a) => self.team_act(a),
             Action::File(_) => {}
+        }
+        // A dialog that opened has what is under it closed.
+        if asks != self.bar_is_free() && !self.bar_is_free() {
+            self.menu = None;
         }
         // A login goes with the page it is under.
         if !matches!(self.places.page(), Some(ActiveSheet::Settings { .. })) {
@@ -147,13 +154,9 @@ impl WeftDesktopApp {
         self.selection = Some(TreeSelection::Agent { project, session });
     }
 
-    fn close_popovers(&mut self) {
-        self.menu_open = false;
-        self.notices_open = false;
-        self.project_menu = None;
-        self.layout_menu_pane = None;
-        self.tab_menu = None;
-        self.foot_menu = None;
+    /// Opens this menu in the place of any other, or closes it.
+    pub(super) fn toggle(&mut self, menu: Menu) {
+        self.menu = (self.menu.as_ref() != Some(&menu)).then_some(menu);
     }
 
     fn window_act(&mut self, a: WindowAct) {
@@ -162,16 +165,11 @@ impl WeftDesktopApp {
                 self.state.settings.sidebar_open = !self.state.settings.sidebar_open;
                 let _ = self.save_state();
             }
-            WindowAct::ToggleMenu => {
-                self.menu_open = !self.menu_open;
-                self.notices_open = false;
-                self.layout_menu_pane = None;
-            }
+            WindowAct::ToggleMenu => self.toggle(Menu::Window),
             WindowAct::ClosePopovers => {}
             // The machine's, in config.toml: one daemon tells every project.
             WindowAct::ToggleTurbo => self.turn("turbo", !self.turbo()),
             WindowAct::OpenSettings => {
-                self.menu_open = false;
                 self.open_over(ActiveSheet::Settings { tab: crate::action::SettingsTab::General });
                 self.clients
                     .iter_mut()
@@ -210,12 +208,7 @@ impl WeftDesktopApp {
                 }
                 self.open_over(ActiveSheet::Updates);
             }
-            WindowAct::ToggleNotices => {
-                self.notices_open = !self.notices_open;
-                self.menu_open = false;
-                self.layout_menu_pane = None;
-                self.project_menu = None;
-            }
+            WindowAct::ToggleNotices => self.toggle(Menu::Notices),
             WindowAct::OpenNotice(about) => self.open_notice_of(about),
             WindowAct::OpenRemote => {
                 self.remote_pick = None;
@@ -249,10 +242,7 @@ impl WeftDesktopApp {
             TreeAct::CloseProject(p) => {
                 self.bottom_bar = BottomBarState::CloseProjectConfirm { project: p }
             }
-            TreeAct::ToggleProjectMenu(p) => {
-                self.project_menu =
-                    if self.project_menu.as_ref() == Some(&p) { None } else { Some(p) };
-            }
+            TreeAct::ToggleProjectMenu(p) => self.toggle(Menu::Project(p)),
             TreeAct::NewAgent(project) => {
                 let harnesses = self.harnesses();
                 let mut names = harnesses.iter().map(|h| h.name.as_str());
@@ -600,7 +590,7 @@ impl WeftDesktopApp {
                     self.fail(e.to_string());
                 }
             }
-            BarAct::EvalMenu(menu) => self.eval_menu(menu),
+            BarAct::EvalMenu(menu) => self.toggle(Menu::Reader(menu)),
             BarAct::EvalReader(id) => self.pick_reader(EvalMenu::Readers, id),
             BarAct::EvalModel(id) => self.pick_reader(EvalMenu::Models, id),
             BarAct::EvalEffort(id) => self.pick_reader(EvalMenu::Efforts, id),
@@ -713,7 +703,6 @@ impl WeftDesktopApp {
                 if let Some(ActiveSheet::Settings { tab: shown }) = self.places.page_mut() {
                     *shown = tab;
                 }
-                self.choice = None;
                 // How each agent app stands, as Updates asks it.
                 if tab == crate::action::SettingsTab::Apps
                     && let Some(c) = self.setup_link_mut()
@@ -724,7 +713,6 @@ impl WeftDesktopApp {
             }
             SheetAct::EachReader => {
                 self.each_reader = !self.each_reader;
-                self.choice = None;
             }
             SheetAct::RetireProjects => {
                 if let Some(c) = self.machine_link_mut() {
@@ -733,7 +721,6 @@ impl WeftDesktopApp {
             }
             SheetAct::KeepCustom => {
                 self.keep_custom = true;
-                self.choice = None;
                 let key = vec!["sessions".to_string(), "keep_days".to_string()];
                 self.sheet_act(SheetAct::EditSetting(key));
             }
@@ -748,12 +735,8 @@ impl WeftDesktopApp {
                     self.set_setting(&key, effort.clone());
                 }
             }
-            SheetAct::OpenChoice(key) => {
-                let key = key.join(".");
-                self.choice = if self.choice.as_deref() == Some(&key) { None } else { Some(key) };
-            }
+            SheetAct::OpenChoice(key) => self.toggle(Menu::Choice(key.join("."))),
             SheetAct::Choose { key, value } => {
-                self.choice = None;
                 // A number of days picked: Custom's field goes.
                 if key == ["sessions", "keep_days"] {
                     self.keep_custom = false;
@@ -1017,14 +1000,7 @@ impl WeftDesktopApp {
             Err(key) => app.fail(words::word(key)),
         };
         match a {
-            PaneAct::ToggleLayoutMenu(g) => {
-                if self.layout_menu_pane == Some(g) {
-                    self.layout_menu_pane = None;
-                } else {
-                    self.layout_menu_pane = Some(g);
-                    self.menu_open = false;
-                }
-            }
+            PaneAct::ToggleLayoutMenu(g) => self.toggle(Menu::Layout(g)),
             PaneAct::SplitRight(g) => {
                 let done = split_pane_right(&mut self.state.panes, g);
                 layout(self, done)
@@ -1081,7 +1057,7 @@ impl WeftDesktopApp {
             }
             PaneAct::TabMenu { group, tab } => {
                 let (x, y) = self.pointer;
-                self.tab_menu = Some(crate::panes_view::TabMenu { group, tab, x, y });
+                self.menu = Some(Menu::Tab(crate::panes_view::TabMenu { group, tab, x, y }));
             }
             // Hidden from the last, so each tab keeps its place until it goes.
             PaneAct::CloseOtherTabs { group, tab } => {

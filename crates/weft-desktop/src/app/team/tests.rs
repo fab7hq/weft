@@ -901,7 +901,7 @@ fn the_bell_lists_a_teams_cards_and_steps_until_each_is_closed_or_over() {
     assert!(!wire.calls().iter().any(|(_, c)| matches!(c, Call::Act { .. })), "only shown");
     assert_eq!(app.team_open(), Some((root(), "delivery".to_string())));
     assert_eq!(app.team.notice.as_deref(), Some("delivery/c-2"), "the page at its notice");
-    assert!(!app.notices_open);
+    assert!(app.menu.is_none());
 
     // Closed, it stays on the team's page alone.
     let mut read = delivery();

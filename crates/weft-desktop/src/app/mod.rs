@@ -43,7 +43,7 @@ use weft_core::state::{SavedPaneTab, SavedTabGroup, WeftState, WindowBounds};
 use weft_core::tree::{self, Facts};
 use weft_core::words;
 
-use crate::action::{Action, BarAct, Focus, PaneAct, TeamAct};
+use crate::action::{Action, BarAct, Focus, Menu, PaneAct, TeamAct};
 use crate::acts::{Act, On, Stands};
 use crate::bottom_bar::{BottomBarProps, render_bottom_bar};
 use crate::daemon::{Answered, Doing, PaneView, ProjectClient, Then};
@@ -290,21 +290,12 @@ pub struct WeftDesktopApp {
     /// project's, or a project's own.
     pub setting_field: TextField,
     pub(crate) setting_editing: Option<Vec<String>>,
-    /// The setting whose choices are shown, by its dotted key; `add` for what
-    /// a project can set for itself.
-    pub(crate) choice: Option<String>,
-    /// The project whose row's ⋯ is open.
-    pub(crate) project_menu: Option<PathBuf>,
     /// Keep finished sessions shows Custom, once picked, whatever the days.
     pub(crate) keep_custom: bool,
     /// Each reader's model and effort are open in Settings › Eval.
     pub(crate) each_reader: bool,
-    pub menu_open: bool,
-    /// The bell's Notifications are open.
-    pub notices_open: bool,
-    pub layout_menu_pane: Option<usize>,
-    /// A tab's right-click menu: its pane, the tab, and where it opened.
-    pub tab_menu: Option<crate::panes_view::TabMenu>,
+    /// The one menu open.
+    pub menu: Option<Menu>,
     /// Where the last right click was, in the window.
     pub pointer: (f32, f32),
     /// The project whose History stands in the tree's place.
@@ -331,8 +322,6 @@ pub struct WeftDesktopApp {
     pub messages: HashMap<(PathBuf, u32), TextField>,
     /// What the window holds of each agent that runs with no terminal.
     pub(crate) talks: HashMap<(PathBuf, u32), session::Talk>,
-    /// The list open over the foot of the agent in front.
-    pub(crate) foot_menu: Option<crate::action::FootMenu>,
     /// The message field's file list.
     pub file_pick: FilePick,
     /// The person's own words for the Seal's question that takes them.
@@ -414,16 +403,11 @@ impl WeftDesktopApp {
             setting_field: TextField::new(Shape::Line),
             seal_words: TextField::new(Shape::Line),
             setting_editing: None,
-            choice: None,
-            project_menu: None,
             // No host picked yet: the first harness Weft has.
             keep_custom: false,
             light: false,
             each_reader: false,
-            menu_open: false,
-            notices_open: false,
-            layout_menu_pane: None,
-            tab_menu: None,
+            menu: None,
             pointer: (0.0, 0.0),
             history_of: None,
             past_read: Vec::new(),
@@ -436,7 +420,6 @@ impl WeftDesktopApp {
             unfolded_steps: HashSet::new(),
             messages: HashMap::new(),
             talks: HashMap::new(),
-            foot_menu: None,
             file_pick: FilePick::default(),
             focus: Focus::Terminal,
             marked: None,
@@ -1794,7 +1777,7 @@ impl WeftDesktopApp {
             machine: machine.clone(),
             sidebar_open: self.state.settings.sidebar_open,
             unread: notices.len(),
-            notices_open: self.notices_open,
+            notices_open: self.menu == Some(Menu::Notices),
             link: self.clients.iter().find(|c| !c.is_connected()).map(|c| {
                 let key = match c.lost {
                     Some(_) => "web.link.reconnecting",
@@ -1802,7 +1785,7 @@ impl WeftDesktopApp {
                 };
                 words::word(key)
             }),
-            menu_open: self.menu_open,
+            menu_open: self.menu == Some(Menu::Window),
             agent: self.list_hides(),
             settings: matches!(self.places.page(), Some(ActiveSheet::Settings { .. })),
         });
@@ -1816,12 +1799,8 @@ impl WeftDesktopApp {
             .style("position", "relative");
         // Under everything: a click nothing else takes closes the popovers, and
         // each popover, a pane's layout menu among them, is drawn over it.
-        if self.menu_open
-            || self.notices_open
-            || self.layout_menu_pane.is_some()
-            || self.tab_menu.is_some()
-            || self.foot_menu.is_some()
-        {
+        let popover = !matches!(self.menu, None | Some(Menu::Reader(_) | Menu::Choice(_)));
+        if popover {
             body = body.child(
                 div()
                     .layer("popover backdrop")
@@ -1880,7 +1859,10 @@ impl WeftDesktopApp {
                     harnesses: &harnesses,
                     turbo: self.turbo(),
                     clients: &self.clients,
-                    project_menu: self.project_menu.as_deref(),
+                    project_menu: match &self.menu {
+                        Some(Menu::Project(p)) => Some(p),
+                        _ => None,
+                    },
                     team: self.tree_team(),
                     front: front.as_ref().map(|t| (t.project.as_path(), t.pane)),
                 }),
@@ -1892,7 +1874,10 @@ impl WeftDesktopApp {
         let panes = PanesProps {
             panes: &self.state.panes,
             clients: &self.clients,
-            layout_menu_pane: self.layout_menu_pane,
+            layout_menu_pane: match self.menu {
+                Some(Menu::Layout(g)) => Some(g),
+                _ => None,
+            },
             conversations: &self.conversations,
             unfolded_steps: &self.unfolded_steps,
             talks: &self.talks,
@@ -1901,11 +1886,7 @@ impl WeftDesktopApp {
             files: &self.files,
             making: &making,
             width: self.panes_width(),
-            covered: self.menu_open
-                || self.notices_open
-                || self.layout_menu_pane.is_some()
-                || self.tab_menu.is_some()
-                || self.project_menu.is_some(),
+            covered: popover && !matches!(self.menu, Some(Menu::Foot(_))),
         };
         let coach = self.coach_shown().map(|_| words::word("team.coach_name"));
         let eval_head = match self.places.page() {
@@ -1925,7 +1906,10 @@ impl WeftDesktopApp {
                 bottom_bar: &self.bottom_bar,
                 remote_pick: self.remote_pick.as_deref(),
                 back: back.as_deref(),
-                choice: self.choice.as_deref(),
+                choice: match &self.menu {
+                    Some(Menu::Choice(key)) => Some(key),
+                    _ => None,
+                },
                 setting_editing: self.setting_editing.as_ref(),
                 setting_text: self.setting_field.text(),
                 keep_custom: self.keep_custom,
@@ -1970,13 +1954,13 @@ impl WeftDesktopApp {
             }
         }
 
-        if self.notices_open {
+        if self.menu == Some(Menu::Notices) {
             // What is under the list is dim while it is open.
             let dim = div().style("position", "absolute").style("inset", "0").bg(palette::SCRIM);
             body = body.child(dim.layer("notifications dim"));
             body = body.child(crate::notices::render(&notices));
         }
-        if self.menu_open {
+        if self.menu == Some(Menu::Window) {
             body = body.child(render_menu_popover(&MenuProps {
                 turbo: self.turbo(),
                 start_at_login: self.links().any(|c| c.start_at_login),
@@ -1988,7 +1972,8 @@ impl WeftDesktopApp {
 
         let working = self.working();
         // A tab's right-click menu, at the pointer, over everything.
-        let tab_menu = self.tab_menu.as_ref().and_then(|m| {
+        let tab_menu = self.menu.as_ref().and_then(|m| {
+            let Menu::Tab(m) = m else { return None };
             let tabs = &self.state.panes.groups.get(m.group)?.tabs;
             let tab = tabs.get(m.tab)?;
             let client = self.client(&tab.project)?;

@@ -12,7 +12,7 @@ use weft_core::session::{Named, Session};
 use weft_core::words::word;
 
 use super::{ActiveSheet, BottomBarState, SealQuestions, WeftDesktopApp};
-use crate::action::Focus;
+use crate::action::{Focus, Menu};
 use crate::daemon::{Doing, Then, Working};
 use crate::eval_dialog::{Choice, EvalAsk, EvalMenu, Props, Reader};
 use crate::gpui::Element;
@@ -37,7 +37,6 @@ impl WeftDesktopApp {
             harness: None,
             model: None,
             effort: None,
-            menu: None,
         };
         self.bottom_bar = BottomBarState::EvalAsk(Box::new(ask));
         if let Some(c) = self.client_mut(&project) {
@@ -77,17 +76,10 @@ impl WeftDesktopApp {
         }
     }
 
-    pub(super) fn eval_menu(&mut self, menu: EvalMenu) {
-        if let Some(ask) = self.eval_ask_mut() {
-            ask.menu = (ask.menu != Some(menu)).then_some(menu);
-        }
-    }
-
     /// Who reads it, on what: a model is its harness's, and an effort its
     /// model's.
     pub(super) fn pick_reader(&mut self, menu: EvalMenu, id: String) {
         let Some(ask) = self.eval_ask_mut() else { return };
-        ask.menu = None;
         match menu {
             EvalMenu::Readers => (ask.harness, ask.model, ask.effort) = (Some(id), None, None),
             EvalMenu::Models => (ask.model, ask.effort) = (Some(id), None),
@@ -171,7 +163,12 @@ impl WeftDesktopApp {
             ready: self.not_ready(&h.name).is_none(),
             own: h.name == own,
         });
+        let menu = match self.menu {
+            Some(Menu::Reader(menu)) => Some(menu),
+            _ => None,
+        };
         Some(crate::eval_dialog::render(&Props {
+            menu,
             ask,
             client: c,
             project: &c.name,
