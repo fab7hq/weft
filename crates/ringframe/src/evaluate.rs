@@ -331,10 +331,10 @@ pub(crate) fn known(
     ws: &Workspace,
     eval_id: &str,
     view: &Value,
-    unit: &str,
+    (unit, documents): (&str, &[Value]),
     limitations: &mut Vec<String>,
 ) -> Known {
-    let product = crate::knowledge::product_for(ws, eval_id, view);
+    let product = crate::knowledge::product_for(ws, eval_id, view, documents);
     for p in array_of(&product, "problems") {
         limitations.push(format!("a copy of the product could not be made: {}", str_of_value(p)));
     }

@@ -941,9 +941,11 @@ pub struct Listed {
     pub id: String,
     pub kind: String,
     pub ask: String,
-    /// The requirement as the task put it, and the person's words it quotes.
+    /// The requirement as the task put it, and the words it quotes: the
+    /// person's, or a document's their requests rest on.
     pub text: String,
     pub quote: String,
+    pub document: Option<String>,
 }
 
 /// Requirements listed after the view was published, linked and checked as

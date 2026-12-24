@@ -142,8 +142,13 @@ impl Ctx {
         // The requirements task's list in place of the sentences, linked to
         // the change and checked as they were.
         if let Some(listed) = listed_requirements(ws, eval_id)? {
-            asked_before
-                .extend(listed.iter().filter(|l| only_before(&l.quote)).map(|l| l.id.clone()));
+            let before = |l: &&crate::changes::Listed| match &l.document {
+                Some(path) => array_of(&brief, "documents")
+                    .iter()
+                    .any(|d| d["path"] == path.as_str() && d["before"] == true),
+                None => only_before(&l.quote),
+            };
+            asked_before.extend(listed.iter().filter(before).map(|l| l.id.clone()));
             if let Some(list) = changes["requirements"].as_array_mut() {
                 list.retain(|r| !is_sentence(&str_of(r, "id")));
             }
@@ -180,6 +185,17 @@ impl Ctx {
             changes,
             asked_before,
         })
+    }
+
+    /// Where a file of the brief was kept.
+    fn kept(&self, file: &Value) -> PathBuf {
+        self.ws.rf_dir().join(format!("evals/{}", self.eval_id)).join(str_of(file, "kept"))
+    }
+
+    /// The text of the document at `path` that the requests rest on.
+    fn document(&self, path: &str) -> Option<String> {
+        let d = array_of(&self.brief, "documents").iter().find(|d| d["path"] == path)?;
+        std::fs::read_to_string(self.kept(d)).ok()
     }
 
     /// What a reader may cite as a fact: the commands the working agent
@@ -311,7 +327,15 @@ fn listed_requirements(
         if quoted[&id] > 1 {
             id = digest(&ask, &format!("{quote}\0{text}"));
         }
-        out.push(crate::changes::Listed { id, kind: str_of(r, "kind"), ask, text, quote });
+        let document = r["document"].as_str().map(str::to_string);
+        out.push(crate::changes::Listed {
+            id,
+            kind: str_of(r, "kind"),
+            ask,
+            text,
+            quote,
+            document,
+        });
     }
     Ok(Some(out))
 }
@@ -637,12 +661,13 @@ const READ_MD: &str = "\
 
 You are reviewing a code change against the requests that asked for it, as one \
 whole reading. Everything you need is in this file, however long it is, and in \
-the product it names: the requests, the requirements, what the agent said, every \
-unit of the change, and read-only copies of the product before and after it with \
-the rules in force. First read the product in those copies to understand its \
-context; the folder you start in may have changed since. Judge from this file and \
-those copies: read only under the folders \"The product\" lists, change nothing, \
-and run nothing else but the submit.
+the product it names: the requests, the documents they rest on, the requirements, \
+what the agent said, every unit of the change, and read-only copies of the product \
+before and after it with the rules in force. First read each document under \"What \
+the requests rest on\", whole, then the product in those copies to understand its \
+context; the folder you start in may have changed since. Judge from this file, \
+those documents and those copies: read nothing else, change nothing, and run \
+nothing else but the submit.
 
 Work in this order:
 1. Read the requirements.
@@ -754,11 +779,17 @@ Write your answer file:
 rule every part of the change must keep; `process` for how the work is done or \
 reported (commits, notes, the order of the work), which the change itself \
 cannot show.
-- `quote`: 8 to 300 characters copied exactly from one of the requests: \
-the words this requirement comes from.
+- `quote`: 8 to 300 characters copied exactly from one of the requests, or from \
+a document they rest on: the words this requirement comes from.
+- `document`: for a quote from a document, its path as this file names it.
 - `text`: the requirement in one sentence, at most 200 characters.
-- Leave out words that only name what to build (the plan or its phase): its \
-steps are already requirements.
+- Where this file lists \"What the requests rest on\", read each of those \
+documents whole first. Words that only name what to build (a plan, or a part of \
+it) require what the document says is to be done there: list that, one \
+requirement per thing to do, but not what \"Already held\" lists. Leave out what \
+the document asks for elsewhere, what it says is done, and what the requests \
+overrule. Of a decision record or a specification, list only what this work must \
+keep, as `cross`.
 ";
 
 const QUESTION_MD: &str = "\
@@ -891,7 +922,15 @@ fn brief(
         }
         b.push('\n');
     }
+    documents_block(ctx, &mut b);
     if t.kind == "requirements" {
+        let held = ctx.requirements().into_iter().filter(|r| !is_sentence(&str_of(r, "id")));
+        for (n, r) in held.enumerate() {
+            if n == 0 {
+                b.push_str("## Already held\n\n");
+            }
+            let _ = writeln!(b, "- `{}`: {}", str_of(r, "id"), str_of(r, "text"));
+        }
         b.push_str("=== end of brief ===\n");
         return b;
     }
@@ -953,6 +992,29 @@ fn brief(
     }
     b.push_str("=== end of brief ===\n");
     b
+}
+
+/// The plans, decision records and specifications the requests rest on, each
+/// where the Eval kept it.
+fn documents_block(ctx: &Ctx, b: &mut String) {
+    use std::fmt::Write as _;
+    let documents = array_of(&ctx.brief, "documents");
+    if documents.is_empty() {
+        return;
+    }
+    b.push_str(
+        "## What the requests rest on\n\nThe documents these requests name, and the decision \
+         records and specifications those link. Read each whole, from the copy given here: the \
+         requests mean what these say.\n\n",
+    );
+    for d in documents {
+        let why = match d["linked_by"].as_str() {
+            Some(by) => format!("linked by `{by}`"),
+            None => "named".to_string(),
+        };
+        let _ = writeln!(b, "- `{}`, {why}: {}", str_of(d, "path"), ctx.kept(d).display());
+    }
+    b.push('\n');
 }
 
 /// What the change took out of the project's tests, as its lines show.
@@ -1774,18 +1836,20 @@ fn check_requirements(ch: &mut Checker, out: &Value) {
         let quote = str_of(r, "quote");
         let n = quote.trim().chars().count();
         let quote = squash(&quote);
+        let sources: Vec<String> = match r["document"].as_str() {
+            Some(path) => ch.ctx.document(path).into_iter().collect(),
+            None => {
+                let said = ch.ctx.said.iter().map(|m| m.text.clone());
+                said.chain(ch.ctx.decision_words()).collect()
+            }
+        };
         let found = (QUOTE_MIN..=QUOTE_MAX).contains(&n)
-            && ch
-                .ctx
-                .said
-                .iter()
-                .map(|m| m.text.clone())
-                .chain(ch.ctx.decision_words())
-                .any(|said| squash(&said).contains(&quote));
+            && sources.iter().any(|s| squash(s).contains(&quote));
         if !found {
             ch.error(
                 &format!("{at}.quote"),
-                "8 to 300 characters copied exactly from one of the requests",
+                "8 to 300 characters copied exactly from one of the requests, or from the document \
+                 named in `document`",
             );
         }
     }
@@ -3008,6 +3072,70 @@ mod tests {
             ],
         );
         unit
+    }
+
+    /// A plan the person only names, by its folder, and the decision record it
+    /// links reach every reader whole, as they stood before the work: what the
+    /// agent then wrote in the plan, or of its own work, is not what was asked.
+    #[test]
+    fn the_readers_read_the_plan_a_request_names_and_the_records_it_links() {
+        eval_bench(|ws| {
+            let plan = "# Uptime\n\nThe server reports `uptime_seconds`. Keep to \
+                        [ADR-1](adr/0001-no-calls.md).\n\n### As built\n\nAll of it, and more.\n";
+            let record = "# ADR-1\n\nThe server never calls another machine.\n";
+            commit(
+                &ws.root,
+                &[
+                    ("plans/uptime/plan.md", Some(plan)),
+                    ("plans/uptime/adr/0001-no-calls.md", Some(record)),
+                ],
+                "plan",
+            );
+            let mut unit = asked(ws, "s1", "Implement plans/uptime.");
+            unit.replies = vec![reply(SAID)];
+            let changed = plan.replace("reports `uptime_seconds`", "reports nothing");
+            works(
+                ws,
+                &mut unit,
+                &[
+                    ("src/uptime.js", UPTIME),
+                    ("src/telemetry.js", BEACON),
+                    ("plans/uptime/plan.md", &changed),
+                ],
+            );
+            let e = review(ws, &unit);
+            let task = str_of(&take(ws, &e, None).unwrap()["task"], "task_id");
+            let ctx = Ctx::load(ws, &e).unwrap();
+            let documents = array_of(&ctx.brief, "documents");
+            let paths: Vec<String> = documents.iter().map(|d| str_of(d, "path")).collect();
+            assert_eq!(paths, ["plans/uptime/plan.md", "plans/uptime/adr/0001-no-calls.md"]);
+            let kept = ctx.document(&paths[0]).unwrap();
+            assert!(kept.contains("reports `uptime_seconds`"), "as it stood: {kept}");
+            assert!(!kept.contains("All of it"), "without the agent's own account: {kept}");
+            assert_eq!(ctx.document(&paths[1]).as_deref(), Some(record.trim_end()));
+
+            let quote = "The server never calls another machine.";
+            let listed = |document: &str, quote: &str| {
+                json!({"requirements": [
+                    {"ask": "session:s1", "kind": "cross", "text": quote, "quote": quote,
+                     "document": document}]})
+            };
+            put(ws, &task, listed(&paths[0], quote));
+            assert_ne!(submit(ws, &task).unwrap().0, 0, "the plan does not say that");
+            put(ws, &task, listed(&paths[1], quote));
+            let said = submit(ws, &task).unwrap();
+            assert_eq!(said.0, 0, "{}", said.1);
+            let read = str_of(&take(ws, &e, None).unwrap()["task"], "task_id");
+            for t in [&task, &read] {
+                let brief = brief_md(ws, t);
+                for d in documents {
+                    assert!(brief.contains(&ctx.kept(d).display().to_string()), "{t}: {brief}");
+                }
+            }
+            let brief = brief_md(ws, &read);
+            assert!(brief.contains(&format!("(cross): {quote}")), "{brief}");
+            assert!(brief.contains("`./plans/uptime/adr/0001-no-calls.md@"), "a rule to cite");
+        });
     }
 
     /// The unit's Eval, its requirements listed.

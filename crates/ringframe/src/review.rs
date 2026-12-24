@@ -336,6 +336,8 @@ fn prepare(
     };
     let asked_before: Vec<String> =
         steps(said(false)).difference(&steps(said(true))).cloned().collect();
+    let (documents, kept_documents) = rests_on(ws, eval_id, &unit, &said)?;
+    kept.extend(kept_documents);
     let thread = [json!({"ask_id": key})];
     let asked = Words {
         asks: if words[0].1.is_empty() { &[] } else { &thread },
@@ -345,7 +347,7 @@ fn prepare(
     let (evidence, refs) =
         evidence::publish_change(ws, eval_id, &repos, &asked, &mut limitations, progress)?;
     let view = evaluate::change_view(ws, eval_id);
-    let known = evaluate::known(ws, eval_id, &view, &key, &mut limitations);
+    let known = evaluate::known(ws, eval_id, &view, (&key, &documents), &mut limitations);
     // One left not sure about a finding comes back as that finding.
     let of_a_finding = |d: &Value| {
         ["windows", "requirements", "findings"].iter().any(|items| !array_of(d, items).is_empty())
@@ -368,7 +370,7 @@ fn prepare(
         "earlier": earlier(ws, last)?, "carried": carried,
         "stale_decisions": known.stale, "product": known.product,
         // What the last Eval read of them it has answered for.
-        "statements": array_of(&unit, "replies").iter().filter(|r| r["before"] != true)
+        "documents": documents, "statements": array_of(&unit, "replies").iter().filter(|r| r["before"] != true)
             .map(|r| json!({"id": r["id"], "session": r["by"], "at": r["at"], "text": r["text"]}))
             .collect::<Vec<_>>(),
     });
@@ -385,6 +387,44 @@ fn prepare(
         data[name] = reference.clone();
     }
     Ok(Prepared { eval_id: eval_id.to_string(), brief, data })
+}
+
+/// The documents the requests rest on, each kept as the reader is to read
+/// it: one the work changed as it stood at the unit's start, any other as it
+/// is. `said` gives all the requests, or only those no earlier Eval read.
+fn rests_on(
+    ws: &Workspace,
+    eval_id: &str,
+    unit: &Value,
+    said: &dyn Fn(bool) -> String,
+) -> Result<(Vec<Value>, Vec<Value>), EvalError> {
+    let commit = str_of(&unit["start"], "commit");
+    let read = |root: &Path, path: &str| {
+        let changed = root == ws.root && array_of(unit, "files").iter().any(|f| f["path"] == path);
+        let before = || {
+            let blob = format!("{commit}:{path}");
+            let bytes = evaluate::git_bytes(root, &["cat-file", "blob", &blob], &[0]).ok()?;
+            Some(String::from_utf8_lossy(&bytes).into_owned())
+        };
+        let before = (changed && !commit.is_empty()).then(before).flatten();
+        before.or_else(|| std::fs::read_to_string(root.join(path)).ok())
+    };
+    let new = crate::documents::basis(ws, &said(true), &read);
+    let (mut documents, mut kept) = (Vec::new(), Vec::new());
+    for d in crate::documents::basis(ws, &said(false), &read) {
+        let (root, path) = crate::documents::place(ws, &d.path);
+        let Some(text) = read(&root, &path) else { continue };
+        let at = format!("documents/{}", d.path.replace("../", "around/"));
+        let text = crate::documents::as_read(&text);
+        let role = "eval_document";
+        let file = store::publish(ws, &format!("evals/{eval_id}/{at}"), text.as_bytes(), role)?;
+        documents.push(json!({
+            "path": d.path, "linked_by": d.linked_by, "sha256": file["sha256"], "kept": at,
+            "before": !new.iter().any(|n| n.path == d.path),
+        }));
+        kept.push(file);
+    }
+    Ok((documents, kept))
 }
 
 /// What the unit's last Eval left open: its own findings, what it could not

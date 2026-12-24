@@ -7,11 +7,16 @@
 //! a step range in the same sentence ("steps 2–41") narrows the rows. Without
 //! a named part the document is context and yields none.
 //!
+//! What the requests rest on is wider ([`basis`]): every document they name, by
+//! its path, its folder or the plan's own name, and the decision records and
+//! specifications such a document links. The readers read those whole.
+//!
 //! What the agent wrote about its own work ("As built" notes, "Built …"
 //! markers) is kept apart: it points retrieval at the evidence and is never
 //! given to a judge, because it is the claim being tested.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -410,6 +415,153 @@ pub fn read(
     (docs, obligations)
 }
 
+/// A document the requests rest on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Basis {
+    /// From the project's root; `../` leads to a repository around it.
+    pub path: String,
+    /// The document that links it; None for one the requests name.
+    pub linked_by: Option<String>,
+}
+
+/// The documents `words` name, and the decision records and specifications
+/// each links, in the order they are named. A plan is named by its path, its
+/// folder or its name; one kept in a repository around the project counts, as
+/// the agent finds it there too. `read` gives a document's text.
+pub fn basis(
+    ws: &Workspace,
+    words: &str,
+    read: &dyn Fn(&Path, &str) -> Option<String>,
+) -> Vec<Basis> {
+    let mut out: Vec<Basis> = Vec::new();
+    let mut add = |path: String, linked_by: Option<&String>| {
+        if !out.iter().any(|b| b.path == path) {
+            out.push(Basis { path, linked_by: linked_by.cloned() });
+        }
+    };
+    let mut named: Vec<(String, PathBuf, String)> = Vec::new();
+    for (up, root) in roots(ws) {
+        for path in named_in(&root, words) {
+            // The nearest holds: the same words name nothing further out.
+            if !named.iter().any(|(_, _, p)| *p == path) {
+                named.push((up.clone(), root.clone(), path));
+            }
+        }
+    }
+    for (up, _, path) in &named {
+        add(format!("{up}{path}"), None);
+    }
+    for (up, root, path) in &named {
+        let Some(text) = read(root, path) else { continue };
+        for l in linked(path, &text).into_iter().filter(|l| inside(root, l).is_some()) {
+            add(format!("{up}{l}"), Some(&format!("{up}{path}")));
+        }
+    }
+    out
+}
+
+/// The project's root, then each repository around it, each with the way up
+/// to it.
+fn roots(ws: &Workspace) -> Vec<(String, PathBuf)> {
+    let around = ws.root.ancestors().enumerate().skip(1);
+    let around = around.filter(|(_, d)| d.join(".git").exists());
+    std::iter::once((String::new(), ws.root.clone()))
+        .chain(around.map(|(n, d)| ("../".repeat(n), d.to_path_buf())))
+        .collect()
+}
+
+/// Where a document of [`basis`] is: its repository's root, and its path in it.
+pub fn place(ws: &Workspace, path: &str) -> (PathBuf, String) {
+    let up = path.split('/').take_while(|s| *s == "..").count();
+    let root = ws.root.ancestors().nth(up).unwrap_or(&ws.root);
+    (root.to_path_buf(), path["../".len() * up..].to_string())
+}
+
+/// `path` under `root` when it is a file really there, never one reached
+/// through a link out of it.
+fn inside(root: &Path, path: &str) -> Option<String> {
+    let (root, full) = (root.canonicalize().ok()?, root.join(path).canonicalize().ok()?);
+    let rel = full.strip_prefix(&root).ok()?;
+    full.is_file().then(|| rel.to_string_lossy().into_owned())
+}
+
+/// The documents under `root` that `words` name.
+fn named_in(root: &Path, words: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |path: Option<String>| out.extend(path.filter(|p| !out.contains(p)));
+    let ends = |c: char| c.is_whitespace() || "`()[]<>,;:\"'“”’*".contains(c);
+    let tokens: Vec<&str> = words
+        .split(ends)
+        .map(|t| t.trim_start_matches('@').trim_end_matches(['.', '/', '!', '?']))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let plans = crate::workspace::plans_in(root);
+    for (i, t) in tokens.iter().enumerate() {
+        if t.ends_with(".md") {
+            add(inside(root, t));
+            continue;
+        }
+        if t.contains('/') {
+            add(inside(root, &format!("{t}/plan.md")));
+        }
+        for p in &plans {
+            let Some(path) = p["path"].as_str() else { continue };
+            let is = |k: &str| p[k].as_str().is_some_and(|n| n.eq_ignore_ascii_case(t));
+            // A name of one plain word is a plan's only where a plan is meant.
+            let near = [i.checked_sub(1), Some(i + 1)].into_iter().flatten();
+            let meant = near.filter_map(|n| tokens.get(n)).any(|w| w.eq_ignore_ascii_case("plan"));
+            if (is("name") || is("slug")) && (t.contains(['-', '/']) || meant) {
+                add(inside(root, path));
+            }
+        }
+    }
+    let said = words.to_lowercase();
+    for p in &plans {
+        let title = p["title"].as_str().unwrap_or_default().to_lowercase();
+        if title.split_whitespace().count() > 1 && said.contains(&title) {
+            add(p["path"].as_str().and_then(|p| inside(root, p)));
+        }
+    }
+    out
+}
+
+/// The Markdown files a document links by relative path inside an `adr/` or
+/// `spec/` folder, resolved against the document's own folder.
+fn linked(path: &str, text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for rest in text.split("](").skip(1) {
+        let target = rest.split(')').next().unwrap_or_default();
+        let target = target.split('#').next().unwrap_or_default().trim();
+        if !target.ends_with(".md") || target.contains("://") || target.starts_with('/') {
+            continue;
+        }
+        let folder = path.rsplit_once('/').map_or("", |(d, _)| d);
+        let Some(path) = resolve(folder, target) else { continue };
+        if path.split('/').any(|s| s == "adr" || s == "spec") && !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+fn resolve(folder: &str, target: &str) -> Option<String> {
+    let mut parts: Vec<&str> = folder.split('/').filter(|s| !s.is_empty()).collect();
+    for seg in target.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => _ = parts.pop()?,
+            s => parts.push(s),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// A document as a reader may read it: without what the agent wrote of its
+/// own work.
+pub fn as_read(text: &str) -> String {
+    readable(&text.lines().collect::<Vec<_>>())
+}
+
 impl Document {
     pub fn to_json(&self) -> Value {
         json!({"id": self.id, "path": self.path, "sha256": self.sha256, "parts": self.parts})
@@ -516,5 +668,90 @@ mod tests {
         assert!(names_part("## Phase 3.20 — Tidy", "Phase 3.20"));
         assert!(!names_part("## Phase 3.20 — Tidy", "Phase 3.2"));
         assert!(!names_part("## Phase 20", "Phase 2"));
+    }
+
+    fn write(root: &Path, files: &[(&str, &str)]) {
+        for (path, text) in files {
+            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            std::fs::write(root.join(path), text).unwrap();
+        }
+    }
+
+    fn rests_on(ws: &Workspace, words: &str) -> Vec<String> {
+        let read = |root: &Path, path: &str| std::fs::read_to_string(root.join(path)).ok();
+        basis(ws, words, &read).into_iter().map(|b| b.path).collect()
+    }
+
+    /// By its path, its folder, its name or its title, and never by a word
+    /// that only happens to be one plan's name.
+    #[test]
+    fn a_plan_is_named_in_any_of_its_ways() {
+        let dir = repo();
+        let ws = ws_for(dir.path());
+        write(
+            &ws.root,
+            &[
+                ("plans/offline-sync/plan.md", "# Offline sync for notes\n"),
+                ("plans/search/plan.md", "# Search\n"),
+            ],
+        );
+        let sync = ["plans/offline-sync/plan.md"];
+        for words in [
+            "Build plans/offline-sync/plan.md.",
+            "implement stage 2 in plans/offline-sync",
+            "Do @plans/offline-sync/ now",
+            "complete the `offline-sync` plan",
+            "build offline sync for notes, please",
+        ] {
+            assert_eq!(rests_on(&ws, words), sync, "{words}");
+        }
+        assert_eq!(rests_on(&ws, "build the search plan"), ["plans/search/plan.md"]);
+        assert!(rests_on(&ws, "search the logs for errors in plans/gone").is_empty());
+    }
+
+    #[test]
+    fn what_a_named_plan_links_is_read_with_it() {
+        let dir = repo();
+        let ws = ws_for(dir.path());
+        write(
+            &ws.root,
+            &[
+                (
+                    "plans/app/plan.md",
+                    "Follow [ADR-1](adr/0001-x.md#why) and [the API](../shared/spec/api.md). See \
+                     [notes](notes.md), [gone](adr/0009.md), [out](https://x.y/adr/z.md).\n",
+                ),
+                ("plans/app/adr/0001-x.md", "No globals.\n"),
+                ("plans/app/notes.md", "-\n"),
+                ("plans/shared/spec/api.md", "-\n"),
+            ],
+        );
+        assert_eq!(
+            rests_on(&ws, "Build plans/app."),
+            ["plans/app/plan.md", "plans/app/adr/0001-x.md", "plans/shared/spec/api.md"]
+        );
+    }
+
+    /// The project is a folder of a larger repository that holds its plans.
+    #[test]
+    fn a_plan_kept_in_the_repository_around_the_project_is_found() {
+        let dir = repo();
+        let outer = dir.path().canonicalize().unwrap();
+        write(
+            &outer,
+            &[
+                ("plans/app/plan.md", "[one](adr/0001.md)\n"),
+                ("plans/app/adr/0001.md", "-\n"),
+                ("app/src/main.rs", "\n"),
+            ],
+        );
+        let ws = ws_for(&outer.join("app"));
+        let both = ["../plans/app/plan.md", "../plans/app/adr/0001.md"];
+        assert_eq!(rests_on(&ws, "Implement plans/app"), both);
+        // A link out of the repository is not followed.
+        let away = repo();
+        write(away.path(), &[("secret.md", "-\n")]);
+        std::os::unix::fs::symlink(away.path().join("secret.md"), outer.join("away.md")).unwrap();
+        assert!(rests_on(&ws, "Read away.md").is_empty());
     }
 }

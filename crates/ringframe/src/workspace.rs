@@ -131,6 +131,11 @@ pub fn discover(start: &Path) -> Option<PathBuf> {
 /// a slug alone left the model to guess that "the --json flag" meant
 /// `cli-json-greeting` (q01, Codex), and the path is what the next Ask names.
 pub fn plans(ws: &Workspace) -> Vec<serde_json::Value> {
+    plans_in(&ws.root)
+}
+
+/// The same, of any folder.
+pub(crate) fn plans_in(folder: &Path) -> Vec<serde_json::Value> {
     let folders = |dir: &Path| -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .into_iter()
@@ -143,7 +148,7 @@ pub fn plans(ws: &Workspace) -> Vec<serde_json::Value> {
         names.sort();
         names
     };
-    let root = ws.root.join("plans");
+    let root = folder.join("plans");
     let mut held: Vec<(Option<String>, String)> = Vec::new();
     for name in folders(&root) {
         let plans_within: Vec<String> = match root.join(&name).join("plan.md").exists() {
@@ -162,7 +167,7 @@ pub fn plans(ws: &Workspace) -> Vec<serde_json::Value> {
         .map(|(project, slug)| {
             let name = project.as_ref().map_or(slug.clone(), |p| format!("{p}/{slug}"));
             let rel = format!("plans/{name}/plan.md");
-            let text = std::fs::read_to_string(ws.root.join(&rel)).ok();
+            let text = std::fs::read_to_string(folder.join(&rel)).ok();
             let title = text.as_deref().and_then(|t| {
                 t.lines().find_map(|l| l.strip_prefix("# ")).map(|h| h.trim().to_string())
             });

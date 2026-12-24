@@ -105,12 +105,14 @@ fn rule(root: &Path, repo: &str, commit: &str, path: &str, kind: &str) -> Option
 }
 
 /// The rules in force for an Eval's changed files in one repository: the
-/// instruction files above each. Read at `anchor`, each once.
+/// instruction files above each, then the `documents` its requests rest on.
+/// Read at `anchor`, each once.
 pub fn rules_for(
     root: &Path,
     repo: &str,
     anchor: &str,
     changed: &[String],
+    documents: &[&str],
     names: &[String],
 ) -> Vec<Value> {
     let files = instruction_files(root, anchor, names);
@@ -123,6 +125,13 @@ pub fn rules_for(
             {
                 out.push(r);
             }
+        }
+    }
+    for d in documents {
+        if seen.insert(d.to_string())
+            && let Some(r) = rule(root, repo, anchor, d, "document")
+        {
+            out.push(r);
         }
     }
     out
@@ -525,12 +534,13 @@ pub fn on_the_change(decisions: Vec<Value>, changes: &Value, unit: &str) -> Vec<
 
 /// What an Eval's reader is shown of the product: for each repository of the
 /// change, read-only copies before and after it, and the rules in force for
-/// its changed files. A copy that cannot be made is named in `problems`; the
+/// its changed files, with those of the requests' `documents` it holds. A copy that cannot be made is named in `problems`; the
 /// Eval goes on.
-pub fn product_for(ws: &Workspace, eval: &str, changes: &Value) -> Value {
+pub fn product_for(ws: &Workspace, eval: &str, changes: &Value, documents: &[Value]) -> Value {
+    let documents: Vec<&str> = documents.iter().filter_map(|d| d["path"].as_str()).collect();
     product_with(
         ws,
-        changes,
+        (changes, &documents),
         &instruction_names(),
         &|root, commit| crate::snapshots::at_commit(ws, root, commit, eval),
         &|root| crate::snapshots::of_worktree(ws, root, eval),
@@ -542,7 +552,7 @@ type Tree<'a> = &'a dyn Fn(&Path) -> Result<PathBuf, String>;
 
 fn product_with(
     ws: &Workspace,
-    changes: &Value,
+    (changes, documents): (&Value, &[&str]),
     names: &[String],
     snap: Snap<'_>,
     tree: Tree<'_>,
@@ -567,7 +577,13 @@ fn product_with(
         }
         let mine: Vec<String> =
             touched.get(name).map(|s| s.iter().cloned().collect()).unwrap_or_default();
-        rules.extend(rules_for(&root, name, &anchor, &mine, names));
+        // Another repository's documents are under its name.
+        let own = documents.iter().filter_map(|d| match name {
+            "." => (!d.starts_with("../")).then_some(*d),
+            _ => d.strip_prefix(name)?.strip_prefix('/'),
+        });
+        let own: Vec<&str> = own.collect();
+        rules.extend(rules_for(&root, name, &anchor, &mine, &own, names));
     }
     json!({"snapshots": snapshots, "rules": rules, "problems": problems})
 }
@@ -935,7 +951,14 @@ mod tests {
             ],
             "base",
         );
-        let got = rules_for(root, ".", &anchor, &["src/a.rs".into()], &names());
+        let got = rules_for(
+            root,
+            ".",
+            &anchor,
+            &["src/a.rs".into()],
+            &["CLAUDE.md", "docs/none.md"],
+            &names(),
+        );
         let paths: Vec<(&str, &str)> = got
             .iter()
             .map(|r| (r["path"].as_str().unwrap(), r["kind"].as_str().unwrap()))
