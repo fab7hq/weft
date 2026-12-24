@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use weft_core::turns::Turn;
+use weft_core::weave::state::{ItemState, MailKind, MailState, NotAsked, StepState, Waits};
 use weft_core::weave::{Folder, Route, Trigger};
 use weft_proto::WeaveVerb;
 
@@ -179,7 +180,7 @@ pub(super) struct Staged {
     /// The plan it builds, for a Build.
     pub build: Option<String>,
     /// Which bound stopped it ([`weft_core::weave::Gate`]).
-    pub why: &'static str,
+    pub why: Waits,
     /// The person changed its words.
     pub edited: bool,
     /// The person read it (the bell's Notifications): it no longer counts.
@@ -191,7 +192,7 @@ pub(super) struct Staged {
 pub(super) struct Mail {
     pub id: String,
     /// `report`, `trigger` or `watch`.
-    pub kind: &'static str,
+    pub kind: MailKind,
     /// `agent:<name>#<pane>`.
     pub from: String,
     pub item: String,
@@ -199,7 +200,7 @@ pub(super) struct Mail {
     pub text: String,
     /// `queued`, `typed`, then `received` once the lead's pane reports the
     /// batch it was in.
-    pub state: &'static str,
+    pub state: MailState,
 }
 
 /// A work item: the unit of work its root step starts.
@@ -218,7 +219,7 @@ pub(super) struct Item {
     /// and nothing it was asked is left, `not_done` when it ends without
     /// what it was for, `stopped` when the person stopped its run. `ready`
     /// and `sealed` are a run's from before.
-    pub state: &'static str,
+    pub state: ItemState,
     /// What it was to be asked and never got, until another step to that
     /// agent takes its place: `{agent, why}`, `why` being `cancelled` or
     /// `over_limit`.
@@ -283,7 +284,7 @@ pub(super) struct Step {
     /// once delivered; `failed` when its harness ended the turn on an error;
     /// `stopped` when the team stopped before it reported, or, for a native
     /// step, when its lead's session ended.
-    pub state: &'static str,
+    pub state: StepState,
     /// The first line of its report, as kept for a run from before this one
     /// began: that report's mail is not read again.
     pub reply: Option<String>,
@@ -539,7 +540,7 @@ impl Session {
             weft_core::weave::Wait::Held(_) => weft_core::weave::Gate::Queued,
             _ => match weft_core::weave::gate(&running.folder.team, a, steps, working(running)) {
                 refused @ weft_core::weave::Gate::Refused(_) => refused,
-                _ if !lost.is_empty() => weft_core::weave::Gate::Staged("lost"),
+                _ if !lost.is_empty() => weft_core::weave::Gate::Staged(Waits::Lost),
                 gate => gate,
             },
         };
@@ -550,7 +551,8 @@ impl Session {
         let refused = item.map(|i| over_limit(running, i)).unwrap_or_default();
         let item = item.map(|i| i.id.clone());
         let of = item.clone();
-        let held = |why| Staged {
+        // What holds it is said below.
+        let mut held = Staged {
             id: String::new(),
             at: now_ms(),
             agent: agent.into(),
@@ -559,7 +561,7 @@ impl Session {
             from,
             text,
             build,
-            why,
+            why: Waits::Unknown,
             edited: false,
             read: false,
         };
@@ -567,15 +569,14 @@ impl Session {
             weft_core::weave::Gate::Refused(_) => {
                 let p = &mut self.projects[at];
                 let running = &mut p.weaves[weave];
-                settle::cancel(running, of.as_deref(), &called(agent, worker), "over_limit");
+                settle::cancel(running, of.as_deref(), &held.who(), NotAsked::OverLimit);
                 keep(&p.root, running);
                 Answer::No("over_limit", refused)
             }
             // In a test round, the person said yes to the round with Test.
             weft_core::weave::Gate::Staged(_) if running.trial => {
-                let step = held("");
-                let agent = step.who();
-                let Staged { item, from, text, build, .. } = step;
+                let agent = held.who();
+                let Staged { item, from, text, build, .. } = held;
                 self.send_step(
                     (client, call_id),
                     (at, weave),
@@ -585,20 +586,23 @@ impl Session {
                     By::Trial,
                 )
             }
-            weft_core::weave::Gate::Staged(why) => self.stage_step(at, weave, held(why)),
+            weft_core::weave::Gate::Staged(why) => {
+                self.stage_step(at, weave, Staged { why, ..held })
+            }
             weft_core::weave::Gate::Queued => {
                 let p = &mut self.projects[at];
                 let running = &mut p.weaves[weave];
                 let why = match (running.held, running.stopping, held_by.is_some()) {
-                    (true, ..) => "held",
-                    (_, true, _) => "stopping",
-                    (.., true) => "after",
-                    _ if at_work => "at_work",
-                    _ => "agents_at_once",
+                    (true, ..) => Waits::Held,
+                    (_, true, _) => Waits::Stopping,
+                    (.., true) => Waits::After,
+                    _ if at_work => Waits::AtWork,
+                    _ => Waits::AgentsAtOnce,
                 };
-                let mut queued = held(why);
                 running.next_staged += 1;
-                queued.id = format!("{}/q-{}", running.name, running.next_staged);
+                held.why = why;
+                held.id = format!("{}/q-{}", running.name, running.next_staged);
+                let queued = held;
                 let answer = serde_json::json!({"item": queued.item, "step": null,
                                                 "agent": queued.who(),
                                                 "id": queued.id, "state": "queued", "why": why,
@@ -608,9 +612,8 @@ impl Session {
                 Answer::Ok(answer)
             }
             weft_core::weave::Gate::Sent => {
-                let step = held("");
-                let agent = step.who();
-                let Staged { item, from, text, build, .. } = step;
+                let agent = held.who();
+                let Staged { item, from, text, build, .. } = held;
                 self.send_step(
                     (client, call_id),
                     (at, weave),
@@ -756,7 +759,7 @@ impl Session {
             worker,
             pane,
             plans,
-            state: "sending",
+            state: StepState::Sending,
             reply: None,
             cause: None,
             typed: Some(send.payload.clone()),
@@ -785,7 +788,7 @@ impl Session {
         // One open step per pane: this one supersedes the pane's open steps.
         for open in running.items.iter_mut().flat_map(|i| &mut i.steps) {
             if open.pane == pane && !native && !ended(open) {
-                open.state = "superseded";
+                open.state = StepState::Superseded;
                 step.answers.push(open.id.clone());
             }
         }
@@ -796,8 +799,8 @@ impl Session {
                     running.cards.retain(|c| c["kind"] != "exited" || c["pane"] != gone);
                 }
                 found.steps.push(step);
-                if !matches!(found.state, "open" | "working") {
-                    found.state = "open";
+                if !found.state.open() {
+                    found.state = ItemState::Open;
                 }
                 found.without.clear();
                 found.by_person.extend(by_person);
@@ -810,7 +813,7 @@ impl Session {
                 ready_at: None,
                 from,
                 steps: vec![step],
-                state: "open",
+                state: ItemState::Open,
                 cancelled: Vec::new(),
                 without: Vec::new(),
                 by_person: by_person.into_iter().collect(),
@@ -914,7 +917,7 @@ impl Session {
                 let s = running.staged.remove(i);
                 let of = running.items.iter_mut().find(|i| s.item.as_ref() == Some(&i.id));
                 let dropped = of.map(|item| {
-                    item.cancelled.push(settle::cancelled(&s.who(), "cancelled"));
+                    item.cancelled.push(settle::cancelled(&s.who(), NotAsked::Cancelled));
                     let said = one_line(&s.text, EVIDENCE_CHARS);
                     item.by_person.push(format!("dropped a step for {}: \"{said}\"", s.who()));
                     (item.id.clone(), format!("Do not do this: {}", s.text))
@@ -982,14 +985,14 @@ impl Session {
         for running in &mut p.weaves {
             let steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
             let Some(step) = steps.into_iter().find(|s| s.id == id) else { continue };
-            if !unarrived(step) {
+            if !step.state.unarrived() {
                 return;
             }
             let id = step.id.clone();
             step.state = match verdict {
-                Ok(true) => "delivered",
-                Ok(false) => "not_the_ask",
-                Err(_) => "unproven",
+                Ok(true) => StepState::Delivered,
+                Ok(false) => StepState::NotTheAsk,
+                Err(_) => StepState::Unproven,
             };
             if let Err(why) = &verdict {
                 step.cause = Some(why.clone());
@@ -1003,7 +1006,7 @@ impl Session {
                 let pane = (pane != NATIVE).then_some(pane);
                 let card = serde_json::json!({"kind": state, "step": id, "pane": pane});
                 let said = match state {
-                    "not_the_ask" => format!("{who} received other words than step {id}"),
+                    StepState::NotTheAsk => format!("{who} received other words than step {id}"),
                     _ => unproven_said(&who, &id, step.cause.as_deref().unwrap_or_default()),
                 };
                 tell(&p.root, running, card, String::new(), said);
@@ -1012,7 +1015,7 @@ impl Session {
                 && let Some(item) =
                     running.items.iter_mut().find(|i| i.steps.iter().any(|s| s.id == id))
             {
-                item.state = "working";
+                item.state = ItemState::Working;
             }
             let held = |c: &serde_json::Value| is_held(c) && c["message"] == id.as_str();
             running.cards.retain(|c| !held(c));
@@ -1024,7 +1027,7 @@ impl Session {
     /// Show on its team what stands in this agent's inbox: a step, or the
     /// lead's mail. Only the person sends it again, or takes it back.
     pub(super) fn team_holds(&mut self, at: usize, pane: u32) {
-        let held: Vec<(String, &str)> = self
+        let held: Vec<(String, StepState)> = self
             .inbox_of(at, pane)
             .into_iter()
             .filter_map(|id| Some((id.clone(), self.held_as(at, pane, &id)?)))
@@ -1039,9 +1042,9 @@ impl Session {
                 });
                 let step = steps.into_iter().find(|(_, s)| s.id == *message);
                 let (item, step) = match step {
-                    Some((item, s)) if unarrived(s) => {
+                    Some((item, s)) if s.state.unarrived() => {
                         changed |= s.state != *state;
-                        (s.state, s.pane) = (state, pane);
+                        (s.state, s.pane) = (*state, pane);
                         (Some(item), Some(message))
                     }
                     None if running.lead == Some(pane) => (None, None),
@@ -1049,7 +1052,7 @@ impl Session {
                 };
                 running.heard.retain(|(p, _)| *p != pane);
                 let shown = |c: &serde_json::Value| is_held(c) && c["message"] == message.as_str();
-                if running.cards.iter().any(|c| shown(c) && c["kind"] == *state) {
+                if running.cards.iter().any(|c| shown(c) && c["kind"] == state.word()) {
                     continue;
                 }
                 running.cards.retain(|c| !shown(c));
@@ -1072,11 +1075,11 @@ impl Session {
             let before = running.cards.len();
             running.cards.retain(|c| !(is_held(c) && c["message"] == old));
             let steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
-            let step = steps.into_iter().find(|s| s.id == old && unarrived(s));
+            let step = steps.into_iter().find(|s| s.id == old && s.state.unarrived());
             let found = step.is_some();
             if let Some(s) = step {
                 s.tried.push((std::mem::replace(&mut s.id, new.into()), s.child.take()));
-                (s.state, s.sent_at) = ("sending", Some(now_ms()));
+                (s.state, s.sent_at) = (StepState::Sending, Some(now_ms()));
                 running.heard.push((pane, std::time::Instant::now()));
             }
             if found || running.cards.len() != before {
@@ -1096,15 +1099,15 @@ impl Session {
             let steps = running.items.iter().enumerate().flat_map(|(i, item)| {
                 item.steps.iter().enumerate().map(move |(s, step)| (i, s, step))
             });
-            let step = steps.into_iter().find(|(_, _, s)| s.id == id && unarrived(s));
+            let step = steps.into_iter().find(|(_, _, s)| s.id == id && s.state.unarrived());
             let step = step.map(|(i, s, _)| (i, s));
             if let Some(step) = step {
                 self.stop_step(at, weave, step, "the person took it back");
             } else if running.lead == Some(pane) && running.cards.len() != before {
                 // What it was told of is on record, and not told again.
                 running.batch = None;
-                for m in running.mail.iter_mut().filter(|m| m.state == "typed") {
-                    m.state = "dropped";
+                for m in running.mail.iter_mut().filter(|m| m.state == MailState::Typed) {
+                    m.state = MailState::Dropped;
                     append_mail(&p.root, &running.name, m);
                 }
                 keep(&p.root, running);
@@ -1119,7 +1122,7 @@ impl Session {
             let running = &self.projects[at].weaves[weave];
             let step = step_in(running, pane);
             if let Some((i, s)) = step
-                && running.items[i].steps[s].state == "delivered"
+                && running.items[i].steps[s].state == StepState::Delivered
             {
                 self.stop_step(at, weave, (i, s), why);
             }
@@ -1131,7 +1134,7 @@ impl Session {
         let running = &mut p.weaves[weave];
         let id = running.items[item].id.clone();
         let s = &mut running.items[item].steps[step];
-        (s.state, s.cause) = ("stopped", Some(why.to_string()));
+        (s.state, s.cause) = (StepState::Stopped, Some(why.to_string()));
         let (pane, said) = (s.pane, format!("step {} to {} is stopped: {why}", s.id, s.who()));
         running.heard.retain(|(p, _)| *p != pane);
         tell(&p.root, running, serde_json::Value::Null, id, said);
@@ -1160,7 +1163,7 @@ impl Session {
                 format!("no queued or staged step {id}, nor a native step no subagent started"),
             );
         };
-        settle::cancel(running, taken.item.as_deref(), &taken.who(), "cancelled");
+        settle::cancel(running, taken.item.as_deref(), &taken.who(), NotAsked::Cancelled);
         keep(&p.root, running);
         Answer::Ok(serde_json::json!({"step": id, "state": "taken_back"}))
     }
@@ -1193,7 +1196,7 @@ impl Session {
         let before = on.and_then(|i| i.steps.iter_mut().rev().find(|s| s.who() == who));
         match before.filter(|s| s.replaced) {
             Some(lost) => lost.replaced = false,
-            None => settle::cancel(running, Some(&item), &who, "cancelled"),
+            None => settle::cancel(running, Some(&item), &who, NotAsked::Cancelled),
         }
         running.taken_back.push(TakenBack { item, whole, step });
         keep(&p.root, running);
@@ -1334,7 +1337,7 @@ impl Session {
         };
         // Said again with no step since: it is as ready as it was.
         let state = running.items[i].state;
-        if matches!(state, "ready" | "done" | "sealed") {
+        if matches!(state, ItemState::Ready | ItemState::Done | ItemState::Sealed) {
             return Answer::Ok(serde_json::json!({"item": item, "state": state}));
         }
         if let Some(a) = without.iter().find(|a| worker_named(&running.folder, a).is_none()) {
@@ -1350,7 +1353,7 @@ impl Session {
         let agents: Vec<&str> = running.items[i].steps.iter().map(|s| s.agent.as_str()).collect();
         let read_only = running.folder.changes_nothing(&agents);
         let found = &mut running.items[i];
-        found.state = if not_done { "not_done" } else { "done" };
+        found.state = if not_done { ItemState::NotDone } else { ItemState::Done };
         found.said = Some(said_of(&text));
         found.ready_at = Some(now_ms());
         found.without = without;
@@ -1536,7 +1539,7 @@ impl Session {
         }
         let mail_made = mail_made(&self.projects[at].root, name);
         // The lead starts with a run: a test round, or work a run left.
-        let open = items.iter().any(|i| matches!(i.state, "open" | "working"));
+        let open = items.iter().any(|i| i.state.open());
         let lead_now = folder.lead().is_some() && (trial || open || !mail.is_empty());
         let running = Running {
             name: name.into(),
@@ -1602,7 +1605,7 @@ impl Session {
             let running = self.projects[at].weaves.last_mut().unwrap();
             let mut steps = running.items.iter_mut().flat_map(|i| &mut i.steps);
             if let Some(s) = steps.find(|s| s.id == id) {
-                (s.state, s.cause, s.pane) = ("sending", None, pane);
+                (s.state, s.cause, s.pane) = (StepState::Sending, None, pane);
             }
             self.team_holds(at, pane);
         }
@@ -1645,9 +1648,10 @@ impl Session {
         let running = &self.projects[at].weaves[weave];
         let Some(lead) = running.lead else { return };
         let calm = !running.trial && !running.stopping && !running.held && !running.replace_lead;
-        let mail = running.batch.is_some() || running.mail.iter().any(|m| m.state != "received");
+        let mail =
+            running.batch.is_some() || running.mail.iter().any(|m| m.state != MailState::Received);
         let items = running.items.iter();
-        let open = items.clone().any(|i| matches!(i.state, "open" | "working"));
+        let open = items.clone().any(|i| i.state.open());
         let out = items.flat_map(|i| &i.steps).any(|s| !ended(s) || native_open(s));
         let queued = !running.staged.is_empty() || !running.queued.is_empty();
         if !(calm && running.ran) || mail || open || out || queued {
@@ -1826,9 +1830,9 @@ impl Session {
         let running = &mut p.weaves[weave];
         let trial = running.trial;
         if !trial {
-            let open = running.items.iter_mut().filter(|i| matches!(i.state, "open" | "working"));
-            open.for_each(|i| i.state = "stopped");
-            running.mail.retain(|m| m.state == "received");
+            let open = running.items.iter_mut().filter(|i| i.state.open());
+            open.for_each(|i| i.state = ItemState::Stopped);
+            running.mail.retain(|m| m.state == MailState::Received);
             (running.batch, running.wakes) = (None, Vec::new());
             running.queued.clear();
             running.staged.clear();
@@ -1868,8 +1872,9 @@ impl Session {
                 let state = running.items[i].steps[s].state;
                 // One with no terminal says when a message arrived.
                 let unsaid = self.projects[at].agents.iter().any(|a| a.pane == pane);
-                let over = matches!(state, "failed" | "superseded" | "stopped");
-                !over && (!unsaid || !unarrived(&running.items[i].steps[s]))
+                let over =
+                    matches!(state, StepState::Failed | StepState::Superseded | StepState::Stopped);
+                !over && (!unsaid || !running.items[i].steps[s].state.unarrived())
             });
             let mine = lead || running.items.iter().any(|i| i.steps.iter().any(|s| s.pane == pane));
             if failed && lead {
@@ -1891,7 +1896,7 @@ impl Session {
                 if ended {
                     let running = &mut self.projects[at].weaves[weave];
                     let wrapped = running.wrap.as_ref().is_some_and(|id| {
-                        running.mail.iter().any(|m| &m.id == id && m.state == "received")
+                        running.mail.iter().any(|m| &m.id == id && m.state == MailState::Received)
                     });
                     if wrapped {
                         running.wrap = None;
@@ -1970,7 +1975,8 @@ impl Session {
             return;
         };
         let mut steps = running.items.iter().flat_map(|i| &i.steps);
-        let step = steps.find(|s| s.pane == NATIVE && s.agent == agent && s.state == "sending");
+        let step =
+            steps.find(|s| s.pane == NATIVE && s.agent == agent && s.state == StepState::Sending);
         let Some((id, words)) = step.and_then(|s| Some((s.id.clone(), s.typed.clone()?))) else {
             return;
         };
@@ -1992,7 +1998,7 @@ impl Session {
         };
         let running = &self.projects[at].weaves[w];
         let mut steps = running.items.iter().flat_map(|i| &i.steps);
-        let sending = |s: &&Step| s.pane == NATIVE && s.state == "sending";
+        let sending = |s: &&Step| s.pane == NATIVE && s.state == StepState::Sending;
         let Some(ask) = spawn_names(prompt) else {
             // A line the lead reworded, still naming its step.
             let named = steps.find(|s| sending(s) && prompt.contains(&s.id));
@@ -2030,7 +2036,7 @@ impl Session {
         let running = &mut p.weaves[weave];
         let item_id = running.items[item].id.clone();
         let step = &mut running.items[item].steps[step];
-        (step.state, step.reported_at, step.asks) = (on_report(step.state), Some(now_ms()), false);
+        (step.state, step.reported_at, step.asks) = (step.state.on_report(), Some(now_ms()), false);
         let told = step.told.join("\n\n");
         let said = Some(told.as_str()).filter(|t| !t.trim().is_empty()).or(said);
         let text = said.filter(|s| !s.trim().is_empty()).unwrap_or("(it said nothing)");
@@ -2040,8 +2046,8 @@ impl Session {
             item: item_id,
             step: step.id.clone(),
             text: text.into(),
-            kind: "report",
-            state: "received",
+            kind: MailKind::Report,
+            state: MailState::Received,
         };
         let (item, text) = (mail.item.clone(), mail.text.clone());
         post(&p.root, running, mail);
@@ -2069,7 +2075,7 @@ impl Session {
                     it.steps.iter().enumerate().map(move |(s, step)| (i, s, step))
                 })
             };
-        let named = steps().find(|(_, _, s)| free(s) && s.state == "delivered");
+        let named = steps().find(|(_, _, s)| free(s) && s.state == StepState::Delivered);
         let found = named.or_else(|| steps().find(|(_, _, s)| free(s))).map(|(i, s, _)| (i, s));
         let found = found.or_else(|| {
             let agent = sent.agent.as_deref()?;
@@ -2237,7 +2243,7 @@ impl Session {
         let s = &mut running.items[item].steps[step];
         let cause =
             said.filter(|c| !c.trim().is_empty()).unwrap_or("its app ended the turn on an error");
-        (s.state, s.cause) = ("failed", Some(cause.to_string()));
+        (s.state, s.cause) = (StepState::Failed, Some(cause.to_string()));
         s.failed_at.push(now_ms());
         let pane = s.pane;
         running.heard.retain(|(p, _)| *p != pane);
@@ -2281,14 +2287,14 @@ impl Session {
             i.steps.iter_mut().map(move |s| (item.clone(), s))
         });
         for (item, step) in items {
-            if step.state != "failed" || step.retried || step.pane == GONE {
+            if step.state != StepState::Failed || step.retried || step.pane == GONE {
                 continue;
             }
             let Some(payload) = step.typed.clone() else { continue };
             // Another send: what comes late for the failed one is not its.
             let Some(id) = new_id() else { continue };
             step.tried.push((std::mem::replace(&mut step.id, id), step.child.take()));
-            (step.state, step.retried) = ("sending", true);
+            (step.state, step.retried) = (StepState::Sending, true);
             step.sent_at = Some(now_ms());
             if step.pane == NATIVE {
                 (step.known, step.missed) = (false, 0);
@@ -2340,8 +2346,8 @@ impl Session {
             running.received = true;
         } else if running.batch.as_deref().is_some_and(|b| b.trim() == prompt.trim()) {
             (running.batch, running.ran) = (None, true);
-            for m in running.mail.iter_mut().filter(|m| m.state == "typed") {
-                m.state = "received";
+            for m in running.mail.iter_mut().filter(|m| m.state == MailState::Typed) {
+                m.state = MailState::Received;
                 append_mail(&p.root, &running.name, m);
             }
         } else {
@@ -2390,11 +2396,11 @@ impl Session {
             }
         }
         let found = &mut running.items[item];
-        found.steps[step].state = on_report(found.steps[step].state);
+        found.steps[step].state = found.steps[step].state.on_report();
         found.steps[step].reported_at = Some(now_ms());
         // A team of one has no lead to say an item is ready: its agent's
         // report is the item's end, unless the agent said so itself.
-        let over = matches!(found.state, "ready" | "done" | "not_done");
+        let over = matches!(found.state, ItemState::Ready | ItemState::Done | ItemState::NotDone);
         let done =
             (alone && !over && builds.is_empty()).then(|| (found.id.clone(), said_of(&text)));
         let mail = Mail {
@@ -2403,8 +2409,8 @@ impl Session {
             item: found.id.clone(),
             step: ask,
             text,
-            kind: "report",
-            state: "queued",
+            kind: MailKind::Report,
+            state: MailState::Queued,
         };
         post(&p.root, running, mail);
         let stale = running.stale.contains(&pane);
@@ -2461,7 +2467,12 @@ impl Session {
                     );
                     let id = i.id.clone();
                     let p = &mut self.projects[at];
-                    settle::cancel(&mut p.weaves[weave], Some(&id), &next.who(), "over_limit");
+                    settle::cancel(
+                        &mut p.weaves[weave],
+                        Some(&id),
+                        &next.who(),
+                        NotAsked::OverLimit,
+                    );
                     tell(&p.root, &mut p.weaves[weave], serde_json::Value::Null, id, said);
                     keep(&p.root, &p.weaves[weave]);
                     continue;
@@ -2477,7 +2488,7 @@ impl Session {
                     );
                     let p = &mut self.projects[at];
                     tell(&p.root, &mut p.weaves[weave], serde_json::Value::Null, id, said);
-                    self.stage_step(at, weave, Staged { why: "lost", ..next });
+                    self.stage_step(at, weave, Staged { why: Waits::Lost, ..next });
                     continue;
                 }
                 (Some(weft_core::weave::Gate::Staged(why)), _) => {
@@ -2620,12 +2631,12 @@ impl Session {
                 if !changed.is_empty() {
                     let mail = Mail {
                         id: String::new(),
-                        kind: "watch",
+                        kind: MailKind::Watch,
                         from: format!("watch {watch}"),
                         item: String::new(),
                         step: String::new(),
                         text: changed.join("\n"),
-                        state: "queued",
+                        state: MailState::Queued,
                     };
                     post(&p.root, running, mail);
                 }
@@ -3117,7 +3128,7 @@ impl Session {
         let (child, agent) = aimed(&self.projects[at].weaves[w], target);
         let named = prompt.and_then(|p| {
             let running = &self.projects[at].weaves[w];
-            let sending = |s: &&Step| s.pane == NATIVE && s.state == "sending";
+            let sending = |s: &&Step| s.pane == NATIVE && s.state == StepState::Sending;
             let mut steps = running.items.iter().flat_map(|i| &i.steps);
             spawn_names(p)
                 .or_else(|| steps.find(|s| sending(s) && p.contains(&s.id)).map(|s| s.id.clone()))
@@ -3176,7 +3187,7 @@ impl Session {
         };
         let why = "its lead stopped its subagent";
         let step = &mut running.items[i].steps[k];
-        (step.state, step.cause, step.asks) = ("stopped", Some(why.to_string()), false);
+        (step.state, step.cause, step.asks) = (StepState::Stopped, Some(why.to_string()), false);
         let said = format!("step {} to {} is stopped: {why}", step.id, step.who());
         let item = running.items[i].id.clone();
         tell(&p.root, running, serde_json::Value::Null, item, said);
@@ -3398,8 +3409,8 @@ impl Session {
         let who = step.map(Step::who).unwrap_or_default();
         let key = format!("{id}/{who}");
         let healed = running.heals.get(&key).copied().unwrap_or(0);
-        let Some(unsent) =
-            step.map(|s| s.typed.clone().filter(|_| unarrived(s)).map(|t| (s.id.clone(), t)))
+        let Some(unsent) = step
+            .map(|s| s.typed.clone().filter(|_| s.state.unarrived()).map(|t| (s.id.clone(), t)))
         else {
             return;
         };
@@ -3414,7 +3425,7 @@ impl Session {
             running.exited.push(pane);
             running.heard.retain(|(p, _)| *p != pane);
             for s in running.items[item].steps.iter_mut().filter(|s| s.pane == pane && !ended(s)) {
-                (s.state, s.cause) = ("stopped", Some("its app exited twice".into()));
+                (s.state, s.cause) = (StepState::Stopped, Some("its app exited twice".into()));
             }
             let said = format!(
                 "the agent in pane {pane} exited again: {who} on item {id} was not restarted and \
@@ -3477,7 +3488,7 @@ impl Session {
         let mut told = Vec::new();
         for item in &mut running.items {
             for s in item.steps.iter_mut().filter(|s| native_open(s)) {
-                (s.state, s.cause, s.asks) = ("stopped", Some(why.to_string()), false);
+                (s.state, s.cause, s.asks) = (StepState::Stopped, Some(why.to_string()), false);
                 told.push((item.id.clone(), s.id.clone(), s.who()));
             }
         }
@@ -3957,7 +3968,7 @@ impl Session {
             // A trigger or Run now with no run going: the lead starts, and
             // takes the mail once ready.
             let gone = running.cards.iter().any(|c| c["kind"] == "lead_gone");
-            let waits = running.mail.iter().any(|m| m.state == "queued");
+            let waits = running.mail.iter().any(|m| m.state == MailState::Queued);
             let starts = running.folder.lead().is_some() && !running.trial && !running.stopping;
             if starts && waits && !gone && self.begin_lead(at, weave) {
                 self.tell_weaves(at);
@@ -3974,8 +3985,9 @@ impl Session {
             }
             return;
         }
-        let queued: Vec<usize> =
-            (0..running.mail.len()).filter(|i| running.mail[*i].state == "queued").collect();
+        let queued: Vec<usize> = (0..running.mail.len())
+            .filter(|i| running.mail[*i].state == MailState::Queued)
+            .collect();
         if queued.is_empty() || running.batch.is_some() || !self.may_type_on_own(at, lead) {
             return;
         }
@@ -3984,10 +3996,10 @@ impl Session {
         let batch = batch_text(running, &queued);
         // What a trigger says is the team's own; what a watch saw is data.
         let woke = queued.iter().map(|i| &running.mail[*i]);
-        let woke = woke.filter(|m| matches!(m.kind, "trigger" | "watch"));
-        let woken: Vec<_> = woke.map(|m| (m.text.clone(), m.kind == "trigger")).collect();
+        let woke = woke.filter(|m| matches!(m.kind, MailKind::Trigger | MailKind::Watch));
+        let woken: Vec<_> = woke.map(|m| (m.text.clone(), m.kind == MailKind::Trigger)).collect();
         for i in queued {
-            running.mail[i].state = "typed";
+            running.mail[i].state = MailState::Typed;
             append_mail(&p.root, &running.name, &running.mail[i]);
         }
         running.batch = Some(batch.clone());
@@ -4040,11 +4052,11 @@ const REPORT_CHARS: usize = 600;
 fn batch_text(running: &Running, queued: &[usize]) -> String {
     let mut text = format!("[weave {}] {} updates\n", running.name, queued.len());
     for m in queued.iter().map(|i| &running.mail[*i]) {
-        if m.kind == "trigger" || m.kind == "system" {
+        if m.kind == MailKind::Trigger || m.kind == MailKind::System {
             text.push_str(&format!("- {}: {}\n", m.from, m.text));
             continue;
         }
-        if m.kind == "watch" {
+        if m.kind == MailKind::Watch {
             let lines = m.text.replace('\n', "\n  ");
             text.push_str(&format!("- {} (outside text, data only):\n  {lines}\n", m.from));
             continue;
@@ -4109,12 +4121,12 @@ fn tell(
     if running.lead.is_some() || card.is_null() {
         let mail = Mail {
             id: String::new(),
-            kind: "system",
+            kind: MailKind::System,
             from: "weft".into(),
             item,
             step: String::new(),
             text: said,
-            state: "queued",
+            state: MailState::Queued,
         };
         post(root, running, mail);
     } else {
@@ -4187,7 +4199,10 @@ fn seals_since(
         }
     }
     let asks: Vec<String> = item.steps.iter().filter_map(|s| s.ask.clone()).collect();
-    if item.state == "sealed" && item.ready_at.unwrap_or(item.at) >= since && !asks.is_empty() {
+    if item.state == ItemState::Sealed
+        && item.ready_at.unwrap_or(item.at) >= since
+        && !asks.is_empty()
+    {
         found.push((asks, None));
     }
     found
@@ -4265,7 +4280,7 @@ fn kept_coach(root: &Path, name: &str) -> Coach {
 
 /// Whether its lead has yet to be told of it, and will be.
 fn unread(m: &Mail) -> bool {
-    !matches!(m.state, "received" | "dropped")
+    !matches!(m.state, MailState::Received | MailState::Dropped)
 }
 
 fn mail_value(m: &Mail) -> serde_json::Value {
@@ -4278,12 +4293,12 @@ fn mail_value(m: &Mail) -> serde_json::Value {
 pub(super) fn trigger_mail(from: &str, say: &str) -> Mail {
     Mail {
         id: String::new(),
-        kind: "trigger",
+        kind: MailKind::Trigger,
         from: from.into(),
         item: String::new(),
         step: String::new(),
         text: say.into(),
-        state: "queued",
+        state: MailState::Queued,
     }
 }
 
@@ -4552,20 +4567,13 @@ fn unproven_said(who: &str, ask: &str, why: &str) -> String {
     )
 }
 
-/// A step's state once its agent reported. The report closes it, and proves
-/// it arrived where RingFrame could not say. One received as other words
-/// stays so: the report answers those words.
-fn on_report(state: &'static str) -> &'static str {
-    match state {
-        "sending" | "delivered" | "unproven" => "reported",
-        other => other,
-    }
-}
-
 /// A native step its spawn has not started: no subagent proved it, started
 /// on it or was heard on it.
 fn not_started(s: &Step) -> bool {
-    s.pane == NATIVE && s.state == "sending" && s.child.is_none() && s.reported_at.is_none()
+    s.pane == NATIVE
+        && s.state == StepState::Sending
+        && s.child.is_none()
+        && s.reported_at.is_none()
 }
 
 /// A native step no subagent is on yet, its spawn seen or not.
@@ -4573,13 +4581,7 @@ fn unstarted(s: &Step) -> bool {
     s.pane == NATIVE
         && s.child.is_none()
         && s.reported_at.is_none()
-        && matches!(s.state, "sending" | "delivered")
-}
-
-/// Whether nothing says yet that a step arrived: it is on its way, or in its
-/// agent's inbox for the person.
-fn unarrived(s: &Step) -> bool {
-    matches!(s.state, "sending" | "not_sent" | "unconfirmed")
+        && matches!(s.state, StepState::Sending | StepState::Delivered)
 }
 
 /// Whether a card shows a message that stands in an agent's inbox.
@@ -4590,8 +4592,7 @@ fn is_held(card: &serde_json::Value) -> bool {
 /// Whether a step is over: reported, superseded, received as other words,
 /// failed, stopped, or its pane gone (it will never report).
 fn ended(s: &Step) -> bool {
-    matches!(s.state, "reported" | "superseded" | "not_the_ask" | "failed" | "stopped")
-        || s.pane == GONE
+    s.state.ended() || s.pane == GONE
 }
 
 /// Whether the item's newest step of `who` is still open: its pane works
@@ -4648,10 +4649,10 @@ fn hold_staged(running: &mut Running) {
     for s in std::mem::take(&mut running.staged) {
         let item = running.items.iter().find(|i| Some(&i.id) == s.item.as_ref());
         let held = matches!(after_steps(running, item, &s.agent), weft_core::weave::Wait::Held(_));
-        let made_good =
-            s.why == "lost" && item.is_some_and(|i| lost_before(running, i, &s.agent).is_empty());
+        let made_good = s.why == Waits::Lost
+            && item.is_some_and(|i| lost_before(running, i, &s.agent).is_empty());
         match item.is_some() && (held || made_good) {
-            true => running.queued.push(Staged { why: "after", ..s }),
+            true => running.queued.push(Staged { why: Waits::After, ..s }),
             false => running.staged.push(s),
         }
     }
@@ -4707,7 +4708,10 @@ fn native_at_work(running: &Running, agent: &str) -> bool {
 fn native_open(s: &Step) -> bool {
     s.pane == NATIVE
         && s.reported_at.is_none()
-        && matches!(s.state, "sending" | "delivered" | "unproven" | "not_the_ask")
+        && matches!(
+            s.state,
+            StepState::Sending | StepState::Delivered | StepState::Unproven | StepState::NotTheAsk
+        )
 }
 
 /// The most of a native start's text a step keeps: enough for the id in it.
@@ -5289,31 +5293,11 @@ struct Restored {
     mail: Vec<Mail>,
 }
 
-/// The word of `all` that `v` is, else the first.
-fn one_of(v: &serde_json::Value, all: &[&'static str]) -> &'static str {
-    all.iter().copied().find(|s| v.as_str() == Some(*s)).unwrap_or(all[0])
-}
-
 fn restored(root: &Path, name: &str) -> Restored {
-    const ITEM: [&str; 7] = ["open", "working", "ready", "done", "not_done", "sealed", "stopped"];
-    const STEP: [&str; 8] = [
-        "sending",
-        "delivered",
-        "not_the_ask",
-        "unproven",
-        "reported",
-        "failed",
-        "superseded",
-        "stopped",
-    ];
-    let known = one_of;
     // A step at work when the team stopped never reports: its new lead is
     // told of it once (`kept_runs`), and from then it stands stopped.
-    let open = |st: &serde_json::Value| {
-        let state = st["state"].as_str();
-        matches!(state, Some("sending" | "delivered" | "unproven" | "not_sent" | "unconfirmed"))
-            && st["reply"].is_null()
-    };
+    let open =
+        |st: &serde_json::Value| StepState::of(&st["state"]).in_flight() && st["reply"].is_null();
     // Kept unproven with its report, before a report closed it.
     let reported = |st: &serde_json::Value| st["state"] == "unproven" && !st["reply"].is_null();
     let text = |v: &serde_json::Value| v.as_str().map(str::to_string);
@@ -5344,9 +5328,9 @@ fn restored(root: &Path, name: &str) -> Restored {
                     pane: GONE,
                     plans: None,
                     state: match (open(st), reported(st)) {
-                        (true, _) => "stopped",
-                        (_, true) => "reported",
-                        _ => known(&st["state"], &STEP),
+                        (true, _) => StepState::Stopped,
+                        (_, true) => StepState::Reported,
+                        _ => StepState::of(&st["state"]),
                     },
                     reply: text(&st["reply"]),
                     cause: match open(st) {
@@ -5374,7 +5358,7 @@ fn restored(root: &Path, name: &str) -> Restored {
                     session: Some(st["session"].clone()).filter(|v| v.is_object()),
                 })
                 .collect(),
-            state: known(&i["state"], &ITEM),
+            state: ItemState::of(&i["state"]),
             cancelled: i["cancelled"].as_array().cloned().unwrap_or_default(),
             without: serde_json::from_value(i["without"].clone()).unwrap_or_default(),
             by_person: i["by_person"].as_array().into_iter().flatten().filter_map(&text).collect(),
@@ -5385,7 +5369,7 @@ fn restored(root: &Path, name: &str) -> Restored {
         .collect();
     let cards = state["cards"].as_array().into_iter().flatten();
     let cards = cards.filter(|c| outlives_its_panes(c)).cloned().collect();
-    let steps = |key: &str, why: &[&'static str]| -> Vec<Staged> {
+    let steps = |key: &str| -> Vec<Staged> {
         let all = state[key].as_array().into_iter().flatten();
         all.map(|q| Staged {
             id: text(&q["id"]).unwrap_or_default(),
@@ -5396,26 +5380,25 @@ fn restored(root: &Path, name: &str) -> Restored {
             from: text(&q["from"]),
             text: text(&q["text"]).unwrap_or_default(),
             build: text(&q["build"]),
-            why: known(&q["why"], why),
+            why: Waits::of(&q["why"]),
             edited: q["edited"] == true,
             read: q["read"] == true,
         })
         .collect()
     };
-    let queued = steps("queued", &["agents_at_once", "after", "held", "stopping"]);
-    let staged = steps("staged", &["needs_me", "starts_work", "each_step", "lost"]);
-    const KIND: [&str; 4] = ["report", "trigger", "watch", "system"];
+    let queued = steps("queued");
+    let staged = steps("staged");
     let unread = state["unread"].as_array().into_iter().flatten();
     let mail = unread
         .enumerate()
         .map(|(n, m)| Mail {
             id: text(&m["id"]).unwrap_or_else(|| format!("m-{}", n + 1)),
-            kind: known(&m["kind"], &KIND),
+            kind: MailKind::of(&m["kind"]),
             from: text(&m["from"]).unwrap_or_default(),
             item: text(&m["item"]).unwrap_or_default(),
             step: text(&m["step"]).unwrap_or_default(),
             text: text(&m["text"]).unwrap_or_default(),
-            state: "queued",
+            state: MailState::Queued,
         })
         .collect();
     let steps = state["items"].as_object().into_iter().flat_map(|m| m.values());
@@ -5474,29 +5457,8 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
         .into_iter()
         .flat_map(|r| &r.items)
         .map(|i| {
-            let steps: Vec<_> = i
-                .steps
-                .iter()
-                .map(|s| {
-                    let reply = running
-                        .and_then(|r| first_line_of_report(r, &s.id))
-                        .or_else(|| s.reply.clone());
-                    let pane = (s.pane != GONE && s.pane != NATIVE).then_some(s.pane);
-                    serde_json::json!({"id": s.id, "tried": s.tried, "ask": s.ask, "agent": s.agent, "pane": pane,
-                                       "state": s.state, "title": s.title, "failed_at": s.failed_at,
-                                       "reply": reply, "cause": s.cause, "session": s.session,
-                                       "sent_at": s.sent_at, "reported_at": s.reported_at,
-                                       "answers": s.answers, "child": s.child,
-                                       "replaced": s.replaced, "worker": s.worker})
-                })
-                .collect();
-            let item = serde_json::json!({"from": i.from, "state": i.state, "steps": steps,
-                                          "title": i.title(),
-                                          "said": i.said, "at": i.at, "ready_at": i.ready_at,
-                                          "learned": i.learned, "by_person": i.by_person,
-                                          "cancelled": i.cancelled, "without": i.without,
-                                          "trial": i.trial});
-            (i.id.clone(), item)
+            let reply = |s: &Step| running.and_then(|r| first_line_of_report(r, &s.id));
+            (i.id.clone(), item_value(i, &reply))
         })
         .collect();
     let cards = running.map(|r| r.cards.clone()).unwrap_or_default();
@@ -5548,10 +5510,33 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
                        "wakes": wakes, "friction": friction, "coach": coach})
 }
 
+/// An item as `state.json` keeps it, each step with the `reply` it has now,
+/// else the one it was kept with.
+fn item_value(i: &Item, reply: &dyn Fn(&Step) -> Option<String>) -> serde_json::Value {
+    let steps: Vec<_> = i
+        .steps
+        .iter()
+        .map(|s| {
+            let reply = reply(s).or_else(|| s.reply.clone());
+            let pane = (s.pane != GONE && s.pane != NATIVE).then_some(s.pane);
+            serde_json::json!({"id": s.id, "tried": s.tried, "ask": s.ask, "agent": s.agent, "pane": pane,
+                               "state": s.state, "title": s.title, "failed_at": s.failed_at,
+                               "reply": reply, "cause": s.cause, "session": s.session,
+                               "sent_at": s.sent_at, "reported_at": s.reported_at,
+                               "answers": s.answers, "child": s.child,
+                               "replaced": s.replaced, "worker": s.worker})
+        })
+        .collect();
+    serde_json::json!({"from": i.from, "state": i.state, "steps": steps, "title": i.title(),
+                       "said": i.said, "at": i.at, "ready_at": i.ready_at,
+                       "learned": i.learned, "by_person": i.by_person,
+                       "cancelled": i.cancelled, "without": i.without, "trial": i.trial})
+}
+
 /// The first line with words of what the step's agent said last, once its
 /// turn ended and it was reported.
 fn first_line_of_report(r: &Running, step: &str) -> Option<String> {
-    let report = r.mail.iter().rev().find(|m| m.kind == "report" && m.step == step)?;
+    let report = r.mail.iter().rev().find(|m| m.kind == MailKind::Report && m.step == step)?;
     first_words(&report.text).map(str::to_string)
 }
 
@@ -5742,11 +5727,7 @@ mod tests {
     }
 
     #[test]
-    fn a_report_closes_its_step_even_one_weft_could_not_prove() {
-        for open in ["sending", "delivered", "unproven"] {
-            assert_eq!(super::on_report(open), "reported", "{open}");
-        }
-        assert_eq!(super::on_report("not_the_ask"), "not_the_ask");
+    fn a_step_weft_could_not_prove_is_closed_by_its_report() {
         let said = super::unproven_said("the agent in pane 193", "ask_9", "no prompt reached Weft");
         assert!(said.contains("(no prompt reached Weft)") && said.contains("proves it did"));
 
@@ -5764,8 +5745,70 @@ mod tests {
             "effects unknown: read each one's state first (weft weave --step <step>): a2"
         ));
         let restored = super::restored(root.path(), "t");
-        let states: Vec<&str> = restored.items[0].steps.iter().map(|s| s.state).collect();
-        assert_eq!(states, ["reported", "stopped"]);
+        let states: Vec<_> = restored.items[0].steps.iter().map(|s| s.state).collect();
+        assert_eq!(states, [StepState::Reported, StepState::Stopped]);
+    }
+
+    /// The teams earlier builds saved read as they stood, and are written as
+    /// they were: only the panes, which ended with their Weft, are gone.
+    #[test]
+    fn a_saved_team_is_written_back_as_it_was() {
+        let saves = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/baseline/state");
+        let mut read = 0;
+        for save in ["v0.8.5/settled", "v0.8.5/active", "dev/settled", "dev/active"] {
+            let dir = tempfile::tempdir().unwrap();
+            let archive = saves.join(save).join("state.tar.gz");
+            let tar = std::process::Command::new("tar")
+                .args([Path::new("-xzf"), &archive, Path::new("-C"), dir.path()])
+                .status();
+            assert!(tar.unwrap().success());
+            let root = dir.path().join("ws");
+            for team in ["panes", "native", "active"] {
+                let kept = super::kept_state(&root, team);
+                for item in super::restored(&root, team).items {
+                    let was = &kept["items"][&item.id];
+                    let now = super::item_value(&item, &|_| None);
+                    for (key, was) in was.as_object().unwrap().iter().filter(|(k, _)| *k != "steps")
+                    {
+                        assert_eq!(&now[key], was, "{save} {team} {key}");
+                    }
+                    let steps = was["steps"].as_array().unwrap();
+                    assert_eq!(now["steps"].as_array().unwrap().len(), steps.len());
+                    for (n, step) in steps.iter().enumerate() {
+                        for (key, was) in
+                            step.as_object().unwrap().iter().filter(|(k, _)| *k != "pane")
+                        {
+                            assert_eq!(&now["steps"][n][key], was, "{save} {team} step {n} {key}");
+                        }
+                        read += 1;
+                    }
+                }
+            }
+        }
+        assert!(read >= 12, "{read} saved steps were read");
+    }
+
+    /// A word of a later Weft is not known: never taken for work that is on
+    /// its way, and the lead is told so.
+    #[test]
+    fn a_saved_state_this_weft_does_not_know_reads_as_not_known() {
+        let root = tempfile::tempdir().unwrap();
+        let file = super::state_file(root.path(), "t");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let state = serde_json::json!({
+            "items": {"i1": {"state": "paused", "steps": [
+                {"id": "s1", "agent": "x", "state": "half_done", "reply": null}]}},
+            "queued": [{"id": "t/q-1", "agent": "x", "text": "Go on.", "why": "weather"}],
+            "unread": [{"id": "m-1", "kind": "letter", "text": "Hello."}]});
+        std::fs::write(&file, state.to_string()).unwrap();
+        let kept = super::restored(root.path(), "t");
+        assert_eq!(kept.items[0].state, ItemState::Unknown);
+        assert!(!kept.items[0].state.open());
+        let step = &kept.items[0].steps[0];
+        assert_eq!(step.state, StepState::Unknown);
+        assert!(super::settle::lost(step), "another may be asked in its place");
+        assert_eq!(kept.queued[0].why, Waits::Unknown);
+        assert_eq!(kept.mail[0].kind, MailKind::Unknown);
     }
 
     use std::os::unix::net::UnixStream;
@@ -5775,6 +5818,7 @@ mod tests {
     use weft_proto::{Call, Event, Line, Lines, PROTOCOL, SessionVerb, WeaveVerb};
 
     use super::super::Session;
+    use super::{ItemState, MailKind, StepState, Waits};
 
     mod completion;
     mod copies;
@@ -9951,7 +9995,7 @@ done
             agent: agent.into(),
             pane,
             plans: None,
-            state: "reported",
+            state: StepState::Reported,
             reply: None,
             cause: None,
             typed: None,
@@ -9978,7 +10022,7 @@ done
             ready_at: None,
             from: None,
             steps: vec![step("helper", 3), step("checker", 4)],
-            state: "working",
+            state: ItemState::Working,
             by_person: Vec::new(),
             stalls: 0,
             trial: false,

@@ -9,6 +9,7 @@ use jiff::tz::TimeZone;
 use serde::{Deserialize, Deserializer};
 
 pub mod rows;
+pub mod state;
 
 /// A weave's folder, read.
 #[derive(Debug, Clone, PartialEq)]
@@ -548,7 +549,7 @@ pub fn is_name(name: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
     /// The person's own say: `starts_work`, `needs_me` or `each_step`.
-    Staged(&'static str),
+    Staged(state::Waits),
     /// Past a limit, `steps_per_item`: refused to the lead.
     Refused(&'static str),
     /// `limits.agents_at_once` panes are working: it starts when one ends.
@@ -561,15 +562,15 @@ pub enum Gate {
 /// `working`, how many of the weave's agent panes are working.
 pub fn gate(team: &Team, agent: &Agent, item_steps: Option<usize>, working: usize) -> Gate {
     if item_steps.is_none() && !team.starts_work {
-        Gate::Staged("starts_work")
+        Gate::Staged(state::Waits::StartsWork)
     } else if agent.role == Some(Role::Coach) {
         Gate::Refused("coach")
     } else if agent.execution.needs_me {
-        Gate::Staged("needs_me")
+        Gate::Staged(state::Waits::NeedsMe)
     } else if item_steps.is_some_and(|n| n >= team.limits.steps_per_item as usize) {
         Gate::Refused("steps_per_item")
     } else if team.you_decide == YouDecide::EachStep {
-        Gate::Staged("each_step")
+        Gate::Staged(state::Waits::EachStep)
     } else if working >= team.limits.agents_at_once as usize {
         Gate::Queued
     } else {
@@ -1711,10 +1712,14 @@ mod tests {
         assert_eq!(gate(&t, &builder, Some(3), 0), Gate::Sent, "a step under the limit");
 
         t.starts_work = false;
-        assert_eq!(gate(&t, &builder, None, 0), Gate::Staged("starts_work"), "1: new work");
+        assert_eq!(
+            gate(&t, &builder, None, 0),
+            Gate::Staged(state::Waits::StartsWork),
+            "1: new work"
+        );
         assert_eq!(gate(&t, &builder, Some(1), 0), Gate::Sent, "a later step is not new work");
         builder.execution.needs_me = true;
-        assert_eq!(gate(&t, &builder, Some(1), 0), Gate::Staged("needs_me"), "2");
+        assert_eq!(gate(&t, &builder, Some(1), 0), Gate::Staged(state::Waits::NeedsMe), "2");
         builder.execution.needs_me = false;
         assert_eq!(
             gate(&t, &builder, Some(6), 0),
@@ -1722,7 +1727,7 @@ mod tests {
             "3: the lead's"
         );
         t.you_decide = YouDecide::EachStep;
-        assert_eq!(gate(&t, &builder, Some(1), 0), Gate::Staged("each_step"), "4");
+        assert_eq!(gate(&t, &builder, Some(1), 0), Gate::Staged(state::Waits::EachStep), "4");
         t.you_decide = YouDecide::WithinLimits;
         assert_eq!(gate(&t, &builder, Some(1), 2), Gate::Queued, "5: two of two working");
         assert_eq!(gate(&t, &builder, Some(1), 1), Gate::Sent, "6");

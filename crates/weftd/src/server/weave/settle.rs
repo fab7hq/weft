@@ -3,17 +3,37 @@
 
 use serde_json::{Value, json};
 
-use super::{Item, Running, Step, ended, native_open, one_of};
+use weft_core::weave::state::{NotAsked, StepState};
+
+use super::{Item, Running, Step, ended, native_open};
 
 /// What stands between a run and its end.
 pub(super) struct Left {
     pub agent: String,
     pub step: Option<String>,
-    /// `at_work`, `sending`, `unproven`, `not_sent`, `unconfirmed`, `queued`
-    /// or `needs_you` while it may still come; `failed`, `stopped`,
-    /// `not_the_ask`, `exited`, `cancelled`, `over_limit` or `not_asked` when
-    /// it will not.
-    pub why: &'static str,
+    pub why: Why,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Why {
+    // It may still come.
+    AtWork,
+    Sending,
+    /// Whether its agent received it is not known.
+    Unproven,
+    NotSent,
+    Queued,
+    NeedsYou,
+    // It will not.
+    Failed,
+    Stopped,
+    OtherWords,
+    Exited,
+    /// Its state is one this Weft does not know.
+    NotKnown,
+    TakenBack,
+    OverLimit,
+    NeverAsked,
 }
 
 /// What a run's end still waits for. The lead may end it `without` an agent
@@ -23,8 +43,8 @@ pub(super) fn unsettled(running: &Running, item: &Item, without: &[String]) -> V
     let mut left: Vec<Left> = steps.filter_map(|s| of_step(running, s)).collect();
     let mine = |i: &Option<String>| i.as_ref() == Some(&item.id);
     let waiting = |s: &super::Staged, why| Left { agent: s.who(), step: Some(s.id.clone()), why };
-    left.extend(running.queued.iter().filter(|q| mine(&q.item)).map(|q| waiting(q, "queued")));
-    left.extend(running.staged.iter().filter(|s| mine(&s.item)).map(|s| waiting(s, "needs_you")));
+    left.extend(running.queued.iter().filter(|q| mine(&q.item)).map(|q| waiting(q, Why::Queued)));
+    left.extend(running.staged.iter().filter(|s| mine(&s.item)).map(|s| waiting(s, Why::NeedsYou)));
 
     // An agent given up is every copy of it.
     let gives_up =
@@ -33,7 +53,11 @@ pub(super) fn unsettled(running: &Running, item: &Item, without: &[String]) -> V
     for c in &item.cancelled {
         let agent = c["agent"].as_str().unwrap_or_default();
         if !gives_up(agent) {
-            let why = one_of(&c["why"], &["cancelled", "over_limit"]);
+            let why = match NotAsked::of(&c["why"]) {
+                NotAsked::Cancelled => Why::TakenBack,
+                NotAsked::OverLimit => Why::OverLimit,
+                NotAsked::Unknown => Why::NotKnown,
+            };
             left.push(Left { agent: agent.into(), step: None, why });
         }
     }
@@ -43,29 +67,36 @@ pub(super) fn unsettled(running: &Running, item: &Item, without: &[String]) -> V
                 .iter()
                 .any(|l| l.agent == step.agent || l.agent.starts_with(&format!("{}.", step.agent)));
         if !asked && !gives_up(&step.agent) {
-            left.push(Left { agent: step.agent.clone(), step: None, why: "not_asked" });
+            left.push(Left { agent: step.agent.clone(), step: None, why: Why::NeverAsked });
         }
     }
     left
 }
 
 fn of_step(running: &Running, s: &Step) -> Option<Left> {
+    use StepState as S;
     let why = match s.state {
-        "reported" | "superseded" => return None,
-        _ if running.exited.contains(&s.pane) => "exited",
-        "delivered" => "at_work",
+        S::Reported | S::Superseded => return None,
+        _ if running.exited.contains(&s.pane) => Why::Exited,
+        S::Delivered if ended(s) => Why::Stopped,
+        S::Delivered => Why::AtWork,
         // Its subagent works on whatever words it was handed.
-        "not_the_ask" if native_open(s) => "at_work",
-        _ if ended(s) && !matches!(s.state, "failed" | "stopped" | "not_the_ask") => "stopped",
-        other => other,
+        S::NotTheAsk if native_open(s) => Why::AtWork,
+        S::NotTheAsk => Why::OtherWords,
+        S::Failed => Why::Failed,
+        S::Unknown => Why::NotKnown,
+        S::Stopped => Why::Stopped,
+        _ if ended(s) => Why::Stopped,
+        S::Sending => Why::Sending,
+        S::Unproven | S::Unconfirmed => Why::Unproven,
+        S::NotSent => Why::NotSent,
     };
     Some(Left { agent: s.who(), step: Some(s.id.clone()), why })
 }
 
-fn may_come(why: &str) -> bool {
-    let coming =
-        ["at_work", "sending", "unproven", "not_sent", "unconfirmed", "queued", "needs_you"];
-    coming.contains(&why)
+fn may_come(why: Why) -> bool {
+    use Why::*;
+    matches!(why, AtWork | Sending | Unproven | NotSent | Queued | NeedsYou)
 }
 
 /// Why a run is not done, and what its lead may do of it.
@@ -93,42 +124,43 @@ pub(super) fn said(item: &str, left: &[Left]) -> String {
     )
 }
 
-fn in_words(why: &str) -> &'static str {
+fn in_words(why: Why) -> &'static str {
     match why {
-        "at_work" => "is at work",
-        "sending" => "was not said to have received its step yet",
-        "unproven" | "unconfirmed" => "may not have received its step: the person decides",
-        "not_sent" => "has its step waiting, unsent, for the person",
-        "queued" => "has a step queued",
-        "needs_you" => "has a step waiting for the person's Send",
-        "failed" => "failed its step",
-        "stopped" => "was stopped before its report",
-        "not_the_ask" => "received other words than its step",
-        "exited" => "exited before its report",
-        "over_limit" => "was refused its step: the item is at its limit",
-        "not_asked" => "is a step of every item, and was never asked",
-        _ => "had its step taken back",
+        Why::AtWork => "is at work",
+        Why::Sending => "was not said to have received its step yet",
+        Why::Unproven => "may not have received its step: the person decides",
+        Why::NotSent => "has its step waiting, unsent, for the person",
+        Why::Queued => "has a step queued",
+        Why::NeedsYou => "has a step waiting for the person's Send",
+        Why::Failed => "failed its step",
+        Why::Stopped => "was stopped before its report",
+        Why::OtherWords => "received other words than its step",
+        Why::Exited => "exited before its report",
+        Why::NotKnown => "has a step of which this Weft does not know how it went",
+        Why::OverLimit => "was refused its step: the item is at its limit",
+        Why::NeverAsked => "is a step of every item, and was never asked",
+        Why::TakenBack => "had its step taken back",
     }
 }
 
 /// A step `agent` was to have on `item` will not come: `why` it will not.
-pub(super) fn cancel(running: &mut Running, item: Option<&str>, agent: &str, why: &str) {
+pub(super) fn cancel(running: &mut Running, item: Option<&str>, agent: &str, why: NotAsked) {
     let found = running.items.iter_mut().find(|i| Some(i.id.as_str()) == item);
     let Some(found) = found else { return };
     let said = cancelled(agent, why);
     // The same step refused twice is one step.
-    if why != "over_limit" || !found.cancelled.contains(&said) {
+    if why != NotAsked::OverLimit || !found.cancelled.contains(&said) {
         found.cancelled.push(said);
     }
 }
 
-pub(super) fn cancelled(agent: &str, why: &str) -> Value {
+pub(super) fn cancelled(agent: &str, why: NotAsked) -> Value {
     json!({"agent": agent, "why": why})
 }
 
 /// Whether a step ended with no report, and none took its place.
 pub(super) fn lost(s: &Step) -> bool {
-    !s.replaced && matches!(s.state, "failed" | "stopped" | "not_the_ask") && !native_open(s)
+    !s.replaced && (s.state.lost() || s.state == StepState::Unknown) && !native_open(s)
 }
 
 /// A step to `who` takes the place of one that will not come, if any: the

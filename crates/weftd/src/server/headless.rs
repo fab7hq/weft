@@ -12,6 +12,7 @@ use weft_core::queue::{Kept, Message, Queue, State};
 use weft_core::session;
 use weft_core::signal::Sent;
 use weft_core::turns::{Started, Turn};
+use weft_core::weave::state::StepState;
 use weft_proto::SessionVerb;
 
 use super::agents::new_token;
@@ -1319,11 +1320,11 @@ impl Session {
     }
 
     /// How a message of this agent's stands while it is in its inbox.
-    pub(super) fn held_as(&self, at: usize, pane: u32, id: &str) -> Option<&'static str> {
+    pub(super) fn held_as(&self, at: usize, pane: u32, id: &str) -> Option<StepState> {
         let a = self.projects[at].agents.iter().find(|a| a.pane == pane)?;
         match a.queue.0.iter().find(|m| m.id == id)?.state {
-            State::NotSent => Some("not_sent"),
-            State::Unconfirmed => Some("unconfirmed"),
+            State::NotSent => Some(StepState::NotSent),
+            State::Unconfirmed => Some(StepState::Unconfirmed),
             _ => None,
         }
     }
