@@ -1371,11 +1371,14 @@ impl Session {
         }
         let harnesses: Vec<String> =
             self.projects[at].known.harnesses.iter().map(|h| h.name.clone()).collect();
+        let left = left_of_round(&root, name);
         let folder = match read_folder(&root, name, &harnesses) {
             Ok(folder) => folder,
             Err(problems) => return Answer::No("weave_unreadable", problems),
         };
-        self.run_weave(at, folder, false)
+        let answer = self.run_weave(at, folder, false);
+        self.propose_left(at, name, left);
+        answer
     }
 
     /// Run a weave as `folder` reads: its lead started, and its state kept.
@@ -1488,7 +1491,9 @@ impl Session {
             }
             return Answer::No("not_started", format!("Weft could not start {name}'s lead"));
         }
-        self.read_weave(at, name);
+        // A test round reads as its team: its own name is no team's.
+        let team = self.projects[at].teams.on[weave].team().to_string();
+        self.read_weave(at, &team);
         self.start_queued(at, weave);
         let lead = self.projects[at].teams.on[weave].lead;
         Answer::Ok(serde_json::json!({"weave": name, "lead": lead}))
@@ -1599,9 +1604,11 @@ impl Session {
             // where it is shown.
             let harnesses: Vec<String> =
                 self.projects[at].known.harnesses.iter().map(|h| h.name.clone()).collect();
+            let left = left_of_round(&root, &name);
             if let Ok(folder) = read_folder(&root, &name, &harnesses) {
                 self.run_from(at, folder, false, true);
             }
+            self.propose_left(at, &name, left);
         }
         self.tell_weaves(at);
     }
@@ -1843,6 +1850,7 @@ impl Session {
                 let p = &mut self.projects[at];
                 p.teams.on[weave].coach.round = false;
                 keep(&p.root, &p.teams.on[weave]);
+                self.coach_left(at, weave);
                 continue;
             }
             let open = running.work.step_in(pane).filter(|&(i, s)| {
@@ -2768,9 +2776,14 @@ impl Session {
             let p = &mut self.projects[at];
             let running = &mut p.teams.on[weave];
             if closed {
+                let round = running.coach.round;
                 (running.coach.pane, running.coach.round) = (None, false);
                 keep(&p.root, running);
+                if round {
+                    self.coach_left(at, weave);
+                }
             }
+            let running = &mut self.projects[at].teams.on[weave];
             let auto = running.work.folder.team.auto_coach && running.work.folder.coach().is_some();
             let due = running.coach.counted.is_none_or(|t| t.elapsed() >= EVERY);
             if auto && due && !running.trial && !running.coach.round && running.coach.due.is_none()
@@ -2786,7 +2799,7 @@ impl Session {
                     .sum();
                 if count >= FRICTION_ROUND {
                     running.coach.due = Some(false);
-                    keep(&p.root, running);
+                    keep(&self.projects[at].root, &self.projects[at].teams.on[weave]);
                 }
             }
             self.coach_round(at, weave);
@@ -2898,6 +2911,34 @@ impl Session {
             Ok(diff) => diff,
             Err(why) => return Answer::No("unreadable", why),
         };
+        self.proposed(at, weave, line, diff)
+    }
+
+    /// A coach's round ended with its change made and not reported: as a
+    /// reported one, it waits for the person, and the folder is as it was. A
+    /// pane that changes the team has the folder to itself.
+    fn coach_left(&mut self, at: usize, weave: usize) {
+        let name = self.projects[at].teams.on[weave].name.clone();
+        if self.making_of_weave(at, &name).is_none() {
+            let left = take_change(&self.projects[at].root, &name).ok();
+            self.propose_left(at, &name, left);
+        }
+    }
+
+    fn propose_left(&mut self, at: usize, name: &str, left: Option<String>) {
+        let weave = self.projects[at].teams.on.iter().position(|w| w.name == name);
+        if let (Some(weave), Some(diff)) = (weave, left.filter(|d| !d.trim().is_empty())) {
+            let line = weft_core::words::word("team.coach_unsaid").to_string();
+            self.proposed(at, weave, line, diff);
+        }
+    }
+
+    /// A change of the coach's, taken out of the folder: checked, it waits
+    /// for the person.
+    fn proposed(&mut self, at: usize, weave: usize, line: String, diff: String) -> Answer {
+        let p = &mut self.projects[at];
+        let running = &mut p.teams.on[weave];
+        let name = running.name.clone();
         if proposal_waits(running) {
             let why = "a change waits for the person's Save or Drop: the folder is as it was";
             return Answer::No("proposal_waits", why.into());
@@ -3315,8 +3356,12 @@ impl Session {
             if running.coach.pane == Some(pane) {
                 let p = &mut self.projects[at];
                 let running = &mut p.teams.on[weave];
+                let round = running.coach.round;
                 (running.coach.pane, running.coach.round) = (None, false);
                 keep(&p.root, running);
+                if round {
+                    self.coach_left(at, weave);
+                }
                 return;
             }
             if running.lead == Some(pane) {
@@ -4218,6 +4263,12 @@ fn take_change(root: &Path, name: &str) -> Result<String, String> {
     let _ = git_in(root, &["checkout", "-q", "--", &folder], None);
     let _ = git_in(root, &["clean", "-fdqx", "--", &folder], None);
     diff
+}
+
+/// The change a coach's round left in the folder when Weft ended under it,
+/// the folder put back as committed.
+fn left_of_round(root: &Path, name: &str) -> Option<String> {
+    (kept_state(root, name)["coach"]["round"] == true).then(|| take_change(root, name).ok())?
 }
 
 fn not_the_coach() -> Answer {
@@ -6336,10 +6387,12 @@ done
             while Instant::now() < deadline {
                 if let Ok(Some(Line::Event(Event::Weave { state }))) =
                     self.reader.within(Duration::from_millis(200))
-                    && state["weave"] == weave
-                    && holds(&state)
                 {
-                    return state;
+                    let name = state["weave"].as_str().unwrap();
+                    assert!(!name.ends_with(".test"), "a test round is told in its team's view");
+                    if name == weave && holds(&state) {
+                        return state;
+                    }
                 }
             }
             panic!("never told {what}");
@@ -7572,9 +7625,9 @@ done
             (&"working".into(), 1)
         );
         let pane = again["pane"].as_u64().unwrap() as u32;
-        assert!(
-            d.typed(pane, "First.").contains("The person stopped this step and now resumes it.")
-        );
+        // Its pane may have the first one's number, and what was typed there.
+        let resumes = "The person stopped this step and now resumes it.";
+        assert!(d.typed(pane, resumes).contains("First."));
         read_when(&d.dir.path().join(format!("log-{pane}")), |l| l.contains("loads"));
         let sid = std::fs::read_to_string(d.dir.path().join(format!("sid-{pane}"))).unwrap();
         assert_eq!(sid.trim(), format!("agent-{helper}"), "its session, resumed");
@@ -11660,6 +11713,49 @@ done
         assert_eq!(item["said"], "A lead and a helper", "as the person last had it: {item}");
     }
 
+    /// A round that ends with its change made and not reported, by its turn's
+    /// end or its program's, leaves the change for the person to say yes to,
+    /// and the folder as it was: no Stop or Start takes it in.
+    #[test]
+    fn a_change_the_coach_did_not_report_waits_for_the_person() {
+        for exits in [false, true] {
+            let mut d = coached(TEAM_MD);
+            let lead = d.start_demo();
+            d.typed(lead, "then wait for what wakes you.");
+            d.call(act("weave.coach", &"demo".into(), None)).unwrap();
+            let coach = coach_pane(&mut d);
+            d.wait_for("its round", |d| rounds(d, coach) == 1);
+            let helper = helper_says(&d, "Do whatever you like.\n");
+            match exits {
+                true => kill(&d, coach),
+                false => d.signal(d.hook(coach, "coach-1", "turn_ended")),
+            }
+            d.wait_for("the round ended", |d| d.state()["coach"]["round"] == false);
+            d.wait_for("its change waits", |d| cards_of(d, "proposal").len() == 1);
+            assert_eq!(read(&helper), HELPER_MD, "as the person last had it");
+        }
+    }
+
+    /// So does the change of a round Weft ended under.
+    #[test]
+    fn a_change_of_a_round_weft_ended_under_waits_for_the_person() {
+        let state = serde_json::json!({"weave": "demo", "running": true, "held": false,
+            "items": {}, "staged": [], "queued": [], "triggers": [], "cards": [],
+            "coach": {"pane": 9, "round": true, "at": 1, "changes": [], "issues": []}});
+        let d = taken_up(&state, |d| {
+            let file = d.root.join(".fab7/weaves/demo/agents/coach.md");
+            std::fs::write(file, COACH_MD).unwrap();
+            git(&d.root, &["config", "user.name", "t"]);
+            git(&d.root, &["config", "user.email", "t@t"]);
+            git(&d.root, &["add", ".fab7/weaves"]);
+            git(&d.root, &["commit", "-qm", "the weave"]);
+            helper_says(d, "Do whatever you like.\n");
+        });
+        until("its change waits", || cards_of(&d, "proposal").len() == 1);
+        assert_eq!(read(&d.root.join(".fab7/weaves/demo/agents/helper.md")), HELPER_MD);
+        assert_eq!(d.state()["coach"]["round"], false);
+    }
+
     /// Undo works on a stopped team too: the change's commit is reverted and
     /// kept as undone for when it starts.
     #[test]
@@ -11803,6 +11899,8 @@ done
             without: vec![],
             not_done: false,
         };
+        // Other work is open all along, so its lead stays.
+        d.lead_verb(lead, ask("helper")).unwrap();
         assert_eq!(d.lead_verb(lead, ready).unwrap()["state"], "done");
         seal(&d, &item, "rejected", ("broke_something", "adds no entry to CHANGES.md"));
         go_wrong(&mut d);

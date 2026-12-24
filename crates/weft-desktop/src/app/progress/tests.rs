@@ -432,7 +432,7 @@ fn preparing(end: Option<serde_json::Value>) -> Job {
 fn a_folder_being_prepared_shows_its_steps_and_the_tree_says_so() {
     let (_tmp, mut app, mut wire) = wired_app();
     let needs = weft_core::workspace::Needs::refused(Some("workspace.no_git"));
-    wire.event(Event::Workspace { setup: Some(needs), gap: None });
+    wire.event(Event::Workspace { setup: Some(needs) });
     pumped(&mut app, |a| a.store.clients[0].needs.is_some());
     assert!(app.render().find_layer("setup checklist").is_some(), "not set up");
 
@@ -461,14 +461,14 @@ fn a_folder_being_prepared_shows_its_steps_and_the_tree_says_so() {
 fn a_failed_preparing_says_why_and_the_checklist_comes_back() {
     let (_tmp, mut app, mut wire) = wired_app();
     let needs = weft_core::workspace::Needs::refused(Some("workspace.no_commit"));
-    wire.event(Event::Workspace { setup: Some(needs), gap: None });
+    wire.event(Event::Workspace { setup: Some(needs) });
     wire.event(Event::Progress { job: preparing(None) });
     pumped(&mut app, |a| a.store.clients[0].preparing().is_some());
     assert!(app.render().find_layer("setup checklist").is_none());
 
     let why = words::word("why.git_identity");
     wire.event(Event::Progress { job: preparing(Some(json!({"ok": false, "why": why}))) });
-    wire.event(Event::Workspace { setup: Some(needs), gap: None });
+    wire.event(Event::Workspace { setup: Some(needs) });
     fails_until_acted(&mut app, &words::fill("wait.could_not_prepare", &[("why", why)]));
     let tree = app.render();
     assert!(tree.find_layer("preparing").is_none(), "it no longer prepares");

@@ -201,8 +201,12 @@ impl Remote {
         let act = self.act_id.take().ok_or(("bad_request", "no act named".to_string()))?;
         let act_named = m["act"].as_str().unwrap_or_default();
         let (at, carries) = match m["of"].as_str() {
-            // The agent it started is named by its project.
-            Some("start") => (self.project_named(m)?, Carries::Agent),
+            // The agent it started is named by its project; whether one was
+            // is not known while that project is not open.
+            Some("start") => {
+                let at = self.project_named(m).map_err(|(_, why)| ("unknown_act_id", why))?;
+                (at, Carries::Agent)
+            }
             Some("act") if act_named.starts_with("weave.") => (CONTROL, Carries::Answer),
             Some("act") if act_named != "dismiss" => (CONTROL, Carries::Acted),
             Some("session" | "eval" | "skip_add" | "weave") => (CONTROL, Carries::Answer),

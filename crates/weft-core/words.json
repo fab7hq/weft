@@ -718,6 +718,7 @@
   "team.coach_name": "coach",
   "team.coach_off": "Two changes undone: it no longer coaches on its own",
   "team.coach_title": "{team} · Coach",
+  "team.coach_unsaid": "A change it did not explain",
   "team.coaching": "coaching",
   "team.continue": "Continue",
   "team.count_failed": "failed steps",

@@ -910,9 +910,9 @@ mod tests {
         let mut p = Project::opened(Path::new("/work/test"), &answer);
         assert_eq!(p.tree()["setup"], answer["setup"]);
         let no_commit = Needs::refused(Some("workspace.no_commit"));
-        assert!(p.heard(&Event::Workspace { setup: Some(no_commit), gap: None }));
+        assert!(p.heard(&Event::Workspace { setup: Some(no_commit) }));
         assert_eq!(p.tree()["setup"], json!({"ringframe": true, "git": true, "commit": false}));
-        assert!(p.heard(&Event::Workspace { setup: None, gap: None }));
+        assert!(p.heard(&Event::Workspace { setup: None }));
         assert_eq!(p.tree()["setup"], Value::Null, "set up as soon as it all held");
     }
 

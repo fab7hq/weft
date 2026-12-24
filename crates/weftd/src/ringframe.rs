@@ -120,12 +120,6 @@ pub fn observe(
     api::observe_prompt(&workspace(project)?, &seen, prompt).map_err(refused)
 }
 
-/// Refused while the project has no Git, no commit or no records folder: no
-/// Eval could be opened in it.
-pub fn ready(project: &Path) -> Result<(), Error> {
-    api::ready(&workspace(project)?).map_err(refused)
-}
-
 /// The checks RingFrame still runs for an Eval; none when the project cannot
 /// be opened.
 pub fn checks_running(project: &Path, eval_id: &str) -> Vec<String> {
@@ -592,15 +586,13 @@ pub(crate) mod tests {
         }
     }
 
-    /// Being ready, an Eval's stop, the prompt and a Seal check are the crate's calls:
+    /// An Eval's stop, the prompt and a Seal check are the crate's calls:
     /// they take no outside world, so they run no program, `ringframe` least
     /// of all.
     #[test]
     fn the_crates_calls_run_no_program() {
         let dir = std::env::temp_dir().join(format!("weft-rf-api-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let no_git = ready(&dir);
-        assert!(matches!(&no_git, Err(Error::Refused { code: 2, .. })), "{no_git:?}");
         let git = |args: &[&str]| {
             let ok = std::process::Command::new("git")
                 .arg("-C")
@@ -614,7 +606,6 @@ pub(crate) mod tests {
         git(&["init", "-q"]);
         git(&["commit", "-q", "--allow-empty", "-m", "init"]);
         std::fs::create_dir_all(dir.join(".fab7/rf")).unwrap();
-        assert_eq!(ready(&dir), Ok(()));
         let refused = |r: Result<_, Error>| matches!(r, Err(Error::Refused { code: 2, .. }));
         assert!(refused(ask_copy(&dir, "ask_none").map(|_| ())));
         assert!(refused(review_cancel(&dir, "evl_none", "r", "no such Eval")));

@@ -130,4 +130,7 @@ fn an_act_is_done_once_and_asked_after_on_another_connection() {
     assert_eq!(d.answer(3)["answer"], first["answer"]);
     d.send(json!({"type": "became", "of": "weave", "req": 4, "act_id": "a2", "project": "work"}));
     assert_eq!(d.answer(4)["code"], "unknown_act_id");
+    // So is a start in a project that is not open now.
+    d.send(json!({"type": "became", "of": "start", "req": 5, "act_id": "a3", "project": "shut"}));
+    assert_eq!(d.answer(5)["code"], "unknown_act_id");
 }

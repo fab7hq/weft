@@ -20,8 +20,6 @@ use super::jobs::{self, Handle, Jobs};
 pub(super) struct Setup {
     /// What it still needs, if it is not.
     pub needs: Option<Needs>,
-    /// Why an Eval could not be opened here, as RingFrame last said.
-    pub gap: Option<String>,
     /// When that was last asked, and whether it is being asked now.
     pub asked: std::time::Instant,
     pub asking: bool,
@@ -32,7 +30,7 @@ pub(super) struct Setup {
 impl Default for Setup {
     fn default() -> Self {
         let asked = std::time::Instant::now();
-        Setup { needs: None, gap: None, asked, asking: false, preparing: false }
+        Setup { needs: None, asked, asking: false, preparing: false }
     }
 }
 

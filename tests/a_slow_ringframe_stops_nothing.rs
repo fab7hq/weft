@@ -1,5 +1,5 @@
 //! A slow RingFrame holds up only what waits on it: while the crate's set-up,
-//! preflight, Eval open and Seal check wait on a slow Git, the daemon goes on
+//! Eval open and Seal check wait on a slow Git, the daemon goes on
 //! answering every other call. What waits is told as a job once it has run a
 //! moment, with its call to the window that asked.
 //!
@@ -20,7 +20,7 @@ use weft::server;
 /// How long the stand-in takes over what it is slow at, unless told otherwise.
 const SLOW: &str = "2";
 
-/// A `git` that takes its time over what the crate's preflight and Seal check
+/// A `git` that takes its time over what the crate's set-up and Seal check
 /// (`--show-prefix`) and an Eval's open (`--no-index`) each ask: as many
 /// seconds as the file `slow` beside it says. While a file `fail` is there, it fails it.
 fn stand_in(dir: &Path) {
@@ -117,12 +117,20 @@ fn job_of(kind: &'static str) -> impl FnMut(Event) -> Option<weft::protocol::Job
     }
 }
 
+/// A window. As the apps do, it always reads: the daemon lets go of one that
+/// leaves its socket full.
 struct Client {
     stream: UnixStream,
-    lines: Lines<UnixStream>,
+    lines: std::sync::mpsc::Receiver<Line>,
     id: u64,
     /// The events read while waiting for an answer.
     seen: Vec<Event>,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
 }
 
 impl Client {
@@ -135,7 +143,15 @@ impl Client {
             assert!(Instant::now() < deadline, "no daemon");
             std::thread::sleep(Duration::from_millis(20));
         };
-        let lines = Lines::new(stream.try_clone().expect("clone"));
+        let mut reading = Lines::new(stream.try_clone().expect("clone"));
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok(Some(line)) = reading.next() {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         Client { stream, lines, id: 0, seen: Vec::new() }
     }
 
@@ -149,13 +165,12 @@ impl Client {
     fn answer(&mut self, id: u64, within: Duration) -> serde_json::Value {
         let deadline = Instant::now() + within;
         while Instant::now() < deadline {
-            self.stream.set_read_timeout(Some(Duration::from_millis(100))).expect("timeout");
-            match self.lines.next() {
-                Ok(Some(Line::Result { id: got, result })) if got == id => return result,
-                Ok(Some(Line::Error { id: got, message, .. })) if got == id => {
+            match self.lines.recv_timeout(Duration::from_millis(100)) {
+                Ok(Line::Result { id: got, result }) if got == id => return result,
+                Ok(Line::Error { id: got, message, .. }) if got == id => {
                     panic!("call {id} refused: {message}")
                 }
-                Ok(Some(Line::Event(e))) => self.seen.push(e),
+                Ok(Line::Event(e)) => self.seen.push(e),
                 _ => {}
             }
         }
@@ -166,11 +181,10 @@ impl Client {
     fn reply(&mut self, id: u64, within: Duration) -> Result<serde_json::Value, String> {
         let deadline = Instant::now() + within;
         while Instant::now() < deadline {
-            self.stream.set_read_timeout(Some(Duration::from_millis(100))).expect("timeout");
-            match self.lines.next() {
-                Ok(Some(Line::Result { id: got, result })) if got == id => return Ok(result),
-                Ok(Some(Line::Error { id: got, code, .. })) if got == id => return Err(code),
-                Ok(Some(Line::Event(e))) => self.seen.push(e),
+            match self.lines.recv_timeout(Duration::from_millis(100)) {
+                Ok(Line::Result { id: got, result }) if got == id => return Ok(result),
+                Ok(Line::Error { id: got, code, .. }) if got == id => return Err(code),
+                Ok(Line::Event(e)) => self.seen.push(e),
                 _ => {}
             }
         }
@@ -190,8 +204,7 @@ impl Client {
     fn wait<T>(&mut self, mut pick: impl FnMut(Event) -> Option<T>) -> T {
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
-            self.stream.set_read_timeout(Some(Duration::from_millis(100))).expect("timeout");
-            if let Ok(Some(Line::Event(e))) = self.lines.next()
+            if let Ok(Line::Event(e)) = self.lines.recv_timeout(Duration::from_millis(100))
                 && let Some(found) = pick(e)
             {
                 return found;
@@ -278,7 +291,7 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
     };
     let quick = Duration::from_millis(500);
 
-    // Opening a project RingFrame is not set up in: its set-up, then preflight.
+    // Opening a project RingFrame is not set up in: its set-up.
     let opening = open(&mut a, &fresh);
     std::thread::sleep(Duration::from_millis(300));
     let took = probe(&socket);
@@ -286,18 +299,19 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
     let opened = a.answer(opening, Duration::from_secs(10));
     assert_eq!(opened["setup"], serde_json::Value::Null, "set up by its init: {opened}");
 
-    // A set-up project: preflight only. A window already in it stages
-    // a send meanwhile: the opening window gets it in its answer, and not as
-    // an event before the answer too.
+    // Its set-up again, its records gone. A window already in it stages a
+    // send meanwhile: the opening window gets it in its answer, and not as an
+    // event before the answer too.
     let mut b = Client::connect(&socket);
     let hello = b.call(Call::Hello { client: "test".into(), protocol: PROTOCOL });
     b.answer(hello, Duration::from_secs(5));
-    let opening = open(&mut b, &root);
+    let opening = open(&mut b, &fresh);
     b.answer(opening, Duration::from_secs(10));
-    let opening = open(&mut a, &root);
+    std::fs::remove_dir_all(fresh.join(".fab7/rf")).expect("its records");
+    let opening = open(&mut a, &fresh);
     std::thread::sleep(Duration::from_millis(300));
     let took = probe(&socket);
-    assert!(took < quick, "a hello waited {took:?} on preflight");
+    assert!(took < quick, "a hello waited {took:?} on the second set-up");
     let staged = b.call(Call::Stage {
         pane: 0,
         bytes: b"hello".to_vec(),
@@ -313,11 +327,15 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
         "the send came before the answer too: {:?}",
         a.seen
     );
+    for c in [&mut a, &mut b] {
+        let opening = open(c, &root);
+        c.answer(opening, Duration::from_secs(10));
+    }
 
     // An Eval of what the agent here did.
     let start = a.call(Call::StartSession { harness: "sh".into(), session: None, folder: None });
     let pane = a.answer(start, Duration::from_secs(10))["pane"].as_u64().unwrap() as u32;
-    a.wait(|e| match e {
+    a.seen_or_wait(|e| match e {
         Event::Session { state } if state["pane"] == pane && state["turn"] == false => Some(()),
         _ => None,
     });

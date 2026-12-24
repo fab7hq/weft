@@ -570,7 +570,6 @@ pub struct ProjectClient {
     pub opened: bool,
     pub boards: u64,
     pub routing: Routing,
-    pub gap: Option<String>,
     pub needs: Option<weft_core::workspace::Needs>,
     pub waiting: Vec<Staged>,
     /// Why the last line asked for was not written.
@@ -663,7 +662,6 @@ impl ProjectClient {
             opened: false,
             boards: 0,
             routing: Routing::default(),
-            gap: None,
             needs: None,
             waiting: Vec::new(),
             skip_refused: None,
@@ -865,7 +863,6 @@ impl ProjectClient {
         self.start_at_login =
             opened.get("start_at_login").and_then(|v| v.as_bool()).unwrap_or(false);
         self.update = opened.get("update").and_then(|v| v.as_str()).map(str::to_string);
-        self.gap = opened.get("gap").and_then(|v| v.as_str()).map(str::to_string);
         self.needs =
             opened.get("setup").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten();
         self.remote = opened.get("remote").filter(|v| !v.is_null()).cloned();
@@ -1427,7 +1424,7 @@ impl ProjectClient {
                     self.settled.insert(r.name.clone(), r.state.clone());
                 }
             }
-            Event::Workspace { setup, gap } => (self.needs, self.gap) = (setup, gap),
+            Event::Workspace { setup } => self.needs = setup,
             Event::Agents { changed, gone, earlier, zone } => {
                 weft_core::sessions::apply(&mut self.sessions, &changed, &gone);
                 self.zone = zone;

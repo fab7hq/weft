@@ -959,12 +959,14 @@ impl Session {
     fn agent_closed(&mut self, at: usize, pane: u32) {
         let Some(a) = self.agent(at, pane) else { return };
         a.runs = Runs::Ended;
-        if !a.queue.0.is_empty() {
+        let empty = a.queue.0.is_empty();
+        // A session making a team, closed: the team stays as written, though
+        // a message it never took keeps the session listed.
+        self.making_exited(at, pane);
+        if !empty {
             return self.tell_agent(at, pane);
         }
         self.projects[at].roster.agents.retain(|a| a.pane != pane);
-        // A session making a team, closed: the team stays as written.
-        self.making_exited(at, pane);
         let closed = session::Session { pane, runs: session::Runs::Closed, ..Default::default() };
         let state = json!(closed);
         self.clients.broadcast(at, &Out::Session { state });

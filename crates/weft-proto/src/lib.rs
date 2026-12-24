@@ -670,11 +670,10 @@ pub enum Event {
     Setup {
         view: Value,
     },
-    /// Whether RingFrame is set up in this project, what it still needs if
-    /// not, and why an Ask could not finish here, asked again with it.
+    /// Whether RingFrame is set up in this project, and what it still needs if
+    /// not.
     Workspace {
         setup: Option<weft_core::workspace::Needs>,
-        gap: Option<String>,
     },
     /// `weft remote`'s view, as it last published it.
     Remote {
@@ -1077,7 +1076,7 @@ impl Event {
             Event::RemoteAct { act } => ("remote.act", act.clone()),
             Event::Readiness { states } => ("readiness", json!({"states": states})),
             Event::Setup { view } => ("setup", json!({"view": view})),
-            Event::Workspace { setup, gap } => ("workspace", json!({"setup": setup, "gap": gap})),
+            Event::Workspace { setup } => ("workspace", json!({"setup": setup})),
             Event::Agents { changed, gone, earlier, zone } => (
                 "agents",
                 json!({"changed": changed, "gone": gone, "earlier": earlier, "zone": zone}),
@@ -1136,10 +1135,9 @@ impl Event {
             }
             "readiness" => Event::Readiness { states: p.get("states")?.clone() },
             "setup" => Event::Setup { view: p.get("view")?.clone() },
-            "workspace" => Event::Workspace {
-                setup: serde_json::from_value(p.get("setup")?.clone()).ok()?,
-                gap: s("gap"),
-            },
+            "workspace" => {
+                Event::Workspace { setup: serde_json::from_value(p.get("setup")?.clone()).ok()? }
+            }
             "agents" => Event::Agents {
                 changed: serde_json::from_value(p.get("changed")?.clone()).ok()?,
                 gone: serde_json::from_value(p.get("gone")?.clone()).ok()?,
@@ -1804,9 +1802,8 @@ mod tests {
             Event::Setup { view: json!({"rows": []}) },
             Event::Workspace {
                 setup: Some(weft_core::workspace::Needs::refused(Some("workspace.no_commit"))),
-                gap: Some("no commit yet".into()),
             },
-            Event::Workspace { setup: None, gap: None },
+            Event::Workspace { setup: None },
             Event::Agents {
                 gone: vec!["codex/s0".into(), "grok/pane 3".into()],
                 earlier: 1_204,

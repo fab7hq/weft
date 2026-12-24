@@ -345,11 +345,10 @@ enum Wake {
         lines: Vec<weft_core::skip::Fix>,
     },
     /// RingFrame was asked again to set a project up, and this is what it
-    /// still needs, if anything, and why an Ask could not finish there.
+    /// still needs, if anything.
     Workspace {
         project: usize,
         setup: Option<weft_core::workspace::Needs>,
-        gap: Option<String>,
     },
     /// A call a worker finished, for the client that made it.
     Answer {
@@ -372,7 +371,6 @@ enum Wake {
         project: usize,
         raw: bool,
         setup: Option<weft_core::workspace::Needs>,
-        gap: Option<String>,
     },
     /// RingFrame opened an Eval, or would not: its readers start now.
     EvalOpened {
@@ -538,27 +536,6 @@ fn routing_json(routing: &weft_core::routing::Routing) -> serde_json::Value {
         "leftover": routing.leftover,
         "eval_stages": routing.eval_stages,
     })
-}
-
-/// RingFrame set up here, as `ringframe init` would, the folder prepared
-/// first when it has no Git and `prepare` says so, or what it still needs;
-/// and why no Eval could be opened here. Both reach RingFrame: never on the
-/// run loop.
-fn set_up_and_gap(
-    root: &Path,
-    prepare: Option<(&jobs::Jobs, usize)>,
-) -> (Option<weft_core::workspace::Needs>, Option<String>) {
-    (prepare::set_up(root, prepare), workspace_gap(root))
-}
-
-/// Why no Eval could be opened here at all, asked of RingFrame.
-fn workspace_gap(root: &Path) -> Option<String> {
-    match crate::ringframe::ready(root) {
-        Ok(()) => None,
-        Err(crate::ringframe::Error::Refused { message, .. }) => {
-            Some(weft_core::offers::first_line(&message).to_string())
-        }
-    }
 }
 
 /// RingFrame's steps of a receipt check, on its job: checking, the worktree's
@@ -945,7 +922,7 @@ impl Session {
                             .with_programs(|n| (n == harness).then(|| program.clone()));
                     }
                 }
-                Wake::Workspace { project, setup, gap } => self.set_up(project, setup, gap),
+                Wake::Workspace { project, setup } => self.set_up(project, setup),
                 Wake::SkipOffered { project, lines } => {
                     self.projects[project].evals.skip_offered = lines
                 }
@@ -954,8 +931,8 @@ impl Session {
                     let answer = self.change_config(&key, value.as_ref());
                     self.answer((client, call_id), answer);
                 }
-                Wake::Opened { client, call_id, project, raw, setup, gap } => {
-                    self.set_up(project, setup, gap);
+                Wake::Opened { client, call_id, project, raw, setup } => {
+                    self.set_up(project, setup);
                     let answer = if self.clients.watching.get(&client) == Some(&project) {
                         // Ended sessions are archived as a project opens, and
                         // what moved is told to the windows already open, so
@@ -1432,8 +1409,8 @@ impl Session {
         p.setup.asking = true;
         let (tx, root) = (self.tx.clone(), p.root.clone());
         std::thread::spawn(move || {
-            let (setup, gap) = set_up_and_gap(&root, None);
-            let _ = tx.send(Wake::Workspace { project: at, setup, gap });
+            let setup = prepare::set_up(&root, None);
+            let _ = tx.send(Wake::Workspace { project: at, setup });
         });
     }
 
@@ -1447,27 +1424,22 @@ impl Session {
         }
         let (tx, root, jobs) = (self.tx.clone(), p.root.clone(), self.jobs.clone());
         std::thread::spawn(move || {
-            let (setup, gap) = set_up_and_gap(&root, Some((&jobs, at)));
-            let _ = tx.send(Wake::Workspace { project: at, setup, gap });
+            let setup = prepare::set_up(&root, Some((&jobs, at)));
+            let _ = tx.send(Wake::Workspace { project: at, setup });
         });
     }
 
     /// What RingFrame said when it was asked again: told to the project's
     /// clients when it moved.
-    fn set_up(
-        &mut self,
-        at: usize,
-        setup: Option<weft_core::workspace::Needs>,
-        gap: Option<String>,
-    ) {
+    fn set_up(&mut self, at: usize, setup: Option<weft_core::workspace::Needs>) {
         let Some(p) = self.projects.get_mut(at) else { return };
         (p.setup.asking, p.setup.asked, p.setup.preparing) =
             (false, std::time::Instant::now(), false);
-        if p.setup.needs == setup && p.setup.gap == gap {
+        if p.setup.needs == setup {
             return;
         }
-        (p.setup.needs, p.setup.gap) = (setup, gap.clone());
-        self.clients.broadcast(at, &Out::Workspace { setup, gap });
+        p.setup.needs = setup;
+        self.clients.broadcast(at, &Out::Workspace { setup });
     }
 
     /// Open again the projects `projects.json` (or `state.json` when absent) lists, as an
@@ -1768,8 +1740,6 @@ impl Session {
             "harnesses": &self.projects[at].known.harnesses,
             // Harness files that would not read, to be said once.
             "unread": &self.projects[at].known.unread,
-            // Why this workspace could not finish an Ask, if it could not.
-            "gap": self.projects[at].setup.gap,
             // What it still needs before RingFrame is set up in it.
             "setup": self.projects[at].setup.needs,
             // What takes a while here and on the machine, as `progress` says.
@@ -1845,14 +1815,13 @@ impl Session {
                 self.resume_judges(at);
                 self.clients.opening.insert(client);
                 // RingFrame is asked, off the run loop, whether it is set up
-                // here and whether an Ask could finish here; the window is
-                // answered with the rest once it has said.
+                // here; the window is answered with the rest once it has said.
                 self.projects[at].setup.asking = true;
                 let (tx, root) = (self.tx.clone(), self.projects[at].root.clone());
                 std::thread::spawn(move || {
-                    let (setup, gap) = set_up_and_gap(&root, None);
+                    let setup = prepare::set_up(&root, None);
                     let project = at;
-                    let _ = tx.send(Wake::Opened { client, call_id, project, raw, setup, gap });
+                    let _ = tx.send(Wake::Opened { client, call_id, project, raw, setup });
                 });
                 return Ok(Answer::Later);
             }

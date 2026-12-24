@@ -1218,6 +1218,8 @@ pub const WORDS: &[(&str, &str)] = &[
     ("team.deciding", "deciding"),
     ("team.effort", "{app} · effort {effort}"),
     ("team.coach_off", "Two changes undone: it no longer coaches on its own"),
+    // A change its round ended on without a word of why.
+    ("team.coach_unsaid", "A change it did not explain"),
     ("team.coach_failed", "The coach's change did not read, twice"),
     ("team.short_minutes", "{n}m"),
     ("team.short_hours", "{n}h"),
