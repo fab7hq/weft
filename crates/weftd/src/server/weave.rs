@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use weft_core::turns::Turn;
-use weft_core::weave::state::{ItemState, MailKind, MailState, NotAsked, StepState, Waits};
+use weft_core::weave::state::{ItemState, MailKind, MailState, NotAsked, StepState, Waits, Woke};
 use weft_core::weave::work::{self, GONE, Item, Mail, NATIVE, Staged, Step, TakenBack, Work};
 use weft_core::weave::{Folder, Route, Trigger};
 use weft_proto::WeaveVerb;
@@ -399,6 +399,7 @@ impl Session {
             why: Waits::Unknown,
             edited: false,
             read: false,
+            woke: None,
         };
         match gate {
             weft_core::weave::Gate::Refused(_) => {
@@ -771,8 +772,14 @@ impl Session {
                 let (from, after) = (s.from.clone(), s.item.clone());
                 let changed = s.edited.then(|| {
                     let said = one_line(&s.text, EVIDENCE_CHARS);
-                    format!("rewrote the lead's step for {} before it went: \"{said}\"", s.who())
+                    let whose = if s.woke.is_some() { "team" } else { "lead" };
+                    format!("rewrote the {whose}'s step for {} before it went: \"{said}\"", s.who())
                 });
+                // Sent as it was, it is still what woke the team that says it.
+                let by = match (s.woke, changed) {
+                    (Some(woke), None) => By::woken(woke),
+                    (_, changed) => By::Person(changed, s.at),
+                };
                 let who = work::called(&s.agent, s.worker);
                 let sent = self.send_step(
                     (client, call_id),
@@ -780,7 +787,7 @@ impl Session {
                     &who,
                     (from, after),
                     (s.text, s.build),
-                    By::Person(changed, s.at),
+                    by,
                 );
                 // Not sent, it is still the person's to send.
                 if let Answer::No("not_started", _) = sent {
@@ -2433,11 +2440,7 @@ impl Session {
                 }
                 _ => {}
             }
-            let by = match next.item {
-                // With no lead, a new item in the queue is what a watch found.
-                None if self.projects[at].teams.on[weave].work.folder.lead().is_none() => By::Watch,
-                _ => By::Lead(next.at),
-            };
+            let by = next.woke.map_or(By::Lead(next.at), By::woken);
             self.send_or_stage((at, weave), next, by);
         }
     }
@@ -2491,7 +2494,6 @@ impl Session {
                 mail.item = w.item.clone();
                 post(&p.root, running, mail);
             }
-            let mut to_send = Vec::new();
             for i in &fired {
                 if let Trigger::Watch { watch, .. } = &on[*i] {
                     let (tx, root, watch) = (self.tx.clone(), p.root.clone(), watch.clone());
@@ -2514,7 +2516,12 @@ impl Session {
                 };
                 if running.work.folder.lead().is_none() {
                     let agent = running.work.folder.agents[0].name.clone();
-                    to_send.push((agent, say.to_string(), By::Trigger));
+                    // Due again while the same still waits, it is one step.
+                    let mut waits = running.work.queued.iter().chain(&running.work.staged);
+                    if !waits.any(|q| q.woke == Some(Woke::Trigger) && q.text == say) {
+                        let step = Staged::new(&agent, None, say.into(), None, now);
+                        running.work.queued.push(Staged { woke: Some(Woke::Trigger), ..step });
+                    }
                     continue;
                 }
                 let mail = trigger_mail(&from, say);
@@ -2523,13 +2530,8 @@ impl Session {
             if running.next != before || !woken.is_empty() {
                 keep(&p.root, running);
             }
-            for (agent, words, by) in to_send {
-                self.send_or_stage(
-                    (at, weave),
-                    Staged::new(&agent, None, words, None, now_ms()),
-                    by,
-                );
-            }
+            // A hold, the limits and the person's yes hold it as any other step.
+            self.start_queued(at, weave);
             self.deliver(at, weave);
         }
     }
@@ -2581,15 +2583,13 @@ impl Session {
                     let agent = running.work.folder.agents[0].name.clone();
                     let words = outside_text(&format!("watch {watch}"), &changed.join("\n"));
                     // What it finds while the last still waits joins it.
-                    match running.work.queued.iter_mut().find(|q| q.item.is_none()) {
+                    let found = |q: &&mut Staged| q.woke == Some(Woke::Watch);
+                    match running.work.queued.iter_mut().find(found) {
                         Some(q) => q.text = format!("{}\n{words}", q.text),
-                        None => running.work.queued.push(Staged::new(
-                            &agent,
-                            None,
-                            words,
-                            None,
-                            now_ms(),
-                        )),
+                        None => {
+                            let step = Staged::new(&agent, None, words, None, now_ms());
+                            running.work.queued.push(Staged { woke: Some(Woke::Watch), ..step });
+                        }
                     }
                 } else if !changed.is_empty() {
                     let mail = Mail {
@@ -4321,6 +4321,15 @@ pub(super) enum By {
     Watch,
 }
 
+impl By {
+    fn woken(woke: Woke) -> Self {
+        match woke {
+            Woke::Trigger => By::Trigger,
+            _ => By::Watch,
+        }
+    }
+}
+
 /// The panes heard from last more than `after` ago and not yet told stalled.
 fn stalled(
     heard: &[(u32, std::time::Instant)],
@@ -5145,6 +5154,7 @@ fn restored(root: &Path, name: &str) -> Restored {
             why: Waits::of(&q["why"]),
             edited: q["edited"] == true,
             read: q["read"] == true,
+            woke: Some(Woke::of(&q["woke"])).filter(|w| *w != Woke::Unknown),
         })
         .collect()
     };
@@ -5232,19 +5242,21 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
                 Some((r, r.work.items.iter().find(|i| Some(&i.id) == s.item.as_ref())?))
             });
             let lost = item.map(|(r, i)| r.work.lost_before(i, &s.agent)).unwrap_or_default();
-            serde_json::json!({"id": s.id, "agent": s.agent, "item": s.item, "from": s.from,
+            let step = serde_json::json!({"id": s.id, "agent": s.agent, "item": s.item, "from": s.from,
                                     "worker": s.worker, "lost": lost,
                                     "text": s.text, "why": s.why, "at": s.at,
-                                    "read": s.read, "build": s.build, "edited": s.edited})
+                                    "read": s.read, "build": s.build, "edited": s.edited});
+            with_woke(step, s)
         })
         .collect();
     let queued: Vec<_> = running
         .into_iter()
         .flat_map(|r| &r.work.queued)
         .map(|s| {
-            serde_json::json!({"id": s.id, "agent": s.agent, "item": s.item, "text": s.text,
+            let step = serde_json::json!({"id": s.id, "agent": s.agent, "item": s.item, "text": s.text,
                                     "worker": s.worker,
-                                    "why": s.why, "from": s.from, "build": s.build, "at": s.at})
+                                    "why": s.why, "from": s.from, "build": s.build, "at": s.at});
+            with_woke(step, s)
         })
         .collect();
     let triggers: Vec<_> = running
@@ -5275,6 +5287,14 @@ fn state_value(name: &str, running: Option<&Running>) -> serde_json::Value {
 
 /// An item as `state.json` keeps it, each step with the `reply` it has now,
 /// else the one it was kept with.
+/// A waiting step with what woke the team for it, if that is what it is.
+fn with_woke(mut step: serde_json::Value, s: &Staged) -> serde_json::Value {
+    if let Some(woke) = s.woke {
+        step["woke"] = woke.word().into();
+    }
+    step
+}
+
 fn item_value(i: &Item, reply: &dyn Fn(&Step) -> Option<String>) -> serde_json::Value {
     let steps: Vec<_> = i
         .steps
@@ -10389,6 +10409,63 @@ done
         assert_eq!(held.state()["items"], serde_json::json!({}), "nothing sent");
         held.call(act("weave.resume", &"demo".into(), None)).unwrap();
         until("it goes on", || held.state()["items"].as_object().is_some_and(|i| i.len() == 1));
+    }
+
+    /// With no lead, what a clock says waits as any step does: for a hold, for
+    /// a free place and for the person's yes, once however often it is due.
+    #[test]
+    fn a_hold_the_limits_and_the_persons_yes_hold_what_a_clock_says() {
+        let team_md = "---\nname: demo\ndoes: Checks on its own\nlimits:\n  agents_at_once: 1\non:\n\
+                       \x20 - every: 1m\n    say: Check the board.\n\
+                       \x20 - every: 2m\n    say: Tidy up.\n---\n";
+        let due = |held: bool, helper: &str| {
+            let d = Daemon::with_weave(team_md);
+            std::fs::remove_file(d.root.join(".fab7/weaves/demo/agents/lead.md")).unwrap();
+            std::fs::write(d.root.join(".fab7/weaves/demo/agents/helper.md"), helper).unwrap();
+            let past = crate::turns::now_millis() - 1000;
+            let waits = serde_json::json!([{"agent": "helper", "text": "Check the board.",
+                "woke": "trigger", "at": 1}]);
+            let state = serde_json::json!({"weave": "demo", "running": true, "held": held,
+                "queued": if held { waits } else { serde_json::json!([]) },
+                "triggers": [{"next": past}, {"next": past}]});
+            let kept = d.root.join(".fab7/weft/weave/demo/state.json");
+            std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+            std::fs::write(&kept, state.to_string()).unwrap();
+            let ran = serde_json::json!([[d.root.display().to_string(), "demo"]]);
+            std::fs::write(d.dir.path().join("weft/teams.json"), ran.to_string()).unwrap();
+            d
+        };
+        let queued = |d: &Daemon| -> Vec<String> {
+            let state = d.state();
+            let all = state["queued"].as_array().cloned().unwrap_or_default();
+            all.iter().map(|q| q["text"].as_str().unwrap().into()).collect()
+        };
+        let items = |d: &Daemon| d.state()["items"].as_object().map_or(0, |i| i.len());
+
+        let mut d = due(true, HELPER_MD);
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        until("both wait", || queued(&d).len() == 2);
+        assert_eq!(queued(&d), ["Check the board.", "Tidy up."], "what was due before is one step");
+        assert_eq!(items(&d), 0, "nothing sent");
+        d.call(act("weave.resume", &"demo".into(), None)).unwrap();
+        until("the first goes on", || items(&d) == 1);
+        assert_eq!(queued(&d), ["Tidy up."], "one agent at once");
+
+        let needs =
+            HELPER_MD.replace("harness: claude-code", "harness: claude-code\n  needs_me: true");
+        let mut asks = due(false, &needs);
+        let path = asks.root.display().to_string();
+        asks.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        until("both ask", || asks.state()["staged"].as_array().is_some_and(|s| s.len() == 2));
+        assert_eq!(items(&asks), 0, "nothing sent");
+        let first = asks.state()["staged"][0]["id"].clone();
+        let sent = asks.call(act("weave.send", &first, None)).unwrap();
+        let item = sent["item"].as_str().unwrap().to_string();
+        let unit = asks.dir.path().join(format!("weft/units/{item}/unit.json"));
+        let said = read_when(&unit, |t| t.contains("Check the board."));
+        let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+        assert!(said.to_string().contains("\"team\""), "the team's own words: {said}");
     }
 
     #[test]

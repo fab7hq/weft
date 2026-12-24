@@ -197,6 +197,16 @@ words! {
 }
 
 words! {
+    /// What woke a team that has no lead to tell.
+    Woke {
+        /// Its clock: the words are the team's own.
+        Trigger = "trigger",
+        /// What a watch found: outside text.
+        Watch = "watch",
+    }
+}
+
+words! {
     /// Why a step an item was to have will not be asked.
     NotAsked {
         /// The person took it back.

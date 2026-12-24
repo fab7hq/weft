@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::state::{ItemState, MailKind, MailState, NotAsked, StepState, Waits};
+use super::state::{ItemState, MailKind, MailState, NotAsked, StepState, Waits, Woke};
 use super::{Agent, Folder};
 
 /// A team's work: its folder as it read at the start, what it was asked, and
@@ -44,6 +44,8 @@ pub struct Staged {
     pub edited: bool,
     /// The person read it (the bell's Notifications): it no longer counts.
     pub read: bool,
+    /// What woke a team of one agent for it; none for a step a lead asked.
+    pub woke: Option<Woke>,
 }
 
 /// A message for the lead: an agent's report, kept whole, typed trimmed; or
@@ -210,6 +212,7 @@ impl Staged {
             why: Waits::Unknown,
             edited: false,
             read: false,
+            woke: None,
         }
     }
 
