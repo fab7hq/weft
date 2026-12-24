@@ -62,6 +62,12 @@ impl Session {
             None => folder.to_path_buf(),
         };
         let at = self.project_at(root);
+        // One at a time changes a team's files: its coach's round, or this.
+        let coaching =
+            |n: &String| self.projects[at].teams.on.iter().any(|w| w.name == *n && w.coach.round);
+        if change.as_ref().is_some_and(coaching) {
+            return Answer::No("coaching", "the team's coach is changing it".into());
+        }
         let root = self.projects[at].root.clone();
         // A draft goes on in the session that made it, while its app can
         // resume it; else a new one changes it.

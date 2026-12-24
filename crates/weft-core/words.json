@@ -406,6 +406,7 @@
   "refused.bad_request": "Bad request",
   "refused.bad_time": "Bad time",
   "refused.build_needs_item": "Needs a work item",
+  "refused.coaching": "The coach works",
   "refused.config": "Bad setting",
   "refused.does_not_undo": "Can't be undone",
   "refused.draft": "Still a draft",

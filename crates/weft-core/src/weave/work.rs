@@ -1151,8 +1151,12 @@ pub fn unproven_said(who: &str, ask: &str, why: &str) -> String {
 pub struct Coach {
     /// Its pane, once a round started it; the person may type in it too.
     pub pane: Option<u32>,
-    /// A round runs: until its turn ends.
+    /// A round runs: until its turn ends and what it changed is out of the
+    /// team's folder.
     pub round: bool,
+    /// Its turn ended, and what it changed could not be taken out yet: when
+    /// that was last tried.
+    pub over: Option<std::time::Instant>,
     /// A round waits to start; `true` when the person asked for
     /// it, else it also waits while the team changed lately.
     pub due: Option<bool>,

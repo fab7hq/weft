@@ -265,6 +265,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("refused.no_ask", "Already answered"),
     ("refused.no_change", "Nothing changed"),
     ("refused.no_coach", "No coach"),
+    ("refused.coaching", "The coach works"),
     ("refused.no_commit", "No commit"),
     ("refused.no_disposition", "No decision"),
     ("refused.no_eval", "No Eval yet"),
