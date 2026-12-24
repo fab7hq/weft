@@ -23,6 +23,7 @@ use weft_core::routing::Routing;
 use weft_core::session::{Mark, Runs, Session};
 use weft_core::turns::Turn;
 use weft_core::work::Work;
+use weft_proto::team::TeamView;
 use weft_proto::{
     Call, Event, Job, Line, Lines, PROTOCOL, SIGN_IN, clear_dead, is_live, socket_path,
 };
@@ -589,7 +590,7 @@ pub struct ProjectClient {
     /// its reason. Not asked again until a Settings sheet opens.
     pub refused: HashMap<Then, String>,
     /// The project's teams, running or not, as the daemon last said each.
-    pub weaves: Vec<Value>,
+    pub weaves: Vec<TeamView>,
 }
 
 /// A daemon that speaks another protocol: another version of Weft.
@@ -822,7 +823,7 @@ impl ProjectClient {
             self.take_session(s);
         }
         if let Some(weaves) = opened.get("weaves").and_then(Value::as_array) {
-            self.weaves = weaves.clone();
+            self.weaves = weaves.iter().map(TeamView::read).collect();
         }
         if let Some(units) = opened.get("units").cloned() {
             self.units = serde_json::from_value(units).unwrap_or_default();
@@ -1355,15 +1356,14 @@ impl ProjectClient {
             Event::Progress { job } => self.take_job(job),
             Event::Resolved { id, .. } => self.waiting.retain(|w| w.id != id),
             Event::Readiness { states } => self.readiness = states,
-            Event::Weave { state } if state["gone"] == true => {
-                self.weaves.retain(|w| w["weave"] != state["weave"]);
-            }
             Event::Weave { state } => {
-                match self.weaves.iter_mut().find(|w| w["weave"] == state["weave"]) {
+                let state = TeamView::read(&state);
+                match self.weaves.iter_mut().find(|w| w.weave == state.weave) {
+                    _ if state.gone => self.weaves.retain(|w| w.weave != state.weave),
                     Some(kept) => *kept = state,
                     None => {
                         self.weaves.push(state);
-                        self.weaves.sort_by(|a, b| a["weave"].as_str().cmp(&b["weave"].as_str()));
+                        self.weaves.sort_by(|a, b| a.weave.cmp(&b.weave));
                     }
                 }
             }

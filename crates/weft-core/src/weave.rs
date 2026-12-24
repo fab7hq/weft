@@ -395,23 +395,6 @@ pub fn hash(text: &str) -> String {
     Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// How many things a weave, as clients are shown it, puts in front of the
-/// person: each step staged for their Send, and each card but a proposal,
-/// which the team's page offers and nothing waits on. A test round puts
-/// nothing there: what it finds is the pane's that makes the team.
-pub fn needs_you(view: &serde_json::Value) -> usize {
-    if view["trial"] == true {
-        return 0;
-    }
-    // What the person read no longer counts.
-    let unread = |v: &&serde_json::Value| v["read"] != true;
-    let staged = view["staged"].as_array().into_iter().flatten().filter(unread).count();
-    let cards = view["cards"].as_array().into_iter().flatten().filter(unread);
-    // An agent app that asks the person is counted as its agent, by the tree.
-    let elsewhere = |c: &&serde_json::Value| c["kind"] == "proposal" || c["kind"] == "asks_you";
-    staged + cards.filter(|c| !elsewhere(c)).count()
-}
-
 /// What a diff changes in the folder of the team `name`, as its page shows
 /// it: each file and its lines, each its sign (`+`, `-` or a space) and its
 /// words; `⋯` between two parts of a file.
@@ -1809,25 +1792,6 @@ mod tests {
         let edited = edit(text, &[("defaults.harness", None)], Some("New words. ")).unwrap();
         assert_eq!(edited, "---\nname: w\ndoes: d\n---\n\nNew words.\n");
         assert_eq!(edit("no frontmatter", &[], None), None);
-    }
-
-    #[test]
-    fn a_weave_needs_you_for_each_unread_staged_step_and_card_but_a_proposal() {
-        let view = serde_json::json!({"staged": [{"id": "w/st-1"}], "cards": [{"id": "w/c-1"}, {"id": "w/c-2"}]});
-        assert_eq!(needs_you(&view), 3);
-        let offered = serde_json::json!({"cards": [{"id": "w/c-3", "kind": "proposal"}]});
-        assert_eq!(needs_you(&offered), 0, "an improvement is offered, not waited on");
-        assert_eq!(needs_you(&serde_json::json!({"running": false})), 0);
-        let mut trial = view.clone();
-        trial["trial"] = true.into();
-        assert_eq!(needs_you(&trial), 0, "a test round's findings are the making pane's");
-        // An agent app that asks the person is counted as its agent, once.
-        let asks = serde_json::json!({"cards": [{"id": "w/c-4", "kind": "asks_you", "pane": 4}]});
-        assert_eq!(needs_you(&asks), 0, "its pane is the one counted");
-        let mut read = view.clone();
-        read["staged"][0]["read"] = true.into();
-        read["cards"][1]["read"] = true.into();
-        assert_eq!(needs_you(&read), 1, "what the person read stays, uncounted");
     }
 
     #[test]

@@ -60,7 +60,7 @@ impl WeftDesktopApp {
                     about: Notified::Agent { project: listed.root.clone(), pane },
                 });
             }
-            for view in client.weaves.iter().filter(|v| v["trial"] != true) {
+            for view in client.weaves.iter().filter(|v| !v.trial) {
                 let team = crate::team::shown(client, view, now);
                 for r in team.needs_you.iter().filter(|r| r.notice && !r.read) {
                     // Its agent's, else its work's.

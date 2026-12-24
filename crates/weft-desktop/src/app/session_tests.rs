@@ -292,8 +292,9 @@ fn the_terminal_says_which_session_it_is() {
 fn an_agent_making_a_team_has_no_eval_line() {
     let (_tmp, mut app, _wire) = talking(with(json!({})));
     assert!(app.render().find_layer("eval line").is_some());
-    app.clients[0].weaves.push(json!({"weave": "research", "draft": true, "agents": [],
-        "making": {"pane": 7, "kind": "new", "files": {}}}));
+    app.clients[0].weaves.push(crate::team::TeamView::read(&json!({
+        "weave": "research", "draft": true, "agents": [],
+        "making": {"pane": 7, "kind": "new", "files": {}}})));
     let tree = app.render();
     assert!(tree.find_layer("eval line").is_none() && tree.find_layer("composer").is_some());
 }

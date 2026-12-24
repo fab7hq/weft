@@ -430,9 +430,9 @@ pub(crate) fn section(layer: &str, title: &str) -> Element {
 
 /// A project's teams, each with the daemon's view of it.
 fn teams_of(
-    views: &[serde_json::Value],
+    views: &[crate::team::TeamView],
     zone: i64,
-) -> Vec<(&serde_json::Value, crate::team::Team)> {
+) -> Vec<(&crate::team::TeamView, crate::team::Team)> {
     let now = now_millis();
     views.iter().map(|v| (v, crate::team::Team::of(v, &|_| None, now, zone))).collect()
 }
@@ -441,7 +441,7 @@ fn teams_of(
 fn team_row(
     props: &TreeProps,
     root: &Path,
-    view: &serde_json::Value,
+    view: &crate::team::TeamView,
     team: &crate::team::Team,
 ) -> Element {
     let front =
@@ -457,12 +457,13 @@ fn team_row(
 /// test round, how many things wait for the person, or how it stands.
 fn render_team_row(
     project: &Path,
-    view: &serde_json::Value,
+    view: &crate::team::TeamView,
     team: &crate::team::Team,
     (selected, lost): (bool, bool),
     zone: i64,
 ) -> Element {
     use crate::team::Standing;
+    use weft_core::weave::state::{CardKind, MakingKind};
     let stopped = team.draft || team.standing == Standing::Stopped;
     let (shape, colour) = match team.standing {
         _ if lost && !stopped => shape(Mark::Unknown),
@@ -473,12 +474,11 @@ fn render_team_row(
         Standing::Stopped if team.draft => ("○", palette::DIM),
         Standing::Stopped => shape(Mark::Ended),
     };
-    let changing = view["making"]["kind"] == "change";
-    let trial = view["trial"] == true;
-    let coaching = view["coach"]["round"] == true;
+    let changing = view.making.as_ref().is_some_and(|m| m.kind == MakingKind::Change);
+    let trial = view.trial;
+    let coaching = view.coach.as_ref().is_some_and(|c| c.round);
     // An agent of it that asks, until the person has read it.
-    let cards = view["cards"].as_array().into_iter().flatten();
-    let asks = cards.filter(|c| c["kind"] == "asks_you" && c["read"] != true).count();
+    let asks = view.cards.iter().filter(|c| c.kind == CardKind::AsksYou && !c.read).count();
     let (said, said_colour) = match (team.needs, team.running) {
         _ if lost && !stopped => (words::word("session.unknown").to_string(), palette::DIM),
         _ if team.draft && !trial => (words::word("team.draft").to_string(), palette::DIM),
@@ -517,7 +517,7 @@ fn render_team_row(
 }
 
 /// Whether `pane` is one of a team's: its lead's, an agent's or its coach's.
-fn of_team(view: &serde_json::Value, team: &crate::team::Team, pane: u32) -> bool {
+fn of_team(view: &crate::team::TeamView, team: &crate::team::Team, pane: u32) -> bool {
     team.rows.lines.iter().any(|l| l.pane == Some(pane))
         || team.rows.panes.iter().any(|p| p.pane == pane)
         || team.coach.as_ref().is_some_and(|c| c.pane == Some(pane))
@@ -526,7 +526,7 @@ fn of_team(view: &serde_json::Value, team: &crate::team::Team, pane: u32) -> boo
 
 /// An agent in a team's pane: its team's, shown on the team's page, not in
 /// AGENTS.
-fn in_team(views: &[serde_json::Value], a: &Agent) -> bool {
+fn in_team(views: &[crate::team::TeamView], a: &Agent) -> bool {
     a.pane.is_some_and(|p| crate::team::pane_of(views, p).is_some())
 }
 

@@ -9,6 +9,8 @@
 //! it. Everything that would type on the person's behalf goes through a
 //! pending, which is shown before anything is written.
 
+pub mod team;
+
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};

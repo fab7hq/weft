@@ -1,6 +1,7 @@
-//! Where a team's run stands: each state of an item, a step, a message for
-//! the lead and a step that waits, by the word it is saved and sent as. A
-//! word this Weft does not know reads as not known, never as another state.
+//! The words a team's record and its view are kept and sent in: how an item,
+//! a step, an agent or a message for the lead stands, why a step waits, what
+//! a card is. A word this Weft does not know reads as not known, never as
+//! another one.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -8,10 +9,11 @@ use serde_json::Value;
 macro_rules! words {
     ($(#[$of:meta])* $name:ident { $($(#[$doc:meta])* $variant:ident = $word:literal,)+ }) => {
         $(#[$of])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
         pub enum $name {
             $($(#[$doc])* $variant,)+
-            /// A word another Weft kept, that this one does not know.
+            /// None, or a word another Weft wrote, that this one does not know.
+            #[default]
             Unknown,
         }
 
@@ -202,6 +204,113 @@ words! {
     }
 }
 
+words! {
+    /// Where an agent of a team, or one of its panes, stands.
+    Stands {
+        Working = "working",
+        Idle = "idle",
+        /// Its last step reported.
+        Reported = "reported",
+        /// Its app asks its person, or a step for it waits for their Send.
+        WaitsForYou = "waits_for_you",
+        /// Its app stopped, and stopped again once restarted.
+        StoppedTwice = "stopped_twice",
+        /// At work, and not heard from for as long as the team allows.
+        Silent = "silent",
+        Stopped = "stopped",
+    }
+}
+
+words! {
+    /// What a row of a team is.
+    RowKind {
+        Lead = "lead",
+        Step = "step",
+        Coach = "coach",
+    }
+}
+
+words! {
+    /// How a row of a team stands.
+    Mark {
+        Working = "working",
+        Reported = "reported",
+        NotAsked = "not_asked",
+        Idle = "idle",
+        NeedsYou = "needs_you",
+    }
+}
+
+words! {
+    /// What a card puts in front of the person.
+    CardKind {
+        /// A step in its agent's inbox: never sent, or not confirmed.
+        NotSent = "not_sent",
+        Unconfirmed = "unconfirmed",
+        /// Whether a step arrived could not be said, or other words did.
+        Unproven = "unproven",
+        NotTheAsk = "not_the_ask",
+        Failed = "failed",
+        /// An agent stopped twice.
+        Exited = "exited",
+        Stalled = "stalled",
+        NotStarted = "not_started",
+        /// An agent's app asks.
+        AsksYou = "asks_you",
+        LeadGone = "lead_gone",
+        WatchFailed = "watch_failed",
+        /// The coach offers a change.
+        Proposal = "proposal",
+        CoachFailed = "coach_failed",
+        CoachOff = "coach_off",
+    }
+}
+
+words! {
+    /// How a run stands, as its work row says it.
+    RunState {
+        Trial = "trial",
+        Done = "done",
+        NotDone = "not_done",
+        Stopped = "stopped",
+        Held = "held",
+        NeedsYou = "needs_you",
+        /// Set for a time.
+        Pending = "pending",
+        Working = "working",
+    }
+}
+
+words! {
+    /// How an agent's step on a run went, or that it has not been asked.
+    GivenState {
+        Working = "working",
+        Failed = "failed",
+        Stopped = "stopped",
+        Done = "done",
+        Queued = "queued",
+        Waits = "waits",
+    }
+}
+
+words! {
+    /// What a pane does to a team: makes a new one, or changes one.
+    MakingKind {
+        New = "new",
+        Change = "change",
+    }
+}
+
+words! {
+    /// A file of a team against when its pane opened.
+    FileState {
+        New = "new",
+        Changed = "changed",
+        Gone = "gone",
+        Same = "same",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +335,14 @@ mod tests {
         check(MailKind::ALL, MailKind::Unknown);
         check(Waits::ALL, Waits::Unknown);
         check(NotAsked::ALL, NotAsked::Unknown);
+        check(Stands::ALL, Stands::Unknown);
+        check(RowKind::ALL, RowKind::Unknown);
+        check(Mark::ALL, Mark::Unknown);
+        check(CardKind::ALL, CardKind::Unknown);
+        check(RunState::ALL, RunState::Unknown);
+        check(GivenState::ALL, GivenState::Unknown);
+        check(MakingKind::ALL, MakingKind::Unknown);
+        check(FileState::ALL, FileState::Unknown);
     }
 
     #[test]

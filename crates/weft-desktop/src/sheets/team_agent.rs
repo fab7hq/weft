@@ -13,7 +13,7 @@ use crate::ui::{section_label, sheet_body, team_page_head};
 
 pub(super) fn render(props: &SheetProps, project: &Path, weave: &str, agent: &str) -> Element {
     let page = div().layer("sheet TeamAgent").flex_1().self_stretch().flex_col();
-    let view = props.client(project).and_then(|c| c.weaves.iter().find(|w| w["weave"] == weave));
+    let view = props.client(project).and_then(|c| c.weaves.iter().find(|w| w.weave == weave));
     let (Some(view), Some(team)) = (view, model(props, project, weave)) else { return page };
     let close = TeamAct::Show { project: project.to_path_buf(), weave: weave.to_string() };
     let Some(a) = crate::team::member(view, agent) else {

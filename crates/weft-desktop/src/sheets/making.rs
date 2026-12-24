@@ -46,7 +46,7 @@ fn file_row(project: &Path, pane: u32, folder: &str, file: &str, state: FileStat
         FileState::New => palette::TEAL,
         FileState::Changed => palette::BLUE_BORDER,
         FileState::Gone => palette::MUTED,
-        FileState::Same => palette::TEXT,
+        FileState::Same | FileState::Unknown => palette::TEXT,
     };
     let row = div().layer(format!("file {file}"));
     let row = if state == FileState::Gone {
@@ -66,7 +66,7 @@ fn file_row(project: &Path, pane: u32, folder: &str, file: &str, state: FileStat
         .font_mono()
         .font_size(12)
         .child(div().flex_1().style("min-width", "0px").text(file.to_string()))
-        .child(div().shrink_0().color(colour).text(state.said()))
+        .child(div().shrink_0().color(colour).text(crate::team::file_said(state)))
 }
 
 /// A button of the panel, drawn faint and doing nothing while it may not go.

@@ -1,0 +1,316 @@
+{
+  "view": {
+    "weave": "active",
+    "lead": {
+      "pane": 10,
+      "since": 1797599996640,
+      "received": true
+    },
+    "items": {
+      "ask_01MA4MYSEADGWZ891YPRM1WKJ4": {
+        "from": null,
+        "state": "working",
+        "steps": [
+          {
+            "ask": "ask_01MA4MYSEADGWZ891YPRM1WKJ4",
+            "agent": "helper",
+            "pane": 11,
+            "state": "reported",
+            "reply": "An early report.",
+            "cause": null,
+            "sent_at": 1797600011734,
+            "reported_at": 1797600019865,
+            "answers": [],
+            "child": null,
+            "mark": "reported"
+          }
+        ],
+        "said": "REPLY: An early report.",
+        "at": 1797600011734,
+        "ready_at": null,
+        "learned": null,
+        "by_person": [],
+        "trial": false
+      }
+    },
+    "staged": [],
+    "queued": [],
+    "triggers": [],
+    "cards": [],
+    "trial": false,
+    "running": true,
+    "held": false,
+    "stopping": false,
+    "wakes": [],
+    "friction": [],
+    "coach": {
+      "pane": null,
+      "round": false,
+      "due": null,
+      "at": 0,
+      "reads_from": 0,
+      "changes": [],
+      "issues": []
+    },
+    "folder": ".fab7/weaves/active",
+    "files": [
+      {
+        "file": "team.md",
+        "hash": "e07f3f9ca13f17429a3c6575599d436522c5c51f9773c03e5e539117652fed5f",
+        "text": "---\nname: active\ndoes: A team of the baseline\nyou_decide: within_limits\nstarts_work: true\n---\n\nKeep every turn short.\n"
+      },
+      {
+        "file": "agents/helper.md",
+        "hash": "fde3d6eb5019f4544d9941a5b19d9f832ffa78a7ba2e416f0ced70c6e0812c70",
+        "text": "---\nname: helper\ndoes: Does what it is asked\nexecution:\n  harness: claude-code\n  route: direct\noutput:\n  expect: One line\n---\n\nDo what you are asked.\n"
+      },
+      {
+        "file": "agents/lead.md",
+        "hash": "f91959d303d5d7b1ca2a961ac06b3ec0ed7df3a1d12e3a64fdadf0804c79c7ac",
+        "text": "---\nname: lead\nrole: lead\ndoes: Hands out the steps\nexecution:\n  harness: claude-code\noutput:\n  expect: Each report\n---\n\nRUN: weft ask helper \"REPLY: An early report.\"\nWAIT: 900\nREPLY: Never.\n"
+      }
+    ],
+    "problems": [],
+    "team": {
+      "name": "active",
+      "does": "A team of the baseline",
+      "you_decide": "within_limits",
+      "starts_work": true,
+      "on": [],
+      "defaults": {
+        "harness": null,
+        "model": null,
+        "effort": null,
+        "skills": null
+      },
+      "limits": {
+        "agents_at_once": 2,
+        "steps_per_item": 4,
+        "silent_after": "10m"
+      },
+      "steps": [],
+      "auto_eval": false,
+      "auto_coach": false,
+      "body": "\nKeep every turn short.\n"
+    },
+    "agents": [
+      {
+        "name": "helper",
+        "role": null,
+        "does": "Does what it is asked",
+        "file": "agents/helper.md",
+        "input": {
+          "skills": [],
+          "tools": [],
+          "mcp": []
+        },
+        "execution": {
+          "harness": "claude-code",
+          "title": "Claude Code",
+          "model": null,
+          "effort": null,
+          "route": "direct",
+          "repos": [
+            "."
+          ],
+          "needs_me": false,
+          "changes": null
+        },
+        "output": {
+          "expect": "One line"
+        },
+        "body": "\nDo what you are asked.\n",
+        "state": "idle",
+        "panes": [
+          11
+        ]
+      },
+      {
+        "name": "lead",
+        "role": "lead",
+        "does": "Hands out the steps",
+        "file": "agents/lead.md",
+        "input": {
+          "skills": [],
+          "tools": [],
+          "mcp": []
+        },
+        "execution": {
+          "harness": "claude-code",
+          "title": "Claude Code",
+          "model": null,
+          "effort": null,
+          "route": null,
+          "repos": [
+            "."
+          ],
+          "needs_me": false,
+          "changes": null
+        },
+        "output": {
+          "expect": "Each report"
+        },
+        "body": "\nRUN: weft ask helper \"REPLY: An early report.\"\nWAIT: 900\nREPLY: Never.\n",
+        "state": "working",
+        "panes": [
+          10
+        ]
+      }
+    ],
+    "draft": false,
+    "making": null,
+    "rows": {
+      "rows": [
+        {
+          "at_work": 0,
+          "items": [
+            "ask_01MA4MYSEADGWZ891YPRM1WKJ4"
+          ],
+          "queued": [],
+          "kind": "lead",
+          "agent": "lead",
+          "app": "Claude Code",
+          "mark": "working",
+          "pane": 10,
+          "lane": null,
+          "for_each": null,
+          "back": null,
+          "after": [],
+          "changed": false,
+          "missing": false,
+          "auto": false
+        },
+        {
+          "at_work": 0,
+          "items": [],
+          "queued": [],
+          "kind": "step",
+          "agent": "helper",
+          "app": "Claude Code",
+          "mark": "reported",
+          "pane": 11,
+          "lane": 0,
+          "for_each": null,
+          "back": null,
+          "after": [],
+          "changed": false,
+          "missing": false,
+          "auto": false
+        },
+        {
+          "kind": "eval",
+          "agent": null,
+          "app": null,
+          "mark": null,
+          "pane": null,
+          "lane": 0,
+          "for_each": null,
+          "back": null,
+          "after": [],
+          "changed": false,
+          "missing": false,
+          "auto": false,
+          "at_work": 0,
+          "items": [],
+          "queued": [],
+          "waiting": 0
+        },
+        {
+          "kind": "seal",
+          "agent": null,
+          "app": null,
+          "mark": null,
+          "pane": null,
+          "lane": 0,
+          "for_each": null,
+          "back": null,
+          "after": [],
+          "changed": false,
+          "missing": false,
+          "auto": false,
+          "at_work": 0,
+          "items": [],
+          "queued": []
+        }
+      ],
+      "edges": [
+        {
+          "from": 2,
+          "to": 3,
+          "back": false
+        }
+      ],
+      "lanes": 1,
+      "panes": [
+        {
+          "agent": "helper",
+          "pane": 11,
+          "item": "ask_01MA4MYSEADGWZ891YPRM1WKJ4",
+          "mark": "reported"
+        }
+      ]
+    },
+    "work": [
+      {
+        "item": "ask_01MA4MYSEADGWZ891YPRM1WKJ4",
+        "state": "working",
+        "at_work": 0,
+        "needs": 0,
+        "stage": [
+          [
+            {
+              "agent": "helper",
+              "mark": "done",
+              "copies": 1
+            }
+          ]
+        ],
+        "next": null,
+        "wake": null
+      }
+    ],
+    "went_wrong": []
+  },
+  "reads": {
+    "name": "active",
+    "title": "active",
+    "does": "A team of the baseline",
+    "standing": "working",
+    "draft": false,
+    "needs": 0,
+    "next": null,
+    "starts": null,
+    "asks": [],
+    "rows": [
+      [
+        "lead",
+        "Claude Code",
+        "● deciding",
+        0,
+        10,
+        false
+      ],
+      [
+        "helper",
+        "Claude Code",
+        "✓ reported",
+        0,
+        11,
+        false
+      ]
+    ],
+    "edges": [],
+    "work": [
+      [
+        "ask_01MA4MYSEADGWZ891YPRM1WKJ4",
+        "ask_01MA4MYSEADGWZ891YPRM1WKJ4",
+        "● working",
+        "helper ✓",
+        "Today 13:20",
+        false,
+        false,
+        null
+      ]
+    ]
+  }
+}

@@ -14,7 +14,7 @@ use weft_core::words::{fill, word};
 
 use crate::action::{Focus, TeamAct, TeamSetting};
 use crate::files::SHEET;
-use crate::team::{Making, RowAct, Team};
+use crate::team::{Making, RowAct, Team, TeamView};
 use crate::team_edit::{Made, Refused};
 
 impl WeftDesktopApp {
@@ -36,8 +36,8 @@ impl WeftDesktopApp {
     }
 
     /// A team as the daemon last said it.
-    pub(crate) fn team_view(&self, root: &Path, name: &str) -> Option<&Value> {
-        self.client(root)?.weaves.iter().find(|w| w["weave"] == name)
+    pub(crate) fn team_view(&self, root: &Path, name: &str) -> Option<&TeamView> {
+        self.client(root)?.weaves.iter().find(|w| w.weave == name)
     }
 
     pub(super) fn now() -> i64 {
@@ -80,9 +80,8 @@ impl WeftDesktopApp {
     pub(crate) fn making_panes(&self) -> HashMap<(PathBuf, u32), Making> {
         let mut out = HashMap::new();
         for c in &self.clients {
-            let named = c.weaves.iter().filter_map(|v| v["making"]["pane"].as_u64());
+            let named = c.weaves.iter().filter_map(|v| v.making.as_ref()?.pane);
             for pane in named {
-                let pane = pane as u32;
                 if let Some(mut m) = Making::of(&c.weaves, pane, Self::now(), c.zone) {
                     m.saving = self.waits(&c.root, "apply", &self.made_by(&c.root, pane));
                     out.insert((c.root.clone(), pane), m);
@@ -117,8 +116,8 @@ impl WeftDesktopApp {
     /// The team a making pane makes or changes, once a view names it.
     fn made_by(&self, root: &Path, pane: u32) -> String {
         let views = self.client(root).map(|c| &c.weaves[..]).unwrap_or_default();
-        let view = views.iter().find(|v| v["making"]["pane"].as_u64() == Some(u64::from(pane)));
-        view.and_then(|v| v["weave"].as_str()).unwrap_or_default().to_string()
+        let makes = |v: &&TeamView| v.making.as_ref().is_some_and(|m| m.pane == Some(pane));
+        views.iter().find(makes).map(|v| v.weave.clone()).unwrap_or_default()
     }
 
     /// Whether a button of `verb` on team `name` waits for Weft: since when,

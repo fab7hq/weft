@@ -1,0 +1,268 @@
+{
+  "view": {
+    "weave": "new-team",
+    "running": false,
+    "draft": true,
+    "trial": false,
+    "held": false,
+    "stopping": false,
+    "lead": null,
+    "folder": ".fab7/weaves/delivery",
+    "files": [
+      {
+        "file": "team.md",
+        "hash": "0",
+        "text": ""
+      }
+    ],
+    "problems": [],
+    "team": {
+      "name": "delivery",
+      "does": "Fixes the bugs on your board",
+      "you_decide": "within_limits",
+      "on": [
+        {
+          "every": "10m",
+          "watch": "tools/board",
+          "next": 1796040120000
+        }
+      ],
+      "limits": {
+        "agents_at_once": 3,
+        "steps_per_item": 4,
+        "silent_after": "10m"
+      },
+      "steps": [
+        {
+          "agent": "builder",
+          "after": [],
+          "for_each": null,
+          "back": null
+        },
+        {
+          "agent": "reviewer",
+          "after": [
+            "builder"
+          ],
+          "for_each": null,
+          "back": "builder"
+        },
+        {
+          "agent": "promoter",
+          "after": [
+            "reviewer"
+          ],
+          "for_each": null,
+          "back": null
+        }
+      ],
+      "auto_eval": true,
+      "auto_coach": false
+    },
+    "agents": [
+      {
+        "name": "lead",
+        "role": "lead",
+        "does": "",
+        "file": "agents/lead.md",
+        "execution": {
+          "harness": "x",
+          "title": "Claude Code",
+          "effort": null
+        },
+        "body": "You are lead.",
+        "state": "stopped",
+        "panes": []
+      },
+      {
+        "name": "builder",
+        "role": null,
+        "does": "",
+        "file": "agents/builder.md",
+        "execution": {
+          "harness": "x",
+          "title": "Codex",
+          "effort": "high"
+        },
+        "body": "You are builder.",
+        "state": "stopped",
+        "panes": []
+      }
+    ],
+    "items": {},
+    "staged": [],
+    "queued": [],
+    "triggers": [],
+    "cards": [],
+    "wakes": [],
+    "friction": [],
+    "coach": null,
+    "making": {
+      "pane": 9,
+      "kind": "new",
+      "files": {
+        "team.md": "new",
+        "agents/lead.md": "new",
+        "agents/builder.md": "new"
+      },
+      "folder": ".fab7/weaves/new-team",
+      "ready": false,
+      "testing": false
+    },
+    "rows": {
+      "rows": [
+        {
+          "at_work": 0,
+          "items": [],
+          "queued": [],
+          "kind": "lead",
+          "agent": "lead",
+          "app": "Claude Code",
+          "mark": null,
+          "pane": null,
+          "lane": null,
+          "for_each": null,
+          "back": null,
+          "after": [],
+          "changed": false,
+          "missing": false
+        },
+        {
+          "at_work": 0,
+          "items": [],
+          "queued": [],
+          "kind": "step",
+          "agent": "builder",
+          "app": "Codex",
+          "mark": null,
+          "pane": null,
+          "lane": 0,
+          "for_each": null,
+          "back": null,
+          "after": [],
+          "changed": false,
+          "missing": false
+        },
+        {
+          "at_work": 0,
+          "items": [],
+          "queued": [],
+          "kind": "step",
+          "agent": "reviewer",
+          "app": null,
+          "mark": null,
+          "pane": null,
+          "lane": 0,
+          "for_each": null,
+          "back": "builder",
+          "after": [
+            "builder"
+          ],
+          "changed": false,
+          "missing": true
+        },
+        {
+          "at_work": 0,
+          "items": [],
+          "queued": [],
+          "kind": "step",
+          "agent": "promoter",
+          "app": null,
+          "mark": null,
+          "pane": null,
+          "lane": 0,
+          "for_each": null,
+          "back": null,
+          "after": [
+            "reviewer"
+          ],
+          "changed": false,
+          "missing": true
+        }
+      ],
+      "edges": [
+        {
+          "from": 1,
+          "to": 2,
+          "back": false
+        },
+        {
+          "from": 2,
+          "to": 1,
+          "back": true
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "back": false
+        }
+      ],
+      "lanes": 1,
+      "panes": []
+    },
+    "work": []
+  },
+  "reads": {
+    "name": "new-team",
+    "title": "new team",
+    "does": "Fixes the bugs on your board",
+    "standing": "stopped",
+    "draft": true,
+    "needs": 0,
+    "next": null,
+    "starts": "watches tools/board",
+    "asks": [],
+    "rows": [
+      [
+        "lead",
+        "Claude Code",
+        null,
+        0,
+        null,
+        false
+      ],
+      [
+        "builder",
+        "Codex",
+        null,
+        0,
+        null,
+        false
+      ],
+      [
+        "reviewer",
+        "being written…",
+        null,
+        0,
+        null,
+        true
+      ],
+      [
+        "promoter",
+        "being written…",
+        null,
+        0,
+        null,
+        true
+      ]
+    ],
+    "edges": [
+      [
+        1,
+        2,
+        false
+      ],
+      [
+        2,
+        1,
+        true
+      ],
+      [
+        2,
+        3,
+        false
+      ]
+    ],
+    "work": []
+  }
+}

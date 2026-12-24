@@ -1,0 +1,572 @@
+{
+  "view": {
+    "weave": "release-notes",
+    "running": false,
+    "draft": false,
+    "trial": false,
+    "held": false,
+    "stopping": false,
+    "lead": null,
+    "folder": ".fab7/weaves/delivery",
+    "files": [
+      {
+        "file": "team.md",
+        "hash": "0",
+        "text": ""
+      }
+    ],
+    "problems": [],
+    "team": {
+      "name": "delivery",
+      "does": "Fixes the bugs on your board",
+      "you_decide": "within_limits",
+      "on": [
+        {
+          "every": "10m",
+          "watch": "tools/board",
+          "next": 1796040120000
+        }
+      ],
+      "limits": {
+        "agents_at_once": 3,
+        "steps_per_item": 4,
+        "silent_after": "10m"
+      },
+      "steps": [
+        {
+          "agent": "builder",
+          "after": [],
+          "for_each": null,
+          "back": null
+        },
+        {
+          "agent": "reviewer",
+          "after": [
+            "builder"
+          ],
+          "for_each": null,
+          "back": "builder"
+        },
+        {
+          "agent": "promoter",
+          "after": [
+            "reviewer"
+          ],
+          "for_each": null,
+          "back": null
+        }
+      ],
+      "auto_eval": true,
+      "auto_coach": false
+    },
+    "agents": [
+      {
+        "name": "lead",
+        "role": "lead",
+        "does": "",
+        "file": "agents/lead.md",
+        "execution": {
+          "harness": "x",
+          "title": "Claude Code",
+          "effort": null
+        },
+        "body": "You are lead.",
+        "state": "stopped",
+        "panes": []
+      },
+      {
+        "name": "builder",
+        "role": null,
+        "does": "",
+        "file": "agents/builder.md",
+        "execution": {
+          "harness": "x",
+          "title": "Codex",
+          "effort": "high"
+        },
+        "body": "You are builder.",
+        "state": "stopped",
+        "panes": []
+      },
+      {
+        "name": "reviewer",
+        "role": null,
+        "does": "",
+        "file": "agents/reviewer.md",
+        "execution": {
+          "harness": "x",
+          "title": "Claude Code",
+          "effort": null
+        },
+        "body": "You are reviewer.",
+        "state": "stopped",
+        "panes": []
+      },
+      {
+        "name": "promoter",
+        "role": null,
+        "does": "",
+        "file": "agents/promoter.md",
+        "execution": {
+          "harness": "x",
+          "title": "Grok Build",
+          "effort": null
+        },
+        "body": "You are promoter.",
+        "state": "stopped",
+        "panes": []
+      },
+      {
+        "name": "coach",
+        "role": "coach",
+        "does": "",
+        "file": "agents/coach.md",
+        "execution": {
+          "harness": "x",
+          "title": "Claude Code",
+          "effort": null
+        },
+        "body": "You are coach.",
+        "state": "stopped",
+        "panes": []
+      }
+    ],
+    "items": {
+      "i1": {
+        "state": "done",
+        "title": "Fill check skip",
+        "said": "The skip is gone.",
+        "at": 1795946400000,
+        "ready_at": 1795950000000,
+        "files": 3,
+        "steps": [
+          {
+            "id": "s1",
+            "tried": [],
+            "agent": "builder",
+            "pane": null,
+            "state": "reported",
+            "title": null,
+            "failed_at": [],
+            "reply": "Fixed.",
+            "cause": null,
+            "session": null,
+            "sent_at": 1795946400000,
+            "reported_at": 1795949460000
+          }
+        ]
+      },
+      "i2": {
+        "state": "stopped",
+        "title": "Missing PROD stop",
+        "said": null,
+        "at": 1796029200000,
+        "ready_at": null,
+        "steps": [
+          {
+            "id": "s2",
+            "tried": [],
+            "agent": "builder",
+            "pane": null,
+            "state": "reported",
+            "title": null,
+            "failed_at": [],
+            "reply": "Added.",
+            "cause": null,
+            "session": null,
+            "sent_at": 1796029200000,
+            "reported_at": 1796032800000
+          },
+          {
+            "id": "s3",
+            "tried": [],
+            "agent": "reviewer",
+            "pane": null,
+            "state": "reported",
+            "title": null,
+            "failed_at": [],
+            "reply": "Nothing wrong.",
+            "cause": null,
+            "session": null,
+            "sent_at": 1796032800000,
+            "reported_at": 1796036400000
+          }
+        ]
+      },
+      "i3": {
+        "state": "stopped",
+        "title": "Retention job",
+        "said": null,
+        "at": 1796036400000,
+        "ready_at": null,
+        "steps": []
+      }
+    },
+    "staged": [],
+    "queued": [],
+    "triggers": [],
+    "cards": [
+      {
+        "id": "release-notes/c-1",
+        "kind": "watch_failed",
+        "watch": "tools/board",
+        "why": "exit 1",
+        "at": 1796039940000
+      }
+    ],
+    "wakes": [],
+    "friction": [],
+    "coach": {
+      "pane": null,
+      "round": false,
+      "due": null,
+      "at": 1795860000000,
+      "reads_from": 0,
+      "changes": [],
+      "issues": []
+    },
+    "making": null,
+    "rows": {
+      "rows": [
+        {
+          "at_work": 0,
+          "items": [],
+          "queued": [],
+          "kind": "lead",
+          "agent": "lead",
+          "app": "Claude Code",
+          "mark": null,
+          "pane": null,
+          "lane": null,
+          "for_each": null,
+          "back": null,
+          "after": [],
+          "changed": false,
+          "missing": false
+        },
+        {
+          "at_work": 0,
+          "items": [],
+          "queued": [],
+          "kind": "step",
+          "agent": "builder",
+          "app": "Codex",
+          "mark": null,
+          "pane": null,
+          "lane": 0,
+          "for_each": null,
+          "back": null,
+          "after": [],
+          "changed": false,
+          "missing": false
+        },
+        {
+          "at_work": 0,
+          "items": [],
+          "queued": [],
+          "kind": "step",
+          "agent": "reviewer",
+          "app": "Claude Code",
+          "mark": null,
+          "pane": null,
+          "lane": 0,
+          "for_each": null,
+          "back": "builder",
+          "after": [
+            "builder"
+          ],
+          "changed": false,
+          "missing": false
+        },
+        {
+          "at_work": 0,
+          "items": [],
+          "queued": [],
+          "kind": "step",
+          "agent": "promoter",
+          "app": "Grok Build",
+          "mark": null,
+          "pane": null,
+          "lane": 0,
+          "for_each": null,
+          "back": null,
+          "after": [
+            "reviewer"
+          ],
+          "changed": false,
+          "missing": false
+        },
+        {
+          "at_work": 0,
+          "items": [],
+          "queued": [],
+          "kind": "coach",
+          "agent": "coach",
+          "app": "Claude Code",
+          "mark": null,
+          "pane": null,
+          "lane": null,
+          "for_each": null,
+          "back": null,
+          "after": [],
+          "changed": false,
+          "missing": false
+        }
+      ],
+      "edges": [
+        {
+          "from": 1,
+          "to": 2,
+          "back": false
+        },
+        {
+          "from": 2,
+          "to": 1,
+          "back": true
+        },
+        {
+          "from": 2,
+          "to": 3,
+          "back": false
+        }
+      ],
+      "lanes": 1,
+      "panes": []
+    },
+    "work": [
+      {
+        "item": "i3",
+        "state": "stopped",
+        "over": true,
+        "at_work": 0,
+        "needs": 0,
+        "stage": [],
+        "next": null,
+        "wake": null,
+        "last": null,
+        "assigned": []
+      },
+      {
+        "item": "i2",
+        "state": "stopped",
+        "over": true,
+        "at_work": 0,
+        "needs": 0,
+        "stage": [
+          [
+            {
+              "agent": "builder",
+              "mark": "done",
+              "copies": 1,
+              "try": 1
+            }
+          ],
+          [
+            {
+              "agent": "reviewer",
+              "mark": "done",
+              "copies": 1,
+              "try": 1
+            }
+          ]
+        ],
+        "next": null,
+        "wake": null,
+        "last": null,
+        "assigned": [
+          {
+            "agent": "builder",
+            "app": "Codex",
+            "state": "done",
+            "title": null,
+            "said": "Added.",
+            "of": 1,
+            "times": 1,
+            "done": 1,
+            "failed": 0,
+            "try": 1,
+            "failed_at": [],
+            "sent_at": 1796029200000,
+            "reported_at": 1796032800000,
+            "cause": null,
+            "after": [],
+            "pane": null,
+            "session": null
+          },
+          {
+            "agent": "reviewer",
+            "app": "Claude Code",
+            "state": "done",
+            "title": null,
+            "said": "Nothing wrong.",
+            "of": 1,
+            "times": 1,
+            "done": 1,
+            "failed": 0,
+            "try": 1,
+            "failed_at": [],
+            "sent_at": 1796032800000,
+            "reported_at": 1796036400000,
+            "cause": null,
+            "after": [],
+            "pane": null,
+            "session": null
+          }
+        ]
+      },
+      {
+        "item": "i1",
+        "state": "done",
+        "over": true,
+        "at_work": 0,
+        "needs": 0,
+        "stage": [
+          [
+            {
+              "agent": "builder",
+              "mark": "done",
+              "copies": 1,
+              "try": 1
+            }
+          ]
+        ],
+        "next": null,
+        "wake": null,
+        "last": null,
+        "assigned": [
+          {
+            "agent": "builder",
+            "app": "Codex",
+            "state": "done",
+            "title": null,
+            "said": "Fixed.",
+            "of": 1,
+            "times": 1,
+            "done": 1,
+            "failed": 0,
+            "try": 1,
+            "failed_at": [],
+            "sent_at": 1795946400000,
+            "reported_at": 1795949460000,
+            "cause": null,
+            "after": [],
+            "pane": null,
+            "session": null
+          }
+        ]
+      }
+    ]
+  },
+  "reads": {
+    "name": "release-notes",
+    "title": "release notes",
+    "does": "Fixes the bugs on your board",
+    "standing": "stopped",
+    "draft": false,
+    "needs": 1,
+    "next": null,
+    "starts": "■ watches tools/board: failed",
+    "asks": [
+      [
+        "release-notes/c-1",
+        "Watching tools/board failed",
+        "exit 1",
+        "Today 11:59",
+        false,
+        null,
+        null
+      ]
+    ],
+    "rows": [
+      [
+        "lead",
+        "Claude Code",
+        null,
+        0,
+        null,
+        false
+      ],
+      [
+        "builder",
+        "Codex",
+        null,
+        0,
+        null,
+        false
+      ],
+      [
+        "reviewer",
+        "Claude Code",
+        null,
+        0,
+        null,
+        false
+      ],
+      [
+        "promoter",
+        "Grok Build",
+        null,
+        0,
+        null,
+        false
+      ],
+      [
+        "coach",
+        "Claude Code",
+        null,
+        0,
+        null,
+        false
+      ]
+    ],
+    "edges": [
+      [
+        1,
+        2,
+        false
+      ],
+      [
+        2,
+        1,
+        true
+      ],
+      [
+        2,
+        3,
+        false
+      ]
+    ],
+    "work": [
+      [
+        "i3",
+        "Retention job",
+        "stopped",
+        "",
+        "Today 11:00",
+        true,
+        false,
+        null
+      ],
+      [
+        "i2",
+        "Missing PROD stop",
+        "stopped",
+        "builder ✓ › reviewer ✓",
+        "Today 09:00",
+        true,
+        false,
+        null
+      ],
+      [
+        "i1",
+        "Fill check skip",
+        "✓ done",
+        "builder ✓",
+        "Yesterday 10:00",
+        true,
+        true,
+        3
+      ]
+    ]
+  }
+}

@@ -2524,8 +2524,8 @@ fn listed(app: &WeftDesktopApp) -> Vec<String> {
 fn the_bell_names_a_team_agent_whose_app_asks_its_person() {
     let (_tmp, mut app, mut wire) = wired_app();
     let (a, _) = two_waiting(&mut app, &mut wire);
-    app.clients[0].weaves = vec![serde_json::json!({"weave": "game-research",
-        "agents": [{"name": "analyst", "panes": [a]}]})];
+    app.clients[0].weaves = vec![crate::team::TeamView::read(&serde_json::json!({
+        "weave": "game-research", "agents": [{"name": "analyst", "panes": [a]}]}))];
     let notices = app.notices();
     let team = notices.iter().find(|n| n.place.contains("analyst"));
     let said = team.map(|n| (n.place.as_str(), n.title.clone()));

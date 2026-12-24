@@ -3718,8 +3718,8 @@ impl Session {
                 v
             })
             .collect();
-        views
-            .into_iter()
+        let views = views.into_iter();
+        let views: Vec<_> = views
             .map(|mut v| {
                 let name = v["weave"].as_str().unwrap_or_default().to_string();
                 self.item_files(at, &mut v);
@@ -3749,7 +3749,14 @@ impl Session {
                 }
                 v
             })
-            .collect()
+            .collect();
+        // What the daemon says and what the apps read are one shape.
+        #[cfg(test)]
+        for v in &views {
+            let unlike = weft_proto::team::TeamView::read(v).unlike(v);
+            assert!(unlike.is_empty(), "no app reads {unlike:?} of {v}");
+        }
+        views
     }
 
     /// What the commit of a change to the team `name` changed in its folder.
@@ -7243,7 +7250,7 @@ done
         assert_eq!(read(&d), [true, false], "a card, dismissed");
         d.call(act("weave.dismiss_all", &"demo".into(), None)).unwrap();
         assert_eq!(read(&d), [true, true], "all of the team's");
-        assert_eq!(weft_core::weave::needs_you(&d.state()), 0);
+        assert_eq!(weft_proto::team::TeamView::read(&d.state()).needs(), 0);
         assert_eq!(d.state()["items"][&done]["state"], "done", "the runs stay");
     }
 
@@ -10380,7 +10387,7 @@ done
         alone.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
         alone.call(act("weave.dismiss", &card["id"], None)).unwrap();
         assert_eq!(alone.state()["cards"][0]["read"], true);
-        assert_eq!(weft_core::weave::needs_you(&alone.state()), 0);
+        assert_eq!(weft_proto::team::TeamView::read(&alone.state()).needs(), 0);
         assert_eq!(alone.call(act("weave.dismiss", &"demo/c-9".into(), None)), Err("gone".into()));
     }
 

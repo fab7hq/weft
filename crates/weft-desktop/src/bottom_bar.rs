@@ -422,11 +422,8 @@ fn still_running(clients: &[ProjectClient]) -> Vec<String> {
     let now = crate::tree_view::now_millis();
     let teams = clients.iter().flat_map(|c| c.weaves.iter().map(move |w| (c, w)));
     let mut names = stands(true);
-    names.extend(
-        teams
-            .filter(|(_, w)| w["running"] == true)
-            .map(|(c, w)| crate::team::shown(c, w, now).title),
-    );
+    names
+        .extend(teams.filter(|(_, w)| w.running).map(|(c, w)| crate::team::shown(c, w, now).title));
     if names.is_empty() { stands(false) } else { names }
 }
 

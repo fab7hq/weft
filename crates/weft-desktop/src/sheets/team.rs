@@ -12,7 +12,7 @@ use crate::action::{Action, FileAct, Focus, TeamAct, TeamSetting};
 use crate::files::SHEET;
 use crate::gpui::{Element, Run, div, palette, rich, svg_el, textarea_el};
 use crate::icons::Icon;
-use crate::team::{Line, Row, RowAct, Rows, Standing, Start, Team, Tone, Work};
+use crate::team::{Line, Row, RowAct, Rows, Standing, Start, Team, TeamView, Tone, Work};
 use crate::team_lines::{Look, PAGE, PANEL};
 use crate::ui::icon_only;
 use weft_core::files::{FileKind, Ref, kind_named};
@@ -20,7 +20,7 @@ use weft_core::files::{FileKind, Ref, kind_named};
 /// The team the daemon last said, as its screen shows it.
 pub(super) fn model(props: &SheetProps, project: &Path, weave: &str) -> Option<Team> {
     let client = props.client(project)?;
-    let view = client.weaves.iter().find(|w| w["weave"] == weave)?;
+    let view = client.weaves.iter().find(|w| w.weave == weave)?;
     Some(crate::team::shown(client, view, now()))
 }
 
@@ -369,7 +369,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     let pane = pane.child(head);
     let team_rows = rows(project, Some(weave), &team.rows, &team.starts, PAGE, false);
     let pane = pane.child(eyebrow(word("team.team_label"), 16)).child(team_rows);
-    let files = props.client(project).and_then(|c| c.weaves.iter().find(|w| w["weave"] == weave));
+    let files = props.client(project).and_then(|c| c.weaves.iter().find(|w| w.weave == weave));
     let mut pane = pane.children(files.map(|view| files_box(project, view)));
     if team.draft {
         return with_file(props, project, pane);
@@ -402,11 +402,13 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
 
 /// FILES: each of the team's files, `team.md` first, which opens beside
 /// the page.
-fn files_box(project: &Path, view: &serde_json::Value) -> Element {
-    let folder = view["folder"].as_str().unwrap_or_default();
-    let names = view["files"].as_array().into_iter().flatten().filter_map(|f| f["file"].as_str());
-    let rows: Vec<Element> = names
-        .map(|name| {
+fn files_box(project: &Path, view: &TeamView) -> Element {
+    let folder = &view.folder;
+    let rows: Vec<Element> = view
+        .files
+        .iter()
+        .map(|f| {
+            let name = &f.file;
             let path = format!("{folder}/{name}");
             let kind = kind_named(&path).unwrap_or(FileKind::Other);
             let file = Ref { path, kind, size: 0, modified: 0 };

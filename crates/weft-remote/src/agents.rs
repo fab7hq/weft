@@ -1035,7 +1035,7 @@ mod tests {
         let d = p.detail(&u, Some("Refresh it"), Some("Refresh the token"));
         assert_eq!(
             d["crumb"]["eval"],
-            json!({"eval": "evl_1", "n": 1, "report": {"faults": 0, "cannot_settle": 0, "declared": 0, "against_decisions": 0, "earlier_open": 0}})
+            json!({"eval": "evl_1", "n": 1, "report": {"faults": 0, "cannot_settle": 0, "declared": 0, "against_decisions": 0, "earlier_open": 0, "checks_removed": 0}})
         );
         assert_eq!(d["ask"]["lines"][0], "You asked:");
         assert_eq!(d["session"]["agent"], agent_id(&p.key, 4));
