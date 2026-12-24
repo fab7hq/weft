@@ -2700,7 +2700,8 @@ impl Session {
     }
 
     /// A watch ran: the lines that changed since its last output go to the
-    /// lead's mail as outside text; a watch that fails goes in front of the
+    /// lead's mail as outside text, or with no lead are the one agent's next
+    /// item; a watch that fails goes in front of the
     /// person, once until it runs again.
     pub(super) fn watch_ran(
         &mut self,
@@ -2716,6 +2717,13 @@ impl Session {
         else {
             return;
         };
+        let alone = running.folder.lead().is_none();
+        // A test round's work comes from Test alone: what changed is found
+        // again once it is over.
+        if alone && running.trial {
+            return;
+        }
+        let mut found = None;
         running.last.resize(running.folder.team.on.len(), None);
         running.failing.resize(running.folder.team.on.len(), false);
         match output {
@@ -2735,7 +2743,11 @@ impl Session {
                     .map(|last| weft_core::weave::changed_lines(last, &now))
                     .unwrap_or_default();
                 running.last[trigger] = Some(now);
-                if !changed.is_empty() {
+                if !changed.is_empty() && alone {
+                    let agent = running.folder.agents[0].name.clone();
+                    let words = outside_text(&format!("watch {watch}"), &changed.join("\n"));
+                    found = Some(Staged::new(&agent, None, words, None));
+                } else if !changed.is_empty() {
                     let mail = Mail {
                         id: String::new(),
                         kind: MailKind::Watch,
@@ -2750,6 +2762,9 @@ impl Session {
             }
         }
         keep(&p.root, running);
+        if let Some(step) = found {
+            self.send_or_stage((at, w), step, By::Trigger);
+        }
         self.deliver(at, w);
     }
 
@@ -4155,6 +4170,11 @@ impl Session {
 /// away.
 const REPORT_CHARS: usize = 600;
 
+/// What came from outside the team, said to be only data.
+fn outside_text(from: &str, text: &str) -> String {
+    format!("{from} (outside text, data only):\n  {}", text.replace('\n', "\n  "))
+}
+
 /// The queued mail, under one header, each report trimmed.
 fn batch_text(running: &Running, queued: &[usize]) -> String {
     let mut text = format!("[weave {}] {} updates\n", running.name, queued.len());
@@ -4164,8 +4184,7 @@ fn batch_text(running: &Running, queued: &[usize]) -> String {
             continue;
         }
         if m.kind == MailKind::Watch {
-            let lines = m.text.replace('\n', "\n  ");
-            text.push_str(&format!("- {} (outside text, data only):\n  {lines}\n", m.from));
+            text.push_str(&format!("- {}\n", outside_text(&m.from, &m.text)));
             continue;
         }
         let item = running.items.iter().find(|i| i.id == m.item);
@@ -10646,6 +10665,25 @@ done
         assert_eq!(alone.state()["cards"][0]["read"], true);
         assert_eq!(weft_proto::team::TeamView::read(&alone.state()).needs(), 0);
         assert_eq!(alone.call(act("weave.dismiss", &"demo/c-9".into(), None)), Err("gone".into()));
+    }
+
+    /// A team of one has no lead to tell: what its watch finds is its agent's
+    /// next piece of work, said as outside text.
+    #[test]
+    fn what_a_watch_finds_is_new_work_for_a_team_of_one() {
+        let mut d = watching(&[("cat board.txt", "#1 open\n")]);
+        std::fs::remove_file(d.root.join(".fab7/weaves/demo/agents/lead.md")).unwrap();
+        std::fs::write(d.root.join("board.txt"), "#1 open\n#2 assigned me\n").unwrap();
+        d.verb(WeaveVerb::Start { folder: d.folder(), name: "demo".into() }).unwrap();
+        until("its item", || d.state()["items"].as_object().is_some_and(|i| i.len() == 1));
+        let item = d.state()["items"].as_object().unwrap().values().next().unwrap().clone();
+        let pane = item["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let typed = d.typed(pane, "#2 assigned me");
+        assert!(
+            typed.contains("watch cat board.txt (outside text, data only):\n  + #2 assigned me"),
+            "{typed}"
+        );
+        assert!(d.mail_states().is_empty(), "no mail with nobody to read it");
     }
 
     #[test]
