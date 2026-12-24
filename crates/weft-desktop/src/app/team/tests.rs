@@ -29,6 +29,15 @@ fn told(mut view: Value) -> Value {
     view
 }
 
+/// The same team while a test round runs beside it: `round` is the round's
+/// own view, laid out as any team's.
+fn testing(mut team: Value, mut round: Value) -> Value {
+    (round["trial"], round["running"]) = (true.into(), true.into());
+    round["making"] = team["making"].clone();
+    team["test"] = told(round);
+    told(team)
+}
+
 /// A running team as the daemon says it: a staged step, a healing card, its
 /// lead gone, and a proposal, which is its coach's; its work with what the
 /// lead decided of it.
@@ -529,9 +538,8 @@ fn new_team_picks_the_agent_that_makes_it_and_shows_its_pane_with_the_panel_besi
     wire.answer(id, json!({"weave": "game-research", "test": true, "lead": 20}));
 
     // Its round at work: Test waits, Save does not; TEAMS says it is testing.
-    (made["trial"], made["running"], made["making"]["testing"]) =
-        (json!(true), json!(true), json!(true));
-    wire.event(Event::Weave { state: told(made.clone()) });
+    made["making"]["testing"] = json!(true);
+    wire.event(Event::Weave { state: testing(made.clone(), made.clone()) });
     pumped(&mut app, |a| {
         a.store.clients[0].weaves.iter().any(|w| w.making.as_ref().is_some_and(|m| m.testing))
     });
@@ -548,7 +556,7 @@ fn new_team_picks_the_agent_that_makes_it_and_shows_its_pane_with_the_panel_besi
     wire.answer(id, json!({"weave": "game-research", "applied": true}));
     pumped(&mut app, |a| a.team.made.is_empty());
     made["making"] = Value::Null;
-    (made["trial"], made["draft"]) = (json!(false), json!(false));
+    (made["running"], made["draft"]) = (json!(true), json!(false));
     wire.event(Event::Weave { state: told(made) });
     pumped(&mut app, |a| a.store.clients[0].weaves.iter().all(|w| w.making.is_none()));
     let el = app.render();
@@ -583,7 +591,7 @@ fn a_test_round_shows_live_in_the_panel_its_start_the_leads_decision_and_who_wor
     let pane = make(&mut app, &mut wire, "claude");
     // Started at 10:31, the researcher at work, the checker waiting its turn.
     let since = (10 * 60 + 31) * 60_000;
-    let round = json!({"weave": "genre-watch", "running": true, "trial": true, "draft": true,
+    let round = json!({"weave": "genre-watch", "draft": true,
         "lead": {"pane": 20, "since": since},
         "team": {"does": "Looks at rival games", "on": [{"every": "1d", "say": "Do today's round."}],
                  "steps": [{"agent": "researcher", "after": []},
@@ -606,7 +614,9 @@ fn a_test_round_shows_live_in_the_panel_its_start_the_leads_decision_and_who_wor
         "making": {"pane": pane, "kind": "new", "ready": true, "testing": true,
                    "files": {"team.md": "new"}}});
     app.store.clients[0].zone = 0;
-    wire.event(Event::Weave { state: told(round) });
+    let mut team = round.clone();
+    (team["lead"], team["items"]) = (Value::Null, json!({}));
+    wire.event(Event::Weave { state: testing(team, round) });
     pumped(&mut app, |a| a.store.clients[0].weaves.len() == 2);
     let el = app.render();
     let panel = layer(&el, "making").unwrap();
@@ -910,9 +920,10 @@ fn the_bell_lists_a_teams_cards_and_steps_until_each_is_closed_or_over() {
     assert_eq!(team_notices(&app).len(), 2);
 
     // A test round puts nothing in the bell.
-    let mut trial = delivery();
-    trial["trial"] = true.into();
-    app.store.clients[0].weaves = vec![TeamView::read(&trial)];
+    let mut team = delivery();
+    (team["cards"], team["staged"]) = (json!([]), json!([]));
+    let round = testing(team, delivery());
+    app.store.clients[0].weaves = vec![TeamView::read(&round)];
     assert!(team_notices(&app).is_empty());
 }
 
@@ -1341,8 +1352,7 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
     // still answer it.
     let mut view = ready();
     view["cards"][2]["testing"] = true.into();
-    (view["trial"], view["running"]) = (json!(true), json!(true));
-    wire.event(Event::Weave { state: told(view) });
+    wire.event(Event::Weave { state: testing(view, delivery()) });
     pumped(&mut app, |a| {
         a.store.clients[0].weaves.iter().any(|w| w.cards.get(2).is_some_and(|c| c.testing))
     });

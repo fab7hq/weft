@@ -1349,7 +1349,9 @@ impl Making {
             }
         };
         files.sort_by(|(a, _), (b, _)| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
-        let trial = view.trial;
+        let trial = view.test.is_some();
+        // Its round has a lead and agents of its own.
+        let view = view.test.as_deref().unwrap_or(view);
         let mut team = Team::of(view, &|_| None, now, zone);
         if trial {
             // The round Test started, from when its lead did, and what the

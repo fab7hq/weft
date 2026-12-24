@@ -228,6 +228,7 @@ pub fn persons_verb(verb: &weft_proto::WeaveVerb) -> bool {
             | V::Run { .. }
             | V::Check { .. }
             | V::Test { .. }
+            | V::StopTest { .. }
             | V::New { .. }
             | V::Save { .. }
             | V::Settings { .. }

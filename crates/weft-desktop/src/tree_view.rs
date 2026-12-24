@@ -464,9 +464,12 @@ fn render_team_row(
 ) -> Element {
     use crate::team::Standing;
     use weft_core::weave::state::{CardKind, MakingKind};
+    // A team not on yet, its test round running.
+    let trial = view.test.is_some() && !team.running;
     let stopped = team.draft || team.standing == Standing::Stopped;
     let (shape, colour) = match team.standing {
         _ if lost && !stopped => shape(Mark::Unknown),
+        _ if trial => ("●", palette::TEAL),
         Standing::Working => ("●", palette::TEAL),
         Standing::Ready => ("○", palette::TEAL),
         Standing::WaitsForYou | Standing::Held => ("■", palette::AMBER),
@@ -475,7 +478,6 @@ fn render_team_row(
         Standing::Stopped => shape(Mark::Ended),
     };
     let changing = view.making.as_ref().is_some_and(|m| m.kind == MakingKind::Change);
-    let trial = view.trial;
     let coaching = view.coach.as_ref().is_some_and(|c| c.round);
     // An agent of it that asks, until the person has read it.
     let asks = view.cards.iter().filter(|c| c.kind == CardKind::AsksYou && !c.read).count();

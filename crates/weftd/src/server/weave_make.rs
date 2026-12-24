@@ -25,9 +25,6 @@ pub(super) struct Making {
     pub before: BTreeMap<String, Vec<(String, String)>>,
     /// When its folders were last read.
     pub read: std::time::Instant,
-    /// The running team it changes was stopped for a test round: it runs
-    /// again, as it was, unless the change is saved.
-    pub stopped: bool,
 }
 
 impl Making {
@@ -107,7 +104,7 @@ impl Session {
             return Answer::No("not_kept", format!("the skill's prompt cannot be kept: {e}"));
         }
         let read = std::time::Instant::now();
-        let making = Making { pane, change: change.clone(), before, read, stopped: false };
+        let making = Making { pane, change: change.clone(), before, read };
         self.projects[at].teams.making.push(making);
         self.tell_weaves(at);
         Answer::Ok(json!({"pane": pane, "change": change}))
@@ -158,8 +155,7 @@ impl Session {
     }
 
     /// Save: a new team, or a draft, starts as its folder reads; a change is
-    /// the running team's from its next step, or, once the team was stopped
-    /// for a test round, it starts again with it. A test round ends first.
+    /// the running team's from its next step. A test round ends first.
     /// The pane stays the person's.
     pub(super) fn apply_making(&mut self, folder: &Path, pane: u32) -> Answer {
         let Some((at, m)) = self.making_at(folder, pane) else {
@@ -179,9 +175,7 @@ impl Session {
             }
         };
         let root = p.root.clone();
-        let starts = p.teams.making[m].change.is_none()
-            || p.teams.making[m].stopped
-            || is_draft(&root, &name);
+        let starts = p.teams.making[m].change.is_none() || is_draft(&root, &name);
         self.stop_round(at, &name);
         let running = self.projects[at].teams.on.iter().position(|w| w.name == name);
         let answer = match (starts, running) {
@@ -190,16 +184,7 @@ impl Session {
                 self.run_weave(at, read, false)
             }
             (false, Some(w)) => {
-                let running = &mut self.projects[at].teams.on[w];
-                // A trigger whose times changed starts its period again; the
-                // others keep theirs.
-                (running.next, running.last, running.failing) = weft_core::weave::carry_schedule(
-                    &running.work.folder.team.on,
-                    &read.team.on,
-                    (&running.next, &running.last, &running.failing),
-                );
-                let old = std::mem::replace(&mut running.work.folder, read);
-                self.reload(at, w, &old);
+                self.take_folder(at, w, read);
                 Answer::Ok(json!({}))
             }
             // A stopped team keeps the change for when it starts.
@@ -220,6 +205,7 @@ impl Session {
             return Answer::No("unknown_weave", why);
         };
         let at = self.project_at(root);
+        self.stop_round(at, name);
         self.end_run(at, name);
         let root = self.projects[at].root.clone();
         // A team that never ran has no state to take out.
@@ -272,8 +258,7 @@ impl Session {
     }
 
     /// A making pane that exited makes nothing more: what it wrote stays,
-    /// its test round ends, and a running team stopped for that round runs
-    /// again as it was.
+    /// and its test round ends.
     pub(super) fn making_exited(&mut self, at: usize, pane: u32) {
         let Some(m) = self.projects[at].teams.making.iter().position(|m| m.pane == pane) else {
             return;
@@ -281,16 +266,9 @@ impl Session {
         let p = &self.projects[at];
         let names: Vec<&String> = p.teams.shown.folders.keys().collect();
         let name = p.teams.making[m].weave(&names);
-        let making = self.projects[at].teams.making.remove(m);
+        self.projects[at].teams.making.remove(m);
         let Some(name) = name else { return };
         self.stop_round(at, &name);
-        if let Some(files) = making.before.get(&name).filter(|_| making.stopped) {
-            let harnesses: Vec<String> =
-                self.projects[at].known.harnesses.iter().map(|h| h.name.clone()).collect();
-            if let Ok(folder) = super::weave_setup::read_files(&name, files, &harnesses) {
-                let _ = self.run_weave(at, folder, false);
-            }
-        }
         self.tell_weaves(at);
     }
 
@@ -321,7 +299,7 @@ impl Session {
         let ready =
             view["problems"].as_array().is_none_or(Vec::is_empty) && !view["team"].is_null();
         // At work until its lead says its work ready, or a card says it stuck.
-        let round = p.teams.on.iter().find(|w| w.name == name && w.trial);
+        let round = p.teams.on.iter().find(|w| w.name == super::weave::test_of(name));
         let testing = round.is_some_and(|w| !w.tested && w.cards.is_empty());
         let kind = if m.change.is_some() { "change" } else { "new" };
         let folder = format!(".fab7/weaves/{name}");
@@ -359,7 +337,7 @@ impl Session {
         let files = super::weave_setup::folder_files(&p.root, &name);
         let before = BTreeMap::from([(name.clone(), files)]);
         let read = std::time::Instant::now();
-        let making = Making { pane, change: Some(name), before, read, stopped: false };
+        let making = Making { pane, change: Some(name), before, read };
         self.projects[at].teams.making.push(making);
         self.tell_weaves(at);
     }

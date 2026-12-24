@@ -58,6 +58,8 @@ parts! {
         rows: Rows,
         /// Its runs, newest first.
         work: Vec<Run>,
+        /// The test round that runs beside it, as a team of its own.
+        test: Option<Box<TeamView>>,
         /// Since its coach's last round, the largest group first.
         went_wrong: Vec<Wrong>,
     }
@@ -125,6 +127,10 @@ parts! {
         ready_at: Option<i64>,
         /// How many files it changed, once counted.
         files: Option<u64>,
+        /// The person stopped it, and may resume it.
+        resumes: bool,
+        /// When they did.
+        stopped_at: Option<i64>,
     }
 
     Step {

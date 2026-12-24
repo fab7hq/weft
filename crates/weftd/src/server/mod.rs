@@ -1388,6 +1388,7 @@ impl Session {
             self.recheck(at);
             self.look_at_judges(at);
             self.close_idle_weave_panes(at);
+            self.end_tested(at);
             self.wake_weaves(at);
             self.find_stalls(at);
             self.find_asking(at);

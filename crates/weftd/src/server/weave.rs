@@ -7,7 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use weft_core::turns::Turn;
-use weft_core::weave::state::{ItemState, MailKind, MailState, NotAsked, StepState, Waits, Woke};
+use weft_core::weave::state::{
+    Began, ItemState, MailKind, MailState, NotAsked, StepState, Waits, Woke,
+};
 use weft_core::weave::work::{
     self, Coach, GONE, GoesAgain, Item, Mail, NATIVE, Next, Staged, Started, Step, Tell, Work,
 };
@@ -119,13 +121,15 @@ pub(super) struct Running {
     /// Each watch's last output, and whether it is failing (told once).
     pub last: Vec<Option<String>>,
     pub failing: Vec<bool>,
-    /// A test round runs it (`weft weave test`, the person's Test): one real
-    /// round, its lead and agents as in use, no trigger of its own, never in
-    /// front of the person.
+    /// This is a test round of it (`weft weave test`, the person's Test): one
+    /// real round beside the team, its lead and agents its own, no trigger of
+    /// its own, never in front of the person.
     pub trial: bool,
     /// The pane told when the test round starts and ends: the pane making
     /// the team.
     pub tester: Option<u32>,
+    /// The coach's change under test, by its card.
+    pub proposal: Option<String>,
     /// The test round is done: its lead said its work ready.
     pub tested: bool,
     /// A turn ended on an error: nothing is typed into its panes until a
@@ -148,6 +152,23 @@ pub(super) struct Own {
     pub over: bool,
 }
 
+/// Why a step ended that was at work when its team stopped.
+const STOPPED_BEFORE: &str = "the team stopped before its report";
+
+impl Running {
+    /// The team's name: a test round of it runs beside it, under a name of
+    /// its own ([`test_of`]).
+    pub fn team(&self) -> &str {
+        &self.work.folder.team.name
+    }
+}
+
+/// The name a test round of the team `name` runs under and keeps its state
+/// by: no team can have it.
+pub(super) fn test_of(name: &str) -> String {
+    format!("{name}.test")
+}
+
 impl Session {
     /// One of `weft`'s weave verbs.
     pub(super) fn weave(
@@ -161,6 +182,7 @@ impl Session {
         match (verb, lead) {
             (WeaveVerb::Start { folder, name }, _) => self.start_weave(Path::new(&folder), &name),
             (WeaveVerb::Stop { folder, name }, _) => self.stop_weave(Path::new(&folder), &name),
+            (WeaveVerb::StopTest { folder, name }, _) => self.stop_test(Path::new(&folder), &name),
             (WeaveVerb::Run { folder, name }, _) => self.run_now(Path::new(&folder), &name),
             (WeaveVerb::Check { folder, name }, _) => {
                 self.check_weave((client, call_id), Path::new(&folder), &name)
@@ -283,7 +305,7 @@ impl Session {
         let named = agent;
         let Some((a, copy)) = running.work.folder.worker_named(agent) else {
             let names: Vec<&str> = running.work.folder.takers().map(|a| a.name.as_str()).collect();
-            let why = format!("no agent {agent} in weave {}: {}", running.name, names.join(", "));
+            let why = format!("no agent {agent} in weave {}: {}", running.team(), names.join(", "));
             return Answer::No("unknown_agent", why);
         };
         // The agent app would run it: how a step runs is its agent's file's to say.
@@ -298,6 +320,11 @@ impl Session {
             },
             None => None,
         };
+        if item.is_some_and(|i| running.work.rests(&i.id)) {
+            return stopped_item(after.as_deref().unwrap_or_default());
+        }
+        // New work is what woke the lead, while no step of that is asked.
+        let item = item.or_else(|| running.work.begun());
         let agent = a.name.clone();
         let agent = agent.as_str();
         if copy.is_some() && !running.work.workers(item, agent).contains(&copy) {
@@ -334,7 +361,7 @@ impl Session {
             );
             return Answer::No("not_after", why);
         }
-        let steps = item.map(|i| running.work.steps_of(i));
+        let steps = running.work.steps_so_far(item);
         let at_work = running.work.native_at_work(agent);
         let lost = item.map(|i| running.work.lost_before(i, agent)).unwrap_or_default();
         let gate = match wait {
@@ -449,7 +476,7 @@ impl Session {
         let Some((a, copy)) = running.work.folder.worker_named(agent) else {
             return Answer::No(
                 "unknown_agent",
-                format!("no agent {agent} in weave {}", running.name),
+                format!("no agent {agent} in weave {}", running.team()),
             );
         };
         let item = after.as_ref().and_then(|id| running.work.items.iter().find(|i| i.id == *id));
@@ -550,8 +577,8 @@ impl Session {
             write_whole(&file, words.clone());
             (spawn_line(&id, &file), file)
         });
-        let mut send = typed_into(pane, &name, &words);
-        (send.id, send.what) = (id.clone(), format!("weave {name}: {who}"));
+        let mut send = typed_into(pane, running.team(), &words);
+        (send.id, send.what) = (id.clone(), format!("weave {}: {who}", running.team()));
         let said = matches!(by, By::Lead(_) | By::Person(..) | By::Trial).then(|| said_of(&text));
         let lead_asked = matches!(by, By::Lead(_) | By::Trial) && client != NOBODY.0;
         let by_person = match by {
@@ -630,6 +657,8 @@ impl Session {
                 stalls: 0,
                 said,
                 trial: running.trial,
+                began: None,
+                stopped_at: None,
             }),
         }
         running.work.hold_staged();
@@ -697,7 +726,7 @@ impl Session {
             return self.dismiss_card(at, id);
         }
         if act == "weave.resume" {
-            return self.resume_held(at, id);
+            return self.resume_work(at, id);
         }
         if act == "weave.dismiss_all" {
             let answer = self.dismiss_all(at, id);
@@ -1065,6 +1094,9 @@ impl Session {
         if !running.work.items.iter().any(|i| i.id == item) {
             return unknown_item(item);
         }
+        if running.work.rests(item) {
+            return stopped_item(item);
+        }
         let now = crate::turns::now_millis();
         let here = jiff::tz::TimeZone::system();
         let Some(due) = weft_core::weave::wake_time(when, now, &here) else {
@@ -1127,11 +1159,17 @@ impl Session {
         };
         // Said again with no step since: it is as ready as it was.
         let state = running.work.items[i].state;
+        if state == ItemState::Stopped {
+            return stopped_item(item);
+        }
         if matches!(state, ItemState::Ready | ItemState::Done | ItemState::Sealed) {
             return Answer::Ok(serde_json::json!({"item": item, "state": state}));
         }
         if let Some(a) = without.iter().find(|a| running.work.folder.worker_named(a).is_none()) {
-            return Answer::No("unknown_agent", format!("no agent {a} in weave {}", running.name));
+            return Answer::No(
+                "unknown_agent",
+                format!("no agent {a} in weave {}", running.team()),
+            );
         }
         let left = running.work.unsettled(&running.work.items[i], &without);
         if !not_done && !left.is_empty() {
@@ -1157,15 +1195,7 @@ impl Session {
         let running = &mut p.teams.on[weave];
         // A test round's work is the maker's to read, not the person's.
         if running.trial {
-            running.tested = true;
-            keep(&p.root, running);
-            let name = running.name.clone();
-            let said = format!(
-                "Weft: the test round of {name} is done. Its lead said: {}. Read the round with \
-                 weft weave status {name}.",
-                said_of(&text)
-            );
-            self.tell_tester(at, weave, &said);
+            self.round_tested(at, weave, &said_of(&text));
             return Answer::Ok(serde_json::json!({"item": item, "test": true}));
         }
         keep(&p.root, running);
@@ -1179,11 +1209,46 @@ impl Session {
         Answer::Ok(serde_json::json!({"item": item, "state": state}))
     }
 
+    /// The test round is done, by what its lead `said`: the pane that makes
+    /// the team is told.
+    fn round_tested(&mut self, at: usize, weave: usize, said: &str) {
+        let p = &mut self.projects[at];
+        let running = &mut p.teams.on[weave];
+        running.tested = true;
+        keep(&p.root, running);
+        let name = running.team();
+        let said = format!(
+            "Weft: the test round of {name} is done. Its lead said: {said}. Read the round with \
+             weft weave status {name}."
+        );
+        self.tell_tester(at, weave, &said);
+    }
+
+    /// A test round that is done, and that no pane or change under test waits
+    /// on, ends once its agents rest.
+    pub(super) fn end_tested(&mut self, at: usize) {
+        let over: Vec<String> = self.projects[at]
+            .teams
+            .on
+            .iter()
+            .filter(|w| w.tested && w.tester.is_none() && w.proposal.is_none())
+            .filter(|w| {
+                let steps = w.work.items.iter().flat_map(|i| &i.steps);
+                let mut panes = steps.map(|s| s.pane).chain(w.lead);
+                !panes.any(|p| self.pane_state(at, p) == Some(Turn::Working))
+            })
+            .map(|w| w.team().to_string())
+            .collect();
+        for name in over {
+            self.stop_round(at, &name);
+        }
+    }
+
     /// Words for the pane a test round tells, typed once it may be.
     pub(super) fn tell_tester(&mut self, at: usize, weave: usize, said: &str) {
         let running = &self.projects[at].teams.on[weave];
         let Some(pane) = running.tester else { return };
-        let send = typed_into(pane, &running.name, said);
+        let send = typed_into(pane, running.team(), said);
         self.send_waiting(at, send);
     }
 
@@ -1196,7 +1261,7 @@ impl Session {
         step: Option<String>,
     ) -> Answer {
         let running = &self.projects[at].teams.on[weave];
-        let state = state_value(&running.name, Some(running));
+        let state = state_value(running.team(), Some(running));
         if let Some(step) = step {
             let report = running.work.mail.iter().rev().find(|m| m.step == step);
             return match report {
@@ -1225,8 +1290,8 @@ impl Session {
             return Answer::No("draft", why);
         }
         // Start: switched on, with its lead started at once.
-        match self.open_weave(folder, name, false) {
-            Answer::Ok(v) if v["lead"].is_null() => match self.open_weave(folder, name, false) {
+        match self.open_weave(folder, name) {
+            Answer::Ok(v) if v["lead"].is_null() => match self.open_weave(folder, name) {
                 Answer::No("running", _) => Answer::Ok(v),
                 other => other,
             },
@@ -1234,7 +1299,7 @@ impl Session {
         }
     }
 
-    /// Run now: a run starts as a trigger's would, saying the first
+    /// Start: a run starts as a trigger's would, saying the first
     /// trigger's words, else what the team does. A team that is off is
     /// switched on first.
     pub(super) fn run_now(&mut self, folder: &Path, name: &str) -> Answer {
@@ -1248,7 +1313,7 @@ impl Session {
             Some((at, d.projects[at].teams.on.iter().position(|w| w.name == name)?))
         };
         if find(self).is_none()
-            && let Answer::No(code, why) = self.open_weave(folder, name, false)
+            && let Answer::No(code, why) = self.open_weave(folder, name)
         {
             return Answer::No(code, why);
         }
@@ -1256,9 +1321,6 @@ impl Session {
             return Answer::No("not_running", format!("weave {name} is not running here"));
         };
         let running = &self.projects[at].teams.on[weave];
-        if running.trial {
-            return Answer::No("testing", format!("{name} is in a test round"));
-        }
         if running.held {
             return Answer::No("held", format!("{name} is held: answer what holds it first"));
         }
@@ -1275,7 +1337,7 @@ impl Session {
             let p = &mut self.projects[at];
             // The person tries a lead that could not start again.
             p.teams.on[weave].cards.retain(|c| c["kind"] != "lead_gone");
-            post(&p.root, &mut p.teams.on[weave], trigger_mail("Run now", &say));
+            begins(&p.root, &mut p.teams.on[weave], trigger_mail("Start", &say), Began::Person);
             self.deliver(at, weave);
             if self.projects[at].teams.on[weave].lead.is_none() {
                 self.tell_weaves(at);
@@ -1286,20 +1348,16 @@ impl Session {
         Answer::Ok(serde_json::json!({"weave": name, "run": true}))
     }
 
-    /// Run a weave; for a test round (`trial`), with no trigger of its own.
-    pub(super) fn open_weave(&mut self, folder: &Path, name: &str, trial: bool) -> Answer {
+    /// Run a weave.
+    pub(super) fn open_weave(&mut self, folder: &Path, name: &str) -> Answer {
         let Some(root) = home_of(folder, name) else {
             let why = format!("no .fab7/weaves/{name}/team.md in {} or above", folder.display());
             return Answer::No("unknown_weave", why);
         };
         let at = self.project_at(root.clone());
-        // Started after a test round, it starts as its folder reads now.
-        if !trial && self.projects[at].teams.on.iter().any(|w| w.name == name && w.trial) {
-            self.stop_round(at, name);
-        }
         if let Some(weave) = self.projects[at].teams.on.iter().position(|w| w.name == name) {
             let running = &self.projects[at].teams.on[weave];
-            if running.lead.is_some() || running.work.folder.lead().is_none() || running.trial {
+            if running.lead.is_some() || running.work.folder.lead().is_none() {
                 return Answer::No("running", format!("weave {name} is running already"));
             }
             // Armed with no run, or its lead put to the person: its lead
@@ -1317,7 +1375,7 @@ impl Session {
             Ok(folder) => folder,
             Err(problems) => return Answer::No("weave_unreadable", problems),
         };
-        self.run_weave(at, folder, trial)
+        self.run_weave(at, folder, false)
     }
 
     /// Run a weave as `folder` reads: its lead started, and its state kept.
@@ -1328,7 +1386,10 @@ impl Session {
     /// The same; `again` when Weft takes up a team it ran before: held as it
     /// was, and a lead that cannot start is put in front of the person.
     fn run_from(&mut self, at: usize, folder: Folder, trial: bool, again: bool) -> Answer {
-        let name = folder.team.name.clone();
+        let name = match trial {
+            true => test_of(&folder.team.name),
+            false => folder.team.name.clone(),
+        };
         let name = name.as_str();
         let since = crate::turns::now_millis();
         let runs = kept_runs(&self.projects[at].root, name);
@@ -1345,7 +1406,9 @@ impl Session {
         // The lead starts with a run: a test round, or work a run left.
         let open = items.iter().any(|i| i.state.open());
         let held = again && kept_state(&self.projects[at].root, name)["held"] == true;
-        let lead_now = folder.lead().is_some() && !held && (trial || open || !mail.is_empty());
+        let rests = |id: &str| items.iter().any(|i| i.id == id && i.state == ItemState::Stopped);
+        let told = mail.iter().any(|m| !rests(&m.item));
+        let lead_now = folder.lead().is_some() && !held && (trial || open || told);
         let running = Running {
             work: Work {
                 folder,
@@ -1393,6 +1456,7 @@ impl Session {
             failing: Vec::new(),
             trial,
             tester: None,
+            proposal: None,
             tested: false,
             held,
             ran: false,
@@ -1472,12 +1536,14 @@ impl Session {
         let running = &self.projects[at].teams.on[weave];
         let Some(lead) = running.lead else { return };
         let calm = !running.trial && !running.stopping && !running.held && !running.replace_lead;
+        let rests = |m: &Mail| running.work.rests(&m.item);
         let mail = running.batch.is_some()
-            || running.work.mail.iter().any(|m| m.state != MailState::Received);
+            || running.work.mail.iter().any(|m| m.state != MailState::Received && !rests(m));
         let items = running.work.items.iter();
         let open = items.clone().any(|i| i.state.open());
         let out = items.flat_map(|i| &i.steps).any(|s| !s.ended() || s.native_open());
-        let queued = !running.work.staged.is_empty() || !running.work.queued.is_empty();
+        let mut queued = running.work.staged.iter().chain(&running.work.queued);
+        let queued = queued.any(|q| !running.work.step_rests(q));
         if !(calm && running.ran) || mail || open || out || queued {
             return;
         }
@@ -1521,17 +1587,11 @@ impl Session {
         let mut names: Vec<String> =
             ran(&self.weft_dir()).into_iter().filter(|(r, _)| *r == here).map(|(_, n)| n).collect();
         names.sort();
+        let teams: Vec<String> = self.projects[at].teams.shown.folders.keys().cloned().collect();
+        for name in teams {
+            self.keep_test(at, &name);
+        }
         for name in names {
-            // A proposal under test when Weft stopped: its change is put
-            // back, and it waits for Save or Drop again.
-            let mut state = kept_state(&root, &name);
-            let cards = state["cards"].as_array_mut().into_iter().flatten();
-            let tested: Vec<_> =
-                cards.filter_map(|c| c.as_object_mut()?.remove("testing")).collect();
-            if !tested.is_empty() {
-                let _ = take_change(&root, &name);
-                write_whole(&state_file(&root, &name), state.to_string());
-            }
             if self.projects[at].teams.on.iter().any(|w| w.name == name) {
                 continue;
             }
@@ -1546,12 +1606,49 @@ impl Session {
         self.tell_weaves(at);
     }
 
-    /// A test round ends: its lead's and its agents' panes closed, its runs
-    /// kept as any run's. Nothing when none runs.
+    /// A test round of the team `name` ends: its lead's and its agents' panes
+    /// closed, and its runs kept with the team's. Nothing when none runs.
     pub(super) fn stop_round(&mut self, at: usize, name: &str) {
-        if self.projects[at].teams.on.iter().any(|w| w.name == name && w.trial) {
-            self.end_run(at, name);
+        let test = test_of(name);
+        if !self.projects[at].teams.on.iter().any(|w| w.name == test) {
+            return;
         }
+        self.end_run(at, &test);
+        self.keep_test(at, name);
+    }
+
+    /// What the last test round of the team `name` kept goes with the team's
+    /// own runs, whether the team is on or not.
+    fn keep_test(&mut self, at: usize, name: &str) {
+        let root = self.projects[at].root.clone();
+        let file = state_file(&root, &test_of(name));
+        let runs = self.projects[at].teams.on.iter().any(|w| w.name == test_of(name));
+        if runs || !file.exists() {
+            return;
+        }
+        let mut tested = restored(&root, &test_of(name)).items;
+        for i in tested.iter_mut().filter(|i| i.state.open()) {
+            i.state = ItemState::Stopped;
+        }
+        if let Some(running) = self.projects[at].teams.on.iter_mut().find(|w| w.name == name) {
+            running.work.items.extend(tested);
+            keep(&root, running);
+        } else {
+            let mut kept = kept_state(&root, name);
+            // It never ran.
+            if !kept["weave"].is_string() {
+                kept = state_value(name, None);
+            }
+            if !kept["items"].is_object() {
+                kept["items"] = serde_json::json!({});
+            }
+            for i in &tested {
+                kept["items"][&i.id] = item_value(i, &|_| None);
+            }
+            let text = serde_json::to_string_pretty(&kept).unwrap_or_default();
+            write_whole(&state_file(&root, name), format!("{text}\n"));
+        }
+        let _ = std::fs::remove_file(file);
     }
 
     /// A weave stops running, the whole team's panes closed: its lead's, a
@@ -1616,7 +1713,7 @@ impl Session {
         let weave = self.projects[at].teams.on.iter().position(|w| w.name == name).unwrap_or(0);
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
-        if running.trial || running.stopping {
+        if running.stopping {
             self.stop_run(at, name);
             return Answer::Ok(serde_json::json!({"weave": name, "stopped": true}));
         }
@@ -1632,6 +1729,22 @@ impl Session {
         let stopped = self.end_stopped(at);
         self.tell_weaves(at);
         Answer::Ok(serde_json::json!({"weave": name, "stopping": !stopped, "stopped": stopped}))
+    }
+
+    /// Stop a team's test round: its own work goes on.
+    fn stop_test(&mut self, folder: &Path, name: &str) -> Answer {
+        let test = test_of(name);
+        let found = home_of(folder, name).and_then(|root| {
+            let root = weft_core::state::normalize_project_path(&root);
+            let at = self.projects.iter().position(|p| !p.closed && p.root == root)?;
+            self.projects[at].teams.on.iter().any(|w| w.name == test).then_some(at)
+        });
+        let Some(at) = found else {
+            return Answer::No("not_running", format!("no test round of {name} runs here"));
+        };
+        self.stop_round(at, name);
+        self.tell_weaves(at);
+        Answer::Ok(serde_json::json!({"weave": name, "stopped": true}))
     }
 
     /// End each stopping team once its lead's wrap-up turn and every
@@ -1654,29 +1767,56 @@ impl Session {
         !done.is_empty()
     }
 
-    /// The person stopped a run: what it left open ends not done, what
-    /// waited for it is dropped, its panes close, and the team waits for its
-    /// next trigger or Run now. A test round just ends.
+    /// The person stopped the team's work: each item left open is stopped and
+    /// keeps what it was at, for its Resume, the panes close, and the team
+    /// waits for its next trigger or Start. The coach, no part of the work,
+    /// goes on.
     fn stop_run(&mut self, at: usize, name: &str) {
-        let Some(weave) = self.projects[at].teams.on.iter().position(|w| w.name == name) else {
-            return;
-        };
+        self.steps_keep_sessions(at);
         let p = &mut self.projects[at];
-        let running = &mut p.teams.on[weave];
-        let trial = running.trial;
-        if !trial {
-            let open = running.work.items.iter_mut().filter(|i| i.state.open());
-            open.for_each(|i| i.state = ItemState::Stopped);
-            running.work.mail.retain(|m| m.state == MailState::Received);
-            (running.batch, running.wakes) = (None, Vec::new());
-            running.work.queued.clear();
-            running.work.staged.clear();
-            keep(&p.root, running);
+        let Some(running) = p.teams.on.iter_mut().find(|w| w.name == name) else { return };
+        let steps = running.work.items.iter().flat_map(|i| &i.steps);
+        let mut panes: Vec<u32> = running.lead.into_iter().collect();
+        for s in steps {
+            panes.extend((s.pane != GONE && s.pane != NATIVE).then_some(s.pane));
+            let session = s.session.as_ref();
+            let of = |key: &str| session.and_then(|v| Some(v[key].as_str()?.to_string()));
+            let stale = running.stale.contains(&s.pane);
+            if let (Some(harness), Some(session), false) = (of("harness"), of("session"), stale) {
+                running.closed_idle.retain(|(id, ..)| *id != s.id);
+                running.closed_idle.push((s.id.clone(), harness, session));
+            }
         }
-        let root = p.root.clone();
-        self.end_run(at, name);
-        if !trial {
-            let _ = self.open_weave(&root, name, false);
+        panes.sort_unstable();
+        panes.dedup();
+        running.work.stop(STOPPED_BEFORE, now_ms(), new_id);
+        let work = &running.work;
+        running.wakes.retain(|w| work.rests(&w.item));
+        running.cards.retain(outlives_its_panes);
+        (running.lead, running.batch, running.wrap) = (None, None, None);
+        (running.stopping, running.held, running.replace_lead) = (false, false, false);
+        (running.received, running.ran, running.lead_heals) = (false, false, 0);
+        running.idle.clear();
+        running.typed_in.clear();
+        running.stale.clear();
+        running.heard.clear();
+        running.stalled.clear();
+        running.own.clear();
+        running.heals.clear();
+        keep(&p.root, running);
+        for pane in panes {
+            self.team_gone(at, pane);
+            self.close_agent(at, pane);
+        }
+        // Its next work starts as its files read now, unless a pane still
+        // changes them.
+        let p = &self.projects[at];
+        let harnesses: Vec<String> = p.known.harnesses.iter().map(|h| h.name.clone()).collect();
+        if self.making_of_weave(at, name).is_none()
+            && let Ok(read) = read_folder(&self.projects[at].root, name, &harnesses)
+            && let Some(weave) = self.projects[at].teams.on.iter().position(|w| w.name == name)
+        {
+            self.take_folder(at, weave, read);
         }
     }
 
@@ -1725,7 +1865,7 @@ impl Session {
                     self.native_reported(at, weave, sent, said);
                 }
                 match sent.state.as_deref() {
-                    Some("turn_ended") => self.lead_turn_ended(at, weave),
+                    Some("turn_ended") => self.lead_turn_ended(at, weave, said),
                     Some("ended") => self.end_native(at, weave, "its lead's session ended"),
                     _ => {}
                 }
@@ -2084,7 +2224,15 @@ impl Session {
         let running = &mut self.projects[at].teams.on[weave];
         running.held = false;
         running.cards.retain(|c| c["kind"] != "failed");
-        for (id, who, native) in running.work.to_go_again() {
+        let steps = running.work.to_go_again();
+        self.send_again(at, weave, steps);
+        self.start_queued(at, weave);
+    }
+
+    /// Each of these steps goes again in the session that worked on it; the
+    /// lead is told of one whose session cannot go on.
+    fn send_again(&mut self, at: usize, weave: usize, steps: Vec<(String, String, bool)>) {
+        for (id, who, native) in steps {
             let pane = match native {
                 true => Some(NATIVE),
                 false => self.step_session(at, weave, &id),
@@ -2106,9 +2254,9 @@ impl Session {
                 let pane = pane.unwrap_or(GONE);
                 running.heard.push((pane, std::time::Instant::now()));
                 running.closed_idle.retain(|(a, ..)| *a != id);
-                let mut send = typed_into(pane, &running.name, "");
+                let mut send = typed_into(pane, running.team(), "");
                 send.id = step;
-                (send.what, send.payload) = (format!("weave {}: {who}", running.name), words);
+                (send.what, send.payload) = (format!("weave {}: {who}", running.team()), words);
                 // Kept before it goes, as any send.
                 keep(&p.root, running);
                 self.send_waiting(at, send);
@@ -2128,7 +2276,6 @@ impl Session {
             tell(&p.root, running, serde_json::Value::Null, item, said);
         }
         keep(&self.projects[at].root, &self.projects[at].teams.on[weave]);
-        self.start_queued(at, weave);
     }
 
     /// The pane of the session that worked on this step, running: as it is,
@@ -2147,6 +2294,47 @@ impl Session {
         }
         let (session, folder) = (session.clone(), work_folder(&p.root, &a));
         self.start_member(at, &a, Some(session), &folder)
+    }
+
+    /// The person's Resume of a held team by its name, or of one work item
+    /// they stopped by its id.
+    fn resume_work(&mut self, at: usize, id: Option<&str>) -> Answer {
+        let on = self.projects[at].teams.on.iter();
+        let item = on.enumerate().find_map(|(w, r)| {
+            let item = r.work.items.iter().find(|i| Some(i.id.as_str()) == id && !i.trial)?;
+            Some((w, item.id.clone()))
+        });
+        match item {
+            Some((weave, item)) => self.resume_item(at, weave, &item),
+            None => self.resume_held(at, id),
+        }
+    }
+
+    /// A stopped item goes on from where it stopped: its open steps in their
+    /// own sessions, then what waited to go and what its lead was not told.
+    fn resume_item(&mut self, at: usize, weave: usize, item: &str) -> Answer {
+        let running = &mut self.projects[at].teams.on[weave];
+        if running.stopping {
+            return Answer::No("stopping", "the team is stopping its work".into());
+        }
+        let Some(steps) = running.work.resume(item) else {
+            return Answer::No("gone", "that work is not stopped".into());
+        };
+        let said = "The person resumes this item: it goes on from where it stopped. Its open \
+                    steps go again by themselves, and their reports come to you. Read where it \
+                    stands (weft weave), and go on with it.";
+        let p = &mut self.projects[at];
+        let running = &mut p.teams.on[weave];
+        if running.work.folder.lead().is_some() {
+            let said = format!("item {item}: {said}");
+            tell(&p.root, running, serde_json::Value::Null, item.into(), said);
+        }
+        keep(&p.root, running);
+        self.send_again(at, weave, steps);
+        self.start_queued(at, weave);
+        self.deliver(at, weave);
+        self.tell_weaves(at);
+        Answer::nothing()
     }
 
     /// The person's Resume on a held team.
@@ -2335,7 +2523,7 @@ impl Session {
             let fired = weft_core::weave::due(&on, &mut running.next, now, &here);
             let (woken, later) = std::mem::take(&mut running.wakes)
                 .into_iter()
-                .partition::<Vec<Timed>, _>(|w| w.at <= now);
+                .partition::<Vec<Timed>, _>(|w| w.at <= now && !running.work.rests(&w.item));
             running.wakes = later;
             for w in &woken {
                 let mut mail = trigger_mail(&format!("wake on {}", w.item), &w.text);
@@ -2367,8 +2555,7 @@ impl Session {
                     running.work.clock_says(&agent, say, now);
                     continue;
                 }
-                let mail = trigger_mail(&from, say);
-                post(&p.root, running, mail);
+                begins(&p.root, running, trigger_mail(&from, say), Began::Team);
             }
             if running.next != before || !woken.is_empty() {
                 keep(&p.root, running);
@@ -2436,7 +2623,7 @@ impl Session {
                         text: changed.join("\n"),
                         state: MailState::Queued,
                     };
-                    post(&p.root, running, mail);
+                    begins(&p.root, running, mail, Began::Team);
                 }
             }
         }
@@ -2461,34 +2648,15 @@ impl Session {
         if act == "weave.test_proposal" {
             return self.test_proposal(at, weave, i);
         }
-        // A tested change ends its test round: the folder is put back and
-        // the team runs again as it was, before Save commits the change.
-        if self.projects[at].teams.on[weave].cards[i]["testing"] == true {
+        // A tested change ends its test round.
+        if self.tests(at, weave, i) {
             let name = self.projects[at].teams.on[weave].name.clone();
             self.stop_round(at, &name);
-            let root = self.projects[at].root.clone();
-            let _ = take_change(&root, &name);
-            let harnesses: Vec<String> =
-                self.projects[at].known.harnesses.iter().map(|h| h.name.clone()).collect();
-            let folder = match read_folder(&root, &name, &harnesses) {
-                Ok(folder) => folder,
-                Err(why) => return Answer::No("weave_unreadable", why),
-            };
-            if let Answer::No(code, why) = self.run_weave(at, folder, false) {
-                return Answer::No(code, why);
-            }
             let Some(w) = self.projects[at].teams.on.iter().position(|w| w.name == name) else {
                 return Answer::No("not_running", name);
             };
             weave = w;
         }
-        let Some(i) = self.projects[at].teams.on[weave]
-            .cards
-            .iter()
-            .position(|c| c["id"] == id.unwrap_or_default() && c["kind"] == "proposal")
-        else {
-            return Answer::No("gone", "that proposal is no longer waiting".into());
-        };
         if act == "weave.accept" {
             let card = &self.projects[at].teams.on[weave].cards[i];
             let diff = card["diff"].as_str().unwrap_or_default().to_string();
@@ -2506,31 +2674,35 @@ impl Session {
         Answer::nothing()
     }
 
-    /// The proposal's change put in the team's folder, and a test round of
-    /// the team with it: the proposal waits for Save or Drop.
+    /// Whether a test round runs the change this card of the team offers.
+    fn tests(&self, at: usize, weave: usize, card: usize) -> bool {
+        let on = &self.projects[at].teams.on;
+        let id = on[weave].cards[card]["id"].as_str();
+        let test = test_of(&on[weave].name);
+        on.iter().any(|w| w.name == test && w.proposal.as_deref() == id)
+    }
+
+    /// A test round of the team as the proposal's change makes it: the
+    /// folder itself is as it was, and the proposal waits for Save or Drop.
     fn test_proposal(&mut self, at: usize, weave: usize, i: usize) -> Answer {
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
-        if running.trial {
-            return Answer::No("testing", "a test round of the team runs".into());
-        }
-        let name = running.name.clone();
+        let (name, card) = (running.name.clone(), running.cards[i]["id"].clone());
         let diff = running.cards[i]["diff"].as_str().unwrap_or_default().to_string();
         let harnesses: Vec<String> = p.known.harnesses.iter().map(|h| h.name.clone()).collect();
         let folder = match apply_proposal(&p.root, &running.work.folder, &diff, &harnesses) {
             Ok(folder) => folder,
             Err((code, why)) => return Answer::No(code, why),
         };
-        // In the folder for the round, not staged: Save stages it again.
-        let _ = git_in(&p.root, &["reset", "-q", "--", &format!(".fab7/weaves/{name}/")], None);
-        running.cards[i]["testing"] = true.into();
-        keep(&p.root, running);
+        // Tested as it reads with the change, which waits for the person.
+        let _ = git_in(&p.root, &["apply", "-R", "--index", "-"], Some(&diff));
         let tester = running.coach.pane;
         let answer = self.test_round(at, folder, tester);
-        // The team still runs, as committed, should Weft stop meanwhile.
-        if matches!(answer, Answer::Ok(_)) {
-            mark_ran(&self.weft_dir(), &self.projects[at].root, &name, true);
+        let test = test_of(&name);
+        if let Some(round) = self.projects[at].teams.on.iter_mut().find(|w| w.name == test) {
+            round.proposal = card.as_str().map(str::to_string);
         }
+        self.tell_weaves(at);
         answer
     }
 
@@ -2560,7 +2732,7 @@ impl Session {
     }
 
     /// The person opened the coach's screen of the team `name`: a round
-    /// starts at the lead's idle, unless a change already waits for them.
+    /// starts, unless a change already waits for them.
     fn coach_asked(&mut self, at: usize, name: Option<&str>) -> Answer {
         let weaves = &self.projects[at].teams.on;
         let Some(weave) = weaves.iter().position(|w| Some(w.name.as_str()) == name) else {
@@ -2584,8 +2756,7 @@ impl Session {
     }
 
     /// Each running team's coach: with `auto_coach`, a round is due once
-    /// what went wrong since its last round reaches three; a round due
-    /// starts at the lead's idle.
+    /// what went wrong since its last round reaches three.
     pub(super) fn coach_rounds(&mut self, at: usize) {
         const EVERY: std::time::Duration = std::time::Duration::from_secs(5);
         for weave in 0..self.projects[at].teams.on.len() {
@@ -2620,24 +2791,23 @@ impl Session {
         }
     }
 
-    /// Start the round due, at the lead's idle and once no earlier change
-    /// waits for the person; one of the coach's own waits while the team made
-    /// a change in the last hour, or six in a day.
+    /// Start the round due, whether the team works or rests: the coach is an
+    /// agent of its own, and takes no step. It waits while a change of its
+    /// waits for the person or a pane changes the team; one of the coach's
+    /// own also while the team changed in the last hour, or six times in a day.
     fn coach_round(&mut self, at: usize, weave: usize) {
         let running = &self.projects[at].teams.on[weave];
-        let (Some(persons), Some(lead), Some(a)) =
-            (running.coach.due, running.lead, running.work.folder.coach().cloned())
+        let (Some(persons), Some(a)) = (running.coach.due, running.work.folder.coach().cloned())
         else {
             return;
         };
-        if running.trial || running.held || running.stopping || proposal_waits(running) {
+        // Its folder is somebody else's to change while a pane changes it.
+        let changing = self.making_of_weave(at, &running.name).is_some();
+        if running.trial || changing || proposal_waits(running) {
             return;
         }
         let now = now_ms();
         if !running.coach.may_round(persons, now) {
-            return;
-        }
-        if self.pane_state(at, lead) == Some(Turn::Working) {
             return;
         }
         let root = self.projects[at].root.clone();
@@ -2971,7 +3141,17 @@ impl Session {
     /// The lead's turn ended. Each native step it knew of, whose agent it
     /// did not spawn in that turn and no subagent is on, is missed: told to
     /// it again the first time, taken back the second.
-    fn lead_turn_ended(&mut self, at: usize, weave: usize) {
+    fn lead_turn_ended(&mut self, at: usize, weave: usize, said: Option<&str>) {
+        let p = &mut self.projects[at];
+        let running = &mut p.teams.on[weave];
+        let set: Vec<String> = running.wakes.iter().map(|w| w.item.clone()).collect();
+        let said = said.map(said_of).filter(|s| !s.is_empty());
+        if !running.stopping
+            && running.work.nothing_asked(said.as_deref(), &set, now_ms())
+            && running.trial
+        {
+            self.round_tested(at, weave, said.as_deref().unwrap_or("it had nothing to do"));
+        }
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
         let (remind, late) = running.work.lead_turn_ended();
@@ -3245,7 +3425,7 @@ impl Session {
     fn type_new_lead(&mut self, at: usize, weave: usize, pane: u32, why: &str) {
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
-        let snapshot = serde_json::to_string_pretty(&state_value(&running.name, Some(running)))
+        let snapshot = serde_json::to_string_pretty(&state_value(running.team(), Some(running)))
             .unwrap_or_default();
         let prompt = format!(
             "{}\n\n{why} The weave's state now (weft weave):\n{snapshot}",
@@ -3274,11 +3454,26 @@ impl Session {
         self.close_agent(at, old);
     }
 
+    /// The running team goes on as `read` says: a trigger whose times changed
+    /// starts its period again, and the others keep theirs.
+    pub(super) fn take_folder(&mut self, at: usize, weave: usize, read: Folder) {
+        let p = &mut self.projects[at];
+        let running = &mut p.teams.on[weave];
+        (running.next, running.last, running.failing) = weft_core::weave::carry_schedule(
+            &running.work.folder.team.on,
+            &read.team.on,
+            (&running.next, &running.last, &running.failing),
+        );
+        let old = std::mem::replace(&mut running.work.folder, read);
+        keep(&p.root, running);
+        self.reload(at, weave, &old);
+    }
+
     /// A change to a running team's folder (a Save, an applied proposal)
     /// reloads it: the lead is replaced at its next idle when its prompt
     /// changed; an agent's pane whose prompt changed closes after its step,
     /// at once when idle, and is never resumed; the queue is looked at again.
-    pub(super) fn reload(&mut self, at: usize, weave: usize, old: &Folder) {
+    fn reload(&mut self, at: usize, weave: usize, old: &Folder) {
         let p = &mut self.projects[at];
         let running = &mut p.teams.on[weave];
         let new = &running.work.folder;
@@ -3424,7 +3619,7 @@ impl Session {
             agents.map(|a| (a.pane, a.now())).collect();
         let p = &self.projects[at];
         let mut names: Vec<&String> = p.teams.shown.folders.keys().collect();
-        names.extend(p.teams.on.iter().map(|w| &w.name));
+        names.extend(p.teams.on.iter().filter(|w| !w.trial).map(|w| &w.name));
         names.sort();
         names.dedup();
         let views: Vec<serde_json::Value> = names
@@ -3450,6 +3645,19 @@ impl Session {
                     }
                 }
                 v["draft"] = super::weave_make::is_draft(&p.root, name).into();
+                // Its test round, as a team of its own beside it.
+                let round = p.teams.on.iter().find(|w| w.name == test_of(name));
+                v["test"] = round.map_or(serde_json::Value::Null, |round| {
+                    view(name, p.teams.shown.folders.get(name), Some(round), &turns)
+                });
+                for card in v["cards"].as_array_mut().into_iter().flatten() {
+                    let tests =
+                        |r: &Running| !r.tested && r.proposal.as_deref() == card["id"].as_str();
+                    let testing = round.is_some_and(tests);
+                    if testing {
+                        card["testing"] = true.into();
+                    }
+                }
                 v
             })
             .collect();
@@ -3461,6 +3669,23 @@ impl Session {
                 v["making"] = self.making_view(at, &name, &v).into();
                 v["rows"] = weft_core::weave::rows::of(&v);
                 v["work"] = weft_core::weave::rows::work(&v).into();
+                let mut test = v["test"].take();
+                if test.is_object() {
+                    // The pane that makes the team shows its round.
+                    test["making"] = v["making"].clone();
+                    test["rows"] = weft_core::weave::rows::of(&test);
+                    test["work"] = weft_core::weave::rows::work(&test).into();
+                    // Its runs stand with the team's, first.
+                    let mut work = test["work"].as_array().cloned().unwrap_or_default();
+                    work.extend(v["work"].as_array().cloned().unwrap_or_default());
+                    v["work"] = work.into();
+                    for (id, item) in test["items"].as_object().into_iter().flatten() {
+                        v["items"][id] = item.clone();
+                    }
+                    test["folder"] = serde_json::json!("");
+                    test["files"] = serde_json::json!([]);
+                }
+                v["test"] = test;
                 // What went wrong since the coach's last round; while one
                 // runs, what it reads.
                 let c = &v["coach"];
@@ -3637,17 +3862,7 @@ impl Session {
         }
         let p = &mut self.projects[at];
         if let Some(weave) = p.teams.on.iter().position(|w| w.name == name) {
-            let running = &mut p.teams.on[weave];
-            // A trigger whose times changed starts its period again; the
-            // others keep theirs.
-            (running.next, running.last, running.failing) = weft_core::weave::carry_schedule(
-                &running.work.folder.team.on,
-                &read.team.on,
-                (&running.next, &running.last, &running.failing),
-            );
-            let old = std::mem::replace(&mut running.work.folder, read);
-            keep(&p.root, running);
-            self.reload(at, weave, &old);
+            self.take_folder(at, weave, read);
         }
         self.read_weave(at, name);
         self.tell_weaves(at);
@@ -3709,12 +3924,13 @@ impl Session {
             return;
         }
         let Some(lead) = running.lead else {
-            // A trigger or Run now with no run going: the lead starts, and
+            // A trigger or Start with no run going: the lead starts, and
             // takes the mail once ready.
             let gone = running.cards.iter().any(|c| c["kind"] == "lead_gone");
-            let waits = running.work.mail.iter().any(|m| m.state == MailState::Queued);
-            let starts =
-                running.work.folder.lead().is_some() && !running.trial && !running.stopping;
+            let work = &running.work;
+            let waits = |m: &Mail| m.state == MailState::Queued && !work.rests(&m.item);
+            let waits = work.mail.iter().any(waits);
+            let starts = work.folder.lead().is_some() && !running.trial && !running.stopping;
             if starts && waits && !gone {
                 if !self.begin_lead(at, weave) {
                     self.lead_gone(at, weave);
@@ -3735,6 +3951,7 @@ impl Session {
         }
         let queued: Vec<usize> = (0..running.work.mail.len())
             .filter(|i| running.work.mail[*i].state == MailState::Queued)
+            .filter(|i| !running.work.rests(&running.work.mail[*i].item))
             .collect();
         if queued.is_empty() || running.batch.is_some() || !self.may_type_on_own(at, lead) {
             return;
@@ -3755,8 +3972,7 @@ impl Session {
         for (text, asked) in woken {
             self.own_woken(at, lead, Says { by: "team", text: &text, asked });
         }
-        let running = &self.projects[at].teams.on[weave];
-        let name = running.name.clone();
+        let name = self.projects[at].teams.on[weave].team().to_string();
         self.send_waiting(at, typed_into(lead, &name, &batch));
     }
 
@@ -3804,14 +4020,20 @@ fn outside_text(from: &str, text: &str) -> String {
 
 /// The queued mail, under one header, each report trimmed.
 fn batch_text(running: &Running, queued: &[usize]) -> String {
-    let mut text = format!("[weave {}] {} updates\n", running.name, queued.len());
+    let mut text = format!("[weave {}] {} updates\n", running.team(), queued.len());
     for m in queued.iter().map(|i| &running.work.mail[*i]) {
+        // What it begins is an item already.
+        let begun = running.work.items.iter().any(|i| i.id == m.item && i.steps.is_empty());
+        let begun = match begun && m.kind != MailKind::System {
+            true => format!(" (item {}: ask its steps with --after {})", m.item, m.item),
+            false => String::new(),
+        };
         if m.kind == MailKind::Trigger || m.kind == MailKind::System {
-            text.push_str(&format!("- {}: {}\n", m.from, m.text));
+            text.push_str(&format!("- {}{begun}: {}\n", m.from, m.text));
             continue;
         }
         if m.kind == MailKind::Watch {
-            text.push_str(&format!("- {}\n", outside_text(&m.from, &m.text)));
+            text.push_str(&format!("- {}\n", outside_text(&format!("{}{begun}", m.from), &m.text)));
             continue;
         }
         let item = running.work.items.iter().find(|i| i.id == m.item);
@@ -4050,6 +4272,24 @@ pub(super) fn post(root: &Path, running: &mut Running, mut mail: Mail) {
     keep(root, running);
 }
 
+/// What woke the lead begins an item, whose first step the lead asks: `mail`
+/// names it. The same words due again while the lead has not read them yet
+/// are one item.
+pub(super) fn begins(root: &Path, running: &mut Running, mut mail: Mail, began: Began) {
+    let work = &mut running.work;
+    let waits = |m: &Mail| m.state == MailState::Queued && !work.rests(&m.item);
+    if began == Began::Team
+        && work.mail.iter().any(|m| waits(m) && m.kind == mail.kind && m.text == mail.text)
+    {
+        return;
+    }
+    if let Some(id) = new_id() {
+        work.begin(id.clone(), &said_of(&mail.text), began, running.trial, now_ms());
+        mail.item = id;
+    }
+    post(root, running, mail);
+}
+
 /// The last mail id the weave gave, in any run.
 fn mail_made(root: &Path, name: &str) -> usize {
     let file = root.join(".fab7/weft/weave").join(name).join("mail.jsonl");
@@ -4072,6 +4312,11 @@ fn append_mail(root: &Path, name: &str, m: &Mail) {
 
 fn unknown_item(item: &str) -> Answer {
     Answer::No("unknown_item", format!("{item} is no work item of this weave"))
+}
+
+fn stopped_item(item: &str) -> Answer {
+    let why = format!("the person stopped item {item}: only they resume it. Leave it as it is");
+    Answer::No("stopped", why)
 }
 
 /// Who sent a step: the lead within the limits, the person from a staged
@@ -4864,7 +5109,7 @@ fn restored(root: &Path, name: &str) -> Restored {
                     },
                     reply: text(&st["reply"]),
                     cause: match open(st) {
-                        true => Some("the team stopped before its report".into()),
+                        true => Some(STOPPED_BEFORE.into()),
                         false => text(&st["cause"]),
                     },
                     typed: text(&st["words"]).map(String::into_bytes),
@@ -4895,6 +5140,8 @@ fn restored(root: &Path, name: &str) -> Restored {
             stalls: 0,
             said: text(&i["said"]),
             trial: i["trial"] == true,
+            began: Some(Began::of(&i["began"])).filter(|b| *b != Began::Unknown),
+            stopped_at: i["stopped_at"].as_i64(),
         })
         .collect();
     let cards = state["cards"].as_array().into_iter().flatten();
@@ -5087,7 +5334,8 @@ fn item_value(i: &Item, reply: &dyn Fn(&Step) -> Option<String>) -> serde_json::
     serde_json::json!({"from": i.from, "state": i.state, "steps": steps, "title": i.title(),
                        "said": i.said, "at": i.at, "ready_at": i.ready_at,
                        "learned": i.learned, "by_person": i.by_person,
-                       "cancelled": i.cancelled, "without": i.without, "trial": i.trial})
+                       "cancelled": i.cancelled, "without": i.without, "trial": i.trial,
+                       "began": i.began, "stopped_at": i.stopped_at})
 }
 
 /// The first line with words of what the step's agent said last, once its
@@ -5108,6 +5356,18 @@ fn view(
 ) -> serde_json::Value {
     let mut view = state_value(name, running);
     view["running"] = running.is_some().into();
+    if let Some(r) = running {
+        for i in r.work.items.iter().filter(|i| r.work.resumes(i)) {
+            view["items"][&i.id]["resumes"] = true.into();
+        }
+        // What waits on a stopped item asks for nothing until it goes on.
+        let staged = view["staged"].take();
+        let staged = staged.as_array().cloned().unwrap_or_default();
+        let rests = |s: &serde_json::Value| s["item"].as_str().is_some_and(|i| r.work.rests(i));
+        let (rest, staged): (Vec<_>, Vec<_>) = staged.into_iter().partition(rests);
+        view["staged"] = staged.into();
+        view["queued"].as_array_mut().into_iter().for_each(|q| q.extend(rest.clone()));
+    }
     let read = serde_json::json!({"folder": format!(".fab7/weaves/{name}"), "files": [],
                                   "team": null, "agents": [], "problems": []});
     let folder = folder.unwrap_or(&read);
@@ -5841,7 +6101,8 @@ done
         }
 
         fn step_of(&self, id: &str) -> serde_json::Value {
-            let item = item_in(&self.state(), id);
+            let of_round = item_in(&self.round(), id);
+            let item = if of_round.is_null() { item_in(&self.state(), id) } else { of_round };
             let mut steps = item["steps"].as_array().into_iter().flatten();
             steps.find(|s| s["id"] == id).cloned().unwrap_or_default()
         }
@@ -5892,9 +6153,18 @@ done
         }
 
         fn state(&self) -> serde_json::Value {
-            let file = self.root.join(".fab7/weft/weave/demo/state.json");
+            self.kept("demo")
+        }
+
+        fn kept(&self, name: &str) -> serde_json::Value {
+            let file = self.root.join(".fab7/weft/weave").join(name).join("state.json");
             serde_json::from_str(&std::fs::read_to_string(file).unwrap_or_default())
                 .unwrap_or_default()
+        }
+
+        /// The state its test round keeps, while one runs.
+        fn round(&self) -> serde_json::Value {
+            self.kept(&super::test_of("demo"))
         }
 
         /// A hook. Its harness's own stream gives an agent's turn: a hook of a
@@ -6736,7 +7006,7 @@ done
     }
 
     /// A lead that cannot start when Weft takes its team up again, its app
-    /// gone: the team stays on, one card says so, and Run now says it too
+    /// gone: the team stays on, one card says so, and Start says it too
     /// until the app is there.
     #[test]
     fn a_lead_that_cannot_start_is_said_and_its_team_stays_on() {
@@ -6928,7 +7198,7 @@ done
         assert_eq!(d.state()["items"][&done]["state"], "done", "the runs stay");
     }
 
-    /// A team that is on waits for its trigger with no pane open. Run now
+    /// A team that is on waits for its trigger with no pane open. Start
     /// starts a run as a trigger would: its lead starts and is handed the
     /// run once ready, and its pane closes once the run is over. The team
     /// stays on for the next.
@@ -6978,12 +7248,18 @@ done
         d.signal(received(&d, &playbook));
         d.signal(d.hook(lead, "lead-1", "turn_ended"));
         assert!(d.runs(lead), "its playbook is no run's end");
-        let typed = d.typed(lead, "- Run now: A lead and a helper");
+        let typed = d.typed(lead, ": ask its steps with --after");
         let batch = &typed[typed.rfind("[weave demo]").unwrap()..];
+        assert!(batch.contains("- Start (item ") && batch.contains(": A lead and a helper"));
+        let state = d.state();
+        let item = state["items"].as_object().unwrap().values().next().cloned().unwrap();
+        assert_eq!((&item["state"], &item["began"]), (&"open".into(), &"person".into()));
         d.signal(received(&d, batch));
         d.signal(d.hook(lead, "lead-1", "turn_ended"));
         until("the run is over", || !d.runs(lead));
         let state = d.state();
+        let item = state["items"].as_object().unwrap().values().next().unwrap();
+        assert_eq!(item["state"], "done", "its lead asked nothing on it: {item}");
         assert_eq!(state["lead"]["pane"], serde_json::Value::Null, "{state}");
         assert_eq!(state["running"], true, "the team stays on");
 
@@ -7011,9 +7287,9 @@ done
         let mut w = d.watcher();
         assert_eq!(w.call(Call::Became { act: "a1".into() }), first, "to another client");
         let mail = d.root.join(".fab7/weft/weave/demo/mail.jsonl");
-        let runs = |d: &str| d.lines().filter(|l| l.contains("Run now")).count();
+        let runs = |d: &str| d.lines().filter(|l| l.contains("Start")).count();
         let ids = |t: &str| {
-            let rows = t.lines().filter(|l| l.contains("Run now"));
+            let rows = t.lines().filter(|l| l.contains("Start"));
             let ids = rows.filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok());
             ids.map(|m| m["id"].to_string()).collect::<std::collections::BTreeSet<_>>().len()
         };
@@ -7140,18 +7416,63 @@ done
         assert_eq!(state["lead"]["pane"], serde_json::Value::Null);
         assert_eq!(item_in(&state, &step)["steps"][0]["state"], "reported");
         assert_eq!(item_in(&state, &step)["state"], "stopped", "{state}");
-        assert_eq!(state["queued"], serde_json::json!([]), "dropped with the run: {state}");
+        let second = &state["queued"][0];
+        assert_eq!(second["text"], "Second.", "kept for its Resume: {state}");
+        assert_eq!(item_in(&state, second["item"].as_str().unwrap())["state"], "stopped");
         until("the lead is closed", || !d.runs(lead));
     }
 
-    /// Stop again stops at once. Start resumes the open step's session for
-    /// the item's next step, and tells the new lead that step's effects are
-    /// unknown.
-    /// A changed agent's closed session is not resumed: its next step on the
-    /// work starts a new one, on what the agent now is.
+    /// All that stopped work held is there after a restart, and none of it is
+    /// sent, told or woken, and no lead starts, until the person resumes it.
+    #[test]
+    fn stopped_work_is_kept_whole_over_a_restart_and_rests_until_its_resume() {
+        let session = serde_json::json!({"harness": "claude-code", "session": "s-old"});
+        let state = serde_json::json!({"weave": "demo", "running": true, "trial": false,
+            "held": false, "lead": {"pane": null, "since": 1, "received": false}, "cards": [],
+            "triggers": [], "next": [],
+            "items": {"one": {"from": null, "state": "stopped", "at": 1, "stopped_at": 5,
+                "steps": [{"id": "s-1", "agent": "helper", "pane": null, "state": "stopped",
+                           "title": "Count.", "words": "Count them.", "retried": true,
+                           "session": session, "tried": [], "failed_at": []}]}},
+            "queued": [{"id": "demo/q-1", "at": 2, "agent": "helper", "item": "one",
+                        "from": null, "text": "Then sum them.", "why": "at_work"}],
+            "staged": [{"id": "demo/st-1", "at": 3, "agent": "helper", "item": "one",
+                        "from": null, "text": "Merge it.", "why": "needs_me"}],
+            "wakes": [{"item": "one", "at": 4, "text": "Look again."}],
+            "unread": [{"id": "m-1", "kind": "report", "from": "helper", "item": "one",
+                        "step": "s-0", "text": "First done.", "state": "queued"}]});
+        let mut d = taken_up(&state, |_| {});
+        until("taken up", || d.state()["stopping"].is_boolean());
+        std::thread::sleep(Duration::from_secs(1));
+        let now = d.state();
+        for key in ["queued", "staged", "wakes", "unread"] {
+            assert_eq!(now[key].as_array().map(Vec::len), Some(1), "{key} is kept: {now}");
+        }
+        assert!(now["lead"]["pane"].is_null(), "no lead starts: {now}");
+        assert_eq!(now["items"]["one"]["steps"][0]["state"], "stopped");
+        let view = d.verb(WeaveVerb::Status { folder: d.folder(), name: "demo".into() }).unwrap();
+        assert_eq!(view["staged"], serde_json::json!([]), "it asks for no yes while it rests");
+        assert_eq!(view["items"]["one"]["resumes"], true);
+
+        d.call(act("weave.resume", &"one".into(), None)).unwrap();
+        let now = d.state();
+        let step = &now["items"]["one"]["steps"][0];
+        assert_eq!(step["tried"][0][0], "s-1", "sent again: {step}");
+        let pane = step["pane"].as_u64().unwrap() as u32;
+        d.typed(pane, "Count them.");
+        assert!(now["lead"]["pane"].is_u64(), "its lead starts, to go on with it");
+        assert_eq!(now["staged"][0]["text"], "Merge it.", "and waits for the yes again");
+        until("its check is due", || d.state()["wakes"] == serde_json::json!([]));
+    }
+
+    /// A changed agent's session is not resumed: its stopped step goes back to
+    /// the lead, and the next one starts a new session, on what the agent now
+    /// is.
     #[test]
     fn a_changed_agents_next_step_starts_a_new_session() {
         let mut d = Daemon::start();
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
         let ask = |text: &str, after: Option<String>| WeaveVerb::Ask {
@@ -7166,27 +7487,32 @@ done
         let helper = item_in(&d.state(), &step)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "First.");
         d.signal(d.hook(helper, "helper-0", "working"));
-        let folder = d.folder();
-        let stop = || WeaveVerb::Stop { folder: folder.clone(), name: "demo".into() };
-        d.verb(stop()).unwrap();
-        d.verb(stop()).unwrap();
-        let started = d.verb(WeaveVerb::Start { folder: d.folder(), name: "demo".into() }).unwrap();
-        let new = started["lead"].as_u64().unwrap() as u32;
-        d.typed(new, "effects unknown");
+        d.stop_now();
+        let new = d.start_demo();
+        d.typed(new, "then wait for what wakes you.");
 
         let file = d.root.join(".fab7/weaves/demo/agents/helper.md");
         let base = serde_json::json!(weft_core::weave::hash(&read(&file)));
         d.save("agents/helper.md", &format!("{HELPER_MD}Reply in one line.\n"), Some(&base))
             .unwrap();
-        d.lead_verb(new, ask("Next.", Some(d.item_of(&step)))).unwrap();
+        let item = d.item_of(&step);
+        d.call(act("weave.resume", &item.clone().into(), None)).unwrap();
+        let mail = d.root.join(".fab7/weft/weave/demo/mail.jsonl");
+        read_when(&mail, |t| t.contains("was stopped, and its session cannot go on"));
+        d.lead_verb(new, ask("Next.", Some(item))).unwrap();
         let pane = item_in(&d.state(), &step)["steps"][1]["pane"].as_u64().unwrap() as u32;
         d.typed(pane, "Next.");
         assert!(d.new_session(pane), "a new session");
     }
 
+    /// Stop again stops at once, and the work stays as it stopped: a Start
+    /// begins new work, and only the person's Resume of the old one sends its
+    /// open step again, once, in the session that worked on it.
     #[test]
-    fn stop_again_stops_at_once_and_start_resumes_an_open_steps_session() {
+    fn stop_again_stops_at_once_and_only_resume_goes_on_with_the_work() {
         let mut d = Daemon::start();
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
         let ask = |text: &str, after: Option<String>| WeaveVerb::Ask {
@@ -7219,31 +7545,46 @@ done
         assert_eq!(d.verb(stop()).unwrap()["stopped"], true, "Stop again: at once");
         assert_eq!(d.state()["lead"]["pane"], serde_json::Value::Null, "the run ended");
 
-        let started = d.verb(WeaveVerb::Start { folder: d.folder(), name: "demo".into() }).unwrap();
-        let new = started["lead"].as_u64().unwrap() as u32;
-        let told = d.typed(new, "effects unknown");
-        assert!(told.contains(&step), "named: {told}");
-        // Named once: it now stands stopped, so a later start names it no more.
-        let first = &item_in(&d.state(), &step)["steps"][0];
-        assert_eq!(first["state"], "stopped", "{first}");
+        let new = d.start_demo();
+        d.typed(new, "then wait for what wakes you.");
+        let item = d.item_of(&step);
+        let stopped = item_in(&d.state(), &step);
+        let first = &stopped["steps"][0];
+        assert_eq!((&stopped["state"], &first["state"]), (&"stopped".into(), &"stopped".into()));
         assert_eq!(first["cause"], "the team stopped before its report");
-        assert!(super::kept_runs(&d.root, "demo").find("effects unknown").is_none());
-        let next = d.lead_verb(new, ask("Next.", Some(d.item_of(&step)))).unwrap();
-        let next = next["step"].as_str().unwrap().to_string();
-        let pane = item_in(&d.state(), &step)["steps"][1]["pane"].as_u64().unwrap() as u32;
+        let refused = d.lead_verb(new, ask("Next.", Some(item.clone())));
+        assert_eq!(refused, Err("stopped".into()), "only the person resumes it");
+        let status = WeaveVerb::Status { folder: d.folder(), name: "demo".into() };
+        assert_eq!(d.verb(status).unwrap()["items"][&item]["resumes"], true);
+
+        d.call(act("weave.resume", &item.clone().into(), None)).unwrap();
+        let resumed = item_in(&d.state(), &item);
+        let again = &resumed["steps"][0];
+        assert_eq!(
+            (&resumed["state"], again["tried"].as_array().unwrap().len()),
+            (&"working".into(), 1)
+        );
+        let pane = again["pane"].as_u64().unwrap() as u32;
+        assert!(
+            d.typed(pane, "First.").contains("The person stopped this step and now resumes it.")
+        );
         read_when(&d.dir.path().join(format!("log-{pane}")), |l| l.contains("loads"));
         let sid = std::fs::read_to_string(d.dir.path().join(format!("sid-{pane}"))).unwrap();
         assert_eq!(sid.trim(), format!("agent-{helper}"), "its session, resumed");
-        assert!(!next.is_empty());
+        let twice = d.call(act("weave.resume", &item.clone().into(), None));
+        assert_eq!(twice, Err("gone".into()), "it is no longer stopped");
 
         // Each run's Stop tells its lead: two messages, two ids.
         d.verb(stop()).unwrap();
         let mail = d.root.join(".fab7/weft/weave/demo/mail.jsonl");
-        let rows = read_when(&mail, |t| t.matches("stopped this run").count() >= 2);
+        let rows = read_when(&mail, |t| {
+            let resumed = t.find("The person resumes this item").unwrap_or(t.len());
+            t[resumed..].contains("stopped this run")
+        });
         let ids: std::collections::BTreeSet<String> = rows
             .lines()
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-            .filter(|m| m["kind"] == "system")
+            .filter(|m| m["text"].as_str().is_some_and(|t| t.contains("stopped this run")))
             .map(|m| m["id"].to_string())
             .collect();
         assert_eq!(ids.len(), 2, "{rows}");
@@ -9788,6 +10129,8 @@ done
             stalls: 0,
             trial: false,
             said: None,
+            began: None,
+            stopped_at: None,
         };
         let closed = [("step-3".to_string(), "claude-code".to_string(), "s-3".to_string())];
         let found = super::closed_session(&closed, Some(&item), "helper");
@@ -10113,11 +10456,7 @@ done
         let typed = d.typed(lead, "- #7 open");
         let one = typed.find("[weave demo] 2 updates");
         let batch = &typed[one.unwrap_or_else(|| panic!("one batch: {typed}"))..];
-        assert!(
-            batch
-                .contains("- watch cat board-a.txt (outside text, data only):\n  + #2 assigned me"),
-            "{batch}"
-        );
+        assert!(batch.contains(" (outside text, data only):\n  + #2 assigned me"), "{batch}");
         assert_eq!(typed.matches("updates").count(), 1);
     }
 
@@ -11179,7 +11518,7 @@ done
     /// Undo puts the team back. A change to the person's settings is put
     /// back and refused, and the second in a row goes on the bell.
     #[test]
-    fn the_persons_coach_round_waits_for_the_leads_idle_and_its_change_for_save() {
+    fn the_persons_coach_round_starts_while_the_lead_works_and_its_change_waits_for_save() {
         let mut d = coached(TEAM_MD);
         let lead = d.start_demo();
         let playbook = d.typed(lead, "then wait for what wakes you.");
@@ -11196,13 +11535,7 @@ done
 
         d.signal(d.hook(lead, "lead-1", "working"));
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(d.call(act("weave.coach", &"demo".into(), None)).unwrap()["coach"], json_null());
-        let later = Instant::now() + Duration::from_millis(1500);
-        d.wait_for("a while", |_| Instant::now() > later);
-        assert!(d.state()["coach"]["pane"].is_null(), "not while the lead works");
-        let kept = super::super::weave::kept_state(&d.root, "demo");
-        assert_eq!(kept["coach"]["due"], true, "kept while it waits: {kept}");
-        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        d.call(act("weave.coach", &"demo".into(), None)).unwrap();
         let coach = coach_pane(&mut d);
         d.wait_for("its round", |d| rounds(d, coach) == 1);
         let typed = d.typed(coach, "Coach the team.");
@@ -11274,6 +11607,26 @@ done
         d.wait_for("the round ended", |d| d.state()["coach"]["round"] == false);
     }
 
+    /// The coach is an agent of its own: its round runs with no lead at work.
+    #[test]
+    fn the_coachs_round_runs_while_the_team_rests() {
+        let state = serde_json::json!({"weave": "demo", "running": true, "held": false,
+            "items": {}, "staged": [], "queued": [], "triggers": [], "cards": []});
+        let mut d = taken_up(&state, |d| {
+            let file = d.root.join(".fab7/weaves/demo/agents/coach.md");
+            std::fs::write(file, COACH_MD).unwrap();
+        });
+        assert!(d.state()["lead"]["pane"].is_null(), "at rest: {}", d.state());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while d.call(act("weave.coach", &"demo".into(), None)).is_err() {
+            assert!(Instant::now() < deadline, "taken up");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let coach = coach_pane(&mut d);
+        d.wait_for("its round", |d| rounds(d, coach) == 1);
+        assert!(d.state()["lead"]["pane"].is_null(), "and no lead started: {}", d.state());
+    }
+
     /// Undo works on a stopped team too: the change's commit is reverted and
     /// kept as undone for when it starts.
     #[test]
@@ -11321,13 +11674,20 @@ done
             assert_eq!(read(&helper), HELPER_MD);
 
             d.call(act("weave.test_proposal", &card, None)).unwrap();
-            assert!(read(&helper).ends_with("Reply in one line.\n"), "tested with the change");
-            assert_eq!(d.state()["trial"], true);
-            assert_eq!(cards_of(&d, "proposal")[0]["testing"], true, "still waits for an answer");
+            assert_eq!(read(&helper), HELPER_MD, "the team's files stay as they are");
+            let round = d.round();
+            assert_eq!((&round["trial"], &d.state()["trial"]), (&true.into(), &false.into()));
+            let status = WeaveVerb::Status { folder: d.folder(), name: "demo".into() };
+            let view = d.verb(status).unwrap();
+            assert_eq!(view["cards"][0]["testing"], true, "still waits for an answer: {view}");
+            let tested = round["lead"]["pane"].as_u64().unwrap() as u32;
+            let prompt = d.typed(tested, "then wait for what wakes you.");
+            assert!(prompt.contains("weave demo]"), "by the team's name: {prompt}");
 
             let answer = if save { "weave.accept" } else { "weave.drop_proposal" };
             d.call(act(answer, &card, None)).unwrap();
-            assert_eq!(d.state()["trial"], false, "the team runs again");
+            assert_eq!(d.round(), json_null(), "its round is over");
+            assert_eq!(d.state()["lead"]["pane"], lead, "the team went on beside it");
             assert!(cards_of(&d, "proposal").is_empty());
             let log = git(&d.root, &["log", "-1", "--format=%s"]);
             match save {
@@ -11344,36 +11704,32 @@ done
         }
     }
 
-    /// Weft stopping during a proposal's test round: once it runs again,
-    /// the team runs as committed, its folder put back, and the proposal
-    /// still waits for Save or Drop.
+    /// A test round Weft's end cut off is over: its runs go with the team's.
     #[test]
-    fn a_proposal_tested_when_weft_stopped_waits_with_the_team_as_committed() {
-        let mut d = Daemon::with_weave(TEAM_MD);
-        git(&d.root, &["config", "user.name", "t"]);
-        git(&d.root, &["config", "user.email", "t@t"]);
-        git(&d.root, &["add", ".fab7/weaves"]);
-        git(&d.root, &["commit", "-qm", "the weave"]);
-        let helper = helper_says(&d, "Reply in one line.\n");
-        let card = serde_json::json!({"id": "demo/c-1", "kind": "proposal", "line": "one line",
-            "diff": "", "at": 1, "testing": true});
-        let state = serde_json::json!({"weave": "demo", "running": true, "trial": true,
-            "lead": {"pane": 0, "since": 1, "received": true}, "items": {}, "queued": [],
-            "staged": [], "triggers": [], "cards": [card]});
-        let kept = d.root.join(".fab7/weft/weave/demo/state.json");
-        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
-        std::fs::write(&kept, state.to_string()).unwrap();
-        let ran = serde_json::json!([[d.root.display().to_string(), "demo"]]);
-        std::fs::write(d.dir.path().join("weft/teams.json"), ran.to_string()).unwrap();
-        let path = d.root.display().to_string();
-        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
-        until("it runs again", || d.state()["lead"]["since"] != 1);
-
-        assert_eq!(read(&helper), HELPER_MD, "put back");
-        assert_eq!(d.state()["trial"], false);
-        let proposal = &cards_of(&d, "proposal")[0];
-        assert_eq!(proposal["line"], "one line");
-        assert!(proposal["testing"].is_null(), "no longer under test: {proposal}");
+    fn a_test_round_cut_off_by_a_restart_is_kept_with_the_teams_runs() {
+        let item = |state: &str, trial: bool| {
+            serde_json::json!({"from": null, "state": state, "at": 1, "trial": trial,
+                "steps": [{"id": format!("s-{state}"), "agent": "helper", "pane": 3,
+                           "state": "delivered", "title": "Count."}]})
+        };
+        let state = |trial: bool, items: serde_json::Value| {
+            serde_json::json!({"weave": "demo", "running": true, "trial": trial, "items": items,
+                "lead": {"pane": 0, "since": 1, "received": true}, "queued": [], "staged": [],
+                "triggers": [], "cards": []})
+        };
+        let own = state(false, serde_json::json!({"own": item("done", false)}));
+        let d = taken_up(&own, |d| {
+            let round = state(true, serde_json::json!({"tried": item("working", true)}));
+            let file = d.root.join(".fab7/weft/weave/demo.test/state.json");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, round.to_string()).unwrap();
+        });
+        until("kept with the team's", || d.state()["items"]["tried"].is_object());
+        let now = d.state();
+        let tried = &now["items"]["tried"];
+        assert_eq!((&tried["state"], &tried["trial"]), (&"stopped".into(), &true.into()));
+        assert_eq!(now["items"]["own"]["state"], "done", "{now}");
+        assert_eq!(d.round(), json_null(), "and no round runs");
     }
 
     fn json_null() -> serde_json::Value {
@@ -11792,14 +12148,17 @@ done
         let tried = d.verb(WeaveVerb::Test { folder: d.folder(), name: "demo".into() }).unwrap();
         assert_eq!(tried["test"], true, "{tried}");
         let coach = d.call(act("weave.coach", &"demo".into(), None));
-        assert_eq!(coach, Err("trial".into()), "no coach's round in a test round");
-        until("its step", || d.state()["items"].as_object().is_some_and(|i| i.len() == 1));
-        let state = d.state();
+        assert_eq!(coach, Err("not_running".into()), "the team itself is not on");
+        let step = |d: &Daemon| {
+            d.round()["items"].as_object()?.values().next()?["steps"][0]["pane"].as_u64()
+        };
+        until("its step", || step(&d).is_some());
+        let state = d.round();
         let item = state["items"].as_object().unwrap().values().next().unwrap().clone();
         let pane = item["steps"][0]["pane"].as_u64().unwrap() as u32;
         assert!(d.typed(pane, "Do the day's round.").contains("Do the day's round."));
         std::thread::sleep(Duration::from_millis(1500));
-        let state = d.state();
+        let state = d.round();
         assert_eq!(state["items"].as_object().unwrap().len(), 1, "no round of its own: {state}");
         let next = state["triggers"][0]["next"].as_i64().expect("its time");
         assert!(next > crate::turns::now_millis() + 23 * 3600 * 1000, "a day from now: {next}");
@@ -11935,10 +12294,17 @@ done
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
         let tried = d.verb(WeaveVerb::Test { folder: d.folder(), name: "demo".into() }).unwrap();
         let lead = tried["lead"].as_u64().expect("its lead runs") as u32;
-        assert_eq!(d.state()["trial"], true);
-        d.typed(lead, "then wait for what wakes you.");
-        let mail = d.root.join(".fab7/weft/weave/demo/mail.jsonl");
-        read_when(&mail, |t| t.contains("Do the day's round."));
+        assert_eq!(d.round()["trial"], true);
+        let received = |d: &Daemon, prompt: &str| weft_core::signal::Sent {
+            forward: Some("prompt".into()),
+            prompt: Some(prompt.trim().into()),
+            ..d.hook(lead, "lead-1", "working")
+        };
+        let playbook = d.typed(lead, "then wait for what wakes you.");
+        d.signal(received(&d, &playbook));
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        let typed = d.typed(lead, "Do the day's round.");
+        d.signal(received(&d, &typed[typed.rfind("[weave demo]").unwrap()..]));
 
         let verb = WeaveVerb::Ask {
             agent: "helper".into(),
@@ -11949,11 +12315,17 @@ done
         };
         let sent = d.lead_verb(lead, verb).unwrap();
         let item = sent["item"].as_str().expect("sent, not staged").to_string();
-        assert_eq!(d.state()["staged"], serde_json::json!([]), "nothing waits for a Send");
-        let helper = item_in(&d.state(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
+        let items = d.round()["items"].as_object().unwrap().len();
+        assert_eq!(items, 1, "the round's own item, begun by what woke the lead");
+        assert_eq!(d.round()["staged"], serde_json::json!([]), "nothing waits for a Send");
+        let helper = item_in(&d.round(), &item)["steps"][0]["pane"].as_u64().unwrap() as u32;
         d.typed(helper, "Reply OK.");
 
-        d.settles(&item);
+        let step = d.round()["items"][&item]["steps"][0]["id"].as_str().unwrap().to_string();
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        d.reported(&step, "OK");
+        let typed = d.typed(lead, "1 updates\n- helper");
+        d.signal(received(&d, &typed[typed.rfind("[weave demo]").unwrap()..]));
         let ready = WeaveVerb::Ready {
             item: item.clone(),
             text: "Done: OK.".into(),
@@ -11961,22 +12333,30 @@ done
             not_done: false,
         };
         assert_eq!(d.lead_verb(lead, ready).unwrap()["test"], true);
+        d.signal(d.hook(lead, "lead-1", "turn_ended"));
+        until("its round ends by itself", || !d.runs(lead) && !d.runs(helper));
+        until("kept with the team's", || d.state()["items"][&item].is_object());
         assert_eq!(d.state()["cards"], serde_json::json!([]), "no Eval or Seal of a test");
-
-        let again = d.verb(WeaveVerb::Test { folder: d.folder(), name: "demo".into() }).unwrap();
-        let second = again["lead"].as_u64().unwrap() as u32;
-        assert_ne!(second, lead);
-        until("the round before is closed", || !d.runs(lead) && !d.runs(helper));
         let kept = &item_in(&d.state(), &item);
         assert_eq!(kept["state"], "done", "a test run is kept as any run is: {kept}");
         assert_eq!(kept["trial"], true, "kept as a test run, with no Eval to wait for");
         assert_eq!(kept["steps"][0]["pane"], serde_json::Value::Null, "its pane is gone");
 
+        let test = WeaveVerb::Test { folder: d.folder(), name: "demo".into() };
+        let before = d.verb(test.clone()).unwrap()["lead"].as_u64().unwrap() as u32;
+        let second = d.verb(test).unwrap()["lead"].as_u64().unwrap() as u32;
+        assert_ne!(second, before);
+        until("the round before is closed", || !d.runs(before));
         let started = d.verb(WeaveVerb::Start { folder: d.folder(), name: "demo".into() }).unwrap();
-        assert!(started["lead"].as_u64().is_some());
-        assert_eq!(d.state()["trial"], false);
-        let running = d.verb(WeaveVerb::Test { folder: d.folder(), name: "demo".into() });
-        assert_eq!(running, Err("running".into()), "a running team is tested where it is changed");
+        let own = started["lead"].as_u64().unwrap() as u32;
+        assert!(d.runs(second) && d.runs(own), "the team and its test, side by side");
+        let stop = |name: &str| WeaveVerb::StopTest { folder: d.folder(), name: name.into() };
+        let stop = stop("demo");
+        d.verb(stop.clone()).unwrap();
+        until("the test is stopped", || !d.runs(second));
+        assert!(d.runs(own), "and nothing else");
+        assert_eq!(d.verb(stop), Err("not_running".into()));
+        assert!(d.verb(WeaveVerb::Test { folder: d.folder(), name: "demo".into() }).is_ok());
     }
 
     #[test]
@@ -12249,7 +12629,7 @@ done
             ..d.hook(agent, "research-1", "turn_ended")
         });
         w.told_of("research", "its round done", |v| {
-            v["making"]["testing"] == false && v["trial"] == true
+            v["making"]["testing"] == false && v["test"]["trial"] == true
         });
         d.turn(pane, "make-1");
         d.typed(pane, "the test round of research is done");
@@ -12277,7 +12657,7 @@ done
         w.told_of("research", "the team written", |v| v["making"]["pane"] == pane);
         let folder = d.root.display().to_string();
         d.verb(WeaveVerb::Test { folder: folder.clone(), name: "research".into() }).unwrap();
-        w.told_of("research", "testing", |v| v["trial"] == true);
+        w.told_of("research", "testing", |v| v["test"]["trial"] == true);
 
         let path = d.root.display().to_string();
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
@@ -12371,7 +12751,7 @@ done
     /// runs the team again as it was. Save has the running team take a
     /// change at its next step, nothing typed again.
     #[test]
-    fn a_change_is_tested_in_place_of_the_team_and_saved_into_it() {
+    fn a_change_is_tested_beside_the_team_and_saved_into_it() {
         let mut d = Daemon::start();
         let lead = d.start_demo();
         d.typed(lead, "then wait for what wakes you.");
@@ -12395,17 +12775,18 @@ done
         let tested =
             d.verb(WeaveVerb::Test { folder: folder.clone(), name: "demo".into() }).unwrap();
         let round_lead = tested["lead"].as_u64().unwrap() as u32;
-        assert_ne!(round_lead, lead, "the team stopped for its round");
-        assert_eq!(d.state()["trial"], true);
+        assert_ne!(round_lead, lead, "a lead of its own");
+        assert_eq!(d.round()["trial"], true);
+        assert_eq!(d.state()["lead"]["pane"], lead, "the team goes on beside it");
 
         let path = d.root.display().to_string();
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
         let mut w = d.watcher();
         d.call(Call::CloseAgent { pane }).unwrap();
-        let again = w.told("running again", |v| v["running"] == true && v["trial"] == false);
-        assert_eq!(agent(&again, "lead")["panes"], serde_json::json!([]), "a run starts its lead");
-        let back = d.start_demo();
-        d.typed(back, "then wait for what wakes you.");
+        w.told("the round ended with its pane", |v| v["making"].is_null() && v["test"].is_null());
+        until("its lead is closed", || !d.runs(round_lead));
+        assert!(d.runs(lead), "the team's own goes on");
+        let back = lead;
         let ask = || WeaveVerb::Ask {
             agent: "helper".into(),
             from: None,

@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use weft_core::weave::state::Began;
 use weft_core::weave::{Agent, Folder, Problem, Route, Trigger};
 
 use super::weave::{By, NOBODY, home_of, read_folder_problems};
@@ -102,9 +103,9 @@ impl Session {
     /// `weft weave test`, or the person's Test beside the pane making the
     /// team: one real round of the team as it will run, its lead handing out
     /// steps, from its first trigger's words, or each watch run now. A test
-    /// round before it ends first, its panes closed. A running team stops
-    /// for it only while a pane changes it. The pane making the team is told
-    /// when the round starts and when it is done.
+    /// round before it ends first, its panes closed. The team itself, at work
+    /// or not, goes on beside it. The pane making the team is told when the
+    /// round starts and when it is done.
     pub(super) fn test_weave(&mut self, folder: &Path, name: &str) -> Answer {
         let Some(root) = home_of(folder, name) else {
             let why = format!("no .fab7/weaves/{name}/team.md in {} or above", folder.display());
@@ -122,30 +123,20 @@ impl Session {
         self.read_weave(at, name);
         let making = self.making_of_weave(at, name);
         let tester = making.map(|m| self.projects[at].teams.making[m].pane);
-        let p = &self.projects[at];
-        let running = p.teams.on.iter().find(|w| w.name == name);
-        if running.is_some_and(|w| !w.trial) {
-            match making.filter(|m| p.teams.making[*m].change.is_some()) {
-                Some(m) => self.projects[at].teams.making[m].stopped = true,
-                None => {
-                    let why = format!("weave {name} is running: Change it, and Test it there");
-                    return Answer::No("running", why);
-                }
-            }
-        }
         self.test_round(at, read, tester)
     }
 
-    /// One test round of `read`, the team's folder as it is on disk: the
-    /// team's run before it ends, and `tester`, the pane that changes it,
+    /// One test round of `read`, beside the team's own work: a test round of
+    /// it before this one ends, and `tester`, the pane that changes it,
     /// is told when the round starts and when it is done.
     pub(super) fn test_round(&mut self, at: usize, read: Folder, tester: Option<u32>) -> Answer {
         let name = read.team.name.clone();
         let name = name.as_str();
-        self.end_run(at, name);
+        self.stop_round(at, name);
         let started = self.run_weave(at, read, true);
         let Answer::Ok(started) = started else { return started };
-        let Some(weave) = self.projects[at].teams.on.iter().position(|w| w.name == name) else {
+        let test = super::weave::test_of(name);
+        let Some(weave) = self.projects[at].teams.on.iter().position(|w| w.name == test) else {
             return Answer::No("not_running", name.into());
         };
         let p = &mut self.projects[at];
@@ -160,7 +151,7 @@ impl Session {
         match (&say, running.lead) {
             (Some(say), Some(_)) => {
                 let mail = super::weave::trigger_mail("test", say);
-                super::weave::post(&p.root, running, mail);
+                super::weave::begins(&p.root, running, mail, Began::Person);
             }
             (Some(say), None) => {
                 let agent = running.work.folder.agents[0].name.clone();

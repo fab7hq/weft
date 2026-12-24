@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::state::{ItemState, MailKind, MailState, NotAsked, StepState, Waits, Woke};
+use super::state::{Began, ItemState, MailKind, MailState, NotAsked, StepState, Waits, Woke};
 use super::{Agent, Folder};
 
 /// A team's work: its folder as it read at the start, what it was asked, and
@@ -66,6 +66,10 @@ pub enum GoesAgain {
 /// holds the work so far.
 const GO_ON: &str =
     "Your last turn on this step ended on an error. Go on with it from where it stopped.";
+
+/// The same, of one the person stopped and then resumed.
+const RESUMED: &str = "The person stopped this step and now resumes it. Go on with it from where \
+                       it stopped, and do not repeat what is done.";
 
 /// What a subagent that just started works on.
 pub enum Started {
@@ -149,6 +153,11 @@ pub struct Item {
     pub stalls: usize,
     /// Started in a test round: it has no Eval or Seal.
     pub trial: bool,
+    /// What began it before any step was asked: the person's Start, or the
+    /// team's own trigger. None for one its lead began.
+    pub began: Option<Began>,
+    /// When the person stopped it, while it is stopped.
+    pub stopped_at: Option<i64>,
     /// What its lead last decided of it, in its own first line; in a team
     /// of one, what its agent said it decided.
     pub said: Option<String>,
@@ -445,6 +454,12 @@ impl Work {
         item.steps.len() + queued
     }
 
+    /// The same, for the gate: one that began with no step yet asked is still
+    /// new work.
+    pub fn steps_so_far(&self, item: Option<&Item>) -> Option<usize> {
+        item.filter(|i| !i.steps.is_empty()).map(|i| self.steps_of(i))
+    }
+
     /// Why a step on `item` was refused: its limit, and what the lead may do.
     pub fn over_limit(&self, item: &Item) -> String {
         let limit = self.folder.team.limits.steps_per_item;
@@ -613,6 +628,156 @@ impl Work {
         }
     }
 
+    /// Whether `item` is one the person stopped: nothing of it goes, and
+    /// nothing asks for it, until they resume it.
+    pub fn rests(&self, item: &str) -> bool {
+        self.items.iter().any(|i| i.id == item && i.state == ItemState::Stopped)
+    }
+
+    /// The same, of a waiting step.
+    pub fn step_rests(&self, step: &Staged) -> bool {
+        step.item.as_deref().is_some_and(|i| self.rests(i))
+    }
+
+    /// The item what woke the team begins, before its lead asked any step of
+    /// it: what it says stands for it until then.
+    pub fn begin(&mut self, id: String, say: &str, began: Began, trial: bool, now: i64) {
+        let (began, said) = (Some(began), Some(say.to_string()));
+        self.items.push(Item {
+            id,
+            at: now,
+            began,
+            said,
+            trial,
+            state: ItemState::Open,
+            ..Item::default()
+        });
+    }
+
+    /// The item a lead's step that names none is the first step of: the
+    /// oldest one begun with no step yet that the lead was told of.
+    pub fn begun(&self) -> Option<&Item> {
+        self.items.iter().find(|i| {
+            i.began.is_some()
+                && i.state.open()
+                && i.steps.is_empty()
+                && self.told(i)
+                && !self.waits_on(i)
+        })
+    }
+
+    /// Whether the lead was handed what began the item.
+    fn told(&self, item: &Item) -> bool {
+        !self.mail.iter().any(|m| m.item == item.id && m.state == MailState::Queued)
+    }
+
+    /// Whether a step of the item's is still to go.
+    fn waits_on(&self, item: &Item) -> bool {
+        self.queued.iter().chain(&self.staged).any(|q| q.item.as_ref() == Some(&item.id))
+    }
+
+    /// The lead ended a turn that `said` this, having asked nothing on what
+    /// began an item: with nothing set for a time either (`set`), there was
+    /// nothing to do. The person's own is done, by what the lead said; one of
+    /// the team's triggers leaves no item. Whether there was one.
+    pub fn nothing_asked(&mut self, said: Option<&str>, set: &[String], now: i64) -> bool {
+        let over: Vec<String> = self
+            .items
+            .iter()
+            .filter(|i| i.began.is_some() && i.state.open() && i.steps.is_empty())
+            .filter(|i| {
+                let mut told = self.mail.iter().filter(|m| m.item == i.id);
+                told.all(|m| m.state == MailState::Received)
+            })
+            .filter(|i| i.cancelled.is_empty() && !self.waits_on(i) && !set.contains(&i.id))
+            .map(|i| i.id.clone())
+            .collect();
+        self.items.retain(|i| !(over.contains(&i.id) && i.began == Some(Began::Team)));
+        for item in self.items.iter_mut().filter(|i| over.contains(&i.id)) {
+            (item.state, item.ready_at) = (ItemState::Done, Some(now));
+            item.said = said.map(str::to_string).or(item.said.take());
+        }
+        !over.is_empty()
+    }
+
+    /// The person stopped the team's work: each open item stops where it is,
+    /// and keeps its steps, what waits to go and what its lead was not yet
+    /// told. A step at work stops, with `why`. What belongs to no item yet
+    /// is one of its own, by an id `new_id` gives.
+    pub fn stop(&mut self, why: &str, now: i64, mut new_id: impl FnMut() -> Option<String>) {
+        let here: Vec<String> = self.items.iter().map(|i| i.id.clone()).collect();
+        let none = |q: &&mut Staged| q.item.as_ref().is_none_or(|i| !here.contains(i));
+        for q in self.queued.iter_mut().chain(&mut self.staged).filter(none) {
+            let Some(id) = new_id() else { continue };
+            let said = Some(q.text.clone());
+            let from = q.from.clone();
+            q.item = Some(id.clone());
+            self.items.push(Item {
+                id,
+                at: q.at,
+                said,
+                from,
+                state: ItemState::Open,
+                ..Item::default()
+            });
+        }
+        for m in self.mail.iter_mut().filter(|m| m.state == MailState::Typed) {
+            m.state = MailState::Queued;
+        }
+        for item in self.items.iter_mut().filter(|i| i.state.open()) {
+            (item.state, item.stopped_at) = (ItemState::Stopped, Some(now));
+            for s in &mut item.steps {
+                if s.native_open() || s.state.in_flight() {
+                    (s.state, s.cause, s.asks) = (StepState::Stopped, Some(why.to_string()), false);
+                }
+            }
+        }
+        for s in self.items.iter_mut().flat_map(|i| &mut i.steps) {
+            s.pane = GONE;
+        }
+        // What is about no item said how the run went, and the run is over.
+        let items = &self.items;
+        let rests = |id: &str| items.iter().any(|i| i.id == id && i.state == ItemState::Stopped);
+        self.mail.retain(|m| m.state != MailState::Queued || rests(&m.item));
+        self.spawned.clear();
+        self.taken_back.clear();
+        self.exited.clear();
+    }
+
+    /// Whether the stopped `item` can go on: its team has a lead to go on
+    /// with it, or something of it can go by itself.
+    pub fn resumes(&self, item: &Item) -> bool {
+        let words = item.steps.iter().any(|s| s.unsettled() && s.typed.is_some());
+        item.state == ItemState::Stopped
+            && !item.trial
+            && (self.folder.lead().is_some() || words || self.waits_on(item))
+    }
+
+    /// The person resumes the stopped `item`: it is open again, and all it
+    /// kept goes on. Its steps that ended with no report are to go again, as
+    /// [`Work::to_go_again`] names them, however often they did before. None
+    /// when it is not stopped.
+    pub fn resume(&mut self, item: &str) -> Option<Vec<(String, String, bool)>> {
+        let i = self.items.iter().position(|i| i.id == item)?;
+        if !self.resumes(&self.items[i]) {
+            return None;
+        }
+        let open =
+            if self.items[i].steps.is_empty() { ItemState::Open } else { ItemState::Working };
+        (self.items[i].state, self.items[i].stopped_at) = (open, None);
+        for s in self.items[i].steps.iter_mut().filter(|s| s.state.lost()) {
+            s.retried = false;
+        }
+        let steps = self.items[i].steps.iter().filter(|s| s.lost() && !s.retried);
+        Some(steps.map(|s| (s.id.clone(), s.who(), self.is_native(s))).collect())
+    }
+
+    /// Whether the step runs in its lead's session, wherever it ran before.
+    fn is_native(&self, step: &Step) -> bool {
+        let agent = self.folder.agents.iter().find(|a| a.name == step.agent);
+        step.pane == NATIVE || agent.is_some_and(|a| a.execution.native)
+    }
+
     /// The first waiting step that can go, taken from the queue: it waits for
     /// no earlier step, its agent is free, and fewer than
     /// `limits.agents_at_once` work. The gate holds again, as its item may
@@ -623,7 +788,8 @@ impl Work {
         }
         let free = self.queued.iter().position(|q| {
             let item = self.items.iter().find(|i| Some(&i.id) == q.item.as_ref());
-            !matches!(self.after_steps(item, &q.agent), super::Wait::Held(_))
+            !self.step_rests(q)
+                && !matches!(self.after_steps(item, &q.agent), super::Wait::Held(_))
                 && !self.busy(q.item.as_ref(), &q.who())
                 && !self.native_at_work(&q.agent)
         })?;
@@ -631,7 +797,7 @@ impl Work {
         let who = next.who();
         let a = self.folder.step_taker(&next.agent);
         let item = self.items.iter().find(|i| Some(&i.id) == next.item.as_ref());
-        let steps = item.map(|i| self.steps_of(i));
+        let steps = self.steps_so_far(item);
         let gate = a.map(|a| super::gate(&self.folder.team, a, steps, 0));
         let lost = item.map(|i| self.lost_before(i, &next.agent)).unwrap_or_default();
         Some(match (gate, item) {
@@ -712,7 +878,13 @@ impl Work {
         let again = steps.filter(|s| {
             s.state == StepState::Failed && !s.retried && !s.replaced && s.typed.is_some()
         });
-        again.map(|s| (s.id.clone(), s.who(), s.pane == NATIVE)).collect()
+        let again = again.filter(|s| {
+            !self
+                .items
+                .iter()
+                .any(|i| i.state == ItemState::Stopped && i.steps.iter().any(|x| x.id == s.id))
+        });
+        again.map(|s| (s.id.clone(), s.who(), self.is_native(s))).collect()
     }
 
     /// The failed step `id` goes again, once: in the pane its session runs in
@@ -722,10 +894,12 @@ impl Work {
         let item = self.items.iter_mut().find(|i| i.steps.iter().any(|s| s.id == id))?;
         let step = item.steps.iter_mut().find(|s| s.id == id)?;
         step.retried = true;
-        let Some((pane, new)) = to else {
+        let (stopped, words) = (step.state == StepState::Stopped, step.typed.clone());
+        let Some(((pane, new), words)) = to.zip(words) else {
             let who = step.who();
+            let how = if stopped { "was stopped" } else { "failed" };
             let said = format!(
-                "step {id} to {who} failed, and its session cannot go on: ask {who} again on the \
+                "step {id} to {who} {how}, and its session cannot go on: ask {who} again on the \
                  item, or go on without it"
             );
             return Some(GoesAgain::Lost(Tell::lead(&item.id, said)));
@@ -733,7 +907,7 @@ impl Work {
         let child = step.child.take();
         step.tried.push((std::mem::replace(&mut step.id, new), child.clone()));
         (step.state, step.sent_at, step.pane) = (StepState::Sending, Some(now), pane);
-        let words = step.typed.clone()?;
+        step.cause = None;
         if pane == NATIVE {
             (step.known, step.missed) = (false, 0);
             step.told.clear();
@@ -741,6 +915,7 @@ impl Work {
         // A command its app takes a goal or a plan by stays the first word.
         let words = match words.first() {
             Some(b'/') => words,
+            _ if stopped => [RESUMED.as_bytes(), b"\n\n", &words].concat(),
             _ => [GO_ON.as_bytes(), b"\n\n", &words].concat(),
         };
         Some(GoesAgain::Sent { item: item.id.clone(), step: step.id.clone(), child, words })
@@ -978,7 +1153,7 @@ pub struct Coach {
     pub pane: Option<u32>,
     /// A round runs: until its turn ends.
     pub round: bool,
-    /// A round waits for the lead's idle; `true` when the person asked for
+    /// A round waits to start; `true` when the person asked for
     /// it, else it also waits while the team changed lately.
     pub due: Option<bool>,
     /// When the latest round started, and what it reads from: the round
@@ -1131,7 +1306,7 @@ mod tests {
         let folder = super::super::read("w", team, &files, &["codex"]);
         Work {
             folder: folder.unwrap_or_else(|p| panic!("{p:?}")),
-            items: vec![Item { id: "i".into(), ..Default::default() }],
+            items: vec![Item { id: "i".into(), state: ItemState::Open, ..Default::default() }],
             mail: Vec::new(),
             staged: Vec::new(),
             queued: Vec::new(),
@@ -1215,8 +1390,94 @@ mod tests {
         assert_eq!((work.items.len(), ids), (1, vec!["a", "b"]));
     }
 
-    /// Any order of what can happen to a team's steps: each step asked is in
-    /// one place at any time, and is sent once.
+    /// Stop keeps what is open where it is, and nothing of it goes until its
+    /// Resume: then a step that was at work goes again, and what waited can go.
+    #[test]
+    fn stopped_work_keeps_all_it_had_and_goes_on_only_when_resumed() {
+        let mut work = team();
+        work.folder.team.steps.clear();
+        let sent = |id: &str, state| Step {
+            id: id.into(),
+            pane: 3,
+            typed: Some(b"Count.".to_vec()),
+            ..step("analyst", None, state)
+        };
+        work.items[0].steps = vec![sent("a", StepState::Reported), sent("b", StepState::Delivered)];
+        work.queued.push(Staged { id: "q".into(), ..waits("writer", None) });
+        work.staged.push(Staged { id: "new".into(), item: None, ..waits("analyst", None) });
+        let mail = |item: &str| Mail {
+            id: "m".into(),
+            kind: MailKind::Report,
+            from: "analyst".into(),
+            item: item.into(),
+            step: "a".into(),
+            text: "OK".into(),
+            state: MailState::Typed,
+        };
+        work.mail = vec![mail("i"), mail("")];
+        work.stop("why", 9, || Some("j".into()));
+
+        let states: Vec<_> = work.items.iter().map(|i| (i.id.as_str(), i.state)).collect();
+        assert_eq!(states, [("i", ItemState::Stopped), ("j", ItemState::Stopped)]);
+        assert_eq!(work.items[0].stopped_at, Some(9));
+        let steps: Vec<_> = work.items[0].steps.iter().map(|s| (s.state, s.pane)).collect();
+        assert_eq!(steps, [(StepState::Reported, GONE), (StepState::Stopped, GONE)]);
+        assert_eq!(work.staged[0].item.as_deref(), Some("j"), "it was no item's yet");
+        let of: Vec<_> = work.mail.iter().map(|m| (m.item.as_str(), m.state)).collect();
+        assert_eq!(of, [("i", MailState::Queued)], "to tell again; the run's own is over");
+        assert!(work.next(false).is_none(), "nothing of it goes");
+        assert!(work.to_go_again().is_empty());
+
+        assert_eq!(work.resume("i"), Some(vec![("b".into(), "analyst".into(), false)]));
+        assert_eq!(work.resume("i"), None, "once");
+        assert_eq!(work.items[0].state, ItemState::Working);
+        assert!(work.rests("j"), "the other work rests on");
+        let again = work.go_again("b", Some((7, "b2".into())), 1);
+        let Some(GoesAgain::Sent { words, .. }) = again else { panic!("it goes again") };
+        assert!(String::from_utf8(words).unwrap().starts_with(RESUMED));
+        assert!(matches!(work.next(false), Some((Next::Send(q), _)) if q.id == "q"));
+    }
+
+    /// What woke the lead is an item before its first step: the step it asks
+    /// next is that item's. A Start its lead asks nothing on is done; one of
+    /// the team's triggers leaves nothing.
+    #[test]
+    fn what_wakes_the_lead_begins_an_item_its_next_step_is_of() {
+        let mut work = team();
+        work.items.clear();
+        let mail = |item: &str, state| Mail {
+            id: item.into(),
+            kind: MailKind::Trigger,
+            from: "Start".into(),
+            item: item.into(),
+            step: String::new(),
+            text: "Go.".into(),
+            state,
+        };
+        work.begin("one".into(), "Go.", Began::Person, false, 1);
+        work.mail.push(mail("one", MailState::Queued));
+        assert!(work.begun().is_none(), "its lead does not know of it yet");
+        assert!(!work.nothing_asked(None, &[], 2));
+        work.mail[0].state = MailState::Received;
+        assert_eq!(work.begun().map(|i| i.id.as_str()), Some("one"));
+        assert!(!work.nothing_asked(None, &["one".into()], 2), "it set a time to look again");
+        assert!(work.nothing_asked(Some("Nothing new."), &[], 2));
+        let one = &work.items[0];
+        assert_eq!((one.state, one.said.as_deref()), (ItemState::Done, Some("Nothing new.")));
+
+        work.begin("two".into(), "Go.", Began::Team, false, 3);
+        work.mail.push(mail("two", MailState::Received));
+        assert!(work.nothing_asked(Some("Nothing new."), &[], 4));
+        assert_eq!(work.items.len(), 1);
+        work.begin("three".into(), "Go.", Began::Team, false, 5);
+        work.items[1].steps.push(step("analyst", None, StepState::Delivered));
+        assert!(!work.nothing_asked(None, &[], 6), "it is at work");
+        assert_eq!(work.begun().map(|i| i.id.as_str()), None);
+    }
+
+    /// Any order of what can happen to a team's steps, Stop, Resume and
+    /// sending again among it: each step asked is in one place at any time, is
+    /// sent once, and nothing of stopped work moves.
     #[test]
     fn no_order_of_events_loses_a_step_or_sends_it_twice() {
         for seed in 1..=2_000u64 {
@@ -1234,7 +1495,7 @@ mod tests {
             let mut gone = 0;
             let mut log = Vec::new();
             for n in 0..60 {
-                let act = any(10);
+                let act = any(13);
                 log.push(act);
                 let open: Vec<(usize, usize)> = work
                     .items
@@ -1247,8 +1508,8 @@ mod tests {
                 match act {
                     0..=2 => {
                         let agent = ["analyst", "writer"][any(2)];
-                        let item = work.items.first().map(|i| i.id.clone());
-                        let on = work.items.first();
+                        let on = work.items.iter().find(|i| i.state != ItemState::Stopped);
+                        let item = on.map(|i| i.id.clone());
                         let worker = work.new_worker(on, agent);
                         let step = Staged::new(agent, item, format!("t{n}"), None, 0);
                         work.queued.push(Staged { id: format!("t{n}"), worker, ..step });
@@ -1259,6 +1520,7 @@ mod tests {
                         work.hold_staged();
                         match work.next(false) {
                             Some((Next::Send(q), _)) => {
+                                assert!(!work.step_rests(&q), "{seed} {log:?}");
                                 sent.push(q.id.clone());
                                 let who = q.who();
                                 let step = Step {
@@ -1267,12 +1529,14 @@ mod tests {
                                     worker: q.worker,
                                     pane: if any(2) == 0 { NATIVE } else { n },
                                     state: StepState::Sending,
+                                    typed: Some(b"words".to_vec()),
                                     ..Default::default()
                                 };
                                 let on =
                                     work.items.iter().position(|i| Some(&i.id) == q.item.as_ref());
                                 let i = on.unwrap_or_else(|| {
-                                    work.items.push(Item { id: q.id, ..Default::default() });
+                                    let state = ItemState::Working;
+                                    work.items.push(Item { id: q.id, state, ..Default::default() });
                                     work.items.len() - 1
                                 });
                                 work.items[i].replace(&who);
@@ -1311,6 +1575,37 @@ mod tests {
                             0 => _ = work.fail(at, None, 0),
                             1 => _ = work.stop_step(at, "why"),
                             _ => gone += work.end_natives("why").1.len(),
+                        }
+                    }
+                    10 => {
+                        gone += work.taken_back.len();
+                        let mut new = 0;
+                        work.stop("why", 0, || {
+                            new += 1;
+                            Some(format!("i{n}.{new}"))
+                        });
+                        let steps = work.items.iter().flat_map(|i| &i.steps);
+                        let quiet = steps.clone().all(|s| !s.state.in_flight() && !s.native_open());
+                        assert!(quiet, "at work after Stop: {seed} {log:?}");
+                        assert!(work.next(false).is_none(), "{seed} {log:?}");
+                    }
+                    // A failed step sent again by itself, or by a Resume.
+                    11 | 12 => {
+                        let rest = work.items.iter().filter(|i| i.state == ItemState::Stopped);
+                        let rest: Vec<String> = rest.map(|i| i.id.clone()).collect();
+                        let steps = match (act, rest.is_empty()) {
+                            (11, false) => work.resume(&rest[any(rest.len())]).unwrap_or_default(),
+                            _ => work.to_go_again(),
+                        };
+                        for (k, (id, _, native)) in steps.into_iter().enumerate() {
+                            let new = format!("{id}.{n}.{k}");
+                            let to = (any(4) > 0).then_some((if native { NATIVE } else { n }, new));
+                            if let Some((_, new)) = &to {
+                                sent.push(new.clone());
+                            }
+                            assert!(work.go_again(&id, to, 0).is_some(), "{seed} {log:?}");
+                            let more = work.to_go_again();
+                            assert!(!more.iter().any(|(i, ..)| *i == id), "{seed} {log:?}");
                         }
                     }
                     _ => {

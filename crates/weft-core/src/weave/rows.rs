@@ -264,6 +264,8 @@ impl<'a> Runs<'a> {
     fn queued(&self, agent: &str) -> Vec<Value> {
         list(&self.view["queued"])
             .filter(|q| q["agent"] == agent)
+            // What waits on stopped work waits for the person alone.
+            .filter(|q| !stopped(&self.view["items"][q["item"].as_str().unwrap_or_default()]))
             .map(|q| json!({"item": q["item"], "why": q["why"], "after": self.after(agent, &q["item"])}))
             .collect()
     }
@@ -334,6 +336,11 @@ pub fn work(view: &Value) -> Vec<Value> {
         }));
     }
     out
+}
+
+/// The person stopped it, and may resume it.
+fn stopped(item: &Value) -> bool {
+    item["state"] == "stopped"
 }
 
 /// The last agent to report on a run, and what it said.
@@ -470,7 +477,9 @@ fn assigned(runs: &Runs, id: &str, item: &Value) -> Vec<Value> {
         }));
     }
     let declared = steps_of().filter_map(|s| s["agent"].as_str());
-    let waiting = declared.filter(|a| open(item) && !asked.contains(a));
+    // On stopped work, only what was to go once it could.
+    let on = |a: &str| open(item) || (stopped(item) && queued(a));
+    let waiting = declared.filter(|a| on(a) && !asked.contains(a));
     out.extend(waiting.map(|agent| {
         let state = if queued(agent) { "queued" } else { "waits" };
         json!({"agent": agent, "app": app(agent), "state": state,
@@ -946,9 +955,9 @@ mod tests {
              "title": "Read the threads.", "failed_at": [25], "sent_at": 30}]}});
         let w = work(&v);
         let given: Vec<&Value> = list(&w[0]["assigned"]).collect();
-        let of = |k: &str| given.iter().map(|g| g[k].clone()).collect::<Vec<_>>();
-        assert_eq!(of("agent"), ["scout", "analyst", "listener", "designer"]);
-        assert_eq!(of("state"), ["done", "failed", "working", "waits"]);
+        let every = |k: &str| given.iter().map(|g| g[k].clone()).collect::<Vec<_>>();
+        assert_eq!(every("agent"), ["scout", "analyst", "listener", "designer"]);
+        assert_eq!(every("state"), ["done", "failed", "working", "waits"]);
         assert_eq!(
             (&given[0]["said"], &given[0]["app"], &given[0]["pane"]),
             (&json!("Found 3 rivals."), &json!("scout app"), &json!(4))
@@ -976,6 +985,17 @@ mod tests {
         // One that is over waits for nobody.
         v["items"]["r"]["state"] = "done".into();
         assert_eq!(list(&work(&v)[0]["assigned"]).count(), 3);
+
+        // One the person stopped keeps what was to go next, which waits for
+        // them alone: its agent is not queued.
+        v["items"]["r"]["state"] = "stopped".into();
+        v["queued"] = json!([{"id": "w/q-1", "agent": "designer", "item": "r", "why": "after"}]);
+        let w = work(&v);
+        let last = &w[0]["assigned"][3];
+        assert_eq!((&last["agent"], &last["state"]), (&json!("designer"), &json!("queued")));
+        let rows = of(&v);
+        let row = list(&rows["rows"]).find(|r| r["agent"] == "designer").unwrap();
+        assert_eq!(row["queued"], json!([]), "{row}");
     }
 
     /// What went wrong since a time, from the record only, grouped by kind,

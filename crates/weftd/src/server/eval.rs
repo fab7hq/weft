@@ -250,7 +250,7 @@ impl Session {
             let id = unit.split_once(':').map_or(unit, |(_, id)| id);
             let team =
                 self.projects[at].teams.on.iter().find(|w| w.work.items.iter().any(|i| i.id == id));
-            (title, team.map_or(harness, |w| w.name.replace('-', " ")))
+            (title, team.map_or(harness, |w| w.team().replace('-', " ")))
         };
         let past = weft_core::past::past(&work, &units, &named);
         Answer::Ok(serde_json::to_value(past).unwrap_or_default())

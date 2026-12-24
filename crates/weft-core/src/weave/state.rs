@@ -207,6 +207,16 @@ words! {
 }
 
 words! {
+    /// What began an item before its lead asked a step of it.
+    Began {
+        /// The person's Start or Test.
+        Person = "person",
+        /// The team's own trigger.
+        Team = "team",
+    }
+}
+
+words! {
     /// Why a step an item was to have will not be asked.
     NotAsked {
         /// The person took it back.
