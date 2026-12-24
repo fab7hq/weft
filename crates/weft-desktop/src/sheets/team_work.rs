@@ -143,7 +143,7 @@ fn opens(project: &Path, e: &ItemEval) -> SheetAct {
 fn result(said: &Said) -> Element {
     let who = [said.by.as_str(), said.when.as_str()];
     let who: Vec<&str> = who.into_iter().filter(|s| !s.is_empty()).collect();
-    result_row("result", who.join(" · "), div().font_size(14).text(said.text.clone()))
+    result_row("result", who.join(" · "), crate::markdown_view::message(&said.text))
 }
 
 fn result_row(layer: &str, label: String, words: Element) -> Element {
@@ -180,7 +180,7 @@ fn step(project: &Path, n: usize, g: &Given) -> Element {
         .flex_col()
         .gap(3)
         .child(section_label(g.agent.clone()))
-        .child(div().font_size(14).color(colour(g.tone)).text(g.text.clone()))
+        .child(crate::markdown_view::inline(&g.text).font_size(14).color(colour(g.tone)))
         .child(div().flex_col().children(g.asides.iter().map(aside)));
     let n =
         div().w(18).shrink_0().font_mono().font_size(12).color(palette::DIM).text(format!("{n}"));

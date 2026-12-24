@@ -23,6 +23,15 @@ pub fn message(text: &str) -> Element {
     column(&parsed(text))
 }
 
+/// One line an agent wrote, its bold, italic and code drawn. A line that is a
+/// block of another kind is shown as written.
+pub fn inline(text: &str) -> Element {
+    match parsed(text).as_slice() {
+        [Block::Paragraph(spans) | Block::Heading { spans, .. }] => line(spans),
+        _ => div().text(text.to_string()),
+    }
+}
+
 /// `text`'s blocks, parsed once while kept. When more are kept than
 /// `KEPT`, all go and are parsed again as they are drawn.
 fn parsed(text: &str) -> Rc<Vec<Block>> {
@@ -192,6 +201,14 @@ mod tests {
             .map(|(r, s)| (&para.text.as_deref().unwrap()[r.clone()], s.bold, s.mono))
             .collect();
         assert_eq!(styled, [("/health", true, false), ("cargo test", false, true)]);
+    }
+
+    #[test]
+    fn a_line_is_drawn_from_its_markdown_and_another_kind_of_block_as_written() {
+        let el = inline("**Water**. No rain today.");
+        assert_eq!(el.text.as_deref(), Some("Water. No rain today."));
+        assert!(el.runs.iter().any(|(r, s)| *r == (0..5) && s.bold));
+        assert_eq!(inline("- one").all_text(), "- one");
     }
 
     /// A code block or a table wider than the conversation scrolls sideways;
