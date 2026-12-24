@@ -382,6 +382,14 @@ impl Board {
         });
     }
 
+    /// The act that began a job is asked for again by the call `now`: the job
+    /// is told as that call's.
+    pub(super) fn asked_again(&mut self, before: (u64, u64), now: (u64, u64)) {
+        for k in self.kept.values_mut().filter(|k| k.call == Some(before)) {
+            (k.call, k.dirty) = (Some(now), true);
+        }
+    }
+
     /// The jobs of a project that closed go with it.
     pub(super) fn forget_project(&mut self, project: usize) {
         self.kept.retain(|_, k| k.project != Some(project));

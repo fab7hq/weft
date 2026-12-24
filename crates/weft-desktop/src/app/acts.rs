@@ -10,6 +10,7 @@ use super::{ActiveSheet, BottomBarState, SealQuestions, WeftDesktopApp};
 use crate::action::{
     Action, Answer, BarAct, Focus, PaneAct, SessionAct, SheetAct, TreeAct, WindowAct,
 };
+use crate::acts::Stands;
 use crate::daemon::{Doing, Then, Working};
 use crate::eval_dialog::EvalMenu;
 use crate::panes_view::{join_all_panes, move_tab_to_next_pane, split_pane_down, split_pane_right};
@@ -24,17 +25,46 @@ impl WeftDesktopApp {
         if self.dispatching {
             return self.act(action);
         }
-        self.forget_acted();
+        self.settle_acts();
+        // A yes to a question is the act it held.
+        let held = match (&action, &self.bottom_bar) {
+            (Action::Bar(BarAct::Proceed), BottomBarState::Sure { yes, .. }) => (**yes).clone(),
+            _ => action.clone(),
+        };
+        let on = self.acts_on(&held);
+        // One that works is not done twice, by a key either. A message is its
+        // own each time, and of a setting the last one asked stands.
+        let each = matches!(
+            held,
+            Action::Pane(
+                PaneAct::SendMessage
+                    | PaneAct::Session { act: SessionAct::Model(_) | SessionAct::Effort(_), .. }
+            ) | Action::Sheet(
+                SheetAct::CommitSetting | SheetAct::Choose { .. } | SheetAct::HowHard(_)
+            )
+        );
+        if !each && matches!(self.acts.of(&held, &on), Some(a) if a.stands == Stands::Works) {
+            return;
+        }
+        self.acts.read();
         let before = self.owed_acts();
         self.dispatching = true;
-        self.act(action.clone());
+        self.act(action);
         self.dispatching = false;
-        let calls: Vec<_> = self.owed_acts().difference(&before).cloned().collect();
-        if !calls.is_empty() {
-            self.acting.retain(|a| a.action != action);
-            let since = std::time::Instant::now();
-            self.acting.push(super::Acting { action, calls, since });
+        let ids: Vec<_> = self.owed_acts().difference(&before).cloned().collect();
+        if !ids.is_empty() {
+            self.acts.began(held, on, ids);
         }
+    }
+
+    /// The tunnel picked, else the one chosen until now, else the first: as
+    /// the list draws it.
+    pub(super) fn tunnel_picked(&self) -> Option<String> {
+        let shown = || {
+            let v = self.remote_view()?;
+            v["chosen"].as_str().or(v["tunnels"][0]["id"].as_str()).map(str::to_string)
+        };
+        self.remote_pick.clone().or_else(shown)
     }
 
     fn act(&mut self, action: Action) {
@@ -847,12 +877,8 @@ impl WeftDesktopApp {
             }
             SheetAct::RemotePick(tunnel) => self.remote_pick = Some(tunnel),
             SheetAct::RemoteUse => {
-                // The one chosen until now, else the first: as the list draws it.
-                let shown = self
-                    .remote_view()
-                    .and_then(|v| v["chosen"].as_str().or(v["tunnels"][0]["id"].as_str()))
-                    .map(str::to_string);
-                if let Some(tunnel) = self.remote_pick.take().or(shown) {
+                if let Some(tunnel) = self.tunnel_picked() {
+                    self.remote_pick = None;
                     self.forget_machine_failed(|j| j.kind == "remote");
                     self.remote_act(serde_json::json!({"act": "choose", "tunnel": tunnel}));
                 }

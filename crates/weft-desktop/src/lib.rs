@@ -1,6 +1,7 @@
 //! `weft-desktop`: Weft's desktop app, drawn with GPUI.
 
 pub mod action;
+pub mod acts;
 pub mod app;
 pub mod bottom_bar;
 pub mod daemon;

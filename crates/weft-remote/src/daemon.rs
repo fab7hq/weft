@@ -137,6 +137,8 @@ impl Project {
 pub fn allowed(call: &Call) -> bool {
     match call {
         Call::Hello { .. } | Call::RemoteView { .. } => true,
+        Call::Once { call, .. } => allowed(call),
+        Call::Became { .. } => true,
         Call::Open { raw, .. } => !raw,
         // What the person asks of an agent with none, but not its app's own
         // terminal, which is the machine's.

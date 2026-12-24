@@ -27,6 +27,14 @@ pub(crate) struct Wire {
     out: UnixStream,
 }
 
+/// What an act asks, without its id.
+fn bare(call: Call) -> Call {
+    match call {
+        Call::Once { call, .. } => *call,
+        call => call,
+    }
+}
+
 impl Wire {
     pub(crate) fn on(client: &mut ProjectClient) -> Wire {
         let (ours, theirs) = UnixStream::pair().expect("a socket pair");
@@ -41,7 +49,7 @@ impl Wire {
         let mut got = Vec::new();
         while let Ok(Some(line)) = self.lines.next() {
             if let Line::Call { id, call } = line {
-                got.push((id, call));
+                got.push((id, bare(call)));
             }
         }
         got
@@ -52,10 +60,21 @@ impl Wire {
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
             if let Ok(Some(Line::Call { id, call })) = self.lines.next() {
-                return (id, call);
+                return (id, bare(call));
             }
         }
         panic!("the desktop made no call");
+    }
+
+    /// The id of the next act the desktop asks.
+    pub(crate) fn act_id(&mut self) -> String {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if let Ok(Some(Line::Call { call: Call::Once { act, .. }, .. })) = self.lines.next() {
+                return act;
+            }
+        }
+        panic!("the desktop asked no act");
     }
 
     pub(crate) fn answer(&mut self, id: u64, result: Value) {
@@ -2299,23 +2318,28 @@ fn remote_says_why_its_tunnel_has_not_started_and_changes_tunnel() {
 
     let tunnels = json!([{"id": "cloudflared", "title": "Cloudflare Tunnel"},
                          {"id": "tailscale", "title": "Tailscale Funnel"}]);
+    // What the desktop asks weft remote next, answered.
+    let asks = |app: &mut WeftDesktopApp, wire: &mut Wire| {
+        let (id, call) = wire.call();
+        wire.answer(id, json!({}));
+        pumped(app, |a| a.acts.is_empty());
+        let Call::Remote { act } = call else { panic!("{call:?}") };
+        act
+    };
     for (from, to) in [("cloudflared", "tailscale"), ("tailscale", "cloudflared")] {
         assert!(up.find_layer("btn Change tunnel").is_some());
         app.dispatch(SheetAct::RemoteChangeTunnel);
-        assert_eq!(wire.call().1, Call::Remote { act: json!({"act": "change_tunnel"}) });
+        assert_eq!(asks(&mut app, &mut wire), json!({"act": "change_tunnel"}));
         remote_sheet(
             &mut app,
             Some(json!({"state": "choose", "tunnels": tunnels, "chosen": from})),
         );
         app.dispatch(SheetAct::RemoteUse);
-        assert_eq!(
-            wire.call().1,
-            Call::Remote { act: json!({"act": "choose", "tunnel": from}) },
-            "the current one is picked"
-        );
+        let current = asks(&mut app, &mut wire);
+        assert_eq!(current, json!({"act": "choose", "tunnel": from}), "the current one is picked");
         app.dispatch(SheetAct::RemotePick(to.into()));
         app.dispatch(SheetAct::RemoteUse);
-        assert_eq!(wire.call().1, Call::Remote { act: json!({"act": "choose", "tunnel": to}) });
+        assert_eq!(asks(&mut app, &mut wire), json!({"act": "choose", "tunnel": to}));
     }
 
     let one = remote_sheet(
@@ -3309,9 +3333,9 @@ fn a_button_waits_for_its_own_act_and_no_other() {
         Some(start.clone()),
         "answered, it presses again"
     );
-    assert!(app.acting.is_empty(), "and is forgotten");
+    assert!(app.acts.is_empty(), "and is forgotten");
     // What only reads holds no button.
     let read = Action::from(SheetAct::TryAgain { project: root, then: Then::Past });
     app.dispatch(read.clone());
-    assert!(app.acting.is_empty(), "a read is no act");
+    assert!(app.acts.is_empty(), "a read is no act");
 }

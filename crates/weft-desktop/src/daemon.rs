@@ -448,6 +448,8 @@ pub struct Working {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answered {
     pub then: Then,
+    /// The id of the act it answers, when it was one.
+    pub act: Option<String>,
     pub answer: std::result::Result<Value, String>,
     /// A refusal's code, which a program branches on; empty for an answer.
     pub code: String,
@@ -522,13 +524,26 @@ impl Link {
     }
 }
 
+/// A call still unanswered: what it is for, since when, and its act's id when
+/// it changes something.
+struct Owed {
+    then: Then,
+    since: Instant,
+    act: Option<String>,
+}
+
 /// One opened project, as the daemon last said it.
 pub struct ProjectClient {
     pub root: PathBuf,
     pub name: String,
     link: Option<Link>,
     /// What each call still unanswered is for, and since when.
-    owed: HashMap<u64, (Then, Instant)>,
+    owed: HashMap<u64, Owed>,
+    /// Each act sent, by its id: the call that last asked for it.
+    sent: HashMap<String, u64>,
+    /// The acts the connection dropped under: what became of each is asked
+    /// once it is back.
+    unsettled: Vec<Owed>,
     /// The jobs the daemon says run here, and those that failed, until the
     /// person acts on them again.
     pub jobs: Vec<crate::waiting::Progress>,
@@ -630,6 +645,8 @@ impl ProjectClient {
             name: name.into(),
             link: None,
             owed: HashMap::new(),
+            sent: HashMap::new(),
+            unsettled: Vec::new(),
             jobs: Vec::new(),
             jobs_failed: Vec::new(),
             remotes: 0,
@@ -1118,38 +1135,73 @@ impl ProjectClient {
 
     /// Write `call`, keeping what its answer is for.
     pub fn tell(&mut self, call: Call, then: Then) -> Result<u64> {
+        let call = call.once();
+        let act = match &call {
+            Call::Once { act, .. } => Some(act.clone()),
+            _ => None,
+        };
+        self.owe(call, Owed { then, since: Instant::now(), act })
+    }
+
+    fn owe(&mut self, call: Call, owed: Owed) -> Result<u64> {
         let id = self.send(call)?;
-        self.owed.insert(id, (then, Instant::now()));
+        if let Some(act) = &owed.act {
+            self.sent.insert(act.clone(), id);
+        }
+        self.owed.insert(id, owed);
         Ok(id)
+    }
+
+    /// Connected again in the place of `before`: ask what became of each act
+    /// it was not answered. None is sent again.
+    pub fn ask_after(&mut self, before: &mut ProjectClient) {
+        before.lose();
+        for owed in std::mem::take(&mut before.unsettled) {
+            let act = owed.act.clone().unwrap_or_default();
+            let _ = self.owe(Call::Became { act }, owed);
+        }
+    }
+
+    /// The acts sent and not answered, by their ids.
+    pub fn owed_acts(&self) -> impl Iterator<Item = &String> {
+        self.owed.values().filter_map(|o| o.act.as_ref())
+    }
+
+    /// Whether an act goes on: its answer is to come, or a job it began runs.
+    pub fn works(&self, act: &str) -> bool {
+        let is = |o: &Owed| o.act.as_deref() == Some(act);
+        self.owed.values().any(is)
+            || self.unsettled.iter().any(is)
+            || self.sent.get(act).is_some_and(|id| self.job_of_call(*id).is_some())
     }
 
     /// The answer to call `id`, still to come, is for `then`: a yes that
     /// waits says what it does.
     pub fn owed_for(&mut self, id: u64, then: Then) {
-        if let Some((t, _)) = self.owed.get_mut(&id) {
-            *t = then;
+        if let Some(owed) = self.owed.get_mut(&id) {
+            owed.then = then;
         }
     }
 
     /// Whether an answer for `then` is still to come.
     pub fn owes(&self, then: &Then) -> bool {
-        self.owed.values().any(|(t, _)| t == then)
+        self.owed.values().any(|o| o.then == *then)
     }
 
     /// Whether any answer still to come is for something `kind` picks.
     pub fn owes_any(&self, kind: impl Fn(&Then) -> bool) -> bool {
-        self.owed.values().any(|(t, _)| kind(t))
+        self.owed.values().any(|o| kind(&o.then))
     }
 
     /// Every answer still to come: what it is for, and since when.
     pub fn owed(&self) -> impl Iterator<Item = (&Then, Instant)> {
-        self.owed.values().map(|(t, at)| (t, *at))
+        self.owed.values().map(|o| (&o.then, o.since))
     }
 
     /// Every answer still to come, by its call: what it is for, and since
     /// when.
     pub fn owed_calls(&self) -> impl Iterator<Item = (u64, &Then, Instant)> {
-        self.owed.iter().map(|(id, (t, at))| (*id, t, *at))
+        self.owed.iter().map(|(id, o)| (*id, &o.then, o.since))
     }
 
     /// A job as the daemon says it now: kept by its id, in the place of one
@@ -1264,11 +1316,12 @@ impl ProjectClient {
         }
     }
 
-    /// The daemon went: nothing it owed will come.
+    /// The daemon went: no answer it owed will come over this link. What it
+    /// was asked to change is asked after on the next.
     fn lose(&mut self) {
         self.lost = Some(crate::tree_view::now_millis());
         (self.link, self.sign_in) = (None, None);
-        self.owed.clear();
+        self.unsettled.extend(self.owed.drain().map(|(_, o)| o).filter(|o| o.act.is_some()));
         self.jobs.clear();
         self.told.clear();
         self.earlier_rows.sent(None);
@@ -1282,7 +1335,7 @@ impl ProjectClient {
         let event = match line {
             Line::Event(e) => e,
             Line::Result { id, result } => {
-                let (then, _) = self.owed.remove(&id)?;
+                let Owed { then, act, .. } = self.owed.remove(&id)?;
                 if let Then::Sessions { q } = then {
                     let after = self.earlier_pages(&q).and_then(|p| p.answered(id, &result));
                     self.read_sessions(q, after);
@@ -1293,10 +1346,10 @@ impl ProjectClient {
                     self.read.insert(then, result);
                     return None;
                 }
-                return Some(Answered { then, answer: Ok(result), code: String::new() });
+                return Some(Answered { then, act, answer: Ok(result), code: String::new() });
             }
             Line::Error { id, message, code } => {
-                let (then, _) = self.owed.remove(&id)?;
+                let Owed { then, act, .. } = self.owed.remove(&id)?;
                 // What is shown of a refusal is a few words, by its code.
                 let said = weft_core::words::refused(&code).to_string();
                 if matches!(then, Then::SkipAdd { .. }) {
@@ -1318,7 +1371,7 @@ impl ProjectClient {
                 if then.is_kept() {
                     return None;
                 }
-                return Some(Answered { then, answer: Err(message), code });
+                return Some(Answered { then, act, answer: Err(message), code });
             }
             Line::Call { .. } => return None,
         };
@@ -1869,7 +1922,11 @@ mod tests {
         let mut c = ProjectClient::disconnected("/work/weft", "weft");
         c.owed.insert(
             7,
-            (Then::SkipAdd { file: ".gitignore".into(), line: "/a/".into() }, Instant::now()),
+            Owed {
+                then: Then::SkipAdd { file: ".gitignore".into(), line: "/a/".into() },
+                since: Instant::now(),
+                act: None,
+            },
         );
         assert!(c.skip_add(".gitignore", "/a/").unwrap().is_none(), "once while it is written");
         c.take(Line::Error { id: 7, code: "refused".into(), message: "read-only".into() });

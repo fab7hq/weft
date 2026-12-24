@@ -43,7 +43,8 @@ use weft_core::state::{SavedPaneTab, SavedTabGroup, WeftState, WindowBounds};
 use weft_core::tree::{self, Facts};
 use weft_core::words;
 
-use crate::action::Focus;
+use crate::action::{Action, BarAct, Focus, PaneAct, TeamAct};
+use crate::acts::{Act, On, Stands};
 use crate::bottom_bar::{BottomBarProps, render_bottom_bar};
 use crate::daemon::{Answered, Doing, PaneView, ProjectClient, Then};
 use crate::gpui::{Element, div, palette};
@@ -52,6 +53,7 @@ use crate::panes_view::{DropTarget, PanesProps, drag_tab, render_panes_workspace
 use crate::sheets::{MenuProps, SheetProps, render_menu_popover, render_sheet};
 use crate::text_field::{Shape, TextField};
 use crate::tree_view::{Listed, TreeProps, TreeSelection, render_tree};
+use crate::waiting::Waits;
 
 /// Load `WeftState` from `<home>/.fab7/weft/state.json` (falling back to
 /// `<home>/.fab7/weft/projects.json` when `state.json` is absent).
@@ -317,9 +319,9 @@ pub struct WeftDesktopApp {
     /// The last button clicked, and when: a second click on it at once is
     /// one click.
     pub last_click: Option<(crate::action::Action, std::time::Instant)>,
-    /// What each act asked the machine to do: its button waits until every
-    /// call is answered and every job they began has ended.
-    pub acting: Vec<Acting>,
+    /// What each button asked the machine to do: it waits until every call
+    /// is answered and every job they began has ended.
+    pub acts: crate::acts::Acts,
     /// An act is under way: what it dispatches in turn is part of it.
     dispatching: bool,
     /// When the shown conversations were last read for what their files added.
@@ -432,7 +434,7 @@ impl WeftDesktopApp {
             sheet_back: Vec::new(),
             pane_back: None,
             last_click: None,
-            acting: Vec::new(),
+            acts: Default::default(),
             dispatching: false,
             followed_at: None,
             conversations: HashMap::new(),
@@ -725,6 +727,7 @@ impl WeftDesktopApp {
         }
         let running: Vec<u32> =
             client.panes.iter().filter(|v| v.running && v.judge.is_none()).map(|v| v.id).collect();
+        client.ask_after(&mut self.clients[pos]);
         self.clients[pos] = client;
         let here = |t: &SavedPaneTab| weft_core::state::normalize_project_path(&t.project) == p;
         // A hidden agent that has stopped is forgotten.
@@ -768,6 +771,9 @@ impl WeftDesktopApp {
     /// Weft's own link is made: what is installed is asked at once.
     pub fn integrate_own_link(&mut self, mut client: ProjectClient) {
         let _ = client.setup("look", "", "");
+        if let Some(before) = &mut self.own_link {
+            client.ask_after(before);
+        }
         self.own_link = Some(client);
         self.own_link_made = true;
     }
@@ -865,7 +871,7 @@ impl WeftDesktopApp {
             }
         }
         let now = std::time::Instant::now();
-        self.forget_acted();
+        self.settle_acts();
         self.follow_conversations(now);
         let ticked = self.tick(now);
         crate::daemon::Redraw { window: changed || ticked, terminals }
@@ -876,14 +882,9 @@ impl WeftDesktopApp {
     fn tick(&mut self, now: std::time::Instant) -> bool {
         // A button that waits is drawn again once its bar is due, and once
         // the answer came.
-        let owed = self.clients.iter().flat_map(|c| c.owed()).filter_map(|(t, at)| match t {
-            Then::Weave { .. } => Some(at),
-            _ => None,
+        let busy = self.acts.working().any(|a| {
+            now.saturating_duration_since(a.since) >= crate::waiting::BUSY_AFTER && self.works(a)
         });
-        let acting = self.acting.iter().filter_map(|a| self.waits_since(a));
-        let busy = owed
-            .chain(acting)
-            .any(|at| now.saturating_duration_since(at) >= crate::waiting::BUSY_AFTER);
         if std::mem::replace(&mut self.busy_shown, busy) != busy {
             return true;
         }
@@ -1225,7 +1226,7 @@ impl WeftDesktopApp {
                 }
             }
             (Then::Weave { name, verb, pane }, answer) => {
-                self.weave_answered(root, &name, verb, pane, answer, &a.code)
+                self.weave_answered(root, &name, verb, pane, answer, (&a.code, a.act.as_deref()))
             }
             // Undo opens on what it read: where the work started is picked.
             (Then::Commits { eval }, Ok(v)) => {
@@ -2004,58 +2005,83 @@ impl WeftDesktopApp {
     }
 }
 
-/// An act that asked the machine to do something: the calls it made, by
-/// their link's root, and since when.
-#[derive(Debug, Clone)]
-pub struct Acting {
-    pub action: crate::action::Action,
-    pub calls: Vec<(PathBuf, u64)>,
-    pub since: std::time::Instant,
-}
-
 impl WeftDesktopApp {
-    /// Every call still owed that does more than read, by its link.
-    pub(super) fn owed_acts(&self) -> HashSet<(PathBuf, u64)> {
-        let acts = self.links().flat_map(|c| {
-            c.owed_calls().filter(|(_, then, _)| !then.reads()).map(|(id, ..)| (c.root.clone(), id))
-        });
-        acts.collect()
+    /// Every act still to be answered, by its link.
+    pub(super) fn owed_acts(&self) -> HashSet<(PathBuf, String)> {
+        self.links().flat_map(|c| c.owed_acts().map(|a| (c.root.clone(), a.clone()))).collect()
     }
 
-    /// Since when an act's button waits: one of its calls is owed, or a job
-    /// one of them began still runs.
-    fn waits_since(&self, a: &Acting) -> Option<std::time::Instant> {
-        let still = |(root, id): &(PathBuf, u64)| {
-            self.links().filter(|c| &c.root == root).any(|c| {
-                c.owed_calls().any(|(owed, ..)| owed == *id) || c.job_of_call(*id).is_some()
-            })
+    /// Whether an act goes on: one of its calls is owed, or a job one of them
+    /// began still runs.
+    fn works(&self, act: &Act) -> bool {
+        let on = |root: &PathBuf, id: &str| {
+            self.links().filter(|c| c.root == *root).any(|c| c.works(id))
         };
-        a.calls.iter().any(still).then_some(a.since)
+        act.ids.iter().any(|(root, id)| on(root, id))
     }
 
-    /// Acts whose work is over are forgotten.
-    pub(super) fn forget_acted(&mut self) {
-        let done: Vec<bool> = self.acting.iter().map(|a| self.waits_since(a).is_none()).collect();
-        let mut done = done.into_iter();
-        self.acting.retain(|_| !done.next().unwrap_or(true));
+    /// Acts whose work is over are at rest.
+    pub(super) fn settle_acts(&mut self) {
+        let mut acts = std::mem::take(&mut self.acts);
+        acts.settle(|a| self.works(a));
+        self.acts = acts;
+    }
+
+    /// What an action is on, as the window stands.
+    pub(super) fn acts_on(&self, action: &Action) -> On {
+        let agent = || self.front().map(|(project, pane)| On::Agent(project, pane));
+        match action {
+            Action::Team(TeamAct::Save { .. } | TeamAct::Test { .. }) => None,
+            Action::Team(_) => self.team_open().map(|(project, name)| On::Team(project, name)),
+            Action::Pane(PaneAct::SendMessage) => agent(),
+            Action::Pane(PaneAct::Session {
+                project,
+                pane,
+                act: crate::action::SessionAct::Proceed,
+            }) => self
+                .talks
+                .get(&(project.clone(), *pane))
+                .and_then(|t| t.answering.as_ref())
+                .map(|a| On::Asked(project.clone(), *pane, a.need)),
+            Action::Sheet(crate::action::SheetAct::RemoteUse) => {
+                self.tunnel_picked().map(On::Tunnel)
+            }
+            Action::Bar(BarAct::EvalProceed | BarAct::Undo) => match &self.bottom_bar {
+                BottomBarState::EvalAsk(a) => Some(On::Work(a.project.clone(), a.unit.clone())),
+                BottomBarState::Undo { project, eval, .. } => {
+                    Some(On::Work(project.clone(), eval.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+        .unwrap_or(On::Named)
+    }
+
+    /// How a button's act stands: working, or what was said of its end.
+    fn waits(&self, action: &Action) -> Waits {
+        match self.acts.of(action, &self.acts_on(action)) {
+            Some(a) if a.stands == Stands::Works && self.works(a) => Waits::Since(a.since),
+            Some(Act { stands: Stands::Refused(why), .. }) => Waits::Refused(why.clone()),
+            Some(Act { stands: Stands::NotKnown, .. }) => {
+                Waits::Refused(words::refused("unknown_act_id").to_string())
+            }
+            _ => Waits::No,
+        }
     }
 
     /// Each button whose act still works waits: unchanged for a moment,
-    /// then a bar under its word, and never a second press.
+    /// then a bar under its word, and never a second press. A refusal is said
+    /// beside it.
     fn bind_acting(&self, el: &mut Element, now: std::time::Instant) {
-        if let Some(since) = el
-            .action
-            .as_ref()
-            .and_then(|act| self.acting.iter().find(|a| &a.action == act))
-            .and_then(|a| self.waits_since(a))
-        {
+        let waits = el.action.as_ref().map_or(Waits::No, |act| self.waits(act));
+        if waits != Waits::No {
             let colour = el
                 .styles
                 .iter()
                 .rev()
                 .find(|(k, _)| k == "color")
                 .map_or(crate::gpui::palette::BLUE_BORDER.to_string(), |(_, v)| v.clone());
-            let waits = crate::waiting::Waits::Since(since);
             *el = crate::waiting::waiting_button(
                 std::mem::replace(el, crate::gpui::div()),
                 &waits,

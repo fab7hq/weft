@@ -19,6 +19,7 @@ use anyhow::Result;
 
 use crate::turns::Turn;
 
+mod acts;
 mod agents;
 mod config;
 mod eval;
@@ -524,12 +525,14 @@ pub struct Session {
     /// What takes a while, told as it goes: made here, kept on the board.
     jobs: jobs::Jobs,
     board: jobs::Board,
+    acts: acts::Acts,
     /// Whose work each agent's turn is, and which files are whose.
     own: own::Own,
 }
 
 /// What a call answers with. Everything gets one, so a client is never left
 /// waiting on a call the daemon quietly dropped.
+#[derive(Clone)]
 enum Answer {
     Ok(serde_json::Value),
     /// A code a program can branch on, and a sentence for a person.
@@ -872,6 +875,7 @@ impl Session {
             _held: crate::versions::hold_own(),
             jobs,
             board: jobs::Board::default(),
+            acts: Default::default(),
             own: own::Own::new(config),
         };
         // Older versions nothing runs any more are removed: never this one,
@@ -909,12 +913,20 @@ impl Session {
                 Wake::Request { client, call_id, call } => {
                     // Every call is answered, so a client never waits on one
                     // the daemon quietly dropped.
-                    let answer = self.request(client, call_id, call);
-                    let done = matches!(answer, Ok(Answer::Done));
-                    if !matches!(answer, Ok(Answer::Later)) {
-                        self.clients
-                            .send_to(client, &answer.unwrap_or_else(Answer::failed).line(call_id));
-                    }
+                    let by = (client, call_id);
+                    // An act is met only once its client said hello.
+                    let met = match self.clients.names.contains_key(&client) {
+                        true => self.meet(by, call),
+                        false => Ok(call),
+                    };
+                    let answer = match met {
+                        Ok(call) => {
+                            self.request(client, call_id, call).unwrap_or_else(Answer::failed)
+                        }
+                        Err(answer) => answer,
+                    };
+                    let done = matches!(answer, Answer::Done);
+                    self.answer(by, answer);
                     if done {
                         return Ok(());
                     }
@@ -1008,12 +1020,10 @@ impl Session {
                 }
                 Wake::Workspace { project, setup, gap } => self.set_up(project, setup, gap),
                 Wake::SkipOffered { project, lines } => self.projects[project].skip_offered = lines,
-                Wake::Answer { client, call_id, answer } => {
-                    self.clients.send_to(client, &answer.line(call_id))
-                }
+                Wake::Answer { client, call_id, answer } => self.answer((client, call_id), answer),
                 Wake::ConfigChecked { client, call_id, key, value } => {
                     let answer = self.change_config(&key, value.as_ref());
-                    self.clients.send_to(client, &answer.line(call_id));
+                    self.answer((client, call_id), answer);
                 }
                 Wake::Opened { client, call_id, project, raw, setup, gap } => {
                     self.set_up(project, setup, gap);
@@ -1029,7 +1039,7 @@ impl Session {
                     } else {
                         Answer::No("superseded", "another project was opened instead".into())
                     };
-                    self.clients.send_to(client, &answer.line(call_id));
+                    self.answer((client, call_id), answer);
                 }
                 Wake::EvalOpened { project, opening, opened } => {
                     self.eval_opened(project, *opening, opened)
@@ -1871,6 +1881,8 @@ impl Session {
             return Ok(Answer::No("protocol", why));
         }
         match call {
+            Call::Once { call, .. } => return self.request(client, call_id, *call),
+            Call::Became { .. } => return Ok(Answer::No("unknown_act_id", String::new())),
             Call::Hello { client: name, protocol } => {
                 return Ok(if protocol == PROTOCOL {
                     self.clients.names.insert(client, name);

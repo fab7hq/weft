@@ -32,6 +32,17 @@ pub const MAX_LINE: usize = 16 * 1024 * 1024;
 /// A call, from a client. Every one gets a `result` or an `error`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
+    /// An act with an id its app made: the daemon does it once. The same id
+    /// again is answered as the first was, now or when it is over.
+    Once {
+        act: String,
+        call: Box<Call>,
+    },
+    /// What became of the act with this id: answered as the act itself is,
+    /// once it is over; `unknown_act_id` when this daemon knows none.
+    Became {
+        act: String,
+    },
     /// Version handshake, first.
     Hello {
         client: String,
@@ -787,9 +798,69 @@ fn un_b64(text: &str) -> Option<Vec<u8>> {
 
 // --- the method names --------------------------------------------------------
 
+/// An act's id: random, made by the app that asks for it.
+pub fn act_id() -> String {
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .expect("/dev/urandom");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 impl Call {
+    /// This call as an act with a new id when it changes something, so its
+    /// app can ask what became of it; else as it is.
+    pub fn once(self) -> Self {
+        match self.changes() {
+            true => Call::Once { act: act_id(), call: Box::new(self) },
+            false => self,
+        }
+    }
+
+    /// Whether this changes something the person would have to do again, or
+    /// must not do twice. What only reads, draws or types does not.
+    pub fn changes(&self) -> bool {
+        match self {
+            Call::CloseAgent { .. }
+            | Call::Stage { .. }
+            | Call::Act { .. }
+            | Call::Turbo { .. }
+            | Call::ConfigRetire
+            | Call::ConfigSet { .. }
+            | Call::Remote { .. }
+            | Call::StartAtLogin { .. }
+            | Call::Resolve { .. }
+            | Call::EvalOpen { .. }
+            | Call::SkipAdd { .. }
+            | Call::Dismiss
+            | Call::Prepare
+            | Call::StartSession { .. }
+            | Call::Session { .. } => true,
+            Call::Setup { act, .. } => act != "look",
+            Call::Weave { verb, .. } => {
+                use WeaveVerb as V;
+                !matches!(verb, V::Check { .. } | V::Status { .. } | V::Making)
+            }
+            Call::Once { .. }
+            | Call::Became { .. }
+            | Call::Hello { .. }
+            | Call::Open { .. }
+            | Call::Input { .. }
+            | Call::Resize { .. }
+            | Call::Read { .. }
+            | Call::Available
+            | Call::ConfigGet
+            | Call::RemoteView { .. }
+            | Call::Update { .. }
+            | Call::Detach
+            | Call::Shutdown => false,
+        }
+    }
+
     fn parts(&self) -> (&'static str, Value) {
         match self {
+            Call::Once { call, .. } => call.parts(),
+            Call::Became { act } => ("act.became", json!({"act": act})),
             Call::Hello { client, protocol } => {
                 ("hello", json!({"client": client, "protocol": protocol}))
             }
@@ -961,6 +1032,7 @@ impl Call {
                 token: s("token"),
                 verb: WeaveVerb::of(p)?,
             },
+            "act.became" => Call::Became { act: s("act")? },
             "detach" => Call::Detach,
             "project.dismiss" => Call::Dismiss,
             "project.prepare" => Call::Prepare,
@@ -1127,7 +1199,11 @@ impl Line {
         let v = match self {
             Line::Call { id, call } => {
                 let (method, params) = call.parts();
-                json!({"id": id, "method": method, "params": params})
+                let mut line = json!({"id": id, "method": method, "params": params});
+                if let Call::Once { act, .. } = call {
+                    line["act"] = json!(act);
+                }
+                line
             }
             Line::Result { id, result } => json!({"id": id, "result": result}),
             Line::Error { id, code, message } => {
@@ -1159,7 +1235,14 @@ impl Line {
         let method = v.get("method")?.as_str()?;
         let params = v.get("params").cloned().unwrap_or_else(|| json!({}));
         match id {
-            Some(id) => Some(Line::Call { id, call: Call::of(method, &params)? }),
+            Some(id) => {
+                let call = Call::of(method, &params)?;
+                let call = match v.get("act").and_then(Value::as_str) {
+                    Some(act) => Call::Once { act: act.to_string(), call: Box::new(call) },
+                    None => call,
+                };
+                Some(Line::Call { id, call })
+            }
             None => Some(Line::Event(Event::of(method, &params)?)),
         }
     }
@@ -1593,8 +1676,14 @@ mod tests {
             Call::Update { version: "0.2.1".into(), program: "/w/weft".into() },
             Call::Detach,
             Call::Shutdown,
+            Call::Became { act: "a1".into() },
         ] {
-            roundtrip(Line::Call { id: 7, call });
+            assert!(matches!(call.clone().once(), Call::Once { .. }) == call.changes());
+            roundtrip(Line::Call { id: 7, call: call.clone() });
+            roundtrip(Line::Call {
+                id: 7,
+                call: Call::Once { act: "a1".into(), call: Box::new(call) },
+            });
         }
     }
 

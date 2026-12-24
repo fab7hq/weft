@@ -104,3 +104,30 @@ fn a_weave_and_the_templates_reach_a_device_and_the_persons_save_goes_through() 
                   "verb": {"verb": "ask", "agent": "agent", "text": "go"}}));
     assert_eq!(d.answer(5)["code"], "not_allowed");
 }
+
+/// An act the connection dropped under is asked after on the next one: it is
+/// answered as it was, done once, and one never heard of is said so.
+#[test]
+fn an_act_is_done_once_and_asked_after_on_another_connection() {
+    let mut h = with_weave("became");
+    let _app = h.session("work");
+    let (mut d, _) = h.allowed("d_1");
+    let token = d.token.clone();
+    d.next_of("weaves");
+    let settings = |req: i64, auto_eval: bool| {
+        json!({"type": "weave", "req": req, "act_id": "a1", "project": "work",
+               "verb": {"verb": "settings", "name": "demo", "auto_eval": auto_eval}})
+    };
+    d.send(settings(1, true));
+    let first = d.answer(1);
+    assert_eq!(first["type"], "ok", "{first}");
+    d.send(settings(2, false));
+    assert_eq!(d.answer(2)["answer"], first["answer"], "the same id is not done again");
+    drop(d);
+
+    let (mut d, _) = h.again("d_1", &token);
+    d.send(json!({"type": "became", "of": "weave", "req": 3, "act_id": "a1", "project": "work"}));
+    assert_eq!(d.answer(3)["answer"], first["answer"]);
+    d.send(json!({"type": "became", "of": "weave", "req": 4, "act_id": "a2", "project": "work"}));
+    assert_eq!(d.answer(4)["code"], "unknown_act_id");
+}

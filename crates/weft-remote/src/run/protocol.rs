@@ -22,7 +22,9 @@ fn now_millis() -> i64 {
 impl Remote {
     pub(super) fn request(&mut self, conn: u64, m: &Value) {
         let req = m["req"].clone();
+        self.act_id = m["act_id"].as_str().map(str::to_string);
         let outcome = match m["type"].as_str() {
+            Some("became") => self.became(conn, m, &req),
             Some("text") => self.text(conn, m, &req),
             Some("session") => self.session(conn, m, &req),
             Some("eval") => self.eval(conn, m, &req),
@@ -86,6 +88,12 @@ impl Remote {
         req: &Value,
         carries: Carries,
     ) -> Result<bool, Refusal> {
+        // An act keeps its device's own id, so it is done once and can be
+        // asked after.
+        let call = match self.act_id.take().filter(|_| call.changes()) {
+            Some(act) => Call::Once { act, call: Box::new(call) },
+            None => call,
+        };
         let id = self.call(at, call).ok_or(("gone", "the project is not open".to_string()))?;
         if req.is_null() {
             return Ok(true);
@@ -184,6 +192,24 @@ impl Remote {
             }
             Err((code, message)) => self.error(asked.conn, &asked.req, &code, &message),
         }
+    }
+
+    /// What became of an act the connection dropped under: the device's own
+    /// message again, its type in `of`. Nothing in it is done; it is answered
+    /// as the act is.
+    fn became(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
+        let act = self.act_id.take().ok_or(("bad_request", "no act named".to_string()))?;
+        let act_named = m["act"].as_str().unwrap_or_default();
+        let (at, carries) = match m["of"].as_str() {
+            // The agent it started is named by its project.
+            Some("start") => (self.project_named(m)?, Carries::Agent),
+            Some("act") if act_named.starts_with("weave.") => (CONTROL, Carries::Answer),
+            Some("act") if act_named != "dismiss" => (CONTROL, Carries::Acted),
+            Some("session" | "eval" | "skip_add" | "weave") => (CONTROL, Carries::Answer),
+            Some("set" | "retire") => (CONTROL, Carries::Settings),
+            _ => (CONTROL, Carries::Nothing),
+        };
+        self.ask(at, Call::Became { act }, conn, req, carries)
     }
 
     /// The agent a message names, as a project and a pane.

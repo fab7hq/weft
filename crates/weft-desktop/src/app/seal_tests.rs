@@ -550,7 +550,15 @@ fn a_seal_asks_for_a_git_note_only_when_ticked_and_only_for_itself() {
     assert_eq!(bar(&app).find_layer("tick git note").unwrap().aria_selected, Some(true));
     let asked = |app: &mut WeftDesktopApp, wire: &mut Wire| {
         app.dispatch(confirm("accepted", None));
-        seals(wire)[0].1.as_ref().is_some_and(|d| d.git_note)
+        loop {
+            if let (id, Call::Act { act, draft, .. }) = wire.call()
+                && act == "seal"
+            {
+                wire.answer(id, json!({}));
+                pumped(app, |a| a.acts.is_empty());
+                return draft.is_some_and(|d| d.git_note);
+            }
+        }
     };
     assert!(asked(&mut app, &mut wire));
     open_seal(&mut app, &mut wire, committed);

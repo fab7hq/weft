@@ -13,9 +13,10 @@ use super::{ActiveSheet, WeftDesktopApp};
 use weft_core::words::{fill, word};
 
 use crate::action::{Focus, TeamAct, TeamSetting};
+use crate::acts::Stands;
 use crate::files::SHEET;
 use crate::team::{Making, RowAct, Team, TeamView};
-use crate::team_edit::{Made, Refused};
+use crate::team_edit::Made;
 
 impl WeftDesktopApp {
     /// The team open, on its page or one that opens from it, by its project
@@ -82,8 +83,7 @@ impl WeftDesktopApp {
         for c in &self.clients {
             let named = c.weaves.iter().filter_map(|v| v.making.as_ref()?.pane);
             for pane in named {
-                if let Some(mut m) = Making::of(&c.weaves, pane, Self::now(), c.zone) {
-                    m.saving = self.waits(&c.root, "apply", &self.made_by(&c.root, pane));
+                if let Some(m) = Making::of(&c.weaves, pane, Self::now(), c.zone) {
                     out.insert((c.root.clone(), pane), m);
                 }
             }
@@ -120,15 +120,7 @@ impl WeftDesktopApp {
         views.iter().find(makes).map(|v| v.weave.clone()).unwrap_or_default()
     }
 
-    /// Whether a button of `verb` on team `name` waits for Weft: since when,
-    /// or why Weft refused it.
-    pub(crate) fn waits(&self, root: &Path, verb: &str, name: &str) -> crate::waiting::Waits {
-        crate::waiting::waits(self.client(root), &self.team.refused, root, verb, name)
-    }
-
     pub(super) fn team_act(&mut self, a: TeamAct) {
-        // A refusal shown beside its button goes once the person acts again.
-        self.team.refused = None;
         match a {
             TeamAct::Show { project, weave } => {
                 self.leave_team_edit();
@@ -378,7 +370,7 @@ impl WeftDesktopApp {
         verb: &str,
         pane: Option<u32>,
         answer: Result<Value, String>,
-        code: &str,
+        (code, act): (&str, Option<&str>),
     ) {
         match (verb, answer) {
             // The agent that makes the team is in front, as a started one is.
@@ -400,15 +392,13 @@ impl WeftDesktopApp {
             ("run" | "apply" | "delete" | "make", Err(why))
                 if self.shows_button_of(root, name, verb) =>
             {
-                let why = refusal_said(&why, code);
-                let project = root.to_path_buf();
-                let verb = match verb {
-                    "run" => "run",
-                    "apply" => "apply",
-                    "delete" => "delete",
-                    _ => "make",
+                let stands = match code {
+                    "unknown_act_id" => Stands::NotKnown,
+                    _ => Stands::Refused(refusal_said(&why, code)),
                 };
-                self.team.refused = Some(Refused { project, verb, name: name.to_string(), why });
+                if let Some(a) = act.and_then(|id| self.acts.sent_as(id)) {
+                    a.stands = stands;
+                }
             }
             (_, Err(why)) => self.fail(refusal_said(&why, code)),
             _ => {}

@@ -297,15 +297,6 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
         Standing::Stopping => Some(("◌", word("team.stopping").to_string(), palette::MUTED)),
         Standing::Stopped => Some(("○", word("team.stopped").to_string(), palette::DIM)),
     };
-    // A button that waits for Weft says so under its word.
-    let now = std::time::Instant::now();
-    let waits = |verb: &str| {
-        crate::waiting::waits(props.client(project), &props.team.refused, project, verb, weave)
-    };
-    let waiting = |el: Element, verb: &str, primary: bool| {
-        let colour = if primary { palette::CANVAS } else { palette::TEXT };
-        crate::waiting::waiting_button(el, &waits(verb), colour, now)
-    };
     let b = |layer: &str, key: &str, act: TeamAct| btn(layer, word(key), act, false, false);
     // Change changes the team; Coach, there when it has a coach, opens its
     // coach; Delete, after asking, takes it out. A draft never runs: it is
@@ -318,30 +309,18 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str) -> Element
     );
     let acts = match team.draft {
         true => vec![
-            waiting(sign("btn Delete", "team.delete", Icon::Bin, TeamAct::Delete), "delete", false),
-            waiting(
-                btn("btn Continue", word("team.continue"), TeamAct::Continue, true, false),
-                "make",
-                true,
-            ),
+            sign("btn Delete", "team.delete", Icon::Bin, TeamAct::Delete),
+            btn("btn Continue", word("team.continue"), TeamAct::Continue, true, false),
         ],
         false => [change]
             .into_iter()
             .chain(team.coach.as_ref().map(|_| b("btn Coach", "team.coach", TeamAct::Coach)))
             .chain([
                 sign("btn Settings", "team.settings", Icon::Settings, TeamAct::Settings),
-                waiting(
-                    sign("btn Delete", "team.delete", Icon::Bin, TeamAct::Delete),
-                    "delete",
-                    false,
-                ),
+                sign("btn Delete", "team.delete", Icon::Bin, TeamAct::Delete),
                 match at_work {
                     true => sign("btn Stop", "team.stop", Icon::Stop, TeamAct::Stop),
-                    false => waiting(
-                        btn("btn Run now", word("team.run_now"), TeamAct::RunNow, true, false),
-                        "run",
-                        true,
-                    ),
+                    false => btn("btn Run now", word("team.run_now"), TeamAct::RunNow, true, false),
                 },
             ])
             .collect(),

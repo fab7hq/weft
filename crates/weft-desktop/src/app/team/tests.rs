@@ -10,6 +10,7 @@ use weft_proto::{Call, Event, WeaveVerb};
 use super::super::tests::{Wire, pumped, turn_of, wired_app};
 use super::*;
 use crate::action::{Action, BarAct, FileAct, Notified, TeamAct, TeamSetting, WindowAct};
+use crate::daemon::ProjectClient;
 use crate::gpui::{Element, palette};
 use crate::team::{RowAct, TeamView};
 
@@ -785,7 +786,7 @@ fn a_draft_refused_its_delete_stays_and_says_why() {
         "unknown_weave",
         "no .fab7/weaves/research/team.md in /a/long/path or above",
     );
-    pumped(&mut app, |a| a.team.refused.is_some());
+    pumped(&mut app, |a| a.acts.working().next().is_none());
     assert_eq!(app.team_open(), Some((root(), "research".to_string())));
     // Said beside Delete, which is at rest again, until the person acts.
     let el = app.render();
@@ -865,7 +866,7 @@ fn change_opens_the_same_picker_on_the_team_and_its_panel_saves_what_changed() {
     let problems =
         json!([{"file": "team.md", "line": 4, "check": "reads", "why": "bad", "fix": "mend it"}]);
     wire.refuse_as(id, "weave_unreadable", &problems.to_string());
-    pumped(&mut app, |a| a.team.refused.is_some());
+    pumped(&mut app, |a| a.acts.working().next().is_none());
     let el = app.render();
     let refusal = layer(&el, "refusal").expect("said beside Save");
     assert_eq!(refusal.all_text(), "✗ team.md:4 bad");
@@ -1311,19 +1312,20 @@ fn coach_opens_its_screen_starts_a_round_and_answers_its_proposal_and_changes() 
     let (id, Call::Act { act, .. }) = wire.call() else { panic!("no act") };
     assert_eq!(act, "weave.accept");
     assert!(
-        app.acting.iter().any(|a| a.action == TeamAct::SaveProposal("delivery/c-4".into()).into())
+        app.acts.working().any(|a| a.action == TeamAct::SaveProposal("delivery/c-4".into()).into())
     );
     wire.answer(id, json!({}));
     pumped(&mut app, |a| {
-        a.acting.iter().all(|a| a.action != TeamAct::SaveProposal("delivery/c-4".into()).into())
+        a.acts.working().all(|a| a.action != TeamAct::SaveProposal("delivery/c-4".into()).into())
     });
     app.dispatch(TeamAct::DropProposal("delivery/c-4".into()));
     assert!(layer(&app.render(), "Sure dialog").is_some(), "Drop asks first");
     app.dispatch(BarAct::Proceed);
-    assert_eq!(
-        act_call(&mut wire),
-        ("weave.drop_proposal".into(), Some("delivery/c-4".into()), None)
-    );
+    let (id, Call::Act { act, unit, .. }) = wire.call() else { panic!("no act") };
+    assert_eq!((act.as_str(), unit.as_deref()), ("weave.drop_proposal", Some("delivery/c-4")));
+    assert!(layer(&app.render(), "btn Drop").unwrap().action.is_none(), "it waits for its answer");
+    wire.answer(id, json!({}));
+    pumped(&mut app, |a| layer(&a.render(), "btn Drop").unwrap().action.is_some());
     let el = app.render();
     let proposed = layer(&el, "proposed").unwrap();
     assert_eq!(layers(proposed, &["btn "]), ["btn Drop", "btn Test", "btn Save"]);
@@ -1510,4 +1512,84 @@ fn a_draft_says_when_its_first_run_comes_once_it_is_saved() {
     );
     let head = layer(&el, "team head").unwrap();
     assert_eq!(layers(head, &["btn "]), ["btn Delete", "btn Continue"]);
+}
+
+/// `btn` on the page in front: whether it can be pressed.
+fn presses(app: &WeftDesktopApp, btn: &str) -> bool {
+    layer(&app.render(), btn).unwrap_or_else(|| panic!("no {btn}")).action.is_some()
+}
+
+#[test]
+fn an_act_on_one_team_leaves_the_same_act_on_another_free() {
+    let mut other = research();
+    other["weave"] = json!("garden");
+    let (_tmp, mut app, mut wire) = with_teams(vec![research(), other]);
+    let show = |weave: &str| TeamAct::Show { project: root(), weave: weave.into() };
+    app.dispatch(show("research"));
+    app.dispatch(TeamAct::RunNow);
+    app.dispatch(TeamAct::Delete);
+    app.dispatch(BarAct::Proceed);
+    let (run, _) = weave_call(&mut wire);
+    assert!(!presses(&app, "btn Run now") && !presses(&app, "btn Delete"), "its own wait");
+
+    app.dispatch(show("garden"));
+    assert!(presses(&app, "btn Run now") && presses(&app, "btn Delete"), "another team's do not");
+    app.dispatch(TeamAct::RunNow);
+    let (_, verb) = weave_call(&mut wire);
+    let (_, verb) = match verb {
+        WeaveVerb::Delete { .. } => weave_call(&mut wire),
+        verb => (0, verb),
+    };
+    assert_eq!(verb, WeaveVerb::Run { folder: folder(), name: "garden".into() });
+
+    // One refused is said on its own page only.
+    wire.refuse_as(run, "held", "held");
+    app.dispatch(show("research"));
+    pumped(&mut app, |a| layer(&a.render(), "refusal").is_some());
+    app.dispatch(show("garden"));
+    assert!(layer(&app.render(), "refusal").is_none());
+}
+
+/// The connection drops while Run now works: the app sends nothing twice. It
+/// asks what became of it once Weft is there again, and says when that is not
+/// known.
+#[test]
+fn an_act_the_connection_dropped_under_is_asked_after_and_never_sent_again() {
+    let (_tmp, mut app, mut wire) = with_teams(vec![research()]);
+    app.dispatch(TeamAct::Show { project: root(), weave: "research".into() });
+    wire.calls();
+    let drop_and_return = |app: &mut WeftDesktopApp, wire: Wire| {
+        wire.hang_up();
+        pumped(app, |a| !a.clients[0].is_connected());
+        assert!(!presses(app, "btn Run now"), "it waits on");
+        let mut back = ProjectClient::disconnected(root(), "p");
+        let wire = Wire::on(&mut back);
+        back.weaves = std::mem::take(&mut app.clients[0].weaves);
+        app.integrate_connected_client(back);
+        wire
+    };
+    app.dispatch(TeamAct::RunNow);
+    let sent = wire.act_id();
+    app.dispatch(TeamAct::RunNow);
+    let mut wire = drop_and_return(&mut app, wire);
+    let asked: Vec<_> =
+        wire.calls().into_iter().filter(|(_, c)| c.changes() || became(c)).collect();
+    let [(id, Call::Became { act })] = &asked[..] else { panic!("{asked:?}") };
+    assert_eq!(act, &sent, "asked after, and nothing sent again");
+    assert!(!presses(&app, "btn Run now"));
+    wire.answer(*id, json!({"weave": "research", "run": true}));
+    pumped(&mut app, |a| a.acts.is_empty());
+    assert!(presses(&app, "btn Run now"), "done: at rest");
+
+    app.dispatch(TeamAct::RunNow);
+    let mut wire = drop_and_return(&mut app, wire);
+    let id = wire.calls().into_iter().find(|(_, c)| became(c)).expect("asked after").0;
+    wire.refuse_as(id, "unknown_act_id", "this Weft knows no act");
+    pumped(&mut app, |a| a.acts.working().next().is_none());
+    let said = layer(&app.render(), "refused").expect("said at its button").all_text();
+    assert!(said.contains(weft_core::words::word("refused.unknown_act_id")), "{said}");
+}
+
+fn became(c: &Call) -> bool {
+    matches!(c, Call::Became { .. })
 }

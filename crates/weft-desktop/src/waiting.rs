@@ -81,29 +81,6 @@ pub fn waiting_button(button: Element, waits: &Waits, colour: &str, now: Instant
     }
 }
 
-/// Whether a button of `verb` on team `name` of `root` waits for Weft, by
-/// what `client` still owes: since when, or why Weft refused it.
-pub fn waits(
-    client: Option<&crate::daemon::ProjectClient>,
-    refused: &Option<crate::team_edit::Refused>,
-    root: &std::path::Path,
-    verb: &str,
-    name: &str,
-) -> Waits {
-    let owed = client.into_iter().flat_map(|c| c.owed()).find_map(|(t, at)| {
-        matches!(t, crate::daemon::Then::Weave { name: n, verb: v, .. } if n == name && *v == verb).then_some(at)
-    });
-    if let Some(at) = owed {
-        return Waits::Since(at);
-    }
-    match refused {
-        Some(r) if r.project == root && r.verb == verb && r.name == name => {
-            Waits::Refused(r.why.clone())
-        }
-        _ => Waits::No,
-    }
-}
-
 /// How long something works before its bar moves and its time shows.
 pub const SHOW_TIME_AFTER: Duration = Duration::from_secs(3);
 

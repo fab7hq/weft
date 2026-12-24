@@ -162,7 +162,7 @@ impl Session {
                 no
             }
         };
-        self.clients.send_to(client, &answer.line(call_id));
+        self.answer((client, call_id), answer);
     }
 
     /// An Eval a team's setting opens: once for what its item is now.

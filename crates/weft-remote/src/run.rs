@@ -264,6 +264,8 @@ struct Remote {
     /// Calls a device made that were answered, for a while: a job a call
     /// began goes on after its answer, and is still that device's.
     answered: HashMap<(usize, u64), (u64, Value, Instant)>,
+    /// The id the device gave the act it is asking for now.
+    act_id: Option<String>,
     /// Reads of a work being gathered, by id.
     gathering: HashMap<u64, Gathering>,
     next_gathering: u64,
@@ -372,6 +374,7 @@ impl Remote {
             links,
             calls: HashMap::new(),
             answered: HashMap::new(),
+            act_id: None,
             gathering: HashMap::new(),
             next_gathering: 0,
             pendings: BTreeMap::new(),
