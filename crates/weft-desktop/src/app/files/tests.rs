@@ -81,7 +81,7 @@ fn an_agents_message_shows_a_chip_for_each_file_it_named() {
         said("6.0", Kind::Agent, Some("Done."), Vec::new()),
     ];
     wire.answer(id, json!({"conversation": {"items": items}}));
-    pumped(&mut app, |a| a.conversations.contains_key(&(weft(), pane)));
+    pumped(&mut app, |a| a.store.conversations.contains_key(&(weft(), pane)));
 
     let dom = app.render();
     drawable(&dom);
@@ -232,7 +232,7 @@ fn the_file_opens_beside_its_conversation() {
         vec![a_ref("out/report.md", FileKind::Markdown), a_ref("scripts/q3.py", FileKind::Text)],
     )];
     wire.answer(id, json!({"conversation": {"items": items}}));
-    pumped(&mut app, |a| a.conversations.contains_key(&(weft(), pane)));
+    pumped(&mut app, |a| a.store.conversations.contains_key(&(weft(), pane)));
     assert!(app.render().find_layer("pane with file").is_none(), "no file open yet");
 
     app.dispatch(FileAct::Open {
@@ -300,7 +300,7 @@ fn a_message_with_many_files_shows_four_then_the_rest_on_asking() {
         ),
     ];
     wire.answer(id, json!({"conversation": {"items": items}}));
-    pumped(&mut app, |a| a.conversations.contains_key(&(weft(), pane)));
+    pumped(&mut app, |a| a.store.conversations.contains_key(&(weft(), pane)));
 
     let dom = app.render();
     drawable(&dom);

@@ -61,7 +61,7 @@ impl WeftDesktopApp {
         let front = self.active_tab().map(|t| (t.project, t.pane));
         if let Some(pane) = pane.filter(|p| front != Some((project.clone(), *p))) {
             self.bring_to_front(project, pane);
-            self.focus = self.rest();
+            self.typing.focus = self.rest();
         }
     }
 
@@ -69,7 +69,7 @@ impl WeftDesktopApp {
     /// team's view says, or, before a view names it, nothing yet.
     pub(crate) fn making_panes(&self) -> HashMap<(PathBuf, u32), Making> {
         let mut out = HashMap::new();
-        for c in &self.clients {
+        for c in &self.store.clients {
             let named = c.weaves.iter().filter_map(|v| v.making.as_ref()?.pane);
             for pane in named {
                 if let Some(m) = Making::of(&c.weaves, pane, Self::now(), c.zone) {
@@ -208,7 +208,7 @@ impl WeftDesktopApp {
                 self.weave_act(&root, "weave.edit", &id, Some(&words));
                 self.weave_act(&root, "weave.send", &id, None);
                 self.team.open = None;
-                self.focus = self.rest();
+                self.typing.focus = self.rest();
             }
             TeamAct::Pick(harness) if self.not_ready(&harness).is_none() => {
                 self.team.harness = Some(harness)
@@ -309,7 +309,7 @@ impl WeftDesktopApp {
             RowAct::Edit => {
                 self.team.fill_row(&row.text);
                 self.team.open = Some(id);
-                self.focus = Focus::TeamRow;
+                self.typing.focus = Focus::TeamRow;
             }
             RowAct::Show => {
                 let shown = self.team.shown.as_deref() == Some(id.as_str());
@@ -360,7 +360,7 @@ impl WeftDesktopApp {
                     return self.add_tab_behind(SavedPaneTab { project: root.to_path_buf(), pane });
                 }
                 self.places.close();
-                self.focus = self.rest();
+                self.typing.focus = self.rest();
                 self.bring_to_front(root.to_path_buf(), pane);
             }
             ("apply", Ok(_)) => {

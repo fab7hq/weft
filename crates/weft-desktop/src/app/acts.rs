@@ -23,12 +23,12 @@ impl WeftDesktopApp {
     pub fn dispatch(&mut self, action: impl Into<Action>) {
         let action = action.into();
         // An act's button waits for what the act asked the machine to do.
-        if self.dispatching {
+        if self.acts.dispatching {
             return self.act(action);
         }
         self.settle_acts();
         // A yes to a question is the act it held.
-        let held = match (&action, &self.bottom_bar) {
+        let held = match (&action, &self.dialogs.bar) {
             (Action::Bar(BarAct::Proceed), BottomBarState::Sure { yes, .. }) => (**yes).clone(),
             _ => action.clone(),
         };
@@ -49,9 +49,9 @@ impl WeftDesktopApp {
         }
         self.acts.read();
         let before = self.owed_acts();
-        self.dispatching = true;
+        self.acts.dispatching = true;
         self.act(action);
-        self.dispatching = false;
+        self.acts.dispatching = false;
         let ids: Vec<_> = self.owed_acts().difference(&before).cloned().collect();
         if !ids.is_empty() {
             self.acts.began(held, on, ids, self.here());
@@ -65,7 +65,7 @@ impl WeftDesktopApp {
             let v = self.remote_view()?;
             v["chosen"].as_str().or(v["tunnels"][0]["id"].as_str()).map(str::to_string)
         };
-        self.remote_pick.clone().or_else(shown)
+        self.settings.remote_pick.clone().or_else(shown)
     }
 
     fn act(&mut self, action: Action) {
@@ -75,7 +75,7 @@ impl WeftDesktopApp {
         }
         // What failed is said until the person acts where it is said.
         if self.bar_is_free() {
-            self.failed = None;
+            self.acts.failed = None;
         }
         // The menu closes on anything but what opens one, or works in it.
         if !matches!(
@@ -96,7 +96,7 @@ impl WeftDesktopApp {
                         }
                 )
         ) {
-            self.menu = None;
+            self.dialogs.menu = None;
         }
         // The tree follows the agent in front, unless the tree itself was clicked.
         let front = self.front();
@@ -114,7 +114,7 @@ impl WeftDesktopApp {
         }
         // A dialog that opened has what is under it closed.
         if asks != self.bar_is_free() && !self.bar_is_free() {
-            self.menu = None;
+            self.dialogs.menu = None;
         }
         // A login goes with the page it is under.
         if !matches!(self.places.page(), Some(ActiveSheet::Settings { .. })) {
@@ -156,7 +156,7 @@ impl WeftDesktopApp {
 
     /// Opens this menu in the place of any other, or closes it.
     pub(super) fn toggle(&mut self, menu: Menu) {
-        self.menu = (self.menu.as_ref() != Some(&menu)).then_some(menu);
+        self.dialogs.menu = (self.dialogs.menu.as_ref() != Some(&menu)).then_some(menu);
     }
 
     fn window_act(&mut self, a: WindowAct) {
@@ -171,11 +171,12 @@ impl WeftDesktopApp {
             WindowAct::ToggleTurbo => self.turn("turbo", !self.turbo()),
             WindowAct::OpenSettings => {
                 self.open_over(ActiveSheet::Settings { tab: crate::action::SettingsTab::General });
-                self.clients
+                self.store
+                    .clients
                     .iter_mut()
-                    .chain(self.own_link.iter_mut())
+                    .chain(self.store.own_link.iter_mut())
                     .for_each(|c| c.refused.retain(|t, _| !t.is_settings()));
-                self.keep_custom = false;
+                self.settings.keep_custom = false;
             }
             WindowAct::SetAppearance(appearance) => {
                 self.state.settings.appearance = appearance;
@@ -211,17 +212,17 @@ impl WeftDesktopApp {
             WindowAct::ToggleNotices => self.toggle(Menu::Notices),
             WindowAct::OpenNotice(about) => self.open_notice_of(about),
             WindowAct::OpenRemote => {
-                self.remote_pick = None;
+                self.settings.remote_pick = None;
                 self.open_over(ActiveSheet::Remote);
             }
             WindowAct::RequestQuit => {
-                if self.clients.iter().any(|c| c.panes.iter().any(|p| p.running)) {
-                    self.bottom_bar = BottomBarState::QuitConfirm;
+                if self.store.clients.iter().any(|c| c.panes.iter().any(|p| p.running)) {
+                    self.dialogs.bar = BottomBarState::QuitConfirm;
                 } else {
                     self.quit_requested = true;
                 }
             }
-            WindowAct::Focus(f) => self.focus = f,
+            WindowAct::Focus(f) => self.typing.focus = f,
         }
     }
 
@@ -240,7 +241,7 @@ impl WeftDesktopApp {
                 let _ = self.save_state();
             }
             TreeAct::CloseProject(p) => {
-                self.bottom_bar = BottomBarState::CloseProjectConfirm { project: p }
+                self.dialogs.bar = BottomBarState::CloseProjectConfirm { project: p }
             }
             TreeAct::ToggleProjectMenu(p) => self.toggle(Menu::Project(p)),
             TreeAct::NewAgent(project) => {
@@ -272,13 +273,13 @@ impl WeftDesktopApp {
                 self.focus_or_open_agent_session(&project, &session, pane);
             }
             TreeAct::MoreEarlier(p) => {
-                let found = !self.search.text().trim().is_empty();
+                let found = !self.typing.search.text().trim().is_empty();
                 if let Some(c) = self.client_mut(&p) {
                     c.more_earlier(found);
                 }
             }
             TreeAct::EarlierAgain(p) => {
-                let found = !self.search.text().trim().is_empty();
+                let found = !self.typing.search.text().trim().is_empty();
                 if let Some(c) = self.client_mut(&p) {
                     c.earlier_again(found);
                 }
@@ -299,18 +300,18 @@ impl WeftDesktopApp {
                 self.show_eval(project, eval, Vec::new());
             }
             TreeAct::History(p) => {
-                self.search.set_text("");
+                self.typing.search.set_text("");
                 self.history_of = Some(p);
                 self.read_past();
             }
             TreeAct::LeaveHistory => {
-                self.search.set_text("");
+                self.typing.search.set_text("");
                 let Some(root) = self.history_of.take() else { return };
                 // What it opened beside itself closes with it.
                 if self.places.page().is_some_and(|s| crate::history::opens(s, &root)) {
                     self.places.close();
                 }
-                self.focus = self.rest();
+                self.typing.focus = self.rest();
             }
             TreeAct::SelectSeal { project, seal } => {
                 // Whether its receipt still holds is RingFrame's to check, each time it is opened.
@@ -320,8 +321,8 @@ impl WeftDesktopApp {
                 self.places.push(ActiveSheet::SealDetail { project, seal });
             }
             TreeAct::ClearSearch => {
-                self.search.set_text("");
-                self.focus = self.rest();
+                self.typing.search.set_text("");
+                self.typing.focus = self.rest();
             }
         }
     }
@@ -363,7 +364,7 @@ impl WeftDesktopApp {
             Some(Place::Page(ActiveSheet::Coach { .. })) => self.coach_in_front(),
             _ => {}
         }
-        self.focus = self.rest();
+        self.typing.focus = self.rest();
     }
 
     /// What `‹` names: the place Back leads to.
@@ -372,7 +373,7 @@ impl WeftDesktopApp {
             Place::Page(p) => Some(self.sheet_name(p)),
             Place::Agent(project, pane) => {
                 let tab = SavedPaneTab { project: project.clone(), pane: *pane };
-                crate::panes_view::tab_name(&self.clients, &tab)
+                crate::panes_view::tab_name(&self.store.clients, &tab)
             }
         }
     }
@@ -433,7 +434,7 @@ impl WeftDesktopApp {
     /// the keyboard, with words in it or with no reading to pick instead.
     pub(super) fn show_seal_question(&mut self) {
         let BottomBarState::SealDisposition { questions: SealQuestions::Asking(a), .. } =
-            &mut self.bottom_bar
+            &mut self.dialogs.bar
         else {
             return;
         };
@@ -450,20 +451,20 @@ impl WeftDesktopApp {
             (w, open)
         });
         if let Some((w, _)) = &words {
-            self.seal_words.set_text(w);
+            self.typing.seal_words.set_text(w);
         }
         match words {
-            Some((_, true)) => self.focus = Focus::SealWords,
-            _ if self.focus == Focus::SealWords => self.focus = self.rest(),
+            Some((_, true)) => self.typing.focus = Focus::SealWords,
+            _ if self.typing.focus == Focus::SealWords => self.typing.focus = self.rest(),
             _ => {}
         }
     }
 
     /// The Seal's questions, while it asks them, and its words field.
     fn seal_asking_mut(&mut self) -> Option<(&mut super::SealAsking, &mut TextField)> {
-        match &mut self.bottom_bar {
+        match &mut self.dialogs.bar {
             BottomBarState::SealDisposition { questions: SealQuestions::Asking(a), .. } => {
-                Some((a, &mut self.seal_words))
+                Some((a, &mut self.typing.seal_words))
             }
             _ => None,
         }
@@ -472,17 +473,17 @@ impl WeftDesktopApp {
     fn bar_act(&mut self, a: BarAct) {
         match a {
             BarAct::Proceed => {
-                let sure = std::mem::replace(&mut self.bottom_bar, BottomBarState::None);
+                let sure = std::mem::replace(&mut self.dialogs.bar, BottomBarState::None);
                 if let BottomBarState::Sure { yes, .. } = sure {
-                    self.confirmed = true;
+                    self.dialogs.confirmed = true;
                     self.dispatch(*yes);
-                    self.confirmed = false;
+                    self.dialogs.confirmed = false;
                 }
             }
             BarAct::Cancel => {
-                self.bottom_bar = BottomBarState::None;
-                if self.focus == Focus::SealWords {
-                    self.focus = self.rest();
+                self.dialogs.bar = BottomBarState::None;
+                if self.typing.focus == Focus::SealWords {
+                    self.typing.focus = self.rest();
                 }
             }
             // Picking an answer sends nothing: only Seal does.
@@ -490,7 +491,7 @@ impl WeftDesktopApp {
                 // Your own words… opens its field; another answer closes it.
                 if answer == "words" {
                     if self.seal_asking_mut().is_some() {
-                        self.focus = Focus::SealWords;
+                        self.typing.focus = Focus::SealWords;
                     }
                     return;
                 }
@@ -501,8 +502,8 @@ impl WeftDesktopApp {
                         words.set_text("");
                     }
                 }
-                if self.focus == Focus::SealWords {
-                    self.focus = self.rest();
+                if self.typing.focus == Focus::SealWords {
+                    self.typing.focus = self.rest();
                 }
             }
             BarAct::SealReading(n) => {
@@ -515,8 +516,8 @@ impl WeftDesktopApp {
                         words.set_text("");
                     }
                 }
-                if self.focus == Focus::SealWords {
-                    self.focus = self.rest();
+                if self.typing.focus == Focus::SealWords {
+                    self.typing.focus = self.rest();
                 }
             }
             BarAct::SealNext => {
@@ -554,7 +555,7 @@ impl WeftDesktopApp {
                 }
             }
             BarAct::PickCommit(at) => {
-                if let BottomBarState::Undo { commits, picked, .. } = &mut self.bottom_bar
+                if let BottomBarState::Undo { commits, picked, .. } = &mut self.dialogs.bar
                     && at < commits.len()
                 {
                     *picked = at;
@@ -563,7 +564,7 @@ impl WeftDesktopApp {
             BarAct::Undo => self.undo(),
             BarAct::SealNote => {
                 if let BottomBarState::SealDisposition { note: Some((_, on)), .. } =
-                    &mut self.bottom_bar
+                    &mut self.dialogs.bar
                 {
                     *on = !*on;
                 }
@@ -598,7 +599,7 @@ impl WeftDesktopApp {
             BarAct::PickDisposition { project, eval, disposition } => {
                 if let BottomBarState::SealDisposition {
                     project: p, eval: e, selected, reason, ..
-                } = &mut self.bottom_bar
+                } = &mut self.dialogs.bar
                     && *p == project
                     && *e == eval
                 {
@@ -612,7 +613,7 @@ impl WeftDesktopApp {
                     selected,
                     reason: r,
                     ..
-                } = &mut self.bottom_bar
+                } = &mut self.dialogs.bar
                     && *p == project
                     && *e == eval
                 {
@@ -622,7 +623,7 @@ impl WeftDesktopApp {
             BarAct::ConfirmSeal { project, eval, disposition, reason } => {
                 // The Seal goes with every answer, or not at all: never while
                 // its questions are read or one waits for an answer.
-                let answers = match &self.bottom_bar {
+                let answers = match &self.dialogs.bar {
                     BottomBarState::SealDisposition { questions, .. } => match questions {
                         SealQuestions::Reading => return,
                         SealQuestions::Unasked | SealQuestions::Unread(_) => None,
@@ -634,7 +635,7 @@ impl WeftDesktopApp {
                     _ => None,
                 };
                 let asked = |n: &Option<(_, bool)>| n.as_ref().is_some_and(|(_, on)| *on);
-                let note = matches!(&self.bottom_bar,
+                let note = matches!(&self.dialogs.bar,
                     BottomBarState::SealDisposition { note, .. } if asked(note));
                 let about = self.sealed(&project, &eval).title;
                 let decision = weft_core::tree::decision(&disposition);
@@ -646,34 +647,34 @@ impl WeftDesktopApp {
                     c.owed_for(id, Then::Sealed { eval, about });
                 }
                 // The Eval's page stays, and says what was decided.
-                self.bottom_bar = BottomBarState::None;
-                if self.focus == Focus::SealWords {
-                    self.focus = self.rest();
+                self.dialogs.bar = BottomBarState::None;
+                if self.typing.focus == Focus::SealWords {
+                    self.typing.focus = self.rest();
                 }
             }
             BarAct::LeaveRunningAndQuit => {
-                self.bottom_bar = BottomBarState::None;
+                self.dialogs.bar = BottomBarState::None;
                 self.quit_requested = true;
             }
             BarAct::StopAgentsAndQuit => {
-                for c in &mut self.clients {
+                for c in &mut self.store.clients {
                     c.stop_agents();
                 }
-                self.bottom_bar = BottomBarState::None;
+                self.dialogs.bar = BottomBarState::None;
                 self.quit_requested = true;
             }
             BarAct::EndAgent { project, pane } => {
-                self.bottom_bar = BottomBarState::None;
+                self.dialogs.bar = BottomBarState::None;
                 self.session_act(project, pane, SessionAct::End);
             }
             BarAct::ConfirmCloseProject(p) => {
-                self.bottom_bar = BottomBarState::None;
+                self.dialogs.bar = BottomBarState::None;
                 self.close_project(&p);
             }
             BarAct::AllowDevice { device, yes } => {
                 self.remote_act(serde_json::json!({"act": "allow", "device": device, "yes": yes}));
-                self.allow_answered = Some(device);
-                self.bottom_bar = self.before_allow.take().unwrap_or(BottomBarState::None);
+                self.dialogs.allow_answered = Some(device);
+                self.dialogs.bar = self.dialogs.before_allow.take().unwrap_or(BottomBarState::None);
             }
         }
     }
@@ -712,7 +713,7 @@ impl WeftDesktopApp {
                 self.want_settings();
             }
             SheetAct::EachReader => {
-                self.each_reader = !self.each_reader;
+                self.settings.each_reader = !self.settings.each_reader;
             }
             SheetAct::RetireProjects => {
                 if let Some(c) = self.machine_link_mut() {
@@ -720,7 +721,7 @@ impl WeftDesktopApp {
                 }
             }
             SheetAct::KeepCustom => {
-                self.keep_custom = true;
+                self.settings.keep_custom = true;
                 let key = vec!["sessions".to_string(), "keep_days".to_string()];
                 self.sheet_act(SheetAct::EditSetting(key));
             }
@@ -739,19 +740,19 @@ impl WeftDesktopApp {
             SheetAct::Choose { key, value } => {
                 // A number of days picked: Custom's field goes.
                 if key == ["sessions", "keep_days"] {
-                    self.keep_custom = false;
+                    self.settings.keep_custom = false;
                 }
                 self.set_setting(&key, value);
             }
             SheetAct::EditSetting(key) => {
                 let now = self.field_now(&key);
-                self.setting_field.set_text(&now);
-                self.setting_editing = Some(key);
-                self.focus = Focus::Setting;
+                self.settings.field.set_text(&now);
+                self.settings.editing = Some(key);
+                self.typing.focus = Focus::Setting;
             }
             SheetAct::CommitSetting => {
-                if let Some(key) = self.setting_editing.take() {
-                    let text = self.setting_field.text().trim().to_string();
+                if let Some(key) = self.settings.editing.take() {
+                    let text = self.settings.field.text().trim().to_string();
                     // A number of days is a number, or nothing: the default.
                     if key == ["sessions", "keep_days"] {
                         if let Ok(days) = text.parse::<u64>() {
@@ -759,13 +760,13 @@ impl WeftDesktopApp {
                         } else if text.is_empty() {
                             self.set_setting(&key, None);
                         }
-                        self.focus = self.rest();
+                        self.typing.focus = self.rest();
                         return;
                     }
                     let value = (!text.is_empty()).then(|| serde_json::json!(text));
                     self.set_setting(&key, value);
                 }
-                self.focus = self.rest();
+                self.typing.focus = self.rest();
             }
             SheetAct::Toggle(setting) => {
                 let (key, on) = match setting {
@@ -774,7 +775,7 @@ impl WeftDesktopApp {
                 self.turn(key, !on);
             }
             SheetAct::Undo { project, eval } => self.offer_undo(&project, eval),
-            SheetAct::NoteSeen => self.note_failed = None,
+            SheetAct::NoteSeen => self.acts.note_failed = None,
             SheetAct::Seal { project, eval } => self.offer_seal(project, eval),
             SheetAct::EvalView { project, eval } => self.show_eval(project, eval, Vec::new()),
             SheetAct::EvalItem { project, eval, item } => self.show_eval(project, eval, vec![item]),
@@ -865,12 +866,12 @@ impl WeftDesktopApp {
             }
             SheetAct::RemoteOff => {
                 self.remote_act(serde_json::json!({"act": "off"}));
-                self.bottom_bar = BottomBarState::None;
+                self.dialogs.bar = BottomBarState::None;
             }
-            SheetAct::RemotePick(tunnel) => self.remote_pick = Some(tunnel),
+            SheetAct::RemotePick(tunnel) => self.settings.remote_pick = Some(tunnel),
             SheetAct::RemoteUse => {
                 if let Some(tunnel) = self.tunnel_picked() {
-                    self.remote_pick = None;
+                    self.settings.remote_pick = None;
                     self.forget_machine_failed(|j| j.kind == "remote");
                     self.remote_act(serde_json::json!({"act": "choose", "tunnel": tunnel}));
                 }
@@ -881,7 +882,7 @@ impl WeftDesktopApp {
             SheetAct::RemoteSignIn => self.remote_act(serde_json::json!({"act": "sign_in"})),
             SheetAct::RemoteCancel => self.remote_act(serde_json::json!({"act": "cancel"})),
             SheetAct::RemoteChangeTunnel => {
-                self.remote_pick = None;
+                self.settings.remote_pick = None;
                 self.remote_act(serde_json::json!({"act": "change_tunnel"}))
             }
             SheetAct::AskRemoveDevice { device, name } => {
@@ -890,7 +891,7 @@ impl WeftDesktopApp {
             }
             SheetAct::RemoveDevice(device) => {
                 self.remote_act(serde_json::json!({"act": "remove", "device": device}));
-                self.bottom_bar = BottomBarState::None;
+                self.dialogs.bar = BottomBarState::None;
             }
         }
     }
@@ -928,7 +929,7 @@ impl WeftDesktopApp {
             Then::Older { pane } => return self.read_older(project, *pane),
             Then::Questions { eval } => {
                 if let BottomBarState::SealDisposition { eval: e, questions, .. } =
-                    &mut self.bottom_bar
+                    &mut self.dialogs.bar
                     && e == eval
                 {
                     *questions = SealQuestions::Reading;
@@ -945,7 +946,7 @@ impl WeftDesktopApp {
             Then::Window { eval, window } => ("window", format!("{eval}/{window}")),
             // What Settings asks is asked again as it is shown.
             Then::Rules => {
-                for c in self.clients.iter_mut().chain(self.own_link.iter_mut()) {
+                for c in self.store.clients.iter_mut().chain(self.store.own_link.iter_mut()) {
                     c.refused.remove(&then);
                 }
                 return self.want_settings();
@@ -961,7 +962,7 @@ impl WeftDesktopApp {
     /// An app's own login, in a terminal under Settings.
     pub(super) fn sign_in(&mut self, harness: &str) {
         self.open_over(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
-        self.focus = Focus::Terminal;
+        self.typing.focus = Focus::Terminal;
         let light = self.light;
         let asked = self.setup_link_mut().map(|c| c.sign_in(harness, light));
         if let Some(Err(e)) = asked {
@@ -970,7 +971,7 @@ impl WeftDesktopApp {
     }
 
     fn end_sign_in(&mut self) {
-        let links = self.clients.iter_mut().chain(&mut self.own_link);
+        let links = self.store.clients.iter_mut().chain(&mut self.store.own_link);
         for c in links.filter(|c| c.sign_in.is_some()) {
             let _ = c.end_sign_in();
         }
@@ -1022,7 +1023,7 @@ impl WeftDesktopApp {
                     let _ = self.save_state();
                     self.select_front();
                 }
-                self.focus = self.rest();
+                self.typing.focus = self.rest();
             }
             PaneAct::SelectTab { group, tab } => {
                 if let Some(gr) = self.state.panes.groups.get_mut(group)
@@ -1036,12 +1037,12 @@ impl WeftDesktopApp {
                 if let Some((project, pane)) = self.front() {
                     self.show_request(&project, pane);
                 }
-                self.focus = self.rest();
+                self.typing.focus = self.rest();
             }
             PaneAct::DropTab { group, tab, target } => self.drag_pane_tab(group, tab, target),
             PaneAct::CloseTab { group, tab } => self.close_tab(group, tab),
             PaneAct::AskEnd { project, pane } => {
-                self.bottom_bar = BottomBarState::EndAgent { project, pane };
+                self.dialogs.bar = BottomBarState::EndAgent { project, pane };
             }
             // The app's own command in the message field, for the person to
             // say what it reads, and to send.
@@ -1051,12 +1052,13 @@ impl WeftDesktopApp {
                 if field.text().is_empty() {
                     field.type_text(&format!("{types} "));
                 }
-                self.focus = Focus::Message;
+                self.typing.focus = Focus::Message;
                 self.message_changed();
             }
             PaneAct::TabMenu { group, tab } => {
                 let (x, y) = self.pointer;
-                self.menu = Some(Menu::Tab(crate::panes_view::TabMenu { group, tab, x, y }));
+                self.dialogs.menu =
+                    Some(Menu::Tab(crate::panes_view::TabMenu { group, tab, x, y }));
             }
             // Hidden from the last, so each tab keeps its place until it goes.
             PaneAct::CloseOtherTabs { group, tab } => {
@@ -1089,10 +1091,10 @@ impl WeftDesktopApp {
             PaneAct::MoveFilePick(by) => {
                 if let Some((found, chosen)) = self.file_matches() {
                     let n = found.len() as i32;
-                    self.file_pick.chosen = (chosen as i32 + by).rem_euclid(n) as usize;
+                    self.typing.file_pick.chosen = (chosen as i32 + by).rem_euclid(n) as usize;
                 }
             }
-            PaneAct::CloseFilePick => self.file_pick.closed = self.file_pick.at,
+            PaneAct::CloseFilePick => self.typing.file_pick.closed = self.typing.file_pick.at,
             // The window opens the system's picker; without one, nothing.
             PaneAct::AttachFile => {}
             PaneAct::SendMessage => {
@@ -1136,7 +1138,7 @@ impl WeftDesktopApp {
                     self.fail(e.to_string());
                 }
             }
-            None => _ = self.to_prepare.insert(root),
+            None => _ = self.store.to_prepare.insert(root),
         }
         self.open_project_path(path);
     }
@@ -1156,12 +1158,12 @@ impl WeftDesktopApp {
     }
 
     pub fn close_project(&mut self, root: &Path) {
-        if let Some(at) = self.clients.iter().position(|c| c.root == root) {
-            let mut c = self.clients.remove(at);
+        if let Some(at) = self.store.clients.iter().position(|c| c.root == root) {
+            let mut c = self.store.clients.remove(at);
             let _ = c.dismiss();
             c.detach();
         }
-        self.not_opened.remove(root);
+        self.store.not_opened.remove(root);
         self.state.open_projects.retain(|p| p != root);
         self.state.folded_projects.retain(|p| p != root);
         let panes = &mut self.state.panes;

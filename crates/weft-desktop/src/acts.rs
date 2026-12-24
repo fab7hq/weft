@@ -47,39 +47,57 @@ pub struct Act {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct Acts(Vec<Act>);
+pub struct Acts {
+    list: Vec<Act>,
+    /// The last button clicked, and when: a second click on it at once is
+    /// one click.
+    pub last_click: Option<(crate::action::Action, std::time::Instant)>,
+    /// An act is under way: what it dispatches in turn is part of it.
+    pub dispatching: bool,
+    /// What the machine would not do, said where it was asked until the
+    /// person acts again.
+    pub failed: Option<String>,
+    /// The Eval whose Seal is recorded without the Git note asked for, and
+    /// what to say of it, until it is put away.
+    pub note_failed: Option<(String, (String, String))>,
+    /// When the window was last drawn again for the time something has
+    /// been working.
+    pub ticked_at: Option<std::time::Instant>,
+    /// A button that waits for Weft shows that it does.
+    pub busy_shown: bool,
+}
 
 impl Acts {
     pub fn of(&self, action: &Action, on: &On) -> Option<&Act> {
-        self.0.iter().find(|a| a.action == *action && a.on == *on)
+        self.list.iter().find(|a| a.action == *action && a.on == *on)
     }
 
     /// An act was sent, in the place of an earlier one the same.
     pub fn began(&mut self, action: Action, on: On, ids: Vec<(PathBuf, String)>, from: Here) {
-        self.0.retain(|a| a.action != action || a.on != on);
-        self.0.push(Act { action, on, ids, since: Instant::now(), from, stands: Stands::Works });
+        self.list.retain(|a| a.action != action || a.on != on);
+        self.list.push(Act { action, on, ids, since: Instant::now(), from, stands: Stands::Works });
     }
 
     /// The act Weft was sent with this id.
     pub fn sent_as(&mut self, id: &str) -> Option<&mut Act> {
-        self.0.iter_mut().find(|a| a.ids.iter().any(|(_, i)| i == id))
+        self.list.iter_mut().find(|a| a.ids.iter().any(|(_, i)| i == id))
     }
 
     pub fn working(&self) -> impl Iterator<Item = &Act> {
-        self.0.iter().filter(|a| a.stands == Stands::Works)
+        self.list.iter().filter(|a| a.stands == Stands::Works)
     }
 
     /// Those that work no more are at rest; what one said of its end stays.
     pub fn settle(&mut self, works: impl Fn(&Act) -> bool) {
-        self.0.retain(|a| a.stands != Stands::Works || works(a));
+        self.list.retain(|a| a.stands != Stands::Works || works(a));
     }
 
     /// The person acts again: what was said of the acts before is read.
     pub fn read(&mut self) {
-        self.0.retain(|a| a.stands == Stands::Works);
+        self.list.retain(|a| a.stands == Stands::Works);
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.list.is_empty()
     }
 }

@@ -37,7 +37,7 @@ use crate::text_input::{self as field_view, FieldElement, Look, Painted};
 /// The text field `which` names, when it is one and is there.
 fn field(app: &mut WeftDesktopApp, which: Focus) -> Option<&mut TextField> {
     match which {
-        Focus::Search => Some(&mut app.search),
+        Focus::Search => Some(&mut app.typing.search),
         Focus::Message => Some(app.message_field()),
         Focus::Request(part) => app.request_field(part),
         Focus::Setting => app.setting_field_mut(),
@@ -49,7 +49,7 @@ fn field(app: &mut WeftDesktopApp, which: Focus) -> Option<&mut TextField> {
 
 /// The field that has the keyboard, if one has.
 fn focused(app: &mut WeftDesktopApp) -> Option<&mut TextField> {
-    let which = app.focus;
+    let which = app.typing.focus;
     field(app, which)
 }
 
@@ -528,7 +528,7 @@ pub fn run_interactive(mut app: WeftDesktopApp) -> Result<()> {
                             Ok(mut guard) => {
                                 guard.app.quit_requested = true;
                                 guard.instance = None;
-                                std::mem::take(&mut guard.app.clients)
+                                std::mem::take(&mut guard.app.store.clients)
                             }
                             Err(_) => Vec::new(),
                         };
@@ -765,7 +765,8 @@ impl GpuiDesktopView {
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         let mods = ks.modifiers;
-        let typing = self.shared.lock().map(|g| g.app.focus != Focus::Terminal).unwrap_or(false);
+        let typing =
+            self.shared.lock().map(|g| g.app.typing.focus != Focus::Terminal).unwrap_or(false);
         let shortcut = keys::shortcut(System::this(), &chord(ks));
 
         // A key the file's page had and did not use is the page's, not the
@@ -889,7 +890,7 @@ impl GpuiDesktopView {
     /// A key in the focused text field, as the key table says; whether it was one.
     fn field_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let Ok(mut guard) = self.shared.lock() else { return false };
-        let which = guard.app.focus;
+        let which = guard.app.typing.focus;
         let Some(f) = field(&mut guard.app, which) else { return false };
         // While an input method composes, its keys are its own.
         if f.marked.is_some() {
@@ -912,7 +913,7 @@ impl GpuiDesktopView {
             },
             // Escape leaves the field.
             Outcome::Leave => {
-                guard.app.focus = Focus::Terminal;
+                guard.app.typing.focus = Focus::Terminal;
                 guard.app.settle();
             }
             Outcome::Changed | Outcome::Nothing => {}
@@ -966,7 +967,7 @@ impl GpuiDesktopView {
             cx.listener(move |this, e: &MouseDownEvent, _window, cx| {
                 let Some(cell) = this.cell_at(&p1, pane, e.position) else { return };
                 if let Ok(mut guard) = this.shared.lock() {
-                    guard.app.focus = Focus::Terminal;
+                    guard.app.typing.focus = Focus::Terminal;
                 }
                 if !this.report(&p1, pane, Button::Left, Act::Press, cell) {
                     if let Ok(mut guard) = this.shared.lock()
@@ -1054,7 +1055,7 @@ impl GpuiDesktopView {
             },
         };
         let snapshot = self.shared.lock().ok().and_then(|mut g| {
-            let is_focused = g.app.focus == which;
+            let is_focused = g.app.typing.focus == which;
             field(&mut g.app, which).map(|f| {
                 (
                     is_focused,
@@ -1096,8 +1097,8 @@ impl GpuiDesktopView {
                     cx.stop_propagation();
                     this.focus_handle.focus(window, cx);
                     let Ok(mut guard) = this.shared.lock() else { return };
-                    let was = guard.app.focus == which;
-                    guard.app.focus = which;
+                    let was = guard.app.typing.focus == which;
+                    guard.app.typing.focus = which;
                     let at = if was { this.painted.borrow().index_for(e.position) } else { None };
                     if let Some(f) = field(&mut guard.app, which)
                         && let Some(at) = at
@@ -1112,7 +1113,7 @@ impl GpuiDesktopView {
                     return;
                 }
                 let Ok(mut guard) = this.shared.lock() else { return };
-                if guard.app.focus != which {
+                if guard.app.typing.focus != which {
                     return;
                 }
                 let Some(at) = this.painted.borrow().index_for(e.position) else { return };
@@ -2495,7 +2496,7 @@ mod tests {
     ) {
         let (tmp, mut app, mut wire) = wired_app();
         start(&mut app, &mut wire, "claude");
-        app.focus = Focus::Message;
+        app.typing.focus = Focus::Message;
         let shared = Arc::new(Mutex::new(SharedState {
             app,
             dirty: true,
@@ -2652,8 +2653,8 @@ mod tests {
             cx.write_to_clipboard(ClipboardItem::new_string("one\ntwo".into()));
             cx.simulate_keystrokes(key(Edit::Paste));
             assert_eq!(message(&shared), "one\ntwo");
-            shared.lock().unwrap().app.search.paste("one\ntwo");
-            assert_eq!(shared.lock().unwrap().app.search.text(), "one two");
+            shared.lock().unwrap().app.typing.search.paste("one\ntwo");
+            assert_eq!(shared.lock().unwrap().app.typing.search.text(), "one two");
         });
     }
 
@@ -2731,7 +2732,7 @@ mod tests {
             let panes = {
                 let mut g = shared.lock().unwrap();
                 let app = &mut g.app;
-                let root = app.clients[0].root.clone();
+                let root = app.store.clients[0].root.clone();
                 app.state.panes.groups[0].tabs.clear();
                 let mut panes = Vec::new();
                 for n in 0..2u32 {
@@ -2742,7 +2743,7 @@ mod tests {
                         harness: "claude".into(),
                         ..Default::default()
                     });
-                    app.clients[0].panes.push(shown);
+                    app.store.clients[0].panes.push(shown);
                     app.ensure_tab_in_active_pane(SavedPaneTab { project: root.clone(), pane });
                     let items = (0..40)
                         .map(|i| weft_core::conversation::Item {
@@ -2759,7 +2760,7 @@ mod tests {
                             mentions: Vec::new(),
                         })
                         .collect();
-                    app.conversations.insert((root.clone(), pane), items);
+                    app.store.conversations.insert((root.clone(), pane), items);
                     panes.push(pane);
                 }
                 g.dirty = true;
@@ -2777,7 +2778,7 @@ mod tests {
                 }
             };
             let key = |pane: u32| {
-                let root = shared.lock().unwrap().app.clients[0].root.clone();
+                let root = shared.lock().unwrap().app.store.clients[0].root.clone();
                 let id = crate::panes_view::conversation_id(&root, pane);
                 crate::gpui::scroll_key("pane conversation", &id)
             };
@@ -2820,7 +2821,7 @@ mod tests {
             );
             // Away from its end, the way back to it; one press, and it is gone.
             assert!(cx.debug_bounds("scroll to end").is_some(), "scrolled up, the button");
-            let project = shared.lock().unwrap().app.clients[0].root.clone();
+            let project = shared.lock().unwrap().app.store.clients[0].root.clone();
             view.update_in(cx, |v, window, cx| {
                 v.dispatch_action(PaneAct::ToEnd { project, pane: second }.into(), window, cx)
             });
@@ -2840,11 +2841,11 @@ mod tests {
             let labels: Vec<String> = {
                 let mut g = shared.lock().unwrap();
                 let app = &mut g.app;
-                let root = app.clients[0].root.clone();
+                let root = app.store.clients[0].root.clone();
                 for n in 1..=11 {
                     let pane = 100 + n;
                     let harness = format!("agent-{n:02}");
-                    app.clients[0].panes.push(PaneView::new(pane, harness));
+                    app.store.clients[0].panes.push(PaneView::new(pane, harness));
                     app.ensure_tab_in_active_pane(SavedPaneTab { project: root.clone(), pane });
                 }
                 g.dirty = true;
@@ -2930,7 +2931,7 @@ mod tests {
                 let text: String = (1..=200).map(|n| format!("line {n}\n")).collect();
                 let then =
                     crate::daemon::Then::Window { eval: "evl_3".into(), window: window.clone() };
-                g.app.clients[0].read.insert(then, serde_json::json!({ "text": text }));
+                g.app.store.clients[0].read.insert(then, serde_json::json!({ "text": text }));
                 if let Some(crate::app::ActiveSheet::EvalView { at, .. }) = g.app.places.page_mut()
                 {
                     *at = vec![key, "lines".into()];
@@ -2954,7 +2955,7 @@ mod tests {
         use crate::app::ActiveSheet;
         windowed(|cx| {
             let (_tmp, shared, _view, mut wire, cx) = opened_view(cx);
-            let root = shared.lock().unwrap().app.clients[0].root.clone();
+            let root = shared.lock().unwrap().app.store.clients[0].root.clone();
             {
                 let mut g = shared.lock().unwrap();
                 let view = crate::app::tests::an_eval_view();
@@ -3009,7 +3010,7 @@ mod tests {
             let (_tmp, shared, _view, _wire, cx) = opened_view(cx);
             {
                 let mut g = shared.lock().unwrap();
-                g.app.each_reader = true;
+                g.app.settings.each_reader = true;
                 g.app.places.open(ActiveSheet::Settings { tab: SettingsTab::Eval });
                 g.dirty = true;
             }
@@ -3055,7 +3056,7 @@ mod tests {
                 (
                     "payload",
                     Box::new(move |app, _| {
-                        app.clients[0].waiting =
+                        app.store.clients[0].waiting =
                             vec![staged("p2", "Ask Codex?", long_prompt.clone().into_bytes())]
                     }),
                 ),
@@ -3063,8 +3064,8 @@ mod tests {
             for (dialog, open) in dialogs {
                 let scrolls = {
                     let mut g = shared.lock().unwrap();
-                    g.app.bottom_bar = crate::app::BottomBarState::None;
-                    g.app.clients[0].waiting.clear();
+                    g.app.dialogs.bar = crate::app::BottomBarState::None;
+                    g.app.store.clients[0].waiting.clear();
                     open(&mut g.app, &mut wire);
                     g.dirty = true;
                     let mut names = Vec::new();

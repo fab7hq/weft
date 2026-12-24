@@ -119,7 +119,7 @@ pub(crate) fn pumped(app: &mut WeftDesktopApp, done: impl Fn(&WeftDesktopApp) ->
 /// Start an agent of `harness` from the `+` and answer as the daemon does:
 /// its session told, then its pane's id. Its pane.
 pub(crate) fn start(app: &mut WeftDesktopApp, wire: &mut Wire, harness: &str) -> u32 {
-    let root = app.clients[0].root.clone();
+    let root = app.store.clients[0].root.clone();
     app.dispatch(TreeAct::StartAgent { project: root, harness: harness.into() });
     // What an agent started before it asked meanwhile is not this start.
     let (id, h) = loop {
@@ -127,7 +127,7 @@ pub(crate) fn start(app: &mut WeftDesktopApp, wire: &mut Wire, harness: &str) ->
             break (id, harness);
         }
     };
-    let pane = app.clients[0].panes.iter().map(|p| p.id + 1).max().unwrap_or(0);
+    let pane = app.store.clients[0].panes.iter().map(|p| p.id + 1).max().unwrap_or(0);
     let state = json!({"pane": pane, "harness": h, "folder": "/work/weft",
                        "runs": "headless", "turn": false});
     wire.event(Event::Session { state });
@@ -308,16 +308,16 @@ pub(crate) fn sample_app(turbo: bool) -> (tempfile::TempDir, WeftDesktopApp) {
         ..Default::default()
     });
     let mut app = WeftDesktopApp::new(tmp.path().to_path_buf(), "studio");
-    app.clients[0].turbo = turbo;
-    app.clients[0].config = Some(serde_json::json!({"machine": {"turbo": turbo}}));
-    populate_sample_project(&mut app.clients[0]);
+    app.store.clients[0].turbo = turbo;
+    app.store.clients[0].config = Some(serde_json::json!({"machine": {"turbo": turbo}}));
+    populate_sample_project(&mut app.store.clients[0]);
     (tmp, app)
 }
 
 /// The sample app, linked to a wire the test answers on.
 pub(crate) fn wired_app() -> (tempfile::TempDir, WeftDesktopApp, Wire) {
     let (tmp, mut app) = sample_app(false);
-    let wire = Wire::on(&mut app.clients[0]);
+    let wire = Wire::on(&mut app.store.clients[0]);
     (tmp, app, wire)
 }
 
@@ -388,9 +388,9 @@ fn restores_window_bounds_and_open_projects_from_durable_state_json() {
     let home = tmp.path().to_path_buf();
 
     let mut app = WeftDesktopApp::new(home.clone(), "studio");
-    assert_eq!(app.clients.len(), 2);
-    assert_eq!(app.clients[0].name, "weft");
-    assert_eq!(app.clients[1].name, "docs");
+    assert_eq!(app.store.clients.len(), 2);
+    assert_eq!(app.store.clients[0].name, "weft");
+    assert_eq!(app.store.clients[1].name, "docs");
     assert_eq!(
         app.state.settings.window_bounds,
         Some(WindowBounds { x: 120.0, y: 80.0, width: 1440.0, height: 900.0 })
@@ -444,14 +444,14 @@ fn renders_header_and_collapsible_tree() {
         assert!(tree.find_layer(layer).is_some(), "{layer}");
     }
 
-    app.search.set_text("login");
+    app.typing.search.set_text("login");
     let searched = app.render();
     let stree = searched.find_layer("tree").unwrap();
     assert!(stree.all_text().contains("1 match"));
     assert!(stree.find_layer("row agent antigravity fix login").is_some());
     assert!(stree.find_layer("row agent codex").is_none());
     app.dispatch(TreeAct::ClearSearch);
-    assert!(app.search.text().is_empty());
+    assert!(app.typing.search.text().is_empty());
 
     app.dispatch(WindowAct::ToggleSidebar);
     assert!(!app.state.settings.sidebar_open);
@@ -472,7 +472,7 @@ fn a_harness_not_ready_is_greyed_on_the_start_page_and_starts_nothing() {
         state,
         version: None,
     };
-    app.clients[0].setup = Some(SetupView {
+    app.store.clients[0].setup = Some(SetupView {
         rows: vec![
             row("antigravity", SetupState::NotFound),
             row("claude", SetupState::Ready { version: None }),
@@ -506,7 +506,7 @@ fn a_harness_not_ready_is_greyed_on_the_start_page_and_starts_nothing() {
     // Asked for anyway, it says why and asks the daemon nothing.
     app.dispatch(TreeAct::StartAgent { project: weft(), harness: "antigravity".into() });
     assert!(wire.calls().is_empty(), "no StartSession");
-    let sentence = app.failed.clone().expect("why not");
+    let sentence = app.acts.failed.clone().expect("why not");
     assert!(sentence.contains("Antigravity is not ready to start: not installed"), "{sentence}");
 }
 
@@ -557,7 +557,7 @@ fn splits_up_to_four_panes_and_restores_layout_across_restarts() {
     assert_eq!(app.state.panes.layout, SplitLayout::FourGrid);
     app.dispatch(PaneAct::SplitRight(0));
     assert_eq!(app.state.panes.groups.len(), 4);
-    assert_eq!(app.failed.as_deref(), Some(words::word("web.why.four_panes")));
+    assert_eq!(app.acts.failed.as_deref(), Some(words::word("web.why.four_panes")));
 
     saved(&mut app);
     let restarted = WeftDesktopApp::new(tmp.path().to_path_buf(), "studio");
@@ -597,7 +597,7 @@ fn the_conversation_is_read_through_the_daemon_and_drawn() {
         item("50.0", Kind::Agent, Some(1124), Some("Should a failed refresh retry once?")),
     ];
     wire.answer(id, json!({"conversation": {"items": items}}));
-    pumped(&mut app, |a| a.conversations.contains_key(&(weft(), pane)));
+    pumped(&mut app, |a| a.store.conversations.contains_key(&(weft(), pane)));
 
     let dom = app.render();
     assert!(dom.find_layer("msg you").is_some());
@@ -644,7 +644,7 @@ fn a_judge_pane_is_listed_under_its_eval_and_never_as_an_agent() {
     let tabs: Vec<u32> =
         app.state.panes.groups.iter().flat_map(|g| &g.tabs).map(|t| t.pane).collect();
     assert_eq!(tabs, [0], "a judge opens no tab of its own");
-    let under = |eval| app.clients[0].judges(eval).iter().map(|p| p.id).collect::<Vec<_>>();
+    let under = |eval| app.store.clients[0].judges(eval).iter().map(|p| p.id).collect::<Vec<_>>();
     assert_eq!((under("evl_1"), under("evl_2")), (vec![1], vec![2]));
     app.notice_waiting();
     assert!(app.notices.is_empty(), "a judge waiting is not the person's agent waiting");
@@ -716,10 +716,11 @@ fn a_seal_records_the_decision_and_the_reason_picked() {
 #[test]
 fn a_sealed_eval_says_why_it_cannot_be_sealed_again() {
     let (_tmp, mut app, _wire) = wired_app();
-    let sealed = app.clients[0].work.record.seals.iter().find_map(|s| s.eval.clone()).unwrap();
+    let sealed =
+        app.store.clients[0].work.record.seals.iter().find_map(|s| s.eval.clone()).unwrap();
     app.dispatch(SheetAct::Seal { project: weft(), eval: sealed });
-    assert!(app.failed.is_some());
-    assert_eq!(app.bottom_bar, BottomBarState::None);
+    assert!(app.acts.failed.is_some());
+    assert_eq!(app.dialogs.bar, BottomBarState::None);
 }
 
 /// The last act the desktop asked of the daemon, past any reads.
@@ -773,7 +774,7 @@ fn undo_puts_the_work_back_to_the_commit_picked() {
             commit("4f2a9c1", "Tidy the router", true),
         ]}),
     );
-    pumped(&mut app, |a| matches!(a.bottom_bar, BottomBarState::Undo { .. }));
+    pumped(&mut app, |a| matches!(a.dialogs.bar, BottomBarState::Undo { .. }));
     let bar = app.render().find_layer("Undo bar").expect("its dialog").all_text();
     for said in
         ["Undo this work?", "PUT BACK TO", "3 commits", "Tidy the router", "where it started"]
@@ -791,7 +792,7 @@ fn undo_puts_the_work_back_to_the_commit_picked() {
             .any(|(k, v)| k == "align-self" && v == "stretch")
     };
     assert!(stretched("undo list") && stretched("undo acts"), "both stretch across the dialog");
-    assert!(matches!(app.bottom_bar, BottomBarState::Undo { picked: 2, .. }), "where it started");
+    assert!(matches!(app.dialogs.bar, BottomBarState::Undo { picked: 2, .. }), "where it started");
 
     app.dispatch(BarAct::PickCommit(1));
     app.dispatch(BarAct::Undo);
@@ -801,7 +802,7 @@ fn undo_puts_the_work_back_to_the_commit_picked() {
             if act == "undo" && eval.as_deref() == Some("evl_4") && text.as_deref() == Some("7ab3d10ffff")),
         "{call:?}"
     );
-    assert_eq!(app.bottom_bar, BottomBarState::None, "Undo closes it");
+    assert_eq!(app.dialogs.bar, BottomBarState::None, "Undo closes it");
 }
 
 /// A step row opens its stage, and the stage leads back to its unit; so
@@ -838,13 +839,13 @@ fn a_units_stage_opens_from_its_row_and_leads_back_to_it() {
 fn a_tab_of_a_pane_the_daemon_does_not_have_goes() {
     let (_tmp, mut app) = sample_app(false);
     app.state.panes.groups.clear();
-    app.clients[0].panes = vec![PaneView::new(1, "claude".into())];
+    app.store.clients[0].panes = vec![PaneView::new(1, "claude".into())];
     for pane in [1, 7] {
         app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane });
     }
     app.drop_gone_tabs();
     assert_eq!(app.state.panes.groups[0].tabs.len(), 2, "kept until the daemon has said");
-    app.clients[0].opened = true;
+    app.store.clients[0].opened = true;
     app.drop_gone_tabs();
     let panes: Vec<u32> = app.state.panes.groups[0].tabs.iter().map(|t| t.pane).collect();
     assert_eq!(panes, [1]);
@@ -855,19 +856,19 @@ fn a_tab_of_a_pane_the_daemon_does_not_have_goes() {
 #[test]
 fn what_is_kept_for_a_gone_agent_or_a_closed_project_goes() {
     let (_tmp, mut app) = sample_app(false);
-    app.clients[0].panes = vec![PaneView::new(1, "claude".into())];
-    app.clients[0].opened = true;
+    app.store.clients[0].panes = vec![PaneView::new(1, "claude".into())];
+    app.store.clients[0].opened = true;
     let elsewhere = PathBuf::from("/work/closed");
     for key in [(weft(), 1), (weft(), 7), (elsewhere.clone(), 1)] {
-        app.conversations.insert(key.clone(), Vec::new());
-        app.messages.insert(key, TextField::new(Shape::Line));
+        app.store.conversations.insert(key.clone(), Vec::new());
+        app.typing.messages.insert(key, TextField::new(Shape::Line));
     }
     app.drop_gone_tabs();
     let kept = [(weft(), 1)];
-    assert_eq!(app.conversations.keys().cloned().collect::<Vec<_>>(), kept);
-    assert_eq!(app.messages.keys().cloned().collect::<Vec<_>>(), kept);
+    assert_eq!(app.store.conversations.keys().cloned().collect::<Vec<_>>(), kept);
+    assert_eq!(app.typing.messages.keys().cloned().collect::<Vec<_>>(), kept);
     app.close_project(&weft());
-    assert!(app.conversations.is_empty() && app.messages.is_empty());
+    assert!(app.store.conversations.is_empty() && app.typing.messages.is_empty());
 }
 
 #[test]
@@ -888,7 +889,7 @@ fn what_was_asked_is_read_through_the_daemon_and_nothing_is_shown_until_it_is() 
     assert!(before.find_layer("loading").is_some(), "lines breathe while it is read");
     wire.answer(reads[0].0, json!({"text": "fix the login flow"}));
     wire.answer(reads[1].0, json!({"text": "Fix login: the token refresh."}));
-    pumped(&mut app, |a| a.clients[0].read.len() == 2);
+    pumped(&mut app, |a| a.store.clients[0].read.len() == 2);
     let after = app.render().find_layer("sheet WorkDetail").unwrap().all_text();
     assert!(after.contains("fix the login flow"));
     assert!(after.contains("The prompt antigravity composed:"));
@@ -898,7 +899,7 @@ fn what_was_asked_is_read_through_the_daemon_and_nothing_is_shown_until_it_is() 
 #[test]
 fn a_seals_receipt_is_checked_through_the_daemon_and_not_claimed_before() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.clients[0].work.record.seals = vec![seal("sel_4", 4, Some("evl_2"))];
+    app.store.clients[0].work.record.seals = vec![seal("sel_4", 4, Some("evl_2"))];
     app.dispatch(TreeAct::SelectSeal { project: weft(), seal: "sel_4".into() });
     let (id, call) = wire.call();
     assert!(
@@ -908,7 +909,7 @@ fn a_seals_receipt_is_checked_through_the_daemon_and_not_claimed_before() {
     assert!(sheet.contains(words::word("wait.checking_receipt")), "{sheet}");
     assert!(!sheet.contains(words::word("web.seal.holds")));
     wire.answer(id, json!({"seal_id": "sel_4", "codes": ["receipt_hash_mismatch"]}));
-    pumped(&mut app, |a| !a.clients[0].read.is_empty());
+    pumped(&mut app, |a| !a.store.clients[0].read.is_empty());
     let sheet = app.render().find_layer("sheet SealDetail").unwrap().all_text();
     assert!(sheet.contains(words::word("web.seal.broken")), "{sheet}");
     assert!(!sheet.contains(words::word("web.seal.holds")));
@@ -918,7 +919,7 @@ fn a_seals_receipt_is_checked_through_the_daemon_and_not_claimed_before() {
 fn updates_with_no_project_shows_what_weft_s_own_link_was_told() {
     let tmp = home_with(WeftState::default());
     let mut app = WeftDesktopApp::new(tmp.path().to_path_buf(), "studio");
-    assert!(app.clients.is_empty());
+    assert!(app.store.clients.is_empty());
     assert_eq!(app.wants_own_link(), Some(true), "made, starting the daemon");
     app.dispatch(WindowAct::OpenUpdates);
     let asking = app.render().find_layer("sheet Updates").unwrap().all_text();
@@ -967,9 +968,9 @@ fn a_project_connecting_asks_what_is_installed_while_no_link_knows() {
     let (_, call) = wire.call();
     assert!(matches!(&call, Call::Setup { act, .. } if act == "look"), "asked at once: {call:?}");
 
-    app.clients[0].setup = Some(weft_core::onboarding::View::default());
+    app.store.clients[0].setup = Some(weft_core::onboarding::View::default());
     let other = PathBuf::from("/tmp/other");
-    app.clients.push(ProjectClient::disconnected(other.clone(), "other"));
+    app.store.clients.push(ProjectClient::disconnected(other.clone(), "other"));
     let mut second = ProjectClient::disconnected(other, "other");
     let mut second_wire = Wire::on(&mut second);
     app.integrate_connected_client(second);
@@ -989,9 +990,9 @@ fn set_up_is_asked_of_the_machine_once_however_many_projects_are_open() {
     {
         let mut client = ProjectClient::disconnected(root, format!("p{i}"));
         wires.push(Wire::on(&mut client));
-        app.clients.push(client);
+        app.store.clients.push(client);
     }
-    let shown = app.clients.iter_mut().find(|c| c.name == "p1").unwrap();
+    let shown = app.store.clients.iter_mut().find(|c| c.name == "p1").unwrap();
     shown.setup = Some(weft_core::onboarding::View::default());
     app.dispatch(SheetAct::SetupRun("antigravity".into()));
     let asked: Vec<usize> = wires
@@ -1015,7 +1016,7 @@ fn settings_work_with_no_project_open_through_weft_s_own_link() {
     let mut wire = Wire::on(&mut own);
     app.integrate_own_link(own);
     assert!(matches!(wire.call().1, Call::Setup { .. }), "what is installed, asked at once");
-    assert!(app.clients.is_empty());
+    assert!(app.store.clients.is_empty());
 
     app.dispatch(WindowAct::OpenSettings);
     app.dispatch(SheetAct::SettingsTab(SettingsTab::Apps));
@@ -1039,7 +1040,7 @@ fn settings_work_with_no_project_open_through_weft_s_own_link() {
 #[test]
 fn updates_says_each_state_with_cores_own_mark_and_words() {
     let (_tmp, mut app) = sample_app(false);
-    app.clients[0].setup = None;
+    app.store.clients[0].setup = None;
     app.dispatch(WindowAct::OpenUpdates);
     let asking = app.render().find_layer("sheet Updates").unwrap().all_text();
     assert!(asking.contains(words::word("desktop.updates.asking")), "no view yet: {asking}");
@@ -1052,7 +1053,7 @@ fn updates_says_each_state_with_cores_own_mark_and_words() {
         state,
         version: None,
     };
-    app.clients[0].setup = Some(SetupView {
+    app.store.clients[0].setup = Some(SetupView {
         weft: "0.4.3 → 0.4.4".into(),
         weft_latest: Some("0.4.4".into()),
         weft_behind: true,
@@ -1106,7 +1107,7 @@ fn updates_says_each_state_with_cores_own_mark_and_words() {
 #[test]
 fn the_allow_bar_names_the_login_weft_remote_gave_and_no_other() {
     let (_tmp, mut app) = sample_app(false);
-    app.bottom_bar = BottomBarState::AllowDevice {
+    app.dialogs.bar = BottomBarState::AllowDevice {
         device_id: "d_1".into(),
         device_name: "iPad".into(),
         login: Some("octo".into()),
@@ -1115,7 +1116,7 @@ fn the_allow_bar_names_the_login_weft_remote_gave_and_no_other() {
     assert!(bar.contains("Allow \"iPad\" to connect to studio?"));
     assert!(bar.contains("Signed in as octo"));
     assert!(!bar.contains("0xnairb"));
-    app.bottom_bar = BottomBarState::AllowDevice {
+    app.dialogs.bar = BottomBarState::AllowDevice {
         device_id: "d_1".into(),
         device_name: "iPad".into(),
         login: None,
@@ -1127,7 +1128,7 @@ fn the_allow_bar_names_the_login_weft_remote_gave_and_no_other() {
 #[test]
 fn remote_lists_only_what_weft_remote_said_and_changes_nothing_itself() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.clients[0].remote = Some(json!({
+    app.store.clients[0].remote = Some(json!({
         "state": "on",
         "devices": [{"id": "d_1"}, {"id": "d_2", "name": "Mac · Chrome", "login": "octo"}]
     }));
@@ -1147,14 +1148,14 @@ fn remote_lists_only_what_weft_remote_said_and_changes_nothing_itself() {
     let (_, call) = wire.call();
     assert_eq!(call, Call::Remote { act: json!({"act": "remove", "device": "d_2"}) });
     assert_eq!(
-        app.clients[0].remote.as_ref().unwrap()["devices"].as_array().unwrap().len(),
+        app.store.clients[0].remote.as_ref().unwrap()["devices"].as_array().unwrap().len(),
         2,
         "the list changes when weft remote says it did"
     );
     app.dispatch(SheetAct::RemoteOff);
     let (_, call) = wire.call();
     assert_eq!(call, Call::Remote { act: json!({"act": "off"}) });
-    assert_eq!(app.clients[0].remote.as_ref().unwrap()["state"], "on");
+    assert_eq!(app.store.clients[0].remote.as_ref().unwrap()["state"], "on");
     app.dispatch(BarAct::AllowDevice { device: "d_3".into(), yes: true });
     let (_, call) = wire.call();
     assert_eq!(call, Call::Remote { act: json!({"act": "allow", "device": "d_3", "yes": true}) });
@@ -1165,7 +1166,7 @@ fn remote_lists_only_what_weft_remote_said_and_changes_nothing_itself() {
 #[test]
 fn a_popover_is_drawn_over_the_backdrop_that_closes_it() {
     let (_tmp, mut app) = sample_app(false);
-    app.clients[0].panes.push(PaneView::new(0, "claude".into()));
+    app.store.clients[0].panes.push(PaneView::new(0, "claude".into()));
     app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 0 });
     fn order(e: &crate::gpui::Element, out: &mut Vec<String>) {
         if let Some(l) = &e.layer_name {
@@ -1194,7 +1195,7 @@ fn a_popover_is_drawn_over_the_backdrop_that_closes_it() {
 #[test]
 fn the_menu_and_quit() {
     let (_tmp, mut app) = sample_app(true);
-    app.clients[0].panes.push(PaneView::new(0, "claude".into()));
+    app.store.clients[0].panes.push(PaneView::new(0, "claude".into()));
     app.dispatch(WindowAct::ToggleMenu);
     let dom = app.render();
     assert!(dom.find_layer("popover backdrop").is_some());
@@ -1217,9 +1218,9 @@ fn the_menu_and_quit() {
         "no daemon has said anything yet"
     );
     app.dispatch(WindowAct::ClosePopovers);
-    assert!(app.menu.is_none());
+    assert!(app.dialogs.menu.is_none());
     app.dispatch(WindowAct::RequestQuit);
-    assert_eq!(app.bottom_bar, BottomBarState::QuitConfirm);
+    assert_eq!(app.dialogs.bar, BottomBarState::QuitConfirm);
     let quit = app.render();
     let bar = quit.find_layer("Quit Weft bar").expect("Quit Weft bar");
     assert!(bar.find_layer("btn Stop agents and quit").is_some());
@@ -1251,8 +1252,8 @@ fn a_picked_folder_is_asked_to_be_made_ready_and_one_opened_otherwise_is_not() {
 fn nothing_is_asked_of_a_daemon_not_connected_and_the_bar_says_so() {
     let (_tmp, mut app) = sample_app(false);
     app.dispatch(TreeAct::StartAgent { project: weft(), harness: "claude".into() });
-    assert_eq!(app.failed.as_deref(), Some(words::word("desktop.not_connected")));
-    assert!(app.clients[0].panes.is_empty(), "no pane made up");
+    assert_eq!(app.acts.failed.as_deref(), Some(words::word("desktop.not_connected")));
+    assert!(app.store.clients[0].panes.is_empty(), "no pane made up");
 }
 
 #[test]
@@ -1260,7 +1261,7 @@ fn a_lost_daemon_is_noticed_and_the_project_is_connected_again() {
     let (_tmp, mut app, wire) = wired_app();
     assert!(app.disconnected().is_empty());
     wire.hang_up();
-    pumped(&mut app, |a| !a.clients[0].is_connected());
+    pumped(&mut app, |a| !a.store.clients[0].is_connected());
     assert_eq!(app.disconnected(), vec![(weft(), true)], "the window's thread connects it again");
 }
 
@@ -1273,7 +1274,7 @@ fn answers_are_taken_once_and_none_is_kept() {
     wire.answer(id + 1000, json!({"pane": 3}));
     wire.answer(id, json!({"pane": 3}));
     pumped(&mut app, |a| a.active_tab().is_some_and(|t| t.pane == 3));
-    assert!(!app.clients[0].owes_any(|_| true), "nothing is owed once answered");
+    assert!(!app.store.clients[0].owes_any(|_| true), "nothing is owed once answered");
 }
 
 #[test]
@@ -1283,12 +1284,12 @@ fn two_projects_of_the_same_folder_name_stay_two() {
         ..Default::default()
     });
     let mut app = WeftDesktopApp::new(tmp.path().to_path_buf(), "studio");
-    let mut wire = Wire::on(&mut app.clients[1]);
-    for c in &mut app.clients {
+    let mut wire = Wire::on(&mut app.store.clients[1]);
+    for c in &mut app.store.clients {
         c.harnesses = sample_harnesses();
         c.setup = Some(all_ready(&c.harnesses));
     }
-    app.clients[1].name = "app".into();
+    app.store.clients[1].name = "app".into();
     let listed = app.tree_projects();
     assert_eq!(listed.len(), 2);
     assert_ne!(listed[0].root, listed[1].root);
@@ -1310,7 +1311,7 @@ fn harness_files_are_the_daemons_and_never_read_from_disk_to_draw() {
     let dir = tmp.path().join(".fab7/weft/harnesses");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("x.toml"), "name = \"x\"\ntitle = \"X\"\nprogram = \"x\"\n").unwrap();
-    app.clients[0].harnesses = Harnesses::default();
+    app.store.clients[0].harnesses = Harnesses::default();
     assert!(app.harnesses().0.is_empty());
 }
 
@@ -1408,9 +1409,9 @@ fn every_tab_has_a_close_and_it_hides_the_tab_while_its_agent_runs_on() {
         !calls.iter().any(|(_, c)| matches!(c, Call::CloseAgent { .. })),
         "the ✕ stops no agent: {calls:?}"
     );
-    assert!(app.clients[0].panes.iter().any(|p| p.id == codex && p.running), "it runs on");
+    assert!(app.store.clients[0].panes.iter().any(|p| p.id == codex && p.running), "it runs on");
 
-    let root = app.clients[0].root.clone();
+    let root = app.store.clients[0].root.clone();
     app.dispatch(TreeAct::SelectAgent { project: root, session: String::new(), pane: Some(codex) });
     assert_eq!(tab_panes(&app), [claude, codex], "selected in the tree, its tab shows again");
     assert!(app.state.panes.hidden.is_empty());
@@ -1472,7 +1473,7 @@ fn an_at_word_in_the_message_lists_the_projects_files_and_a_pick_takes_its_place
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.panes.groups.clear();
     start(&mut app, &mut wire, "claude");
-    app.focus = crate::action::Focus::Message;
+    app.typing.focus = crate::action::Focus::Message;
     app.message_field().type_text("read @");
     app.message_changed();
     let project = app.active_tab().unwrap().project;
@@ -1507,7 +1508,7 @@ fn an_at_word_in_the_message_lists_the_projects_files_and_a_pick_takes_its_place
     assert!(app.file_matches().is_some(), "a new word, listed again");
     app.dispatch(PaneAct::CloseFilePick);
     assert_eq!(app.file_matches(), None, "Escape closed it");
-    app.focus = crate::action::Focus::Terminal;
+    app.typing.focus = crate::action::Focus::Terminal;
     app.message_field().type_text(" @");
     app.message_changed();
     assert_eq!(app.file_matches(), None, "not while the field is left");
@@ -1524,7 +1525,7 @@ fn the_paperclip_puts_any_picked_file_at_the_caret_as_an_at_path() {
     app.message_field().type_text("compare with");
     app.attach_file(Path::new("/tmp/other project/notes.md"));
     assert_eq!(app.message_field().text(), "compare with @/tmp/other project/notes.md ");
-    assert_eq!(app.focus, Focus::Message);
+    assert_eq!(app.typing.focus, Focus::Message);
     app.message_field().set_text("");
     app.attach_file(Path::new("/a.txt"));
     assert_eq!(app.message_field().text(), "@/a.txt ", "no space before it at the start");
@@ -1604,7 +1605,7 @@ fn the_workspace_is_edge_to_edge_panes_or_the_blueprint_grid() {
 /// Every screen the sample app shows, one after another.
 fn screens(app: &mut WeftDesktopApp) -> Vec<Element> {
     let mut out = vec![app.render()];
-    app.clients[0].panes.push(PaneView::new(0, "claude".into()));
+    app.store.clients[0].panes.push(PaneView::new(0, "claude".into()));
     app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 0 });
     for a in [
         Action::from(WindowAct::ToggleMenu),
@@ -1677,14 +1678,14 @@ fn a_conversation_is_read_again_when_the_agent_moves_not_when_its_read_is_answer
     let pane = start(&mut app, &mut wire, "claude");
     let (id, _) = wire.call();
     wire.answer(id, json!({"conversation": {"items": []}}));
-    pumped(&mut app, |a| a.conversations.contains_key(&(weft(), pane)));
+    pumped(&mut app, |a| a.store.conversations.contains_key(&(weft(), pane)));
     for _ in 0..5 {
         app.pump();
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(wire.calls().is_empty(), "its own answer asks nothing again");
     wire.event(Event::Agents { changed: Vec::new(), gone: Vec::new(), earlier: 0, zone: 0 });
-    pumped(&mut app, |a| a.clients[0].owes(&Then::Conversation { pane }));
+    pumped(&mut app, |a| a.store.clients[0].owes(&Then::Conversation { pane }));
     let (_, call) = wire.call();
     assert!(matches!(call, Call::Read { ref what, .. } if what == "conversation"));
 }
@@ -1698,14 +1699,14 @@ fn the_conversation_of_an_agent_brought_to_the_front_is_read() {
         let (id, call) = wire.call();
         assert!(matches!(call, Call::Read { .. }), "{call:?}");
         wire.answer(id, json!({"conversation": {"items": []}}));
-        pumped(app, |a| a.conversations.contains_key(&(weft(), pane)));
+        pumped(app, |a| a.store.conversations.contains_key(&(weft(), pane)));
     };
     read_of(&mut app, &mut wire, first);
     let second = start(&mut app, &mut wire, "codex");
     read_of(&mut app, &mut wire, second);
     // As after a restart: the first was not read here, and does not move.
-    app.conversations.remove(&(weft(), first));
-    app.conversation_cursors.remove(&(weft(), first));
+    app.store.conversations.remove(&(weft(), first));
+    app.store.conversation_cursors.remove(&(weft(), first));
 
     let tab = SavedPaneTab { project: weft(), pane: first };
     let at = app.state.panes.groups[0].tabs.iter().position(|t| *t == tab).unwrap();
@@ -1719,7 +1720,7 @@ fn the_conversation_of_an_agent_brought_to_the_front_is_read() {
     };
     let id = read(&mut wire).expect("its conversation is read as it is shown");
     wire.refuse(id, "not on disk");
-    pumped(&mut app, |a| !a.clients[0].owes(&Then::Conversation { pane: first }));
+    pumped(&mut app, |a| !a.store.clients[0].owes(&Then::Conversation { pane: first }));
     now += Duration::from_secs(5);
     app.follow_conversations(now);
     assert!(read(&mut wire).is_none(), "one that could not be read is read again by the person");
@@ -1731,8 +1732,9 @@ fn a_conversation_reads_its_older_pages_and_what_comes_after_the_newest() {
     app.state.panes.groups.clear();
     let pane = start(&mut app, &mut wire, "claude");
     let key = (weft(), pane);
-    let ids =
-        |a: &WeftDesktopApp| a.conversations[&key].iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+    let ids = |a: &WeftDesktopApp| {
+        a.store.conversations[&key].iter().map(|i| i.id.clone()).collect::<Vec<_>>()
+    };
     let read = |wire: &mut Wire| match wire.call() {
         (id, Call::Read { before, after, .. }) => (id, before, after),
         (_, call) => panic!("{call:?}"),
@@ -1742,14 +1744,14 @@ fn a_conversation_reads_its_older_pages_and_what_comes_after_the_newest() {
     assert_eq!((before, after), (None, None), "the newest page first");
     let newest = vec![item("50.0", Kind::Person, None, Some("two"))];
     wire.answer(id, json!({"conversation": {"items": newest, "before": "1:50", "after": "1:90"}}));
-    pumped(&mut app, |a| a.conversations.contains_key(&key));
+    pumped(&mut app, |a| a.store.conversations.contains_key(&key));
 
     app.dispatch(PaneAct::Older { project: weft(), pane });
     let (id, before, after) = read(&mut wire);
     assert_eq!((before.as_deref(), after), (Some("1:50"), None));
     let older = vec![item("0.0", Kind::Person, None, Some("one"))];
     wire.answer(id, json!({"conversation": {"items": older, "before": null, "after": "1:90"}}));
-    pumped(&mut app, |a| a.conversations[&key].len() == 2);
+    pumped(&mut app, |a| a.store.conversations[&key].len() == 2);
     assert_eq!(ids(&app), ["0.0", "50.0"]);
     app.dispatch(PaneAct::Older { project: weft(), pane });
     assert!(wire.calls().is_empty(), "nothing is older than the file's start");
@@ -1759,7 +1761,7 @@ fn a_conversation_reads_its_older_pages_and_what_comes_after_the_newest() {
     assert_eq!((before, after.as_deref()), (None, Some("1:90")), "only what was added");
     let added = vec![item("90.0", Kind::Agent, None, Some("three"))];
     wire.answer(id, json!({"conversation": {"items": added, "after": "1:120"}}));
-    pumped(&mut app, |a| a.conversations[&key].len() == 3);
+    pumped(&mut app, |a| a.store.conversations[&key].len() == 3);
     assert_eq!(ids(&app), ["0.0", "50.0", "90.0"]);
 }
 
@@ -1769,24 +1771,24 @@ fn a_read_refused_leaves_the_bar_and_a_refusal_never_covers_a_question() {
     app.dispatch(TreeAct::SelectAsk { project: weft(), unit: "ask_2".into() });
     let (id, _) = wire.call();
     wire.refuse(id, "what was asked is not on disk");
-    pumped(&mut app, |a| !a.clients[0].owes(&Then::Source { unit: "ask_2".into() }));
-    assert_eq!(app.bottom_bar, BottomBarState::None);
+    pumped(&mut app, |a| !a.store.clients[0].owes(&Then::Source { unit: "ask_2".into() }));
+    assert_eq!(app.dialogs.bar, BottomBarState::None);
     app.dispatch(SheetAct::StopEval { project: weft(), eval: "evl_3".into() });
-    app.bottom_bar = BottomBarState::QuitConfirm;
+    app.dialogs.bar = BottomBarState::QuitConfirm;
     let (id, _) = wire.calls().into_iter().find(|(_, c)| matches!(c, Call::Act { .. })).unwrap();
     wire.refuse(id, "no agent can run it");
-    pumped(&mut app, |a| !a.clients[0].owes(&Then::Refusal));
-    assert_eq!(app.bottom_bar, BottomBarState::QuitConfirm, "the question stays");
+    pumped(&mut app, |a| !a.store.clients[0].owes(&Then::Refusal));
+    assert_eq!(app.dialogs.bar, BottomBarState::QuitConfirm, "the question stays");
 }
 
 #[test]
 fn a_seal_opened_again_claims_nothing_until_checked_again() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.clients[0].work.record.seals = vec![seal("sel_4", 4, None)];
+    app.store.clients[0].work.record.seals = vec![seal("sel_4", 4, None)];
     app.dispatch(TreeAct::SelectSeal { project: weft(), seal: "sel_4".into() });
     let (id, _) = wire.call();
     wire.answer(id, json!({"seal_id": "sel_4", "codes": []}));
-    pumped(&mut app, |a| !a.clients[0].read.is_empty());
+    pumped(&mut app, |a| !a.store.clients[0].read.is_empty());
     assert!(app.render().all_text().contains(words::word("web.seal.holds")));
     app.dispatch(SheetAct::Back);
     app.dispatch(TreeAct::SelectSeal { project: weft(), seal: "sel_4".into() });
@@ -1801,12 +1803,12 @@ fn a_seal_opened_again_claims_nothing_until_checked_again() {
 #[test]
 fn the_machine_is_named_by_the_daemon_once_it_answers() {
     let (_tmp, mut app, _wire) = wired_app();
-    app.clients[0].config = None;
-    app.clients[0].machine_name = None;
+    app.store.clients[0].config = None;
+    app.store.clients[0].machine_name = None;
     assert_eq!(app.machine_name(), "studio", "before the daemon answers");
-    app.clients[0].machine_name = Some("Ada’s MacBook Pro".into());
+    app.store.clients[0].machine_name = Some("Ada’s MacBook Pro".into());
     assert_eq!(app.machine_name(), "Ada’s MacBook Pro", "as it said when it answered");
-    app.clients[0].config = Some(json!({"machine": {}, "effective": {"name": "Lab"}}));
+    app.store.clients[0].config = Some(json!({"machine": {}, "effective": {"name": "Lab"}}));
     assert_eq!(app.machine_name(), "Lab", "as its settings say now");
 }
 
@@ -1817,7 +1819,7 @@ fn the_machine_is_named_by_the_daemon_once_it_answers() {
 fn settings_name_the_machine_and_its_name_is_set_through_the_daemon() {
     let (_tmp, mut app, mut wire) = wired_app();
     let long = "Ada’s MacBook Pro with a name far longer than any field it is shown in";
-    app.clients[0].config = Some(json!({"machine": {}, "effective": {"name": long}}));
+    app.store.clients[0].config = Some(json!({"machine": {}, "effective": {"name": long}}));
     app.dispatch(WindowAct::OpenSettings);
     let dom = app.render();
     let sheet = dom.find_layer("sheet Settings").expect("the Settings sheet");
@@ -1827,8 +1829,8 @@ fn settings_name_the_machine_and_its_name_is_set_through_the_daemon() {
 
     let typed = |app: &mut WeftDesktopApp, text: &str| {
         app.dispatch(SheetAct::EditSetting(vec!["name".into()]));
-        assert_eq!(app.setting_field.text(), long, "it starts as the name now");
-        app.setting_field.set_text(text);
+        assert_eq!(app.settings.field.text(), long, "it starts as the name now");
+        app.settings.field.set_text(text);
         app.dispatch(SheetAct::CommitSetting);
     };
     typed(&mut app, "  Studio ");
@@ -1844,7 +1846,7 @@ fn settings_name_the_machine_and_its_name_is_set_through_the_daemon() {
 #[test]
 fn settings_keep_finished_sessions_as_chosen_or_typed() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.clients[0].config = Some(json!({"machine": {}, "effective": {"keep_days": 7}}));
+    app.store.clients[0].config = Some(json!({"machine": {}, "effective": {"keep_days": 7}}));
     app.dispatch(WindowAct::OpenSettings);
     let dom = app.render();
     let row = dom.find_layer("setting Keep finished sessions").expect("the row");
@@ -1863,16 +1865,16 @@ fn settings_keep_finished_sessions_as_chosen_or_typed() {
     assert_eq!(wire.call().1, set(Some(json!(0))), "0 keeps them all");
 
     app.dispatch(SheetAct::KeepCustom);
-    assert_eq!(app.focus, Focus::Setting, "Custom's field takes the keyboard");
-    assert_eq!(app.setting_field.text(), "7", "it starts as the days now");
+    assert_eq!(app.typing.focus, Focus::Setting, "Custom's field takes the keyboard");
+    assert_eq!(app.settings.field.text(), "7", "it starts as the days now");
     let dom = app.render();
     let row = dom.find_layer("setting Keep finished sessions").unwrap();
     assert_eq!(row.find_layer("setting value").unwrap().all_text(), "Custom ▾");
-    app.setting_field.set_text(" 12 ");
+    app.settings.field.set_text(" 12 ");
     app.dispatch(SheetAct::CommitSetting);
     assert_eq!(wire.call().1, set(Some(json!(12))));
 
-    app.clients[0].config = Some(json!({"machine": {}, "effective": {"keep_days": 12}}));
+    app.store.clients[0].config = Some(json!({"machine": {}, "effective": {"keep_days": 12}}));
     app.dispatch(WindowAct::OpenSettings);
     let dom = app.render();
     let row = dom.find_layer("setting Keep finished sessions").unwrap();
@@ -1892,8 +1894,8 @@ fn switched(row: &crate::gpui::Element) -> bool {
 #[test]
 fn the_tree_follows_what_moved_and_counts_the_earlier_sessions() {
     let (_tmp, mut app, mut wire) = wired_app();
-    let kept: Vec<String> = app.clients[0].sessions.iter().map(Row::key).collect();
-    let mut s1 = app.clients[0].sessions[0].clone();
+    let kept: Vec<String> = app.store.clients[0].sessions.iter().map(Row::key).collect();
+    let mut s1 = app.store.clients[0].sessions[0].clone();
     s1.turn = Some(Turn::Working);
     let today = Row::of("codex", "s-new", State::Ended, None, 1200);
     wire.event(Event::Agents {
@@ -1902,13 +1904,13 @@ fn the_tree_follows_what_moved_and_counts_the_earlier_sessions() {
         earlier: 1_204,
         zone: 0,
     });
-    pumped(&mut app, |a| a.clients[0].earlier == 1_204);
-    let ids: Vec<_> = app.clients[0].sessions.iter().map(|r| r.id.as_str()).collect();
+    pumped(&mut app, |a| a.store.clients[0].earlier == 1_204);
+    let ids: Vec<_> = app.store.clients[0].sessions.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, ["s2", "s1", "s3", "s-new"], "s4 went; s1 moved in place");
     let (id, call) = wire.call();
     assert!(matches!(&call, Call::Read { what, after: None, q: None, .. } if what == "sessions"));
     wire.answer(id, super::history_tests::earlier_page(1_204, 0, ""));
-    pumped(&mut app, |a| a.clients[0].earlier_rows.rows.len() == 50);
+    pumped(&mut app, |a| a.store.clients[0].earlier_rows.rows.len() == 50);
 }
 
 #[test]
@@ -1967,7 +1969,7 @@ pub(crate) fn answer_view(
         .expect("read");
     assert!(matches!(call, Call::Read { ref unit, .. } if unit == "evl_3"));
     wire.answer(id, serde_json::to_value(view).unwrap());
-    pumped(app, |a| !a.clients[0].owes_any(|t| matches!(t, Then::EvalView { .. })));
+    pumped(app, |a| !a.store.clients[0].owes_any(|t| matches!(t, Then::EvalView { .. })));
 }
 
 /// Sealed work is not sealed again: its Eval view offers no Seal….
@@ -1975,10 +1977,10 @@ pub(crate) fn answer_view(
 fn a_sealed_evals_view_offers_no_seal() {
     let (_tmp, mut app, mut wire) = wired_app();
     open_view(&mut app, &mut wire, &an_eval_view());
-    let e = app.clients[0].work.record.evals.iter_mut().find(|e| e.id == "evl_3").unwrap();
+    let e = app.store.clients[0].work.record.evals.iter_mut().find(|e| e.id == "evl_3").unwrap();
     e.of = Some(serde_json::from_value(json!({"unit": "session:a", "revision": "r"})).unwrap());
     assert!(app.render().find_layer("sheet EvalView").unwrap().find_layer("btn Seal").is_some());
-    app.clients[0].work.record.seals = vec![seal("sel_4", 4, Some("evl_3"))];
+    app.store.clients[0].work.record.seals = vec![seal("sel_4", 4, Some("evl_3"))];
     let sheet = app.render().find_layer("sheet EvalView").unwrap().clone();
     assert!(sheet.find_layer("btn Seal").is_none(), "{}", sheet.all_text());
 }
@@ -2058,7 +2060,7 @@ fn the_eval_view_lists_its_items_and_shows_the_one_picked_in_plain_prose() {
     assert!(coming.find_layer("loading").is_some());
     assert!(!coming.all_text().contains(words::word("desktop.eval.no_lines")));
     wire.answer(id, json!({"text": "@@ -40,1 +40,2 @@\n fail() {\n+  log.warn(email)\n"}));
-    pumped(&mut app, |a| !a.clients[0].owes_any(|t| matches!(t, Then::Window { .. })));
+    pumped(&mut app, |a| !a.store.clients[0].owes_any(|t| matches!(t, Then::Window { .. })));
     let lines = app.render().find_layer("eval lines").unwrap().clone();
     assert!(lines.all_text().contains("■ To look at · the lines that show it"));
     assert!(lines.all_text().contains("src/auth/login.ts"), "{}", lines.all_text());
@@ -2073,7 +2075,7 @@ fn the_eval_view_lists_its_items_and_shows_the_one_picked_in_plain_prose() {
         .find(|(_, c)| matches!(c, Call::Read { what, .. } if what == "window"))
         .expect("its lines again");
     wire.refuse(id, "the diff is gone");
-    pumped(&mut app, |a| !a.clients[0].owes_any(|t| matches!(t, Then::Window { .. })));
+    pumped(&mut app, |a| !a.store.clients[0].owes_any(|t| matches!(t, Then::Window { .. })));
     let lines = app.render().find_layer("eval lines").unwrap().clone();
     let failed = lines.find_layer("failed").expect("why").all_text();
     assert!(failed.contains("This could not be read: RingFrame said no"), "{failed}");
@@ -2110,7 +2112,7 @@ fn a_running_eval_is_one_ring_an_arc_per_reading_and_its_steps() {
     });
     let mut judge = PaneView::new(9, "claude".into());
     (judge.judge, judge.turn) = (Some("evl_3".into()), Some(Turn::Working));
-    app.clients[0].panes.push(judge);
+    app.store.clients[0].panes.push(judge);
     open_view(&mut app, &mut wire, &running);
 
     let sheet = app.render().find_layer("sheet EvalView").unwrap().clone();
@@ -2148,10 +2150,10 @@ fn the_header_says_while_weft_is_connecting_or_reconnecting() {
     let (_tmp, mut app) = sample_app(false);
     let tag = |app: &WeftDesktopApp| app.render().find_layer("link tag").map(|t| t.all_text());
     assert_eq!(tag(&app), Some(words::word("web.link.connecting").to_string()));
-    let wire = Wire::on(&mut app.clients[0]);
+    let wire = Wire::on(&mut app.store.clients[0]);
     assert_eq!(tag(&app), None, "connected: nothing to say");
     wire.hang_up();
-    pumped(&mut app, |a| !a.clients[0].is_connected());
+    pumped(&mut app, |a| !a.store.clients[0].is_connected());
     assert_eq!(tag(&app), Some(words::word("web.link.reconnecting").to_string()));
 }
 
@@ -2167,10 +2169,14 @@ fn an_agent_that_starts_waiting_off_screen_is_told_once() {
         wire.event(turn_of(second, "codex", b));
     };
     turns(&mut wire, Some(Turn::Working), Some(Turn::Waiting));
-    pumped(&mut app, |a| a.clients[0].view(second).is_some_and(|v| v.turn == Some(Turn::Waiting)));
+    pumped(&mut app, |a| {
+        a.store.clients[0].view(second).is_some_and(|v| v.turn == Some(Turn::Waiting))
+    });
     assert!(app.take_notices().is_empty(), "the agent in front is seen");
     turns(&mut wire, Some(Turn::Waiting), Some(Turn::Waiting));
-    pumped(&mut app, |a| a.clients[0].view(first).is_some_and(|v| v.turn == Some(Turn::Waiting)));
+    pumped(&mut app, |a| {
+        a.store.clients[0].view(first).is_some_and(|v| v.turn == Some(Turn::Waiting))
+    });
     let told = app.take_notices();
     assert_eq!(told.len(), 1);
     assert_eq!(
@@ -2178,16 +2184,20 @@ fn an_agent_that_starts_waiting_off_screen_is_told_once() {
         words::fill("desktop.notice.waiting", &[("harness", "claude"), ("project", "weft")])
     );
     turns(&mut wire, Some(Turn::Waiting), Some(Turn::Working));
-    pumped(&mut app, |a| a.clients[0].view(second).is_some_and(|v| v.turn == Some(Turn::Working)));
+    pumped(&mut app, |a| {
+        a.store.clients[0].view(second).is_some_and(|v| v.turn == Some(Turn::Working))
+    });
     assert!(app.take_notices().is_empty(), "told once while it waits");
     // A notice opens its agent.
     app.open_notice(&told[0].tag);
     assert_eq!(app.active_tab().map(|t| t.pane), Some(first));
     // Notifications off for the project: none.
-    app.clients[0].notify = false;
+    app.store.clients[0].notify = false;
     turns(&mut wire, Some(Turn::Working), Some(Turn::Working));
     turns(&mut wire, Some(Turn::Working), Some(Turn::Waiting));
-    pumped(&mut app, |a| a.clients[0].view(second).is_some_and(|v| v.turn == Some(Turn::Waiting)));
+    pumped(&mut app, |a| {
+        a.store.clients[0].view(second).is_some_and(|v| v.turn == Some(Turn::Waiting))
+    });
     assert!(app.take_notices().is_empty());
 }
 
@@ -2200,16 +2210,18 @@ fn an_agent_still_waiting_as_the_window_connects_again_is_not_told_again() {
     let first = start(&mut app, &mut wire, "claude");
     start(&mut app, &mut wire, "codex");
     wire.event(turn_of(first, "claude", Some(Turn::Waiting)));
-    pumped(&mut app, |a| a.clients[0].view(first).is_some_and(|v| v.turn == Some(Turn::Waiting)));
+    pumped(&mut app, |a| {
+        a.store.clients[0].view(first).is_some_and(|v| v.turn == Some(Turn::Waiting))
+    });
     assert_eq!(app.take_notices().len(), 1);
     wire.hang_up();
-    pumped(&mut app, |a| !a.clients[0].is_connected());
+    pumped(&mut app, |a| !a.store.clients[0].is_connected());
     let mut again = ProjectClient::disconnected(weft(), "weft");
     let _wire = Wire::on(&mut again);
-    again.panes = std::mem::take(&mut app.clients[0].panes);
+    again.panes = std::mem::take(&mut app.store.clients[0].panes);
     app.integrate_connected_client(again);
     app.pump();
-    assert!(app.clients[0].is_connected());
+    assert!(app.store.clients[0].is_connected());
     assert!(app.take_notices().is_empty(), "told once while it waits");
 }
 
@@ -2217,7 +2229,7 @@ fn an_agent_still_waiting_as_the_window_connects_again_is_not_told_again() {
 fn a_project_that_will_not_open_is_told_once_with_why() {
     let (_tmp, mut app, wire) = wired_app();
     wire.hang_up();
-    pumped(&mut app, |a| !a.clients[0].is_connected());
+    pumped(&mut app, |a| !a.store.clients[0].is_connected());
     let why = "Another version of Weft is running. `weft stop` ends it and its agents.";
     app.not_opened(&weft(), why);
     app.not_opened(&weft(), why);
@@ -2286,7 +2298,7 @@ fn a_tab_dragged_onto_a_pane_moves_or_splits_there() {
 
 /// Remote's sheet, in the state `view` says, with what it says.
 fn remote_sheet(app: &mut WeftDesktopApp, view: Option<Value>) -> Element {
-    app.clients[0].remote = view;
+    app.store.clients[0].remote = view;
     app.dispatch(WindowAct::OpenRemote);
     app.render().find_layer("sheet Remote").expect("the Remote sheet").clone()
 }
@@ -2418,26 +2430,26 @@ fn remote_says_every_state_weft_remote_can_be_in_and_acts_on_it() {
     // On: where, the tunnel, the devices; the Start at login warning only while it is off.
     let on = json!({"state": "on", "login": "octo", "address": "https://tide.trycloudflare.com",
         "tunnel": "up", "devices": []});
-    app.clients[0].start_at_login = false;
+    app.store.clients[0].start_at_login = false;
     let shown = remote_sheet(&mut app, Some(on.clone()));
     assert!(
         said(&shown).contains("octo") && said(&shown).contains("https://tide.trycloudflare.com")
     );
     assert!(shown.find_layer("start at login warning").is_some());
-    app.clients[0].start_at_login = true;
+    app.store.clients[0].start_at_login = true;
     assert!(remote_sheet(&mut app, Some(on)).find_layer("start at login warning").is_none());
 }
 
 #[test]
 fn a_device_asking_opens_the_allow_bar_and_it_goes_with_the_request() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.bottom_bar = BottomBarState::QuitConfirm;
+    app.dialogs.bar = BottomBarState::QuitConfirm;
     let asking = json!({"state": "on", "devices": [],
         "asking": {"device": "d_9", "name": "iPad", "login": "octo"}});
     wire.event(Event::Remote { view: asking });
-    pumped(&mut app, |a| matches!(a.bottom_bar, BottomBarState::AllowDevice { .. }));
+    pumped(&mut app, |a| matches!(a.dialogs.bar, BottomBarState::AllowDevice { .. }));
     assert_eq!(
-        app.bottom_bar,
+        app.dialogs.bar,
         BottomBarState::AllowDevice {
             device_id: "d_9".into(),
             device_name: "iPad".into(),
@@ -2446,15 +2458,15 @@ fn a_device_asking_opens_the_allow_bar_and_it_goes_with_the_request() {
     );
     // Answered elsewhere: the bar goes, and what was there comes back.
     wire.event(Event::Remote { view: json!({"state": "on", "devices": []}) });
-    pumped(&mut app, |a| !matches!(a.bottom_bar, BottomBarState::AllowDevice { .. }));
-    assert_eq!(app.bottom_bar, BottomBarState::QuitConfirm);
+    pumped(&mut app, |a| !matches!(a.dialogs.bar, BottomBarState::AllowDevice { .. }));
+    assert_eq!(app.dialogs.bar, BottomBarState::QuitConfirm);
 }
 
 #[test]
 fn a_failed_step_shows_its_own_last_lines_under_its_row() {
     let (_tmp, mut app) = sample_app(false);
     let said = "Error: Plugin \"rf\" not found in marketplace \"fab7\"\nRun it again.";
-    app.clients[0].setup = Some(SetupView {
+    app.store.clients[0].setup = Some(SetupView {
         rows: vec![SetupRow {
             name: "claude".into(),
             title: "Claude Code".into(),
@@ -2490,7 +2502,7 @@ fn agent_apps_opens_by_itself_once_when_nothing_is_set_up_and_something_could_be
     wire.event(Event::Setup {
         view: serde_json::to_value(view(SetupState::Ready { version: None })).unwrap(),
     });
-    pumped(&mut app, |a| a.clients[0].setup.is_some());
+    pumped(&mut app, |a| a.store.clients[0].setup.is_some());
     assert!(app.places.page().is_none());
     // Nothing ready and it could be set up: Settings › Agent apps opens,
     // where it is set up.
@@ -2500,7 +2512,7 @@ fn agent_apps_opens_by_itself_once_when_nothing_is_set_up_and_something_could_be
     // Closed: it does not open again by itself.
     app.dispatch(SheetAct::Back);
     wire.event(Event::Setup { view: serde_json::to_value(view(SetupState::NotSetUp)).unwrap() });
-    pumped(&mut app, |a| a.clients[0].setup.is_some());
+    pumped(&mut app, |a| a.store.clients[0].setup.is_some());
     std::thread::sleep(Duration::from_millis(50));
     app.pump();
     assert!(app.places.page().is_none(), "once");
@@ -2529,11 +2541,11 @@ fn two_waiting(app: &mut WeftDesktopApp, wire: &mut Wire) -> (u32, u32) {
     let mut read = Row::of("codex", "s-b", State::Running, Some(Turn::Working), 1);
     read.pane = Some(b);
     // The sample's sessions went: only these two are carried.
-    let gone = app.clients[0].sessions.iter().map(Row::key).collect();
+    let gone = app.store.clients[0].sessions.iter().map(Row::key).collect();
     wire.event(turn_of(a, "claude", Some(Turn::Waiting)));
     wire.event(turn_of(b, "codex", Some(Turn::Waiting)));
     wire.event(Event::Agents { changed: vec![hooked, read], gone, earlier: 0, zone: 0 });
-    pumped(app, |a| a.clients[0].sessions.len() == 2);
+    pumped(app, |a| a.store.clients[0].sessions.len() == 2);
     (a, b)
 }
 
@@ -2548,7 +2560,7 @@ fn listed(app: &WeftDesktopApp) -> Vec<String> {
 fn the_bell_names_a_team_agent_whose_app_asks_its_person() {
     let (_tmp, mut app, mut wire) = wired_app();
     let (a, _) = two_waiting(&mut app, &mut wire);
-    app.clients[0].weaves = vec![crate::team::TeamView::read(&serde_json::json!({
+    app.store.clients[0].weaves = vec![crate::team::TeamView::read(&serde_json::json!({
         "weave": "game-research", "agents": [{"name": "analyst", "panes": [a]}]}))];
     let notices = app.notices();
     let team = notices.iter().find(|n| n.place.contains("analyst"));
@@ -2579,7 +2591,7 @@ fn the_bell_lists_each_waiting_agent_until_it_waits_no_more() {
     let row = app.render().find_layer("notice weft · claude").unwrap().action.clone().unwrap();
     app.dispatch(row);
     assert_eq!(app.active_tab().map(|t| t.pane), Some(a));
-    assert!(app.menu.is_none());
+    assert!(app.dialogs.menu.is_none());
     assert!(!wire.calls().iter().any(|(_, c)| matches!(c, Call::Act { .. })), "only shown");
     assert_eq!(count(&app).as_deref(), Some("2"), "looked at is not answered");
 }
@@ -2600,11 +2612,12 @@ fn the_bell_says_what_an_agent_asks() {
         (serde_json::from_value::<What>(questions).unwrap(), "Asks: Which store?"),
     ] {
         s.asks = vec![Ask { id: 1, child: None, what }];
-        app.clients[0].panes.iter_mut().find(|p| p.id == a).unwrap().session = Some(s.clone());
+        app.store.clients[0].panes.iter_mut().find(|p| p.id == a).unwrap().session =
+            Some(s.clone());
         assert_eq!(app.notices()[0].title, title);
     }
     s.signed_out = true;
-    app.clients[0].panes.iter_mut().find(|p| p.id == a).unwrap().session = Some(s);
+    app.store.clients[0].panes.iter_mut().find(|p| p.id == a).unwrap().session = Some(s);
     assert_eq!(app.notices()[0].title, "Asks to sign in", "what stops it first");
 }
 
@@ -2612,7 +2625,8 @@ fn the_bell_says_what_an_agent_asks() {
 fn an_agent_waiting_in_another_program_is_not_in_the_bell() {
     let (_tmp, mut app, _wire) = wired_app();
     // The only one waiting runs in a program Weft does not show.
-    app.clients[0].sessions = vec![Row::of("codex", "s-x", State::Running, Some(Turn::Waiting), 1)];
+    app.store.clients[0].sessions =
+        vec![Row::of("codex", "s-x", State::Running, Some(Turn::Waiting), 1)];
     assert_eq!(app.tree_projects()[0].project.needs, 1, "counted in the tree");
     assert!(app.notices().is_empty());
     let el = app.render();
@@ -2625,7 +2639,7 @@ fn an_agent_waiting_in_another_program_is_not_in_the_bell() {
 #[test]
 fn a_selected_project_says_in_plain_words_where_its_acts_go() {
     let (_tmp, mut app) = sample_app(false);
-    app.clients[0].routing =
+    app.store.clients[0].routing =
         weft_core::routing::Routing::opened(&json!({"acts": {"ask": "claude", "eval": "codex"}}));
     assert!(app.render().find_layer("routing line").is_none(), "only while selected");
     app.dispatch(TreeAct::SelectProject(weft()));
@@ -2649,7 +2663,7 @@ fn updates_does_not_open_on_a_view_still_being_asked() {
         ..Default::default()
     };
     wire.event(Event::Setup { view: serde_json::to_value(asking).unwrap() });
-    pumped(&mut app, |a| a.clients[0].setup.is_some());
+    pumped(&mut app, |a| a.store.clients[0].setup.is_some());
     assert!(app.places.page().is_none(), "not until each has answered");
     let answered = SetupView {
         rows: vec![
@@ -2660,7 +2674,7 @@ fn updates_does_not_open_on_a_view_still_being_asked() {
     };
     wire.event(Event::Setup { view: serde_json::to_value(answered).unwrap() });
     pumped(&mut app, |a| {
-        a.clients[0].setup.as_ref().is_some_and(|v| v.rows[0].state != SetupState::Checking)
+        a.store.clients[0].setup.as_ref().is_some_and(|v| v.rows[0].state != SetupState::Checking)
     });
     assert!(app.places.page().is_none(), "claude is ready");
 }
@@ -2669,7 +2683,7 @@ fn updates_does_not_open_on_a_view_still_being_asked() {
 fn remotes_start_at_login_button_turns_it_on_as_the_daemon_has_it() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.state.settings.start_at_login = true;
-    app.clients[0].start_at_login = false;
+    app.store.clients[0].start_at_login = false;
     let _ = remote_sheet(&mut app, Some(json!({"state": "on", "login": "octo", "devices": []})));
     app.dispatch(WindowAct::ToggleStartAtLogin);
     let (_, call) = wire.call();
@@ -2687,7 +2701,7 @@ fn a_dialog_that_stops_an_eval_says_stop_eval_in_amber() {
         payload: Vec::new(),
         go: Some(weft_proto::Go { word: "dialog.stop_eval.go".into(), warn: true }),
     });
-    pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
+    pumped(&mut app, |a| !a.store.clients[0].waiting.is_empty());
     let dom = app.render();
     let go = dom.find_layer("btn Stop Eval").expect("its own button");
     assert_eq!(go.all_text(), "Stop Eval");
@@ -2720,7 +2734,7 @@ fn a_dialog_that_types_nothing_names_its_work_in_its_head() {
         payload: Vec::new(),
         go: Some(weft_proto::Go { word: "act.eval".into(), warn: false }),
     });
-    pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
+    pumped(&mut app, |a| !a.store.clients[0].waiting.is_empty());
     let dom = app.render();
     let head = dom.find_layer("dialog head").expect("its head").all_text();
     assert_eq!(head, "Eval this work? health endpoint · 2 Asks");
@@ -2751,8 +2765,8 @@ fn the_exact_prompt_reads_from_its_first_line_and_wraps() {
         payload: typed.as_bytes().to_vec(),
         go: None,
     });
-    pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
-    app.clients[0].view_mut(pane).unwrap().turn = Some(Turn::Ready);
+    pumped(&mut app, |a| !a.store.clients[0].waiting.is_empty());
+    app.store.clients[0].view_mut(pane).unwrap().turn = Some(Turn::Ready);
     let dom = app.render();
     let payload = dom.find_layer("payload").expect("the prompt");
     assert!(
@@ -2776,8 +2790,8 @@ fn a_device_asking_shows_over_a_staged_send() {
         payload: b"x".to_vec(),
         go: None,
     });
-    pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
-    app.bottom_bar = BottomBarState::AllowDevice {
+    pumped(&mut app, |a| !a.store.clients[0].waiting.is_empty());
+    app.dialogs.bar = BottomBarState::AllowDevice {
         device_id: "d_9".into(),
         device_name: "iPad".into(),
         login: None,
@@ -2821,7 +2835,7 @@ fn the_turbo_switch_sets_the_machine_s_turbo_through_the_daemon() {
 #[test]
 fn settings_opens_on_general_and_its_switches_set_the_machine_s_settings() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.clients[0].config = Some(json!({"machine": {"turbo": false}}));
+    app.store.clients[0].config = Some(json!({"machine": {"turbo": false}}));
     app.dispatch(WindowAct::ToggleMenu);
     assert!(app.render().find_layer("menu Settings").is_some(), "in ☰");
     app.dispatch(WindowAct::OpenSettings);
@@ -2849,7 +2863,7 @@ fn settings_opens_on_general_and_its_switches_set_the_machine_s_settings() {
     );
     wire.event(Event::Config { config: json!({"machine": {"notify": false}}) });
     pumped(&mut app, |a| {
-        a.clients[0].config.as_ref().is_some_and(|c| c["machine"]["notify"] == false)
+        a.store.clients[0].config.as_ref().is_some_and(|c| c["machine"]["notify"] == false)
     });
     let dom = app.render();
     let sheet = dom.find_layer("sheet Settings").unwrap();
@@ -2881,7 +2895,8 @@ fn appearance_is_kept_on_this_device() {
 #[test]
 fn each_reader_s_model_and_effort_open_in_place() {
     let (_tmp, mut app, _wire) = wired_app();
-    app.clients[0].config = Some(json!({"machine": {"eval": {"debate": {"harness": "codex"}}}}));
+    app.store.clients[0].config =
+        Some(json!({"machine": {"eval": {"debate": {"harness": "codex"}}}}));
     app.dispatch(WindowAct::OpenSettings);
     assert!(app.render().find_layer("setting Advanced settings").is_none());
     app.dispatch(SheetAct::SettingsTab(SettingsTab::Eval));
@@ -2902,7 +2917,7 @@ fn what_stops_with_projects_own_settings_waits_for_the_person() {
     let (_tmp, mut app, mut wire) = wired_app();
     let stops = json!([{"name": "Git notes", "said": "weft added one to every Seal."}]);
     let config = json!({"machine": {}, "retired": [{"project": "/w/weft"}], "what_stops": stops});
-    app.clients[0].config = Some(config);
+    app.store.clients[0].config = Some(config);
     app.dispatch(WindowAct::OpenSettings);
     let dom = app.render();
     let bar = dom.find_layer("project settings stop").expect("said").all_text();
@@ -2922,7 +2937,7 @@ fn what_stops_with_projects_own_settings_waits_for_the_person() {
     };
     assert_eq!(call, Call::ConfigRetire);
     wire.event(Event::Config { config: json!({"machine": {}, "retired": []}) });
-    pumped(&mut app, |a| a.clients[0].config.as_ref().unwrap()["retired"] == json!([]));
+    pumped(&mut app, |a| a.store.clients[0].config.as_ref().unwrap()["retired"] == json!([]));
     let dom = app.render();
     assert!(dom.find_layer("project settings stop").is_none());
     assert!(dom.find_layer("settings sections").is_some());
@@ -2948,7 +2963,7 @@ fn an_eval_held_by_projects_own_settings_opens_what_stops() {
 #[test]
 fn eval_sets_every_project_s_readers() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.clients[0].config = Some(json!({"machine": {"routing": {"eval": "claude"},
+    app.store.clients[0].config = Some(json!({"machine": {"routing": {"eval": "claude"},
         "eval": {"debate": {"harness": "codex", "read": {"effort": "low"}}}}}));
     app.dispatch(WindowAct::OpenSettings);
     app.dispatch(SheetAct::SettingsTab(SettingsTab::Eval));
@@ -3007,8 +3022,8 @@ fn eval_sets_every_project_s_readers() {
     );
 
     app.dispatch(SheetAct::EditSetting(key(&["eval", "debate", "question", "model"])));
-    assert_eq!(app.focus, Focus::Setting);
-    app.setting_field.paste("gpt-6-luna");
+    assert_eq!(app.typing.focus, Focus::Setting);
+    app.settings.field.paste("gpt-6-luna");
     app.dispatch(SheetAct::CommitSetting);
     let (_, call) = wire.call();
     assert_eq!(
@@ -3019,7 +3034,7 @@ fn eval_sets_every_project_s_readers() {
             value: Some(json!("gpt-6-luna"))
         }
     );
-    assert_eq!(app.focus, Focus::Terminal);
+    assert_eq!(app.typing.focus, Focus::Terminal);
 }
 
 /// Eval's readers: how hard they look is one choice for both, what an
@@ -3031,7 +3046,7 @@ fn eval_s_judges_look_as_hard_as_chosen_and_show_their_defaults() {
     let efforts = |e: &str| json!({"read": {"effort": e}, "question": {"effort": e}});
     let mut debate = efforts("low");
     debate["harness"] = json!("codex");
-    app.clients[0].config = Some(json!({"machine": {"eval": {"debate": debate}}}));
+    app.store.clients[0].config = Some(json!({"machine": {"eval": {"debate": debate}}}));
     app.dispatch(WindowAct::OpenSettings);
     app.dispatch(SheetAct::SettingsTab(SettingsTab::Eval));
     let (_, call) = wire.call();
@@ -3057,7 +3072,8 @@ fn eval_s_judges_look_as_hard_as_chosen_and_show_their_defaults() {
         "Balanced reads at medium: {call:?}"
     );
 
-    app.clients[0].config = Some(json!({"machine": {"eval": {"debate": {"harness": "codex"}}}}));
+    app.store.clients[0].config =
+        Some(json!({"machine": {"eval": {"debate": {"harness": "codex"}}}}));
     app.dispatch(SheetAct::EachReader);
     let dom = app.render();
     let value = |row: &str| {
@@ -3083,7 +3099,7 @@ fn eval_s_judges_look_as_hard_as_chosen_and_show_their_defaults() {
 fn a_reader_s_model_and_effort_are_chosen_from_what_its_app_offers() {
     let (_tmp, mut app, _wire) = wired_app();
     let level = |id: &str| json!({"id": id, "name": id});
-    app.clients[0].config = Some(json!({
+    app.store.clients[0].config = Some(json!({
         "machine": {"eval": {"debate": {"harness": "codex",
             "read": {"model": "luna"}, "question": {"model": "gone"}}}},
         "models": {"codex": {"model": "sol", "effort": "high", "models": [
@@ -3113,14 +3129,14 @@ fn a_reader_s_model_and_effort_are_chosen_from_what_its_app_offers() {
 
     // With nothing set, each reads as what its app starts on, listed once.
     let debate = |d: serde_json::Value| json!({"eval": {"debate": d}});
-    app.clients[0].config.as_mut().unwrap()["machine"] = debate(json!({"harness": "codex"}));
+    app.store.clients[0].config.as_mut().unwrap()["machine"] = debate(json!({"harness": "codex"}));
     assert_eq!(value(&mut app, "setting Read model"), "GPT Sol ▾");
     assert_eq!(value(&mut app, "setting Read effort"), "high ▾");
     let list = app.render().find_layer("choices eval.debate.read.effort").unwrap().all_text();
     assert_eq!(list.matches("high").count(), 1, "{list}");
 
     // The work's own app reads as it starts: there is nothing to choose.
-    app.clients[0].config.as_mut().unwrap()["machine"] = debate(json!({}));
+    app.store.clients[0].config.as_mut().unwrap()["machine"] = debate(json!({}));
     let dom = app.render();
     assert!(dom.find_layer("setting Each reader").is_none());
     assert!(dom.find_layer("setting Read model").is_none());
@@ -3136,7 +3152,7 @@ fn a_project_s_menu_only_closes_it() {
     assert_eq!(menu.all_text(), "Close weft");
     app.dispatch(menu.find_layer("project menu Close").unwrap().action.clone().unwrap());
     assert!(
-        matches!(&app.bottom_bar, BottomBarState::CloseProjectConfirm { project } if *project == weft())
+        matches!(&app.dialogs.bar, BottomBarState::CloseProjectConfirm { project } if *project == weft())
     );
     assert!(app.render().find_layer("project menu").is_none(), "closed once used");
 }
@@ -3149,13 +3165,13 @@ fn a_shown_conversation_reads_what_its_file_added_each_second_one_read_at_a_time
     let key = (weft(), pane);
     let (id, _) = wire.call();
     wire.answer(id, json!({"conversation": {"readable": false, "items": []}}));
-    pumped(&mut app, |a| a.conversations.contains_key(&key));
+    pumped(&mut app, |a| a.store.conversations.contains_key(&key));
 
     // A new session's file comes after its first message.
     app.follow_conversations(std::time::Instant::now() + Duration::from_secs(1));
     let (id, _) = wire.call();
     wire.answer(id, json!({"conversation": {"items": [], "after": "1:10"}}));
-    pumped(&mut app, |a| a.conversation_cursors.contains_key(&key));
+    pumped(&mut app, |a| a.store.conversation_cursors.contains_key(&key));
 
     // The person's message reaches the file after the agent moved: with
     // nothing else asking, the shown conversation reads what was added.
@@ -3167,7 +3183,7 @@ fn a_shown_conversation_reads_what_its_file_added_each_second_one_read_at_a_time
     assert!(wire.calls().is_empty(), "one read at a time");
     let said = vec![item("10.0", Kind::Person, None, Some("also add a test"))];
     wire.answer(id, json!({"conversation": {"items": said, "after": "1:40"}}));
-    pumped(&mut app, |a| a.conversations[&key].len() == 1);
+    pumped(&mut app, |a| a.store.conversations[&key].len() == 1);
     app.follow_conversations(later + Duration::from_millis(5500));
     assert!(wire.calls().is_empty(), "not again within the second");
     app.follow_conversations(later + Duration::from_secs(6));
@@ -3231,7 +3247,7 @@ fn a_tabs_right_click_menu_closes_it_the_others_or_those_after_it() {
     assert!(root.find_layer("popover backdrop").is_some());
     let right = menu.find_layer("tab menu Close tabs to the right").unwrap().action.clone();
     app.dispatch(right.expect("a tab after it"));
-    assert!(app.menu.is_none(), "the menu closes");
+    assert!(app.dialogs.menu.is_none(), "the menu closes");
     let tabs = |app: &WeftDesktopApp| -> Vec<u32> {
         app.state.panes.groups[0].tabs.iter().map(|t| t.pane).collect()
     };
@@ -3250,7 +3266,7 @@ fn a_tabs_right_click_menu_closes_it_the_others_or_those_after_it() {
     assert!(menu.find_layer("tab menu Close tabs to the right").is_none());
     assert!(menu.find_layer("tab menu Close").is_some());
     app.dispatch(WindowAct::ClosePopovers);
-    assert!(app.menu.is_none());
+    assert!(app.dialogs.menu.is_none());
 }
 
 /// The tree selects the agent in front, however it came to the front: a
@@ -3290,16 +3306,16 @@ fn a_double_click_is_one_click() {
     assert!(!app.clicked_again(&send), "the first");
     assert!(app.clicked_again(&send), "the second at once");
     assert!(!app.clicked_again(&Action::from(WindowAct::ToggleSidebar)), "another button");
-    app.last_click =
-        app.last_click.take().map(|(a, at)| (a, at - std::time::Duration::from_secs(1)));
+    app.acts.last_click =
+        app.acts.last_click.take().map(|(a, at)| (a, at - std::time::Duration::from_secs(1)));
     assert!(!app.clicked_again(&Action::from(WindowAct::ToggleSidebar)), "a moment later");
 }
 
 #[test]
 fn a_button_waits_for_its_own_act_and_no_other() {
     let (_tmp, mut app) = sample_app(true);
-    let mut wire = Wire::on(&mut app.clients[0]);
-    let root = app.clients[0].root.clone();
+    let mut wire = Wire::on(&mut app.store.clients[0]);
+    let root = app.store.clients[0].root.clone();
     let start =
         Action::from(TreeAct::StartAgent { project: root.clone(), harness: "codex".into() });
     let other =
@@ -3327,7 +3343,7 @@ fn a_button_waits_for_its_own_act_and_no_other() {
         "another waits for nothing"
     );
     wire.answer(id, json!({"pane": 7}));
-    pumped(&mut app, |a| a.clients[0].owed().next().is_none());
+    pumped(&mut app, |a| a.store.clients[0].owed().next().is_none());
     assert_eq!(
         drawn(&app, &start, Duration::from_secs(1)).action,
         Some(start.clone()),

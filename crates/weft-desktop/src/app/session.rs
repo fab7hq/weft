@@ -61,7 +61,7 @@ impl WeftDesktopApp {
     /// something to type in. A request that arrives never takes it.
     pub(crate) fn settle(&mut self) {
         let mut needs = Vec::new();
-        for c in &self.clients {
+        for c in &self.store.clients {
             for p in &c.panes {
                 needs
                     .extend(p.session.as_ref().map(|s| ((c.root.clone(), p.id), Answering::of(s))));
@@ -73,7 +73,7 @@ impl WeftDesktopApp {
                 talk.answering = now;
             }
         }
-        let resting = match self.focus {
+        let resting = match self.typing.focus {
             Focus::Request(part) => self.request_field(part).is_none(),
             Focus::Terminal | Focus::Message => self.front_agent().is_some(),
             // The button it was on is gone.
@@ -81,7 +81,7 @@ impl WeftDesktopApp {
             _ => false,
         };
         if resting {
-            self.focus = self.rest();
+            self.typing.focus = self.rest();
         }
     }
 
@@ -91,7 +91,7 @@ impl WeftDesktopApp {
         let tab = self.active_tab()?;
         let c = self.client(&tab.project)?;
         let view = c.view(tab.pane)?;
-        let typing = self.focus == Focus::Message;
+        let typing = self.typing.focus == Focus::Message;
         let coach = self.coach_shown();
         let files = self.file_matches().map(|(found, chosen)| file_list(&found, chosen));
         let session = view.session.as_ref()?;
@@ -105,7 +105,7 @@ impl WeftDesktopApp {
             draft: self.message_text(),
             typing,
             files,
-            menu: match self.menu {
+            menu: match self.dialogs.menu {
                 Some(Menu::Foot(menu)) => Some(menu),
                 _ => None,
             },
@@ -137,7 +137,7 @@ impl WeftDesktopApp {
 
     /// The field with the keyboard changed.
     pub(crate) fn typed(&mut self) {
-        match self.focus {
+        match self.typing.focus {
             Focus::Message => self.message_changed(),
             Focus::Request(part) => self.request_changed(part),
             _ => {}
@@ -183,9 +183,9 @@ impl WeftDesktopApp {
                         return;
                     }
                 }
-                self.menu = (s.inbox.len() > 1).then_some(Menu::Foot(FootMenu::Inbox));
+                self.dialogs.menu = (s.inbox.len() > 1).then_some(Menu::Foot(FootMenu::Inbox));
                 if act == "edit" {
-                    self.menu = None;
+                    self.dialogs.menu = None;
                     let verb = SessionVerb::Inbox { id, act: act.into() };
                     let call = weft_proto::Call::Session { pane, verb };
                     self.ask_of(&project, call, Then::Draft { pane });
@@ -309,7 +309,8 @@ impl WeftDesktopApp {
     /// shown after it. What the conversation has from the person since then
     /// is these, in their order: an app may keep a command in other words.
     pub(super) fn landed(&mut self, project: &Path, pane: u32) {
-        let Some(items) = self.conversations.get(&(project.to_path_buf(), pane)).cloned() else {
+        let Some(items) = self.store.conversations.get(&(project.to_path_buf(), pane)).cloned()
+        else {
             return;
         };
         if let Some(view) = self.pane_view_mut(project, pane) {

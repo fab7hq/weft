@@ -45,13 +45,13 @@ pub(super) fn resolve_call(wire: &mut Wire) -> u64 {
 /// A failure is said in the bar, outlasts the why-not's few seconds, and
 /// goes once the person acts.
 pub(super) fn fails_until_acted(app: &mut WeftDesktopApp, said: &str) {
-    pumped(app, |a| a.failed.is_some());
-    assert_eq!(app.failed.as_deref(), Some(said));
+    pumped(app, |a| a.acts.failed.is_some());
+    assert_eq!(app.acts.failed.as_deref(), Some(said));
     assert!(working_bar(app).is_none(), "nothing works any more");
     let shown = app.render().find_layer("failed sentence").expect("said in the bar").all_text();
     assert_eq!(shown, said);
     app.dispatch(TreeAct::SelectProject(weft()));
-    assert!(app.failed.is_none(), "the person acted");
+    assert!(app.acts.failed.is_none(), "the person acted");
 }
 
 /// Seal: "Sealing…" with the work and the decision, until the answer comes; a refusal stays.
@@ -79,8 +79,8 @@ fn a_seal_says_it_is_sealing_until_answered() {
 fn every_yes_that_waits_says_what_it_does_until_answered() {
     let (_tmp, mut app, mut wire) = wired_app();
     let pane = start(&mut app, &mut wire, "claude");
-    app.clients[0].view_mut(pane).unwrap().turn = Some(Turn::Ready);
-    app.clients[0].sessions[2].pane = Some(pane);
+    app.store.clients[0].view_mut(pane).unwrap().turn = Some(Turn::Ready);
+    app.store.clients[0].sessions[2].pane = Some(pane);
 
     // Send.
     wire.event(Event::Pending {
@@ -91,11 +91,11 @@ fn every_yes_that_waits_says_what_it_does_until_answered() {
         payload: b"Refresh the token.".to_vec(),
         go: None,
     });
-    pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
+    pumped(&mut app, |a| !a.store.clients[0].waiting.is_empty());
     app.dispatch(BarAct::Resolve { project: weft(), pending: "p1".into(), answer: Answer::Yes });
     let id = resolve_call(&mut wire);
     wire.event(Event::Resolved { id: "p1".into(), yes: true });
-    pumped(&mut app, |a| a.clients[0].waiting.is_empty());
+    pumped(&mut app, |a| a.store.clients[0].waiting.is_empty());
     let bar = working_bar(&app).expect("sending");
     assert!(bar.contains(words::word("wait.sending")), "{bar}");
     wire.answer(id, json!({}));
@@ -114,11 +114,11 @@ fn every_yes_that_waits_says_what_it_does_until_answered() {
         go: Some(weft_proto::Go { word: "dialog.stop_eval.go".into(), warn: true }),
     });
     wire.answer(id, json!({}));
-    pumped(&mut app, |a| !a.clients[0].waiting.is_empty() && a.working().is_none());
+    pumped(&mut app, |a| !a.store.clients[0].waiting.is_empty() && a.working().is_none());
     app.dispatch(BarAct::Resolve { project: weft(), pending: "p2".into(), answer: Answer::Yes });
     let id = resolve_call(&mut wire);
     wire.event(Event::Resolved { id: "p2".into(), yes: true });
-    pumped(&mut app, |a| a.clients[0].waiting.is_empty());
+    pumped(&mut app, |a| a.store.clients[0].waiting.is_empty());
     let bar = working_bar(&app).expect("stopping");
     assert!(bar.contains(words::word("wait.stopping_eval")), "{bar}");
     assert!(bar.contains("health endpoint"), "{bar}");
@@ -132,7 +132,7 @@ fn every_yes_that_waits_says_what_it_does_until_answered() {
     assert!(working_bar(&app).unwrap().contains(&starting));
     wire.refuse(id, "codex would not start");
     fails_until_acted(&mut app, "RingFrame said no");
-    app.clients[0].sessions[3].resumable = true;
+    app.store.clients[0].sessions[3].resumable = true;
     app.dispatch(SheetAct::Resume {
         project: weft(),
         harness: "claude".into(),
@@ -162,7 +162,7 @@ fn undo_says_it_is_preparing_and_why_it_cannot() {
     assert!(bar.contains(words::word("wait.preparing")), "{bar}");
     let commit = json!({"id": "4f2affff", "short": "4f2a9c1", "subject": "Tidy", "when": "11:02", "start": true});
     wire.answer(id, json!({"commits": [commit]}));
-    pumped(&mut app, |a| matches!(a.bottom_bar, BottomBarState::Undo { .. }));
+    pumped(&mut app, |a| matches!(a.dialogs.bar, BottomBarState::Undo { .. }));
     app.dispatch(BarAct::Undo);
     let id = act_call(&mut wire, "undo");
     wire.refuse(id, "its session is not open");
@@ -180,7 +180,7 @@ fn undo_says_it_is_preparing_and_why_it_cannot() {
 fn a_details_read_breathes_while_it_comes_and_says_why_it_failed() {
     let (_tmp, mut app, mut wire) = wired_app();
     // The Seal's receipt.
-    app.clients[0].work.record.seals = vec![weft_core::work::Seal {
+    app.store.clients[0].work.record.seals = vec![weft_core::work::Seal {
         id: "sel_4".into(),
         n: 4,
         at: String::new(),
@@ -195,7 +195,7 @@ fn a_details_read_breathes_while_it_comes_and_says_why_it_failed() {
     let checking = sheet.find_layer("receipt checking").expect("checking").all_text();
     assert_eq!(checking, words::word("wait.checking_receipt"));
     wire.refuse(id, "seals/sel_4.json is missing");
-    pumped(&mut app, |a| !a.clients[0].refused.is_empty());
+    pumped(&mut app, |a| !a.store.clients[0].refused.is_empty());
     let sheet = app.render().find_layer("sheet SealDetail").unwrap().clone();
     let failed = sheet.find_layer("failed").expect("why, where it would be").all_text();
     let said = words::fill("wait.could_not_check_receipt", &[("why", "RingFrame said no")]);
@@ -225,7 +225,7 @@ fn the_eval_view_and_its_lines_breathe_while_read_and_say_why_they_failed() {
     assert!(!text.contains(words::word("desktop.eval.not_judged")), "{text}");
     assert!(!text.contains(words::word("desktop.eval.no_record")), "{text}");
     wire.refuse(id, "no record of evl_3");
-    pumped(&mut app, |a| !a.clients[0].refused.is_empty());
+    pumped(&mut app, |a| !a.store.clients[0].refused.is_empty());
     let failed = app.render().find_layer("failed").expect("why").all_text();
     assert!(failed.contains("This could not be read: RingFrame said no"), "{failed}");
     app.dispatch(SheetAct::TryAgain {
@@ -246,7 +246,7 @@ fn what_was_asked_says_why_it_could_not_be_read() {
         call_of(&mut wire, |c| matches!(c, Call::Read { what, .. } if what == "wording"));
     wire.refuse(source, "the Ask's record is gone");
     wire.answer(wording, json!({"text": "Fix login."}));
-    pumped(&mut app, |a| !a.clients[0].owes_any(|_| true));
+    pumped(&mut app, |a| !a.store.clients[0].owes_any(|_| true));
     let sheet = app.render().find_layer("sheet WorkDetail").unwrap().clone();
     let failed = sheet.find_layer("failed").expect("why").all_text();
     assert!(failed.contains("RingFrame said no"), "{failed}");
@@ -261,7 +261,7 @@ fn a_conversation_breathes_while_read_and_says_why_it_failed() {
     // Each harness's file says how its conversation is read.
     let read = weft_core::harness::fixture::harnesses().iter().find_map(|h| h.conversation.clone());
     assert!(read.is_some());
-    for h in app.clients[0].harnesses.0.iter_mut() {
+    for h in app.store.clients[0].harnesses.0.iter_mut() {
         h.conversation = read.clone();
     }
     let pane = start(&mut app, &mut wire, "claude");
@@ -272,7 +272,7 @@ fn a_conversation_breathes_while_read_and_says_why_it_failed() {
     let narrowed = |e: &crate::gpui::Element| e.styles.iter().any(|(k, _)| k == "max-width");
     assert!(!shown.children.iter().any(narrowed), "the conversation is as wide as its pane");
     wire.refuse(id, "the transcript is not there");
-    pumped(&mut app, |a| !a.clients[0].refused.is_empty());
+    pumped(&mut app, |a| !a.store.clients[0].refused.is_empty());
     let shown = app.render().find_layer("pane conversation").unwrap().clone();
     assert!(shown.find_layer("failed").unwrap().all_text().contains("RingFrame said no"));
     app.dispatch(SheetAct::TryAgain {
@@ -282,7 +282,7 @@ fn a_conversation_breathes_while_read_and_says_why_it_failed() {
     let (id, _) =
         call_of(&mut wire, |c| matches!(c, Call::Read { what, .. } if what == "conversation"));
     wire.answer(id, json!({"conversation": {"items": [], "before": "c1", "after": "c9"}}));
-    pumped(&mut app, |a| !a.clients[0].owes_any(|_| true));
+    pumped(&mut app, |a| !a.store.clients[0].owes_any(|_| true));
     let shown = app.render().find_layer("pane conversation").unwrap().clone();
     assert!(shown.find_layer("failed").is_none() && shown.find_layer("loading").is_none());
     // The page before.
@@ -291,7 +291,7 @@ fn a_conversation_breathes_while_read_and_says_why_it_failed() {
         call_of(&mut wire, |c| matches!(c, Call::Read { what, .. } if what == "conversation"));
     assert!(app.render().find_layer("pane conversation").unwrap().find_layer("loading").is_some());
     wire.refuse(id, "older page gone");
-    pumped(&mut app, |a| !a.clients[0].refused.is_empty());
+    pumped(&mut app, |a| !a.store.clients[0].refused.is_empty());
     let shown = app.render().find_layer("pane conversation").unwrap().clone();
     assert!(shown.find_layer("failed").unwrap().all_text().contains("RingFrame said no"));
 }
@@ -316,7 +316,7 @@ fn updates_say_checking_and_updating_and_rest_the_others() {
         rows: vec![row("grok", SetupState::Checking)],
         ..Default::default()
     };
-    app.clients[0].setup = Some(pending);
+    app.store.clients[0].setup = Some(pending);
     app.places.open(ActiveSheet::Updates);
     let sheet = app.render().find_layer("sheet Updates").unwrap().clone();
     for name in ["Weft", "RingFrame"] {
@@ -384,7 +384,7 @@ fn a_remote_act_is_said_until_its_view_moves() {
     call_of(&mut wire, |c| matches!(c, Call::Remote { .. }));
     assert!(app.render().find_layer("remote asked").is_some());
     wire.event(Event::Remote { view: json!({"state": "starting"}) });
-    pumped(&mut app, |a| a.remote_asked.is_none());
+    pumped(&mut app, |a| a.store.remote_asked.is_none());
     assert!(app.render().find_layer("remote asked").is_none());
 }
 
@@ -394,7 +394,8 @@ fn a_why_not_while_something_works_is_said_under_its_bar() {
     let (_tmp, mut app, mut wire) = wired_app();
     app.dispatch(SheetAct::StopEval { project: weft(), eval: "evl_3".into() });
     act_call(&mut wire, "stop");
-    let sealed = app.clients[0].work.record.seals.iter().find_map(|s| s.eval.clone()).unwrap();
+    let sealed =
+        app.store.clients[0].work.record.seals.iter().find_map(|s| s.eval.clone()).unwrap();
     app.dispatch(SheetAct::Seal { project: weft(), eval: sealed });
     let bar = app.render().find_layer("working bar").unwrap().clone();
     assert!(bar.find_layer("failed sentence").is_some(), "{}", bar.all_text());
@@ -413,7 +414,7 @@ fn a_program_found_is_checked_on_its_row() {
         version: None,
     };
     let view = |state| SetupView { rows: vec![row(state)], ..Default::default() };
-    app.clients[0].setup = Some(view(SetupState::NotFound));
+    app.store.clients[0].setup = Some(view(SetupState::NotFound));
     app.places.open(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
     app.locate("codex", std::path::Path::new("/opt/bin/codex"));
     let (id, _) = call_of(&mut wire, |c| matches!(c, Call::Setup { act, .. } if act == "locate"));

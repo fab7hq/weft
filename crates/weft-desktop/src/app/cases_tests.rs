@@ -74,10 +74,10 @@ impl Case {
     fn drop_and_return(&mut self, known: bool) {
         self.hear();
         self.wire.take().unwrap().hang_up();
-        pumped(&mut self.app, |a| !a.clients[0].is_connected());
+        pumped(&mut self.app, |a| !a.store.clients[0].is_connected());
         let mut back = ProjectClient::disconnected(root(), "p");
         let mut wire = Wire::on(&mut back);
-        back.weaves = std::mem::take(&mut self.app.clients[0].weaves);
+        back.weaves = std::mem::take(&mut self.app.store.clients[0].weaves);
         self.app.integrate_connected_client(back);
         let calls = wire.calls();
         assert!(!calls.iter().any(|(_, c)| c.changes()), "nothing is sent again: {calls:?}");
@@ -152,7 +152,7 @@ impl Case {
             }
             "dialog" => assert_eq!(json!(!self.app.bar_is_free()), of[0]),
             "open" => assert_eq!(
-                self.app.menu,
+                self.app.dialogs.menu,
                 match name {
                     "window" => Some(Menu::Window),
                     "notices" => Some(Menu::Notices),
@@ -169,7 +169,7 @@ fn both_apps_do_the_same_with_places_acts_menus_and_dialogs() {
     let file: Value = serde_json::from_str(CASES).unwrap();
     for case in file["cases"].as_array().unwrap() {
         let (_tmp, mut app, wire) = wired_app();
-        app.clients[0].weaves = vec![team("alpha"), team("beta")];
+        app.store.clients[0].weaves = vec![team("alpha"), team("beta")];
         let mut c = Case { app, wire: Some(wire), asked: Vec::new() };
         c.hear();
         for (n, step) in case["steps"].as_array().unwrap().iter().enumerate() {

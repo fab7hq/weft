@@ -49,13 +49,18 @@ use crate::action::{Action, BarAct, Focus, Menu, PaneAct, TeamAct};
 use crate::acts::{Act, On, Stands};
 use crate::bottom_bar::{BottomBarProps, render_bottom_bar};
 use crate::daemon::{Answered, Doing, PaneView, ProjectClient, Then};
+use crate::dialogs::Dialogs;
+pub use crate::dialogs::{BottomBarState, SealAsking, SealQuestions};
 use crate::gpui::{Element, div, palette};
 use crate::header::{HeaderProps, render_header};
 use crate::panes_view::{DropTarget, PanesProps, drag_tab, render_panes_workspace};
+pub use crate::places::ActiveSheet;
 use crate::places::Places;
 use crate::sheets::{MenuProps, SheetProps, render_menu_popover, render_sheet};
 use crate::text_field::{Shape, TextField};
 use crate::tree_view::{Listed, TreeProps, TreeSelection, render_tree};
+pub use crate::typing::FilePick;
+use crate::typing::{SettingsUi, Typing};
 use crate::waiting::Waits;
 
 /// Load `WeftState` from `<home>/.fab7/weft/state.json` (falling back to
@@ -105,286 +110,41 @@ const MACHINE_JOBS: [&str; 2] = ["update", "remote"];
 /// How often a shown conversation reads what its file added.
 pub(crate) const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Right-pane sheet overlay or modal view.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ActiveSheet {
-    /// Start an agent in a project, and the agent app picked.
-    Start {
-        project: PathBuf,
-        harness: Option<String>,
-    },
-    /// Settings, on one of its sections.
-    Settings {
-        tab: crate::action::SettingsTab,
-    },
-    /// A unit of work's Details, by its root Ask.
-    Unit {
-        project: PathBuf,
-        unit: String,
-    },
-    /// An Ask's own Details.
-    WorkDetail {
-        project: PathBuf,
-        unit: String,
-    },
-    /// An Eval of `unit` opening: its page until it has an id.
-    EvalOpening {
-        project: PathBuf,
-        unit: String,
-        title: String,
-    },
-    /// The Eval view: the item picked, then `lines` or `reads` when one of
-    /// them is open.
-    EvalView {
-        project: PathBuf,
-        eval: String,
-        at: Vec<String>,
-    },
-    SealDetail {
-        project: PathBuf,
-        seal: String,
-    },
-    SessionDetail {
-        project: PathBuf,
-        session: String,
-    },
-    Updates,
-    Remote,
-    /// A team's screen: what needs the person, the team, its work.
-    Team {
-        project: PathBuf,
-        weave: String,
-    },
-    /// One piece of a team's work.
-    TeamWork {
-        project: PathBuf,
-        weave: String,
-        item: String,
-    },
-    /// A team's Settings.
-    TeamSettings {
-        project: PathBuf,
-        weave: String,
-    },
-    /// A team's coach: its pane, what went wrong, its changes.
-    Coach {
-        project: PathBuf,
-        weave: String,
-    },
-    /// One kind of what went wrong, by its kind.
-    CoachWrong {
-        project: PathBuf,
-        weave: String,
-        kind: String,
-    },
-    /// One of the coach's changes, by its card or its commit.
-    CoachChange {
-        project: PathBuf,
-        weave: String,
-        id: String,
-    },
-    /// One of a team's agents.
-    TeamAgent {
-        project: PathBuf,
-        weave: String,
-        agent: String,
-    },
-    /// The agent that makes a new team, or changes the team `change`
-    /// names, picked.
-    MakeTeam {
-        project: PathBuf,
-        change: Option<String>,
-    },
-}
-
-/// What the bar along the window's foot asks.
-#[derive(Debug, Clone, PartialEq)]
-pub enum BottomBarState {
-    None,
-    QuitConfirm,
-    AllowDevice {
-        device_id: String,
-        device_name: String,
-        login: Option<String>,
-    },
-    /// Before an act that cannot be undone: its question, what it does,
-    /// the act's name, and the act, done on the person's word.
-    Sure {
-        question: String,
-        what: String,
-        act: String,
-        yes: Box<crate::action::Action>,
-    },
-    CloseProjectConfirm {
-        project: PathBuf,
-    },
-    /// Ending an agent, from its tab's menu.
-    EndAgent {
-        project: PathBuf,
-        pane: u32,
-    },
-    SealDisposition {
-        project: PathBuf,
-        eval: String,
-        selected: String,
-        reason: Option<String>,
-        questions: SealQuestions,
-        /// The commit a Git note of this Seal can go on, and whether one is
-        /// asked for.
-        note: Option<(NoteOn, bool)>,
-    },
-    /// An Eval about to start: what it would read, and who would.
-    EvalAsk(Box<crate::eval_dialog::EvalAsk>),
-    /// Undo's one dialog: the commits from where the work started, newest
-    /// first, and the one picked.
-    Undo {
-        project: PathBuf,
-        eval: String,
-        commits: Vec<weft_core::after_seal::Commit>,
-        picked: usize,
-    },
-}
-
-/// The questions an Eval left for its Seal, as far as they are known.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SealQuestions {
-    /// Being read: the Seal waits for them.
-    Reading,
-    /// None to answer: the decision, the reason, then Seal.
-    Unasked,
-    /// They could not be read, and why: the Seal goes as with none, and
-    /// they can be read again.
-    Unread(String),
-    /// One at a time, each answered before the next, then the review.
-    Asking(Box<SealAsking>),
-}
-
-/// Where the person is in the Seal's questions, and since when the one
-/// shown has been shown: an answer's time is counted from there.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SealAsking {
-    pub answering: weft_core::seal_questions::Answering,
-    pub shown: std::time::Instant,
-}
-
-/// Top-level Weft Desktop GPUI application.
-/// The message field's file list: the `@` word it is for, by where it
-/// starts, the file picked in it, and the word Escape closed it for.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FilePick {
-    pub at: Option<usize>,
-    pub chosen: usize,
-    pub closed: Option<usize>,
-}
-
+/// The desktop app: what the machine says, where the person is, what they
+/// asked and what is open over the page.
 pub struct WeftDesktopApp {
     pub home: PathBuf,
     /// The window is drawn on the light sheet: so is a terminal it opens.
     pub light: bool,
-    /// What the machine is called until the daemon says.
-    pub machine: String,
+    /// What the machine says, one copy of it.
+    pub store: crate::store::Store,
     pub state: WeftState,
-    pub clients: Vec<ProjectClient>,
     pub selection: Option<TreeSelection>,
-    /// The tree's search field.
-    pub search: TextField,
-    /// A setting being typed in Settings, and where it goes: every
-    /// project's, or a project's own.
-    pub setting_field: TextField,
-    pub(crate) setting_editing: Option<Vec<String>>,
-    /// Keep finished sessions shows Custom, once picked, whatever the days.
-    pub(crate) keep_custom: bool,
-    /// Each reader's model and effort are open in Settings › Eval.
-    pub(crate) each_reader: bool,
-    /// The one menu open.
-    pub menu: Option<Menu>,
+    /// Where the keyboard is, and what is being typed.
+    pub typing: Typing,
+    /// What Settings holds that is not saved yet.
+    pub settings: SettingsUi,
+    /// The one menu and the one dialog open.
+    pub dialogs: Dialogs,
     /// Where the last right click was, in the window.
     pub pointer: (f32, f32),
     /// The project whose History stands in the tree's place.
     pub history_of: Option<PathBuf>,
-    /// The ended sessions read, each as its project and its row's key.
-    past_read: Vec<(PathBuf, String)>,
-    /// The last button clicked, and when: a second click on it at once is
-    /// one click.
-    pub last_click: Option<(crate::action::Action, std::time::Instant)>,
-    /// What each button asked the machine to do: it waits until every call
-    /// is answered and every job they began has ended.
+    /// What each button asked the machine to do, and what came of it.
     pub acts: crate::acts::Acts,
-    /// An act is under way: what it dispatches in turn is part of it.
-    dispatching: bool,
-    /// When the shown conversations were last read for what their files added.
-    followed_at: Option<std::time::Instant>,
-    pub conversations: HashMap<(PathBuf, u32), Vec<Item>>,
-    /// Where each conversation held ends: the page before its first item,
-    /// when there is one, and what the file adds after its last.
-    conversation_cursors: HashMap<(PathBuf, u32), (Option<String>, String)>,
     pub unfolded_steps: HashSet<(PathBuf, u32, usize)>,
-    /// Each agent's message field, by its project and pane: switching
-    /// agents brings each one's draft back. The open Ask's field.
-    pub messages: HashMap<(PathBuf, u32), TextField>,
     /// What the window holds of each agent that runs with no terminal.
     pub(crate) talks: HashMap<(PathBuf, u32), session::Talk>,
-    /// The message field's file list.
-    pub file_pick: FilePick,
-    /// The person's own words for the Seal's question that takes them.
-    pub seal_words: TextField,
-    /// Where the keyboard goes.
-    pub focus: Focus,
-    /// The button the keyboard is on, under `Focus::Button`, by what it does.
-    marked: Option<crate::action::Action>,
-    /// What each dialog or menu that is open was opened from, and where the
-    /// keyboard was.
-    openers: Vec<(u8, Option<crate::action::Action>)>,
     /// Where the person is: the page shown, and what Back leads to.
     pub places: Places,
-    pub bottom_bar: BottomBarState,
-    /// The act now done was confirmed by the person.
-    confirmed: bool,
     pub quit_requested: bool,
     /// The state changed since it was last written: the window writes it
     /// off the shared lock.
     unsaved: bool,
-    /// The agents waiting for the person, as last seen, so each is told once.
-    waiting: HashSet<(PathBuf, u32)>,
-    /// The tunnel picked in Remote, until it is used.
-    pub remote_pick: Option<String>,
-    /// What the bar showed before a device asked to be allowed.
-    before_allow: Option<BottomBarState>,
     /// The files open in the viewer, and what the windows are to do for them.
     pub files: crate::files::Files,
-    /// Updates opened by itself once: it does not again.
-    updates_offered: bool,
-    /// The device last answered: the bar does not ask again while
-    /// `weft remote` has not yet heard.
-    allow_answered: Option<String>,
     /// What is to be told and has not been taken yet.
     notices: Vec<Notice>,
-    /// Why each project last failed to open, as told.
-    /// Folders the person just picked: once connected, made ready if they
-    /// have no Git.
-    to_prepare: std::collections::HashSet<PathBuf>,
-    not_opened: HashMap<PathBuf, String>,
-    /// Weft's own link to the daemon, made while no project is listed:
-    /// what is installed is the machine's, and Updates shows it.
-    pub(crate) own_link: Option<ProjectClient>,
-    /// The link was made once: a daemon that went is not started again.
-    own_link_made: bool,
-    /// What the machine would not do, said where it was asked until the
-    /// person acts again.
-    pub failed: Option<String>,
-    /// The Eval whose Seal is recorded without the Git note asked for, and
-    /// what to say of it, until it is put away.
-    pub note_failed: Option<(String, (String, String))>,
-    /// When the window was last drawn again for the time something has
-    /// been working.
-    ticked_at: Option<std::time::Instant>,
-    /// A button that waits for Weft shows that it does.
-    busy_shown: bool,
-    /// Since when each harness's setup step has been running.
-    pub(crate) running_since: HashMap<String, std::time::Instant>,
-    /// An act for `weft remote` asked, and how many times it had said where
-    /// it is then: until it says again, the sheet says it is asked.
-    pub(crate) remote_asked: Option<u64>,
     /// What the team's screens hold besides the daemon's view of the team.
     pub team: crate::team_edit::TeamUi,
 }
@@ -397,57 +157,23 @@ impl WeftDesktopApp {
         state.panes.groups.retain(|g| !g.tabs.is_empty());
         let mut app = Self {
             home,
-            machine: machine.into(),
+            store: crate::store::Store { machine: machine.into(), ..Default::default() },
             state,
-            clients: Vec::new(),
             selection: None,
-            search: TextField::new(Shape::Line),
-            setting_field: TextField::new(Shape::Line),
-            seal_words: TextField::new(Shape::Line),
-            setting_editing: None,
-            // No host picked yet: the first harness Weft has.
-            keep_custom: false,
+            typing: Default::default(),
+            settings: Default::default(),
             light: false,
-            each_reader: false,
-            menu: None,
+            dialogs: Default::default(),
             pointer: (0.0, 0.0),
             history_of: None,
-            past_read: Vec::new(),
-            last_click: None,
             acts: Default::default(),
-            dispatching: false,
-            followed_at: None,
-            conversations: HashMap::new(),
-            conversation_cursors: HashMap::new(),
             unfolded_steps: HashSet::new(),
-            messages: HashMap::new(),
             talks: HashMap::new(),
-            file_pick: FilePick::default(),
-            focus: Focus::Terminal,
-            marked: None,
-            openers: Vec::new(),
             places: Places::default(),
-            bottom_bar: BottomBarState::None,
-            confirmed: false,
             quit_requested: false,
             unsaved: false,
-            waiting: HashSet::new(),
-            remote_pick: None,
-            updates_offered: false,
             files: Default::default(),
-            before_allow: None,
-            allow_answered: None,
             notices: Vec::new(),
-            not_opened: HashMap::new(),
-            to_prepare: Default::default(),
-            own_link: None,
-            own_link_made: false,
-            failed: None,
-            note_failed: None,
-            ticked_at: None,
-            busy_shown: false,
-            running_since: HashMap::new(),
-            remote_asked: None,
             team: Default::default(),
         };
         for p in app.state.open_projects.clone() {
@@ -459,15 +185,18 @@ impl WeftDesktopApp {
     /// A project the tree lists, not connected yet.
     fn add_project(&mut self, path: &Path) {
         let p = weft_core::state::normalize_project_path(path);
-        if !self.clients.iter().any(|c| c.root == p) {
-            self.clients.push(ProjectClient::disconnected(p.clone(), ProjectClient::name_of(&p)));
+        if !self.store.clients.iter().any(|c| c.root == p) {
+            self.store
+                .clients
+                .push(ProjectClient::disconnected(p.clone(), ProjectClient::name_of(&p)));
         }
     }
 
     /// The projects not connected to the daemon: the window's own thread
     /// connects each, never under the shared lock.
     pub fn disconnected(&self) -> Vec<(PathBuf, bool)> {
-        self.clients
+        self.store
+            .clients
             .iter()
             .filter(|c| !c.is_connected())
             .map(|c| (c.root.clone(), c.lost.is_some()))
@@ -489,7 +218,7 @@ impl WeftDesktopApp {
     pub fn machine_name(&self) -> String {
         let said = self.links().find_map(|c| c.config.as_ref()?["effective"]["name"].as_str());
         let hello = || self.links().find_map(|c| c.machine_name.as_deref());
-        said.or_else(hello).unwrap_or(&self.machine).to_string()
+        said.or_else(hello).unwrap_or(&self.store.machine).to_string()
     }
 
     /// The machine's turbo, as the daemon last said.
@@ -609,7 +338,7 @@ impl WeftDesktopApp {
             None => (session.clone(), session.split_once('/')?.0.to_string()),
         };
         let pane = self.past_pane(project, &key)?;
-        let items = self.conversations.get(&(project.clone(), pane));
+        let items = self.store.conversations.get(&(project.clone(), pane));
         let (files, unfolded) = (&self.files, &self.unfolded_steps);
         Some(crate::panes_view::past_talk(c, pane, items, &harness, files, unfolded))
     }
@@ -617,19 +346,19 @@ impl WeftDesktopApp {
     /// The number an ended session read here goes by, where a pane's would
     /// be: counted down, so that no pane has it.
     fn past_pane(&self, root: &Path, key: &str) -> Option<u32> {
-        let at = self.past_read.iter().position(|(r, k)| r == root && k == key)?;
+        let at = self.store.past_read.iter().position(|(r, k)| r == root && k == key)?;
         Some(u32::MAX - at as u32)
     }
 
     /// The session one of those numbers stands for.
     fn past_key(&self, pane: u32) -> Option<String> {
-        self.past_read.get((u32::MAX - pane) as usize).map(|(_, key)| key.clone())
+        self.store.past_read.get((u32::MAX - pane) as usize).map(|(_, key)| key.clone())
     }
 
     /// Read what was said in an ended session, its newest page.
     pub(super) fn read_past_talk(&mut self, root: &Path, key: String) {
         if self.past_pane(root, &key).is_none() {
-            self.past_read.push((root.to_path_buf(), key.clone()));
+            self.store.past_read.push((root.to_path_buf(), key.clone()));
         }
         if let Some(pane) = self.past_pane(root, &key) {
             self.read_conversation(root, pane);
@@ -666,12 +395,12 @@ impl WeftDesktopApp {
         self.seal_asking()
             .and_then(|a| a.answering.shown())
             .is_some_and(|q| q.answers().contains(&"words"))
-            .then_some(&mut self.seal_words)
+            .then_some(&mut self.typing.seal_words)
     }
 
     /// The Seal's questions, while it asks them.
     pub fn seal_asking(&self) -> Option<&SealAsking> {
-        match &self.bottom_bar {
+        match &self.dialogs.bar {
             BottomBarState::SealDisposition { questions: SealQuestions::Asking(a), .. } => Some(a),
             _ => None,
         }
@@ -679,7 +408,7 @@ impl WeftDesktopApp {
 
     /// The setting field, while one is being typed.
     pub fn setting_field_mut(&mut self) -> Option<&mut TextField> {
-        self.setting_editing.is_some().then_some(&mut self.setting_field)
+        self.settings.editing.is_some().then_some(&mut self.settings.field)
     }
 
     /// Put a connected project in place of the one it connects, and open a
@@ -689,12 +418,12 @@ impl WeftDesktopApp {
         let p = weft_core::state::normalize_project_path(&client.root);
         client.root = p.clone();
         // Closed while it connected: it is not shown again.
-        let Some(pos) = self.clients.iter().position(|c| c.root == p) else {
+        let Some(pos) = self.store.clients.iter().position(|c| c.root == p) else {
             client.detach();
             return;
         };
-        self.not_opened.remove(&p);
-        if self.to_prepare.remove(&p)
+        self.store.not_opened.remove(&p);
+        if self.store.to_prepare.remove(&p)
             && let Err(e) = client.prepare()
         {
             self.fail(e.to_string());
@@ -706,8 +435,8 @@ impl WeftDesktopApp {
         }
         let running: Vec<u32> =
             client.panes.iter().filter(|v| v.running && v.judge.is_none()).map(|v| v.id).collect();
-        client.ask_after(&mut self.clients[pos]);
-        self.clients[pos] = client;
+        client.ask_after(&mut self.store.clients[pos]);
+        self.store.clients[pos] = client;
         let here = |t: &SavedPaneTab| weft_core::state::normalize_project_path(&t.project) == p;
         // A hidden agent that has stopped is forgotten.
         self.state.panes.hidden.retain(|t| !here(t) || running.contains(&t.pane));
@@ -743,18 +472,19 @@ impl WeftDesktopApp {
     /// Whether Weft's own link is wanted: no project is listed, and none is
     /// made; and whether making it may start the daemon.
     pub fn wants_own_link(&self) -> Option<bool> {
-        (self.clients.is_empty() && self.own_link.as_ref().is_none_or(|m| !m.is_connected()))
-            .then_some(!self.own_link_made)
+        (self.store.clients.is_empty()
+            && self.store.own_link.as_ref().is_none_or(|m| !m.is_connected()))
+        .then_some(!self.store.own_link_made)
     }
 
     /// Weft's own link is made: what is installed is asked at once.
     pub fn integrate_own_link(&mut self, mut client: ProjectClient) {
         let _ = client.setup("look", "", "");
-        if let Some(before) = &mut self.own_link {
+        if let Some(before) = &mut self.store.own_link {
             client.ask_after(before);
         }
-        self.own_link = Some(client);
-        self.own_link_made = true;
+        self.store.own_link = Some(client);
+        self.store.own_link_made = true;
     }
 
     /// What is installed, as the daemon last said: through a project, or
@@ -765,10 +495,11 @@ impl WeftDesktopApp {
 
     /// The link whose setup view is the one shown: a project's, or Weft's own.
     fn setup_link(&self) -> Option<&ProjectClient> {
-        self.clients
+        self.store
+            .clients
             .iter()
             .find(|c| c.setup.is_some())
-            .or_else(|| self.own_link.as_ref().filter(|c| c.setup.is_some()))
+            .or_else(|| self.store.own_link.as_ref().filter(|c| c.setup.is_some()))
     }
 
     /// Why a new agent of this harness is not offered, as a words key: what
@@ -785,11 +516,11 @@ impl WeftDesktopApp {
     /// machine's, and the daemon tells every project what it did. The link
     /// whose view is shown, else the first project connected, else Weft's own.
     pub(crate) fn setup_link_mut(&mut self) -> Option<&mut ProjectClient> {
-        let shown = self.clients.iter().position(|c| c.is_connected() && c.setup.is_some());
-        let first = self.clients.iter().position(ProjectClient::is_connected);
+        let shown = self.store.clients.iter().position(|c| c.is_connected() && c.setup.is_some());
+        let first = self.store.clients.iter().position(ProjectClient::is_connected);
         match shown.or(first) {
-            Some(i) => self.clients.get_mut(i),
-            None => self.own_link.as_mut(),
+            Some(i) => self.store.clients.get_mut(i),
+            None => self.store.own_link.as_mut(),
         }
     }
 
@@ -797,17 +528,17 @@ impl WeftDesktopApp {
     /// redraws for it: all of it, or only the terminals that had output.
     pub fn pump(&mut self) -> crate::daemon::Redraw {
         // History's search reaches every earlier session through the daemon.
-        for c in &mut self.clients {
+        for c in &mut self.store.clients {
             let here = self.history_of.as_ref() == Some(&c.root);
-            c.search_earlier(if here { self.search.text() } else { "" });
+            c.search_earlier(if here { self.typing.search.text() } else { "" });
         }
         let (mut changed, mut moved) = (false, false);
-        if let Some(m) = &mut self.own_link {
+        if let Some(m) = &mut self.store.own_link {
             changed |= m.pump().changed;
         }
         let mut answers = Vec::new();
         let mut terminals = Vec::new();
-        for c in &mut self.clients {
+        for c in &mut self.store.clients {
             let p = c.pump();
             changed |= p.changed;
             moved |= p.moved;
@@ -819,9 +550,10 @@ impl WeftDesktopApp {
         }
         // A job of a work that failed, which no wait here shows: said there too.
         let failed: Vec<String> = self
+            .store
             .clients
             .iter_mut()
-            .chain(self.own_link.iter_mut())
+            .chain(self.store.own_link.iter_mut())
             .flat_map(|c| std::mem::take(&mut c.jobs_failed))
             .collect();
         for why in failed {
@@ -845,9 +577,9 @@ impl WeftDesktopApp {
             self.settle();
             self.note_running();
             self.coach_in_front();
-            let remotes: u64 = self.clients.iter().map(|c| c.remotes).sum();
-            if self.remote_asked.is_some_and(|was| was != remotes) {
-                self.remote_asked = None;
+            let remotes: u64 = self.store.clients.iter().map(|c| c.remotes).sum();
+            if self.store.remote_asked.is_some_and(|was| was != remotes) {
+                self.store.remote_asked = None;
             }
         }
         let now = std::time::Instant::now();
@@ -865,28 +597,28 @@ impl WeftDesktopApp {
         let busy = self.acts.working().any(|a| {
             now.saturating_duration_since(a.since) >= crate::waiting::BUSY_AFTER && self.works(a)
         });
-        if std::mem::replace(&mut self.busy_shown, busy) != busy {
+        if std::mem::replace(&mut self.acts.busy_shown, busy) != busy {
             return true;
         }
         // A turn's line counts its seconds.
         let turns =
-            self.clients.iter().flat_map(|c| &c.panes).any(|p| {
+            self.store.clients.iter().flat_map(|c| &c.panes).any(|p| {
                 p.session.as_ref().is_some_and(|s| s.turn == Some(true) && s.doing.is_some())
             });
         let working = turns
             || self.working().is_some()
             || self.updating().is_some()
-            || self.clients.iter().chain(&self.own_link).any(ProjectClient::jobs_run)
-            || !self.running_since.is_empty()
-            || self.remote_asked.is_some();
+            || self.store.clients.iter().chain(&self.store.own_link).any(ProjectClient::jobs_run)
+            || !self.store.running_since.is_empty()
+            || self.store.remote_asked.is_some();
         if !working {
-            self.ticked_at = None;
+            self.acts.ticked_at = None;
             return false;
         }
-        if self.ticked_at.is_some_and(|at| now - at < std::time::Duration::from_secs(1)) {
+        if self.acts.ticked_at.is_some_and(|at| now - at < std::time::Duration::from_secs(1)) {
             return false;
         }
-        self.ticked_at = Some(now);
+        self.acts.ticked_at = Some(now);
         true
     }
 
@@ -899,25 +631,25 @@ impl WeftDesktopApp {
         about: &[(&str, &str)],
         yes: impl Into<crate::action::Action>,
     ) -> bool {
-        if self.confirmed {
+        if self.dialogs.confirmed {
             return false;
         }
         let asks = weft_core::asks_first::asks_first(act);
         let (question, what) = (asks.question(about), asks.what(about));
         let (act, yes) = (asks.yes().to_string(), Box::new(yes.into()));
-        self.bottom_bar = BottomBarState::Sure { question, what, act, yes };
+        self.dialogs.bar = BottomBarState::Sure { question, what, act, yes };
         true
     }
 
     pub(crate) fn fail(&mut self, sentence: impl Into<String>) {
-        self.failed = Some(sentence.into());
+        self.acts.failed = Some(sentence.into());
     }
 
     /// Whether the bar shows the tree's acts, and so what failed: no dialog
     /// is in front.
     pub(crate) fn bar_is_free(&self) -> bool {
-        matches!(self.bottom_bar, BottomBarState::None)
-            && self.clients.iter().all(|c| c.waiting.is_empty())
+        matches!(self.dialogs.bar, BottomBarState::None)
+            && self.store.clients.iter().all(|c| c.waiting.is_empty())
     }
 
     /// What Updates is doing while the daemon still owes its answer, and
@@ -930,7 +662,7 @@ impl WeftDesktopApp {
             return Some((target, p.since));
         }
         let (act, target, since) =
-            self.clients.iter().chain(&self.own_link).flat_map(|c| c.owed()).find_map(
+            self.store.clients.iter().chain(&self.store.own_link).flat_map(|c| c.owed()).find_map(
                 |(then, since)| match then {
                     Then::Setup { act, target } if act != "look" => {
                         Some((act.clone(), target.clone(), since))
@@ -951,16 +683,17 @@ impl WeftDesktopApp {
         &self,
         pick: impl Fn(&weft_proto::Job) -> bool,
     ) -> Option<&crate::waiting::Progress> {
-        self.clients.iter().chain(&self.own_link).find_map(|c| c.job(&pick))
+        self.store.clients.iter().chain(&self.store.own_link).find_map(|c| c.job(&pick))
     }
 
     /// The machine's jobs, running or failed, each once: Updates' and
     /// Remote's.
     pub(crate) fn machine_jobs(&self) -> Vec<&crate::waiting::Progress> {
         let mut seen = HashSet::new();
-        self.clients
+        self.store
+            .clients
             .iter()
-            .chain(&self.own_link)
+            .chain(&self.store.own_link)
             .flat_map(|c| &c.jobs)
             .filter(|p| MACHINE_JOBS.contains(&p.job.kind.as_str()))
             .filter(|p| seen.insert(p.job.id.clone()))
@@ -969,7 +702,7 @@ impl WeftDesktopApp {
 
     /// The person acted again on what failed of the machine's: its failure goes.
     pub(crate) fn forget_machine_failed(&mut self, pick: impl Fn(&weft_proto::Job) -> bool) {
-        for c in self.clients.iter_mut().chain(self.own_link.iter_mut()) {
+        for c in self.store.clients.iter_mut().chain(self.store.own_link.iter_mut()) {
             c.forget_failed(&pick);
         }
     }
@@ -987,9 +720,9 @@ impl WeftDesktopApp {
             })
             .unwrap_or_default();
         let now = std::time::Instant::now();
-        self.running_since.retain(|name, _| running.contains(name));
+        self.store.running_since.retain(|name, _| running.contains(name));
         for name in running {
-            self.running_since.entry(name).or_insert(now);
+            self.store.running_since.entry(name).or_insert(now);
         }
     }
 
@@ -1008,7 +741,7 @@ impl WeftDesktopApp {
     pub fn working(&self) -> Option<crate::waiting::Working> {
         use crate::waiting::Working;
         let mut all = Vec::new();
-        for c in &self.clients {
+        for c in &self.store.clients {
             let mut shown = HashSet::new();
             for (id, then, since) in c.owed_calls() {
                 // An Eval that opens is said on its session's own line.
@@ -1062,17 +795,17 @@ impl WeftDesktopApp {
     /// read at a time for each: a message reaches the file after the agent
     /// moves, so a read on the move alone can miss it.
     pub fn follow_conversations(&mut self, now: std::time::Instant) {
-        if self.followed_at.is_some_and(|at| now - at < FOLLOW_EVERY) {
+        if self.store.followed_at.is_some_and(|at| now - at < FOLLOW_EVERY) {
             return;
         }
-        self.followed_at = Some(now);
+        self.store.followed_at = Some(now);
         for (root, pane) in self.shown_conversations() {
             let then = Then::Conversation { pane };
             let owed = self.client(&root).is_none_or(|c| c.owes(&then));
             // One never read is read as it is shown, and its file may come
             // later. A first read refused is asked again by the person.
             let refused = self.client(&root).is_some_and(|c| c.refused.contains_key(&then));
-            if !owed && (self.conversations.contains_key(&(root.clone(), pane)) || !refused) {
+            if !owed && (self.store.conversations.contains_key(&(root.clone(), pane)) || !refused) {
                 self.read_conversation(&root, pane);
             }
         }
@@ -1082,7 +815,10 @@ impl WeftDesktopApp {
     /// which it has, goes: a tab is an agent of its project.
     pub(crate) fn drop_gone_tabs(&mut self) {
         let gone = |t: &SavedPaneTab| {
-            self.clients.iter().any(|c| c.root == t.project && c.opened && c.view(t.pane).is_none())
+            self.store
+                .clients
+                .iter()
+                .any(|c| c.root == t.project && c.opened && c.view(t.pane).is_none())
         };
         let panes = &mut self.state.panes;
         let before: usize = panes.groups.iter().map(|g| g.tabs.len()).sum();
@@ -1102,16 +838,16 @@ impl WeftDesktopApp {
     /// goes with it: once its project's daemon has said it has no such pane,
     /// or the project is closed. So does where a send no longer staged goes.
     pub(crate) fn drop_gone_panes(&mut self) {
-        let (clients, past) = (&self.clients, self.past_read.len());
+        let (clients, past) = (&self.store.clients, self.store.past_read.len());
         // An ended session read in History has no pane: it stays while its project does.
         let ended = |pane: u32| ((u32::MAX - pane) as usize) < past;
         let here = |(root, pane): &(PathBuf, u32)| {
             let held = |c: &ProjectClient| !c.opened || c.view(*pane).is_some() || ended(*pane);
             clients.iter().any(|c| &c.root == root && held(c))
         };
-        self.conversations.retain(|k, _| here(k));
-        self.conversation_cursors.retain(|k, _| here(k));
-        self.messages.retain(|k, _| here(k));
+        self.store.conversations.retain(|k, _| here(k));
+        self.store.conversation_cursors.retain(|k, _| here(k));
+        self.typing.messages.retain(|k, _| here(k));
         self.talks.retain(|k, _| here(k));
     }
 
@@ -1119,8 +855,8 @@ impl WeftDesktopApp {
     /// by itself, once, when nothing else is open.
     fn offer_updates(&mut self) {
         let wants = self.setup_view().is_some_and(|v| v.wants_setting_up());
-        if wants && !self.updates_offered && self.places.page().is_none() {
-            self.updates_offered = true;
+        if wants && !self.dialogs.updates_offered && self.places.page().is_none() {
+            self.dialogs.updates_offered = true;
             self.places.open(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
         }
     }
@@ -1137,10 +873,10 @@ impl WeftDesktopApp {
         let asking = self.remote_view().map(|v| v["asking"].clone()).filter(|a| a.is_object());
         let wanted = asking.as_ref().and_then(|a| a["device"].as_str()).map(str::to_string);
         if wanted.is_none() {
-            self.allow_answered = None;
+            self.dialogs.allow_answered = None;
         }
-        let wanted = wanted.filter(|d| self.allow_answered.as_ref() != Some(d));
-        let shown = match &self.bottom_bar {
+        let wanted = wanted.filter(|d| self.dialogs.allow_answered.as_ref() != Some(d));
+        let shown = match &self.dialogs.bar {
             BottomBarState::AllowDevice { device_id, .. } => Some(device_id.clone()),
             _ => None,
         };
@@ -1148,19 +884,19 @@ impl WeftDesktopApp {
             return;
         }
         let before = match shown {
-            Some(_) => self.before_allow.take(),
-            None => Some(std::mem::replace(&mut self.bottom_bar, BottomBarState::None)),
+            Some(_) => self.dialogs.before_allow.take(),
+            None => Some(std::mem::replace(&mut self.dialogs.bar, BottomBarState::None)),
         };
         match (asking, wanted) {
             (Some(a), Some(device)) => {
-                self.before_allow = before;
-                self.bottom_bar = BottomBarState::AllowDevice {
+                self.dialogs.before_allow = before;
+                self.dialogs.bar = BottomBarState::AllowDevice {
                     device_id: device,
                     device_name: a["name"].as_str().unwrap_or_default().to_string(),
                     login: a["login"].as_str().map(str::to_string),
                 };
             }
-            _ => self.bottom_bar = before.unwrap_or(BottomBarState::None),
+            _ => self.dialogs.bar = before.unwrap_or(BottomBarState::None),
         }
     }
 
@@ -1171,7 +907,7 @@ impl WeftDesktopApp {
         if let Some(c) = self.machine_link_mut()
             && c.remote_act(act).is_ok()
         {
-            self.remote_asked = Some(was);
+            self.store.remote_asked = Some(was);
         }
     }
 
@@ -1227,7 +963,7 @@ impl WeftDesktopApp {
                 let picked = commits.iter().position(|c| c.start).unwrap_or(commits.len());
                 if picked < commits.len() {
                     let project = root.to_path_buf();
-                    self.bottom_bar = BottomBarState::Undo { project, eval, commits, picked };
+                    self.dialogs.bar = BottomBarState::Undo { project, eval, commits, picked };
                 } else {
                     self.fail(words::word("wait.no_start"));
                 }
@@ -1237,7 +973,7 @@ impl WeftDesktopApp {
             // none that could be read, it goes as it always has.
             (Then::Questions { eval }, answer) => {
                 if let BottomBarState::SealDisposition { project, eval: e, questions, note, .. } =
-                    &mut self.bottom_bar
+                    &mut self.dialogs.bar
                     && project == root
                     && *e == eval
                     && *questions == SealQuestions::Reading
@@ -1272,7 +1008,7 @@ impl WeftDesktopApp {
             }
             // A line written: what the open dialog would read, read again.
             (Then::SkipAdd { .. }, Ok(_)) => {
-                if let BottomBarState::EvalAsk(ask) = &self.bottom_bar
+                if let BottomBarState::EvalAsk(ask) = &self.dialogs.bar
                     && ask.project == root
                 {
                     let unit = ask.unit.clone();
@@ -1298,7 +1034,8 @@ impl WeftDesktopApp {
             (Then::Draft { .. }, Err(_)) => self.fail(said),
             // The Seal stands whether or not its Git note was added.
             (Then::Sealed { eval, .. }, Ok(v)) => {
-                self.note_failed = weft_core::export::note_failed(&v["note"]).map(|n| (eval, n));
+                self.acts.note_failed =
+                    weft_core::export::note_failed(&v["note"]).map(|n| (eval, n));
             }
             // A refusal of an act, said in the bar until the person acts. A
             // read refused is said where it would be shown.
@@ -1334,7 +1071,8 @@ impl WeftDesktopApp {
     /// Read a pane's conversation: what was added since it was last read,
     /// or its newest page.
     pub(crate) fn read_conversation(&mut self, root: &Path, pane: u32) {
-        let after = self.conversation_cursors.get(&(root.to_path_buf(), pane)).map(|c| c.1.clone());
+        let after =
+            self.store.conversation_cursors.get(&(root.to_path_buf(), pane)).map(|c| c.1.clone());
         let session = self.past_key(pane);
         if let Some(client) = self.client_mut(root) {
             let _ = client.conversation(pane, session, None, after);
@@ -1344,7 +1082,8 @@ impl WeftDesktopApp {
     /// Read the page before a pane's conversation's first item, if there is one.
     pub(crate) fn read_older(&mut self, root: &Path, pane: u32) {
         let key = (root.to_path_buf(), pane);
-        let Some(before) = self.conversation_cursors.get(&key).and_then(|c| c.0.clone()) else {
+        let Some(before) = self.store.conversation_cursors.get(&key).and_then(|c| c.0.clone())
+        else {
             return;
         };
         let session = self.past_key(pane);
@@ -1358,13 +1097,13 @@ impl WeftDesktopApp {
     fn take_conversation(&mut self, root: &Path, pane: u32, older: bool, c: &serde_json::Value) {
         let key = (root.to_path_buf(), pane);
         if c["reset"] == true {
-            self.conversation_cursors.remove(&key);
+            self.store.conversation_cursors.remove(&key);
             return self.read_conversation(root, pane);
         }
         let items: Vec<Item> = serde_json::from_value(c["items"].clone()).unwrap_or_default();
         let cursor = |k: &str| c[k].as_str().map(str::to_string);
-        let held = self.conversations.entry(key.clone()).or_default();
-        match self.conversation_cursors.get_mut(&key) {
+        let held = self.store.conversations.entry(key.clone()).or_default();
+        match self.store.conversation_cursors.get_mut(&key) {
             Some((before, _)) if older => {
                 held.splice(0..0, items);
                 *before = cursor("before");
@@ -1378,7 +1117,7 @@ impl WeftDesktopApp {
             None if !older => {
                 *held = items;
                 if let Some(after) = cursor("after") {
-                    self.conversation_cursors.insert(key, (cursor("before"), after));
+                    self.store.conversation_cursors.insert(key, (cursor("before"), after));
                 }
             }
             None => {}
@@ -1390,11 +1129,11 @@ impl WeftDesktopApp {
     fn notice_waiting(&mut self) {
         let front = self.active_tab().map(|t| (t.project, t.pane));
         let mut now = HashSet::new();
-        for c in &self.clients {
+        for c in &self.store.clients {
             let asking = |p: &&PaneView| p.judge.is_none() && weft_core::turns::is_asking(p.turn);
             for p in c.panes.iter().filter(asking) {
                 let key = (c.root.clone(), p.id);
-                if !self.waiting.contains(&key) && front.as_ref() != Some(&key) && c.notify {
+                if !self.store.waiting.contains(&key) && front.as_ref() != Some(&key) && c.notify {
                     self.notices.push(Notice {
                         tag: format!("{}#{}", c.root.display(), p.id),
                         title: words::fill(
@@ -1406,16 +1145,16 @@ impl WeftDesktopApp {
                 now.insert(key);
             }
         }
-        self.waiting = now;
+        self.store.waiting = now;
     }
 
     /// A project would not open: tell why, once while the reason stays the
     /// same.
     pub fn not_opened(&mut self, root: &Path, why: &str) {
-        if self.not_opened.get(root).is_some_and(|told| told == why) {
+        if self.store.not_opened.get(root).is_some_and(|told| told == why) {
             return;
         }
-        self.not_opened.insert(root.to_path_buf(), why.to_string());
+        self.store.not_opened.insert(root.to_path_buf(), why.to_string());
         let project = ProjectClient::name_of(root);
         self.notices.push(Notice {
             tag: root.display().to_string(),
@@ -1468,24 +1207,24 @@ impl WeftDesktopApp {
     /// Every daemon link, Weft's own last: what the machine's settings are
     /// read from, with or without a project open.
     pub(crate) fn links(&self) -> impl Iterator<Item = &ProjectClient> {
-        self.clients.iter().chain(&self.own_link)
+        self.store.clients.iter().chain(&self.store.own_link)
     }
 
     /// The link a machine's setting or read goes through: a connected
     /// project's, else Weft's own, which needs no project.
     pub(crate) fn machine_link_mut(&mut self) -> Option<&mut ProjectClient> {
-        if self.clients.iter().any(ProjectClient::is_connected) {
-            return self.clients.iter_mut().find(|c| c.is_connected());
+        if self.store.clients.iter().any(ProjectClient::is_connected) {
+            return self.store.clients.iter_mut().find(|c| c.is_connected());
         }
-        self.own_link.as_mut().filter(|c| c.is_connected())
+        self.store.own_link.as_mut().filter(|c| c.is_connected())
     }
 
     pub fn client(&self, root: &Path) -> Option<&ProjectClient> {
-        self.clients.iter().find(|c| c.root == root)
+        self.store.clients.iter().find(|c| c.root == root)
     }
 
     pub fn client_mut(&mut self, root: &Path) -> Option<&mut ProjectClient> {
-        self.clients.iter_mut().find(|c| c.root == root)
+        self.store.clients.iter_mut().find(|c| c.root == root)
     }
 
     /// The harness files, as the daemon gave them.
@@ -1498,8 +1237,8 @@ impl WeftDesktopApp {
 
     /// Every open project's rows, in the tree's order.
     pub fn tree_projects(&self) -> Vec<Listed> {
-        let mut out = Vec::with_capacity(self.clients.len());
-        for client in &self.clients {
+        let mut out = Vec::with_capacity(self.store.clients.len());
+        for client in &self.store.clients {
             let pane_infos = client.pane_infos();
             let pane_turns = client.pane_turns();
             let facts = Facts {
@@ -1574,7 +1313,7 @@ impl WeftDesktopApp {
     /// The message field of one agent.
     fn field_of(&mut self, project: &Path, pane: u32) -> &mut TextField {
         let key = (project.to_path_buf(), pane);
-        self.messages.entry(key).or_insert_with(|| TextField::new(Shape::Area))
+        self.typing.messages.entry(key).or_insert_with(|| TextField::new(Shape::Area))
     }
 
     /// The message field changed: an `@` word that starts asks the daemon
@@ -1584,8 +1323,8 @@ impl WeftDesktopApp {
         let field = self.message_field();
         let at =
             weft_core::file_pick::mention_at(field.text(), field.cursor()).map(|(r, _)| r.start);
-        if at != self.file_pick.at {
-            self.file_pick = FilePick { at, ..FilePick::default() };
+        if at != self.typing.file_pick.at {
+            self.typing.file_pick = FilePick { at, ..FilePick::default() };
             if at.is_some()
                 && let Some(c) = self.client_mut(&tab.project)
             {
@@ -1597,19 +1336,19 @@ impl WeftDesktopApp {
     /// The files the message field's `@` word lists, and the one picked:
     /// none while another field has the keyboard, or once Escape closed it.
     pub fn file_matches(&self) -> Option<(Vec<&str>, usize)> {
-        if self.focus != Focus::Message {
+        if self.typing.focus != Focus::Message {
             return None;
         }
         let tab = self.active_tab()?;
-        let field = self.messages.get(&(tab.project.clone(), tab.pane))?;
+        let field = self.typing.messages.get(&(tab.project.clone(), tab.pane))?;
         let (range, query) = weft_core::file_pick::mention_at(field.text(), field.cursor())?;
-        if self.file_pick.closed == Some(range.start) {
+        if self.typing.file_pick.closed == Some(range.start) {
             return None;
         }
         let files = self.client(&tab.project)?.read.get(&Then::Files)?["files"].as_array()?;
         let files = files.iter().filter_map(serde_json::Value::as_str);
         let found = weft_core::file_pick::matches(files, query, weft_core::file_pick::SHOWN);
-        let chosen = self.file_pick.chosen.min(found.len().saturating_sub(1));
+        let chosen = self.typing.file_pick.chosen.min(found.len().saturating_sub(1));
         (!found.is_empty()).then_some((found, chosen))
     }
 
@@ -1622,7 +1361,7 @@ impl WeftDesktopApp {
         let space =
             if before.is_empty() || before.ends_with(char::is_whitespace) { "" } else { " " };
         field.replace(None, &format!("{space}@{path} "), false);
-        self.focus = Focus::Message;
+        self.typing.focus = Focus::Message;
         self.message_changed();
     }
 
@@ -1640,7 +1379,7 @@ impl WeftDesktopApp {
     /// What the agent in front's message field holds.
     fn message_text(&self) -> &str {
         self.active_tab()
-            .and_then(|t| self.messages.get(&(t.project, t.pane)))
+            .and_then(|t| self.typing.messages.get(&(t.project, t.pane)))
             .map_or("", TextField::text)
     }
 
@@ -1662,7 +1401,7 @@ impl WeftDesktopApp {
     }
 
     fn link_mut(&mut self, project: &Path) -> Option<&mut ProjectClient> {
-        self.clients.iter_mut().chain(&mut self.own_link).find(|c| c.root == project)
+        self.store.clients.iter_mut().chain(&mut self.store.own_link).find(|c| c.root == project)
     }
 
     /// The app's own login that runs, and the link it runs through.
@@ -1763,7 +1502,9 @@ impl WeftDesktopApp {
     pub fn render(&self) -> Element {
         let mut window = self.drawn();
         self.bind_acting(&mut window, std::time::Instant::now());
-        if let Some(act) = self.marked.as_ref().filter(|_| self.focus == Focus::Button) {
+        if let Some(act) =
+            self.typing.marked.as_ref().filter(|_| self.typing.focus == Focus::Button)
+        {
             keyboard::mark(&mut window, act);
         }
         window
@@ -1780,15 +1521,15 @@ impl WeftDesktopApp {
             machine: machine.clone(),
             sidebar_open: self.state.settings.sidebar_open,
             unread: notices.len(),
-            notices_open: self.menu == Some(Menu::Notices),
-            link: self.clients.iter().find(|c| !c.is_connected()).map(|c| {
+            notices_open: self.dialogs.menu == Some(Menu::Notices),
+            link: self.store.clients.iter().find(|c| !c.is_connected()).map(|c| {
                 let key = match c.lost {
                     Some(_) => "web.link.reconnecting",
                     None => "web.link.connecting",
                 };
                 words::word(key)
             }),
-            menu_open: self.menu == Some(Menu::Window),
+            menu_open: self.dialogs.menu == Some(Menu::Window),
             agent: self.list_hides(),
             settings: matches!(self.places.page(), Some(ActiveSheet::Settings { .. })),
         });
@@ -1802,7 +1543,7 @@ impl WeftDesktopApp {
             .style("position", "relative");
         // Under everything: a click nothing else takes closes the popovers, and
         // each popover, a pane's layout menu among them, is drawn over it.
-        let popover = !matches!(self.menu, None | Some(Menu::Reader(_) | Menu::Choice(_)));
+        let popover = !matches!(self.dialogs.menu, None | Some(Menu::Reader(_) | Menu::Choice(_)));
         if popover {
             body = body.child(
                 div()
@@ -1814,13 +1555,13 @@ impl WeftDesktopApp {
         }
 
         // The Seal's questions and its review take the window's body.
-        let sealed = match &self.bottom_bar {
+        let sealed = match &self.dialogs.bar {
             BottomBarState::SealDisposition { project, eval, .. } => {
                 Some(self.sealed(project, eval))
             }
             _ => None,
         };
-        let seal = match &self.bottom_bar {
+        let seal = match &self.dialogs.bar {
             BottomBarState::SealDisposition {
                 project,
                 eval,
@@ -1835,9 +1576,9 @@ impl WeftDesktopApp {
                 eval,
                 picked: (selected, reason.as_deref()),
                 asking,
-                words: self.seal_words.text(),
-                words_open: self.focus == Focus::SealWords
-                    || !self.seal_words.text().trim().is_empty(),
+                words: self.typing.seal_words.text(),
+                words_open: self.typing.focus == Focus::SealWords
+                    || !self.typing.seal_words.text().trim().is_empty(),
             })),
             _ => None,
         };
@@ -1850,19 +1591,19 @@ impl WeftDesktopApp {
             body = body.child(match self.history() {
                 Some(client) => crate::history::render(&crate::history::HistoryProps {
                     client,
-                    query: self.search.text(),
-                    searching: self.focus == Focus::Search,
+                    query: self.typing.search.text(),
+                    searching: self.typing.focus == Focus::Search,
                     shown: self.places.page(),
                 }),
                 None => render_tree(&TreeProps {
                     projects: &projects,
                     selection: self.selection.as_ref(),
-                    search_query: self.search.text(),
-                    searching: self.focus == Focus::Search,
+                    search_query: self.typing.search.text(),
+                    searching: self.typing.focus == Focus::Search,
                     harnesses: &harnesses,
                     turbo: self.turbo(),
-                    clients: &self.clients,
-                    project_menu: match &self.menu {
+                    clients: &self.store.clients,
+                    project_menu: match &self.dialogs.menu {
                         Some(Menu::Project(p)) => Some(p),
                         _ => None,
                     },
@@ -1876,20 +1617,20 @@ impl WeftDesktopApp {
         let making = self.making_panes();
         let panes = PanesProps {
             panes: &self.state.panes,
-            clients: &self.clients,
-            layout_menu_pane: match self.menu {
+            clients: &self.store.clients,
+            layout_menu_pane: match self.dialogs.menu {
                 Some(Menu::Layout(g)) => Some(g),
                 _ => None,
             },
-            conversations: &self.conversations,
+            conversations: &self.store.conversations,
             unfolded_steps: &self.unfolded_steps,
             talks: &self.talks,
-            focus: self.focus,
+            focus: self.typing.focus,
             foot: self.places.page().is_none().then(|| self.foot()).flatten(),
             files: &self.files,
             making: &making,
             width: self.panes_width(),
-            covered: popover && !matches!(self.menu, Some(Menu::Foot(_))),
+            covered: popover && !matches!(self.dialogs.menu, Some(Menu::Foot(_))),
         };
         let coach = self.coach_shown().map(|_| words::word("team.coach_name"));
         let eval_head = match self.places.page() {
@@ -1901,32 +1642,32 @@ impl WeftDesktopApp {
             render_sheet(&SheetProps {
                 sheet,
                 projects: &projects,
-                clients: &self.clients,
-                own_link: self.own_link.as_ref(),
+                clients: &self.store.clients,
+                own_link: self.store.own_link.as_ref(),
                 setup: self.setup_view(),
                 not_ready: &not_ready,
                 harnesses: &harnesses,
-                bottom_bar: &self.bottom_bar,
-                remote_pick: self.remote_pick.as_deref(),
+                bottom_bar: &self.dialogs.bar,
+                remote_pick: self.settings.remote_pick.as_deref(),
                 back: back.as_deref(),
-                choice: match &self.menu {
+                choice: match &self.dialogs.menu {
                     Some(Menu::Choice(key)) => Some(key),
                     _ => None,
                 },
-                setting_editing: self.setting_editing.as_ref(),
-                setting_text: self.setting_field.text(),
-                keep_custom: self.keep_custom,
-                each_reader: self.each_reader,
+                setting_editing: self.settings.editing.as_ref(),
+                setting_text: self.settings.field.text(),
+                keep_custom: self.settings.keep_custom,
+                each_reader: self.settings.each_reader,
                 machine: &machine,
                 appearance: self.state.settings.appearance,
                 updating: self.updating(),
-                running_since: &self.running_since,
-                remote_asked: self.remote_asked.is_some(),
+                running_since: &self.store.running_since,
+                remote_asked: self.store.remote_asked.is_some(),
                 machine_jobs: self.machine_jobs(),
                 signing_in: self.signing_in(),
                 team: &self.team,
                 eval_head: eval_head.as_ref(),
-                note_failed: self.note_failed.as_ref(),
+                note_failed: self.acts.note_failed.as_ref(),
                 foot: self.front_shows().then(|| self.foot()).flatten(),
                 talk: match coach {
                     Some(name) => crate::panes_view::talk_in_front(&panes, name),
@@ -1957,13 +1698,13 @@ impl WeftDesktopApp {
             }
         }
 
-        if self.menu == Some(Menu::Notices) {
+        if self.dialogs.menu == Some(Menu::Notices) {
             // What is under the list is dim while it is open.
             let dim = div().style("position", "absolute").style("inset", "0").bg(palette::SCRIM);
             body = body.child(dim.layer("notifications dim"));
             body = body.child(crate::notices::render(&notices));
         }
-        if self.menu == Some(Menu::Window) {
+        if self.dialogs.menu == Some(Menu::Window) {
             body = body.child(render_menu_popover(&MenuProps {
                 turbo: self.turbo(),
                 start_at_login: self.links().any(|c| c.start_at_login),
@@ -1975,7 +1716,7 @@ impl WeftDesktopApp {
 
         let working = self.working();
         // A tab's right-click menu, at the pointer, over everything.
-        let tab_menu = self.menu.as_ref().and_then(|m| {
+        let tab_menu = self.dialogs.menu.as_ref().and_then(|m| {
             let Menu::Tab(m) = m else { return None };
             let tabs = &self.state.panes.groups.get(m.group)?.tabs;
             let tab = tabs.get(m.tab)?;
@@ -1997,10 +1738,10 @@ impl WeftDesktopApp {
             .child(body)
             .child(render_bottom_bar(&BottomBarProps {
                 machine: &machine,
-                state: &self.bottom_bar,
-                clients: &self.clients,
+                state: &self.dialogs.bar,
+                clients: &self.store.clients,
                 working: working.as_ref(),
-                failed: self.failed.as_deref(),
+                failed: self.acts.failed.as_deref(),
                 eval: self.eval_dialog(),
                 sealed: sealed.as_ref(),
             }))
@@ -2049,7 +1790,7 @@ impl WeftDesktopApp {
             Action::Sheet(crate::action::SheetAct::RemoteUse) => {
                 self.tunnel_picked().map(On::Tunnel)
             }
-            Action::Bar(BarAct::EvalProceed | BarAct::Undo) => match &self.bottom_bar {
+            Action::Bar(BarAct::EvalProceed | BarAct::Undo) => match &self.dialogs.bar {
                 BottomBarState::EvalAsk(a) => Some(On::Work(a.project.clone(), a.unit.clone())),
                 BottomBarState::Undo { project, eval, .. } => {
                     Some(On::Work(project.clone(), eval.clone()))

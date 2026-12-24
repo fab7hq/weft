@@ -38,7 +38,7 @@ impl WeftDesktopApp {
             model: None,
             effort: None,
         };
-        self.bottom_bar = BottomBarState::EvalAsk(Box::new(ask));
+        self.dialogs.bar = BottomBarState::EvalAsk(Box::new(ask));
         if let Some(c) = self.client_mut(&project) {
             c.skip_refused = None;
         }
@@ -70,7 +70,7 @@ impl WeftDesktopApp {
     }
 
     fn eval_ask_mut(&mut self) -> Option<&mut EvalAsk> {
-        match &mut self.bottom_bar {
+        match &mut self.dialogs.bar {
             BottomBarState::EvalAsk(ask) => Some(ask),
             _ => None,
         }
@@ -154,7 +154,7 @@ impl WeftDesktopApp {
     }
 
     pub(super) fn eval_dialog(&self) -> Option<Element> {
-        let BottomBarState::EvalAsk(ask) = &self.bottom_bar else { return None };
+        let BottomBarState::EvalAsk(ask) = &self.dialogs.bar else { return None };
         let c = self.client(&ask.project)?;
         let own = self.agent_asked(ask);
         let choices = c.harnesses.0.iter().map(|h| Choice {
@@ -163,7 +163,7 @@ impl WeftDesktopApp {
             ready: self.not_ready(&h.name).is_none(),
             own: h.name == own,
         });
-        let menu = match self.menu {
+        let menu = match self.dialogs.menu {
             Some(Menu::Reader(menu)) => Some(menu),
             _ => None,
         };
@@ -182,13 +182,13 @@ impl WeftDesktopApp {
 
     /// Proceed: the Eval opens, as its dialog said.
     pub(super) fn open_eval(&mut self) {
-        let BottomBarState::EvalAsk(ask) = &self.bottom_bar else { return };
+        let BottomBarState::EvalAsk(ask) = &self.dialogs.bar else { return };
         if !ask.ready() {
             return;
         }
         let Some(reader) = self.reader(ask) else { return };
         let ask = ask.clone();
-        self.bottom_bar = BottomBarState::None;
+        self.dialogs.bar = BottomBarState::None;
         let sent = |n: Option<Named>| n.map(|n| n.id).filter(|_| !reader.set);
         let call = weft_proto::Call::EvalOpen {
             unit: ask.unit.clone(),
@@ -342,7 +342,7 @@ impl WeftDesktopApp {
         let held = field.text().trim_end().to_string();
         let before = if held.is_empty() { String::new() } else { format!("{held}\n\n") };
         field.set_text(&format!("{before}{}\n", quoted.join("\n")));
-        self.focus = Focus::Message;
+        self.typing.focus = Focus::Message;
     }
 
     /// Undo reads where the work started, then asks.
@@ -354,7 +354,7 @@ impl WeftDesktopApp {
 
     /// The commit picked: its session is asked to put the code back.
     pub(super) fn undo(&mut self) {
-        let bar = std::mem::replace(&mut self.bottom_bar, BottomBarState::None);
+        let bar = std::mem::replace(&mut self.dialogs.bar, BottomBarState::None);
         let BottomBarState::Undo { project, eval, commits, picked } = bar else { return };
         let Some(c) = self.client_mut(&project) else { return };
         let sent = c.act("undo", None, Some(&commits[picked].id), Some(&eval));
@@ -378,7 +378,7 @@ impl WeftDesktopApp {
             Ok(()) => SealQuestions::Reading,
             Err(_) => SealQuestions::Unasked,
         };
-        self.bottom_bar = BottomBarState::SealDisposition {
+        self.dialogs.bar = BottomBarState::SealDisposition {
             project,
             eval,
             selected: "accepted".into(),

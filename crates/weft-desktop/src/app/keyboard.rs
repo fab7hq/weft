@@ -71,7 +71,7 @@ pub(super) fn mark(el: &mut Element, act: &Action) -> bool {
 
 impl WeftDesktopApp {
     fn level(&self) -> u8 {
-        if self.menu.is_some() {
+        if self.dialogs.menu.is_some() {
             MENU
         } else if !self.bar_is_free() {
             DIALOG
@@ -88,7 +88,7 @@ impl WeftDesktopApp {
         let page = body.and_then(|b| b.children.last());
         match self.level() {
             MENU => {
-                let menu = self.menu.as_ref().and_then(|m| window.find_layer(&m.layer()));
+                let menu = self.dialogs.menu.as_ref().and_then(|m| window.find_layer(&m.layer()));
                 menu.into_iter().collect()
             }
             DIALOG => {
@@ -119,16 +119,16 @@ impl WeftDesktopApp {
     }
 
     fn at(&self) -> Option<Stop> {
-        match self.focus {
-            Focus::Button => self.marked.clone().map(Stop::Act),
+        match self.typing.focus {
+            Focus::Button => self.typing.marked.clone().map(Stop::Act),
             field => Some(Stop::Field(field)),
         }
     }
 
     fn go(&mut self, to: Stop) {
         match to {
-            Stop::Act(a) => (self.focus, self.marked) = (Focus::Button, Some(a)),
-            Stop::Field(f) => self.focus = f,
+            Stop::Act(a) => (self.typing.focus, self.typing.marked) = (Focus::Button, Some(a)),
+            Stop::Field(f) => self.typing.focus = f,
         }
     }
 
@@ -136,7 +136,7 @@ impl WeftDesktopApp {
     fn typing_in_terminal(&self) -> bool {
         let Some((project, pane)) = self.terminal_in_front() else { return false };
         let runs = self.client(&project).and_then(|c| c.agent(pane)).map(|s| s.runs);
-        self.focus == Focus::Terminal
+        self.typing.focus == Focus::Terminal
             && self.level() < DIALOG
             && (self.signing_in().is_some()
                 || !matches!(runs, Some(Runs::Ended | Runs::Closed | Runs::Untrusted)))
@@ -144,8 +144,8 @@ impl WeftDesktopApp {
 
     /// What Enter or Space does: the button the keyboard is on.
     pub fn pressed(&self, chord: &str) -> Option<Action> {
-        let on = matches!(chord, "enter" | "space") && self.focus == Focus::Button;
-        self.marked.clone().filter(|_| on)
+        let on = matches!(chord, "enter" | "space") && self.typing.focus == Focus::Button;
+        self.typing.marked.clone().filter(|_| on)
     }
 
     /// Any other key for what the window shows; whether it was one.
@@ -215,17 +215,17 @@ impl WeftDesktopApp {
     /// click does what one click does, once.
     pub fn clicked_again(&mut self, action: &crate::action::Action) -> bool {
         let now = std::time::Instant::now();
-        let again = self.last_click.as_ref().is_some_and(|(last, at)| {
+        let again = self.acts.last_click.as_ref().is_some_and(|(last, at)| {
             last == action && now.saturating_duration_since(*at) < DOUBLE_CLICK
         });
-        self.last_click = Some((action.clone(), now));
+        self.acts.last_click = Some((action.clone(), now));
         again
     }
 
     /// A click: the keyboard leaves the button it was on.
     pub fn clicked(&mut self) {
-        if self.focus == Focus::Button {
-            self.focus = self.rest();
+        if self.typing.focus == Focus::Button {
+            self.typing.focus = self.rest();
         }
     }
 
@@ -250,7 +250,7 @@ impl WeftDesktopApp {
     fn arrow(&mut self, down: bool) -> bool {
         let window = self.render();
         let now = self.at();
-        let menu = self.menu.as_ref().map(Menu::layer);
+        let menu = self.dialogs.menu.as_ref().map(Menu::layer);
         let lists = self.top(&window).into_iter().flat_map(|top| {
             menu.iter()
                 .map(String::as_str)
@@ -259,7 +259,7 @@ impl WeftDesktopApp {
                 .collect::<Vec<_>>()
         });
         let free = self.level() == MENU
-            || (self.focus == Focus::Message && self.message_text().is_empty());
+            || (self.typing.focus == Focus::Message && self.message_text().is_empty());
         for list in lists {
             let name = list.layer_name.as_deref();
             let mut rows = stops_in(list);
@@ -295,7 +295,8 @@ impl WeftDesktopApp {
     fn put_away(&mut self) -> bool {
         // A field of a dialog or a page is left first; the message stays with
         // the Eval it is under.
-        let on_field = !matches!(self.focus, Focus::Button | Focus::Terminal | Focus::Message);
+        let on_field =
+            !matches!(self.typing.focus, Focus::Button | Focus::Terminal | Focus::Message);
         let level = self.level();
         if level == MENU {
             self.dispatch(WindowAct::ClosePopovers);
@@ -316,8 +317,8 @@ impl WeftDesktopApp {
                 return true;
             }
         }
-        if self.focus == Focus::Button {
-            self.focus = self.rest();
+        if self.typing.focus == Focus::Button {
+            self.typing.focus = self.rest();
             return true;
         }
         false
@@ -325,12 +326,12 @@ impl WeftDesktopApp {
 
     /// Whether the button the keyboard is on is still there to press.
     pub(super) fn button_shows(&self) -> bool {
-        self.marked.as_ref().is_some_and(|act| self.drawn().find_action(act).is_some())
+        self.typing.marked.as_ref().is_some_and(|act| self.drawn().find_action(act).is_some())
     }
 
     /// Where the keyboard is before an act.
     pub(super) fn keyboard(&self) -> (u8, Option<Action>) {
-        (self.level(), self.marked.clone().filter(|_| self.focus == Focus::Button))
+        (self.level(), self.typing.marked.clone().filter(|_| self.typing.focus == Focus::Button))
     }
 
     /// The keyboard after an act that was made with it at `was`: in a dialog
@@ -340,11 +341,11 @@ impl WeftDesktopApp {
         let now = self.level();
         let by_key = on.is_some();
         if now > was {
-            self.openers.push((was, on));
+            self.dialogs.openers.push((was, on));
         }
         let mut back = None;
-        while self.openers.last().is_some_and(|(level, _)| *level >= now) {
-            let (level, opener) = self.openers.pop().unwrap();
+        while self.dialogs.openers.last().is_some_and(|(level, _)| *level >= now) {
+            let (level, opener) = self.dialogs.openers.pop().unwrap();
             back = opener.filter(|_| level == now);
         }
         if let Some(opener) = back {
@@ -358,7 +359,7 @@ impl WeftDesktopApp {
                 self.go(to);
             }
         }
-        let resting = matches!(self.focus, Focus::Button | Focus::Terminal | Focus::Message);
+        let resting = matches!(self.typing.focus, Focus::Button | Focus::Terminal | Focus::Message);
         if now == DIALOG && was != DIALOG && resting {
             let window = self.render();
             let away = self.top(&window).into_iter().find_map(|el| first_of(el, AWAY).cloned());

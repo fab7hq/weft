@@ -59,7 +59,7 @@ fn a_yes_shows_the_steps_of_the_job_its_call_began() {
     let other = job(json!({"id": "job_9", "kind": "send", "on": {"pane": 4}, "call": id + 99,
                            "steps": [step("step.typing_prompt", "now")], "age_ms": 500}));
     wire.event(Event::Progress { job: other });
-    pumped(&mut app, |a| !a.clients[0].jobs.is_empty());
+    pumped(&mut app, |a| !a.store.clients[0].jobs.is_empty());
     assert!(app.working().unwrap().progress.is_none(), "not this wait's job");
 
     // Its own, by its call, though it names another work.
@@ -146,7 +146,7 @@ fn a_failed_job_says_why_until_the_person_acts() {
     failed.end = Some(weft_proto::JobEnd { ok: false, why: Some("git exited 128".into()) });
     wire.event(Event::Progress { job: failed });
     fails_until_acted(&mut app, "RingFrame could not open the Eval: git exited 128");
-    assert!(app.clients[0].job_failed(|j| j.kind == "eval_open").is_some(), "kept");
+    assert!(app.store.clients[0].job_failed(|j| j.kind == "eval_open").is_some(), "kept");
 }
 
 /// The jobs a project's opening carries restore what runs and what failed.
@@ -156,14 +156,14 @@ fn the_jobs_a_project_opens_with_restore_its_waits() {
     let mut failed = job(json!({"id": "job_7", "kind": "seal", "on": {"work": "ask_1"},
                                 "steps": [], "age_ms": 4_000}));
     failed.end = Some(weft_proto::JobEnd { ok: false, why: Some("the record moved".into()) });
-    let c = &app.clients[0];
+    let c = &app.store.clients[0];
     let mut opening = sealing(None, "session:s1");
     opening.kind = "eval_open".into();
     let open = json!({"units": c.units, "work": c.work, "jobs": [opening, failed]});
-    app.clients[0].take_opened(&open);
+    app.store.clients[0].take_opened(&open);
     app.pump();
-    assert_eq!(app.failed.as_deref(), Some("the record moved"));
-    let c = &app.clients[0];
+    assert_eq!(app.acts.failed.as_deref(), Some("the record moved"));
+    let c = &app.store.clients[0];
     assert!(c.opens_eval(Some("session:s1")) && !c.opens_eval(Some("session:s2")));
     assert!(c.jobs[0].since <= Instant::now() - Duration::from_secs(18), "timed by its age");
     assert!(working_bar(&app).is_none(), "said on its session's own line");
@@ -192,7 +192,7 @@ fn the_eval_view_shows_its_readers_steps_counted() {
     });
     let mut judge = PaneView::new(9, "claude".into());
     (judge.judge, judge.turn) = (Some("evl_3".into()), Some(Turn::Working));
-    app.clients[0].panes.push(judge);
+    app.store.clients[0].panes.push(judge);
     let mut asked = step("eval_view.step.asked", "done");
     asked["ms"] = json!(6_000);
     let mut reading = step("eval_view.step.reading", "now");
@@ -208,7 +208,7 @@ fn the_eval_view_shows_its_readers_steps_counted() {
             "age_ms": 252_000,
         })),
     });
-    pumped(&mut app, |a| !a.clients[0].jobs.is_empty());
+    pumped(&mut app, |a| !a.store.clients[0].jobs.is_empty());
     app.dispatch(SheetAct::EvalView { project: weft(), eval: "evl_3".into() });
     answer_view(&mut app, &mut wire, &running);
     let progress = app.render().find_layer("eval progress").expect("it runs").clone();
@@ -236,20 +236,20 @@ fn a_failed_update_is_said_until_its_app_reads_ready() {
         rows: vec![setup_row("antigravity", "Antigravity", state)],
         ..Default::default()
     };
-    app.clients[0].setup = Some(view(SetupState::NotSetUp));
+    app.store.clients[0].setup = Some(view(SetupState::NotSetUp));
     app.places.open(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
     wire.event(Event::Progress {
         job: job(json!({"id": "job_a", "kind": "update", "on": {"harness": "antigravity"},
                         "steps": [], "age_ms": 1, "end": {"ok": false, "why": "directory not empty"}})),
     });
-    pumped(&mut app, |a| a.clients[0].jobs.len() == 1);
+    pumped(&mut app, |a| a.store.clients[0].jobs.len() == 1);
     let row =
         |app: &mut WeftDesktopApp| app.render().find_layer("job failed").map(|e| e.all_text());
     assert!(
         row(&mut app).is_some_and(|t| t.contains("directory not empty")),
         "said while not set up"
     );
-    app.clients[0].setup = Some(view(SetupState::Ready { version: None }));
+    app.store.clients[0].setup = Some(view(SetupState::Ready { version: None }));
     assert_eq!(row(&mut app), None, "ready: nothing failed to say");
 }
 
@@ -258,7 +258,7 @@ fn a_failed_update_is_said_until_its_app_reads_ready() {
 #[test]
 fn updates_show_each_updates_steps_and_count() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.clients[0].setup = Some(SetupView {
+    app.store.clients[0].setup = Some(SetupView {
         weft: "0.8.0".into(),
         weft_latest: Some("0.8.0".into()),
         configuration: "local → 0.8.0".into(),
@@ -289,7 +289,7 @@ fn updates_show_each_updates_steps_and_count() {
                                   step("step.installing", "next")],
                         "age_ms": 9_000})),
     });
-    pumped(&mut app, |a| a.clients[0].jobs.len() == 2);
+    pumped(&mut app, |a| a.store.clients[0].jobs.len() == 2);
     let sheet = app.render().find_layer("sheet Updates").unwrap().clone();
     let rf = sheet.find_layer("update row RingFrame").unwrap();
     assert!(rf.all_text().contains(words::word("wait.updating")), "{}", rf.all_text());
@@ -318,21 +318,21 @@ fn updates_show_each_updates_steps_and_count() {
                        "end": {"ok": true}});
     wire.event(Event::Progress { job: job(ended) });
     wire.event(Event::Progress { job: failed });
-    pumped(&mut app, |a| a.clients[0].jobs.len() == 1 && a.updating().is_none());
-    assert!(app.failed.is_none(), "said in its row, not the bar");
+    pumped(&mut app, |a| a.store.clients[0].jobs.len() == 1 && a.updating().is_none());
+    assert!(app.acts.failed.is_none(), "said in its row, not the bar");
     let sheet = app.render().find_layer("sheet Updates").unwrap().clone();
     let why = sheet.find_layer("job failed").expect("why").all_text();
     assert!(why.contains("the release could not be read"), "{why}");
     app.dispatch(SheetAct::SetupRun("ringframe".into()));
     call_of(&mut wire, |c| matches!(c, Call::Setup { .. }));
-    assert!(app.clients[0].jobs.is_empty(), "run again");
+    assert!(app.store.clients[0].jobs.is_empty(), "run again");
 }
 
 /// A Seal's receipt check: its files counted and a small bar.
 #[test]
 fn a_receipt_check_counts_its_files() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.clients[0].work.record.seals = vec![weft_core::work::Seal {
+    app.store.clients[0].work.record.seals = vec![weft_core::work::Seal {
         id: "sel_4".into(),
         n: 4,
         at: String::new(),
@@ -351,7 +351,7 @@ fn a_receipt_check_counts_its_files() {
         job: job(json!({"id": "job_k", "kind": "seal_check", "on": {"seal": "sel_4"},
                         "steps": [reading], "share": 0.53, "age_ms": 2_000})),
     });
-    pumped(&mut app, |a| !a.clients[0].jobs.is_empty());
+    pumped(&mut app, |a| !a.store.clients[0].jobs.is_empty());
     let line = app.render().find_layer("receipt checking").expect("checking").clone();
     let text = line.all_text();
     assert!(text.contains(words::word("wait.checking_receipt")), "{text}");
@@ -377,7 +377,7 @@ fn remote_turning_on_lists_its_steps() {
                                   done("step.starting_tunnel", 4_000), waiting],
                         "share": 0.75, "age_ms": 78_000})),
     });
-    pumped(&mut app, |a| !a.clients[0].jobs.is_empty());
+    pumped(&mut app, |a| !a.store.clients[0].jobs.is_empty());
     let sheet = app.render().find_layer("sheet Remote").unwrap().clone();
     let on = sheet.find_layer("remote turning on").expect("turning on").clone();
     let text = on.all_text();
@@ -392,7 +392,7 @@ fn remote_turning_on_lists_its_steps() {
     let failed = job(json!({"id": "job_m", "kind": "remote", "steps": [], "age_ms": 80_000,
                             "end": {"ok": false, "why": "the tunnel did not answer"}}));
     wire.event(Event::Progress { job: failed });
-    pumped(&mut app, |a| a.clients[0].job_failed(|_| true).is_some());
+    pumped(&mut app, |a| a.store.clients[0].job_failed(|_| true).is_some());
     let why = app.render().find_layer("remote failed").expect("why").all_text();
     assert!(why.contains("the tunnel did not answer"), "{why}");
 }
@@ -410,7 +410,7 @@ fn a_send_breathes_on_its_agents_tab() {
         job: job(json!({"id": "job_t", "kind": "send", "on": {"pane": pane},
                         "steps": [step("step.typing_prompt", "now")], "age_ms": 500})),
     });
-    pumped(&mut app, |a| !a.clients[0].jobs.is_empty());
+    pumped(&mut app, |a| !a.store.clients[0].jobs.is_empty());
     assert!(tab(&app));
 }
 
@@ -433,12 +433,12 @@ fn a_folder_being_prepared_shows_its_steps_and_the_tree_says_so() {
     let (_tmp, mut app, mut wire) = wired_app();
     let needs = weft_core::workspace::Needs::refused(Some("workspace.no_git"));
     wire.event(Event::Workspace { setup: Some(needs), gap: None });
-    pumped(&mut app, |a| a.clients[0].needs.is_some());
+    pumped(&mut app, |a| a.store.clients[0].needs.is_some());
     assert!(app.render().find_layer("setup checklist").is_some(), "not set up");
 
     wire.event(Event::Progress { job: preparing(None) });
-    pumped(&mut app, |a| a.clients[0].preparing().is_some());
-    let name = app.clients[0].name.clone();
+    pumped(&mut app, |a| a.store.clients[0].preparing().is_some());
+    let name = app.store.clients[0].name.clone();
     let bar = working_bar(&app).expect("the bar works while it prepares");
     assert!(bar.contains(&words::fill("prepare.title", &[("project", &name)])), "{bar}");
     assert!(bar.contains(words::word("prepare.for")), "{bar}");
@@ -463,7 +463,7 @@ fn a_failed_preparing_says_why_and_the_checklist_comes_back() {
     let needs = weft_core::workspace::Needs::refused(Some("workspace.no_commit"));
     wire.event(Event::Workspace { setup: Some(needs), gap: None });
     wire.event(Event::Progress { job: preparing(None) });
-    pumped(&mut app, |a| a.clients[0].preparing().is_some());
+    pumped(&mut app, |a| a.store.clients[0].preparing().is_some());
     assert!(app.render().find_layer("setup checklist").is_none());
 
     let why = words::word("why.git_identity");

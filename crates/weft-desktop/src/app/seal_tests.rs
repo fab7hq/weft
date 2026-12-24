@@ -46,7 +46,7 @@ fn open_seal(app: &mut WeftDesktopApp, wire: &mut Wire, questions: Value) {
     wire.answer(id, questions);
     pumped(app, |a| {
         !matches!(
-            a.bottom_bar,
+            a.dialogs.bar,
             BottomBarState::SealDisposition { questions: SealQuestions::Reading, .. }
         )
     });
@@ -88,7 +88,7 @@ pub(crate) fn long_answers(app: &mut WeftDesktopApp, wire: &mut Wire) {
     open_seal(app, wire, meant());
     app.dispatch(BarAct::SealReading(1));
     app.dispatch(BarAct::SealNext);
-    app.seal_words.paste(LONG_WORDS);
+    app.typing.seal_words.paste(LONG_WORDS);
     app.dispatch(BarAct::SealNext);
 }
 
@@ -204,13 +204,13 @@ fn each_answer_is_picked_without_sending_and_next_waits_for_one() {
     app.dispatch(BarAct::SealNext);
     let text = dialog(&app).all_text();
     assert!(text.contains("Question 2 of 2") && text.contains("What did you mean?"), "{text}");
-    assert_eq!(app.focus, Focus::SealWords);
+    assert_eq!(app.typing.focus, Focus::SealWords);
     assert!(dialog(&app).find_layer("btn Next").unwrap().action.is_none());
     app.dispatch(BarAct::SealNext);
     assert!(dialog(&app).all_text().contains("Question 2 of 2"), "no answer, no Next");
     app.dispatch(BarAct::SealAnswer("not_sure".into()));
     assert!(dialog(&app).find_layer("btn Next").unwrap().action.is_some(), "Not sure counts");
-    app.seal_words.paste("A short message under the field.");
+    app.typing.seal_words.paste("A short message under the field.");
     let d = dialog(&app);
     assert_eq!(
         d.find_layer("answer not_sure").unwrap().aria_selected,
@@ -220,7 +220,7 @@ fn each_answer_is_picked_without_sending_and_next_waits_for_one() {
     // Back keeps what was answered.
     app.dispatch(BarAct::SealBack);
     assert_eq!(dialog(&app).find_layer("answer not_wanted").unwrap().aria_selected, Some(true));
-    assert_ne!(app.focus, Focus::SealWords);
+    assert_ne!(app.typing.focus, Focus::SealWords);
     assert!(wire.calls().is_empty(), "still nothing sent");
 }
 
@@ -230,7 +230,7 @@ fn the_review_shows_every_answer_in_its_colour_and_seal_sends_them_all() {
     open_seal(&mut app, &mut wire, two_questions());
     app.dispatch(BarAct::SealAnswer("not_wanted".into()));
     app.dispatch(BarAct::SealNext);
-    app.seal_words.paste("A short message under the field, in red.");
+    app.typing.seal_words.paste("A short message under the field, in red.");
     // Seal is not there before the review, and refused if asked.
     assert!(dialog(&app).find_layer("btn Seal").is_none());
     app.dispatch(confirm("accepted", None));
@@ -267,7 +267,7 @@ fn the_review_shows_every_answer_in_its_colour_and_seal_sends_them_all() {
     assert_eq!(d.find_layer("answer not_wanted").unwrap().aria_selected, Some(true));
     app.dispatch(BarAct::SealAnswer("wanted".into()));
     app.dispatch(BarAct::SealNext);
-    assert_eq!(app.seal_words.text(), "A short message under the field, in red.");
+    assert_eq!(app.typing.seal_words.text(), "A short message under the field, in red.");
     app.dispatch(BarAct::SealNext);
     let pill = dialog(&app).find_layer("answer pill 0").unwrap().clone();
     assert!(pill.all_text().contains("I wanted this"));
@@ -323,8 +323,8 @@ fn the_review_shows_every_answer_in_its_colour_and_seal_sends_them_all() {
         }
     );
     assert!(answers.iter().all(|a| a.ms.is_some()), "each answer's time: {answers:?}");
-    assert_eq!(app.bottom_bar, BottomBarState::None);
-    assert_ne!(app.focus, Focus::SealWords);
+    assert_eq!(app.dialogs.bar, BottomBarState::None);
+    assert_ne!(app.typing.focus, Focus::SealWords);
 }
 
 #[test]
@@ -358,7 +358,7 @@ fn a_question_read_refused_leaves_the_seal_as_it_always_was_and_says_why() {
     wire.refuse(id, "RingFrame would not say");
     pumped(&mut app, |a| {
         matches!(
-            a.bottom_bar,
+            a.dialogs.bar,
             BottomBarState::SealDisposition { questions: SealQuestions::Unread(_), .. }
         )
     });
@@ -374,7 +374,7 @@ fn a_question_read_refused_leaves_the_seal_as_it_always_was_and_says_why() {
     let (_, call) = wire.call();
     assert!(matches!(call, Call::Read { ref what, .. } if what == "questions"), "{call:?}");
     assert!(matches!(
-        app.bottom_bar,
+        app.dialogs.bar,
         BottomBarState::SealDisposition { questions: SealQuestions::Reading, .. }
     ));
 }
@@ -493,14 +493,14 @@ fn what_the_person_meant_offers_each_reading_and_sends_the_one_picked_as_their_w
     let own = d.find_layer("answer words").unwrap();
     assert_eq!(own.all_text(), "● Your own words…");
     assert!(own.action.is_some());
-    assert_ne!(app.focus, Focus::SealWords, "the field waits to be picked");
+    assert_ne!(app.typing.focus, Focus::SealWords, "the field waits to be picked");
     app.dispatch(BarAct::SealAnswer("words".into()));
-    assert_eq!(app.focus, Focus::SealWords);
+    assert_eq!(app.typing.focus, Focus::SealWords);
     assert!(dialog(&app).find_layer("answer words").unwrap().action.is_none(), "now a field");
 
     // A reading picked closes it.
     app.dispatch(BarAct::SealReading(1));
-    assert_ne!(app.focus, Focus::SealWords);
+    assert_ne!(app.typing.focus, Focus::SealWords);
     assert!(wire.calls().is_empty(), "a reading picked sends nothing");
     let d = dialog(&app);
     assert_eq!(d.find_layer("answer reading 1").unwrap().aria_selected, Some(true));
@@ -508,7 +508,7 @@ fn what_the_person_meant_offers_each_reading_and_sends_the_one_picked_as_their_w
     assert!(d.find_layer("btn Next").unwrap().action.is_some(), "a reading is an answer");
     app.dispatch(BarAct::SealNext);
     app.dispatch(BarAct::SealAnswer("words".into()));
-    app.seal_words.paste(LONG_WORDS);
+    app.typing.seal_words.paste(LONG_WORDS);
     app.dispatch(BarAct::SealNext);
     let pill = dialog(&app).find_layer("answer pill 0").unwrap().clone();
     assert!(pill.all_text().contains(readings[1].as_str().unwrap()));
@@ -516,9 +516,9 @@ fn what_the_person_meant_offers_each_reading_and_sends_the_one_picked_as_their_w
     // Back to it from the review: the reading still picked, the field empty.
     app.dispatch(BarAct::SealChange(0));
     assert_eq!(dialog(&app).find_layer("answer reading 1").unwrap().aria_selected, Some(true));
-    assert_eq!(app.seal_words.text(), "");
+    assert_eq!(app.typing.seal_words.text(), "");
     app.dispatch(BarAct::SealNext);
-    assert_eq!(app.seal_words.text(), LONG_WORDS, "typed words come back");
+    assert_eq!(app.typing.seal_words.text(), LONG_WORDS, "typed words come back");
     app.dispatch(BarAct::SealNext);
 
     let seal = dialog(&app).find_layer("btn Seal").expect("Seal").clone();
@@ -584,7 +584,7 @@ fn a_git_note_not_added_is_said_on_the_evals_page_once() {
     let (id, _) = wire.calls().into_iter().find(sealing).expect("sealed");
     let note = json!({"commit": "3f2a91c0d4", "repo": "weft", "failed": "fatal: File exists."});
     wire.answer(id, json!({"receipt": {}, "note": note}));
-    pumped(&mut app, |a| a.note_failed.is_some());
+    pumped(&mut app, |a| a.acts.note_failed.is_some());
     let line = app.render().find_layer("note failed").expect("said on its page").clone();
     let said = line.all_text();
     assert!(said.contains("was not added to 3f2a91c in weft"), "{said}");

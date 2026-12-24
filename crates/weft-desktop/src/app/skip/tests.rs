@@ -88,17 +88,17 @@ fn the_dialog_offers_the_lines_that_skip_files_and_counts_again() {
     let writing = shown.find_layer("finding output/").unwrap();
     assert!(writing.find_layer("breathing dot").is_some());
     wire.refuse(id, "read-only");
-    pumped(&mut app, |a| a.clients[0].skip_refused.is_some());
+    pumped(&mut app, |a| a.store.clients[0].skip_refused.is_some());
     assert_eq!(dialog(&app).find_layer("skip refused").unwrap().all_text(), "RingFrame said no");
 
     app.dispatch(add);
     let (id, _) = call_of(&mut wire, |c| matches!(c, Call::SkipAdd { .. }));
     wire.answer(id, json!({"findings": []}));
-    pumped(&mut app, |a| a.clients[0].owes(&Then::Review { unit: "session:s7".into() }));
+    pumped(&mut app, |a| a.store.clients[0].owes(&Then::Review { unit: "session:s7".into() }));
     let (id, _) = call_of(&mut wire, |c| matches!(c, Call::Read { what, .. } if what == "review"));
     read["review"]["skip"] = json!([]);
     wire.answer(id, read);
-    pumped(&mut app, |a| !a.clients[0].owes(&Then::Review { unit: "session:s7".into() }));
+    pumped(&mut app, |a| !a.store.clients[0].owes(&Then::Review { unit: "session:s7".into() }));
     let shown = dialog(&app);
     assert!(shown.find_layer("eval skip").is_none(), "nothing left to skip");
     assert!(shown.find_layer("skip refused").is_none());
@@ -117,7 +117,7 @@ fn an_evals_details_say_what_it_did_not_read_by_kind_and_folder() {
         folder: folder.into(),
         files,
     };
-    let e = app.clients[0].work.record.evals.iter_mut().find(|e| e.id == "evl_3").unwrap();
+    let e = app.store.clients[0].work.record.evals.iter_mut().find(|e| e.id == "evl_3").unwrap();
     e.not_read = vec![
         group("generated", EVIDENCE, 13_708),
         group("binary", "marketing/weft/assets/final/", 15),
@@ -154,7 +154,7 @@ fn an_evals_details_say_what_it_did_not_read_by_kind_and_folder() {
     assert!(cut(path), "a long path ends in an ellipsis");
 
     // One file.
-    let e = app.clients[0].work.record.evals.iter_mut().find(|e| e.id == "evl_3").unwrap();
+    let e = app.store.clients[0].work.record.evals.iter_mut().find(|e| e.id == "evl_3").unwrap();
     e.not_read = vec![group("lock", "Cargo.lock", 1)];
     let sheet = app.render().find_layer("sheet EvalView").unwrap().clone();
     let head = sheet.find_layer("not read head").unwrap().all_text();
@@ -163,7 +163,7 @@ fn an_evals_details_say_what_it_did_not_read_by_kind_and_folder() {
         format!("{} · {}", words::word("not_read.title"), words::word("not_read.counted_one"))
     );
     // Every file read: nothing said.
-    let e = app.clients[0].work.record.evals.iter_mut().find(|e| e.id == "evl_3").unwrap();
+    let e = app.store.clients[0].work.record.evals.iter_mut().find(|e| e.id == "evl_3").unwrap();
     e.not_read.clear();
     assert!(app.render().find_layer("not read").is_none());
 }

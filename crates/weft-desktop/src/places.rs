@@ -5,13 +5,103 @@
 use std::mem::discriminant;
 use std::path::{Path, PathBuf};
 
-use crate::app::ActiveSheet;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Place {
     Page(ActiveSheet),
     /// An agent's pane, opened from the page under it.
     Agent(PathBuf, u32),
+}
+
+/// Right-pane sheet overlay or modal view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActiveSheet {
+    /// Start an agent in a project, and the agent app picked.
+    Start {
+        project: PathBuf,
+        harness: Option<String>,
+    },
+    /// Settings, on one of its sections.
+    Settings {
+        tab: crate::action::SettingsTab,
+    },
+    /// A unit of work's Details, by its root Ask.
+    Unit {
+        project: PathBuf,
+        unit: String,
+    },
+    /// An Ask's own Details.
+    WorkDetail {
+        project: PathBuf,
+        unit: String,
+    },
+    /// An Eval of `unit` opening: its page until it has an id.
+    EvalOpening {
+        project: PathBuf,
+        unit: String,
+        title: String,
+    },
+    /// The Eval view: the item picked, then `lines` or `reads` when one of
+    /// them is open.
+    EvalView {
+        project: PathBuf,
+        eval: String,
+        at: Vec<String>,
+    },
+    SealDetail {
+        project: PathBuf,
+        seal: String,
+    },
+    SessionDetail {
+        project: PathBuf,
+        session: String,
+    },
+    Updates,
+    Remote,
+    /// A team's screen: what needs the person, the team, its work.
+    Team {
+        project: PathBuf,
+        weave: String,
+    },
+    /// One piece of a team's work.
+    TeamWork {
+        project: PathBuf,
+        weave: String,
+        item: String,
+    },
+    /// A team's Settings.
+    TeamSettings {
+        project: PathBuf,
+        weave: String,
+    },
+    /// A team's coach: its pane, what went wrong, its changes.
+    Coach {
+        project: PathBuf,
+        weave: String,
+    },
+    /// One kind of what went wrong, by its kind.
+    CoachWrong {
+        project: PathBuf,
+        weave: String,
+        kind: String,
+    },
+    /// One of the coach's changes, by its card or its commit.
+    CoachChange {
+        project: PathBuf,
+        weave: String,
+        id: String,
+    },
+    /// One of a team's agents.
+    TeamAgent {
+        project: PathBuf,
+        weave: String,
+        agent: String,
+    },
+    /// The agent that makes a new team, or changes the team `change`
+    /// names, picked.
+    MakeTeam {
+        project: PathBuf,
+        change: Option<String>,
+    },
 }
 
 /// Where the person was when they asked for something: the place on top and

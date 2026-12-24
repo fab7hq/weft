@@ -39,7 +39,7 @@ pub(super) fn with(changes: Value) -> Value {
 pub(super) fn talking(state: Value) -> (tempfile::TempDir, WeftDesktopApp, Wire) {
     let (tmp, mut app, mut wire) = wired_app();
     wire.event(Event::Session { state });
-    pumped(&mut app, |a| a.clients[0].agent(7).is_some());
+    pumped(&mut app, |a| a.store.clients[0].agent(7).is_some());
     app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 7 });
     app.settle();
     wire.calls();
@@ -54,13 +54,13 @@ pub(super) fn offered(app: &mut WeftDesktopApp) {
         model("haiku", "Haiku 5.5", ["low", "medium"]),
     ];
     let claude = json!({"model": "haiku", "effort": null, "models": models});
-    app.clients[0].config = Some(json!({"models": {"claude": claude}}));
+    app.store.clients[0].config = Some(json!({"models": {"claude": claude}}));
 }
 
 pub(super) fn told(app: &mut WeftDesktopApp, wire: &mut Wire, state: Value) {
     let now: weft_core::session::Session = serde_json::from_value(state.clone()).unwrap();
     wire.event(Event::Session { state });
-    pumped(app, |a| a.clients[0].agent(7) == Some(&now));
+    pumped(app, |a| a.store.clients[0].agent(7) == Some(&now));
 }
 
 pub(super) fn does(app: &mut WeftDesktopApp, act: SessionAct) {
@@ -107,7 +107,7 @@ fn an_agent_at_rest_has_its_conversation_its_eval_line_and_its_field() {
     let said = field.children[0].children[1].children[0].placeholder.as_deref();
     assert_eq!(said, Some("Message weft · claude…"));
     assert!(field.all_text().contains("Opus 5.5 high"));
-    assert_eq!(app.focus, Focus::Message, "the keyboard starts in its field");
+    assert_eq!(app.typing.focus, Focus::Message, "the keyboard starts in its field");
 
     app.message_field().set_text("fix the login");
     app.dispatch(PaneAct::SendMessage);
@@ -169,7 +169,7 @@ fn a_command_is_asked_in_the_conversation_and_answered_once() {
     let ask = json!([{"id": 4, "child": null, "tool": "Bash", "input": {},
                       "command": "cargo publish --dry-run", "for_session": true}]);
     let (_tmp, mut app, mut wire) = talking(with(json!({"turn": true, "asks": ask})));
-    assert_eq!(app.focus, Focus::Message, "a request never takes the keyboard");
+    assert_eq!(app.typing.focus, Focus::Message, "a request never takes the keyboard");
     let tree = app.render();
     let shown = text(&tree, "request");
     for said in [
@@ -184,7 +184,7 @@ fn a_command_is_asked_in_the_conversation_and_answered_once() {
     let waits = Some(weft_core::turns::Turn::Waiting);
     let mut row = Row::of("claude", "s7", State::Running, waits, 41_460_000);
     row.pane = Some(7);
-    app.clients[0].sessions.push(row);
+    app.store.clients[0].sessions.push(row);
     assert!(text(&app.render(), "request").contains("11:31"), "and since when it waits");
     assert!(off(&tree, "btn Proceed"), "nothing is chosen");
     assert!(tree.find_layer("Send").is_some(), "it waits: there is no turn to stop");
@@ -199,7 +199,7 @@ fn a_command_is_asked_in_the_conversation_and_answered_once() {
     let tree = app.render();
     assert!(tree.find_layer("request").is_none());
     told(&mut app, &mut wire, at_rest());
-    app.conversations.insert((weft(), 7), vec![]);
+    app.store.conversations.insert((weft(), 7), vec![]);
     let kept = text(&app.render(), "answered");
     assert!(kept.starts_with("You allowed cargo publish --dry-run once, "), "{kept}");
 }
@@ -209,14 +209,14 @@ fn words_in_place_of_a_yes_deny_and_go_to_the_agent() {
     let ask = json!([{"id": 4, "child": null, "tool": "Bash", "input": {},
                       "command": "rm it", "for_session": true}]);
     let (_tmp, mut app, mut wire) = talking(with(json!({"turn": true, "asks": ask})));
-    app.focus = Focus::Request(0);
+    app.typing.focus = Focus::Request(0);
     app.request_field(0).unwrap().set_text("move it instead");
     app.typed();
     does(&mut app, SessionAct::Proceed);
     let no = SessionVerb::Answer { ask: 4, allow: false, for_session: false, picked: vec![] };
     let words = SessionVerb::Prompt { text: "move it instead".into() };
     assert_eq!(asked(&mut wire), vec![no, words]);
-    assert_eq!(app.focus, Focus::Message, "the keyboard goes back to the message field");
+    assert_eq!(app.typing.focus, Focus::Message, "the keyboard goes back to the message field");
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn a_request_put_away_still_waits_and_is_back_with_its_agent() {
     does(&mut app, SessionAct::Close);
     assert!(app.render().find_layer("request").is_none());
     assert_eq!(asked(&mut wire), vec![], "Close answers nothing");
-    assert_eq!(app.clients[0].view(7).unwrap().turn, Some(weft_core::turns::Turn::Waiting));
+    assert_eq!(app.store.clients[0].view(7).unwrap().turn, Some(weft_core::turns::Turn::Waiting));
     app.dispatch(PaneAct::SelectTab { group: 0, tab: 0 });
     let tree = app.render();
     assert!(!off(&tree, "btn Proceed"), "as it was chosen");
@@ -273,7 +273,11 @@ fn what_the_app_asks_for_itself_opens_its_terminal() {
         assert_eq!(folder.as_deref(), (!field).then_some("/work/weft"), "{title}");
         assert_eq!(tree.find_layer("composer").is_some(), field, "{title}");
         assert!(tree.find_layer("eval line").is_none(), "{title}");
-        assert_eq!(app.focus == Focus::Message, field, "nothing is typed where nothing shows");
+        assert_eq!(
+            app.typing.focus == Focus::Message,
+            field,
+            "nothing is typed where nothing shows"
+        );
         does(&mut app, SessionAct::Proceed);
         assert!(matches!(asked(&mut wire)[..], [SessionVerb::Terminal { .. }]), "{title}");
     }
@@ -284,7 +288,7 @@ fn the_terminal_says_which_session_it_is() {
     let (_tmp, mut app, _wire) = talking(with(json!({"runs": "terminal"})));
     let mut row = Row::of("claude", "s7", State::Running, None, 41_460_000);
     (row.pane, row.title) = (Some(7), Some("fix login".into()));
-    app.clients[0].sessions.push(row);
+    app.store.clients[0].sessions.push(row);
     assert_eq!(text(&app.render(), "terminal head"), "claude fix login");
 }
 
@@ -292,7 +296,7 @@ fn the_terminal_says_which_session_it_is() {
 fn an_agent_making_a_team_has_no_eval_line() {
     let (_tmp, mut app, _wire) = talking(with(json!({})));
     assert!(app.render().find_layer("eval line").is_some());
-    app.clients[0].weaves.push(crate::team::TeamView::read(&json!({
+    app.store.clients[0].weaves.push(crate::team::TeamView::read(&json!({
         "weave": "research", "draft": true, "agents": [],
         "making": {"pane": 7, "kind": "new", "files": {}}})));
     let tree = app.render();
@@ -307,12 +311,12 @@ fn the_terminal_stands_in_place_of_the_line_and_the_field() {
     assert!(tree.find_layer("terminal").is_some() && tree.find_layer("composer").is_none());
     assert!(tree.find_layer("eval line").is_none());
     assert!(tree.find_layer("pane conversation").is_some(), "the conversation stays");
-    assert_eq!(app.focus, Focus::Terminal, "it has every key");
+    assert_eq!(app.typing.focus, Focus::Terminal, "it has every key");
     app.message_field().set_text("a draft");
     does(&mut app, SessionAct::Terminal);
     assert_eq!(asked(&mut wire), vec![SessionVerb::Back]);
     told(&mut app, &mut wire, at_rest());
-    assert_eq!(app.focus, Focus::Message);
+    assert_eq!(app.typing.focus, Focus::Message);
     assert!(app.render().find_layer("composer").unwrap().all_text().contains("a draft"));
 }
 
@@ -342,7 +346,7 @@ pub(crate) fn long_words(app: &mut WeftDesktopApp, wire: &mut Wire, asks: bool) 
         mentions: vec![],
     };
     let items = vec![said("1:0", Kind::Person, None), said("2:0", Kind::Agent, None)];
-    app.conversations.insert((weft(), 7), items);
+    app.store.conversations.insert((weft(), 7), items);
     app.message_field().set_text(&word);
     if !asks {
         does(app, SessionAct::Menu(FootMenu::Inbox));
@@ -354,7 +358,7 @@ fn one_terminal_is_shown_and_moving_to_another_pane_leaves_it_as_it_is() {
     let (_tmp, mut app, mut wire) = talking(with(json!({"runs": "terminal"})));
     let other = with(json!({"pane": 8, "harness": "codex", "session": "s8", "runs": "terminal"}));
     wire.event(Event::Session { state: other });
-    pumped(&mut app, |a| a.clients[0].agent(8).is_some());
+    pumped(&mut app, |a| a.store.clients[0].agent(8).is_some());
     app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 8 });
     app.dispatch(PaneAct::SplitRight(0));
     app.settle();
@@ -451,7 +455,7 @@ fn a_staged_send_that_is_declined_is_back_in_its_field() {
         payload: b"ship it".to_vec(),
         go: None,
     });
-    pumped(&mut app, |a| !a.clients[0].waiting.is_empty());
+    pumped(&mut app, |a| !a.store.clients[0].waiting.is_empty());
     app.message_field().set_text("typed since");
     wire.calls();
     app.dispatch(BarAct::Resolve { project: weft(), pending: "pnd_1".into(), answer: Answer::No });
@@ -469,7 +473,7 @@ fn a_message_that_was_refused_is_back_in_its_field() {
     app.dispatch(PaneAct::SendMessage);
     let (id, _) = wire.call();
     wire.refuse(id, "the agent takes nothing now");
-    pumped(&mut app, |a| a.failed.is_some());
+    pumped(&mut app, |a| a.acts.failed.is_some());
     assert_eq!(app.message_field().text(), "hello");
 }
 
@@ -479,7 +483,7 @@ fn a_message_shows_from_the_moment_it_is_sent_and_once() {
     let sending = json!([{"id": "a", "text": "fix it", "at": at, "state": "handed"}]);
     let (_tmp, mut app, mut wire) = talking(with(json!({"sending": sending})));
     let key = (weft(), 7);
-    app.conversations.insert(key.clone(), vec![]);
+    app.store.conversations.insert(key.clone(), vec![]);
     let mine = |app: &WeftDesktopApp| app.render().all_text().matches("fix it").count();
     assert!(text(&app.render(), "msg you").contains("sending"));
     told(&mut app, &mut wire, with(json!({"turn": true})));
@@ -498,7 +502,7 @@ fn a_message_shows_from_the_moment_it_is_sent_and_once() {
         refs: vec![],
         mentions: vec![],
     };
-    app.conversations.insert(key, vec![said]);
+    app.store.conversations.insert(key, vec![said]);
     app.landed(&weft(), 7);
     assert_eq!(mine(&app), 1, "its record has it");
 }
@@ -523,11 +527,11 @@ fn a_message_its_record_had_before_it_was_taken_shows_once() {
         refs: vec![],
         mentions: vec![],
     };
-    app.conversations.insert((weft(), 7), vec![said]);
+    app.store.conversations.insert((weft(), 7), vec![said]);
     let mine = |app: &WeftDesktopApp| app.render().all_text().matches("fix it").count();
     assert_eq!(mine(&app), 1);
     told(&mut app, &mut wire, with(json!({"turn": false})));
-    assert_eq!(app.clients[0].view(7).unwrap().landed.len(), 1, "taken");
+    assert_eq!(app.store.clients[0].view(7).unwrap().landed.len(), 1, "taken");
     assert_eq!(mine(&app), 1, "and its record has it");
 }
 
@@ -554,9 +558,9 @@ fn a_message_its_conversation_has_is_not_shown_as_sending_too() {
     };
     let key = (weft(), 7);
     let count = |app: &WeftDesktopApp, text| app.render().all_text().matches(text).count();
-    app.conversations.insert(key.clone(), vec![said("before", at - 60_000)]);
+    app.store.conversations.insert(key.clone(), vec![said("before", at - 60_000)]);
     assert_eq!((count(&app, "fix it"), count(&app, "sending")), (1, 2));
-    app.conversations.get_mut(&key).unwrap().push(said("fix it", at + 500));
+    app.store.conversations.get_mut(&key).unwrap().push(said("fix it", at + 500));
     assert_eq!((count(&app, "fix it"), count(&app, "sending")), (1, 1));
     assert_eq!(count(&app, "then that"), 1, "not handed over, so it is not in there");
 }
@@ -589,7 +593,7 @@ fn while_the_machine_is_not_heard_from_the_draft_stays_and_nothing_goes() {
     let (_tmp, mut app, wire) = talking(with(json!({"eval": {"is": "check", "files": 2}})));
     app.message_field().set_text("a draft");
     wire.hang_up();
-    pumped(&mut app, |a| !a.clients[0].is_connected());
+    pumped(&mut app, |a| !a.store.clients[0].is_connected());
     let tree = app.render();
     assert_eq!(text(&tree, "eval line state"), "not known yet");
     assert!(off(&tree, "Eval") && off(&tree, "Send") && off(&tree, "terminal button"));
@@ -622,7 +626,7 @@ pub(super) fn eval_asked(app: &mut WeftDesktopApp, wire: &mut Wire, read: Result
         Ok(v) => wire.answer(id, v),
         Err(why) => wire.refuse(id, why),
     }
-    pumped(app, |a| matches!(&a.bottom_bar, BottomBarState::EvalAsk(ask) if ask.reads.is_some()));
+    pumped(app, |a| matches!(&a.dialogs.bar, BottomBarState::EvalAsk(ask) if ask.reads.is_some()));
 }
 
 #[test]
@@ -687,7 +691,7 @@ fn the_eval_dialog_says_what_is_read_and_proceed_sends_what_it_showed() {
     assert!(page.find_layer("eval line state").is_some());
     app.dispatch(BarAct::EvalProceed);
     assert!(eval_calls(&mut wire).is_empty(), "no dialog, nothing sent again");
-    let opening = app.clients[0].owed_calls().find_map(|(id, then, _)| {
+    let opening = app.store.clients[0].owed_calls().find_map(|(id, then, _)| {
         matches!(then, Then::Working(w) if w.doing == Doing::Opening).then_some(id)
     });
     wire.answer(opening.expect("opening"), json!({"eval": "evl_1"}));
@@ -725,7 +729,7 @@ fn an_eval_that_cannot_be_read_or_has_nothing_to_read_does_not_start() {
 pub(super) fn eval_page(sealed: Option<&str>) -> (tempfile::TempDir, WeftDesktopApp, Wire) {
     let found = json!({"is": "found", "eval": "evl_3", "found": "5 to look at"});
     let (tmp, mut app, mut wire) = talking(with(json!({"eval": found})));
-    let record = &mut app.clients[0].work.record;
+    let record = &mut app.store.clients[0].work.record;
     let e = record.evals.iter_mut().find(|e| e.id == "evl_3").unwrap();
     e.of = Some(serde_json::from_value(json!({"unit": "session:s7", "revision": "r"})).unwrap());
     if let Some(d) = sealed {
@@ -756,12 +760,12 @@ fn an_evals_page_keeps_the_agents_foot_and_quotes_into_its_field() {
     app.dispatch(quote);
     let field = app.message_field().text().to_string();
     assert!(field.starts_with("Look at this\n\n> "), "{field}");
-    assert_eq!(app.focus, Focus::Message);
+    assert_eq!(app.typing.focus, Focus::Message);
     assert!(asked(&mut wire).is_empty(), "quoted, not sent");
 
     let seal = app.render().find_layer("btn Seal").unwrap().action.clone().unwrap();
     app.dispatch(seal);
-    assert!(matches!(app.bottom_bar, BottomBarState::SealDisposition { .. }));
+    assert!(matches!(app.dialogs.bar, BottomBarState::SealDisposition { .. }));
 }
 
 #[test]
@@ -788,7 +792,7 @@ fn two_tabs(state: Value) -> (tempfile::TempDir, WeftDesktopApp, Wire) {
     let codex = json!({"pane": 8, "harness": "codex", "folder": "/work/weft", "runs": "headless",
                        "turn": true});
     wire.event(Event::Session { state: codex });
-    pumped(&mut app, |a| a.clients[0].agent(8).is_some());
+    pumped(&mut app, |a| a.store.clients[0].agent(8).is_some());
     app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 8 });
     app.dispatch(PaneAct::SelectTab { group: 0, tab: 0 });
     wire.calls();
@@ -798,7 +802,7 @@ fn two_tabs(state: Value) -> (tempfile::TempDir, WeftDesktopApp, Wire) {
 #[test]
 fn a_tabs_menu_starts_its_apps_review_and_its_end_once_the_person_says_so() {
     let (_tmp, mut app, mut wire) = two_tabs(at_rest());
-    let claude = app.clients[0].harnesses.0.iter_mut().find(|h| h.name == "claude").unwrap();
+    let claude = app.store.clients[0].harnesses.0.iter_mut().find(|h| h.name == "claude").unwrap();
     claude.headless = weft_core::headless::Headless::of(
         &json!({"speaks": "stream-json", "command": [], "review": "/review"}),
     )
@@ -825,7 +829,7 @@ fn a_tabs_menu_starts_its_apps_review_and_its_end_once_the_person_says_so() {
 
     app.dispatch(act(&shown, "tab menu Review"));
     assert_eq!(app.message_field().text(), "/review ", "nothing is sent until the person does");
-    assert_eq!(app.focus, Focus::Message);
+    assert_eq!(app.typing.focus, Focus::Message);
     app.message_field().set_text("half a thought");
     app.dispatch(act(&shown, "tab menu Review"));
     assert_eq!(app.message_field().text(), "half a thought", "a draft is the person's");
@@ -861,7 +865,7 @@ fn quitting_names_what_goes_on_and_close_quits_nothing() {
     let bar = app.render().find_layer("Quit Weft bar").unwrap().clone();
     assert!(bar.all_text().starts_with("Quit Weft? codex is still running"), "{}", bar.all_text());
     app.dispatch(bar.find_layer("btn Close").unwrap().action.clone().unwrap());
-    assert!(!app.quit_requested && app.bottom_bar == BottomBarState::None);
+    assert!(!app.quit_requested && app.dialogs.bar == BottomBarState::None);
 
     told(&mut app, &mut wire, with(json!({"turn": true})));
     app.dispatch(crate::action::WindowAct::RequestQuit);
@@ -875,7 +879,7 @@ fn while_the_machine_is_not_heard_from_nothing_is_said_to_stand_as_it_did() {
     app.message_field().set_text("now show it on the account page");
     assert!(app.render().find_layer("last heard").is_none());
     wire.hang_up();
-    pumped(&mut app, |a| !a.clients[0].is_connected());
+    pumped(&mut app, |a| !a.store.clients[0].is_connected());
 
     let tree = app.render();
     let said = text(&tree, "last heard");
@@ -932,7 +936,7 @@ fn an_agent_signed_out_is_signed_in_with_its_app_s_login_under_settings() {
     let (newer, _) = login_asked(&mut wire).unwrap();
     wire.answer(id, json!({}));
     wire.event(Event::Turbo { on: true });
-    pumped(&mut app, |a| a.clients[0].turbo);
+    pumped(&mut app, |a| a.store.clients[0].turbo);
     assert!(app.signing_in().is_some());
 
     // It is over: the terminal goes, what is typed then goes to no agent

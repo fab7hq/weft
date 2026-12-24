@@ -41,7 +41,7 @@ fn opened() -> (tempfile::TempDir, WeftDesktopApp, Wire) {
         old,
     ];
     wire.answer(id, json!({"evals": evals}));
-    pumped(&mut app, |a| !a.clients[0].read.is_empty());
+    pumped(&mut app, |a| !a.store.clients[0].read.is_empty());
     (tmp, app, wire)
 }
 
@@ -76,7 +76,7 @@ fn history_lists_the_ended_sessions_and_the_evals() {
     assert!(!shown.contains("fix login"), "an agent that runs is in the tree: {shown}");
 
     let found = |app: &mut WeftDesktopApp, q: &str| {
-        app.search.set_text(q);
+        app.typing.search.set_text(q);
         side(app).all_text()
     };
     let by = found(&mut app, "broke");
@@ -90,7 +90,7 @@ fn history_lists_the_ended_sessions_and_the_evals() {
     let (id, _) = reads(&mut wire, "sessions");
     assert!(!side(&app).all_text().contains("Nothing here"), "it searches still: {none}");
     wire.answer(id, json!({"rows": [], "total": 0, "next": null}));
-    pumped(&mut app, |a| a.clients[0].earlier_found.as_ref().is_some_and(|f| !f.asking()));
+    pumped(&mut app, |a| a.store.clients[0].earlier_found.as_ref().is_some_and(|f| !f.asking()));
     assert!(side(&app).all_text().contains("Nothing here matches zebra."));
 }
 
@@ -136,14 +136,14 @@ fn an_ended_session_is_read_as_it_was_and_resumed() {
         json!({"conversation": {"readable": true, "items": [said],
                            "before": "4-2", "after": "9-9"}}),
     );
-    pumped(&mut app, |a| !a.conversations.is_empty());
+    pumped(&mut app, |a| !a.store.conversations.is_empty());
     let shown = sheet(&app);
     for said in ["readme fix", "ended", "claude · ", "Fix the readme"] {
         assert!(shown.all_text().contains(said), "{said} in {}", shown.all_text());
     }
-    assert_ne!(app.focus, Focus::Message, "there is nothing to write in");
+    assert_ne!(app.typing.focus, Focus::Message, "there is nothing to write in");
     // It stays while the machine goes on: no pane holds it, and none is needed.
-    app.clients[0].opened = true;
+    app.store.clients[0].opened = true;
     app.drop_gone_tabs();
     assert!(sheet(&app).all_text().contains("Fix the readme"));
 
@@ -168,7 +168,13 @@ fn an_ended_session_is_read_as_it_was_and_resumed() {
 #[test]
 fn a_session_that_runs_elsewhere_is_read_and_not_resumed() {
     let (_tmp, mut app, _wire) = opened();
-    app.clients[0].sessions.push(Row::of("grok", "away", State::Running, Some(Turn::Working), 9));
+    app.store.clients[0].sessions.push(Row::of(
+        "grok",
+        "away",
+        State::Running,
+        Some(Turn::Working),
+        9,
+    ));
     app.dispatch(TreeAct::SelectAgent { project: weft(), session: "away".into(), pane: None });
     let shown = app.render().find_layer("sheet SessionDetail").unwrap().clone();
     assert!(shown.find_layer("btn Resume").is_none());
@@ -196,10 +202,10 @@ pub(super) fn earlier_page(total: usize, from: usize, q: &str) -> Value {
 fn earlier_sessions_are_read_a_page_at_a_time() {
     let (_tmp, mut app, mut wire) = opened();
     wire.event(Event::Agents { changed: vec![], gone: vec![], earlier: 120, zone: 0 });
-    pumped(&mut app, |a| a.clients[0].earlier == 120);
+    pumped(&mut app, |a| a.store.clients[0].earlier == 120);
     let (id, _) = reads(&mut wire, "sessions");
     wire.answer(id, earlier_page(120, 0, ""));
-    pumped(&mut app, |a| a.clients[0].earlier_rows.rows.len() == 50);
+    pumped(&mut app, |a| a.store.clients[0].earlier_rows.rows.len() == 50);
     let more =
         |app: &WeftDesktopApp| side(app).find_layer("row earlier more").map(|m| m.all_text());
     assert_eq!(more(&app).as_deref(), Some("Show 50 more 50 of 120"));
@@ -211,11 +217,11 @@ fn earlier_sessions_are_read_a_page_at_a_time() {
         let after = format!("codex/old-{}", from - 1);
         assert!(matches!(&call, Call::Read { after: Some(a), .. } if *a == after), "{call:?}");
         wire.answer(id, earlier_page(120, from, ""));
-        pumped(&mut app, |a| a.clients[0].earlier_rows.rows.len() == (from + 50).min(120));
+        pumped(&mut app, |a| a.store.clients[0].earlier_rows.rows.len() == (from + 50).min(120));
         assert_eq!(more(&app).as_deref(), left);
     }
 
-    app.search.set_text("pane resize");
+    app.typing.search.set_text("pane resize");
     app.pump();
     let (id, call) = reads(&mut wire, "sessions");
     let of = matches!(&call, Call::Read { after: None, q: Some(q), .. } if q == "pane resize");
@@ -224,28 +230,30 @@ fn earlier_sessions_are_read_a_page_at_a_time() {
     let again = |(_, c): &(u64, Call)| matches!(c, Call::Read { what, .. } if what == "sessions");
     assert!(!wire.calls().iter().any(again), "asked once for the same words");
     wire.answer(id, earlier_page(70, 0, "pane resize"));
-    pumped(&mut app, |a| a.clients[0].earlier_found.as_ref().is_some_and(|f| f.rows.len() == 50));
+    pumped(&mut app, |a| {
+        a.store.clients[0].earlier_found.as_ref().is_some_and(|f| f.rows.len() == 50)
+    });
     assert!(side(&app).find_layer("row past pane resize 0").is_some());
     assert_eq!(more(&app).as_deref(), Some("Show 20 more 50 of 70"));
 
     // Back at the tree nothing is searched among them.
     app.dispatch(TreeAct::LeaveHistory);
-    app.search.set_text("pane");
+    app.typing.search.set_text("pane");
     app.pump();
-    assert!(app.clients[0].earlier_found.is_none());
+    assert!(app.store.clients[0].earlier_found.is_none());
     assert!(!wire.calls().iter().any(again));
 }
 
 #[test]
 fn a_read_that_failed_says_why_with_try_again() {
     let (_tmp, mut app, _wire) = opened();
-    app.clients[0].earlier_rows.failed = Some("the index is busy".into());
+    app.store.clients[0].earlier_rows.failed = Some("the index is busy".into());
     let failed = side(&app).find_layer("failed").expect("why").all_text();
     assert!(failed.contains("the index is busy"), "{failed}");
     assert!(side(&app).find_action(&TreeAct::EarlierAgain(weft()).into()).is_some());
 
-    app.clients[0].read.clear();
-    app.clients[0].refused.insert(Then::Past, "no record".into());
+    app.store.clients[0].read.clear();
+    app.store.clients[0].refused.insert(Then::Past, "no record".into());
     let again = SheetAct::TryAgain { project: weft(), then: Then::Past };
     assert!(side(&app).find_action(&again.into()).is_some());
 }
