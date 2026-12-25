@@ -344,8 +344,8 @@ fn declined(message: &Value) -> Heard {
 fn told_of(item: &Value, starts: bool, child: Option<String>) -> Option<Event> {
     let id = text(&item["id"]);
     match item["type"].as_str()? {
-        "userMessage" if !starts => Some(Event::Arrived(text(&item["clientId"])))
-            .filter(|_| child.is_none() && item["clientId"].is_string()),
+        "userMessage" if !starts => (child.is_none() && item["clientId"].is_string())
+            .then(|| Event::Arrived(text(&item["clientId"]))),
         "reasoning" if starts => Some(Event::Thinking { child }),
         "userMessage" | "agentMessage" | "reasoning" => None,
         name if starts => {

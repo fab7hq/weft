@@ -1014,7 +1014,7 @@ impl Session {
             _ => None,
         };
         let harness = a.harness.clone();
-        self.models_heard(&harness, listed, Some(on).filter(|_| new));
+        self.models_heard(&harness, listed, new.then_some(on));
     }
 
     pub(super) fn agent_did(&mut self, at: usize, pane: u32, run: u64, did: Did) {
