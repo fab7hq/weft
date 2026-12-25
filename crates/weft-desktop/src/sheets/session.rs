@@ -5,7 +5,7 @@ use std::path::Path;
 use weft_core::sessions::{State, day_time, short};
 use weft_core::words::{fill, word};
 
-use super::SheetProps;
+use super::{SheetProps, with_file};
 use crate::action::SheetAct;
 use crate::gpui::{Element, div, palette};
 use crate::tree_view::{clock, now_millis};
@@ -34,12 +34,13 @@ pub(super) fn render(props: &SheetProps, project: &Path, session: &str) -> Eleme
             let stands = (word("state.ended").to_string(), palette::DIM);
             let team = client.and_then(|c| crate::team::team_of_session(&c.weaves, session));
             let team = crate::team::title_of(&team.unwrap_or_default());
-            return sheet(
+            let page = sheet(
                 "sheet SessionDetail",
                 page_head(short(id).to_string(), stands, harness.to_string()),
                 talk,
                 why_foot(fill("session.team_step", &[("team", &team)]), palette::DIM),
             );
+            return with_file(props, project, page);
         }
         return sheet(
             "sheet SessionDetail",
@@ -72,5 +73,6 @@ pub(super) fn render(props: &SheetProps, project: &Path, session: &str) -> Eleme
         Ok(resume) => crate::session_view::resume_foot(resume),
         Err(why) => why_foot(why, palette::AMBER),
     };
-    sheet("sheet SessionDetail", head, props.talk.clone().unwrap_or_else(div), foot)
+    let page = sheet("sheet SessionDetail", head, props.talk.clone().unwrap_or_else(div), foot);
+    with_file(props, project, page)
 }

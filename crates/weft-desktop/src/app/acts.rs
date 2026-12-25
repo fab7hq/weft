@@ -392,8 +392,19 @@ impl WeftDesktopApp {
     }
 
     /// An agent opened from a page has its way back while it, or another of
-    /// its team, is in front. One that closed goes back to its page by itself.
+    /// its team, is in front. One that closed goes back to its page by itself;
+    /// the last agent of a team, opened from no page, to its team.
     pub(super) fn settle_places(&mut self) {
+        let front = self.front();
+        let team = front.as_ref().and_then(|f| self.team_of_pane(f));
+        let was = std::mem::replace(&mut self.front_team, team);
+        if front.is_none() && self.places.top().is_none() {
+            let page = was.map(|(project, weave)| ActiveSheet::Team { project, weave });
+            if let Some(page) = page.filter(|p| self.there(&Place::Page(p.clone()))) {
+                self.places.open(page);
+            }
+            return;
+        }
         if let Some(top @ Place::Agent(..)) = self.places.top()
             && !self.there(top)
         {
@@ -401,11 +412,8 @@ impl WeftDesktopApp {
             return self.refresh_eval_view();
         }
         let Some(Place::Agent(project, pane)) = self.places.top() else { return };
-        let (was, front) = ((project.clone(), *pane), self.front());
-        let team = |(project, pane): &(PathBuf, u32)| {
-            let views = &self.client(project)?.weaves;
-            Some((project.clone(), crate::team::pane_of(views, *pane)?.0))
-        };
+        let was = (project.clone(), *pane);
+        let team = |pane: &(PathBuf, u32)| self.team_of_pane(pane);
         match front {
             Some(f) if f == was => {}
             Some(f) if team(&f).is_some_and(|t| team(&was) == Some(t)) => {
@@ -1061,7 +1069,11 @@ impl WeftDesktopApp {
                 self.typing.focus = self.rest();
             }
             PaneAct::DropTab { group, tab, target } => self.drag_pane_tab(group, tab, target),
-            PaneAct::CloseTab { group, tab } => self.close_tab(group, tab),
+            PaneAct::CloseTab { group, tab } => {
+                let was = self.front();
+                self.close_tab(group, tab);
+                self.leave_closed(was);
+            }
             PaneAct::AskEnd { project, pane } => {
                 self.dialogs.bar = BottomBarState::EndAgent { project, pane };
             }
@@ -1134,18 +1146,42 @@ impl WeftDesktopApp {
 
     fn close_tab(&mut self, group: usize, tab: usize) {
         let panes = &mut self.state.panes;
-        let Some(g) = panes.groups.get_mut(group).filter(|g| tab < g.tabs.len()) else { return };
-        panes.hidden.push(g.tabs.remove(tab));
-        if g.active_tab >= g.tabs.len() {
-            g.active_tab = g.tabs.len().saturating_sub(1);
-        }
-        if g.tabs.is_empty() {
-            panes.groups.remove(group);
-            if panes.focused_group >= panes.groups.len() {
-                panes.focused_group = panes.groups.len().saturating_sub(1);
-            }
-        }
+        let closed = panes.groups.get(group).and_then(|g| g.tabs.get(tab)).cloned();
+        let Some(closed) = closed else { return };
+        crate::panes_view::keep_tabs(panes, |t| *t != closed);
+        panes.hidden.push(closed);
         let _ = self.save_state();
+    }
+
+    /// The person closed the tab in front, `was`. A team's gives its place to
+    /// another of its team; the last one leads to the page it was opened from,
+    /// else to its team. The last tab of all leads to its page.
+    fn leave_closed(&mut self, was: Option<(PathBuf, u32)>) {
+        let front = self.front();
+        let Some(was) = was.filter(|w| Some(w) != front.as_ref()) else { return };
+        let team = self.team_of_pane(&was);
+        if front.as_ref().is_some_and(|f| team.is_none() || self.team_of_pane(f) == team) {
+            return;
+        }
+        let mut tabs = self.state.panes.groups.iter().flat_map(|g| &g.tabs);
+        let mate = |t: &&SavedPaneTab| {
+            team.is_some() && self.team_of_pane(&(t.project.clone(), t.pane)) == team
+        };
+        if let Some(t) = tabs.rfind(mate).cloned() {
+            return self.bring_to_front(t.project, t.pane);
+        }
+        if matches!(self.places.top(), Some(Place::Agent(..))) {
+            self.go_back();
+            self.refresh_eval_view();
+        } else if let Some((project, weave)) = team.filter(|_| self.places.top().is_none()) {
+            self.places.open(ActiveSheet::Team { project, weave });
+        }
+    }
+
+    /// The team whose agent a pane is.
+    fn team_of_pane(&self, (project, pane): &(PathBuf, u32)) -> Option<(PathBuf, String)> {
+        let views = &self.client(project)?.weaves;
+        Some((project.clone(), crate::team::pane_of(views, *pane)?.0))
     }
 
     /// Open a folder as a project: listed at once, connected by the window's thread.

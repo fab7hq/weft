@@ -3305,6 +3305,24 @@ fn a_tabs_right_click_menu_closes_it_the_others_or_those_after_it() {
     assert!(app.dialogs.menu.is_none());
 }
 
+/// A tab closed beside the one in front, or in another pane, leaves it in
+/// front.
+#[test]
+fn closing_another_tab_leaves_the_one_in_front() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    app.state.panes.groups.clear();
+    let panes = ["claude", "codex", "grok"].map(|h| start(&mut app, &mut wire, h));
+    app.dispatch(PaneAct::SelectTab { group: 0, tab: 1 });
+    app.dispatch(PaneAct::CloseTab { group: 0, tab: 0 });
+    assert_eq!(app.active_tab().map(|t| t.pane), Some(panes[1]));
+
+    app.dispatch(PaneAct::SplitRight(0));
+    let shown = app.active_tab().unwrap();
+    let at = app.state.panes.groups.iter().position(|g| !g.tabs.contains(&shown)).unwrap();
+    app.dispatch(PaneAct::CloseTab { group: at, tab: 0 });
+    assert_eq!(app.active_tab(), Some(shown));
+}
+
 /// The tree selects the agent in front, however it came to the front: a
 /// notice, a tab, a pane.
 #[test]

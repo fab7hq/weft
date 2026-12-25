@@ -53,6 +53,20 @@ pub fn split_pane_down(
     split_pane(panes, group_idx, false)
 }
 
+/// Only the tabs to keep. Each pane goes on showing the tab it shows, or the
+/// next one when that goes; a pane left empty closes.
+pub(crate) fn keep_tabs(panes: &mut SavedPanesLayout, keep: impl Fn(&SavedPaneTab) -> bool) {
+    for g in &mut panes.groups {
+        let before = g.tabs.iter().take(g.active_tab).filter(|t| keep(t)).count();
+        g.tabs.retain(&keep);
+        g.active_tab = before.min(g.tabs.len().saturating_sub(1));
+    }
+    let before = panes.groups.iter().take(panes.focused_group).filter(|g| !g.tabs.is_empty());
+    let focused = before.count();
+    panes.groups.retain(|g| !g.tabs.is_empty());
+    panes.focused_group = focused.min(panes.groups.len().saturating_sub(1));
+}
+
 fn split_pane(
     panes: &mut SavedPanesLayout,
     group_idx: usize,

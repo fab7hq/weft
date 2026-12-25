@@ -137,6 +137,8 @@ pub struct WeftDesktopApp {
     pub(crate) talks: HashMap<(PathBuf, u32), session::Talk>,
     /// Where the person is: the page shown, and what Back leads to.
     pub places: Places,
+    /// The team whose agent was in front last.
+    front_team: Option<(PathBuf, String)>,
     pub quit_requested: bool,
     /// The state changed since it was last written: the window writes it
     /// off the shared lock.
@@ -170,6 +172,7 @@ impl WeftDesktopApp {
             unfolded_steps: HashSet::new(),
             talks: HashMap::new(),
             places: Places::default(),
+            front_team: None,
             quit_requested: false,
             unsaved: false,
             files: Default::default(),
@@ -326,18 +329,24 @@ impl WeftDesktopApp {
         }
     }
 
-    /// What was said in the ended session shown.
-    fn past_talk(&self) -> Option<crate::gpui::Element> {
+    /// The ended session shown: its project, the number it goes by, and its
+    /// harness.
+    fn past_shown(&self) -> Option<(&PathBuf, u32, String)> {
         let Some(ActiveSheet::SessionDetail { project, session }) = self.places.page() else {
             return None;
         };
-        let c = self.client(project)?;
         // One in no list, a team's step's, is named `harness/id`.
-        let (key, harness) = match c.session(session) {
+        let (key, harness) = match self.client(project)?.session(session) {
             Some(row) => (row.key(), row.harness.clone()),
             None => (session.clone(), session.split_once('/')?.0.to_string()),
         };
-        let pane = self.past_pane(project, &key)?;
+        Some((project, self.past_pane(project, &key)?, harness))
+    }
+
+    /// What was said in it.
+    fn past_talk(&self) -> Option<crate::gpui::Element> {
+        let (project, pane, harness) = self.past_shown()?;
+        let c = self.client(project)?;
         let items = self.store.conversations.get(&(project.clone(), pane));
         let (files, unfolded) = (&self.files, &self.unfolded_steps);
         Some(crate::panes_view::past_talk(c, pane, items, &harness, files, unfolded))
@@ -347,12 +356,13 @@ impl WeftDesktopApp {
     /// be: counted down, so that no pane has it.
     fn past_pane(&self, root: &Path, key: &str) -> Option<u32> {
         let at = self.store.past_read.iter().position(|(r, k)| r == root && k == key)?;
-        Some(u32::MAX - at as u32)
+        Some(crate::files::PAST - at as u32)
     }
 
     /// The session one of those numbers stands for.
     fn past_key(&self, pane: u32) -> Option<String> {
-        self.store.past_read.get((u32::MAX - pane) as usize).map(|(_, key)| key.clone())
+        let at = crate::files::PAST.checked_sub(pane)? as usize;
+        self.store.past_read.get(at).map(|(_, key)| key.clone())
     }
 
     /// Read what was said in an ended session, its newest page.
@@ -822,12 +832,7 @@ impl WeftDesktopApp {
         };
         let panes = &mut self.state.panes;
         let before: usize = panes.groups.iter().map(|g| g.tabs.len()).sum();
-        for g in &mut panes.groups {
-            g.tabs.retain(|t| !gone(t));
-            g.active_tab = g.active_tab.min(g.tabs.len().saturating_sub(1));
-        }
-        panes.groups.retain(|g| !g.tabs.is_empty());
-        panes.focused_group = panes.focused_group.min(panes.groups.len().saturating_sub(1));
+        crate::panes_view::keep_tabs(panes, |t| !gone(t));
         if panes.groups.iter().map(|g| g.tabs.len()).sum::<usize>() != before {
             let _ = self.save_state();
         }
@@ -840,7 +845,8 @@ impl WeftDesktopApp {
     pub(crate) fn drop_gone_panes(&mut self) {
         let (clients, past) = (&self.store.clients, self.store.past_read.len());
         // An ended session read in History has no pane: it stays while its project does.
-        let ended = |pane: u32| ((u32::MAX - pane) as usize) < past;
+        let ended =
+            |pane| crate::files::PAST.checked_sub(pane).is_some_and(|n| (n as usize) < past);
         let here = |(root, pane): &(PathBuf, u32)| {
             let held = |c: &ProjectClient| !c.opened || c.view(*pane).is_some() || ended(*pane);
             clients.iter().any(|c| &c.root == root && held(c))
@@ -1687,6 +1693,7 @@ impl WeftDesktopApp {
                     None => self.past_talk(),
                 },
                 files: &self.files,
+                file_under: self.past_shown().map_or(crate::files::SHEET, |(_, n, _)| n),
                 covered: panes.covered,
             })
         });

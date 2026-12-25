@@ -30,7 +30,7 @@ use weft_core::harness::Harnesses;
 
 use crate::app::{ActiveSheet, BottomBarState};
 use crate::daemon::ProjectClient;
-use crate::gpui::Element;
+use crate::gpui::{Element, div, palette};
 use crate::tree_view::Listed;
 
 pub use making::render_making;
@@ -89,6 +89,8 @@ pub struct SheetProps<'a> {
     pub talk: Option<Element>,
     /// The file open beside a team's page.
     pub files: &'a crate::files::Files,
+    /// The number the page's own file is held under.
+    pub file_under: u32,
     /// Something stands over the sheet: a page beside it is hidden.
     pub covered: bool,
 }
@@ -189,4 +191,40 @@ fn sheet_of(props: &SheetProps) -> Element {
             make_team::render(props, project, change.as_deref())
         }
     }
+}
+
+/// The page with the file opened from it beside it, the divider
+/// between.
+fn with_file(props: &SheetProps, project: &Path, page: Element) -> Element {
+    let Some(file) = props.files.of(project, props.file_under) else { return page };
+    let width = props.files.width;
+    let viewer = crate::gpui::viewer_el(file.id, props.covered)
+        .layer("file page")
+        .self_stretch()
+        .flex_1()
+        .style("min-width", "0");
+    div()
+        .layer("page with file")
+        .self_stretch()
+        .flex_1()
+        .flex_row()
+        .style("min-height", "0")
+        .child(
+            div()
+                .layer("page beside")
+                .self_stretch()
+                .shrink_0()
+                .flex_col()
+                .style("width", format!("{width:.0}px"))
+                .child(page),
+        )
+        .child(
+            crate::gpui::divider_el(width)
+                .layer("divider")
+                .self_stretch()
+                .shrink_0()
+                .w(5)
+                .bg(palette::LINE),
+        )
+        .child(viewer)
 }

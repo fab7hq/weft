@@ -164,6 +164,31 @@ fn an_ended_session_is_read_as_it_was_and_resumed() {
     assert!(shown.find_layer("tree").is_some(), "it runs: it is in the tree");
 }
 
+/// A file an ended session named opens beside it, and in no other's page.
+#[test]
+fn an_ended_sessions_file_opens_beside_it() {
+    let (_tmp, mut app, mut wire) = opened();
+    app.dispatch(TreeAct::SelectAgent { project: weft(), session: "s4".into(), pane: None });
+    let (id, _) = reads(&mut wire, "conversation");
+    let file = json!({"path": "out/report.md", "kind": "markdown", "size": 5, "modified": 1});
+    let said = json!({"id": "0.0", "kind": "agent", "text": "Wrote it.", "at": 1, "refs": [file]});
+    wire.answer(id, json!({"conversation": {"readable": true, "items": [said]}}));
+    pumped(&mut app, |a| !a.store.conversations.is_empty());
+    let chip = app.render().find_layer("file").expect("its chip").action.clone().unwrap();
+    app.dispatch(chip);
+    if !cfg!(target_os = "macos") {
+        assert_eq!(app.files.outside.len(), 1, "in the machine's own app");
+        return;
+    }
+    let shown = app.render();
+    let beside = shown.find_layer("page with file").expect("beside it");
+    assert!(beside.find_layer("sheet SessionDetail").is_some());
+    assert!(beside.find_layer("file page").is_some());
+
+    app.dispatch(TreeAct::SelectAgent { project: weft(), session: "old_0".into(), pane: None });
+    assert!(app.render().find_layer("page with file").is_none(), "it is not that one's");
+}
+
 /// A session that runs somewhere else is one writer's: it has no Resume.
 #[test]
 fn a_session_that_runs_elsewhere_is_read_and_not_resumed() {

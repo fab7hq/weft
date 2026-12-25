@@ -162,6 +162,9 @@ fn form_encoded(value: &str) -> String {
 
 /// The pane number a team's page holds its file under: no agent's.
 pub const SHEET: u32 = u32::MAX;
+/// The first of the numbers ended sessions go by, counted down: no pane has
+/// them.
+pub const PAST: u32 = SHEET - 1;
 
 /// The conversation's width beside a file, until the divider is dragged.
 pub const CONVERSATION_WIDTH: f32 = 420.0;

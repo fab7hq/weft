@@ -7,7 +7,7 @@ use std::path::Path;
 
 use weft_core::words::{fill, word};
 
-use super::SheetProps;
+use super::{SheetProps, with_file};
 use crate::action::{Action, FileAct, Focus, SheetAct, TeamAct, TeamSetting};
 use crate::files::SHEET;
 use crate::gpui::{Element, Run, div, palette, rich, svg_el, textarea_el};
@@ -424,41 +424,6 @@ fn files_box(project: &Path, view: &TeamView) -> Element {
         .flex_col()
         .child(eyebrow(word("team.files_label"), 16))
         .child(boxed("files", rows))
-}
-
-/// The page with the file opened from it beside it, the divider between.
-fn with_file(props: &SheetProps, project: &Path, page: Element) -> Element {
-    let Some(file) = props.files.of(project, SHEET) else { return page };
-    let width = props.files.width;
-    let viewer = crate::gpui::viewer_el(file.id, props.covered)
-        .layer("file page")
-        .self_stretch()
-        .flex_1()
-        .style("min-width", "0");
-    div()
-        .layer("team with file")
-        .self_stretch()
-        .flex_1()
-        .flex_row()
-        .style("min-height", "0")
-        .child(
-            div()
-                .layer("page beside")
-                .self_stretch()
-                .shrink_0()
-                .flex_col()
-                .style("width", format!("{width:.0}px"))
-                .child(page),
-        )
-        .child(
-            crate::gpui::divider_el(width)
-                .layer("divider")
-                .self_stretch()
-                .shrink_0()
-                .w(5)
-                .bg(palette::LINE),
-        )
-        .child(viewer)
 }
 
 /// A work on two lines: its title and its stage; then how it stands over

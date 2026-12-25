@@ -104,7 +104,9 @@ pub enum Call {
         /// added after one; for sessions, the page after one.
         before: Option<String>,
         after: Option<String>,
-        /// What the earlier sessions are searched for, when anything.
+        /// What the earlier sessions are searched for, when anything. For a
+        /// `file` with no pane, the ended session whose conversation named
+        /// it; with neither, it is one of a team's.
         q: Option<String>,
     },
     /// The Updates view: `look` at RingFrame's configuration and

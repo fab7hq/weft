@@ -1923,7 +1923,7 @@ impl Session {
                     return Ok(self.reviewed((client, call_id), at, pane, &unit));
                 }
                 if what == "file" {
-                    return Ok(self.file_located(at, pane, &unit));
+                    return Ok(self.file_located(at, (pane, q.as_deref()), &unit));
                 }
                 if what == "sessions" {
                     return Ok(self.earlier_sessions(at, after.as_deref(), q.as_deref()));

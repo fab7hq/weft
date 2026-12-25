@@ -535,18 +535,22 @@ impl Remote {
             };
             return self.ask(at, call, conn, req, Carries::Sessions);
         }
-        // A file an agent's conversation pointed at: weftd locates only
+        // A file an agent's conversation pointed at, or an ended session's
+        // of a project, or one of the project's teams': weftd locates only
         // those, and the answer carries a private link to it.
         if what == Some("file") {
-            let (at, pane) = self.agent(m)?;
+            let (at, pane) = match m["project"].is_null() {
+                true => self.agent(m).map(|(at, pane)| (at, Some(pane)))?,
+                false => (self.project_named(m)?, None),
+            };
             let path = m["path"].as_str().ok_or(("bad_request", "no path".to_string()))?;
             let call = Call::Read {
                 what: "file".into(),
                 unit: path.into(),
-                pane: Some(pane),
+                pane,
                 before: None,
                 after: None,
-                q: None,
+                q: m["session"].as_str().map(str::to_string),
             };
             return self.ask(at, call, conn, req, Carries::File);
         }

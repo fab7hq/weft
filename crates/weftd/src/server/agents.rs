@@ -23,6 +23,9 @@ pub(super) struct Roster {
     /// Harness processes a receipt named and that have since gone: one
     /// gone with its start time never comes back, so it is not asked again.
     pub gone: std::collections::HashSet<(u32, String)>,
+    /// The files each ended session's conversation pointed at, by its key,
+    /// as it was read: a device may open these.
+    pub past_files: std::collections::HashMap<String, std::collections::HashSet<PathBuf>>,
 }
 
 impl Roster {
@@ -36,6 +39,7 @@ impl Roster {
             told: Default::default(),
             archived: None,
             gone: Default::default(),
+            past_files: Default::default(),
         }
     }
 }
@@ -699,7 +703,10 @@ impl Session {
             return Answer::No("no_session", "there is no such session here".into());
         };
         let of = (harness.as_str(), Some(id.as_str()));
-        self.conversation_of(at, of, (before, after), &mut Default::default())
+        let mut files = self.projects[at].roster.past_files.remove(key).unwrap_or_default();
+        let read = self.conversation_of(at, of, (before, after), &mut files);
+        self.projects[at].roster.past_files.insert(key.to_string(), files);
+        read
     }
 
     fn conversation_of(
@@ -735,13 +742,27 @@ impl Session {
     }
 
     /// Where a file the pane's conversation pointed at (`unit`) is, or one
-    /// of the team the pane makes or changes; with no pane, one of a team's
-    /// files, from its page.
-    pub(super) fn file_located(&mut self, at: usize, pane: Option<u32>, unit: &str) -> Answer {
+    /// of the team the pane makes or changes; with no pane, one an ended
+    /// `session`'s pointed at, or with neither one of a team's files.
+    pub(super) fn file_located(
+        &mut self,
+        at: usize,
+        (pane, session): (Option<u32>, Option<&str>),
+        unit: &str,
+    ) -> Answer {
         let root = self.projects[at].root.clone();
-        let files = match pane {
-            None => self.team_files(at).into_iter().collect(),
-            Some(n) => {
+        let files = match (pane, session) {
+            (None, None) => self.team_files(at).into_iter().collect(),
+            (None, Some(key)) => {
+                // Read here by an earlier daemon: its newest page again.
+                if !self.projects[at].roster.past_files.contains_key(key)
+                    && let no @ Answer::No(..) = self.session_conversation(at, key, None, None)
+                {
+                    return no;
+                }
+                self.projects[at].roster.past_files.get(key).cloned().unwrap_or_default()
+            }
+            (Some(n), _) => {
                 let team = self.making_files(at, n);
                 let Some((.., files)) = self.talks(at, n) else {
                     return Answer::No("no_pane", "there is no such pane here".into());

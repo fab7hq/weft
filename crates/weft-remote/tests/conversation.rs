@@ -301,6 +301,23 @@ fn a_device_reads_the_files_an_agent_named() {
         (refused["type"].as_str(), refused["code"].as_str()),
         (Some("error"), Some("no_file"))
     );
+
+    // Its session read once no agent has it, and a team's own file: by the
+    // project, no agent named.
+    let project = "conversation";
+    let session = "app/conversation";
+    let mut file = |of: Value, req: i64| {
+        let mut m = json!({"type": "read", "what": "file", "project": project, "req": req});
+        m.as_object_mut().unwrap().extend(of.as_object().unwrap().clone());
+        d.send(m);
+        d.answer(req)
+    };
+    let of_session = file(json!({"session": session, "path": "out/report.md"}), 100);
+    assert_eq!(of_session["file"]["path"], "out/report.md", "{of_session}");
+    let secret = file(json!({"session": session, "path": "out/secret.md"}), 101);
+    assert_eq!(secret["code"], "no_file", "{secret}");
+    let of_team = file(json!({"path": "out/report.md"}), 102);
+    assert_eq!(of_team["code"], "no_file", "asked of the teams, and none has it: {of_team}");
 }
 
 /// A GET on the tunnel's port, as the tunnel would pass it: the head and the

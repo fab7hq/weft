@@ -729,6 +729,53 @@ fn each_of_many_opens_its_own_pane() {
     }
 }
 
+/// The last of a team's tabs closed leads to the page it was opened from, or
+/// to its team; before that, to the team's next one.
+#[test]
+fn the_last_of_a_teams_tabs_closed_leads_to_the_team() {
+    let shows = |app: &WeftDesktopApp| matches!(app.places.page(), Some(ActiveSheet::Team { weave, .. }) if weave == "delivery");
+    let close = |app: &mut WeftDesktopApp| {
+        let g = app.state.panes.focused_group;
+        let tab = app.state.panes.groups[g].active_tab;
+        app.dispatch(crate::action::PaneAct::CloseTab { group: g, tab });
+    };
+    // Opened from the team's page or not, with a tab of the person's own or none.
+    for (from_page, own) in [(true, false), (false, false), (true, true), (false, true)] {
+        let (_tmp, mut app, _wire) = with_teams(vec![delivery()]);
+        app.state.panes.groups.clear();
+        if own {
+            app.dispatch(TeamAct::OpenPane { project: root(), pane: 3 });
+        }
+        if from_page {
+            app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+        }
+        for pane in [1, 2] {
+            app.dispatch(TeamAct::OpenPane { project: root(), pane });
+        }
+        assert!(!shows(&app), "its agents are in front");
+        close(&mut app);
+        assert_eq!((app.active_tab().map(|t| t.pane), shows(&app)), (Some(1), false));
+        close(&mut app);
+        assert!(shows(&app), "from its page: {from_page}, own tab: {own}");
+    }
+    // One of the person's own beside it is not next while the team has a tab.
+    let (_tmp, mut app, _wire) = with_teams(vec![delivery()]);
+    app.state.panes.groups.clear();
+    for pane in [1, 2, 3] {
+        app.dispatch(TeamAct::OpenPane { project: root(), pane });
+    }
+    app.dispatch(TeamAct::OpenPane { project: root(), pane: 2 });
+    close(&mut app);
+    assert_eq!(app.active_tab().map(|t| t.pane), Some(1));
+    // Ended by the team, not closed: the same.
+    let (_tmp, mut app, _wire) = with_teams(vec![delivery()]);
+    app.state.panes.groups.clear();
+    app.dispatch(TeamAct::OpenPane { project: root(), pane: 2 });
+    app.state.panes.groups.clear();
+    app.settle_places();
+    assert!(shows(&app));
+}
+
 fn row_act(app: &WeftDesktopApp, row: &str) -> crate::action::Action {
     layer(&app.render(), row).unwrap().action.clone().unwrap()
 }
@@ -758,9 +805,9 @@ fn a_drafts_page_offers_remove_and_continue_its_team_and_its_files() {
     let Action::File(FileAct::Open { pane, file, .. }) = &open else { panic!("{open:?}") };
     assert_eq!((*pane, file.path.as_str()), (SHEET, ".fab7/weaves/research/agents/helper.md"));
     app.dispatch(open);
-    assert!(layer(&app.render(), "team with file").is_some());
+    assert!(layer(&app.render(), "page with file").is_some());
     app.dispatch(TeamAct::Show { project: root(), weave: "research".into() });
-    assert!(layer(&app.render(), "team with file").is_none());
+    assert!(layer(&app.render(), "page with file").is_none());
 
     // Continue makes it on, in the session that made it or a new one.
     app.dispatch(TeamAct::Continue);

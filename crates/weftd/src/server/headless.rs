@@ -2521,6 +2521,37 @@ echo "headless ends" >> log
     }
 
     #[test]
+    fn a_file_an_ended_session_named_opens_and_no_other() {
+        crate::ringframe::tests::fixture_home();
+        let mut b = Bench::new(true);
+        b.git();
+        b.asked_and_made();
+        let kept = b.dir.path().join("sessions/p/s1/updates.jsonl");
+        let line = json!({"timestamp": "2026-01-01T00:00:01Z", "params": {"update":
+            {"sessionUpdate": "agent_message_chunk", "content": {"text": "Wrote `made.txt`."}}}});
+        let said = std::fs::read_to_string(&kept).unwrap();
+        std::fs::write(&kept, format!("{said}{line}\n")).unwrap();
+        b.verb(SessionVerb::End).unwrap();
+        b.until("ended", Some(false));
+        let read = |b: &mut Bench, session: Option<&str>, unit: &str| {
+            b.call(Call::Read {
+                what: "file".into(),
+                pane: None,
+                unit: unit.into(),
+                before: None,
+                after: None,
+                q: session.map(str::to_string),
+            })
+        };
+        // Not read here yet, as after the daemon started again.
+        let file = read(&mut b, Some("app/s1"), "made.txt").unwrap();
+        assert_eq!(file["file"]["path"], json!("made.txt"), "{file}");
+        assert_eq!(read(&mut b, Some("app/s1"), "a.txt"), Err("no_file".into()), "never named");
+        assert_eq!(read(&mut b, Some("app/other"), "made.txt"), Err("no_session".into()));
+        assert_eq!(read(&mut b, None, "made.txt"), Err("no_file".into()), "no team's file");
+    }
+
+    #[test]
     fn a_message_said_while_a_request_is_open_goes_once_it_is_answered() {
         let mut b = Bench::new(true);
         b.start(None);
