@@ -309,11 +309,16 @@ impl WeftDesktopApp {
     /// shown after it. What the conversation has from the person since then
     /// is these, in their order: an app may keep a command in other words.
     pub(super) fn landed(&mut self, project: &Path, pane: u32) {
-        let Some(items) = self.store.conversations.get(&(project.to_path_buf(), pane)).cloned()
-        else {
+        let key = (project.to_path_buf(), pane);
+        let Some(items) = self.store.conversations.get(&key).cloned() else {
             return;
         };
+        // With older pages not read, the first item is as far back as this
+        // tells: what was taken before it is in one of those pages.
+        let older = self.store.conversation_cursors.get(&key).is_some_and(|c| c.0.is_some());
+        let reach = items.iter().find_map(|i| i.at).filter(|_| older);
         if let Some(view) = self.pane_view_mut(project, pane) {
+            view.landed.retain(|m| reach.is_none_or(|first| m.at >= first));
             let shown = shown(&items, view.landed.first().map(|m| m.at));
             view.landed.drain(..shown.min(view.landed.len()));
         }

@@ -507,6 +507,24 @@ fn a_message_shows_from_the_moment_it_is_sent_and_once() {
     assert_eq!(mine(&app), 1, "its record has it");
 }
 
+/// A long stretch of work after a message: the newest page starts after it,
+/// and an older one has it. It is not shown again under what came since.
+#[test]
+fn a_message_from_before_the_page_that_is_read_is_not_put_at_its_end() {
+    let at = 1_700_000_000_000_i64;
+    let sending = json!([{"id": "a", "text": "fix it", "at": at, "state": "handed"}]);
+    let (_tmp, mut app, mut wire) = talking(with(json!({"turn": true, "sending": sending})));
+    told(&mut app, &mut wire, with(json!({"turn": true})));
+    assert_eq!(app.store.clients[0].view(7).unwrap().landed.len(), 1, "taken");
+    let page = json!({"conversation": {"before": "90", "after": "99", "items": [
+        {"id": "95.0", "kind": "agent", "at": at + 600_000, "text": "Still at it."}]}});
+    let then = crate::daemon::Then::Conversation { pane: 7 };
+    let read = crate::daemon::Answered { then, act: None, answer: Ok(page), code: String::new() };
+    app.take_answer(&weft(), read);
+    let shown = app.render().all_text();
+    assert!(shown.contains("Still at it.") && !shown.contains("fix it"), "{shown}");
+}
+
 /// An app that says it took a message only once its record has it: shown
 /// once from then on, before its conversation is read again.
 #[test]
