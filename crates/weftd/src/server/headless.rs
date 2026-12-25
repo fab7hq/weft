@@ -670,8 +670,9 @@ impl Session {
             a.turn = Some(true);
             let said = json!({"prompt": m.text, "id": m.id});
             self.clients.broadcast(at, &Out::Said { pane, said });
-            if m.team {
-                self.own_told(at, pane, &m.text);
+            match m.team {
+                true => self.own_told(at, pane, &m.text),
+                false => self.lead_told(at, pane, &m.text),
             }
             self.own_prompted(at, pane);
         }
@@ -1365,6 +1366,7 @@ impl Session {
         match act {
             // Sent again, it is another message: an id is used once.
             "send" => {
+                self.lead_untold(at, pane, &m);
                 let sent = self.prompt(at, pane, m.text, m.team);
                 if let Answer::Ok(new) = &sent {
                     self.team_sent_again(at, pane, id, new["id"].as_str().unwrap_or_default());
@@ -1373,6 +1375,7 @@ impl Session {
             }
             "edit" | "delete" => {
                 let _ = self.keep_and_tell(at, pane);
+                self.lead_untold(at, pane, &m);
                 self.team_took_back(at, pane, id);
                 Answer::Ok(json!({"text": m.text}))
             }

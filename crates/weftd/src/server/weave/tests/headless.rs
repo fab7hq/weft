@@ -7,9 +7,9 @@ use weft_proto::SessionVerb;
 use super::*;
 
 /// Speaks ACP, keeping each prompt it was handed by pane. What a prompt says
-/// decides what it does: `XHOLD` runs until it is stopped, `XDIE` ends the
-/// process the first time, `XFAIL` fails the first time, `XASK` asks first,
-/// `XEDIT` makes a file. An Eval's reader answers once its answer is there.
+/// decides what it does: opening with `XHOLD` it runs until it is stopped,
+/// `XDIE` ends the process the first time, `XFAIL` fails the first time,
+/// `XASK` asks first, `XEDIT` makes a file. An Eval's reader answers once its answer is there.
 /// Each session's transcript is kept where its harness keeps it.
 const APP: &str = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 1
@@ -38,7 +38,7 @@ while read -r line; do
     *'"q1"'*) say allowed; ends "$(cat "turn-$me")" end_turn ;;
     *'"session/prompt"'*'Eval task'*) task=$(printf '%s\n' "$line" | sed 's/.*Eval task \([^:]*\):.*/\1/')
       while [ ! -e "done-$task" ]; do kill -0 $PPID 2> /dev/null || exit; sleep 0.05; done; ends "$id" end_turn ;;
-    *'"session/prompt"'*XHOLD*) echo "$id" > "turn-$me"; signs ;;
+    *'"session/prompt"'*'"text":"XHOLD'*) echo "$id" > "turn-$me"; signs ;;
     *'"session/prompt"'*XASK*) echo "$id" > "turn-$me"
       what=rm; case "$line" in *XASKPLAN*) what="the plan" ;; esac
       echo "{\"id\":\"q1\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s$me\",\"toolCall\":{\"title\":\"$what\",\"rawInput\":{}},\"options\":[{\"optionId\":\"y\",\"kind\":\"allow_once\"}]}}" ;;

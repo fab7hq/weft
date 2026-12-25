@@ -155,7 +155,7 @@ impl Session {
             }
             (Some(say), None) => {
                 let agent = running.work.folder.agents[0].name.clone();
-                let text = (say.clone(), None);
+                let text = (say.clone(), None, Vec::new());
                 self.send_step(NOBODY, (at, weave), &agent, (None, None), text, By::Trial);
             }
             // Each watch runs now; what changed is the round's work.

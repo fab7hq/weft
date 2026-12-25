@@ -2,6 +2,7 @@
 //! who may be asked what, what waits for what, and what keeps a run from
 //! being done. A run as data: it reads no clock and starts nothing.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::state::{Began, ItemState, MailKind, MailState, NotAsked, StepState, Waits, Woke};
@@ -27,6 +28,21 @@ pub struct Work {
     pub taken_back: Vec<TakenBack>,
     /// The native agents the lead spawned in its turn going on.
     pub spawned: Vec<String>,
+    /// What the person said to the lead since the last turn it asked a step
+    /// in: for the items it asks steps on next.
+    pub heard: Vec<Said>,
+    /// When the lead last asked a step in its turn going on.
+    pub asked_at: Option<i64>,
+}
+
+/// What the person said to the lead, word for word.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Said {
+    pub at: i64,
+    pub text: String,
+    /// The agents it was given to, of an item it is for.
+    #[serde(default)]
+    pub to: Vec<String>,
 }
 
 /// What is to be told: to the lead a line on this item, or with no lead to
@@ -105,6 +121,8 @@ pub struct Staged {
     pub read: bool,
     /// What woke a team of one agent for it; none for a step a lead asked.
     pub woke: Option<Woke>,
+    /// What the person had said to the lead when it asked for it.
+    pub said: Vec<Said>,
 }
 
 /// A message for the lead: an agent's report, kept whole, typed trimmed; or
@@ -163,9 +181,16 @@ pub struct Item {
     pub said: Option<String>,
     /// When it was said ready or done, in milliseconds.
     pub ready_at: Option<i64>,
+    /// What the person said to the lead that it is for, oldest first.
+    pub asked: Vec<Said>,
 }
 
 impl Item {
+    /// Whether it has this of what the person said.
+    pub fn has(&self, said: &Said) -> bool {
+        self.asked.iter().any(|a| a.at == said.at && a.text == said.text)
+    }
+
     /// What it is called: its first step's words, else what was said of it.
     pub fn title(&self) -> Option<&str> {
         let first = self.steps.first().map(|s| s.title.as_str()).filter(|t| !t.is_empty());
@@ -277,6 +302,7 @@ impl Staged {
             edited: false,
             read: false,
             woke: None,
+            said: Vec::new(),
         }
     }
 
@@ -999,9 +1025,36 @@ impl Work {
         self.taken_back.iter().rposition(|t| t.step.agent == agent).map(Started::TakenBack)
     }
 
+    /// The person said `text` to the lead.
+    pub fn person_said(&mut self, text: &str, now: i64) {
+        // A command alone (`/clear`) is for the app.
+        let command = crate::inject::leading_command(text.as_bytes());
+        if command.is_some_and(|c| c == text.trim()) {
+            return;
+        }
+        self.heard.push(Said { at: now, text: text.trim().into(), to: Vec::new() });
+    }
+
+    /// The person took back what the lead never got.
+    pub fn person_took_back(&mut self, text: &str) {
+        if let Some(at) = self.heard.iter().rposition(|s| s.text == text.trim()) {
+            self.heard.remove(at);
+        }
+    }
+
+    /// The lead asks for a step now: what the person said that it is for.
+    pub fn asks(&mut self, now: i64) -> Vec<Said> {
+        self.asked_at = Some(now);
+        self.heard.clone()
+    }
+
     /// The lead's turn ended. A native step it knew of and did not spawn is
     /// named to it once, then is late: those to remind it of, and those late.
     pub fn lead_turn_ended(&mut self) -> (Vec<Named>, Vec<Named>) {
+        // What came after the last step it asked is for the next.
+        if let Some(asked) = self.asked_at.take() {
+            self.heard.retain(|s| s.at > asked);
+        }
         let spawned = std::mem::take(&mut self.spawned);
         let (mut remind, mut late) = (Vec::new(), Vec::new());
         for item in &mut self.items {
@@ -1320,7 +1373,30 @@ mod tests {
             exited: Vec::new(),
             taken_back: Vec::new(),
             spawned: Vec::new(),
+            heard: Vec::new(),
+            asked_at: None,
         }
+    }
+
+    /// What the person says is for the steps the lead asks next, in the turn
+    /// it is said or a later one; what came after its last step, for the next.
+    #[test]
+    fn what_the_person_says_is_for_the_steps_asked_after_it() {
+        let mut work = team();
+        let texts = |said: Vec<Said>| said.into_iter().map(|s| s.text).collect::<Vec<_>>();
+        work.person_said("Split a bill.\n", 1);
+        work.person_said("/clear", 2);
+        work.lead_turn_ended();
+        work.person_said("In euros.", 3);
+        work.person_said("Never sent.", 4);
+        work.person_took_back("Never sent.");
+        assert_eq!(texts(work.asks(5)), ["Split a bill.", "In euros."]);
+        assert_eq!(texts(work.asks(6)), ["Split a bill.", "In euros."], "each item of that turn");
+        work.person_said("/goal Add a readme.", 7);
+        work.lead_turn_ended();
+        assert_eq!(texts(work.asks(8)), ["/goal Add a readme."]);
+        work.lead_turn_ended();
+        assert_eq!(texts(work.asks(9)), Vec::<String>::new());
     }
 
     fn step(agent: &str, worker: Option<u32>, state: StepState) -> Step {

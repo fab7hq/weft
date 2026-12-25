@@ -384,6 +384,14 @@ impl Session {
         };
         let refused = item.map(|i| running.work.over_limit(i)).unwrap_or_default();
         let item = item.map(|i| i.id.clone());
+        let trial = running.trial;
+        let said = match gate {
+            weft_core::weave::Gate::Refused(_) => Vec::new(),
+            _ => {
+                self.keep_the_persons(at, weave);
+                self.projects[at].teams.on[weave].work.asks(now_ms())
+            }
+        };
         let of = item.clone();
         // What holds it is said below.
         let mut held = Staged {
@@ -399,6 +407,7 @@ impl Session {
             edited: false,
             read: false,
             woke: None,
+            said,
         };
         match gate {
             weft_core::weave::Gate::Refused(_) => {
@@ -409,15 +418,15 @@ impl Session {
                 Answer::No("over_limit", refused)
             }
             // In a test round, the person said yes to the round with Test.
-            weft_core::weave::Gate::Staged(_) if running.trial => {
+            weft_core::weave::Gate::Staged(_) if trial => {
                 let agent = held.who();
-                let Staged { item, from, text, build, .. } = held;
+                let Staged { item, from, text, build, said, .. } = held;
                 self.send_step(
                     (client, call_id),
                     (at, weave),
                     &agent,
                     (from, item),
-                    (text, build),
+                    (text, build, said),
                     By::Trial,
                 )
             }
@@ -448,13 +457,13 @@ impl Session {
             }
             weft_core::weave::Gate::Sent => {
                 let agent = held.who();
-                let Staged { item, from, text, build, .. } = held;
+                let Staged { item, from, text, build, said, .. } = held;
                 self.send_step(
                     (client, call_id),
                     (at, weave),
                     &agent,
                     (from, item),
-                    (text, build),
+                    (text, build, said),
                     By::Lead(now_ms()),
                 )
             }
@@ -469,7 +478,7 @@ impl Session {
         (at, weave): (usize, usize),
         agent: &str,
         (from, after): (Option<String>, Option<String>),
-        (text, build): (String, Option<String>),
+        (text, build, said): (String, Option<String>, Vec<work::Said>),
         by: By,
     ) -> Answer {
         let running = &self.projects[at].teams.on[weave];
@@ -523,7 +532,20 @@ impl Session {
         let invoke = harness.and_then(|h| h.skills.as_ref().map(|s| s.invoke.clone()));
         let need = need_of(&running.work.folder);
         let fresh = live.is_none() && resumed.is_none();
-        let words = step_words(&a, (need, fresh.then_some(earlier.as_str())), &text, invoke);
+        // What the person said that this agent does not have yet: all of it,
+        // in a session of its own.
+        let mut persons = item.map(|i| i.asked.clone()).unwrap_or_default();
+        persons.extend(said.iter().filter(|s| !item.is_some_and(|i| i.has(s))).cloned());
+        let new = persons.iter().filter(|s| fresh || !s.to.contains(&who));
+        let new: Vec<&str> = new.map(|s| s.text.as_str()).collect();
+        let root = &self.projects[at].root;
+        // An app may limit how long a goal is: there the words are in a file,
+        // where the agent can read it.
+        let kept = (route == Route::Goal && same_folder(&work_folder(root, &a), root))
+            .then(|| persons_file(root, &running.name))
+            .flatten();
+        let told = format!("{text}{}", persons_words(&new, kept.as_deref()));
+        let words = step_words(&a, (need, fresh.then_some(earlier.as_str())), &told, invoke);
         let words = match build.as_deref().filter(|plan| !words.contains(plan)) {
             Some(plan) => format!("{words}\nPlan: {plan}"),
             None => words,
@@ -579,6 +601,7 @@ impl Session {
         });
         let mut send = typed_into(pane, running.team(), &words);
         (send.id, send.what) = (id.clone(), format!("weave {}: {who}", running.team()));
+        persons.iter_mut().filter(|s| !s.to.contains(&who)).for_each(|s| s.to.push(who.clone()));
         let said = matches!(by, By::Lead(_) | By::Person(..) | By::Trial).then(|| said_of(&text));
         let lead_asked = matches!(by, By::Lead(_) | By::Trial) && client != NOBODY.0;
         let by_person = match by {
@@ -642,6 +665,7 @@ impl Session {
                 found.without.clear();
                 found.by_person.extend(by_person);
                 found.said = said.or(found.said.take());
+                found.asked = persons;
             }
             None => running.work.items.push(Item {
                 id: item.clone(),
@@ -659,6 +683,7 @@ impl Session {
                 trial: running.trial,
                 began: None,
                 stopped_at: None,
+                asked: persons,
             }),
         }
         running.work.hold_staged();
@@ -787,7 +812,7 @@ impl Session {
                     (at, weave),
                     &who,
                     (from, after),
-                    (s.text, s.build),
+                    (s.text, s.build, s.said),
                     by,
                 );
                 // Not sent, it is still the person's to send.
@@ -826,7 +851,7 @@ impl Session {
     /// lead is told.
     fn send_or_stage(&mut self, (at, weave): (usize, usize), step: Staged, by: By) {
         let (who, item) = (step.who(), step.item.clone());
-        let words = (step.text.clone(), step.build.clone());
+        let words = (step.text.clone(), step.build.clone(), step.said.clone());
         let after = (step.from.clone(), item.clone());
         let Answer::No(code, why) = self.send_step(NOBODY, (at, weave), &who, after, words, by)
         else {
@@ -1329,7 +1354,14 @@ impl Session {
         if running.work.folder.lead().is_none() {
             let agent = running.work.folder.agents[0].name.clone();
             let by = By::Trigger;
-            let sent = self.send_step(NOBODY, (at, weave), &agent, (None, None), (say, None), by);
+            let sent = self.send_step(
+                NOBODY,
+                (at, weave),
+                &agent,
+                (None, None),
+                (say, None, Vec::new()),
+                by,
+            );
             if let Answer::No(code, why) = sent {
                 return Answer::No(code, why);
             }
@@ -1428,6 +1460,8 @@ impl Session {
                 exited: Vec::new(),
                 taken_back: Vec::new(),
                 spawned: Vec::new(),
+                heard: Vec::new(),
+                asked_at: None,
             },
             name: name.into(),
             lead: None,
@@ -1532,6 +1566,7 @@ impl Session {
         (running.lead, running.prompt, running.received, running.batch) =
             (lead, prompt, false, None);
         (running.ran, running.lead_heals) = (false, 0);
+        running.work.heard.clear();
         running.cards.retain(|c| c["kind"] != "lead_gone");
         keep(&p.root, running);
         if let Some(pane) = lead {
@@ -1875,6 +1910,7 @@ impl Session {
             } else if lead {
                 if let Some(prompt) = prompt {
                     self.lead_received(at, weave, prompt);
+                    self.lead_typed(at, weave, prompt, sent.prompt_key.is_some());
                 }
                 if sent.forward.as_deref() == Some("native_report") {
                     self.native_reported(at, weave, sent, said);
@@ -2390,6 +2426,58 @@ impl Session {
             return;
         }
         keep(&p.root, running);
+    }
+
+    /// The person said this to the agent in this pane, if it leads a team.
+    pub(super) fn lead_told(&mut self, at: usize, pane: u32, text: &str) {
+        if let Some(running) = self.led_by(at, pane) {
+            running.work.person_said(text, now_ms());
+        }
+    }
+
+    /// The person took back a message that the agent in this pane never got.
+    pub(super) fn lead_untold(&mut self, at: usize, pane: u32, m: &weft_core::queue::Message) {
+        if let Some(running) = self.led_by(at, pane).filter(|_| !m.team) {
+            running.work.person_took_back(&m.text);
+        }
+    }
+
+    fn led_by(&mut self, at: usize, pane: u32) -> Option<&mut Running> {
+        self.projects[at].teams.on.iter_mut().find(|w| w.lead == Some(pane))
+    }
+
+    /// Typed to the lead in its app's own terminal, where Weft types nothing.
+    /// One read from a file (`again`) may be told more than once.
+    fn lead_typed(&mut self, at: usize, weave: usize, prompt: &str, again: bool) {
+        if !self.in_terminal(at, self.projects[at].teams.on[weave].lead) {
+            return;
+        }
+        let work = &mut self.projects[at].teams.on[weave].work;
+        let mut had = work.heard.iter().chain(work.items.iter().flat_map(|i| &i.asked));
+        if !again || !had.any(|s| s.text == prompt.trim()) {
+            work.person_said(prompt, now_ms());
+        }
+    }
+
+    fn in_terminal(&self, at: usize, pane: Option<u32>) -> bool {
+        let mut agents = self.projects[at].roster.agents.iter();
+        agents.any(|a| Some(a.pane) == pane && a.terminal().is_some())
+    }
+
+    /// In the lead's terminal, only what its conversation has as the person's
+    /// is theirs: the app may put a prompt to itself.
+    fn keep_the_persons(&mut self, at: usize, weave: usize) {
+        let running = &self.projects[at].teams.on[weave];
+        let Some(lead) = running.lead.filter(|_| !running.work.heard.is_empty()) else { return };
+        if !self.in_terminal(at, Some(lead)) {
+            return;
+        }
+        let Answer::Ok(read) = self.conversation(at, lead, None, None) else { return };
+        let items = read["conversation"]["items"].as_array();
+        let theirs = items.into_iter().flatten().filter(|i| i["kind"] == "person");
+        let theirs: Vec<&str> = theirs.filter_map(|i| i["text"].as_str()).map(str::trim).collect();
+        let running = &mut self.projects[at].teams.on[weave];
+        running.work.heard.retain(|s| theirs.contains(&s.text.as_str()));
     }
 
     /// The agent's turn ended: what it said last is a report to the lead,
@@ -4782,6 +4870,34 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     real(a) == real(b)
 }
 
+/// What the person said to the lead, beside a step's own words: whole, or by
+/// the file `kept` it is in.
+fn persons_words(said: &[&str], kept: Option<&Path>) -> String {
+    if said.is_empty() {
+        return String::new();
+    }
+    let whole: Vec<String> = said.iter().map(|s| format!("<person>\n{s}\n</person>")).collect();
+    let whole = whole.join("\n");
+    let whole = match kept {
+        Some(file) => {
+            write_whole(file, format!("{whole}\n"));
+            format!("Read it first, whole in its file: {}", file.display())
+        }
+        None => whole,
+    };
+    format!(
+        "\n\nWhat the person said to the team's lead, word for word:\n{whole}\nIt may ask for more \
+         than your step: do only your step. Where your step leaves something out or says \
+         otherwise, the person's words hold: say so in your report."
+    )
+}
+
+/// Where what the person said is kept, for a step to name.
+fn persons_file(root: &Path, name: &str) -> Option<PathBuf> {
+    let file = format!("{}.md", new_id()?);
+    Some(root.join(".fab7/weft/weave").join(name).join("said").join(file))
+}
+
 /// The most of a report's first line an earlier report is named by.
 const REPORT_LINE_CHARS: usize = 160;
 
@@ -5013,6 +5129,8 @@ fn lead_prompt(folder: &Folder, harnesses: &weft_core::harness::Harnesses) -> St
          stopped or taken back holds it until you ask it again or name its agent in --without.\n\
          - Weft tells you in your mail of a plan written, an agent gone silent or exited, a step \
          not proven or never started, a watch failing.\n\
+         - Each agent is given what the person said to you for its item, word for word, beside your \
+         words. Say what its step is and what you decided: never retell what the person said.\n\
          - Your agents' reports arrive as your next prompt once your turn has ended.\n\
          - Judging finished work (Eval) and deciding on it (Seal) are the person's, and hold \
          nothing up. Never say work is deployed unless you saw it there.\n\n\
@@ -5325,6 +5443,7 @@ fn restored(root: &Path, name: &str) -> Restored {
             trial: i["trial"] == true,
             began: Some(Began::of(&i["began"])).filter(|b| *b != Began::Unknown),
             stopped_at: i["stopped_at"].as_i64(),
+            asked: serde_json::from_value(i["asked"].clone()).unwrap_or_default(),
         })
         .collect();
     let cards = state["cards"].as_array().into_iter().flatten();
@@ -5344,6 +5463,7 @@ fn restored(root: &Path, name: &str) -> Restored {
             edited: q["edited"] == true,
             read: q["read"] == true,
             woke: Some(Woke::of(&q["woke"])).filter(|w| *w != Woke::Unknown),
+            said: serde_json::from_value(q["said"].clone()).unwrap_or_default(),
         })
         .collect()
     };
@@ -5406,10 +5526,24 @@ fn state_text(name: &str, running: Option<&Running>) -> String {
         let unread = r.work.mail.iter().filter(|m| unread(m)).map(mail_value);
         state["unread"] = unread.collect::<Vec<_>>().into();
         keep_words(&mut state, r);
+        keep_the_persons_words(&mut state, r);
     }
     let mut text = serde_json::to_string_pretty(&state).unwrap_or_default();
     text.push('\n');
     text
+}
+
+/// What the person said that each item, and each step that waits, is for:
+/// only the team's own record needs it.
+fn keep_the_persons_words(state: &mut serde_json::Value, r: &Running) {
+    for i in r.work.items.iter().filter(|i| !i.asked.is_empty()) {
+        state["items"][&i.id]["asked"] = serde_json::json!(i.asked);
+    }
+    for (key, waits) in [("staged", &r.work.staged), ("queued", &r.work.queued)] {
+        for (n, s) in waits.iter().enumerate().filter(|(_, s)| !s.said.is_empty()) {
+            state[key][n]["said"] = serde_json::json!(s.said);
+        }
+    }
 }
 
 /// The words of each step that may go again, beside it: only its own record
@@ -10321,12 +10455,183 @@ done
             said: None,
             began: None,
             stopped_at: None,
+            asked: Vec::new(),
         };
         let closed = [("step-3".to_string(), "claude-code".to_string(), "s-3".to_string())];
         let found = super::closed_session(&closed, Some(&item), "helper");
         assert_eq!(found, Some(&closed[0]));
         assert_eq!(super::closed_session(&closed, Some(&item), "checker"), None, "not closed idle");
         assert_eq!(super::closed_session(&closed, None, "helper"), None, "new work");
+    }
+
+    /// What the person says to the lead is beside its words in each step of
+    /// the item it asks on, once to each session, and in no other item's.
+    #[test]
+    fn a_step_holds_what_the_person_said_to_the_lead_word_for_word() {
+        let mut d = Daemon::start();
+        let agents = d.root.join(".fab7/weaves/demo/agents");
+        let checker = HELPER_MD.replace("name: helper", "name: checker");
+        std::fs::write(agents.join("checker.md"), checker).unwrap();
+        let team = d.root.join(".fab7/weaves/demo/team.md");
+        let three = "starts_work: true\nlimits:\n  agents_at_once: 2\n  steps_per_item: 9";
+        std::fs::write(&team, TEAM_MD.replace("starts_work: true", three)).unwrap();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        d.ends_turn(lead, "Ready.", None);
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        let person = |d: &mut Daemon, text: &str| {
+            let verb = weft_proto::SessionVerb::Prompt { text: text.into() };
+            d.call(Call::Session { pane: lead, verb }).unwrap();
+            d.typed(lead, text);
+        };
+        let ask = |agent: &str, after: Option<&str>, text: &str| WeaveVerb::Ask {
+            agent: agent.into(),
+            from: None,
+            after: after.map(str::to_string),
+            text: text.into(),
+            build: None,
+        };
+        let step = |answer: serde_json::Value, key: &str| answer[key].as_str().unwrap().to_string();
+
+        person(&mut d, "Split a bill, to the cent.\nKeep ties in order.");
+        let first = d.lead_verb(lead, ask("helper", None, "Build it per spec.")).unwrap();
+        let item = step(first.clone(), "item");
+        let built = d.prompt_of(&step(first.clone(), "step"));
+        let whole = "<person>\nSplit a bill, to the cent.\nKeep ties in order.\n</person>";
+        assert!(built.starts_with("Build it per spec.\n\nWhat the person said"), "{built}");
+        assert_eq!(built.matches(whole).count(), 1, "{built}");
+        // Said after its step went, it is for the lead's next one.
+        person(&mut d, "Name the file split.js.");
+        d.ends_turn(lead, "Asked.", None);
+        d.reported(&step(first.clone(), "step"), "Built.");
+        d.typed(lead, "Built.");
+
+        // Another agent has all of it; the first is told only what is new.
+        let check = d.lead_verb(lead, ask("checker", Some(&item), "Check it.")).unwrap();
+        let check = d.prompt_of(&step(check, "step"));
+        assert!(check.contains(whole) && check.contains("Name the file split.js."), "{check}");
+        let again = d.lead_verb(lead, ask("helper", Some(&item), "Rename it.")).unwrap();
+        let pane = d.step_of(first["step"].as_str().unwrap())["pane"].as_u64().unwrap() as u32;
+        let told = d.typed(pane, "Name the file split.js.");
+        assert_eq!(told.matches(whole).count(), 1, "it has that already: {told}");
+        assert_eq!(told.matches("Name the file split.js.").count(), 1, "{told}");
+        d.ends_turn(lead, "Asked.", None);
+
+        // Work nobody spoke for holds the lead's words alone; what waits
+        // keeps what it is for.
+        let other = d.lead_verb(lead, ask("helper", None, "Something else.")).unwrap();
+        assert_eq!(other["state"], "queued", "{other}");
+        assert_eq!(d.state()["queued"][0]["said"], serde_json::Value::Null);
+        d.ends_turn(lead, "Asked.", None);
+        person(&mut d, "And a readme.");
+        d.lead_verb(lead, ask("helper", None, "Write a readme.")).unwrap();
+        assert_eq!(d.state()["queued"][1]["said"][0]["text"], "And a readme.");
+        let kept = super::restored(&d.root, "demo");
+        assert_eq!(kept.queued[1].said[0].text, "And a readme.", "after a restart too");
+        let of = kept.items.iter().find(|i| i.id == item).unwrap();
+        assert_eq!(
+            (of.asked.len(), &of.asked[0].to[..]),
+            (2, &["helper".into(), "checker".into()][..])
+        );
+        d.reported(&step(again, "step"), "Renamed.");
+        let other = |d: &Daemon| {
+            let state = d.state();
+            let items = state["items"].as_object().unwrap().values().cloned();
+            items.into_iter().find(|i| i["steps"][0]["title"] == "Something else.")
+        };
+        d.wait_for("the other starts", |d| other(d).is_some());
+        let other = other(&d).unwrap()["steps"][0]["id"].as_str().unwrap().to_string();
+        assert!(!d.prompt_of(&other).contains("<person>"), "{}", d.prompt_of(&other));
+    }
+
+    /// Typed in the lead's own terminal, only what its conversation has as
+    /// the person's is theirs: an app may put a prompt to itself.
+    #[test]
+    fn what_is_typed_in_the_lead_s_terminal_is_the_person_s_as_its_conversation_says() {
+        let mut d = Daemon::start();
+        let lead = d.start_demo();
+        d.typed(lead, "then wait for what wakes you.");
+        d.ends_turn(lead, "Ready.", None);
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        let _ = std::fs::remove_file(d.dir.path().join(format!("token-{lead}")));
+        let verb = SessionVerb::Terminal { rows: 24, cols: 80, light: false };
+        d.call(Call::Session { pane: lead, verb }).unwrap();
+        d.token(lead);
+        let session = format!("agent-{lead}");
+        let file = d.transcript(&session, "Ready.");
+        let person = serde_json::json!({"type": "user", "origin": {"kind": "human"},
+            "timestamp": "2026-11-27T10:01:00Z", "message": {"content": "Split a bill."}});
+        let said = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("{said}{person}\n")).unwrap();
+        for prompt in ["Split a bill.", "<task-notification>a7 ended</task-notification>"] {
+            let hook = weft_core::signal::Sent {
+                hook: "UserPromptSubmit".into(),
+                forward: Some("prompt".into()),
+                prompt: Some(prompt.into()),
+                transcript: Some(file.clone()),
+                ..d.hook(lead, &session, "working")
+            };
+            let line = Line::Event(Event::Signal(Box::new(hook))).encode();
+            weft_proto::send(&mut d.writer, &line).unwrap();
+        }
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Build it.".into(),
+            build: None,
+        };
+        let sent = d.lead_verb(lead, ask).unwrap();
+        let told = d.prompt_of(sent["step"].as_str().unwrap());
+        assert!(told.contains("<person>\nSplit a bill.\n</person>\nIt may"), "{told}");
+        assert!(!told.contains("task-notification"), "{told}");
+    }
+
+    /// A native agent has it in its step's file; an agent whose step is a
+    /// goal by a file, as its app may limit a goal's length.
+    #[test]
+    fn what_the_person_said_is_in_a_native_step_s_file_and_named_to_a_goal() {
+        for native in [true, false] {
+            let mut d = Daemon::start();
+            let helper = match native {
+                true => HELPER_MD.replace("harness: claude-code", "runs: native"),
+                false => {
+                    HELPER_MD.replace("harness: claude-code", "harness: claude-code\n  route: goal")
+                }
+            };
+            std::fs::write(d.root.join(".fab7/weaves/demo/agents/helper.md"), helper).unwrap();
+            let lead = d.start_demo();
+            d.typed(lead, "then wait for what wakes you.");
+            d.ends_turn(lead, "Ready.", None);
+            let path = d.root.display().to_string();
+            d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+            let verb = weft_proto::SessionVerb::Prompt { text: "Split a bill.".into() };
+            d.call(Call::Session { pane: lead, verb }).unwrap();
+            d.typed(lead, "Split a bill.");
+            let ask = WeaveVerb::Ask {
+                agent: "helper".into(),
+                from: None,
+                after: None,
+                text: "Build it.".into(),
+                build: None,
+            };
+            let sent = d.lead_verb(lead, ask).unwrap();
+            let step = sent["step"].as_str().unwrap();
+            let file = match native {
+                true => super::step_file(&d.root, "demo", step),
+                false => {
+                    let goal = d.prompt_of(step);
+                    assert!(goal.starts_with("/goal Build it."), "{goal}");
+                    assert!(!goal.contains("Split a bill."), "{goal}");
+                    let named = goal.split("whole in its file: ").nth(1).expect("its file");
+                    named.lines().next().unwrap().into()
+                }
+            };
+            let words = std::fs::read_to_string(&file).unwrap();
+            assert!(words.contains("<person>\nSplit a bill.\n</person>"), "{words}");
+        }
     }
 
     /// Only a pane with an open step raises "asks you", and its card names
