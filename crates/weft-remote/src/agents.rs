@@ -517,8 +517,10 @@ impl Project {
             state: r.state,
             turn: r.turn,
             title: r.title.clone(),
+            started: r.started,
             at: r.last,
             asks: r.asks,
+            resumable: r.resumable,
             pane: r.pane,
         });
         let d = weft_core::offers::work_detail(
@@ -870,6 +872,7 @@ mod tests {
             (s["session"].clone(), s["turn"].clone(), s["title"].clone()),
             (json!("s_1"), json!("waiting"), json!("fix login"))
         );
+        assert_eq!(s, &p.agent_json(&p.sessions[0]), "as a page of sessions sends it");
         for gone in ["work", "open", "harnesses"] {
             assert!(tree.get(gone).is_none(), "no {gone} in the tree");
         }

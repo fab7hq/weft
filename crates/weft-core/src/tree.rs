@@ -61,9 +61,13 @@ pub struct Agent {
     pub turn: Option<Turn>,
     /// Its latest Ask's title; none reads "no Ask yet".
     pub title: Option<String>,
+    /// When it was first heard of, in milliseconds since the epoch.
+    pub started: i64,
     /// When it was last used, in milliseconds since the epoch.
     pub at: i64,
     pub asks: usize,
+    /// It held a conversation, so there is something to resume.
+    pub resumable: bool,
     /// The Weft pane that holds it, while one does.
     #[serde(skip)]
     pub pane: Option<u32>,
@@ -173,8 +177,10 @@ fn agent(f: &Facts, s: &crate::sessions::Row) -> Agent {
         state: s.state,
         turn,
         title: s.title.clone(),
+        started: s.started,
         at: s.last,
         asks: s.asks,
+        resumable: s.resumable,
         pane: s.pane,
     }
 }
@@ -299,7 +305,8 @@ mod tests {
         assert_eq!(
             v["agents"]["rows"][1],
             serde_json::json!({"session": "k1", "harness": "claude", "state": "running",
-                "turn": "waiting", "title": "k1 title", "at": 1129, "asks": 0})
+                "turn": "waiting", "title": "k1 title", "started": 1129, "at": 1129,
+                "asks": 0, "resumable": true})
         );
     }
 }
