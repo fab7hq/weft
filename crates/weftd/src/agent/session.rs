@@ -103,6 +103,11 @@ impl Session {
         Ok((Session { child, protocol, out, seen }, heard))
     }
 
+    /// The harness's process, which leads a session and a group of its own.
+    pub fn leader(&self) -> u32 {
+        self.child.id()
+    }
+
     /// Hand a prompt over, also during a turn. `id` is a UUID of Weft's own.
     pub fn prompt(&self, id: &str, text: &str) {
         let messages = self.protocol.lock().expect("protocol").prompt(id, text);

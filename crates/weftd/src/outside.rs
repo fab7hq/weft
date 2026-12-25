@@ -111,6 +111,7 @@ impl Outside for Machine {
             command.current_dir(dir);
         }
         let mut child = command.spawn()?;
+        let _waited = crate::process::waits_for(child.id());
         // Read as it writes, so a full pipe never holds it up.
         fn drain(
             mut from: impl std::io::Read + Send + 'static,
@@ -129,8 +130,7 @@ impl Outside for Machine {
                 break status;
             }
             if Instant::now() >= until {
-                // SAFETY: a signal to the group this child leads.
-                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                crate::process::end_group(child.id());
                 let _ = child.wait();
                 let why = format!("{program} did not finish within {} s", within.as_secs());
                 return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, why));

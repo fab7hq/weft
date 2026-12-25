@@ -31,6 +31,7 @@ pub fn offers(h: &Harness, folder: &Path, mark: &str, kept: &Path) -> Option<Off
         only_lists: true,
     };
     let (session, events) = Session::start(h, start, mark, kept).ok()?;
+    let _waited = crate::process::waits_for(session.leader());
     let on = first(&events)?;
     Some(Offers { model: on.model, effort: on.effort, models: session.able()? })
 }

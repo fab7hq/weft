@@ -5165,14 +5165,17 @@ const WATCH_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// that is not 0, or nothing printed within [`WATCH_WAIT`]).
 pub(super) fn run_watch(root: &Path, watch: &str) -> Result<String, String> {
     use std::io::Read;
+    use std::os::unix::process::CommandExt as _;
     let child = std::process::Command::new("/bin/sh")
         .args(["-c", watch])
+        .process_group(0)
         .current_dir(root)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn();
     let mut child = child.map_err(|e| format!("{watch} did not start: {e}"))?;
+    let _waited = crate::process::waits_for(child.id());
     let until = std::time::Instant::now() + WATCH_WAIT;
     let status = loop {
         match child.try_wait() {
@@ -5181,7 +5184,7 @@ pub(super) fn run_watch(root: &Path, watch: &str) -> Result<String, String> {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
             _ => {
-                let _ = child.kill();
+                crate::process::end_group(child.id());
                 let _ = child.wait();
                 return Err(format!("{watch} printed nothing within {} s", WATCH_WAIT.as_secs()));
             }
@@ -11375,6 +11378,27 @@ done
             .map(|m| m["id"].as_str().unwrap().to_string())
             .collect();
         assert_eq!(plans.len(), 1, "one plan, told once: {text}");
+    }
+
+    /// What Weft waits for the answer of ends with it, and what that started.
+    #[test]
+    fn no_program_weft_waits_for_outlives_it() {
+        let mut d = Daemon::start();
+        let root = d.root.clone();
+        let asks = std::thread::spawn(move || {
+            super::run_watch(&root, "sleep 60 & echo $! > late.part; mv late.part late; wait")
+        });
+        let late = read_when(&d.root.join("late"), |t| !t.trim().is_empty());
+        let from = Instant::now();
+        d.next += 1;
+        let line = Line::Call { id: d.next, call: Call::Shutdown }.encode();
+        weft_proto::send(&mut d.writer, &line).unwrap();
+        assert!(asks.join().unwrap().is_err(), "it was ended");
+        let late: i32 = late.trim().parse().unwrap();
+        // SAFETY: signal 0 only asks whether the process is there.
+        until("what it started is gone", || unsafe { libc::kill(late, 0) } != 0);
+        assert!(super::run_watch(&d.root, "sleep 60").is_err(), "nor does a new one start");
+        assert!(from.elapsed() < Duration::from_secs(20), "none ran to its own limit");
     }
 
     fn kill(d: &Daemon, pane: u32) {

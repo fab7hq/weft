@@ -703,6 +703,7 @@ impl Session {
         prepare();
         // What the agents of a daemon that crashed left running.
         crate::agent::end_all(&Session::agents_kept(config));
+        crate::process::asks_no_more(false);
 
         let (tx, rx) = channel();
         // The record changes on disk without telling anyone, so it is polled.
@@ -805,6 +806,7 @@ impl Session {
             let _ = std::fs::remove_dir_all(config.with_file_name(kept));
         }
         let outcome = session.run(rx);
+        crate::process::asks_no_more(true);
         let _ = std::fs::remove_file(socket);
         outcome
     }
@@ -1506,9 +1508,11 @@ impl Session {
             return;
         }
         use std::os::unix::process::CommandExt as _;
+        crate::process::asks_no_more(true);
         let failed = std::process::Command::new(&program).arg("--serve").env(UPDATED, "1").exec();
         // Only reached when it could not start: stay on this version, and say so.
         eprintln!("weft: could not start {}: {failed}", program.display());
+        crate::process::asks_no_more(false);
         self.update = None;
         self.clients.broadcast_all(&Out::Update { version: None });
     }

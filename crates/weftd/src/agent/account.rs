@@ -54,9 +54,12 @@ pub fn sign_in(h: &Harness, size: (u16, u16), light: bool) -> anyhow::Result<(Pa
     Ok((pane, printed))
 }
 
+/// `h`'s program, in a process group of its own: ending that ends what it
+/// started too.
 pub(super) fn command<'a>(h: &Harness, args: impl Iterator<Item = &'a String>) -> Command {
+    use std::os::unix::process::CommandExt as _;
     let mut command = Command::new(&h.program);
-    command.args(args).stdin(Stdio::null()).stderr(Stdio::null());
+    command.args(args).stdin(Stdio::null()).stderr(Stdio::null()).process_group(0);
     for name in &h.unset_env {
         command.env_remove(name);
     }
@@ -88,22 +91,22 @@ fn last_answer(h: &Harness, args: &[String], asks: &[Value]) -> Option<Value> {
             break;
         }
     }
+    crate::process::end_group(child.id());
     drop(late);
-    let _ = child.kill();
     let _ = child.wait();
     answer
 }
 
-/// Ends the process at [`WITHIN`], unless what it returns is dropped first.
-pub(super) fn end_late(pid: u32) -> std::sync::mpsc::Sender<()> {
+/// Ends the program that leads this process group at [`WITHIN`], or when Weft
+/// ends, unless what it returns is dropped first.
+pub(super) fn end_late(leader: u32) -> (std::sync::mpsc::Sender<()>, crate::process::Waited) {
     let (done, waits) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         if waits.recv_timeout(WITHIN) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-            // SAFETY: a signal to a child that is not waited for yet.
-            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            crate::process::end_group(leader);
         }
     });
-    done
+    (done, crate::process::waits_for(leader))
 }
 
 #[cfg(test)]

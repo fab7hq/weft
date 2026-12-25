@@ -37,6 +37,50 @@ pub struct Life {
     pub zombie: bool,
 }
 
+/// The programs Weft asked something and waits for: none outlives it.
+static ASKED: std::sync::Mutex<Asked> =
+    std::sync::Mutex::new(Asked { groups: Vec::new(), over: false });
+
+struct Asked {
+    /// Each leads a process group of its own.
+    groups: Vec<u32>,
+    over: bool,
+}
+
+/// A program Weft waits for the answer of, until this is dropped.
+pub struct Waited(u32);
+
+/// `leader` runs in a process group of its own, which Weft waits for.
+pub fn waits_for(leader: u32) -> Waited {
+    let mut asked = ASKED.lock().expect("asked");
+    asked.groups.push(leader);
+    if asked.over {
+        end_group(leader);
+    }
+    Waited(leader)
+}
+
+impl Drop for Waited {
+    fn drop(&mut self) {
+        ASKED.lock().expect("asked").groups.retain(|g| *g != self.0);
+    }
+}
+
+/// Weft ends (`over`): so does all it waits for, and what a thread of its may
+/// yet start to ask. Not `over`, it runs, and may ask.
+pub fn asks_no_more(over: bool) {
+    let mut asked = ASKED.lock().expect("asked");
+    asked.over = over;
+    if over {
+        asked.groups.iter().for_each(|g| end_group(*g));
+    }
+}
+
+pub fn end_group(leader: u32) {
+    // SAFETY: a signal to the group of a child that Weft waits for.
+    unsafe { libc::kill(-(leader as i32), libc::SIGKILL) };
+}
+
 /// Whether the process a session's receipts name still runs: that pid, with
 /// that start time, and not a zombie.
 pub fn alive(p: &weft_core::sessions::Process) -> bool {
