@@ -359,6 +359,11 @@ fn place(ws: &Workspace, path: &str) -> Result<Place, String> {
     } else {
         let root = evidence::git_root(&folder)
             .ok_or_else(|| format!("{path} is outside the project and in no Git repository"))?;
+        if !evidence::runs_nothing(&root) {
+            return Err(format!(
+                "{path} is not read: its repository's own settings may start a program"
+            ));
+        }
         (evidence::relative(&ws.root, &root), root)
     };
     let rel = full

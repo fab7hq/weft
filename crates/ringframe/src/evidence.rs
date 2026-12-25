@@ -675,6 +675,25 @@ pub fn git_root(dir: &Path) -> Option<PathBuf> {
     PathBuf::from(out.trim()).canonicalize().ok()
 }
 
+/// The settings by which a look at a repository may start a program.
+const STARTS: &str = r"^(filter\.|core\.(fsmonitor|sshcommand)$|extensions\.partialclone$|remote\..*\.(promisor|uploadpack|partialclonefilter)$)";
+
+/// Whether git's look at this repository starts no program that its own
+/// settings name: a tool's input is enough to bring one here, and the person
+/// trusted only their project.
+pub fn runs_nothing(top: &Path) -> bool {
+    let args = ["--includes", "--show-scope", "--name-only", "--get-regexp", STARTS];
+    let mut git = std::process::Command::new("git");
+    let Ok(said) = git.current_dir(top).arg("config").args(args).output() else { return false };
+    let own = |l: &str| l.starts_with("local") || l.starts_with("worktree");
+    match said.status.code() {
+        Some(0) => !String::from_utf8_lossy(&said.stdout).lines().any(own),
+        // It found none.
+        Some(1) => true,
+        _ => false,
+    }
+}
+
 // ---- baselines ---------------------------------------------------------------
 
 /// Git's built-in function-name drivers, by extension, so a hunk header

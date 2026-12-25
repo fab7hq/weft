@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 
+use ringframe::evidence::runs_nothing;
 use weft_core::own::{Call, Turn, Unit, Whose, Words, whose};
 use weft_core::sessions::is_id;
 
@@ -426,25 +427,6 @@ fn content(path: &Path) -> Option<Vec<u8>> {
     let is_file = file.metadata().ok()?.is_file();
     let read = is_file.then(|| file.take(KEEP_BYTES + 1).read_to_end(&mut bytes))?.ok()?;
     (read as u64 <= KEEP_BYTES).then_some(bytes)
-}
-
-/// The settings by which a look at a repository may start a program.
-const STARTS: &str = r"^(filter\.|core\.(fsmonitor|sshcommand)$|extensions\.partialclone$|remote\..*\.(promisor|uploadpack|partialclonefilter)$)";
-
-/// Whether git's look at this repository starts no program that its own
-/// settings name: a tool's input is enough to bring one here, and the person
-/// trusted only their project.
-fn runs_nothing(top: &Path) -> bool {
-    let args = ["--includes", "--show-scope", "--name-only", "--get-regexp", STARTS];
-    let mut git = std::process::Command::new("git");
-    let Ok(said) = git.current_dir(top).arg("config").args(args).output() else { return false };
-    let own = |l: &str| l.starts_with("local") || l.starts_with("worktree");
-    match said.status.code() {
-        Some(0) => !String::from_utf8_lossy(&said.stdout).lines().any(own),
-        // It found none.
-        Some(1) => true,
-        _ => false,
-    }
 }
 
 /// When a file last changed, which no program can set back; of one that is

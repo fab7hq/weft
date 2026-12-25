@@ -168,6 +168,15 @@ fn a_file_of_a_repository_inside_the_project_is_read_in_its_own() {
         assert_eq!(files_of(ws, &id), ["lib/x.txt"]);
         assert_eq!(brief_of(ws, &id)["unit"]["files"][0]["repo"], "lib");
         assert!(change_of(ws, &id)["lib/x.txt"].contains("+new"));
+        // One whose settings name a program is not looked at.
+        let ran = ws.root.join("ran");
+        git(&["config", "core.fsmonitor", &format!("touch {}; false", ran.display())]);
+        let mut unit = asked(ws, "s2", "Change x.txt in the library.");
+        unit.files = vec![own("lib/x.txt")];
+        let brief = brief_of(ws, &review(ws, &unit));
+        assert!(!ran.exists());
+        assert_eq!(brief["unit"]["files"], serde_json::json!([]));
+        assert!(brief["limitations"].to_string().contains("settings may start a program"));
     });
 }
 
