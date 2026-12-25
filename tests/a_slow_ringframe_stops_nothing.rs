@@ -85,7 +85,8 @@ fn harness(dir: &Path, home: &Path, root: &Path) -> weft_core::harness::Harnesse
     // SAFETY: this binary holds exactly one test.
     unsafe { std::env::set_var(h.config_env.as_ref().unwrap(), home) };
     let real = root.canonicalize().unwrap();
-    let trusted: String = [root, real.as_path()]
+    // One entry where the two are one path: a file with a table twice is not read.
+    let trusted: String = std::collections::BTreeSet::from([root, real.as_path()])
         .iter()
         .map(|r| format!("[folders.\"{}\"]\ntrusted = true\n", r.display()))
         .collect();

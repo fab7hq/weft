@@ -2184,6 +2184,9 @@ echo "headless ends" >> log
                 );
             };
             git(&["init", "-q"]);
+            // The daemon's own git finds who writes here: this home has nobody.
+            git(&["config", "user.name", "p"]);
+            git(&["config", "user.email", "p@x"]);
             git(&["commit", "-q", "--allow-empty", "-m", "first"]);
         }
 

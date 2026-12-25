@@ -805,7 +805,10 @@ fn a_drafts_page_offers_remove_and_continue_its_team_and_its_files() {
     let Action::File(FileAct::Open { pane, file, .. }) = &open else { panic!("{open:?}") };
     assert_eq!((*pane, file.path.as_str()), (SHEET, ".fab7/weaves/research/agents/helper.md"));
     app.dispatch(open);
-    assert!(layer(&app.render(), "page with file").is_some());
+    // Where this machine has no viewer, it is in the machine's own app instead.
+    let viewer = cfg!(target_os = "macos");
+    assert_eq!(layer(&app.render(), "page with file").is_some(), viewer);
+    assert_eq!(app.files.outside.len(), usize::from(!viewer));
     app.dispatch(TeamAct::Show { project: root(), weave: "research".into() });
     assert!(layer(&app.render(), "page with file").is_none());
 
