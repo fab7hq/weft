@@ -257,8 +257,16 @@ pub(crate) fn committed(ws: &Workspace, unit: &Value) -> Option<Committed> {
         let full = ws.root.join(str_of(file, "path"));
         let folder = full.ancestors().skip(1).find(|d| d.is_dir())?.canonicalize().ok()?;
         let repo = evidence::git_root(&folder)?;
-        if root.get_or_insert_with(|| repo.clone()) != &repo {
-            return None;
+        match &root {
+            Some(root) if *root != repo => return None,
+            Some(_) => {}
+            // Its settings may have changed since its files were read.
+            None if evidence::git_root(&ws.root).as_ref() != Some(&repo)
+                && !evidence::runs_nothing(&repo) =>
+            {
+                return None;
+            }
+            None => root = Some(repo.clone()),
         }
         let name = normal(&full).strip_prefix(&repo).ok()?.to_string_lossy().to_string();
         let held = evidence::blob_bytes(&repo, &[format!("HEAD:{name}")]).pop().flatten();
@@ -268,10 +276,6 @@ pub(crate) fn committed(ws: &Workspace, unit: &Value) -> Option<Committed> {
         paths.push(name);
     }
     let root = root?;
-    // Its settings may have changed since its files were read.
-    if evidence::git_root(&ws.root).as_ref() != Some(&root) && !evidence::runs_nothing(&root) {
-        return None;
-    }
     let mut args = vec!["log", "--no-show-signature", "-1", "--format=%H", "HEAD", "--"];
     args.extend(paths.iter().map(String::as_str));
     let commit = git(&root, &args).ok()?.trim().to_string();
@@ -635,15 +639,24 @@ mod tests {
             let unit = json!({"files": [{"path": root.join("lib.txt"), "status": "added",
                                          "sha256": digest::sha256_bytes(b"new\n")}]});
             assert!(committed(ws, &unit).is_some());
-            crate::testing::run(&[
-                "git",
-                "-C",
-                &root.to_string_lossy(),
-                "config",
-                "core.sshCommand",
-                "x",
-            ]);
+            // A file it lacks would be fetched, by the program its remote names.
+            let ran = ws.root.join("ran");
+            let runs = format!("touch {}; false", ran.display());
+            let at = root.to_string_lossy();
+            for (key, value) in [
+                ("core.repositoryFormatVersion", "1"),
+                ("extensions.partialClone", "origin"),
+                ("remote.origin.url", &*at),
+                ("remote.origin.promisor", "true"),
+                ("remote.origin.uploadpack", &runs),
+            ] {
+                crate::testing::run(&["git", "-C", &at, "config", key, value]);
+            }
+            let blob = git(&root, &["rev-parse", "HEAD:lib.txt"]).unwrap();
+            let (folder, name) = blob.trim().split_at(2);
+            std::fs::remove_file(root.join(".git/objects").join(folder).join(name)).unwrap();
             assert!(committed(ws, &unit).is_none());
+            assert!(!ran.exists());
         });
     }
 
