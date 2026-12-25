@@ -244,6 +244,20 @@ words! {
 }
 
 words! {
+    /// Why one of the agents a team runs for each of many needs the person.
+    Needs {
+        /// Its step failed.
+        Failed = "failed",
+        /// Its step may not have reached it.
+        Unproven = "unproven",
+        WaitsForYou = "waits_for_you",
+        StoppedTwice = "stopped_twice",
+        Silent = "silent",
+        Stopped = "stopped",
+    }
+}
+
+words! {
     /// What a row of a team is.
     RowKind {
         Lead = "lead",
@@ -361,6 +375,7 @@ mod tests {
         check(Waits::ALL, Waits::Unknown);
         check(NotAsked::ALL, NotAsked::Unknown);
         check(Stands::ALL, Stands::Unknown);
+        check(Needs::ALL, Needs::Unknown);
         check(RowKind::ALL, RowKind::Unknown);
         check(Mark::ALL, Mark::Unknown);
         check(CardKind::ALL, CardKind::Unknown);

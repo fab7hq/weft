@@ -220,7 +220,7 @@ pub(super) fn rows(
             row = row.on_click(TeamAct::Agent {
                 project: project.to_path_buf(),
                 weave: weave.to_string(),
-                agent: l.name.clone(),
+                agent: l.agent.clone(),
             });
         }
         list = list.child(row);

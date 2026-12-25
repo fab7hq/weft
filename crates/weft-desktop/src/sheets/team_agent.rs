@@ -21,7 +21,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, weave: &str, agent: &st
         let gone = (word("team.file_gone").to_string(), palette::DIM);
         return page.child(team_page_head(agent, gone, team.title, close));
     };
-    let state = team.rows.lines.iter().find(|l| l.name == agent).and_then(|l| l.state.clone());
+    let state = team.rows.state_of(agent);
     let stands = state.map_or((String::new(), palette::DIM), |(said, tone)| (said, colour(tone)));
     let of: Vec<&str> =
         [team.title.as_str(), a.app.as_str()].into_iter().filter(|s| !s.is_empty()).collect();

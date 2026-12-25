@@ -698,6 +698,37 @@ fn a_team_is_one_row_in_the_tree_and_its_panes_are_left_out_of_agents() {
     assert!(style(agent, "background").is_none());
 }
 
+/// Two copies of one agent: each row opens its own pane, and a click beside
+/// either name the file they share.
+#[test]
+fn each_of_many_opens_its_own_pane() {
+    let mut view = delivery();
+    view["team"]["steps"] = json!([{"agent": "builder", "after": [], "for_each": "bug"}]);
+    view["agents"][0]["panes"] = json!([]);
+    view["agents"][1]["panes"] = json!([1, 2]);
+    view["cards"] = json!([]);
+    view["items"]["ask_1"]["steps"] = json!([
+        {"id": "a", "agent": "builder", "worker": 1, "state": "delivered", "pane": 1, "mark": "working"},
+        {"id": "b", "agent": "builder", "worker": 2, "state": "delivered", "pane": 2, "mark": "working"}]);
+    let (_tmp, mut app, _wire) = with_teams(vec![told(view)]);
+    for (name, pane) in [("builder.1", 1), ("builder.2", 2)] {
+        app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+        let el = app.render();
+        let row = layer(&el, &format!("line {name}")).unwrap();
+        let page =
+            TeamAct::Agent { project: root(), weave: "delivery".into(), agent: "builder".into() };
+        assert_eq!(row.action, Some(page.into()));
+        app.dispatch(layer(row, &format!("pane of {name}")).unwrap().action.clone().unwrap());
+        assert_eq!(app.active_tab().map(|t| t.pane), Some(pane));
+        let el = app.render();
+        assert!(
+            layer(&el, &format!("tab delivery · {name}")).is_some(),
+            "{:?}",
+            layers(&el, &["tab "])
+        );
+    }
+}
+
 fn row_act(app: &WeftDesktopApp, row: &str) -> crate::action::Action {
     layer(&app.render(), row).unwrap().action.clone().unwrap()
 }
@@ -1308,7 +1339,7 @@ fn a_held_team_s_work_offers_resume_and_nothing_else() {
     app.dispatch(TeamAct::Work("ask_1".into()));
     let el = app.render();
     let page = layer(&el, "sheet TeamWork").unwrap();
-    assert!(texts(page).iter().any(|t| t.contains("1 failed, API error 529")), "{:?}", texts(page));
+    assert!(texts(page).iter().any(|t| t.contains("failed, API error 529")), "{:?}", texts(page));
     assert_eq!(layers(page, &["btn "]), ["btn Close", "btn Resume"]);
     assert_eq!(texts(layer(page, "stands").unwrap()), ["■", "held"], "the row says how many ask");
     app.dispatch(TeamAct::Resume);

@@ -1,7 +1,7 @@
 //! What a team's rows draw in their gutter: a dot per step and the lines `weft_core` gives
 //! between rows, at the lane and row each one has. Nothing is laid out
 //! here: a row's centre is its index times the row's height, a lane's x is
-//! fixed by the look.
+//! fixed by the look, which draws many lanes closer together.
 
 use crate::gpui::palette;
 use crate::team::{Dot, Rows};
@@ -13,15 +13,19 @@ pub struct Look {
     pub row: f32,
     pub x0: f32,
     pub lane: f32,
+    /// The widest its lanes get: more of them than fit stand closer together.
+    pub lanes: f32,
     pub gutter: f32,
     /// A team still being made: every line is dashed.
     pub sketch: bool,
 }
 
 /// The team's page: one-line rows.
-pub const PAGE: Look = Look { row: 40.0, x0: 18.0, lane: 16.0, gutter: 40.0, sketch: false };
+pub const PAGE: Look =
+    Look { row: 40.0, x0: 18.0, lane: 16.0, lanes: 80.0, gutter: 40.0, sketch: false };
 /// The panel beside a making pane: two-line rows.
-pub const PANEL: Look = Look { row: 52.0, x0: 16.0, lane: 14.0, gutter: 40.0, sketch: false };
+pub const PANEL: Look =
+    Look { row: 52.0, x0: 16.0, lane: 14.0, lanes: 56.0, gutter: 40.0, sketch: false };
 
 /// One thing drawn in the gutter.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +41,12 @@ pub enum Shape {
 }
 
 impl Look {
+    /// As it draws these rows' lanes.
+    fn of(self, rows: &Rows) -> Look {
+        let gaps = rows.lanes.max(2) - 1;
+        Look { lane: self.lane.min(self.lanes / gaps as f32), ..self }
+    }
+
     pub fn x(&self, lane: usize) -> f32 {
         self.x0 + self.lane * lane as f32
     }
@@ -49,6 +59,7 @@ impl Look {
 /// The gutter's width: the look's, or wider to hold the last lane and the
 /// findings going back past it.
 pub fn width(rows: &Rows, look: Look) -> f32 {
+    let look = look.of(rows);
     let last = look.x(rows.lanes.max(1) - 1);
     let lane = |i: usize| rows.lines.get(i).map_or(0, |l| l.lane);
     rows.edges.iter().filter(|e| e.back).fold(look.gutter.max(last + 10.0), |w, e| {
@@ -58,6 +69,7 @@ pub fn width(rows: &Rows, look: Look) -> f32 {
 
 /// Everything the rows draw in their gutter: the lines first, the marks over them.
 pub fn shapes(rows: &Rows, look: Look) -> Vec<Shape> {
+    let look = look.of(rows);
     let lane = |i: usize| rows.lines.get(i).map_or(0, |l| l.lane);
     let mut out = Vec::new();
     for e in &rows.edges {
@@ -167,6 +179,7 @@ mod tests {
         Line {
             kind,
             name: String::new(),
+            agent: String::new(),
             app: String::new(),
             state: None,
             note: None,
@@ -219,6 +232,15 @@ mod tests {
         assert_eq!(lines[1], (vec![(18.0, 60.0), (18.0, 140.0)], false), "same lane");
         assert_eq!(lines[2], (vec![(34.0, 100.0), (34.0, 124.0), (18.0, 140.0)], false), "join");
         assert_eq!(lines.len(), 4, "nothing joins the coach");
+    }
+
+    #[test]
+    fn many_lanes_stand_closer_together_so_the_names_keep_their_place() {
+        let wide = |n: usize| {
+            let lines = (0..n).map(|lane| line(Kind::Step, lane, Dot::Working)).collect();
+            width(&Rows { lines, edges: Vec::new(), lanes: n, panes: Vec::new() }, PAGE)
+        };
+        assert_eq!((wide(6), wide(30)), (108.0, 108.0));
     }
 
     #[test]

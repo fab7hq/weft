@@ -9,7 +9,7 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use weft_core::weave::state::{
-    CardKind, FileState, GivenState, ItemState, MakingKind, Mark, RowKind, RunState, Stands,
+    CardKind, FileState, GivenState, ItemState, MakingKind, Mark, Needs, RowKind, RunState, Stands,
     StepState, Waits,
 };
 
@@ -244,6 +244,8 @@ parts! {
     Row {
         kind: RowKind,
         agent: String,
+        /// What it is called: its agent, or `analyst.2` for one of many.
+        name: Option<String>,
         app: Option<String>,
         mark: Option<Mark>,
         pane: Option<u32>,
@@ -258,6 +260,12 @@ parts! {
         at_work: u64,
         items: Vec<String>,
         queued: Vec<Queued>,
+        /// For one of many: what it was asked, when, while it is at work, why
+        /// it needs the person, and its run when more than one has some.
+        title: Option<String>,
+        sent_at: Option<i64>,
+        needs: Option<Needs>,
+        on: Option<String>,
     }
 
     Queued {
@@ -275,6 +283,7 @@ parts! {
     /// A running pane of one of its agents, by its newest step.
     Pane {
         agent: String,
+        name: Option<String>,
         pane: Option<u32>,
         item: String,
         mark: Stands,
@@ -318,10 +327,13 @@ parts! {
     /// An agent a run was given to, or will be.
     Given {
         agent: String,
+        name: Option<String>,
         app: Option<String>,
         state: GivenState,
         title: Option<String>,
         said: Option<String>,
+        /// How many steps of its the run has.
+        of: Option<u64>,
         times: Option<u64>,
         failed: Option<u64>,
         #[serde(rename = "try")]

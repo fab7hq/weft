@@ -3,8 +3,12 @@
 //! how it stands now, then the coach. Each step has a lane, and
 //! the lines between rows are given, so a screen only draws a dot at
 //! `(lane, row)` and a line for each edge; none of them lays anything out.
+//! An agent the team runs once for each of many is a row for each of them
+//! while a run is open, and one row while none is.
 
 use serde_json::{Value, json};
+
+use super::work::called;
 
 /// The rows of a weave, from its view as clients are shown it:
 /// `{"rows": [...], "edges": [{"from", "to", "back"}], "lanes": n,
@@ -18,11 +22,15 @@ use serde_json::{Value, json};
 /// row's steps are at work now, `items` the open runs it is on (the lead's,
 /// those it decides: nothing at work, queued or set for a time), oldest
 /// first, and `queued` each step of its that waits, with why and the steps it
-/// waits `after`. An edge joins two rows by their index: a step to one that
+/// waits `after`. `name` is what the row is called: its agent, or for one of
+/// many `analyst.2`; that one's `title` is what it was asked, `sent_at` when,
+/// while it is at work, `on` its run, said only while more than one run has
+/// some, and `needs` why it needs the person: `failed`, `unproven`, or where
+/// its pane stands. An edge joins two rows by their index: a step to one that
 /// waits for it; `back` is a step's findings going back to an earlier one.
 ///
 /// `panes` are the lead's agents at work, one per pane that runs: `{"agent",
-/// "pane", "item", "mark"}`, `item` the work of the newest step typed into
+/// "name", "pane", "item", "mark"}`, `item` the work of the newest step typed into
 /// it and `mark` where that pane stands (the daemon's word). They come in
 /// their agents' rows' order, each agent's oldest first.
 pub fn of(view: &Value) -> Value {
@@ -41,10 +49,10 @@ pub fn of(view: &Value) -> Value {
         };
         json!({
             "at_work": at_work, "items": items, "queued": runs.queued(name),
-            "kind": kind, "agent": name,
+            "kind": kind, "agent": name, "name": name,
             "app": a.map_or(Value::Null, |a| a["execution"]["title"].clone()),
             "mark": a.map_or(Value::Null, |a| now.mark(a)),
-            "pane": a.and_then(|a| list(&a["panes"]).last().cloned()),
+            "pane": a.and_then(|a| pane_of(a, step)),
             "lane": Value::Null,
             "for_each": step.map_or(Value::Null, |s| s["for_each"].clone()),
             "back": step.map_or(Value::Null, |s| s["back"].clone()),
@@ -62,10 +70,17 @@ pub fn of(view: &Value) -> Value {
     let lead_name = lead.and_then(|l| l["name"].as_str());
     let coach = agents.iter().find(|a| a["role"] == "coach").and_then(|a| a["name"].as_str());
     let declared: Vec<&Value> = list(&team["steps"]).collect();
-    let first = rows.len();
+    // The rows of each step: one, or one for each of its copies.
+    let mut placed: Vec<std::ops::Range<usize>> = Vec::new();
     for step in &declared {
         let name = step["agent"].as_str().unwrap_or_default();
-        rows.push(row("step", name, Some(step)));
+        let of = row("step", name, Some(step));
+        let from = rows.len();
+        match now.copies(&runs, name) {
+            copies if copies.is_empty() => rows.push(of),
+            copies => rows.extend(copies.into_iter().map(|c| one_of_many(&of, c, &now, &runs))),
+        }
+        placed.push(from..rows.len());
     }
     // Agents the steps leave out (or every agent, with no steps): the lead
     // picks them, so they have no lines.
@@ -89,27 +104,46 @@ pub fn of(view: &Value) -> Value {
             .map(|j| depth[j] + 1)
             .max()
             .unwrap_or(0);
-        let lane = depth.iter().filter(|&&e| e == d).count();
+        let beside = (0..i).filter(|&j| depth[j] == d).map(|j| placed[j].len()).sum::<usize>();
         depth.push(d);
-        lanes = lanes.max(lane + 1);
-        rows[first + i]["lane"] = lane.into();
+        lanes = lanes.max(beside + placed[i].len());
+        for (lane, at) in placed[i].clone().enumerate() {
+            rows[at]["lane"] = (beside + lane).into();
+        }
     }
     for r in rows.iter_mut().filter(|r| r["kind"] == "step" && r["lane"].is_null()) {
         r["lane"] = 0.into();
     }
 
-    let index = |name: &str| rows.iter().position(|r| r["kind"] == "step" && r["agent"] == name);
+    let of = |name: &str| -> Vec<usize> {
+        let is = |r: &Value| r["kind"] == "step" && r["agent"] == name;
+        (0..rows.len()).filter(|&i| is(&rows[i])).collect()
+    };
     let mut edges: Vec<Value> = Vec::new();
-    let edge = |from: usize, to: usize, back: bool| json!({"from": from, "to": to, "back": back});
-    for (i, step) in declared.iter().enumerate() {
+    let mut join = |from: &[usize], to: &[usize], back: bool| {
+        for (from, to) in from.iter().flat_map(|f| to.iter().map(move |t| (f, t))) {
+            edges.push(json!({"from": from, "to": to, "back": back}));
+        }
+    };
+    let mut waits: Vec<(usize, Vec<Value>)> = Vec::new();
+    for (step, at) in declared.iter().zip(&placed) {
+        let here: Vec<usize> = at.clone().collect();
+        let mut after = Vec::new();
         for a in list(&step["after"]).filter_map(Value::as_str) {
-            if let Some(from) = index(a) {
-                edges.push(edge(from, first + i, false));
+            let before = of(a);
+            join(&before, &here, false);
+            match before.is_empty() {
+                true => after.push(a.into()),
+                false => after.extend(before.iter().map(|&i| rows[i]["name"].clone())),
             }
         }
-        if let Some(to) = step["back"].as_str().and_then(index) {
-            edges.push(edge(first + i, to, true));
+        waits.extend(here.iter().map(|&i| (i, after.clone())));
+        if let Some(back) = step["back"].as_str() {
+            join(&here, &of(back), true);
         }
+    }
+    for (i, after) in waits {
+        rows[i]["after"] = after.into();
     }
     // The coach takes no steps: it changes the team.
     if let Some(name) = coach {
@@ -119,13 +153,52 @@ pub fn of(view: &Value) -> Value {
     json!({"rows": rows, "edges": edges, "lanes": lanes, "panes": panes})
 }
 
+/// Its agent's live pane, the newest. A step run for each of many has none of
+/// its own while several run: each is its copy's.
+fn pane_of(agent: &Value, step: Option<&Value>) -> Option<Value> {
+    let panes: Vec<&Value> = list(&agent["panes"]).collect();
+    let many = step.is_some_and(|s| !s["for_each"].is_null());
+    (!many || panes.len() == 1).then(|| panes.last().map(|p| (*p).clone())).flatten()
+}
+
+/// The row of one copy: its step's row, with how this one stands.
+fn one_of_many(of: &Value, copy: Copy, now: &Now, runs: &Runs) -> Value {
+    let agent = of["agent"].as_str().unwrap_or_default();
+    let steps = runs.steps_of(copy.item, agent, Some(copy.n));
+    let last = steps.last().copied();
+    let queued = runs.queued_copy(agent, copy);
+    let (mark, needs) = now.copy_mark(&steps);
+    let on = last.filter(|s| at_work(s));
+    let asked = last.and_then(|s| s["title"].as_str());
+    let waits = || first_line(queued?["text"].as_str());
+    let mut row = of.clone();
+    row["name"] = called(agent, Some(copy.n)).into();
+    row["mark"] = mark.into();
+    row["needs"] = needs.into();
+    row["pane"] = last.map_or(Value::Null, |s| s["pane"].clone());
+    row["at_work"] = u64::from(on.is_some()).into();
+    row["items"] = on.iter().map(|_| copy.item).collect::<Vec<_>>().into();
+    row["queued"] = queued.iter().map(|q| runs.waiting(agent, q)).collect::<Vec<_>>().into();
+    row["title"] = asked.or_else(waits).into();
+    row["sent_at"] = on.map_or(Value::Null, |s| s["sent_at"].clone());
+    row["on"] = copy.shared.then_some(copy.item).into();
+    row
+}
+
+/// The first line of a text that says something.
+fn first_line(text: Option<&str>) -> Option<&str> {
+    text?.lines().map(str::trim).find(|l| !l.is_empty())
+}
+
 /// Each running pane of a step, by the newest step typed into it.
 fn panes(view: &Value, rows: &[Value]) -> Vec<Value> {
     let mut panes: Vec<(u64, Value)> = Vec::new();
     for (item, i) in view["items"].as_object().into_iter().flatten() {
         for s in list(&i["steps"]).filter(|s| !s["mark"].is_null()) {
             let Some(pane) = s["pane"].as_u64() else { continue };
-            let p = json!({"agent": s["agent"], "pane": pane, "item": item, "mark": s["mark"]});
+            let name = called(s["agent"].as_str().unwrap_or_default(), worker(s));
+            let p = json!({"agent": s["agent"], "name": name, "pane": pane, "item": item,
+                           "mark": s["mark"]});
             match panes.iter_mut().find(|(at, _)| *at == pane) {
                 Some(found) => found.1 = p,
                 None => panes.push((pane, p)),
@@ -144,9 +217,25 @@ struct Now<'a> {
     /// The steps of every open run (a test round's, of every run), while
     /// there is one.
     round: Option<Vec<&'a Value>>,
-    /// The agents a card is about: a step that may not have reached them,
-    /// or one that failed.
-    unproven: Vec<String>,
+    /// The steps a card is about: one that may not have reached its agent, or
+    /// one that failed.
+    unproven: Vec<&'a Value>,
+    /// The runs of the round.
+    counting: Vec<&'a str>,
+}
+
+/// One of the agents a team runs for each of many: the `n`th on its run.
+/// `shared` while other open runs have some of this agent's too.
+#[derive(Clone, Copy)]
+struct Copy<'a> {
+    item: &'a str,
+    n: u32,
+    shared: bool,
+}
+
+/// Which of its agent's copies a step is for, one the team runs for each of many.
+fn worker(step: &Value) -> Option<u32> {
+    step["worker"].as_u64().and_then(|n| n.try_into().ok())
 }
 
 impl<'a> Now<'a> {
@@ -167,10 +256,45 @@ impl<'a> Now<'a> {
                     (!c["step"].is_null() && s["id"] == c["step"])
                         || (!c["pane"].is_null() && s["pane"] == c["pane"])
                 };
-                steps.iter().rev().find(of).and_then(|s| s["agent"].as_str()).map(str::to_string)
+                steps.iter().rev().find(of).copied()
             })
             .collect();
-        Now { on: trial || running, round, unproven }
+        let ids = items.iter().filter(|(_, i)| counted(i)).map(|(id, _)| id.as_str());
+        let counting = ids.filter(|_| in_round).collect();
+        Now { on: trial || running, round, unproven, counting }
+    }
+
+    /// The copies of `agent` on the round's runs, the oldest run's first.
+    fn copies(&self, runs: &Runs<'a>, agent: &str) -> Vec<Copy<'a>> {
+        let items = runs.items.iter().map(|(id, _)| *id).filter(|id| self.counting.contains(id));
+        let mut of: Vec<(&str, Vec<u32>)> =
+            items.map(|id| (id, runs.copies(id, agent).into_iter().flatten().collect())).collect();
+        of.retain(|(_, n)| !n.is_empty());
+        let shared = of.len() > 1;
+        of.into_iter()
+            .flat_map(|(item, all)| all.into_iter().map(move |n| Copy { item, n, shared }))
+            .collect()
+    }
+
+    /// Where one copy stands, by its own steps: its mark, and why it needs the
+    /// person when it does.
+    fn copy_mark(&self, steps: &[&Value]) -> (Option<&'static str>, Option<&'a str>) {
+        let Some(last) = steps.last() else { return (Some("not_asked"), None) };
+        if last["state"] == "failed" {
+            return (Some("needs_you"), Some("failed"));
+        }
+        if steps.iter().any(|s| self.unproven.iter().any(|u| u["id"] == s["id"])) {
+            return (Some("needs_you"), Some("unproven"));
+        }
+        let stands = ["waits_for_you", "stopped_twice", "silent", "stopped"];
+        if let Some(needs) = stands.into_iter().find(|k| last["mark"] == *k) {
+            return (Some("needs_you"), Some(needs));
+        }
+        match last["state"].as_str() {
+            _ if at_work(last) || last["mark"] == "working" => (Some("working"), None),
+            Some("reported") => (Some("reported"), None),
+            _ => (None, None),
+        }
     }
 
     /// One state for the whole step, every copy of a `for_each` step
@@ -180,7 +304,7 @@ impl<'a> Now<'a> {
             return Value::Null;
         }
         let name = a["name"].as_str().unwrap_or_default();
-        if self.unproven.iter().any(|u| u == name) {
+        if self.unproven.iter().any(|u| u["agent"] == name) {
             return "needs_you".into();
         }
         match a["state"].as_str().unwrap_or_default() {
@@ -259,6 +383,37 @@ impl<'a> Runs<'a> {
             .collect()
     }
 
+    /// The steps of `agent` on `item` that count, oldest first: every one of
+    /// them, or with `copy` that copy's.
+    fn steps_of(&self, item: &str, agent: &str, copy: Option<u32>) -> Vec<&'a Value> {
+        list(&self.view["items"][item]["steps"])
+            .filter(|s| s["agent"] == agent && s["state"] != "superseded")
+            .filter(|s| copy.is_none() || worker(s) == copy)
+            .collect()
+    }
+
+    /// The copies of `agent` on `item`, with a step or with one still to go; a
+    /// step for no copy is None.
+    fn copies(&self, item: &str, agent: &str) -> Vec<Option<u32>> {
+        let to_go = list(&self.view["queued"]).filter(|q| q["item"] == item && q["agent"] == agent);
+        let steps = self.steps_of(item, agent, None).into_iter();
+        let mut all: Vec<_> = steps.chain(to_go).map(worker).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// What waits to go to one copy.
+    fn queued_copy(&self, agent: &str, copy: Copy) -> Option<&'a Value> {
+        list(&self.view["queued"])
+            .find(|q| q["item"] == copy.item && q["agent"] == agent && worker(q) == Some(copy.n))
+    }
+
+    /// A step that waits, as a row says it.
+    fn waiting(&self, agent: &str, q: &Value) -> Value {
+        json!({"item": q["item"], "why": q["why"], "after": self.after(agent, &q["item"])})
+    }
+
     /// Each step of `agent`'s that waits: its run, why, and the steps
     /// `team.md` puts before it that have not all reported on that run.
     fn queued(&self, agent: &str) -> Vec<Value> {
@@ -266,22 +421,28 @@ impl<'a> Runs<'a> {
             .filter(|q| q["agent"] == agent)
             // What waits on stopped work waits for the person alone.
             .filter(|q| !stopped(&self.view["items"][q["item"].as_str().unwrap_or_default()]))
-            .map(|q| json!({"item": q["item"], "why": q["why"], "after": self.after(agent, &q["item"])}))
+            .map(|q| self.waiting(agent, q))
             .collect()
     }
 
     /// The steps `agent` comes after in `team.md` that have not all reported
-    /// on `item`.
+    /// on `item`, each of many by its own name.
     fn after(&self, agent: &str, item: &Value) -> Vec<Value> {
-        let steps = item.as_str().map(|id| &self.view["items"][id]["steps"]);
-        let reported = |a: &Value| {
-            let mine: Vec<&Value> =
-                steps.into_iter().flat_map(list).filter(|s| s["agent"] == *a).collect();
-            !mine.is_empty() && mine.iter().all(|s| s["state"] == "reported")
+        let id = item.as_str().unwrap_or_default();
+        let left = |a: &str| -> Vec<Value> {
+            let left = |copy: &Option<u32>| {
+                let mine = self.steps_of(id, a, *copy);
+                mine.is_empty() || !mine.iter().all(|s| s["state"] == "reported")
+            };
+            let copies = self.copies(id, a);
+            match copies.is_empty() {
+                true => vec![a.into()],
+                false => copies.into_iter().filter(left).map(|n| called(a, n).into()).collect(),
+            }
         };
         let step = list(&self.view["team"]["steps"]).find(|s| s["agent"] == agent);
-        step.map(|s| list(&s["after"]).filter(|a| !reported(a)).cloned().collect())
-            .unwrap_or_default()
+        let after = step.into_iter().flat_map(|s| list(&s["after"])).filter_map(Value::as_str);
+        after.flat_map(left).collect()
     }
 }
 
@@ -296,7 +457,8 @@ impl<'a> Runs<'a> {
 /// that reported and what it said, `{"agent", "said"}`, its step left out of
 /// the stage; `needs` counts what is unread on it. `stage` is its steps in
 /// the order sent, a list of groups one after the other, each group the steps
-/// sent while one of them was still at work, an agent's copies one entry
+/// sent while one of them was still at work, an agent's copies that stand
+/// alike one entry
 /// `{"agent", "mark", "copies", "try"}`, `mark` one of `working`, `failed`,
 /// `stopped` or `done`. `next` is what comes next on an open run that waits for no time,
 /// `{"agent", "after", "why"}`: its queued step, else the first step
@@ -406,16 +568,10 @@ fn stage(item: &Value) -> Vec<Value> {
         match groups.last_mut() {
             Some((until, group)) if *until > sent => {
                 *until = (*until).max(end);
-                match group.iter_mut().find(|e| e["agent"] == s["agent"]) {
+                match group.iter_mut().find(|e| e["agent"] == s["agent"] && e["mark"] == mark) {
                     Some(e) => {
                         e["try"] = e["try"].as_u64().unwrap_or(1).max(tried as u64).into();
                         e["copies"] = (e["copies"].as_u64().unwrap_or(1) + 1).into();
-                        let rank = |m: &Value| {
-                            ["done", "stopped", "failed", "working"].iter().position(|k| m == *k)
-                        };
-                        if rank(&mark.into()) > rank(&e["mark"]) {
-                            e["mark"] = mark.into();
-                        }
                     }
                     None => group.push(entry()),
                 }
@@ -426,17 +582,19 @@ fn stage(item: &Value) -> Vec<Value> {
     groups.into_iter().map(|(_, g)| Value::Array(g)).collect()
 }
 
-/// Who a run was given to, each agent once, in the order first asked, then
-/// those `team.md` lists that it has yet to ask: `{"agent", "app", "state",
-/// "title", "said", "of", "times", "done", "failed", "try", "failed_at", "sent_at",
-/// "reported_at", "cause", "after", "pane", "session"}`.
+/// Who a run was given to, each agent once, in the order first asked, each of
+/// many by itself, then those `team.md` lists that it has yet to ask:
+/// `{"agent", "name", "app", "state", "title", "said", "of", "times", "done",
+/// "failed", "try", "failed_at", "sent_at", "reported_at", "cause", "after",
+/// "pane", "session"}`.
 ///
-/// `state` is `working`, `failed`, `stopped`, `done`, `queued` or `waits`
-/// (not asked yet). Its words are its newest step's: `title` what it was
-/// asked, `said` what it reported; `try` counts that step's sends, and
-/// `failed_at` holds when each that failed did. `of` counts its steps here,
-/// `done` and `failed` how they went; `times` how often it was asked, 1 for
-/// an agent that takes a step for each thing. `after` are the agents it waits for.
+/// `name` is what it is called, its agent or `analyst.2`. `state` is
+/// `working`, `failed`, `stopped`, `done`, `queued` or `waits` (not asked
+/// yet). Its words are its newest step's: `title` what it was asked, `said`
+/// what it reported; `try` counts that step's sends, and `failed_at` holds
+/// when each that failed did. `of` counts its steps here, `done` and `failed`
+/// how they went; `times` how often it was asked, 1 for an agent that took a
+/// step for each thing with no copy named. `after` are those it waits for.
 fn assigned(runs: &Runs, id: &str, item: &Value) -> Vec<Value> {
     let steps = || list(&item["steps"]).filter(|s| s["state"] != "superseded");
     let mut asked: Vec<&str> = Vec::new();
@@ -452,46 +610,58 @@ fn assigned(runs: &Runs, id: &str, item: &Value) -> Vec<Value> {
     let steps_of = || list(&runs.view["team"]["steps"]);
     let for_each =
         |agent: &str| steps_of().any(|s| s["agent"] == agent && !s["for_each"].is_null());
-    let queued = runs.view["queued"].as_array();
-    let queue =
-        |agent: &str| queued.into_iter().flatten().find(|q| q["item"] == id && q["agent"] == agent);
-    let queued = |agent: &str| queue(agent).is_some();
-    let mut out: Vec<Value> = Vec::new();
-    for agent in &asked {
-        let mine: Vec<&Value> = steps().filter(|s| s["agent"] == *agent).collect();
-        let failed = |s: &Value| matches!(s["state"].as_str(), Some("failed" | "not_the_ask"));
+    let queued = |agent: &str, copy: Option<u32>| {
+        list(&runs.view["queued"])
+            .find(|q| q["item"] == id && q["agent"] == agent && worker(q) == copy)
+    };
+    // One with no step yet: what it waits for, and what it is to be asked.
+    let to_go = |agent: &str, copy: Option<u32>| {
+        let waits = queued(agent, copy);
+        let state = if waits.is_some() { "queued" } else { "waits" };
+        let title = waits.and_then(|q| first_line(q["text"].as_str()));
+        json!({"agent": agent, "name": called(agent, copy), "app": app(agent), "state": state,
+               "title": title, "after": runs.after(agent, &id.into())})
+    };
+    let failed = |s: &Value| matches!(s["state"].as_str(), Some("failed" | "not_the_ask"));
+    let given = |agent: &str, copy: Option<u32>| {
+        let mine: Vec<&Value> =
+            steps().filter(|s| s["agent"] == agent && worker(s) == copy).collect();
+        let Some(newest) = mine.last().copied() else { return to_go(agent, copy) };
         let is = |of: &dyn Fn(&Value) -> bool| mine.iter().rev().find(|s| of(s)).copied();
         let (state, step) = None
             .or_else(|| is(&at_work).map(|s| ("working", s)))
             .or_else(|| is(&failed).map(|s| ("failed", s)))
             .or_else(|| is(&|s| s["state"] == "stopped").map(|s| ("stopped", s)))
             .or_else(|| is(&|s| s["state"] == "not_sent").map(|s| ("queued", s)))
-            .unwrap_or_else(|| ("done", mine[mine.len() - 1]));
-        let state = if state == "done" && queued(agent) { "queued" } else { state };
-        out.push(json!({
-            "agent": agent, "app": app(agent), "state": state, "title": step["title"],
+            .unwrap_or(("done", newest));
+        let state = if state == "done" && queued(agent, copy).is_some() { "queued" } else { state };
+        let many = copy.is_none() && for_each(agent);
+        json!({
+            "agent": agent, "name": called(agent, copy), "app": app(agent), "state": state,
+            "title": step["title"],
             "said": mine.iter().rev().find_map(|s| s["reply"].as_str()),
             "of": mine.len(),
-            "times": if for_each(agent) { 1 } else { mine.len() },
+            "times": if many { 1 } else { mine.len() },
             "done": mine.iter().filter(|s| s["state"] == "reported").count(),
             "failed": mine.iter().filter(|s| failed(s)).count(),
             "try": list(&step["tried"]).count() + 1, "failed_at": step["failed_at"],
             "sent_at": step["sent_at"], "reported_at": step["reported_at"],
             "cause": step["cause"], "after": [],
             "pane": step["pane"], "session": step["session"],
-        }));
-    }
+        })
+    };
+    let each = |agent: &str| runs.copies(id, agent).into_iter().map(|c| given(agent, c)).collect();
+    let mut out: Vec<Value> = asked.iter().flat_map(|a| -> Vec<Value> { each(a) }).collect();
     let declared = steps_of().filter_map(|s| s["agent"].as_str());
     // On stopped work, only what was to go once it could.
-    let on = |a: &str| open(item) || (stopped(item) && queued(a));
-    let waiting = declared.filter(|a| on(a) && !asked.contains(a));
-    out.extend(waiting.map(|agent| {
-        let state = if queued(agent) { "queued" } else { "waits" };
-        let words = queue(agent).and_then(|q| q["text"].as_str());
-        let title = words.and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()));
-        json!({"agent": agent, "app": app(agent), "state": state, "title": title,
-               "after": runs.after(agent, &id.into())})
-    }));
+    let to_go_still = |a: &str| !runs.copies(id, a).is_empty();
+    let on = |a: &str| open(item) || (stopped(item) && to_go_still(a));
+    for agent in declared.filter(|a| on(a) && !asked.contains(a)) {
+        match to_go_still(agent) {
+            true => out.extend(each(agent)),
+            false => out.push(to_go(agent, None)),
+        }
+    }
     out
 }
 
@@ -746,6 +916,124 @@ mod tests {
             panes,
             ["implementer:5:i2:reported", "implementer:6:i3:working", "watcher:3:i4:working"]
         );
+    }
+
+    /// An agent a team runs once for each of many: two at work and one still
+    /// to go on one run.
+    fn each_of_three() -> Value {
+        let mut v = view(
+            vec![
+                step("scout", &[], None, None),
+                step("analyst", &["scout"], Some("stock"), None),
+                step("pricer", &["scout"], None, None),
+                step("writer", &["analyst", "pricer"], None, Some("analyst")),
+            ],
+            vec![
+                agent("lead", "idle", &[1]),
+                agent("scout", "idle", &[2]),
+                agent("analyst", "working", &[5, 6]),
+                agent("pricer", "idle", &[]),
+                agent("writer", "idle", &[]),
+            ],
+        );
+        v["items"] = json!({"day": {"state": "working", "at": 1, "steps": [
+            {"id": "s", "agent": "scout", "state": "reported", "pane": 2, "mark": "reported"},
+            {"id": "a", "agent": "analyst", "worker": 1, "state": "delivered", "pane": 5,
+             "mark": "working", "title": "NVDA", "sent_at": 10},
+            {"id": "b", "agent": "analyst", "worker": 2, "state": "delivered", "pane": 6,
+             "mark": "working", "title": "AMD", "sent_at": 11}]}});
+        v["queued"] = json!([{"id": "q", "agent": "analyst", "worker": 3, "item": "day",
+                              "why": "agents_at_once", "text": "\nTSLA\nSay buy or not."}]);
+        v
+    }
+
+    /// Each of many has a row, with its own pane, mark and words, and its own
+    /// lane and lines; once no run is open, its agent has one row again.
+    #[test]
+    fn each_of_many_has_its_own_row_pane_and_lines() {
+        let v = each_of_three();
+        let rows = of(&v);
+        let said: Vec<Value> = list(&rows["rows"])
+            .map(|r| json!([r["name"], r["mark"], r["pane"], r["lane"], r["title"]]))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                json!(["lead", null, 1, null, null]),
+                json!(["scout", "reported", 2, 0, null]),
+                json!(["analyst.1", "working", 5, 0, "NVDA"]),
+                json!(["analyst.2", "working", 6, 1, "AMD"]),
+                json!(["analyst.3", "not_asked", null, 2, "TSLA"]),
+                json!(["pricer", "not_asked", null, 3, null]),
+                json!(["writer", "not_asked", null, 0, null]),
+            ]
+        );
+        assert_eq!((&rows["lanes"], &rows["rows"][3]["agent"]), (&json!(4), &json!("analyst")));
+        let (on, back): (Vec<_>, Vec<_>) = edges(&rows).into_iter().partition(|e| !e.2);
+        let on: Vec<(u64, u64)> = on.into_iter().map(|e| (e.0, e.1)).collect();
+        assert_eq!(on, [(1, 2), (1, 3), (1, 4), (1, 5), (2, 6), (3, 6), (4, 6), (5, 6)]);
+        assert_eq!(back, [(6, 2, true), (6, 3, true), (6, 4, true)]);
+        let waits = json!(["analyst.1", "analyst.2", "analyst.3", "pricer"]);
+        assert_eq!(rows["rows"][6]["after"], waits);
+        assert_eq!(list(&rows["rows"][4]["queued"]).count(), 1);
+        let panes: Vec<&Value> = list(&rows["panes"]).map(|p| &p["name"]).collect();
+        assert_eq!(panes, ["scout", "analyst.1", "analyst.2"]);
+
+        let mut over = v.clone();
+        (over["items"]["day"]["state"], over["queued"]) = ("done".into(), json!([]));
+        let rows = of(&over);
+        assert_eq!(names(&rows)[2], "analyst:0:working");
+        assert_eq!(rows["rows"][2]["pane"], Value::Null, "two panes: neither is the agent's");
+    }
+
+    /// One that failed is the only one of them that needs the person, and one
+    /// that waits for its app's answer says so; on two runs, each says which.
+    #[test]
+    fn one_of_many_needs_the_person_alone() {
+        let mut v = each_of_three();
+        let steps = &mut v["items"]["day"]["steps"];
+        steps[1]["state"] = "failed".into();
+        steps[2]["mark"] = "waits_for_you".into();
+        v["cards"] = json!([{"kind": "failed", "step": "a"}]);
+        let needs = |v: &Value| -> Vec<Value> {
+            let rows = of(v);
+            let mine = list(&rows["rows"]).filter(|r| r["agent"] == "analyst");
+            mine.map(|r| json!([r["mark"], r["needs"], r["on"]])).collect()
+        };
+        let asks = [
+            json!(["needs_you", "failed", null]),
+            json!(["needs_you", "waits_for_you", null]),
+            json!(["not_asked", null, null]),
+        ];
+        assert_eq!(needs(&v), asks);
+        v["items"]["next"] = json!({"state": "working", "at": 2, "steps": [
+            {"id": "n", "agent": "analyst", "worker": 1, "state": "reported"}]});
+        assert_eq!(needs(&v)[3], json!(["reported", null, "next"]));
+        assert_eq!(needs(&v)[0], json!(["needs_you", "failed", "day"]));
+    }
+
+    /// A run was given to each of many by itself, beside each other whenever
+    /// each was asked; what comes after waits for those not done.
+    #[test]
+    fn a_run_was_given_to_each_of_many() {
+        let mut v = each_of_three();
+        v["items"]["day"]["steps"][1]["state"] = "reported".into();
+        let w = work(&v);
+        let given: Vec<Value> = list(&w[0]["assigned"])
+            .map(|g| json!([g["name"], g["state"], g["pane"], g["title"]]))
+            .collect();
+        assert_eq!(
+            given,
+            [
+                json!(["scout", "done", 2, null]),
+                json!(["analyst.1", "done", 5, "NVDA"]),
+                json!(["analyst.2", "working", 6, "AMD"]),
+                json!(["analyst.3", "queued", null, "TSLA"]),
+                json!(["pricer", "waits", null, null]),
+                json!(["writer", "waits", null, null]),
+            ]
+        );
+        assert_eq!(w[0]["assigned"][5]["after"], json!(["analyst.2", "analyst.3", "pricer"]));
     }
 
     /// Each change says what went wrong before it and after it, until the
