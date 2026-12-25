@@ -1872,6 +1872,24 @@ impl Session {
         }
     }
 
+    /// The project closes: each team's work stops as the person's Stop leaves
+    /// it, and its test round ends. The teams stay the ones that are on, so
+    /// they run again when the project opens.
+    pub(super) fn close_teams(&mut self, at: usize) {
+        self.projects[at].teams.resume = false;
+        let on = |p: &super::Project, trial: bool| -> Vec<String> {
+            let of = p.teams.on.iter().filter(|w| w.trial == trial);
+            of.map(|w| w.team().to_string()).collect()
+        };
+        for team in on(&self.projects[at], true) {
+            self.stop_round(at, &team);
+        }
+        for team in on(&self.projects[at], false) {
+            self.stop_run(at, &team);
+        }
+        self.projects[at].teams.on.clear();
+    }
+
     /// A hook from a pane. From the lead: the prompt it received proves its
     /// playbook or the batch last typed, and its turn's end lets the next
     /// batch be typed. From an item's agent: its turn's end is a report, the
@@ -7321,6 +7339,57 @@ done
         let path = d.root.display().to_string();
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
         d
+    }
+
+    /// The projects Weft lists as open, by its file.
+    fn listed(d: &Daemon) -> String {
+        std::fs::read_to_string(d.dir.path().join("weft/projects.json")).unwrap_or_default()
+    }
+
+    /// Closing a project ends its teams' work and its agents though windows
+    /// show it, tells each window, and takes it off the list. Opened again,
+    /// its team is on and what was open is stopped, for its Resume.
+    #[test]
+    fn a_closed_project_stops_its_teams_and_agents_and_opens_with_them_on() {
+        let mut d = Daemon::start();
+        let path = d.root.display().to_string();
+        d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
+        let lead = d.start_demo();
+        let folder = None;
+        let call = Call::StartSession { harness: "claude-code".into(), session: None, folder };
+        let own = d.call(call).unwrap()["pane"].as_u64().unwrap() as u32;
+        let ask = WeaveVerb::Ask {
+            agent: "helper".into(),
+            from: None,
+            after: None,
+            text: "Count.".into(),
+            build: None,
+        };
+        let item = d.lead_verb(lead, ask).unwrap()["item"].as_str().unwrap().to_string();
+        until("its pane", || item_in(&d.state(), &item)["steps"][0]["pane"].is_u64());
+        assert!(d.runs(own) && d.runs(lead));
+        let root = d.root.display().to_string();
+        assert!(listed(&d).contains(&root));
+
+        let mut window = d.watcher();
+        d.call(Call::CloseProject).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            match window.reader.within(Duration::from_millis(200)) {
+                Ok(Some(Line::Event(Event::Closed))) => break,
+                Ok(None) => panic!("cut before it was told"),
+                _ => assert!(Instant::now() < deadline, "never told"),
+            }
+        }
+        until("it leaves the list", || !listed(&d).contains(&root));
+        let ran = std::fs::read_to_string(d.dir.path().join("weft/teams.json")).unwrap();
+        assert!(ran.contains("demo"), "its team is still one that is on: {ran}");
+
+        let mut again = d.watcher();
+        assert_eq!(again.opened["sessions"], serde_json::json!([]), "no agent runs");
+        let on = again.told("its team on", |s| s["running"] == true);
+        assert_eq!(on["lead"]["pane"], serde_json::Value::Null, "{on}");
+        assert_eq!(item_in(&d.state(), &item)["state"], "stopped");
     }
 
     fn run_now(d: &Daemon) -> WeaveVerb {

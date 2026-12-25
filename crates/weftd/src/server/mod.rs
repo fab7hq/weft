@@ -125,6 +125,9 @@ struct Project {
     /// project keeps its number; the next window to open its path gets a new
     /// one.
     closed: bool,
+    /// The person closed it: it is closed once the last of its agents ended,
+    /// whoever has it open, and nothing starts in it until then.
+    closing: bool,
     /// Reopened after an unclean end, at this time: kept open
     /// with no window until someone acts in it or dismisses it.
     reopened: Option<i64>,
@@ -482,6 +485,10 @@ impl Answer {
     /// taken for a plain message.
     fn unsupported() -> Self {
         Answer::No("unsupported", weft_core::words::word("why.no_asks").into())
+    }
+
+    fn closing() -> Self {
+        Answer::No("closing", weft_core::words::word("why.closing").into())
     }
 
     fn no_project() -> Self {
@@ -1612,10 +1619,15 @@ impl Session {
             .iter()
             .any(|(c, p)| *p == at && !self.clients.named(*c, "weft-remote"));
         let Some(p) = self.projects.get_mut(at).filter(|p| !p.closed) else { return };
-        if windows || p.reopened.is_some() || p.in_use() {
+        let held = !p.closing && (windows || p.reopened.is_some());
+        if held || p.in_use() {
             return;
         }
         p.closed = true;
+        // Off the list before anyone hears of it: `weft remote` opens again
+        // what it lists.
+        self.write_projects();
+        self.clients.broadcast(at, &Out::Closed);
         let others: Vec<u64> =
             self.clients.watching.iter().filter(|(_, p)| **p == at).map(|(c, _)| *c).collect();
         for c in others {
@@ -1625,7 +1637,18 @@ impl Session {
             self.clients.watching.remove(&c);
         }
         self.board.forget_project(at);
-        self.write_projects();
+    }
+
+    /// The person closed this project: its Evals, its teams' work and its
+    /// agents stop, and it closes once they have ended (`close_if_idle`).
+    fn close_project(&mut self, at: usize) {
+        self.projects[at].closing = true;
+        self.close_judges(at);
+        self.close_teams(at);
+        let panes: Vec<u32> = self.projects[at].roster.agents.iter().map(|a| a.pane).collect();
+        for pane in panes {
+            self.close_agent(at, pane);
+        }
     }
 
     /// The project at this path, opened if this is the first client to ask.
@@ -1671,6 +1694,7 @@ impl Session {
                     teams: weave::Teams::of(teamed),
                     setup: Default::default(),
                     closed: false,
+                    closing: false,
                     reopened: None,
                 });
                 let at = self.projects.len() - 1;
@@ -1715,6 +1739,8 @@ impl Session {
             })
             .collect();
         Answer::Ok(serde_json::json!({
+            // An app newer than this Weft asks nothing of it that it does not do.
+            "version": env!("CARGO_PKG_VERSION"),
             "units": serde_json::to_value(&units).unwrap_or_default(),
             "records": records,
             "work": work,
@@ -1772,6 +1798,9 @@ impl Session {
             let why = format!("say hello first: this daemon speaks protocol {PROTOCOL}");
             return Ok(Answer::No("protocol", why));
         }
+        if call.changes() && self.project_of(client).is_some_and(|at| self.projects[at].closing) {
+            return Ok(Answer::closing());
+        }
         match call {
             Call::Once { call, .. } => return self.request(client, call_id, *call),
             Call::Became { .. } => return Ok(Answer::No("unknown_act_id", String::new())),
@@ -1806,6 +1835,9 @@ impl Session {
                     self.clients.quiet.insert(client);
                 }
                 let at = self.project_at(PathBuf::from(project));
+                if self.projects[at].closing {
+                    return Ok(Answer::closing());
+                }
                 self.clients.watching.insert(client, at);
                 // A window holds it now; `weft remote` opening it is not one.
                 if !self.clients.named(client, "weft-remote") {
@@ -2056,8 +2088,11 @@ impl Session {
             }
             Call::Detach => {}
             Call::Update { version, program } => return Ok(self.update_to(version, program)),
-            Call::Dismiss => {
+            Call::Dismiss | Call::CloseProject => {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
+                if call == Call::CloseProject {
+                    self.close_project(at);
+                }
                 let root = self.projects[at].root.clone();
                 let weft_dir = self.config.parent().unwrap_or_else(|| Path::new("."));
                 crate::state::remove_open_project(weft_dir, &root);

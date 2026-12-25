@@ -965,7 +965,8 @@ impl Session {
         // a message it never took keeps the session listed.
         self.making_exited(at, pane);
         if !empty {
-            return self.tell_agent(at, pane);
+            self.tell_agent(at, pane);
+            return self.close_if_idle(at);
         }
         self.projects[at].roster.agents.retain(|a| a.pane != pane);
         let closed = session::Session { pane, runs: session::Runs::Closed, ..Default::default() };
@@ -2335,6 +2336,57 @@ echo "headless ends" >> log
         assert_eq!(stopped["review"]["completed"]["eval_id"], json!(eval), "it moved no start");
         assert_eq!(b.on_eval("stop", &again), Err("not_running".into()));
         assert_eq!(b.line(|l| l["is"] == "stopped")["files"], json!(1));
+    }
+
+    /// A project closed while an Eval is read stops the Eval: no reader takes
+    /// it up again when the project opens.
+    #[test]
+    fn a_closed_project_stops_the_eval_that_is_read_in_it() {
+        crate::ringframe::tests::fixture_home();
+        let mut b = Bench::new(true);
+        b.git();
+        let unit = b.asked_and_made();
+        let eval = b.eval(&unit, "q1").unwrap();
+        assert_eq!(b.line(|l| l["is"] == "reading")["eval"], json!(eval));
+        b.call(Call::CloseProject).unwrap();
+        while !matches!(b.lines.next(), Ok(None) | Err(_)) {}
+
+        let stream = UnixStream::connect(b.dir.path().join("s")).unwrap();
+        (b.writer, b.lines) = (stream.try_clone().unwrap(), Lines::new(stream));
+        b.readers.clear();
+        b.hello("weft-desktop");
+        let open = || {
+            let mut ledger = crate::ledger::Ledger::at(&b.root);
+            ledger.refresh();
+            ledger.record().evals.iter().any(|e| e.id == eval && e.open())
+        };
+        let until = Instant::now() + Duration::from_secs(20);
+        while open() {
+            assert!(Instant::now() < until, "its Eval is still open");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(b.readers.values().all(|r| r["runs"] == "closed"), "{:?}", b.readers);
+    }
+
+    /// A message its agent never took does not keep a closed project open:
+    /// it is there again when the project opens.
+    #[test]
+    fn a_message_not_taken_does_not_keep_a_closed_project() {
+        let mut b = Bench::new(true);
+        b.start(None);
+        b.until("headless", Some(false));
+        b.say("ask first");
+        while b.state["asks"] == json!([]) {
+            b.next();
+        }
+        b.say("later");
+        while !b.state["sending"].to_string().contains("later") {
+            b.next();
+        }
+        b.call(Call::CloseProject).unwrap();
+        while !matches!(b.lines.next(), Ok(None) | Err(_)) {}
+        let listed = std::fs::read_to_string(b.dir.path().join("weft/projects.json")).unwrap();
+        assert!(!listed.contains("/proj\""), "{listed}");
     }
 
     /// A project an earlier release kept its Asks, Evals and Seals in, with

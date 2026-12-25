@@ -208,7 +208,7 @@ impl Remote {
                 (at, Carries::Agent)
             }
             Some("act") if act_named.starts_with("weave.") => (CONTROL, Carries::Answer),
-            Some("act") if act_named != "dismiss" => (CONTROL, Carries::Acted),
+            Some("act") if !matches!(act_named, "dismiss" | "close") => (CONTROL, Carries::Acted),
             Some("session" | "eval" | "skip_add" | "weave") => (CONTROL, Carries::Answer),
             Some("set" | "retire") => (CONTROL, Carries::Settings),
             _ => (CONTROL, Carries::Nothing),
@@ -285,13 +285,23 @@ impl Remote {
 
     // --- acts and pendings ---------------------------------------------------
 
-    /// A project's reopening dismissed, an answer to a weave's card, or an
-    /// act on an Eval.
+    /// A project's reopening dismissed, a project closed, an answer to a
+    /// weave's card, or an act on an Eval.
     fn act_on(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
         // A project reopened after an unclean end, dismissed.
         if m["act"] == "dismiss" {
             let at = self.project_named(m)?;
             return self.ask(at, Call::Dismiss, conn, req, Carries::Nothing);
+        }
+        if m["act"] == "close" {
+            let at = self.project_named(m)?;
+            let open = self.projects[at].as_ref().expect("an open project");
+            // A weftd from before it could, until it updates, answers nothing.
+            if !open.client.opened["version"].is_string() {
+                let about = [("project", open.agents.name.as_str())];
+                return Err(("older", weft_core::words::fill("why.close_older", &about)));
+            }
+            return self.ask(at, Call::CloseProject, conn, req, Carries::Nothing);
         }
         // The person's answer to a weave's card, by its id, as the desktop
         // sends it.

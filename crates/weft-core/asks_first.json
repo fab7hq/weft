@@ -5,6 +5,12 @@
     "yes": "desktop.close.yes",
     "cost": "go"
   },
+  "close_running_project": {
+    "question": "desktop.close.ask",
+    "what": "desktop.close.stops",
+    "yes": "desktop.close.stop_yes",
+    "cost": "danger"
+  },
   "delete_account": {
     "question": "web.settings.delete_ask",
     "what": "web.settings.delete_what",

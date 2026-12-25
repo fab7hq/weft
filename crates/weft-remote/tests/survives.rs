@@ -93,3 +93,24 @@ fn a_reopened_project_is_in_the_tree_until_it_is_dismissed() {
         assert!(Instant::now() < deadline, "still listed: {tree}");
     }
 }
+
+/// A device closes a project though an agent runs in it and the app shows
+/// it: the agent stops, and the project leaves the tree.
+#[test]
+fn a_device_closes_a_project_and_its_agents_stop() {
+    let mut h = Harness::with("closes", with_agent);
+    let _app = h.session("busy");
+    let (mut d, _) = h.allowed("d_1");
+    d.agents(1);
+    d.send(json!({"type": "act", "act": "close", "project": "busy", "req": 1}));
+    let answer = d.answer(1);
+    assert_eq!(answer["type"], "ok", "{answer}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let tree = d.next_of("tree")["tree"].clone();
+        if tree.as_array().is_some_and(|t| t.iter().all(|p| p["project"] != "busy")) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "still listed: {tree}");
+    }
+}

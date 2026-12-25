@@ -72,8 +72,9 @@ pub fn load_state_from_home(home: &Path) -> WeftState {
     weft_core::state::read_with_projects(&state_json, projects_json.as_deref())
 }
 
-/// Atomically persist `state` to `<home>/.fab7/weft/state.json` and mirror
-/// `open_projects` to `<home>/.fab7/weft/projects.json`.
+/// Atomically persist `state` to `<home>/.fab7/weft/state.json`. The list of
+/// what is open, `projects.json` beside it, is the daemon's to write: a
+/// project is open while anyone or anything uses it, not only this window.
 pub fn save_state_to_home(home: &Path, state: &WeftState) -> Result<()> {
     let weft_dir = home.join(".fab7").join("weft");
     std::fs::create_dir_all(&weft_dir)?;
@@ -81,19 +82,23 @@ pub fn save_state_to_home(home: &Path, state: &WeftState) -> Result<()> {
     let tmp_state = weft_dir.join("state.json.tmp");
     std::fs::write(&tmp_state, weft_core::state::write(state))?;
     std::fs::rename(&tmp_state, &state_path)?;
+    Ok(())
+}
 
-    let projects_path = weft_dir.join("projects.json");
-    let existing = std::fs::read_to_string(&projects_path)
-        .map(|s| weft_core::projects::read(&s))
-        .unwrap_or_default();
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    let mirrored = weft_core::state::mirror_projects(state, &existing, now_ms);
-    let tmp_proj = weft_dir.join("projects.json.tmp");
-    std::fs::write(&tmp_proj, mirrored)?;
-    std::fs::rename(&tmp_proj, &projects_path)?;
+/// Take a project off `projects.json` with no daemon to do it, so that the
+/// next one does not open it again.
+fn unlist(home: &Path, root: &Path) -> Result<()> {
+    let path = home.join(".fab7/weft/projects.json");
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(()) };
+    let mut open = weft_core::projects::read(&text);
+    let before = open.len();
+    open.retain(|p| weft_core::state::normalize_project_path(&p.path) != root);
+    if open.len() == before {
+        return Ok(());
+    }
+    let part = path.with_extension("json.tmp");
+    std::fs::write(&part, weft_core::projects::write(&open))?;
+    std::fs::rename(&part, &path)?;
     Ok(())
 }
 
@@ -558,6 +563,13 @@ impl WeftDesktopApp {
         for (root, a) in answers {
             self.take_answer(&root, a);
         }
+        // Closed, by this window or by another device.
+        let closed: Vec<PathBuf> =
+            self.store.clients.iter().filter(|c| c.closed).map(|c| c.root.clone()).collect();
+        for root in closed {
+            self.forget_project(&root);
+            changed = true;
+        }
         // A job of a work that failed, which no wait here shows: said there too.
         let failed: Vec<String> = self
             .store
@@ -647,8 +659,26 @@ impl WeftDesktopApp {
         let asks = weft_core::asks_first::asks_first(act);
         let (question, what) = (asks.question(about), asks.what(about));
         let (act, yes) = (asks.yes().to_string(), Box::new(yes.into()));
-        self.dialogs.bar = BottomBarState::Sure { question, what, act, yes };
+        let (cost, stops) = (asks.cost, None);
+        self.dialogs.bar = BottomBarState::Sure { question, what, act, cost, yes, stops };
         true
+    }
+
+    /// Closing a project asks first, with what stops.
+    pub(crate) fn asks_to_close(&mut self, root: &Path) -> bool {
+        let Some(client) = self.client(root) else { return false };
+        let listed = self.tree_projects().into_iter().find(|p| p.root == root);
+        let what = listed.and_then(|p| crate::closing::stops(client, &p.project));
+        let act = if what.is_some() { "close_running_project" } else { "close_project" };
+        let name = client.name.clone();
+        let yes = crate::action::TreeAct::CloseProject(root.to_path_buf());
+        let asked = self.asks_first(act, &[("project", &name)], yes);
+        if let BottomBarState::Sure { stops, .. } = &mut self.dialogs.bar
+            && asked
+        {
+            *stops = what;
+        }
+        asked
     }
 
     pub(crate) fn fail(&mut self, sentence: impl Into<String>) {

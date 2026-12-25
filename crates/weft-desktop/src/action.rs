@@ -195,7 +195,6 @@ pub enum BarAct {
         device: String,
         yes: bool,
     },
-    ConfirmCloseProject(PathBuf),
     EndAgent {
         project: PathBuf,
         pane: u32,

@@ -18,15 +18,15 @@ pub enum BottomBarState {
         login: Option<String>,
     },
     /// Before an act that cannot be undone: its question, what it does,
-    /// the act's name, and the act, done on the person's word.
+    /// the act's name, what it costs, and the act, done on the person's word.
     Sure {
         question: String,
         what: String,
         act: String,
+        cost: weft_core::asks_first::Cost,
         yes: Box<crate::action::Action>,
-    },
-    CloseProjectConfirm {
-        project: PathBuf,
+        /// What stops with it, listed under `what`.
+        stops: Option<crate::closing::Stops>,
     },
     /// Ending an agent, from its tab's menu.
     EndAgent {

@@ -41,8 +41,9 @@ pub fn render_bottom_bar(props: &BottomBarProps) -> Element {
         BottomBarState::AllowDevice { device_id, device_name, login } => {
             render_allow_device_bar(props.machine, device_id, device_name, login.as_deref())
         }
-        BottomBarState::Sure { question, what, act, .. } => render_sure(question, what, act),
-        BottomBarState::CloseProjectConfirm { project } => render_close_project_bar(project),
+        BottomBarState::Sure { question, what, act, cost, stops, .. } => {
+            render_sure((question, what), (act, *cost), stops.as_ref())
+        }
         BottomBarState::EndAgent { project, pane } => {
             let agent = props.clients.iter().find(|c| c.root == *project);
             let agent = agent.and_then(|c| c.agent(*pane));
@@ -515,27 +516,21 @@ fn render_allow_device_bar(
     ]))
 }
 
-fn render_close_project_bar(project: &std::path::Path) -> Element {
-    let name = ProjectClient::name_of(project);
-    let (asks, about) = (asks_first("close_project"), [("project", name.as_str())]);
-    asking_bar("Close project bar", palette::BLUE_BORDER)
-        .child(title(asks.question(&about)))
-        .child(note(asks.what(&about), palette::MUTED))
-        .child(bar_acts(vec![
-            button("btn Cancel", word("act.cancel"), BarAct::Cancel, Tone::Plain, Size::Sheet),
-            button(
-                "btn Close it",
-                asks.yes(),
-                BarAct::ConfirmCloseProject(project.to_path_buf()),
-                Tone::Primary,
-                Size::Sheet,
-            ),
-        ]))
-}
-
-/// The confirmation before an act that cannot be undone, over the window:
-/// its question, what it does, Cancel, and the act in red.
-fn render_sure(question: &str, what: &str, act: &str) -> Element {
+/// The confirmation before an act, over the window: its question, what it
+/// does, what stops with it, Cancel, and the act, in red when it cannot be
+/// undone or stops something.
+fn render_sure(
+    (question, what): (&str, &str),
+    (act, cost): (&str, weft_core::asks_first::Cost),
+    stops: Option<&crate::closing::Stops>,
+) -> Element {
+    let tone = match cost {
+        weft_core::asks_first::Cost::Go => Tone::Primary,
+        _ => Tone::Danger,
+    };
+    let said = |text: &str| {
+        div().self_stretch().font_size(14).color(palette::MUTED).text(text.to_string())
+    };
     let panel = div()
         .layer("Sure dialog")
         .w(420)
@@ -546,10 +541,12 @@ fn render_sure(question: &str, what: &str, act: &str) -> Element {
         .border(palette::LINE)
         .panel_corners()
         .child(div().font_weight(600).font_size(17).text(question))
-        .child(div().self_stretch().font_size(14).color(palette::MUTED).text(what))
+        .child(said(what))
+        .children(stops.map(render_stops))
+        .children(stops.map(|s| said(s.after)))
         .child(bar_acts(vec![
             button("btn Cancel", word("act.cancel"), BarAct::Cancel, Tone::Plain, Size::Sheet),
-            button(format!("btn {act}"), act, BarAct::Proceed, Tone::Danger, Size::Sheet),
+            button(format!("btn {act}"), act, BarAct::Proceed, tone, Size::Sheet),
         ]));
     div()
         .layer("Sure")
@@ -560,4 +557,37 @@ fn render_sure(question: &str, what: &str, act: &str) -> Element {
         .items_center()
         .justify_center()
         .child(panel)
+}
+
+/// What stops: a line each, its shape, its name and how it stands. A long
+/// list scrolls, so the buttons stay in the window.
+fn render_stops(stops: &crate::closing::Stops) -> Element {
+    let row = |r: &crate::closing::Stop| {
+        div()
+            .self_stretch()
+            .shrink_0()
+            .flex_row()
+            .items_center()
+            .gap(10)
+            .pad(8, 0)
+            .border_bottom(palette::LINE)
+            .child(div().shrink_0().font_mono().font_size(10).color(r.colour).text(r.shape))
+            .child(crate::tree_view::line(r.name.clone()).flex_1().font_size(13).font_weight(500))
+            .child(
+                div()
+                    .shrink_0()
+                    .font_mono()
+                    .font_size(12)
+                    .color(palette::MUTED)
+                    .text(r.said.clone()),
+            )
+    };
+    div()
+        .layer("what stops")
+        .self_stretch()
+        .flex_col()
+        .style("max-height", "260px")
+        .style("overflow-y", "auto")
+        .border_top(palette::LINE)
+        .children(stops.rows.iter().map(row))
 }

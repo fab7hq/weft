@@ -592,6 +592,10 @@ pub struct ProjectClient {
     pub machine_name: Option<String>,
     pub update: Option<String>,
     pub reopened_since: Option<i64>,
+    /// The daemon said that the project closed.
+    pub closed: bool,
+    /// The daemon's own version; none from one before 0.9.1.
+    pub version: Option<String>,
     pub harnesses: Harnesses,
     pub unread: Vec<String>,
     /// It was connected and the daemon went: when it was last heard from.
@@ -677,6 +681,8 @@ impl ProjectClient {
             machine_name: None,
             update: None,
             reopened_since: None,
+            closed: false,
+            version: None,
             harnesses: Default::default(),
             unread: Vec::new(),
             lost: None,
@@ -834,6 +840,7 @@ impl ProjectClient {
 
     pub(crate) fn take_opened(&mut self, opened: &Value) {
         self.opened = true;
+        self.version = opened["version"].as_str().map(str::to_string);
         for s in opened["sessions"].as_array().into_iter().flatten() {
             self.take_session(s);
         }
@@ -1388,6 +1395,7 @@ impl ProjectClient {
             }
             Event::StartAtLogin { on } => self.start_at_login = on,
             Event::Reopened { since } => self.reopened_since = since,
+            Event::Closed => self.closed = true,
             Event::Update { version } => self.update = version,
             Event::Presence { .. } | Event::RemoteAct { .. } | Event::Signal(_) => {}
             Event::Remote { view } => {
@@ -1681,8 +1689,14 @@ impl ProjectClient {
         self.tell(Call::Prepare, Then::Refusal).map(|_| ())
     }
 
-    pub fn dismiss(&mut self) -> Result<()> {
-        self.tell(Call::Dismiss, Then::Refusal).map(|_| ())
+    /// Close the project everywhere. A daemon from before it could, until it
+    /// updates, answers nothing: it is not asked.
+    pub fn close_project(&mut self) -> Result<()> {
+        if self.version.is_none() {
+            let about = [("project", self.name.as_str())];
+            return Err(anyhow!(weft_core::words::fill("why.close_older", &about)));
+        }
+        self.tell(Call::CloseProject, Then::Refusal).map(|_| ())
     }
 
     pub fn stop_agents(&mut self) {

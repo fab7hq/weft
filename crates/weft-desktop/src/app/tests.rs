@@ -400,7 +400,7 @@ fn restores_window_bounds_and_open_projects_from_durable_state_json() {
     assert!(projects[1].project.folded, "docs was folded in state.json");
 
     app.dispatch(TreeAct::CloseProject(PathBuf::from("/work/docs")));
-    app.dispatch(BarAct::ConfirmCloseProject(PathBuf::from("/work/docs")));
+    app.dispatch(BarAct::Proceed);
     assert_eq!(saved(&mut app).open_projects, vec![weft()]);
 }
 
@@ -1551,7 +1551,7 @@ fn with_the_last_tab_or_project_gone_the_workspace_is_empty_again() {
     assert!(app.render().find_layer("woven mark").is_some());
     start(&mut app, &mut wire, "codex");
     for root in app.state.open_projects.clone() {
-        app.dispatch(BarAct::ConfirmCloseProject(root));
+        app.forget_project(&root);
     }
     let window = app.render();
     assert!(window.find_layer("layout button").is_none(), "no panes to lay out");
@@ -2554,18 +2554,79 @@ fn agent_apps_opens_by_itself_once_when_nothing_is_set_up_and_something_could_be
     assert!(app.places.page().is_none(), "once");
 }
 
+/// Closing says what stops with the project, on every device; the daemon
+/// closes it, and it goes from the window once it has.
 #[test]
-fn closing_a_project_asks_first_in_the_bar() {
-    let (_tmp, mut app) = sample_app(false);
+fn closing_a_project_lists_what_stops_and_waits_for_the_daemon() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    let c = &mut app.store.clients[0];
+    c.version = Some("0.9.1".into());
+    let next = crate::tree_view::now_millis() + 600_000;
+    let team = |v: serde_json::Value| crate::team::TeamView::read(&v);
+    c.weaves = vec![
+        team(json!({"weave": "daily-poem", "running": true, "team": {"on": [
+            {"every": "1d", "say": "a poem", "next": next}]}})),
+        team(json!({"weave": "by-hand", "running": true})),
+        team(json!({"weave": "a-draft"})),
+    ];
     app.dispatch(TreeAct::CloseProject(weft()));
-    let bar = app.render().find_layer("Close project bar").expect("asked first").all_text();
-    assert!(bar.contains(&words::fill("desktop.close.ask", &[("project", "weft")])), "{bar}");
-    assert!(app.state.open_projects.contains(&weft()), "not closed yet");
+    let dom = app.render();
+    let asked = dom.find_layer("Sure dialog").expect("asked first");
+    let list = asked.find_layer("what stops").expect("what stops").all_text();
+    assert!(list.contains("daily poem") && list.contains("next in 10 min"), "{list}");
+    assert!(!list.contains("by hand") && !list.contains("a draft"), "{list}");
+    let said = asked.all_text();
+    for key in ["desktop.close.stops", "desktop.close.after_teams", "desktop.close.stop_yes"] {
+        assert!(said.contains(words::word(key)), "{key}: {said}");
+    }
     app.dispatch(BarAct::Cancel);
-    assert!(app.state.open_projects.contains(&weft()));
+    assert!(wire.calls().is_empty(), "nothing is asked before the yes");
+
     app.dispatch(TreeAct::CloseProject(weft()));
-    app.dispatch(BarAct::ConfirmCloseProject(weft()));
+    app.dispatch(BarAct::Proceed);
+    let (id, call) = wire.call();
+    assert_eq!(call, Call::CloseProject);
+    wire.answer(id, json!({}));
+    pumped(&mut app, |a| a.store.clients[0].owed().count() == 0);
+    assert!(app.state.open_projects.contains(&weft()), "its agents still end");
+    wire.event(Event::Closed);
+    pumped(&mut app, |a| a.store.clients.is_empty());
     assert!(!app.state.open_projects.contains(&weft()));
+}
+
+/// A daemon from before a project could be closed everywhere is not asked:
+/// it would never answer.
+#[test]
+fn a_project_on_an_older_daemon_is_not_closed_and_says_why() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    app.dispatch(TreeAct::CloseProject(weft()));
+    app.dispatch(BarAct::Proceed);
+    assert!(wire.calls().is_empty());
+    let why = words::fill("why.close_older", &[("project", "weft")]);
+    assert_eq!(app.acts.failed.as_deref(), Some(why.as_str()));
+    assert!(app.state.open_projects.contains(&weft()));
+}
+
+/// The list of open projects is the daemon's: this window's own list never
+/// takes one off it that something else still uses. With no daemon, closing
+/// one takes only that one off.
+#[test]
+fn what_the_window_shows_does_not_change_the_daemon_s_list() {
+    let (tmp, mut app) = sample_app(false);
+    let file = tmp.path().join(".fab7/weft/projects.json");
+    let opened = |p: &str| weft_core::projects::Opened { path: p.into(), opened: 1 };
+    let list = || {
+        let read = weft_core::projects::read(&std::fs::read_to_string(&file).unwrap());
+        read.into_iter().map(|p| p.path).collect::<Vec<_>>()
+    };
+    let text = weft_core::projects::write(&[opened("/work/weft"), opened("/work/teams")]);
+    std::fs::write(&file, text).unwrap();
+    app.save_state().unwrap();
+    saved(&mut app);
+    assert_eq!(list(), [weft(), PathBuf::from("/work/teams")]);
+    app.close_project(&weft());
+    saved(&mut app);
+    assert_eq!(list(), [PathBuf::from("/work/teams")]);
 }
 
 /// Two agents, each waiting on its person; the second's row says it works.
@@ -3185,11 +3246,9 @@ fn a_project_s_menu_only_closes_it() {
     app.dispatch(TreeAct::ToggleProjectMenu(weft()));
     let dom = app.render();
     let menu = dom.find_layer("project menu").expect("the menu");
-    assert_eq!(menu.all_text(), "Close weft");
+    assert_eq!(menu.all_text(), "Close weft…");
     app.dispatch(menu.find_layer("project menu Close").unwrap().action.clone().unwrap());
-    assert!(
-        matches!(&app.dialogs.bar, BottomBarState::CloseProjectConfirm { project } if *project == weft())
-    );
+    assert!(matches!(&app.dialogs.bar, BottomBarState::Sure { .. }));
     assert!(app.render().find_layer("project menu").is_none(), "closed once used");
 }
 

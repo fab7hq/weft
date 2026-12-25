@@ -254,7 +254,9 @@ impl WeftDesktopApp {
                 let _ = self.save_state();
             }
             TreeAct::CloseProject(p) => {
-                self.dialogs.bar = BottomBarState::CloseProjectConfirm { project: p }
+                if !self.asks_to_close(&p) {
+                    self.close_project(&p);
+                }
             }
             TreeAct::ToggleProjectMenu(p) => self.toggle(Menu::Project(p)),
             TreeAct::NewAgent(project) => {
@@ -693,10 +695,6 @@ impl WeftDesktopApp {
             BarAct::EndAgent { project, pane } => {
                 self.dialogs.bar = BottomBarState::None;
                 self.session_act(project, pane, SessionAct::End);
-            }
-            BarAct::ConfirmCloseProject(p) => {
-                self.dialogs.bar = BottomBarState::None;
-                self.close_project(&p);
             }
             BarAct::AllowDevice { device, yes } => {
                 self.remote_act(serde_json::json!({"act": "allow", "device": device, "yes": yes}));
@@ -1214,11 +1212,26 @@ impl WeftDesktopApp {
         let _ = self.save_state();
     }
 
+    /// Close a project on every device: the daemon stops what runs in it, and
+    /// it goes from here once the daemon says it closed. With no daemon it
+    /// goes at once.
     pub fn close_project(&mut self, root: &Path) {
+        match self.client_mut(root).filter(|c| c.is_connected()).map(|c| c.close_project()) {
+            Some(Err(e)) => self.fail(e.to_string()),
+            Some(Ok(())) => {}
+            None => {
+                if let Err(e) = super::unlist(&self.home, root) {
+                    self.fail(e.to_string());
+                }
+                self.forget_project(root);
+            }
+        }
+    }
+
+    /// A project that is closed goes from this window, with its tabs.
+    pub(super) fn forget_project(&mut self, root: &Path) {
         if let Some(at) = self.store.clients.iter().position(|c| c.root == root) {
-            let mut c = self.store.clients.remove(at);
-            let _ = c.dismiss();
-            c.detach();
+            self.store.clients.remove(at).detach();
         }
         self.store.not_opened.remove(root);
         self.state.open_projects.retain(|p| p != root);

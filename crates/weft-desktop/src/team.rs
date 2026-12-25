@@ -534,7 +534,7 @@ pub fn when(every: &str) -> String {
 
 /// When a trigger comes next: in minutes within the hour, its time of day
 /// within a day, else in days.
-fn next_time(next: i64, now: i64, zone: i64) -> String {
+pub(crate) fn next_time(next: i64, now: i64, zone: i64) -> String {
     let n = ((next - now).max(0) + 59_999) / 60_000;
     match n {
         0..60 => fill("team.next_in", &[("n", &n.to_string())]),

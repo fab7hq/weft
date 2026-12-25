@@ -165,8 +165,12 @@ impl Session {
         opened: Result<String, Answer>,
     ) {
         self.projects[at].evals.opening.remove(&unit);
-        if self.projects[at].closed {
-            return job.end(Err("the project closed".into()));
+        if self.projects[at].closed || self.projects[at].closing {
+            if let Ok(eval) = opened {
+                self.cancel_eval(at, eval);
+            }
+            job.end(Err("the project closed".into()));
+            return self.answer((client, call_id), Answer::closing());
         }
         let answer = match opened {
             Ok(eval_id) => {
@@ -282,6 +286,18 @@ impl Session {
             let _ = tx.send(Wake::Answer { client, call_id, answer });
         });
         Answer::Later
+    }
+
+    /// Cancel an Eval whose project closes: nobody waits for the answer.
+    pub(super) fn cancel_eval(&mut self, at: usize, eval_id: String) {
+        let Ok((_, of)) = self.eval_of(at, Some(&eval_id)) else { return };
+        let root = self.projects[at].root.clone();
+        std::thread::spawn(move || {
+            let why = "its project closed in Weft";
+            if let Err(e) = crate::ringframe::review_cancel(&root, &eval_id, &of.revision, why) {
+                eprintln!("weft: could not stop Eval {eval_id}: {e:?}");
+            }
+        });
     }
 
     /// The questions an Eval left for its Seal, which Eval it is, and the

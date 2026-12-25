@@ -131,7 +131,7 @@ impl Project {
 
 /// The calls `weft remote` may make (remote.md §4), and its own handshake
 /// and view; `session.start` as the daemon's harness file starts it;
-/// `project.dismiss`. Never `agent.close`, `stage`, `setup`,
+/// `project.dismiss` and `project.close`, which the person confirms. Never `agent.close`, `stage`, `setup`,
 /// `project.turbo`, `shutdown`, `update` or `service.login`. The machine's settings, read
 /// and changed as the desktop does (weft-after-desktop ADR-0003 D6).
 pub fn allowed(call: &Call) -> bool {
@@ -166,8 +166,8 @@ pub fn allowed(call: &Call) -> bool {
         // What waits on the person, answered.
         Call::Resolve { .. } => true,
         // An Eval held while its work's agent marks data and output, dropped.
-        // A project reopened after an unclean end, dismissed.
-        Call::Dismiss => true,
+        // A project reopened after an unclean end, dismissed; one closed.
+        Call::Dismiss | Call::CloseProject => true,
         // A line the daemon offered to skip files with, written: never one a
         // device made up.
         Call::SkipAdd { .. } => true,
@@ -417,6 +417,7 @@ mod tests {
             Call::StartSession { harness: "sh".into(), session: Some("s".into()), folder: None },
             Call::Available,
             Call::Dismiss,
+            Call::CloseProject,
             Call::Read {
                 what: "eval".into(),
                 unit: "ev_1".into(),

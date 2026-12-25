@@ -197,6 +197,9 @@ pub enum Call {
     /// window that has nothing to do in it. It closes as any
     /// project does once nobody is in it.
     Dismiss,
+    /// Close this project on every device: its teams, agents and Evals
+    /// stop first. Nothing is deleted, and its teams run again once it opens.
+    CloseProject,
     /// The folder the person just picked, made ready when it has no Git:
     /// a repository with one commit, `init`, of its `.gitignore`, then
     /// RingFrame set up, on a job of kind `prepare`. Only from a window that
@@ -728,6 +731,9 @@ pub enum Event {
     Reopened {
         since: Option<i64>,
     },
+    /// The project closed: its connections end after this, and none is to
+    /// open it again by itself.
+    Closed,
     Presence {
         at: i64,
     },
@@ -840,6 +846,7 @@ impl Call {
             | Call::EvalOpen { .. }
             | Call::SkipAdd { .. }
             | Call::Dismiss
+            | Call::CloseProject
             | Call::Prepare
             | Call::StartSession { .. }
             | Call::Session { .. } => true,
@@ -927,6 +934,7 @@ impl Call {
             }
             Call::Detach => ("detach", json!({})),
             Call::Dismiss => ("project.dismiss", json!({})),
+            Call::CloseProject => ("project.close", json!({})),
             Call::Prepare => ("project.prepare", json!({})),
             Call::StartSession { harness, session, folder } => {
                 ("session.start", json!({"harness": harness, "session": session, "folder": folder}))
@@ -1042,6 +1050,7 @@ impl Call {
             "act.became" => Call::Became { act: s("act")? },
             "detach" => Call::Detach,
             "project.dismiss" => Call::Dismiss,
+            "project.close" => Call::CloseProject,
             "project.prepare" => Call::Prepare,
             "skip.add" => Call::SkipAdd { file: s("file")?, line: s("line")? },
             "update" => Call::Update { version: s("version")?, program: s("program")? },
@@ -1070,6 +1079,7 @@ impl Event {
             Event::Config { config } => ("config", config.clone()),
             Event::StartAtLogin { on } => ("start_at_login", json!({"on": on})),
             Event::Reopened { since } => ("project.reopened", json!({"since": since})),
+            Event::Closed => ("project.closed", json!({})),
             Event::Weave { state } => ("weave.state", state.clone()),
             Event::Session { state } => ("session.state", state.clone()),
             Event::Said { pane, said } => ("session.said", json!({"pane": pane, "said": said})),
@@ -1124,6 +1134,7 @@ impl Event {
             "config" => Event::Config { config: p.clone() },
             "start_at_login" => Event::StartAtLogin { on: p.get("on")?.as_bool()? },
             "project.reopened" => Event::Reopened { since: p.get("since")?.as_i64() },
+            "project.closed" => Event::Closed,
             "weave.state" => Event::Weave { state: p.clone() },
             "session.state" => Event::Session { state: p.clone() },
             "session.said" => Event::Said { pane: n("pane")? as u32, said: p.get("said")?.clone() },
@@ -1677,6 +1688,7 @@ mod tests {
             Call::Remote { act: json!({"act": "allow", "device": "d_1", "yes": true}) },
             Call::StartAtLogin { on: true, program: "/w/weft".into(), path: "/usr/bin".into() },
             Call::Dismiss,
+            Call::CloseProject,
             Call::Prepare,
             Call::SkipAdd { file: ".gitignore".into(), line: "/output/".into() },
             Call::Update { version: "0.2.1".into(), program: "/w/weft".into() },
@@ -1796,6 +1808,7 @@ mod tests {
             Event::Session { state: json!({"pane": 3, "runs": "headless"}) },
             Event::Said { pane: 3, said: json!({"words": "hi"}) },
             Event::Reopened { since: None },
+            Event::Closed,
             Event::Update { version: Some("0.2.1".into()) },
             Event::Update { version: None },
             Event::Remote { view: json!({"state": "on"}) },

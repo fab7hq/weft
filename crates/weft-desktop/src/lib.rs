@@ -4,6 +4,7 @@ pub mod action;
 pub mod acts;
 pub mod app;
 pub mod bottom_bar;
+pub mod closing;
 pub mod daemon;
 pub mod dialogs;
 pub mod earlier;

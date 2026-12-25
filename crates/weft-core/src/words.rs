@@ -636,6 +636,11 @@ pub const WORDS: &[(&str, &str)] = &[
     ("why.no_eval", "No Eval of this work yet: Eval starts one."),
     // An act on a round: `{title}` is the round, "Eval 2".
     ("why.no_asks", "Weft makes no Asks any more. Send the agent a message instead."),
+    ("why.closing", "This project is closing."),
+    (
+        "why.close_older",
+        "Weft updates itself here once no agent runs. {project} can be closed after that.",
+    ),
     ("why.sealed_already", "{title} is sealed already."),
     ("why.elsewhere", "{harness} runs in another program: Weft can't show it or type into it."),
     ("why.split_needs_two", "A split needs two agents in the pane."),
@@ -664,6 +669,9 @@ pub const WORDS: &[(&str, &str)] = &[
     // same on a phone and a desktop.
     ("web.back.tree", "‹ weft"),
     ("web.agents", "Agents"),
+    // A phone's list of what is at work, and its ⋯ on a project.
+    ("web.at_work", "Agents and teams"),
+    ("web.project.menu", "More for {project}"),
     ("web.why.not_connected", "Not connected to the machine."),
     ("web.bar.answered", "Answered on the machine"),
     ("web.detail.as_typed", "the prompt as typed"),
@@ -936,7 +944,7 @@ pub const WORDS: &[(&str, &str)] = &[
     ("settings.apps.need", "{n} asking"),
     // What stands behind a project's row's ⋯.
     ("desktop.project.menu", "{project}'s menu"),
-    ("desktop.project.menu_close", "Close {project}"),
+    ("desktop.project.menu_close", "Close {project}…"),
     ("desktop.menu.remote_title", "Remote"),
     ("desktop.menu.updates", "Updates…"),
     ("desktop.menu.quit", "Quit Weft…"),
@@ -988,8 +996,20 @@ pub const WORDS: &[(&str, &str)] = &[
     ("desktop.remote.login_on", "Turn on Start at login"),
     ("desktop.remote.devices", "DEVICES"),
     ("desktop.close.ask", "Close {project}?"),
-    ("desktop.close.what", "Its agents keep running. Weft stops showing it here."),
+    (
+        "desktop.close.what",
+        "It closes on every device. Nothing is deleted. Open it again on the desktop.",
+    ),
     ("desktop.close.yes", "Close it"),
+    // With something running: what stops is listed between these two.
+    ("desktop.close.stops", "It closes on every device, and these stop:"),
+    ("desktop.close.after", "Nothing is deleted. Open it again on the desktop."),
+    (
+        "desktop.close.after_teams",
+        "Nothing is deleted. Teams start on their own again once you open it on the desktop.",
+    ),
+    ("desktop.close.stop_yes", "Stop and close"),
+    ("desktop.close.eval", "Eval · {title}"),
     ("desktop.routes.ask", "Asks go to {harness}"),
     ("desktop.routes.eval", "Evals go to {harness}"),
     ("desktop.routes.seal", "Seals go to {harness}"),

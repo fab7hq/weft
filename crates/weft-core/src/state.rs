@@ -5,8 +5,6 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::projects::Opened;
-
 /// The split geometry of up to four editor-style panes (`D15.1`–`D15.4`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -199,21 +197,6 @@ pub fn write(state: &WeftState) -> String {
     s
 }
 
-/// Produce `projects.json` text mirroring `state.open_projects`, preserving
-/// `opened` timestamps from `existing` where already present.
-pub fn mirror_projects(state: &WeftState, existing: &[Opened], now_millis: i64) -> String {
-    let opened: Vec<Opened> = state
-        .open_projects
-        .iter()
-        .map(|path| {
-            let ts =
-                existing.iter().find(|o| &o.path == path).map(|o| o.opened).unwrap_or(now_millis);
-            Opened { path: path.clone(), opened: ts }
-        })
-        .collect();
-    crate::projects::write(&opened)
-}
-
 pub fn normalize_project_path(path: &std::path::Path) -> PathBuf {
     let s = path.to_string_lossy();
     if s.len() > 1 { PathBuf::from(s.trim_end_matches('/')) } else { path.to_path_buf() }
@@ -237,6 +220,7 @@ fn dedup_paths(paths: &mut Vec<PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::projects::Opened;
 
     #[test]
     fn state_round_trips_projects_settings_and_four_pane_layout() {
@@ -281,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_projects_json_when_state_json_is_absent_and_mirrors_back() {
+    fn falls_back_to_projects_json_when_state_json_is_absent() {
         let projects_json = crate::projects::write(&[
             Opened { path: PathBuf::from("/work/one"), opened: 1_700_000_000_000 },
             Opened { path: PathBuf::from("/work/two"), opened: 1_700_000_005_000 },
@@ -290,20 +274,6 @@ mod tests {
         assert_eq!(
             state.open_projects,
             vec![PathBuf::from("/work/one"), PathBuf::from("/work/two")]
-        );
-
-        let existing = crate::projects::read(&projects_json);
-        let mut updated = state.clone();
-        updated.open_projects.push(PathBuf::from("/work/three"));
-        let mirrored = mirror_projects(&updated, &existing, 1_700_000_010_000);
-        let mirrored_list = crate::projects::read(&mirrored);
-        assert_eq!(
-            mirrored_list,
-            vec![
-                Opened { path: PathBuf::from("/work/one"), opened: 1_700_000_000_000 },
-                Opened { path: PathBuf::from("/work/two"), opened: 1_700_000_005_000 },
-                Opened { path: PathBuf::from("/work/three"), opened: 1_700_000_010_000 },
-            ]
         );
     }
 }

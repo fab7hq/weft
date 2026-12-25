@@ -429,7 +429,7 @@ pub(crate) fn section(layer: &str, title: &str) -> Element {
 }
 
 /// A project's teams, each with the daemon's view of it.
-fn teams_of(
+pub(crate) fn teams_of(
     views: &[crate::team::TeamView],
     zone: i64,
 ) -> Vec<(&crate::team::TeamView, crate::team::Team)> {
@@ -528,7 +528,7 @@ fn of_team(view: &crate::team::TeamView, team: &crate::team::Team, pane: u32) ->
 
 /// An agent in a team's pane: its team's, shown on the team's page, not in
 /// AGENTS.
-fn in_team(views: &[crate::team::TeamView], a: &Agent) -> bool {
+pub(crate) fn in_team(views: &[crate::team::TeamView], a: &Agent) -> bool {
     a.pane.is_some_and(|p| crate::team::pane_of(views, p).is_some())
 }
 

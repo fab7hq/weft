@@ -1,5 +1,5 @@
-//! Atomic persistence for `~/.fab7/weft/state.json` and mirroring of
-//! `open_projects` to `~/.fab7/weft/projects.json` (ADR-0003).
+//! The projects open in the daemon: `~/.fab7/weft/projects.json`, which only
+//! it writes, and those `~/.fab7/weft/state.json` brings back in a window.
 
 use std::path::Path;
 
@@ -21,17 +21,6 @@ pub fn load(weft_dir: &Path) -> WeftState {
     let state_json = std::fs::read_to_string(weft_dir.join("state.json")).unwrap_or_default();
     let projects_json = std::fs::read_to_string(weft_dir.join("projects.json")).ok();
     weft_core::state::read_with_projects(&state_json, projects_json.as_deref())
-}
-
-/// Atomically write `state` to `weft_dir/state.json` (`state.json.tmp` ->
-/// `state.json`) and mirror `state.open_projects` to `weft_dir/projects.json`.
-pub fn save(weft_dir: &Path, state: &WeftState) -> std::io::Result<()> {
-    write_atomic(&weft_dir.join("state.json"), &weft_core::state::write(state))?;
-    let existing = std::fs::read_to_string(weft_dir.join("projects.json"))
-        .map(|t| weft_core::projects::read(&t))
-        .unwrap_or_default();
-    let mirrored = weft_core::state::mirror_projects(state, &existing, crate::turns::now_millis());
-    write_atomic(&weft_dir.join("projects.json"), &mirrored)
 }
 
 /// Update `weft_dir/projects.json` atomically with `open`, and ensure any
@@ -84,56 +73,7 @@ pub fn remove_open_project(weft_dir: &Path, path: &Path) {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use weft_core::state::{
-        SavedPaneTab, SavedPanesLayout, SavedTabGroup, SplitLayout, WeftSettings, WindowBounds,
-    };
-
-    #[test]
-    fn atomic_round_trip_of_state_json_and_projects_json_mirror() {
-        let tmp = tempfile::tempdir().unwrap();
-        let weft_dir = tmp.path().join(".fab7/weft");
-
-        let state = WeftState {
-            version: 1,
-            open_projects: vec![PathBuf::from("/work/p1"), PathBuf::from("/work/p2")],
-            folded_projects: vec![PathBuf::from("/work/p2")],
-            settings: WeftSettings {
-                start_at_login: true,
-                sidebar_open: false,
-                window_bounds: Some(WindowBounds {
-                    x: 100.0,
-                    y: 60.0,
-                    width: 1440.0,
-                    height: 900.0,
-                }),
-                appearance: Default::default(),
-            },
-            panes: SavedPanesLayout {
-                layout: SplitLayout::FourGrid,
-                ratio: 0.5,
-                secondary_ratio: 0.5,
-                focused_group: 2,
-                groups: vec![SavedTabGroup {
-                    active_tab: 0,
-                    tabs: vec![SavedPaneTab { project: PathBuf::from("/work/p1"), pane: 1 }],
-                }],
-                hidden: Vec::new(),
-            },
-        };
-
-        save(&weft_dir, &state).unwrap();
-        assert!(weft_dir.join("state.json").is_file(), "state.json written");
-        assert!(!weft_dir.join("state.json.tmp").exists(), "temp file renamed away");
-        assert!(weft_dir.join("projects.json").is_file(), "projects.json mirrored");
-
-        let loaded = load(&weft_dir);
-        assert_eq!(loaded, state);
-
-        let projects_text = std::fs::read_to_string(weft_dir.join("projects.json")).unwrap();
-        let mirrored: Vec<PathBuf> =
-            weft_core::projects::read(&projects_text).into_iter().map(|o| o.path).collect();
-        assert_eq!(mirrored, state.open_projects);
-    }
+    use weft_core::state::{SavedPanesLayout, WeftSettings};
 
     #[test]
     fn replicating_weft_directory_preserves_its_state() {
@@ -148,7 +88,8 @@ mod tests {
             settings: WeftSettings { sidebar_open: false, ..WeftSettings::default() },
             panes: SavedPanesLayout::default(),
         };
-        save(&src_weft, &state).unwrap();
+        write_atomic(&src_weft.join("state.json"), &weft_core::state::write(&state)).unwrap();
+        sync_open_projects(&src_weft, &[Opened { path: "/work/replicated".into(), opened: 1 }]);
         std::fs::write(src_weft.join("config.toml"), "[routing]\nask = \"claude-code\"\n").unwrap();
 
         copy_dir_recursive(&src_weft, &dst_weft).unwrap();

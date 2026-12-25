@@ -459,6 +459,28 @@ impl Session {
         }
     }
 
+    /// The project closes: the Evals read in it are cancelled, off the run
+    /// loop, and none is read again when it opens. Their readers' sessions
+    /// close with every other agent's.
+    pub(super) fn close_judges(&mut self, at: usize) {
+        let evals = &mut self.projects[at].evals;
+        let unseated = std::mem::take(&mut evals.unseated).into_iter().map(|(id, _)| id);
+        let mut read: Vec<String> = unseated.collect();
+        for bench in std::mem::take(&mut evals.benches) {
+            for job in bench.opening.iter().map(|(j, _)| j).chain(&bench.readers) {
+                job.end(Ok(()));
+            }
+            read.push(bench.eval_id);
+        }
+        if read.is_empty() {
+            return;
+        }
+        keep(&self.projects[at]);
+        for eval in read {
+            self.cancel_eval(at, eval);
+        }
+    }
+
     /// Ask RingFrame what the judges of this Eval do next, off the run loop;
     /// once more after, when something happened while it was asked.
     fn step_judges(&mut self, at: usize, eval_id: &str) {
