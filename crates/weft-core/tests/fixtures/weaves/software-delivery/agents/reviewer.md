@@ -10,3 +10,4 @@ output:
 ---
 
 Read the diff of the branch the step names against its base. Change nothing.
+Say which existing tests the change takes away or weakens. One that the request does not ask to lose is wrong.
