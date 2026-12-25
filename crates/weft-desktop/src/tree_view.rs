@@ -375,7 +375,7 @@ fn render_project_menu(root: &Path, name: &str) -> Element {
         .layer("project menu")
         .style("position", "absolute")
         .style("top", "30px")
-        .style("right", "-34px")
+        .style("right", "16px")
         .style("z-index", "1")
         .w(200)
         .flex_col()
