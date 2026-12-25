@@ -268,7 +268,11 @@ pub(crate) fn committed(ws: &Workspace, unit: &Value) -> Option<Committed> {
         paths.push(name);
     }
     let root = root?;
-    let mut args = vec!["log", "-1", "--format=%H", "HEAD", "--"];
+    // Its settings may have changed since its files were read.
+    if evidence::git_root(&ws.root).as_ref() != Some(&root) && !evidence::runs_nothing(&root) {
+        return None;
+    }
+    let mut args = vec!["log", "--no-show-signature", "-1", "--format=%H", "HEAD", "--"];
     args.extend(paths.iter().map(String::as_str));
     let commit = git(&root, &args).ok()?.trim().to_string();
     (!commit.is_empty()).then_some(Committed { root, commit })
@@ -620,7 +624,28 @@ impl Files {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{commit, eval_bench, message, reply, session, tmp_dir, ws_for};
+    use crate::testing::{commit, eval_bench, message, reply, repo, session, tmp_dir, ws_for};
+
+    #[test]
+    fn the_commit_of_another_repository_is_not_looked_for_once_its_settings_name_a_program() {
+        eval_bench(|ws| {
+            let other = repo();
+            let root = other.path().canonicalize().unwrap();
+            commit(&root, &[("lib.txt", Some("new\n"))], "work");
+            let unit = json!({"files": [{"path": root.join("lib.txt"), "status": "added",
+                                         "sha256": digest::sha256_bytes(b"new\n")}]});
+            assert!(committed(ws, &unit).is_some());
+            crate::testing::run(&[
+                "git",
+                "-C",
+                &root.to_string_lossy(),
+                "config",
+                "core.sshCommand",
+                "x",
+            ]);
+            assert!(committed(ws, &unit).is_none());
+        });
+    }
 
     fn revision(ws: &Workspace, unit: &Unit) -> String {
         str_of(&read(ws, unit, None).unwrap().unit, "revision")
