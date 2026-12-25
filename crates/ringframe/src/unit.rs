@@ -55,7 +55,8 @@ impl Said {
 /// A file one of the unit's turns changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnFile {
-    /// From the project's root; `../other/x.rs` is in another repository.
+    /// From the project's root; `../other/x.rs` is in another repository, and
+    /// so is `other/x.rs` when `other` is one.
     pub path: String,
     /// Another session changed it too.
     pub shared: bool,
@@ -351,7 +352,9 @@ fn place(ws: &Workspace, path: &str) -> Result<Place, String> {
         .find(|d| d.is_dir())
         .and_then(|d| d.canonicalize().ok())
         .ok_or_else(|| format!("{path} is in no folder"))?;
-    let (repo, root) = if full.starts_with(&ws.root) {
+    // One that stands in a folder of the project is another all the same.
+    let mut between = full.ancestors().skip(1).take_while(|d| *d != ws.root);
+    let (repo, root) = if full.starts_with(&ws.root) && !between.any(|d| d.join(".git").exists()) {
         (".".to_string(), ws.root.clone())
     } else {
         let root = evidence::git_root(&folder)

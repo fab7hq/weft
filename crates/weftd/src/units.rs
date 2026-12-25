@@ -270,9 +270,14 @@ impl Units {
         let mut names = Vec::new();
         let folder_is = folder.canonicalize().unwrap_or(folder.into());
         named_in(input, &folder_is, &mut names);
-        let away = names.iter().filter(|n| !n.starts_with(&folder_is) && n.is_absolute());
-        let tops: BTreeSet<PathBuf> =
-            away.filter_map(|n| n.parent()).filter(|p| p.is_dir()).filter_map(top).collect();
+        // Another repository, beside this one or in a folder of it.
+        let other = |n: &&PathBuf| match n.strip_prefix(&folder_is) {
+            Ok(_) => n.ancestors().skip(1).take_while(|d| *d != folder_is).any(is_top),
+            Err(_) => n.is_absolute(),
+        };
+        let away = names.iter().filter(other).filter_map(|n| n.parent()).map(PathBuf::from);
+        let away = away.chain(inner(&folder_is, input));
+        let tops: BTreeSet<PathBuf> = away.filter(|p| p.is_dir()).filter_map(|p| top(&p)).collect();
         let tops: BTreeSet<PathBuf> = tops.into_iter().filter(|top| runs_nothing(top)).collect();
         if let Some(mut its) = self.units.get(unit).cloned() {
             tops.iter().for_each(|top| self.starts(&mut its, top, now));
@@ -531,6 +536,19 @@ fn named_in(input: &serde_json::Value, folder: &Path, names: &mut Vec<PathBuf>) 
     }
 }
 
+fn is_top(folder: &Path) -> bool {
+    folder.join(".git").exists()
+}
+
+/// The repositories in `folder` that a call's input names, as a command that
+/// first goes to one does.
+fn inner(folder: &Path, input: &serde_json::Value) -> Vec<PathBuf> {
+    let said = input.to_string();
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let named = entries.filter(|e| e.file_name().to_str().is_some_and(|name| said.contains(name)));
+    named.map(|e| e.path()).filter(|p| is_top(p)).collect()
+}
+
 /// The path with its links and its `..` resolved, also of a file not there.
 fn plain(path: &Path) -> PathBuf {
     if let (Some(Ok(folder)), Some(name)) =
@@ -772,6 +790,33 @@ mod tests {
         let there = other.join("there.txt");
         assert_eq!(unit.files.keys().collect::<Vec<_>>(), [&there], "nothing git ignores");
         assert_eq!(b.units.start_content(unit, &there), Some(Some(b"start\n".to_vec())));
+    }
+
+    /// A folder of repositories, whose own ignores them.
+    #[test]
+    fn a_file_in_a_repository_inside_the_project_is_its_own_once_a_call_names_either() {
+        let mut b = Bench::new();
+        b.write(".gitignore", "/lib/\n/app/\n/other/\n");
+        for name in ["lib", "app", "other"] {
+            let inner = b.at(name);
+            std::fs::create_dir(&inner).unwrap();
+            b.git_in(&inner, &["init", "-q", "-b", "main"]);
+            std::fs::write(inner.join("there.txt"), "start\n").unwrap();
+            b.git_in(&inner, &["add", "-A"]);
+            b.git_in(&inner, &["commit", "-qm", "first"]);
+        }
+        b.turn("a");
+        b.call("a", serde_json::json!({"file_path": b.at("lib/there.txt")}), |b| {
+            b.write("lib/there.txt", "changed\n");
+        });
+        b.call("a", serde_json::json!({"command": "cd app\nmake it"}), |b| {
+            b.write("app/made.txt", "made\n");
+        });
+        assert_eq!(b.files("a"), ["app/made.txt", "lib/there.txt"]);
+        let unit = b.units.get("a").unwrap();
+        let there = b.at("lib/there.txt");
+        assert_eq!(b.units.start_content(unit, &there), Some(Some(b"start\n".to_vec())));
+        assert!(!unit.commits.contains_key(&b.at("other")), "nothing named it");
     }
 
     #[test]

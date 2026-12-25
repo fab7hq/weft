@@ -143,6 +143,34 @@ fn a_file_of_another_repository_is_read_in_its_own() {
     });
 }
 
+/// A folder of repositories, whose own ignores them.
+#[test]
+fn a_file_of_a_repository_inside_the_project_is_read_in_its_own() {
+    eval_bench(|ws| {
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .current_dir(ws.root.join("lib"))
+                .args(args)
+                .output();
+            assert!(done.unwrap().status.success(), "{args:?}");
+        };
+        write(ws, ".gitignore", "/lib/\n");
+        write(ws, "lib/x.txt", "old\n");
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["-c", "user.name=p", "-c", "user.email=p@x", "commit", "-qm", "first"]);
+        write(ws, "lib/x.txt", "new\n");
+        let mut unit = asked(ws, "s1", "Change x.txt in the library.");
+        unit.start.files =
+            vec![StartFile { path: "lib/x.txt".into(), content: Some(b"old\n".to_vec()) }];
+        unit.files = vec![own("lib/x.txt")];
+        let id = review(ws, &unit);
+        assert_eq!(files_of(ws, &id), ["lib/x.txt"]);
+        assert_eq!(brief_of(ws, &id)["unit"]["files"][0]["repo"], "lib");
+        assert!(change_of(ws, &id)["lib/x.txt"].contains("+new"));
+    });
+}
+
 #[test]
 fn a_path_with_a_space_or_another_alphabet_keeps_its_name() {
     eval_bench(|ws| {
