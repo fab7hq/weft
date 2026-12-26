@@ -10938,16 +10938,22 @@ done
         assert!(at > crate::turns::now_millis() + 29 * 60_000, "{woken}");
         assert!(woken["due"].as_str().unwrap().ends_with("Z)"), "said in both zones: {woken}");
 
-        // One set by mistake is taken back by its time, in UTC or here.
-        let utc = d.lead_verb(lead, wake(&item, "03:07Z")).unwrap();
-        assert!(utc["due"].as_str().unwrap().ends_with("(03:07Z)"), "{utc}");
+        // One set by mistake is taken back by its time, in UTC or here. The
+        // times are hours away from the first one's, whenever this runs.
+        let clock = |hours: i64| {
+            let minute = (crate::turns::now_millis() / 60_000 + hours * 60) % (24 * 60);
+            format!("{:02}:{:02}Z", minute / 60, minute % 60)
+        };
+        let (mistake, never_set) = (clock(3), clock(6));
+        let utc = d.lead_verb(lead, wake(&item, &mistake)).unwrap();
+        assert!(utc["due"].as_str().unwrap().ends_with(&format!("({mistake})")), "{utc}");
         // Its answer shows the item's wake already set, the same check.
         assert_eq!(utc["others"][0]["due"], woken["due"], "{utc}");
         assert_eq!(utc["others"][0]["text"], "Check the deploy.");
         assert_eq!(woken["others"], serde_json::json!([]), "the first had none");
         let unwake = |at: &str| WeaveVerb::Unwake { item: item.clone(), at: at.into() };
-        assert_eq!(d.lead_verb(lead, unwake("03:08Z")), Err("gone".into()));
-        assert_eq!(d.lead_verb(lead, unwake("03:07Z")).unwrap()["taken_back"][0], utc["due"]);
+        assert_eq!(d.lead_verb(lead, unwake(&never_set)), Err("gone".into()));
+        assert_eq!(d.lead_verb(lead, unwake(&mistake)).unwrap()["taken_back"][0], utc["due"]);
         assert_eq!(d.state()["wakes"].as_array().unwrap().len(), 1, "the 30m one stays");
         assert_eq!(d.lead_verb(lead, wake("ask_9", "30m")), Err("unknown_item".into()));
         assert_eq!(d.lead_verb(lead, wake(&item, "soon")), Err("bad_time".into()));
