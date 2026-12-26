@@ -7387,7 +7387,11 @@ done
 
         let mut again = d.watcher();
         assert_eq!(again.opened["sessions"], serde_json::json!([]), "no agent runs");
-        let on = again.told("its team on", |s| s["running"] == true);
+        // On before the window is answered, or told once it is.
+        let on = match again.opened["weaves"][0].clone() {
+            on if on["running"] == true => on,
+            _ => again.told("its team on", |s| s["running"] == true),
+        };
         assert_eq!(on["lead"]["pane"], serde_json::Value::Null, "{on}");
         assert_eq!(item_in(&d.state(), &item)["state"], "stopped");
     }
