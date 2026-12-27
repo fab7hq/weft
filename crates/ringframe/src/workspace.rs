@@ -339,13 +339,11 @@ fn bundle_manifest(source: &Path) -> Result<Option<String>, WorkspaceError> {
 fn validate(staged: &Path, bundle: Option<&str>, parts: &[Part]) -> Result<(), WorkspaceError> {
     use crate::config;
 
-    for rel in ["harnesses", "deltas/practices"] {
-        if !staged.join(rel).is_dir() {
-            return Err(WorkspaceError::new(
-                "config.bundle",
-                format!("configuration has no {rel}/ directory"),
-            ));
-        }
+    if !staged.join("harnesses").is_dir() {
+        return Err(WorkspaceError::new(
+            "config.bundle",
+            "configuration has no harnesses/ directory",
+        ));
     }
     match bundle {
         Some(text) => runs_with(text, parts)?,

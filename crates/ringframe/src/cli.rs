@@ -1010,6 +1010,23 @@ mod tests {
         });
     }
 
+    /// No prompt is given rules, so a release may come without them.
+    #[test]
+    fn sync_takes_a_configuration_without_rules() {
+        with_config_home(|home| {
+            let repo = crate::testing::repo();
+            let c = Cli { root: repo.path().to_path_buf() };
+            let product = crate::testing::tmp_dir();
+            let source = product.path().join("config");
+            crate::workspace::copy_tree(&crate::testing::fixture_config(), &source).unwrap();
+            std::fs::remove_dir_all(source.join("deltas")).unwrap();
+            let (code, _, err) = c.go(&["sync", "--from", &source.to_string_lossy()]);
+            assert_eq!(code, 0, "{err}");
+            assert!(home.join(".fab7/rf/config/harnesses").is_dir());
+            assert!(!home.join(".fab7/rf/config/deltas").exists());
+        });
+    }
+
     #[test]
     fn sync_refuses_a_yaml_bundle_or_file_by_name_and_mirrors_toml() {
         with_config_home(|home| {
