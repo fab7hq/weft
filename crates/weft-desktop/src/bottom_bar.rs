@@ -46,8 +46,9 @@ pub fn render_bottom_bar(props: &BottomBarProps) -> Element {
         }
         BottomBarState::EndAgent { project, pane } => {
             let agent = props.clients.iter().find(|c| c.root == *project);
+            let zone = agent.map_or(0, |c| c.zone);
             let agent = agent.and_then(|c| c.agent(*pane));
-            agent.map_or_else(div, |s| render_end_bar(project, *pane, s))
+            agent.map_or_else(div, |s| render_end_bar(project, *pane, s, zone))
         }
         BottomBarState::SealDisposition { project, eval, selected, reason, questions, note } => {
             let sealed = props.sealed.cloned().unwrap_or_default();
@@ -484,14 +485,19 @@ fn headed(said: &str, about: String) -> Element {
 }
 
 /// Ending an agent: what stays, and what stops with it.
-fn render_end_bar(project: &std::path::Path, pane: u32, s: &Session) -> Element {
+fn render_end_bar(project: &std::path::Path, pane: u32, s: &Session, zone: i64) -> Element {
     let works = (s.turn == Some(true)).then(|| note(word("desktop.end.works"), palette::AMBER));
+    let still = crate::session_view::still(s, zone).map(|(said, one)| {
+        let key = if one { "desktop.end.still_one" } else { "desktop.end.still_all" };
+        note(fill(key, &[("still", &said)]), palette::AMBER)
+    });
     let end = BarAct::EndAgent { project: project.to_path_buf(), pane };
     let (asks, about) = (asks_first("end_agent"), [("harness", s.harness.as_str())]);
     asking_bar("End agent bar", palette::AMBER)
         .child(title(asks.question(&about)))
         .child(note(asks.what(&about), palette::MUTED))
         .children(works)
+        .children(still)
         .child(bar_acts(vec![
             button("btn Close", word("act.close"), BarAct::Cancel, Tone::Plain, Size::Sheet),
             button("btn End", asks.yes(), end, Tone::Warn, Size::Sheet),

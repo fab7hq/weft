@@ -102,6 +102,8 @@ impl Own {
 /// Reads what was said and done in the sessions of a unit of work, off the
 /// run loop.
 pub(super) struct Reads {
+    /// The project whose units it reads, and no other's.
+    project: PathBuf,
     harnesses: weft_core::harness::Harnesses,
     /// The pasts of the sessions that run here, by harness and session.
     running: Vec<((String, String), Past)>,
@@ -121,8 +123,11 @@ impl Reads {
     /// Those, and the past of each session of `unit` that its harness tells
     /// itself. It waits.
     pub fn transcripts(&self, watch: &Watch, unit: &str) -> Transcripts {
-        let id = unit.to_string();
-        let sessions = watch.ask(move |units| crate::review::sessions(units, &id));
+        let (id, project) = (unit.to_string(), self.project.clone());
+        let sessions = watch.ask(move |units| {
+            let ours = units.get(&id).is_some_and(|u| u.project == project);
+            if ours { crate::review::sessions(units, &id) } else { Vec::new() }
+        });
         let mut out = self.files();
         for (of, folder) in sessions.unwrap_or_default() {
             if let Some(items) = self.told(&of, &folder) {
@@ -346,6 +351,7 @@ impl Session {
     pub(super) fn reads(&self, at: usize) -> Reads {
         let p = &self.projects[at];
         Reads {
+            project: p.root.clone(),
             harnesses: p.known.harnesses.clone(),
             running: p.roster.agents.iter().filter_map(|a| a.past()).collect(),
             agents: Self::agents_kept(&self.config),
@@ -371,9 +377,12 @@ impl Session {
         let (root, reads) = (self.projects[at].root.clone(), self.reads(at));
         let (watch, tx) = (self.own.watch.clone(), self.tx.clone());
         std::thread::spawn(move || {
-            let unit = id.clone();
+            let (unit, project) = (id.clone(), root.clone());
             let transcripts = reads.transcripts(&watch, &id);
             let read = watch.ask(move |units| {
+                if units.get(&unit).is_none_or(|u| u.project != project) {
+                    return Default::default();
+                }
                 (units.works(&unit), crate::review::of(units, &unit, &transcripts))
             });
             let (child, unit) = read.unwrap_or_default();

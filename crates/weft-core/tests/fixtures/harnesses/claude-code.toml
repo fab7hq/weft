@@ -5,6 +5,7 @@
 # Never edit the copy.
 title = "Claude Code"
 program = "claude"
+verified = "2.1.347"   # the release Weft was last checked on
 # How a recorded session is opened again; the id is appended.
 resume = ["--resume"]
 # What an agent's pane does not inherit from Weft's daemon: the marks of a Claude

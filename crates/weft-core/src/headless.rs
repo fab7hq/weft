@@ -44,6 +44,10 @@ pub struct Headless {
     /// protocol.
     #[serde(default)]
     pub subagents: Option<Subagents>,
+    /// How it says that a command was left running or is done, beside the
+    /// protocol.
+    #[serde(default)]
+    pub left: Option<Left>,
     /// How it says that a turn is over, beside the protocol: the only word of
     /// one it began itself, as when a subagent's end wakes it.
     #[serde(default)]
@@ -178,6 +182,21 @@ pub struct Subagents {
     pub ended: String,
     /// Where the update names the subagent.
     pub id: String,
+    /// Where it says what the subagent does.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// The messages that say a command was left running and that it is done, each
+/// with JSON pointers into what they say.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Left {
+    pub began: String,
+    /// Its id, and the command.
+    pub id: String,
+    pub name: String,
+    pub ended: String,
+    pub ended_id: String,
 }
 
 /// A message whose update is of the kind that says a turn is over.

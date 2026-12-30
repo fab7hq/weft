@@ -9,9 +9,10 @@ use weft_core::headless::Headless;
 use weft_core::models::Model;
 
 use super::{
-    Answer, Ask, Choice, End, Event, Heard, Models, Named, Pick, Protocol, Question, Start, What,
-    client, command_done, list, named, not_shown, picked, questions, text, to_plan,
+    Answer, Ask, Choice, End, Event, Heard, Kind, Models, Named, Pick, Protocol, Question, Running,
+    Start, What, client, command_done, list, named, not_shown, picked, questions, text, to_plan,
 };
+use crate::turns::now_millis;
 
 pub struct Acp {
     how: Headless,
@@ -300,8 +301,29 @@ impl Acp {
         let how = self.how.subagents.as_ref().filter(|s| message["method"] == *s.method)?;
         let update = &message["params"]["update"];
         let kind = update["sessionUpdate"].as_str()?;
-        let works = (kind == how.began).then_some(true).or((kind == how.ended).then_some(false))?;
-        Some(Event::Child { id: text(&update[&how.id]), works })
+        let id = text(&update[&how.id]);
+        if kind == how.ended {
+            return Some(Event::Over(id));
+        }
+        let name = how.name.as_ref().map(|at| text(&update[at])).unwrap_or_default();
+        let since = now_millis();
+        let agent = Running { id, kind: Kind::Agent, name, since, at: None };
+        (kind == how.began).then_some(Event::Began(agent))
+    }
+
+    /// A command was left running or is done, as the harness says beside the
+    /// protocol. One it takes up again, as it does when its session is loaded
+    /// again, is told as done and as left once more.
+    fn left(&self, message: &Value) -> Option<Event> {
+        let how = self.how.left.as_ref()?;
+        let method = message["method"].as_str()?;
+        let said = |at: &str| message["params"].pointer(at).map(text).unwrap_or_default();
+        if method == how.ended {
+            return Some(Event::Over(said(&how.ended_id)));
+        }
+        let (kind, since) = (Kind::Command, now_millis());
+        let command = Running { id: said(&how.id), kind, name: said(&how.name), since, at: None };
+        (method == how.began).then_some(Event::Began(command))
     }
 
     /// A turn the harness began itself is over. One of a prompt ends with that
@@ -443,6 +465,7 @@ impl Protocol for Acp {
             (Some(_), None) => {
                 let mut heard = self.arrived(message);
                 heard.events.extend(self.subagent(message));
+                heard.events.extend(self.left(message));
                 heard.events.extend(self.own_turn(message));
                 heard
             }

@@ -885,13 +885,27 @@ pub fn render_stopped(s: &Session, zone: i64) -> Option<Element> {
     )
 }
 
-/// The terminal button, beside the layout's.
-pub fn terminal_button(project: &Path, s: &Session, connected: bool) -> Element {
+/// What still runs in a session, with times of day as this Mac has them.
+pub fn still(s: &Session, zone: i64) -> Option<(String, bool)> {
+    s.still(|at| crate::tree_view::clock(at, zone))
+}
+
+/// The terminal button, beside the layout's. Off for something that still
+/// runs, it says what that is: the terminal would end it.
+pub fn terminal_button(project: &Path, s: &Session, connected: bool, zone: i64) -> Element {
     let open = matches!(s.runs, Runs::Opening | Runs::Terminal);
-    // It opens and closes only while no turn runs.
+    // It opens and closes only while no turn runs, and opens once nothing does.
     let may = s.may_open() || (s.runs == Runs::Terminal && s.turn != Some(true));
     let act = (connected && may).then(|| session_act(project, s.pane, SessionAct::Terminal));
-    let el = sign(Icon::Terminal, word("web.view.terminal"), act).layer("terminal button");
+    let rests = s.runs == Runs::Headless && s.turn == Some(false);
+    let name = match still(s, zone).filter(|_| rests) {
+        Some((said, one)) => {
+            let key = if one { "desktop.terminal.one" } else { "desktop.terminal.all" };
+            fill(key, &[("still", &said)])
+        }
+        None => word("web.view.terminal").to_string(),
+    };
+    let el = sign(Icon::Terminal, &name, act).layer("terminal button");
     if open { el.bg(palette::SELECTED_BG).border(palette::BLUE_BORDER) } else { el }
 }
 

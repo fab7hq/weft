@@ -3,6 +3,7 @@
 //! needs one: find its program, set Weft's plugin up in it, or update the
 //! plugin, each step shown as it runs.
 
+use weft_core::harness::Harness;
 use weft_core::onboarding::{Next, State};
 use weft_core::words::{fill, word};
 
@@ -63,6 +64,16 @@ fn state_of(props: &SheetProps, name: &str) -> Option<State> {
     props.setup?.rows.iter().find(|r| r.name == name).map(|r| r.state.clone())
 }
 
+/// The version of it that is here, and the one Weft was last checked on.
+fn version(props: &SheetProps, h: &Harness) -> Option<String> {
+    let row = props.setup?.rows.iter().find(|r| r.name == h.name)?;
+    let here = row.version.as_deref()?;
+    Some(match &h.verified {
+        Some(on) => fill("settings.apps.version", &[("version", here), ("verified", on)]),
+        None => here.to_string(),
+    })
+}
+
 /// How many agent apps need the person, as the list of sections says.
 pub(super) fn needing(props: &SheetProps) -> usize {
     props.harnesses.iter().filter(|h| standing(state_of(props, &h.name).as_ref()).needs).count()
@@ -85,6 +96,10 @@ pub(super) fn render(props: &SheetProps) -> Element {
         let st = standing(state.as_ref());
         let title = div().font_size(16).text(h.title.clone());
         let mut label = div().flex_1().flex_col().gap(2).style("min-width", "0px").child(title);
+        if let Some(version) = version(props, h) {
+            label =
+                label.child(div().font_mono().font_size(12).color(palette::MUTED).text(version));
+        }
         if let Some(what) = st.what {
             label =
                 label.child(div().font_size(13).color(palette::MUTED).text(fill(what, &machine)));

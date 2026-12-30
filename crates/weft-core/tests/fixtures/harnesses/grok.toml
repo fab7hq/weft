@@ -6,6 +6,7 @@
 title = "Grok Build"
 # Its installer also links itself as `agent`, Cursor's program name: `grok` is its own.
 program = "grok"
+verified = "2.0.31"   # the release Weft was last checked on
 # How a recorded session is opened again; the id is appended. It keeps its id.
 resume = ["--resume"]
 
@@ -28,7 +29,8 @@ signed_in = "/_meta/defaultAuthMethodId"   # in its first answer: null when nobo
 lists = { forget = ["sessions", "delete"] }   # its models and their efforts are told by a session alone: one with nothing said in it, deleted after
 child = "/toolCall/_meta/x.ai~1requestingSessionId"
 queue = { method = "_x.ai/queue/changed", waiting = "entries", running = "runningPromptId" }   # by the id each prompt was sent with
-subagents = { method = "_x.ai/session_notification", began = "subagent_spawned", ended = "subagent_finished", id = "subagent_id" }
+subagents = { method = "_x.ai/session_notification", began = "subagent_spawned", ended = "subagent_finished", id = "subagent_id", name = "description" }
+left = { began = "_x.ai/task_backgrounded", id = "/update/task_id", name = "/update/command", ended = "_x.ai/task_completed", ended_id = "/update/task_snapshot/task_id" }   # a command its turn left running
 own_turn = { method = "_x.ai/session_notification", ended = "turn_completed", how = "stop_reason" }
 
 # Its own file of a session has neither times nor how a command ended. A session

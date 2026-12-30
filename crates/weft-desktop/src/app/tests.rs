@@ -155,6 +155,7 @@ fn sample_harnesses() -> Harnesses {
         name: name.to_string(),
         title: title.to_string(),
         program: prog.to_string(),
+        verified: Some("2.1.300".into()),
         args: Vec::new(),
         config_env: None,
         config_default: format!(".{name}"),
@@ -948,6 +949,7 @@ fn updates_with_no_project_shows_what_weft_s_own_link_was_told() {
     let apps = app.render();
     let row = apps.find_layer("harness Claude Code").unwrap();
     assert!(row.all_text().contains("plugin is not in it yet"), "{}", row.all_text());
+    assert!(row.all_text().contains("2.1.316 · verified on 2.1.300"), "{}", row.all_text());
     assert!(row.find_layer("btn Set up claude").is_some());
     // This one is not connected: it is made again, without starting a daemon
     // the person may have stopped.

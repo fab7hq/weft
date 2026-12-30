@@ -5,6 +5,7 @@
 # Never edit the copy.
 title = "Codex"
 program = "codex"
+verified = "0.177.4"   # the release Weft was last checked on
 # How a recorded session is opened again; the id is appended.
 resume = ["resume"]
 

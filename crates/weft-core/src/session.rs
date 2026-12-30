@@ -44,6 +44,31 @@ pub enum Doing {
     Tool { tool: String, arg: String, since: i64 },
 }
 
+/// What runs in a session without needing its turn: it may go on after the
+/// turn that started it, and ends with the session's process.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Running {
+    /// The app's id of it.
+    pub id: String,
+    pub kind: Kind,
+    /// The command, or what the app says that a subagent does. Empty when it
+    /// says nothing.
+    pub name: String,
+    pub since: i64,
+    /// When a wake comes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Agent,
+    Command,
+    /// The app's own timer, which starts a turn when it comes.
+    Wake,
+}
+
 /// The line under a working session's last message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Now {
@@ -120,8 +145,8 @@ pub struct Session {
     pub runs: Runs,
     /// A turn runs. None where that is not known.
     pub turn: Option<bool>,
-    /// Its subagents at work: they may go on after the turn that started them.
-    pub children: usize,
+    /// What runs in it beside its turn.
+    pub running: Vec<Running>,
     pub asks: Vec<Ask>,
     /// The model in effect: an id of `models`, or a name not among them.
     pub model: String,
@@ -239,7 +264,7 @@ impl Session {
         if self.needs_you() {
             return Some(line(Mark::Needs, upper_first(&self.asks_for()?)));
         }
-        if self.runs != Runs::Headless || (self.turn != Some(true) && self.children == 0) {
+        if self.runs != Runs::Headless || (self.turn != Some(true) && !self.delegates()) {
             return None;
         }
         Some(match &self.doing {
@@ -269,9 +294,36 @@ impl Session {
         }
     }
 
-    /// Whether its app's own terminal may be opened on it now.
+    /// Whether a subagent of it works.
+    fn delegates(&self) -> bool {
+        self.running.iter().any(|r| r.kind == Kind::Agent)
+    }
+
+    /// Whether its app's own terminal may be opened on it now: that ends its
+    /// process, and all that runs in it.
     pub fn may_open(&self) -> bool {
-        self.runs == Runs::Headless && self.turn == Some(false)
+        self.runs == Runs::Headless && self.turn == Some(false) && self.running.is_empty()
+    }
+
+    /// What still runs in it with no turn, in a few words, and whether that
+    /// is one thing: `cargo test still runs`. `clock` says a time of day.
+    pub fn still(&self, clock: impl Fn(i64) -> String) -> Option<(String, bool)> {
+        let one = match self.running.as_slice() {
+            [] => return None,
+            [one] => one,
+            all => {
+                let n = all.len().to_string();
+                return Some((fill("session.still_run", &[("n", &n)]), false));
+            }
+        };
+        let name = first_line(&one.name);
+        let said = match (one.kind, one.at) {
+            (Kind::Wake, Some(at)) => fill("session.still_wakes", &[("time", &clock(at))]),
+            (Kind::Agent, _) if name.is_empty() => word("session.still_agent").into(),
+            _ if name.is_empty() => word("session.still_command").into(),
+            _ => fill("session.still_runs", &[("name", &name)]),
+        };
+        Some((said, true))
     }
 
     /// How a list says it stands.
@@ -294,7 +346,7 @@ impl Session {
             },
             Runs::Headless => match self.turn {
                 Some(true) => (Mark::Works, self.doing_word()),
-                Some(false) if self.children > 0 => said(Mark::Works, "turn.working"),
+                Some(false) if self.delegates() => said(Mark::Works, "turn.working"),
                 Some(false) => said(Mark::Idle, "turn.ready"),
                 None => said(Mark::Unknown, "session.unknown"),
             },
@@ -308,6 +360,16 @@ impl Session {
     }
 }
 
+/// The first line of a name, cut where it would not fit in a line of a box.
+fn first_line(name: &str) -> String {
+    const FITS: usize = 60;
+    let line = name.trim().lines().next().unwrap_or_default();
+    match line.char_indices().nth(FITS) {
+        Some((at, _)) => format!("{}…", line[..at].trim_end()),
+        None => line.into(),
+    }
+}
+
 fn upper_first(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
@@ -317,6 +379,33 @@ fn upper_first(text: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn running(kind: Kind, name: &str) -> Running {
+        Running { id: name.into(), kind, name: name.into(), since: 1, at: None }
+    }
+
+    #[test]
+    fn its_terminal_waits_for_all_that_runs_in_it_and_says_what_that_is() {
+        let ready = Session { runs: Runs::Headless, turn: Some(false), ..Default::default() };
+        let still = |running: Vec<Running>| {
+            let s = Session { running, ..ready.clone() };
+            assert_eq!(s.may_open(), s.running.is_empty());
+            s.still(|at| format!("12:0{at}"))
+        };
+        let one = |said: &str| Some((said.to_string(), true));
+        assert_eq!(still(vec![]), None);
+        let test = running(Kind::Command, "cargo test\n  --workspace");
+        assert_eq!(still(vec![test.clone()]), one("cargo test still runs"));
+        let agent = running(Kind::Agent, "Check the callers");
+        assert_eq!(still(vec![agent]), one("Check the callers still runs"));
+        assert_eq!(still(vec![running(Kind::Agent, "")]), one("A subagent still works"));
+        assert_eq!(still(vec![running(Kind::Command, "")]), one("A command still runs"));
+        let wake = Running { at: Some(5), ..running(Kind::Wake, "") };
+        assert_eq!(still(vec![wake.clone()]), one("It wakes itself at 12:05"));
+        assert_eq!(still(vec![test, wake]), Some(("2 things still run".into(), false)));
+        let long = running(Kind::Command, &"é".repeat(80));
+        assert_eq!(still(vec![long]), one(&format!("{}… still runs", "é".repeat(60))));
+    }
 
     #[test]
     fn a_list_says_how_a_session_stands_by_what_stops_it_first() {
@@ -339,7 +428,8 @@ mod tests {
         for (s, mark, said) in [
             (headless.clone(), Mark::Idle, "ready"),
             (with(|s| s.turn = Some(true)), Mark::Works, "working"),
-            (with(|s| s.children = 1), Mark::Works, "working"),
+            (with(|s| s.running = vec![running(Kind::Agent, "")]), Mark::Works, "working"),
+            (with(|s| s.running = vec![running(Kind::Command, "ls")]), Mark::Idle, "ready"),
             (with(|s| s.turn = None), Mark::Unknown, "unknown"),
             (with(|s| s.runs = Runs::Untrusted), Mark::Needs, "asks to trust the folder"),
             (with(|s| s.signed_out = true), Mark::Needs, "asks to sign in"),

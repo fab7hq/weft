@@ -6,8 +6,9 @@ use serde_json::{Map, Value, json};
 use weft_core::models::Model;
 
 use super::{
-    Answer, Ask, End, Event, Heard, Models, Named, Pick, Protocol, Start, What, able, cannot_show,
-    client, command_done, levels, list, named, not_shown, picked, questions, text, to_plan,
+    Answer, Ask, End, Event, Heard, Kind, Models, Named, Pick, Protocol, Running, Start, What,
+    able, cannot_show, client, command_done, levels, list, named, not_shown, picked, questions,
+    text, to_plan,
 };
 use crate::turns::now_millis;
 
@@ -23,6 +24,9 @@ pub struct AppServer {
     /// The changes to files that started and are not done, by their item: a
     /// request about one names the item and holds nothing of the change.
     changes: HashMap<String, Value>,
+    /// The commands that started and are not done, with their thread: those
+    /// its turn leaves are what it left running.
+    commands: Vec<(String, Running)>,
     /// The models the harness listed, then what the thread runs on.
     models: Value,
     runs: (String, Option<String>),
@@ -48,6 +52,9 @@ const ACCOUNT: &str = "account";
 /// The person's own settings, for what a thread would start on.
 const CONFIG: &str = "config";
 const HOOKS: &str = "hooks";
+/// With the thread it is asked of after it: the commands that thread's turns
+/// left running.
+const LEFT: &str = "left ";
 
 impl AppServer {
     pub fn new(start: Start) -> Self {
@@ -58,6 +65,7 @@ impl AppServer {
             ended: None,
             steps: HashMap::new(),
             changes: HashMap::new(),
+            commands: Vec::new(),
             models: Value::Null,
             runs: Default::default(),
             prompts: HashMap::new(),
@@ -111,6 +119,9 @@ impl AppServer {
             return Event::Refused(why).into();
         }
         let result = &message["result"];
+        if let Some(thread) = message["id"].as_str().and_then(|id| id.strip_prefix(LEFT)) {
+            return Heard { events: self.left(thread, list(&result["data"])), send: Vec::new() };
+        }
         match message["id"].as_str() {
             Some(MODELS) => {
                 self.models = result["data"].clone();
@@ -192,6 +203,54 @@ impl AppServer {
         })
     }
 
+    /// A command started or is done.
+    fn command_told(&mut self, thread: String, item: &Value, starts: bool) -> Option<Event> {
+        let id = text(&item["id"]);
+        let was = self.commands.iter().position(|(_, r)| r.id == id);
+        if !starts {
+            return was.map(|at| Event::Over(self.commands.remove(at).1.id));
+        }
+        if was.is_none() {
+            let (kind, name) = (Kind::Command, text(&item["command"]));
+            let since = now_millis();
+            self.commands.push((thread, Running { id, kind, name, since, at: None }));
+        }
+        None
+    }
+
+    /// A thread's turn is over and commands of it are not done: they are left
+    /// running. The harness is asked which, for one whose end was not told.
+    fn leaves(&mut self, thread: &str) -> Heard {
+        let of = self.commands.iter().filter(|(of, _)| of == thread);
+        let events: Vec<_> = of.map(|(_, r)| Event::Began(r.clone())).collect();
+        if events.is_empty() {
+            return Heard::default();
+        }
+        let params = json!({"threadId": thread});
+        let id = format!("{LEFT}{thread}");
+        let asks = json!({"id": id, "method": "thread/backgroundTerminals/list", "params": params});
+        Heard { events, send: vec![asks] }
+    }
+
+    /// What it says a thread left running, each command as it was asked for,
+    /// without the shell that runs it.
+    fn left(&mut self, thread: &str, listed: &[Value]) -> Vec<Event> {
+        let mut events = Vec::new();
+        self.commands.retain_mut(|(of, r)| {
+            if of != thread {
+                return true;
+            }
+            let Some(now) = listed.iter().find(|l| l["itemId"] == *r.id) else {
+                events.push(Event::Over(r.id.clone()));
+                return false;
+            };
+            r.name = text(&now["command"]);
+            events.push(Event::Began(r.clone()));
+            true
+        });
+        events
+    }
+
     /// The subagent a message is about: another thread than the session's.
     fn child(&self, params: &Value) -> Option<String> {
         let of = params["threadId"].as_str()?;
@@ -223,9 +282,13 @@ impl AppServer {
         let child = self.child(params);
         match method {
             // A subagent is a thread of its own, and works by its turns.
-            "turn/started" | "turn/completed" if child.is_some() => {
-                child.map(|id| Event::Child { id, works: method == "turn/started" })
-            }
+            "turn/started" | "turn/completed" if child.is_some() => child.map(|id| match method {
+                "turn/started" => {
+                    let (kind, since) = (Kind::Agent, now_millis());
+                    Event::Began(Running { id, kind, name: String::new(), since, at: None })
+                }
+                _ => Event::Over(id),
+            }),
             // Told of a turn that is over, as a subagent's end is: nothing
             // starts with it.
             "item/started"
@@ -380,6 +443,17 @@ impl Protocol for AppServer {
             (Some(method), None) => {
                 let params = &message["params"];
                 let mut heard = Heard::from(self.told(method, params));
+                let thread = text(&params["threadId"]);
+                let item = &params["item"];
+                if item["type"] == "commandExecution" {
+                    let starts = method == "item/started";
+                    heard.events.extend(self.command_told(thread, item, starts));
+                } else if method == "turn/completed" {
+                    // Before the end of the turn: nobody may think that all is done.
+                    let left = self.leaves(&thread);
+                    heard.events.splice(0..0, left.events);
+                    heard.send.extend(left.send);
+                }
                 if matches!(method, "turn/started" | "item/completed") {
                     self.steps.insert(text(&params["threadId"]), now_millis() as u64);
                 }

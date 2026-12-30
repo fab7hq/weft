@@ -1,15 +1,18 @@
 //! `stream-json`: a line each way, and control requests beside the
 //! conversation.
 
+use std::collections::HashMap;
+
 use serde_json::{Map, Value, json};
 
 use weft_core::headless::Headless;
 use weft_core::models::Model;
 
 use super::{
-    Answer, Ask, End, Event, Heard, Models, Named, Pick, Protocol, Start, What, able, cannot_show,
-    command_done, levels, list, named, picked, questions, text, to_plan,
+    Answer, Ask, End, Event, Heard, Kind, Models, Named, Pick, Protocol, Running, Start, What,
+    able, cannot_show, command_done, levels, list, named, picked, questions, text, to_plan,
 };
+use crate::turns::now_millis;
 
 pub struct StreamJson {
     how: Headless,
@@ -25,10 +28,17 @@ pub struct StreamJson {
     /// The models the harness listed, and the one last picked.
     models: Value,
     picked: Option<String>,
+    /// The commands the tools were given, by their call, during a turn: what
+    /// is left running is told by its call.
+    commands: HashMap<String, String>,
+    /// What was left running, as it was last told.
+    left: Vec<Running>,
 }
 
 /// The first control request: its answer says the harness takes prompts.
 const INITIALIZE: &str = "r1";
+/// The one wake a session can have set.
+const WAKE: &str = "wake";
 /// Asks what is in effect.
 const SETTINGS: &str = "settings";
 
@@ -54,7 +64,69 @@ impl StreamJson {
             command: None,
             models: Value::Null,
             picked: None,
+            commands: HashMap::new(),
+            left: Vec::new(),
         }
+    }
+
+    /// All that is left running, each time that changes. Subagents are told
+    /// one by one, by the call that started them.
+    fn left_running(&mut self, tasks: &Value) -> Vec<Event> {
+        let commands = list(tasks).iter().filter(|t| t["task_type"] != "local_agent");
+        let now: Vec<Running> = commands
+            .map(|t| {
+                let id = text(&t["task_id"]);
+                let known = self.left.iter().find(|r| r.id == id).cloned();
+                known.unwrap_or_else(|| Running {
+                    id,
+                    kind: Kind::Command,
+                    name: text(&t["description"]),
+                    since: t["start_time"].as_i64().unwrap_or_else(now_millis),
+                    at: None,
+                })
+            })
+            .collect();
+        let was = std::mem::replace(&mut self.left, now);
+        let over = was.iter().filter(|r| !self.left.iter().any(|n| n.id == r.id));
+        let mut events: Vec<_> = over.map(|r| Event::Over(r.id.clone())).collect();
+        let new = self.left.iter().filter(|n| !was.iter().any(|r| r.id == n.id));
+        events.extend(new.cloned().map(Event::Began));
+        events
+    }
+
+    /// A task started: a subagent, or a command, whose call says the command
+    /// itself. A command that its turn waits for is not left running.
+    fn task_started(&mut self, message: &Value) -> Option<Event> {
+        let call = text(&message["tool_use_id"]);
+        if message["task_type"] == "local_agent" {
+            return Some(Event::Began(Running {
+                id: call,
+                kind: Kind::Agent,
+                name: text(&message["description"]),
+                since: now_millis(),
+                at: None,
+            }));
+        }
+        let command = self.commands.get(&call)?;
+        let left = self.left.iter_mut().find(|r| message["task_id"] == *r.id)?;
+        left.name.clone_from(command);
+        Some(Event::Began(left.clone()))
+    }
+
+    /// What a tool's result says of the session's own wake: when it is set
+    /// for, or zero once it is taken back.
+    fn wake(message: &Value) -> Option<Event> {
+        let at = message["tool_use_result"]["scheduledFor"].as_i64()?;
+        if at == 0 {
+            return Some(Event::Over(WAKE.into()));
+        }
+        Some(Event::Began(Running {
+            id: WAKE.into(),
+            kind: Kind::Wake,
+            name: String::new(),
+            since: now_millis(),
+            at: Some(at),
+        }))
     }
 
     fn control(&mut self, request: Value) -> Value {
@@ -219,13 +291,27 @@ impl Protocol for StreamJson {
             "command_lifecycle" if message["state"] == "queued" => {
                 events.push(Event::Arrived(text(&message["command_uuid"])));
             }
+            // The wake that was set starts a turn. One of a schedule the
+            // app keeps, and restores with the session, has another source.
+            "command_lifecycle" if message["wakeup_source"] == "loop_wakeup" => {
+                events.push(Event::Over(WAKE.into()));
+            }
             // Our own prompt, said back.
             "user" if message["isReplay"] == true => {}
             "user" | "assistant" => {
                 if message["error"] == "authentication_failed" {
                     events.push(Event::SignedOut);
                 }
-                events.extend(Self::said(message, child));
+                let told = Self::said(message, child);
+                for event in &told {
+                    if let Event::Tool { id, input, .. } = event
+                        && let Some(command) = self.how.request.command(input)
+                    {
+                        self.commands.insert(id.clone(), command.into());
+                    }
+                }
+                events.extend(told);
+                events.extend(Self::wake(message));
             }
             "stream_event" => {
                 let event = &message["event"];
@@ -237,17 +323,17 @@ impl Protocol for StreamJson {
                     events.push(Event::Thinking { child });
                 }
             }
-            "result" => events.extend(self.ended(message)),
-            // A subagent's work, by the call that started it, as its words are.
-            "system"
-                if message["subtype"] == "task_started"
-                    && message["task_type"] == "local_agent" =>
-            {
-                events.push(Event::Child { id: text(&message["tool_use_id"]), works: true });
+            "result" => {
+                self.commands.clear();
+                events.extend(self.ended(message));
             }
-            "system" if message["subtype"] == "task_notification" => {
-                events.push(Event::Child { id: text(&message["tool_use_id"]), works: false });
-            }
+            "system" => match message["subtype"].as_str().unwrap_or_default() {
+                "background_tasks_changed" => events.extend(self.left_running(&message["tasks"])),
+                "task_started" => events.extend(self.task_started(message)),
+                // A subagent's end, by the call that started it, as its words are.
+                "task_notification" => events.push(Event::Over(text(&message["tool_use_id"]))),
+                _ => {}
+            },
             _ => {}
         }
         Heard { events, send }

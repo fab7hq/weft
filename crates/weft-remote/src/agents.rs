@@ -422,7 +422,7 @@ pub fn supported(files: &Harnesses, standing: &Value) -> Value {
             json!({
                 "harness": h.name, "title": h.title,
                 "version": row.and_then(|r| r["version"].as_str()),
-                "verified": h.conversation.as_ref().map(|c| c.verified.clone()),
+                "verified": h.verified,
                 "state": state.code(),
                 "not_ready": state.not_ready(),
                 "eval": h.eval,

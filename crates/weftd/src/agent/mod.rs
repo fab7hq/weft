@@ -21,7 +21,7 @@ use std::sync::mpsc::Sender;
 use serde_json::{Value, json};
 use weft_core::headless::{Headless, Speaks};
 use weft_core::models::Model;
-pub use weft_core::session::{Choice, Named, Question};
+pub use weft_core::session::{Choice, Kind, Named, Question, Running};
 
 pub use account::{sign_in, signed_in};
 pub use left::end_all;
@@ -93,12 +93,12 @@ pub enum Event {
     Refused(String),
     /// The harness is gone, and the last it said of an error.
     Gone(String),
-    /// A subagent began its work, or ended it: it may go on after the turn
-    /// that started it.
-    Child {
-        id: String,
-        works: bool,
-    },
+    /// Something runs in the session that may go on after its turn: a
+    /// subagent, a command left running, a wake that is set. Said again when
+    /// more is known of it.
+    Began(Running),
+    /// What was told by this id runs no more.
+    Over(String),
 }
 
 /// What a session runs on and what it can change to, all in the harness's own

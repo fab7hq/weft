@@ -12,6 +12,7 @@ use serde_json::Value;
 use super::session::{Out, send};
 use super::{Event, Protocol, Session, Start};
 use crate::harness::Harness;
+use crate::trust;
 
 /// How long a harness has to start and take the session up.
 const STARTS: Duration = Duration::from_secs(60);
@@ -40,7 +41,9 @@ impl Past {
 }
 
 /// The past of a session that no process of Weft's holds. None where another
-/// program does.
+/// program does, and where its harness would first ask for trust in the
+/// folder: it starts there as a session does, without the servers that the
+/// person has not answered about.
 pub fn past(
     h: &Harness,
     session: &str,
@@ -48,11 +51,15 @@ pub fn past(
     mark: &str,
     kept: &Path,
 ) -> Option<Vec<Value>> {
+    if trust::asks(h, folder) {
+        return None;
+    }
+    let unanswered = trust::servers(h, folder);
     let start = Start {
         folder: folder.into(),
         resume: Some(session.into()),
         env: Vec::new(),
-        words: Vec::new(),
+        words: h.servers.iter().flat_map(|s| s.without(&unanswered)).collect(),
         only_lists: false,
     };
     let (session, events) = Session::start(h, start, mark, kept).ok()?;
@@ -82,6 +89,7 @@ mod tests {
     const APP: &str = r#"
 says() { echo '{"method":"session/update","params":{"sessionId":"'$1'",'$2'"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"'$3'"}}}}'; }
 past='"_meta":{"isReplay":true},'
+echo "$@" > started
 read -r _; echo '{"id":1,"result":{"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}'
 read -r _
 [ -e held ] && echo '{"id":2,"error":{"code":-32600,"message":"open elsewhere"}}' || echo '{"id":2,"result":{}}'
@@ -111,6 +119,13 @@ read -r _"#;
             said?.iter().map(text).collect()
         };
         let own = Some(vec!["one".to_string(), "two".to_string()]);
+        // SAFETY: nextest runs each test in a process of its own.
+        unsafe { std::env::set_var(h.config_env.as_ref().unwrap(), dir.path()) };
+        assert_eq!(past(&h, "5e551011", dir.path(), "untrusted", &kept), None);
+        assert!(!dir.path().join("started").exists(), "nothing runs in a folder not trusted");
+        let folder = dir.path().canonicalize().unwrap();
+        let yes = format!("[folders.\"{}\"]\ntrusted = true\n", folder.display());
+        std::fs::write(dir.path().join("trusted_folders.toml"), yes).unwrap();
         assert_eq!(texts(past(&h, "5e551011", dir.path(), "closed", &kept)), own);
 
         let start = Start {

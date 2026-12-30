@@ -302,27 +302,7 @@ mod tests {
                 vec![
                     (
                         "bundle.toml",
-                        "86edfeb0c8049460637b2cdfa055690400ab050a06d28482266880d2159823ae",
-                    ),
-                    (
-                        "config/deltas/antigravity.toml",
-                        "f3c0a8090df4b9b5f8df7540bdae704284871a569459c035d50b11219d99bd07",
-                    ),
-                    (
-                        "config/deltas/claude-code.toml",
-                        "38c818964e6914b80ab394cac51dbf75301f6cd46adb58852bfa854317137d95",
-                    ),
-                    (
-                        "config/deltas/codex.toml",
-                        "34c7cc7789a4ec8c3178e45b6476082c4bf88c6cdf9b5ed2ac376d2bacd5da82",
-                    ),
-                    (
-                        "config/deltas/practices/autonomous-trading.toml",
-                        "3f996a1c9bdae4f67b8aa377898b63639b72b39e5263bdb7cdafa397ab52fbbb",
-                    ),
-                    (
-                        "config/deltas/practices/software-development.toml",
-                        "de6ad1ec4c637e4dea58e55ae218438fc8cd7886ba229e6de7c1a5f8890a9878",
+                        "cc1340863864af1cb34504c0f9b9e5795b0edb952e1c1a3a46c855be9eaf0f61",
                     ),
                     (
                         "config/harnesses/antigravity.toml",

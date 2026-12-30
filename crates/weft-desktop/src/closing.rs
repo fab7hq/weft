@@ -2,11 +2,13 @@
 //! being read, the agents that run and the teams that work or start on their
 //! own.
 
+use weft_core::session::Mark;
 use weft_core::sessions::State;
 use weft_core::words;
 
 use crate::daemon::ProjectClient;
 use crate::gpui::palette;
+use crate::session_view::still;
 use crate::team::Standing;
 use crate::tree_view::{in_team, now_millis, shape, teams_of};
 
@@ -32,6 +34,12 @@ pub fn stops(client: &ProjectClient, project: &weft_core::tree::Project) -> Opti
         .filter(|a| !in_team(&client.weaves, a))
         .filter_map(|a| {
             let (mark, said) = client.stands(a.pane?)?;
+            // What it left running stops with it.
+            let still = client.agent(a.pane?).and_then(|s| still(s, client.zone));
+            let said = match still.filter(|_| matches!(mark, Mark::Works | Mark::Idle)) {
+                Some((still, _)) => still,
+                None => said,
+            };
             let (shape, colour) = shape(mark);
             let name = a.title.clone().unwrap_or_else(|| a.harness.clone());
             Some(Stop { shape, colour, name, said })

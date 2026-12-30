@@ -63,6 +63,9 @@ pub struct Harness {
     pub title: String,
     /// The executable, as it is found on `PATH`.
     pub program: String,
+    /// The release of it that Weft was last checked on.
+    #[serde(default)]
+    pub verified: Option<String>,
     /// The words that always follow the program, for a harness reached
     /// through another command: every command Weft runs for
     /// it starts with them, and finding it on `PATH` looks for the program
@@ -237,6 +240,7 @@ impl Harness {
             name: Some(id).filter(|id| !id.is_empty())?.to_string(),
             title: text(&p["title"])?,
             program: text(&p["program"])?,
+            verified: text(&p["verified"]),
             args: argv(&p["args"]).unwrap_or_default(),
             config_env: text(&p["config"]["env"]),
             config_default: text(&p["config"]["default"])?,

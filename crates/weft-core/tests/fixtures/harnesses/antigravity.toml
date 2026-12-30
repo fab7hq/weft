@@ -5,6 +5,7 @@
 # Never edit the copy.
 title = "Antigravity"
 program = "agy"
+verified = "1.5.30"   # the release Weft was last checked on
 # How a recorded conversation is opened again; the id is appended.
 resume = ["--conversation"]
 

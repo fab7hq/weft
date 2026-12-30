@@ -73,6 +73,7 @@ mod tests {
             name: "nowhere".into(),
             title: "Nowhere".into(),
             program: "definitely-not-a-real-binary-weft".into(),
+            verified: None,
             args: Vec::new(),
             config_env: Some("NOWHERE_HOME".into()),
             config_default: ".nowhere".into(),

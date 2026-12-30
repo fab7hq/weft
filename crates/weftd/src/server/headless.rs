@@ -39,9 +39,8 @@ pub(super) struct Agent {
     begun: bool,
     /// Whether a turn runs; none when nothing tells.
     turn: Option<bool>,
-    /// Its subagents at work, by the harness's ids: they may go on after the
-    /// turn that started them.
-    children: std::collections::BTreeSet<String>,
+    /// What runs in its process beside its turn, oldest first.
+    running: Vec<agent::Running>,
     /// The harness has worked in this folder, whatever its record says.
     works: bool,
     asks: Vec<(u64, Ask)>,
@@ -185,7 +184,7 @@ impl Agent {
             begun: session.is_some(),
             session,
             turn: Some(false),
-            children: Default::default(),
+            running: Vec::new(),
             works: false,
             asks: Vec::new(),
             asked: now_millis() as u64,
@@ -348,7 +347,7 @@ impl Agent {
             session: self.session.clone(),
             runs,
             turn: self.turn,
-            children: self.children.len(),
+            running: self.running.clone(),
             asks: self.asks.iter().map(|(id, ask)| self.asked(*id, ask)).collect(),
             model: self.models.model.clone(),
             models: self.models.models.clone(),
@@ -504,7 +503,7 @@ impl Agent {
                 self.stopped = (self.turn == Some(true)).then(now_millis);
                 self.turn = Some(false);
                 self.asks.clear();
-                self.children.clear();
+                self.running.clear();
                 self.stops_taking();
                 self.error = Some(why);
             }
@@ -532,8 +531,11 @@ impl Agent {
             Event::ToolEnded { id, ok, child } => {
                 return Some(json!({"tool_ended": id, "ok": ok, "child": child}));
             }
-            Event::Child { id, works: true } => _ = self.children.insert(id),
-            Event::Child { id, works: false } => _ = self.children.remove(&id),
+            Event::Began(new) => match self.running.iter_mut().find(|r| r.id == new.id) {
+                Some(known) => *known = agent::Running { since: known.since, ..new },
+                None => self.running.push(new),
+            },
+            Event::Over(id) => self.running.retain(|r| r.id != id),
         }
         None
     }
@@ -859,7 +861,7 @@ impl Session {
         let Some(a) = self.agent(at, pane) else { return };
         a.run += 1;
         (a.turn, a.turbo) = (Some(false), turbo);
-        a.children.clear();
+        a.running.clear();
         a.hooks = 0;
         a.servers.clear();
         a.runs = if !a.works && crate::trust::asks(&h, &a.folder) {
@@ -920,7 +922,7 @@ impl Session {
         let process = std::mem::replace(&mut a.runs, Runs::Handing(next));
         a.run += 1;
         a.asks.clear();
-        a.children.clear();
+        a.running.clear();
         a.stops_taking();
         let run = a.run;
         std::thread::spawn(move || {
@@ -1231,6 +1233,10 @@ impl Session {
             }
             SessionVerb::Terminal { rows, cols, light } => match &a.runs {
                 Runs::Headless { .. } if !a.rests() => return turn_runs(),
+                // It would end with the process.
+                Runs::Headless { .. } if !a.running.is_empty() => {
+                    return no("still_runs", "something runs in it still: it has to end first");
+                }
                 Runs::Headless { .. } => {
                     self.hand_over(at, pane, Next::Terminal((rows, cols), light))
                 }
@@ -1461,6 +1467,11 @@ while read -r line; do
         yes "a line of output" | head -c 40000 > "proj/out/$i.log"; done ;; esac; sleep 0.1
       echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}}}'
       echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+    *leave*)
+      echo '{"method":"_x.ai/task_backgrounded","params":{"sessionId":"s1","update":{"task_id":"t1","command":"cargo test"}}}'
+      echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
+      (while [ ! -e left-done ]; do kill -0 $PPID 2> /dev/null || exit; sleep 0.05; done
+       echo '{"method":"_x.ai/task_completed","params":{"sessionId":"s1","update":{"task_snapshot":{"task_id":"t1"}}}}') & ;;
     *delegate*)
       echo '{"method":"_x.ai/session_notification","params":{"sessionId":"s1","update":{"sessionUpdate":"subagent_spawned","subagent_id":"c1"}}}'
       echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
@@ -1972,14 +1983,35 @@ done
         b.until("headless", Some(false));
         b.say("delegate");
         b.until("headless", Some(true));
-        while b.state["turn"] != json!(false) || b.state["children"] != json!(1) {
+        while b.state["turn"] != json!(false) || b.state["running"][0]["kind"] != "agent" {
             b.next();
         }
         std::fs::write(b.dir.path().join("child-done"), "").unwrap();
-        while b.state["children"] != json!(0) {
+        while b.state["running"] != json!([]) {
             b.next();
         }
         assert_eq!(b.state["turn"], json!(false));
+    }
+
+    /// Opening it ends the process that holds the session, and all that the
+    /// process started.
+    #[test]
+    fn a_command_left_running_is_not_ended_by_the_apps_terminal() {
+        let mut b = Bench::new(true);
+        b.start(None);
+        b.until("headless", Some(false));
+        b.say("leave");
+        while b.state["turn"] != json!(false) || b.state["running"][0]["name"] != "cargo test" {
+            b.next();
+        }
+        let open = SessionVerb::Terminal { rows: 24, cols: 80, light: false };
+        assert_eq!(b.verb(open.clone()), Err("still_runs".into()));
+        assert_eq!(b.state["runs"], "headless");
+        std::fs::write(b.dir.path().join("left-done"), "").unwrap();
+        while b.state["running"] != json!([]) {
+            b.next();
+        }
+        assert!(b.verb(open).is_ok());
     }
 
     #[test]

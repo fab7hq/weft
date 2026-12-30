@@ -1841,11 +1841,13 @@ impl Render for SignName {
         gpui_div()
             .px(px(8.0))
             .py(px(4.0))
+            .max_w(px(280.0))
             .rounded(px(4.0))
             .bg(parse_color(palette::SURFACE))
             .border_1()
             .border_color(parse_color(palette::LINE))
             .text_color(parse_color(palette::TEXT))
+            .font_family(crate::fonts::SANS)
             .text_size(px(12.0))
             .child(self.0.clone())
     }
@@ -1865,6 +1867,7 @@ impl Render for DragChip {
             .border_1()
             .border_color(parse_color(palette::BLUE_BORDER))
             .text_color(parse_color(palette::BLUE_BORDER))
+            .font_family(crate::fonts::SANS)
             .text_size(px(13.0));
         if let Some((glyph, colour)) = self.0.shape {
             chip = chip.child(

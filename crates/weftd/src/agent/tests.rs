@@ -118,6 +118,7 @@ fn play(harness: &str, op: &str, answers: Vec<Answer>) -> Vec<Event> {
 /// The events as a person would tell them, words joined.
 fn told(events: &[Event]) -> Vec<String> {
     let mut told: Vec<String> = Vec::new();
+    let mut running: Vec<&Running> = Vec::new();
     let mut talking = false;
     for e in events {
         let by = |c: &Option<String>| if c.is_some() { "child " } else { "" };
@@ -146,8 +147,23 @@ fn told(events: &[Event]) -> Vec<String> {
             Event::SignedOut => "signed out".into(),
             Event::HooksToReview(n) => format!("{n} hooks to review"),
             Event::Gone(_) => "gone".into(),
-            Event::Child { works: true, .. } => "child works".into(),
-            Event::Child { works: false, .. } => "child rests".into(),
+            Event::Began(r) => {
+                running.retain(|was| was.id != r.id);
+                running.push(r);
+                match r.kind {
+                    Kind::Agent => "child works".into(),
+                    Kind::Command => format!("left {}", r.name),
+                    Kind::Wake => format!("wakes at {}", r.at.unwrap()),
+                }
+            }
+            Event::Over(id) => {
+                let Some(at) = running.iter().position(|r| r.id == *id) else { continue };
+                match running.remove(at).kind {
+                    Kind::Agent => "child rests".into(),
+                    Kind::Command => "left no more".into(),
+                    Kind::Wake => "wakes no more".into(),
+                }
+            }
         };
         talking = matches!(e, Event::Words { .. });
         told.push(line);
@@ -330,6 +346,71 @@ fn a_subagents_end_told_after_its_leads_turn_starts_no_turn() {
     let at = |line: &str| told.iter().position(|t| t == line).unwrap();
     assert!(at("ended Done") < at("child rests"), "{told:#?}");
     assert_eq!(count(&told[at("ended Done")..], "runs"), 0, "{told:#?}");
+}
+
+/// As `heard`, with what the harness answered the recorder's own question
+/// given to the adapter's, which asks it at the same place.
+fn heard_asking(harness: &str, op: &str) -> Vec<Event> {
+    let mut p = speaking(harness, PathBuf::new());
+    let (mut events, mut asked) = (Vec::new(), None);
+    for line in recording(harness, op).iter().filter(|l| l["way"] == "in") {
+        let mut v = line["v"].clone();
+        if v["result"]["data"].is_array() {
+            v["id"] = asked.take().expect("it asked what was left");
+        }
+        let heard = p.hear(&v);
+        let left = heard.send.iter().find(|s| s["method"] == "thread/backgroundTerminals/list");
+        asked = left.map(|s| s["id"].clone()).or(asked);
+        events.extend(heard.events);
+    }
+    events
+}
+
+/// A command of 25 s, left running as the turn that started it ends.
+#[test]
+fn a_command_left_running_is_told_before_its_turn_ends_and_until_it_is_done() {
+    for harness in ["claude-code", "codex", "grok"] {
+        let told = told(&heard_asking(harness, "left"));
+        let left: Vec<usize> = (0..told.len())
+            .filter(|&i| told[i].starts_with("left sleep 25; date > /tmp"))
+            .collect();
+        let at = |line: &str| told.iter().position(|t| t == line);
+        let done = told.iter().rposition(|t| t == "left no more");
+        assert!(!left.is_empty() && *left.last().unwrap() < done.unwrap(), "{harness}: {told:#?}");
+        let first = told.iter().position(|t| t.starts_with("left ")).unwrap();
+        assert!(first < at("ended Done").unwrap(), "{harness}: {told:#?}");
+        assert!(at("ended Done") < done, "{harness}: {told:#?}");
+    }
+    // Antigravity answers the prompt only once its command is done, so its
+    // turn holds the command.
+    let lines = recording("antigravity", "left");
+    let done = lines.iter().rposition(|l| l["v"]["params"]["update"]["status"] == "completed");
+    let answered = lines.iter().rposition(|l| l["v"]["result"]["stopReason"].is_string());
+    assert!(done.is_some() && done < answered);
+}
+
+/// Grok Build says that its commands ended and began again each time the
+/// session is loaded, as reading its past does: the command itself goes on.
+#[test]
+fn a_command_goes_on_as_its_sessions_past_is_read() {
+    let told = told(&heard("grok", "left"));
+    let of: Vec<&str> = told
+        .iter()
+        .filter(|t| t.starts_with("left"))
+        .map(|t| if t == "left no more" { "over" } else { "left" })
+        .collect();
+    assert_eq!(of, ["left", "over", "left", "over"], "{told:#?}");
+}
+
+#[test]
+fn a_wake_is_told_with_its_time_until_it_comes_or_is_taken_back() {
+    let told_of = |op: &str| told(&heard("claude-code", op));
+    let at = |told: &[String], line: &str| told.iter().position(|t| t == line).expect("told");
+    let woke = told_of("wake");
+    assert!(at(&woke, "wakes at 1798542720000") < at(&woke, "ended Done"), "{woke:#?}");
+    assert!(at(&woke, "ended Done") < at(&woke, "wakes no more"), "{woke:#?}");
+    let back = told_of("unset");
+    assert!(at(&back, "wakes at 1798610700000") < at(&back, "wakes no more"), "{back:#?}");
 }
 
 #[test]

@@ -116,6 +116,29 @@ fn an_agent_at_rest_has_its_conversation_its_eval_line_and_its_field() {
     assert_eq!(app.message_field().text(), "");
 }
 
+/// The terminal would end it: the button, the box that ends the agent and the
+/// one that closes the project each say what it is.
+#[test]
+fn what_an_agent_left_running_keeps_its_terminal_closed_and_is_named() {
+    let test = json!({"id": "t1", "kind": "command", "name": "cargo test", "since": 1});
+    let (_tmp, mut app, mut wire) = talking(with(json!({"running": [test]})));
+    let button = app.render().find_layer("terminal button").unwrap().clone();
+    assert!(button.action.is_none());
+    let said = button.aria_label.as_deref();
+    assert_eq!(said, Some("cargo test still runs. The terminal would end it."));
+
+    let end = PaneAct::AskEnd { project: weft(), pane: 7 };
+    app.dispatch(end);
+    let bar = text(&app.render(), "End agent bar");
+    assert!(bar.contains("cargo test still runs: that stops too."), "{bar}");
+    app.dispatch(BarAct::Cancel);
+
+    told(&mut app, &mut wire, at_rest());
+    let button = app.render().find_layer("terminal button").unwrap().clone();
+    assert!(button.action.is_some());
+    assert_eq!(button.aria_label.as_deref(), Some("Terminal"));
+}
+
 #[test]
 fn while_it_works_the_button_stops_the_turn_and_sends_once_words_are_typed() {
     let (_tmp, mut app, mut wire) = talking(with(json!({"turn": true, "eval": {"is": "works"}})));

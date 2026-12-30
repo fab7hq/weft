@@ -478,7 +478,10 @@ fn render_view_controls(
         .child(icon(Icon::Layout, palette::TEXT))
         .child(span("▾").font_size(10).color(palette::MUTED));
     if let Some((client, s)) = tab.and_then(|t| agent_of(props, t)) {
-        return vec![terminal_button(&client.root, s, client.is_connected()), layout_btn];
+        return vec![
+            terminal_button(&client.root, s, client.is_connected(), client.zone),
+            layout_btn,
+        ];
     }
     vec![layout_btn]
 }
