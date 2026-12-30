@@ -110,8 +110,11 @@ impl Session {
     }
 
     /// Hand a prompt over, also during a turn. `id` is a UUID of Weft's own.
-    pub fn prompt(&self, id: &str, text: &str) {
-        let messages = self.protocol.lock().expect("protocol").prompt(id, text);
+    /// `works`: not one to plan, so a session that plans is taken out first.
+    pub fn prompt(&self, id: &str, text: &str, works: bool) {
+        let mut protocol = self.protocol.lock().expect("protocol");
+        let mut messages = if works { protocol.leave_plan() } else { Vec::new() };
+        messages.extend(protocol.prompt(id, text));
         self.send(messages);
     }
 
@@ -319,7 +322,7 @@ echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUp
 echo '{"id":3,"result":{"stopReason":"end_turn"}}'
 echo 'out of luck' >&2"#;
         let (session, events, _dir) = started(turn, "talks");
-        session.prompt("p1", "hello");
+        session.prompt("p1", "hello", false);
         assert_eq!(next(&events), Event::Words { text: "hi".into(), child: None });
         assert_eq!(next(&events), Event::Arrived("p1".into()), "by its answer");
         assert_eq!(next(&events), Event::Ended(End::Done));
@@ -335,7 +338,7 @@ wait"#;
 
     /// Start [`COMMANDS`], and stay until weftd has looked.
     fn its_commands(session: &Session, events: &Receiver<Event>) -> Vec<u32> {
-        session.prompt("p1", "run them");
+        session.prompt("p1", "run them", false);
         let Event::Words { text: said, .. } = next(events) else { panic!("no pids") };
         std::thread::sleep(LOOK * 2);
         said.split(' ').map(|p| p.parse().unwrap()).collect()
@@ -378,8 +381,8 @@ wait"#;
     fn a_harness_that_does_not_read_keeps_nobody_waiting() {
         let (session, _events, _dir) = started("sleep 600", "deaf");
         let from = Instant::now();
-        session.prompt("p1", &"x".repeat(1 << 20));
-        session.prompt("p2", "and this");
+        session.prompt("p1", &"x".repeat(1 << 20), false);
+        session.prompt("p2", "and this", false);
         assert!(from.elapsed() < Duration::from_secs(1));
     }
 }

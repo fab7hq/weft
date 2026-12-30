@@ -187,6 +187,7 @@ fn sample_harnesses() -> Harnesses {
         }),
         conversation: None,
         eval: None,
+        steps: Default::default(),
     };
     // Codex says what a judge there takes, as its harness file does.
     let codex = Harness {
@@ -371,6 +372,7 @@ fn item(id: &str, kind: Kind, at: Option<i64>, text: Option<&str>) -> Item {
         call: None,
         failed: None,
         refs: Vec::new(),
+        sent: None,
         mentions: Vec::new(),
     }
 }
@@ -2188,6 +2190,8 @@ fn the_header_says_while_weft_is_connecting_or_reconnecting() {
     let (_tmp, mut app) = sample_app(false);
     let tag = |app: &WeftDesktopApp| app.render().find_layer("link tag").map(|t| t.all_text());
     assert_eq!(tag(&app), Some(words::word("web.link.connecting").to_string()));
+    app.not_opened(&weft(), "its folder is gone");
+    assert_eq!(tag(&app), None, "the bell says why it did not open");
     let wire = Wire::on(&mut app.store.clients[0]);
     assert_eq!(tag(&app), None, "connected: nothing to say");
     wire.hang_up();
@@ -2339,6 +2343,32 @@ fn remote_sheet(app: &mut WeftDesktopApp, view: Option<Value>) -> Element {
     app.store.clients[0].remote = view;
     app.dispatch(WindowAct::OpenRemote);
     app.render().find_layer("sheet Remote").expect("the Remote sheet").clone()
+}
+
+/// While the tunnel's provider is late to publish its address, Remote says so
+/// on its sheet, in ☰ and in the bell, whose row opens the sheet; not after.
+#[test]
+fn a_late_address_is_said_in_remote_and_in_the_bell() {
+    let (_tmp, mut app, _wire) = wired_app();
+    let mut view = json!({"state": "on", "login": "octo", "tunnel": "late", "late_since": 1_000,
+                          "address": "https://a.example", "tunnel_title": "Cloudflare Tunnel",
+                          "devices": []});
+    app.store.clients[0].remote = Some(view.clone());
+    let told = app.notices().pop().expect("a notice");
+    assert_eq!((told.place.as_str(), &told.about), ("Cloudflare Tunnel", &Notified::Remote));
+    app.dispatch(WindowAct::ToggleNotices);
+    let row = app.render().find_layer("notice Cloudflare Tunnel").unwrap().clone();
+    let why = "Cloudflare Tunnel has not published this machine's address yet";
+    assert!(row.all_text().contains(words::word("notice.remote_late")), "{}", row.all_text());
+    app.dispatch(row.action.unwrap());
+    let sheet = app.render().find_layer("sheet Remote").expect("the row opens it").all_text();
+    assert!(sheet.contains(why) && sheet.contains(words::word("desktop.remote.starting")));
+    assert!(!sheet.contains("https://a.example"), "nothing is there: {sheet}");
+
+    view["tunnel"] = json!("up");
+    view.as_object_mut().unwrap().remove("late_since");
+    app.store.clients[0].remote = Some(view);
+    assert!(app.notices().iter().all(|n| n.about != Notified::Remote));
 }
 
 /// Until a tunnel gives its address, the sheet says what its program said,
@@ -2664,7 +2694,7 @@ fn the_bell_names_a_team_agent_whose_app_asks_its_person() {
     let notices = app.notices();
     let team = notices.iter().find(|n| n.place.contains("analyst"));
     let said = team.map(|n| (n.place.as_str(), n.title.clone()));
-    let asks = crate::team::capital(words::word("session.hooks"));
+    let asks = words::word("notice.asks_setup").to_string();
     assert_eq!(said, Some(("game research · analyst", asks)));
 }
 
@@ -2673,7 +2703,7 @@ fn the_bell_lists_each_waiting_agent_until_it_waits_no_more() {
     let (_tmp, mut app, mut wire) = wired_app();
     let (a, b) = two_waiting(&mut app, &mut wire);
     assert_eq!(listed(&app), ["weft · claude", "weft · codex"], "newest first");
-    assert_eq!(app.notices()[0].title, crate::team::capital(words::word("session.hooks")));
+    assert_eq!(app.notices()[0].title, words::word("notice.asks_setup"));
     let count = |app: &WeftDesktopApp| app.render().find_layer("bell count").map(Element::all_text);
     assert_eq!(count(&app).as_deref(), Some("2"));
 
@@ -2707,8 +2737,8 @@ fn the_bell_says_what_an_agent_asks() {
         serde_json::json!({"questions": [{"text": "Which store?", "options": [], "many": false}]});
     let command = serde_json::json!({"tool": "Bash", "input": {}, "command": "cargo publish\n--dry-run", "for_session": false});
     for (what, title) in [
-        (serde_json::from_value::<What>(command).unwrap(), "Asks to run cargo publish"),
-        (serde_json::from_value::<What>(questions).unwrap(), "Asks: Which store?"),
+        (serde_json::from_value::<What>(command).unwrap(), "Run cargo publish?"),
+        (serde_json::from_value::<What>(questions).unwrap(), "Which store?"),
     ] {
         s.asks = vec![Ask { id: 1, child: None, what }];
         app.store.clients[0].panes.iter_mut().find(|p| p.id == a).unwrap().session =
@@ -2717,7 +2747,86 @@ fn the_bell_says_what_an_agent_asks() {
     }
     s.signed_out = true;
     app.store.clients[0].panes.iter_mut().find(|p| p.id == a).unwrap().session = Some(s);
-    assert_eq!(app.notices()[0].title, "Asks to sign in", "what stops it first");
+    assert_eq!(app.notices()[0].title, "Sign in to Claude Code again?", "what stops it first");
+}
+
+/// What asks stays; what happened goes when it is opened, when Clear is
+/// pressed, or when another device put it away. The list goes by type.
+#[test]
+fn the_bell_tells_what_happened_until_it_is_put_away() {
+    use weft_core::notice::{Kind, State as Is};
+    let (_tmp, mut app, mut wire) = wired_app();
+    let (_, _) = two_waiting(&mut app, &mut wire);
+    let ended = |id: &str, unit: &str, minute: u32| {
+        let time = |m: u32| format!("2026-12-29T10:{m:02}:00Z");
+        [
+            json!({"type": "eval.opened", "id": id, "time": time(minute),
+                   "data": {"basis": {"unit": unit, "revision": "r"}}}),
+            json!({"type": "eval.completed", "id": id, "time": time(minute + 1),
+                   "data": {"report": {"faults": 2}}}),
+        ]
+    };
+    let events = [ended("evl_1", "session:s-1", 1), ended("evl_2", "session:gone", 3)].concat();
+    app.store.clients[0].work.record = weft_core::work::record(&events);
+    app.store.clients[0].remote =
+        Some(json!({"state": "on", "asking": {"device": "d", "name": "iPhone", "at": 5}}));
+    app.not_opened(Path::new("/w/docs"), "no session");
+    let listed = |app: &WeftDesktopApp| -> Vec<(Kind, Is)> {
+        app.notices().into_iter().map(|n| (n.kind, n.state)).collect()
+    };
+    let asks = [(Kind::Agent, Is::Asks), (Kind::Agent, Is::Asks), (Kind::Remote, Is::Asks)];
+    assert_eq!(
+        listed(&app),
+        [
+            asks[0],
+            asks[1],
+            (Kind::Eval, Is::Done),
+            (Kind::Eval, Is::Done),
+            asks[2],
+            (Kind::Project, Is::Failed)
+        ]
+    );
+    let docs = app.notices().pop().unwrap();
+    assert_eq!(docs.title, "Did not open: its folder is gone");
+
+    // Put away on a phone.
+    let away =
+        weft_core::notice::Away { ids: [("eval evl_2".into(), 0)].into(), ..Default::default() };
+    wire.event(Event::Notices { away });
+    pumped(&mut app, |a| a.notices().len() == 5);
+    let eval = app.notices().into_iter().find(|n| n.kind == Kind::Eval).unwrap();
+    assert_eq!(eval.about, Notified::Eval { project: weft(), eval: "evl_1".into() });
+
+    app.dispatch(WindowAct::ToggleNotices);
+    app.dispatch(app.render().find_layer("btn Clear").unwrap().action.clone().unwrap());
+    assert_eq!(listed(&app), asks);
+    assert!(app.render().find_layer("btn Clear").is_none());
+    let put = wire.calls().into_iter().find_map(|(_, c)| match c {
+        Call::PutAway { notices } => Some(notices.len()),
+        _ => None,
+    });
+    assert_eq!(put, Some(2));
+}
+
+/// An update is told from when it was first seen, by its version.
+#[test]
+fn the_bell_tells_of_an_update_until_updates_is_opened() {
+    let (_tmp, mut app, _wire) = wired_app();
+    app.store.clients[0].setup = Some(SetupView {
+        configuration: "0.9.1 → 0.9.2".into(),
+        configuration_behind: true,
+        ..Default::default()
+    });
+    let told = |app: &WeftDesktopApp| {
+        app.notices().into_iter().find(|n| n.kind == weft_core::notice::Kind::Update)
+    };
+    assert_eq!(told(&app), None, "until the machine says when it saw it");
+    app.store.clients[0].away.seen = [("update RingFrame 0.9.2".into(), 7)].into();
+    let one = told(&app).expect("a notice");
+    assert_eq!((one.place.as_str(), one.title.as_str()), ("RingFrame", "0.9.2, you have 0.9.1"));
+    app.dispatch(WindowAct::OpenNotice(one.about));
+    assert!(matches!(app.places.page(), Some(ActiveSheet::Updates)));
+    assert_eq!(told(&app), None);
 }
 
 #[test]
@@ -2732,7 +2841,7 @@ fn an_agent_waiting_in_another_program_is_not_in_the_bell() {
     assert!(el.find_layer("bell count").is_none());
     app.dispatch(WindowAct::ToggleNotices);
     let list = app.render().find_layer("notifications").unwrap().all_text();
-    assert!(list.contains(words::word("why.nothing_needs_you")), "{list}");
+    assert!(list.contains(words::word("notice.none")), "{list}");
 }
 
 #[test]

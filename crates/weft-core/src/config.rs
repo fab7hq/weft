@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 
 use crate::eval_stages::DEBATE_ROLES;
 use crate::routing::{ACTS, Routing};
+use crate::steps::{Changed, Rule, Step};
 
 /// What `weft --serve` writes when there is no file, and never again.
 pub const STARTING: &str = r#"# Weft: where each RingFrame act goes, how an Eval is split, and RingFrame
@@ -50,6 +51,11 @@ pub const STARTING: &str = r#"# Weft: where each RingFrame act goes, how an Eval
 # harness = "<harness>"        # where every role runs, unless it names its own
 # read     = { harness = "<harness>", model = "<model>", effort = "medium" }
 # question = { model = "<model>", effort = "medium" }
+
+# [steps.plan]                 # a step of the message field's ring: brainstorm,
+#                              # plan, implement or review. Set in Settings
+# rules = [{ text = "Keep it short.", on = true }]     # replaces fab7's own list whole
+# commands = { "<harness>" = "/plan" }                 # what goes before your message
 
 [ringframe]                    # RingFrame overrides, in RingFrame's keys
 # [ringframe.deltas."practices/software-development"]
@@ -119,6 +125,8 @@ pub struct Config {
     start_at_login: bool,
     /// `[sessions] keep_days`, when set.
     keep_days: Option<u64>,
+    /// `[steps.<step>]`.
+    steps: BTreeMap<Step, Changed>,
 }
 
 /// How many days an ended session is kept listed when nothing says.
@@ -270,6 +278,11 @@ impl Config {
     /// Where the person said this harness's program is, when they did.
     pub fn program(&self, harness: &str) -> Option<&str> {
         self.harnesses.get(harness).and_then(|c| c.program.as_deref())
+    }
+
+    /// What the person changed of a step, when they did.
+    pub fn step(&self, step: Step) -> Option<&Changed> {
+        self.steps.get(&step)
     }
 
     pub fn remote(&self) -> &Remote {
@@ -518,6 +531,15 @@ impl Config {
                         }
                     }
                 }
+                ("steps", Value::Object(steps)) => {
+                    for (id, body) in steps {
+                        let path = format!("{here}.{id}");
+                        match (Step::of(id), body) {
+                            (Some(step), Value::Object(body)) => self.step_set(step, body, &path),
+                            _ => self.ignored.push(path),
+                        }
+                    }
+                }
                 ("sessions", Value::Object(t)) => {
                     for (k, v) in t {
                         match (k.as_str(), v.as_u64()) {
@@ -556,6 +578,32 @@ impl Config {
                 _ => self.ignored.push(here),
             }
         }
+    }
+
+    /// A step's rules, and its command for each harness. One of a harness
+    /// there is no file for is kept for when there is.
+    fn step_set(&mut self, step: Step, body: &Map<String, Value>, at: &str) {
+        let mut changed = Changed::default();
+        for (key, value) in body {
+            match (key.as_str(), value) {
+                ("rules", rules) => match serde_json::from_value::<Vec<Rule>>(rules.clone()) {
+                    Ok(rules) if one_line(&rules) => changed.rules = Some(rules),
+                    _ => self.ignored.push(format!("{at}.rules")),
+                },
+                ("commands", Value::Object(all)) => {
+                    for (harness, command) in all {
+                        match command.as_str().filter(|c| !c.contains('\n')) {
+                            Some(c) => {
+                                _ = changed.commands.insert(harness.clone(), c.trim().into())
+                            }
+                            None => self.ignored.push(format!("{at}.commands.{harness}")),
+                        }
+                    }
+                }
+                _ => self.ignored.push(format!("{at}.{key}")),
+            }
+        }
+        self.steps.insert(step, changed);
     }
 
     /// A stage's `harness` and each of its roles' `harness`, `model` and
@@ -630,6 +678,11 @@ impl Config {
         let layer = serde_json::json!([{"layer": "weft", "ringframe": self.ringframe}]);
         (!self.ringframe.is_empty()).then(|| layer.to_string().replace('\'', "\\u0027"))
     }
+}
+
+/// A rule is one line, with something in it.
+fn one_line(rules: &[Rule]) -> bool {
+    rules.iter().all(|r| !r.text.trim().is_empty() && !r.text.contains('\n'))
 }
 
 #[cfg(test)]
@@ -1013,6 +1066,37 @@ mod tests {
                 "read": {"harness": "codex", "effort": "low"},
                 "question": {"effort": "high"}}}))
         );
+    }
+
+    /// A step's rules are kept whole once one changed, a command by app, and
+    /// taking the step out is as it was shipped.
+    #[test]
+    fn a_steps_rules_and_commands_are_set_and_reset() {
+        let all = crate::harness::Harnesses::default();
+        let set = |text: &str, path: &[&str], value: Option<Value>| {
+            let out = edit(text, path, value.as_ref())?;
+            let ignored = read(&out, &all).ignored;
+            if ignored.is_empty() { Ok(out) } else { Err(ignored.join(", ")) }
+        };
+        let rules =
+            json!([{"text": "Say \"done\" last.", "on": true}, {"text": "No.", "on": false}]);
+        let text = set("turbo = true\n", &["steps", "plan", "rules"], Some(rules.clone())).unwrap();
+        let path = ["steps", "plan", "commands", "grok"];
+        let text = set(&text, &path, Some(json!("/deep "))).unwrap();
+        let plan = read(&text, &all).step(Step::Plan).cloned().unwrap();
+        assert_eq!(serde_json::to_value(plan.rules).unwrap(), rules);
+        assert_eq!(plan.commands["grok"], "/deep");
+        for (path, bad) in [
+            (vec!["steps", "plan", "rules"], json!([{"text": "One\ntwo", "on": true}])),
+            (vec!["steps", "plan", "rules"], json!([{"text": " ", "on": true}])),
+            (vec!["steps", "plan", "commands", "grok"], json!("/a\nb")),
+            (vec!["steps", "ship", "rules"], json!([])),
+        ] {
+            assert!(set(&text, &path, Some(bad.clone())).is_err(), "{path:?} {bad}");
+        }
+        let text = set(&text, &["steps", "plan"], None).unwrap();
+        assert_eq!(read(&text, &all).step(Step::Plan), None, "{text}");
+        assert!(text.contains("turbo = true"));
     }
 
     #[test]

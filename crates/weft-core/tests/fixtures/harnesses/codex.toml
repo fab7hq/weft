@@ -26,8 +26,13 @@ speaks = "app-server"
 command = ["app-server"]
 request = { command = "command", folder = "cwd", about = ["reason", "kind", "commandActions", "proposedExecpolicyAmendment", "availableDecisions"] }   # in a request, the command it asks for, where, and what is only said of it
 terminal = ["--no-daemon"]   # its own terminal, without that server: one writer per session
-review = "/review"   # what a person types for its own review
 tools = { commandExecution = "Shell", fileChange = "Edit" }   # what a person calls the items it names otherwise
+
+[steps]   # what goes before the person's message for each step of the ring; a step not named here sends its rules alone
+commands = { plan = "/plan", implement = "/goal", review = "/review" }
+adds = { review = "Review the changes that are not committed, unless I name something else." }   # a rule its command needs: words after /review replace what it would look at
+only = ["/plan", "/goal", "/review"]   # the commands it takes with no terminal: any other is words to it
+most = { "/goal" = 4000 }   # the characters a command takes, rules included
 
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = "config.toml"
@@ -169,7 +174,11 @@ verified = "codex-cli 0.167.0"
 path = "transcript_path"
 find = "sessions/*/*/*/rollout-*-{session}.jsonl"
 time = "timestamp"
-person = { when = { type = "event_msg", "payload.type" = "item_completed", "payload.item.type" = "UserMessage" }, text = "payload.item.content" }
+person = [
+  { when = { type = "event_msg", "payload.type" = "item_completed", "payload.item.type" = "UserMessage" }, text = "payload.item.content" },
+  # A goal is in no message: its first line, with nothing used yet, is when it was set (codex 0.177.4).
+  { when = { type = "event_msg", "payload.type" = "thread_goal_updated", "payload.goal.status" = "active", "payload.goal.tokensUsed" = 0 }, text = "payload.goal.objective" },
+]
 agent = { when = { type = "event_msg", "payload.type" = "item_completed", "payload.item.type" = "AgentMessage" }, text = "payload.item.content" }
 commands = ["Ran"]
 steps = [

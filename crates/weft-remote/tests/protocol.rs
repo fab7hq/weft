@@ -489,3 +489,28 @@ fn a_seals_facts_come_at_once_and_a_failed_receipt_check_says_why() {
     );
     assert_eq!(d.answer(4)["code"], "no_seal");
 }
+
+/// A notification one device puts away goes on every other, on the machine's
+/// own window too, and stays away for whoever connects next.
+#[test]
+fn a_notification_put_away_on_a_device_is_away_everywhere() {
+    let mut h = Harness::start("put-away");
+    let (mut phone, welcome) = h.allowed("d_1");
+    assert!(welcome["notices"]["before"].as_i64().unwrap() > 0, "what came before is no news");
+    let (mut other, _) = h.allowed("d_2");
+    let at = welcome["notices"]["before"].as_i64().unwrap() + 1;
+    phone.send(json!({"type": "act", "act": "put_away", "notices": [["eval evl_1", at]]}));
+    for d in [&mut phone, &mut other] {
+        assert_eq!(d.next_of("notices")["away"]["ids"], json!({"eval evl_1": at}));
+    }
+    let window = h.app.ask(weft_proto::Call::Hello {
+        client: "weft-desktop/test".into(),
+        protocol: weft_proto::PROTOCOL,
+    });
+    assert_eq!(window["notices"]["ids"], json!({"eval evl_1": at}));
+    let (_, welcome) = h.allowed("d_3");
+    assert_eq!(welcome["notices"]["ids"], json!({"eval evl_1": at}));
+
+    phone.send(json!({"type": "act", "act": "put_away", "notices": "all", "req": 5}));
+    assert_eq!(phone.answer(5)["code"], "bad_request");
+}

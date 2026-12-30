@@ -53,6 +53,7 @@ impl Release {
         for (dir, file, text) in [
             ("weft/harnesses", "zed-agent.toml", "title = \"Zed Agent\"\n"),
             ("weft/tools", "cloudflared.toml", "program = \"cloudflared\"\n"),
+            ("weft/steps", "steps.toml", ""),
             ("ringframe/config/harnesses", "zed-agent.toml", ""),
         ] {
             std::fs::create_dir_all(fab7.join(dir)).unwrap();

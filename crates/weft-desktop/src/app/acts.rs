@@ -104,7 +104,9 @@ impl WeftDesktopApp {
                 | Action::Pane(
                     PaneAct::ToggleLayoutMenu(_)
                         | PaneAct::Session {
-                            act: SessionAct::Menu(_) | SessionAct::Inbox { .. },
+                            act: SessionAct::Menu(_)
+                                | SessionAct::Step(_)
+                                | SessionAct::Inbox { .. },
                             ..
                         }
                 )
@@ -221,12 +223,15 @@ impl WeftDesktopApp {
                     let _ = c.setup("look", "", "");
                 }
                 self.open_over(ActiveSheet::Updates);
+                self.page_seen();
             }
             WindowAct::ToggleNotices => self.toggle(Menu::Notices),
             WindowAct::OpenNotice(about) => self.open_notice_of(about),
+            WindowAct::ClearNotices => self.clear_notices(),
             WindowAct::OpenRemote => {
                 self.settings.remote_pick = None;
                 self.open_over(ActiveSheet::Remote);
+                self.page_seen();
             }
             WindowAct::RequestQuit => {
                 if self.store.clients.iter().any(|c| c.panes.iter().any(|p| p.running)) {
@@ -762,6 +767,14 @@ impl WeftDesktopApp {
                 }
             }
             SheetAct::OpenChoice(key) => self.toggle(Menu::Choice(key.join("."))),
+            SheetAct::StepShown(step) => {
+                self.sheet_act(SheetAct::CommitSetting);
+                self.settings.step = step;
+            }
+            SheetAct::StepApp(app) => {
+                self.sheet_act(SheetAct::CommitSetting);
+                self.settings.step_app = Some(app);
+            }
             SheetAct::Choose { key, value } => {
                 // A number of days picked: Custom's field goes.
                 if key == ["sessions", "keep_days"] {
@@ -788,7 +801,13 @@ impl WeftDesktopApp {
                         self.typing.focus = self.rest();
                         return;
                     }
-                    let value = (!text.is_empty()).then(|| serde_json::json!(text));
+                    if key[0] == "steps" && text == self.field_now(&key) {
+                        self.typing.focus = self.rest();
+                        return;
+                    }
+                    // With no command, a step sends its rules alone.
+                    let command = key[0] == "steps" && key[2] == "commands";
+                    let value = (command || !text.is_empty()).then(|| serde_json::json!(text));
                     self.set_setting(&key, value);
                 }
                 self.typing.focus = self.rest();
@@ -1075,17 +1094,6 @@ impl WeftDesktopApp {
             PaneAct::AskEnd { project, pane } => {
                 self.dialogs.bar = BottomBarState::EndAgent { project, pane };
             }
-            // The app's own command in the message field, for the person to
-            // say what it reads, and to send.
-            PaneAct::OwnReview { group, tab, types } => {
-                self.pane_act(PaneAct::SelectTab { group, tab });
-                let field = self.message_field();
-                if field.text().is_empty() {
-                    field.type_text(&format!("{types} "));
-                }
-                self.typing.focus = Focus::Message;
-                self.message_changed();
-            }
             PaneAct::TabMenu { group, tab } => {
                 let (x, y) = self.pointer;
                 self.dialogs.menu =
@@ -1131,11 +1139,15 @@ impl WeftDesktopApp {
             PaneAct::SendMessage => {
                 let text = self.message_field().text().to_string();
                 let Some(tab) = self.active_tab().filter(|_| !text.is_empty()) else { return };
-                let sent = self.client_mut(&tab.project).map(|c| c.say(tab.pane, &text));
+                let step = self.step_of(&tab.project, tab.pane);
+                let sent = self.client_mut(&tab.project).map(|c| c.say(tab.pane, &text, step));
                 match sent {
                     // Kept in the field until it is sent.
                     Some(Err(e)) => self.fail(e.to_string()),
-                    _ => self.message_field().set_text(""),
+                    _ => {
+                        self.message_field().set_text("");
+                        self.set_step(&tab.project, tab.pane, None);
+                    }
                 }
                 self.message_changed();
             }

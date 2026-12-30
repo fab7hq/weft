@@ -10,7 +10,9 @@ use weft_proto::{Call, Event, SessionVerb};
 
 use super::tests::{Wire, pumped, wired_app};
 use super::*;
-use crate::action::{Action, Answer, BarAct, Focus, FootMenu, PaneAct, SessionAct, SheetAct};
+use crate::action::{
+    Action, Answer, BarAct, Focus, FootMenu, PaneAct, SessionAct, SettingsTab, SheetAct,
+};
 use crate::eval_dialog::EvalMenu;
 use crate::gpui::Element;
 
@@ -111,7 +113,7 @@ fn an_agent_at_rest_has_its_conversation_its_eval_line_and_its_field() {
 
     app.message_field().set_text("fix the login");
     app.dispatch(PaneAct::SendMessage);
-    let prompt = SessionVerb::Prompt { text: "fix the login".into() };
+    let prompt = SessionVerb::Prompt { text: "fix the login".into(), step: None };
     assert_eq!(asked(&mut wire), vec![prompt]);
     assert_eq!(app.message_field().text(), "");
 }
@@ -237,7 +239,7 @@ fn words_in_place_of_a_yes_deny_and_go_to_the_agent() {
     app.typed();
     does(&mut app, SessionAct::Proceed);
     let no = SessionVerb::Answer { ask: 4, allow: false, for_session: false, picked: vec![] };
-    let words = SessionVerb::Prompt { text: "move it instead".into() };
+    let words = SessionVerb::Prompt { text: "move it instead".into(), step: None };
     assert_eq!(asked(&mut wire), vec![no, words]);
     assert_eq!(app.typing.focus, Focus::Message, "the keyboard goes back to the message field");
 }
@@ -366,6 +368,7 @@ pub(crate) fn long_words(app: &mut WeftDesktopApp, wire: &mut Wire, asks: bool) 
         call: None,
         failed: None,
         refs: vec![],
+        sent: None,
         mentions: vec![],
     };
     let items = vec![said("1:0", Kind::Person, None), said("2:0", Kind::Agent, None)];
@@ -523,6 +526,7 @@ fn a_message_shows_from_the_moment_it_is_sent_and_once() {
         call: None,
         failed: None,
         refs: vec![],
+        sent: None,
         mentions: vec![],
     };
     app.store.conversations.insert(key, vec![said]);
@@ -566,6 +570,7 @@ fn a_message_its_record_had_before_it_was_taken_shows_once() {
         call: None,
         failed: None,
         refs: vec![],
+        sent: None,
         mentions: vec![],
     };
     app.store.conversations.insert((weft(), 7), vec![said]);
@@ -619,6 +624,7 @@ fn a_message_its_conversation_has_is_not_shown_as_sending_too() {
         call: None,
         failed: None,
         refs: vec![],
+        sent: None,
         mentions: vec![],
     };
     let key = (weft(), 7);
@@ -865,13 +871,8 @@ fn two_tabs(state: Value) -> (tempfile::TempDir, WeftDesktopApp, Wire) {
 }
 
 #[test]
-fn a_tabs_menu_starts_its_apps_review_and_its_end_once_the_person_says_so() {
+fn a_tabs_menu_ends_its_agent_once_the_person_says_so() {
     let (_tmp, mut app, mut wire) = two_tabs(at_rest());
-    let claude = app.store.clients[0].harnesses.0.iter_mut().find(|h| h.name == "claude").unwrap();
-    claude.headless = weft_core::headless::Headless::of(
-        &json!({"speaks": "stream-json", "command": [], "review": "/review"}),
-    )
-    .unwrap();
     let menu = |app: &mut WeftDesktopApp, tab: usize| {
         app.dispatch(PaneAct::TabMenu { group: 0, tab });
         app.render().find_layer("tab menu").unwrap().clone()
@@ -883,22 +884,12 @@ fn a_tabs_menu_starts_its_apps_review_and_its_end_once_the_person_says_so() {
         rows,
         [
             "New claude session",
-            "Claude Code’s review…",
             "Close tab",
             "Close other tabs",
             "Close tabs to the right",
             "End claude…"
         ]
     );
-    assert!(menu(&mut app, 1).find_layer("tab menu Review").is_none(), "its file names none");
-
-    app.dispatch(act(&shown, "tab menu Review"));
-    assert_eq!(app.message_field().text(), "/review ", "nothing is sent until the person does");
-    assert_eq!(app.typing.focus, Focus::Message);
-    app.message_field().set_text("half a thought");
-    app.dispatch(act(&shown, "tab menu Review"));
-    assert_eq!(app.message_field().text(), "half a thought", "a draft is the person's");
-
     app.dispatch(act(&shown, "tab menu End"));
     let bar = app.render().find_layer("End agent bar").unwrap().clone();
     assert!(bar.all_text().starts_with("End claude? Its conversation stays here"));
@@ -1066,4 +1057,137 @@ fn a_watched_reader_that_closes_goes_back_to_its_evals_page() {
         pumped(&mut app, |a| a.store.clients[0].read.contains_key(&then));
         app.store.clients[0].read.clear();
     }
+}
+
+/// The ring picks a step for one message: it stays open for another look, and
+/// the field is as it was after the send.
+#[test]
+fn a_step_picked_on_the_ring_goes_with_one_message() {
+    use weft_core::steps::Step;
+    let (_tmp, mut app, mut wire) = talking(at_rest());
+    let said = |app: &WeftDesktopApp| {
+        let tree = app.render();
+        tree.find_layer("step picked").map(Element::all_text)
+    };
+    assert!(app.render().find_layer("ring").is_none());
+    app.dispatch(act(&app.render(), "steps"));
+    app.dispatch(act(&app.render(), "step plan"));
+    assert_eq!(text(&app.render(), "ring name"), "Plan");
+    assert_eq!(said(&app).as_deref(), Some("Plan"));
+    app.dispatch(act(&app.render(), "step review"));
+    assert_eq!(said(&app).as_deref(), Some("Review"), "another pick is instead of it");
+    app.dispatch(act(&app.render(), "step review"));
+    assert_eq!(said(&app), None, "a second click takes it off");
+    app.dispatch(act(&app.render(), "step plan"));
+
+    // A click beside it closes it, and so does typing: the step stays.
+    app.dispatch(act(&app.render(), "popover backdrop"));
+    assert!(app.render().find_layer("ring").is_none());
+    app.dispatch(act(&app.render(), "steps"));
+    app.message_field().set_text("Move the parser");
+    app.typed();
+    assert!(app.render().find_layer("ring").is_none());
+    assert_eq!(said(&app).as_deref(), Some("Plan"));
+    assert!(asked(&mut wire).is_empty());
+
+    app.dispatch(PaneAct::SendMessage);
+    let (id, call) = wire.call();
+    let text = "Move the parser".to_string();
+    let verb = SessionVerb::Prompt { text, step: Some(Step::Plan) };
+    assert_eq!(call, Call::Session { pane: 7, verb });
+    assert_eq!((app.message_text(), said(&app)), ("", None), "a normal message again");
+    wire.refuse(id, "/goal takes 4000 characters");
+    pumped(&mut app, |a| a.acts.failed.is_some());
+    assert_eq!((app.message_text(), said(&app).as_deref()), ("Move the parser", Some("Plan")));
+}
+
+#[test]
+fn escape_leaves_the_ring_with_a_normal_message() {
+    use weft_core::steps::Step;
+    let (_tmp, mut app, _wire) = talking(at_rest());
+    does(&mut app, SessionAct::Menu(FootMenu::Ring));
+    does(&mut app, SessionAct::Step(Step::Implement));
+    assert!(app.key("escape"));
+    let tree = app.render();
+    assert!(tree.find_layer("ring").is_none() && tree.find_layer("step picked").is_none());
+}
+
+/// A message sent with a step shows the person's words, and all that was sent
+/// once they open it.
+#[test]
+fn a_steps_message_shows_the_words_and_opens_to_all_that_was_sent() {
+    let sent = json!({"step": "plan", "command": "/plan", "rules": ["Keep it short.", "Stop."]});
+    let sending = json!([{"id": "a", "text": "Move it", "at": 1_700_000_000_000_i64,
+        "state": "handed", "sent": sent}]);
+    let (_tmp, mut app, _wire) = talking(with(json!({"sending": sending})));
+    let item = json!({"id": "1:0", "kind": "person", "text": "Fix it", "sent": sent});
+    let item: Item = serde_json::from_value(item).unwrap();
+    app.store.conversations.insert((weft(), 7), vec![item]);
+    for (n, words) in [(0, "Fix it"), (1, "Move it")] {
+        let message = |app: &WeftDesktopApp| {
+            let tree = app.render();
+            let talk = tree.find_layer("pane conversation").unwrap();
+            let said = |el: &&Element| el.layer_name.as_deref() == Some("msg you");
+            talk.children.iter().filter(said).nth(n).unwrap().clone()
+        };
+        let folded = message(&app).all_text();
+        assert!(folded.contains("YOU Plan") && folded.contains("▸ 2 rules"), "{folded}");
+        assert!(folded.contains(words) && !folded.contains("/plan"), "{folded}");
+        app.dispatch(act(&message(&app), "step sent"));
+        let whole = text(&message(&app), "step sent whole");
+        assert_eq!(whole, format!("/plan {words}\n\nKeep it short.\nStop."));
+    }
+}
+
+/// Settings › Steps changes one rule or one app's command through the daemon,
+/// and shows what the app will get as it is typed.
+#[test]
+fn settings_change_a_steps_rules_and_commands() {
+    let (_tmp, mut app, mut wire) = talking(at_rest());
+    let rules = json!([{"text": "Keep it short.", "on": true}, {"text": "Stop.", "on": false}]);
+    let codex = json!({"command": "/x", "only": ["/plan", "/goal"]});
+    let plan = json!({"step": "plan", "rules": rules, "changed": true,
+        "commands": {"claude": {"command": "/plan"}, "codex": codex}});
+    app.store.clients[0].config = Some(json!({"machine": {}, "steps": [plan]}));
+    app.places.open(ActiveSheet::Settings { tab: SettingsTab::Steps });
+    let mut set = |app: &mut WeftDesktopApp| match wire.call() {
+        (id, Call::ConfigSet { key, value, .. }) => {
+            wire.answer(id, json!({}));
+            app.settle();
+            (key.join("."), value)
+        }
+        (_, other) => panic!("{other:?}"),
+    };
+    app.dispatch(SheetAct::StepApp("claude".into()));
+    assert_eq!(text(&app.render(), "step gets"), "/plan your message Keep it short.");
+    app.dispatch(act(app.render().find_layer("rule 1").unwrap(), "setting switch"));
+    let on = json!([{"text": "Keep it short.", "on": true}, {"text": "Stop.", "on": true}]);
+    assert_eq!(set(&mut app), ("steps.plan.rules".into(), Some(on)));
+
+    app.dispatch(act(&app.render(), "edit rule"));
+    assert_eq!(app.settings.field.text(), "Keep it short.");
+    app.settings.field.set_text("Two lines.");
+    assert_eq!(text(&app.render(), "step gets"), "/plan your message Two lines.");
+    app.dispatch(SheetAct::CommitSetting);
+    let edited = json!([{"text": "Two lines.", "on": true}, {"text": "Stop.", "on": false}]);
+    assert_eq!(set(&mut app).1, Some(edited));
+    app.dispatch(act(&app.render(), "add rule"));
+    app.settings.field.set_text("Say why.");
+    app.dispatch(SheetAct::CommitSetting);
+    assert_eq!(set(&mut app).1.unwrap()[2], json!({"text": "Say why.", "on": true}));
+    app.dispatch(act(&app.render(), "edit rule"));
+    app.settings.field.set_text("");
+    app.dispatch(SheetAct::CommitSetting);
+    assert_eq!(set(&mut app).1, Some(json!([{"text": "Stop.", "on": false}])), "emptied, it goes");
+
+    app.dispatch(act(&app.render(), "step command"));
+    app.settings.field.set_text("");
+    app.dispatch(SheetAct::CommitSetting);
+    let command = ("steps.plan.commands.claude".to_string(), Some(json!("")));
+    assert_eq!(set(&mut app), command, "no command: the rules alone");
+    app.dispatch(SheetAct::StepApp("codex".into()));
+    let only = text(&app.render(), "step command only");
+    assert_eq!(only, "Codex takes /plan, /goal here. It reads anything else as words.");
+    app.dispatch(act(&app.render(), "reset step"));
+    assert_eq!(set(&mut app), ("steps.plan".into(), None));
 }

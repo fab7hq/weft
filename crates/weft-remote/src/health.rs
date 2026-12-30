@@ -22,12 +22,20 @@ pub const NEW_NAME: Duration = Duration::from_secs(120);
 /// answers that it does not exist and keeps that answer for a minute or more:
 /// a phone that looked it up too soon could not reach it for 90 s. Cloudflare
 /// published a quick tunnel's name 1.7 to 25.7 s after it was printed (five
-/// tunnels, 2026-11-26), so no fixed wait fits.
+/// tunnels, 2026-11-26), and minutes after in December 2026, so no fixed wait
+/// fits: one they say does not exist is never told.
 /// Between lookups of a new name at its own name servers.
 pub const NAME_LOOK_EVERY: Duration = Duration::from_secs(1);
-/// A name its name servers never answered is told after this, so a provider
-/// whose name servers cannot be asked never keeps the service waiting.
+/// Between lookups of one that is late.
+pub const LATE_LOOK_EVERY: Duration = Duration::from_secs(5);
+/// A name its name servers answer unclearly is told after this.
 pub const NAME_WAIT_MOST: Duration = Duration::from_secs(60);
+/// A name not published after this is late: a second tunnel is opened beside
+/// it, where each has an address of its own.
+pub const NAME_LATE: Duration = Duration::from_secs(30);
+/// A name not published after this is given up, and its tunnel started again.
+/// Most late ones were published within 14 minutes (cloudflared issue 1835).
+pub const NAME_GIVEN_UP: Duration = Duration::from_secs(15 * 60);
 /// When no name server can be asked at all (no resolver to find them), the
 /// name is told this long after it appears, as before the lookup.
 pub const PUBLISHED: Duration = Duration::from_secs(11);
@@ -63,6 +71,69 @@ pub struct Seen {
     pub recycle: bool,
 }
 
+/// A tunnel's new name, from the moment its program gave it until resolvers
+/// know it.
+struct NewName {
+    since: Instant,
+    /// What its own name servers last said of it.
+    said: Option<Lookup>,
+    looking: bool,
+    next_look: Instant,
+    given_up: bool,
+}
+
+impl NewName {
+    fn new(mono: Instant) -> Self {
+        NewName { since: mono, said: None, looking: false, next_look: mono, given_up: false }
+    }
+
+    /// Whether resolvers know it by now: its name servers answer it, or none
+    /// could be asked and `PUBLISHED` has passed, or their answer is unclear
+    /// and `NAME_WAIT_MOST` has.
+    fn published(&self, mono: Instant) -> bool {
+        match self.said {
+            Some(Lookup::Found) => true,
+            Some(Lookup::NotYet) => false,
+            Some(Lookup::CannotAsk) => mono >= self.since + PUBLISHED,
+            Some(Lookup::Unclear) | None => mono >= self.since + NAME_WAIT_MOST,
+        }
+    }
+
+    /// Whether its name servers said it does not exist, and nothing since.
+    fn missing(&self) -> bool {
+        self.said == Some(Lookup::NotYet)
+    }
+
+    fn late(&self, mono: Instant) -> bool {
+        self.missing() && mono >= self.since + NAME_LATE
+    }
+
+    /// Whether to ask its name servers now; noted as on its way when so.
+    fn due(&mut self, mono: Instant) -> bool {
+        let done = self.published(mono) || self.said == Some(Lookup::CannotAsk);
+        if done || self.looking || mono < self.next_look {
+            return false;
+        }
+        self.looking = true;
+        true
+    }
+
+    fn seen(&mut self, mono: Instant, lookup: Lookup) {
+        self.looking = false;
+        // Not being able to ask does not make a missing name exist.
+        if !(self.missing() && lookup == Lookup::CannotAsk) {
+            self.said = Some(lookup);
+        }
+        self.next_look = mono + if self.late(mono) { LATE_LOOK_EVERY } else { NAME_LOOK_EVERY };
+    }
+
+    /// Whether to start its tunnel again, for another name; said once.
+    fn give_up(&mut self, mono: Instant) -> bool {
+        let due = self.missing() && mono >= self.since + NAME_GIVEN_UP;
+        due && !std::mem::replace(&mut self.given_up, true)
+    }
+}
+
 pub struct Health {
     mono: Instant,
     wall: SystemTime,
@@ -70,12 +141,8 @@ pub struct Health {
     looking: bool,
     gone: u32,
     offline: bool,
-    /// When the tunnel last gave a new name.
-    named: Option<Instant>,
-    /// What its own name servers last said of that name.
-    name: Option<Lookup>,
-    name_looking: bool,
-    next_name_look: Instant,
+    /// The name the tunnel last gave.
+    name: Option<NewName>,
 }
 
 impl Health {
@@ -87,10 +154,7 @@ impl Health {
             looking: false,
             gone: 0,
             offline: false,
-            named: None,
             name: None,
-            name_looking: false,
-            next_name_look: mono,
         }
     }
 
@@ -108,8 +172,11 @@ impl Health {
     }
 
     /// What to look at now, if anything; noted as on its way when there is.
+    /// A tunnel whose name does not exist yet cannot be reached, and is not
+    /// gone for that.
     pub fn due(&mut self, mono: Instant, up: bool) -> Due {
-        if self.looking || mono < self.next_look {
+        let unnamed = up && self.name.as_ref().is_some_and(NewName::missing);
+        if self.looking || unnamed || mono < self.next_look {
             return Due::Nothing;
         }
         self.looking = true;
@@ -119,43 +186,39 @@ impl Health {
     /// A new address: looked at once it is known everywhere, and asked of its
     /// own name servers until they answer it.
     pub fn new_name(&mut self, mono: Instant) {
-        self.next_look = mono + NEW_NAME;
-        self.gone = 0;
-        self.named = Some(mono);
-        self.name = None;
-        self.name_looking = false;
-        self.next_name_look = mono;
+        self.take(NewName::new(mono), mono + NEW_NAME);
     }
 
-    /// Whether resolvers know the tunnel's name by now: its name servers
-    /// answer it, or none could be asked and `PUBLISHED` has passed, or
-    /// `NAME_WAIT_MOST` has.
+    fn take(&mut self, name: NewName, look: Instant) {
+        self.next_look = look;
+        self.gone = 0;
+        self.name = Some(name);
+    }
+
+    /// Whether resolvers know the tunnel's name by now.
     pub fn published(&self, mono: Instant) -> bool {
-        let Some(at) = self.named else { return true };
-        match self.name {
-            Some(Lookup::Found) => true,
-            Some(Lookup::CannotAsk) => mono >= at + PUBLISHED,
-            _ => mono >= at + NAME_WAIT_MOST,
-        }
+        self.name.as_ref().is_none_or(|n| n.published(mono))
+    }
+
+    /// Whether the tunnel's name should exist by now and does not.
+    pub fn late(&self, mono: Instant) -> bool {
+        self.name.as_ref().is_some_and(|n| n.late(mono))
     }
 
     /// Whether to ask the new name's name servers now; noted as on its way
     /// when so.
     pub fn name_due(&mut self, mono: Instant) -> bool {
-        let waiting =
-            self.named.is_some() && !self.published(mono) && self.name != Some(Lookup::CannotAsk);
-        if !waiting || self.name_looking || mono < self.next_name_look {
-            return false;
-        }
-        self.name_looking = true;
-        true
+        self.name.as_mut().is_some_and(|n| n.due(mono))
     }
 
     /// What the name servers said of the new name.
     pub fn name_seen(&mut self, mono: Instant, lookup: Lookup) {
-        self.name_looking = false;
-        self.name = Some(lookup);
-        self.next_name_look = mono + NAME_LOOK_EVERY;
+        let Some(name) = &mut self.name else { return };
+        name.seen(mono, lookup);
+        if lookup == Lookup::Found {
+            // Published late: not every name server may have it at once.
+            self.next_look = self.next_look.max(mono + LOOK_EVERY);
+        }
     }
 
     /// What a look at the tunnel answered.
@@ -216,7 +279,19 @@ pub enum Act {
     PokeTunnel,
     /// End the tunnel's program: it carries nothing.
     Recycle,
+    /// Start a second tunnel beside the first, whose name is late.
+    OpenSecond,
+    /// The second's name is published first: it takes the first's place.
+    TakeSecond(String),
+    /// The first's name is published: end the second.
+    CloseSecond,
+    /// End the second's program, so that it gives another name.
+    RecycleSecond,
 }
+
+/// The tunnel beside the first: no address before its program gives one.
+#[derive(Default)]
+struct Second(Option<(String, NewName)>);
 
 /// The machine's side of every recovery (remote.md §11a): when to look,
 /// when to tell the service, and what a look or a wake changes. The loop
@@ -225,11 +300,20 @@ pub enum Act {
 pub struct Recovery {
     pub health: Health,
     pub reported: Reported,
+    /// Whether a second tunnel may run beside the first: each start gives an
+    /// address of its own.
+    pub may_open_second: bool,
+    second: Option<Second>,
 }
 
 impl Recovery {
     pub fn new(mono: Instant, wall: SystemTime) -> Self {
-        Recovery { health: Health::new(mono, wall), reported: Reported::default() }
+        Recovery {
+            health: Health::new(mono, wall),
+            reported: Reported::default(),
+            may_open_second: false,
+            second: None,
+        }
     }
 
     /// A tick. `address` is the tunnel's while it is up; `tunnel` whether a
@@ -258,8 +342,74 @@ impl Recovery {
         if let Some(a) = address.filter(|_| self.health.name_due(mono)) {
             acts.push(Act::LookUpName(a.to_string()));
         }
-        acts.extend(self.report(mono, address, joined));
+        acts.extend(self.names(mono, address));
+        if !acts.iter().any(|a| matches!(a, Act::TakeSecond(_))) {
+            acts.extend(self.report(mono, address, joined));
+        }
         acts
+    }
+
+    /// Which of two tunnels to keep, and whether to open the second.
+    fn names(&mut self, mono: Instant, address: Option<&str>) -> Vec<Act> {
+        let mut acts = Vec::new();
+        let first = self.health.name.as_mut().filter(|_| address.is_some());
+        let published = first.as_ref().is_some_and(|n| n.published(mono));
+        match &mut self.second {
+            Some(_) if published => {
+                self.second = None;
+                acts.push(Act::CloseSecond);
+            }
+            Some(Second(Some((a, name)))) if name.published(mono) => {
+                acts.push(Act::TakeSecond(a.clone()));
+                if let Some(Second(Some((_, name)))) = self.second.take() {
+                    let look = (name.since + NEW_NAME).max(mono + LOOK_EVERY);
+                    self.health.take(name, look);
+                }
+            }
+            Some(Second(Some((a, name)))) => {
+                if name.due(mono) {
+                    acts.push(Act::LookUpName(a.clone()));
+                }
+                if name.give_up(mono) {
+                    acts.push(Act::RecycleSecond);
+                }
+            }
+            Some(Second(None)) => {}
+            None if self.may_open_second && first.as_ref().is_some_and(|n| n.late(mono)) => {
+                self.second = Some(Second::default());
+                acts.push(Act::OpenSecond);
+            }
+            None => {}
+        }
+        let first = self.health.name.as_mut().filter(|_| address.is_some());
+        if first.is_some_and(|n| n.give_up(mono)) {
+            acts.push(Act::Recycle);
+        }
+        acts
+    }
+
+    /// The second tunnel gave this address, or ended and has none.
+    pub fn second_is(&mut self, mono: Instant, address: Option<String>) {
+        if let Some(second) = &mut self.second {
+            second.0 = address.map(|a| (a, NewName::new(mono)));
+        }
+    }
+
+    /// What the name servers said of this address's name, the first tunnel's
+    /// or the second's.
+    pub fn named(&mut self, mono: Instant, of: &str, address: Option<&str>, lookup: Lookup) {
+        if address == Some(of) {
+            self.health.name_seen(mono, lookup);
+        } else if let Some(Second(Some((a, name)))) = &mut self.second
+            && a == of
+        {
+            name.seen(mono, lookup);
+        }
+    }
+
+    /// The tunnel was stopped, and any beside it.
+    pub fn stopped(&mut self) {
+        self.second = None;
     }
 
     /// Tell the service `address` if it is due.
@@ -447,14 +597,14 @@ mod tests {
         assert!(r.tick(t, wall, Some(name), true, true).contains(&Act::Report(name.into())));
     }
 
-    /// Name servers that never answer it keep the service waiting at most
-    /// `NAME_WAIT_MOST`; none to ask, the name is told after `PUBLISHED`.
+    /// An unclear answer keeps the service waiting at most `NAME_WAIT_MOST`;
+    /// none to ask, the name is told after `PUBLISHED`.
     #[test]
     fn a_name_nobody_can_confirm_is_told_anyway() {
         let (mono, wall) = at();
         let mut h = Health::new(mono, wall);
         h.new_name(mono);
-        h.name_seen(mono, Lookup::NotYet);
+        h.name_seen(mono, Lookup::Unclear);
         assert!(!h.published(mono + NAME_WAIT_MOST - Duration::from_millis(1)));
         assert!(h.published(mono + NAME_WAIT_MOST));
         h.new_name(mono);
@@ -464,11 +614,20 @@ mod tests {
         assert!(!h.name_due(mono + PUBLISHED), "nothing to ask");
     }
 
-    /// Cloudflare's own name servers first answered for five new quick
-    /// tunnels 1.7, 1.7, 3.4, 12.4 and 25.7 s after the tunnel printed them
-    /// (2026-11-26): the wait covers the slowest with room.
+    /// A phone told of a name that does not exist keeps that answer. Losing
+    /// the name servers for a moment does not make it exist.
     #[test]
-    fn the_longest_wait_covers_the_slowest_name_seen() {
-        assert!(NAME_WAIT_MOST > Duration::from_millis(25_700) * 2, "{NAME_WAIT_MOST:?}");
+    fn a_name_that_does_not_exist_is_never_told() {
+        let (mono, wall) = at();
+        let mut h = Health::new(mono, wall);
+        h.new_name(mono);
+        h.name_seen(mono, Lookup::NotYet);
+        let long = mono + NAME_GIVEN_UP * 2;
+        assert!(!h.published(long));
+        assert_eq!(h.due(long, true), Due::Nothing, "nor looked at from outside");
+        h.name_seen(mono, Lookup::CannotAsk);
+        assert!(!h.published(long) && h.name_due(long), "asked on");
+        h.name_seen(long, Lookup::Found);
+        assert!(h.published(long));
     }
 }

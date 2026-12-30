@@ -3,6 +3,7 @@
 //! here; a message with a `req` always gets `ok` or `error`.
 
 use serde_json::{Value, json};
+use weft_core::steps::Step;
 use weft_proto::{Call, Event, SessionVerb};
 
 use super::{Asked, Carries, Gather, Gathering, PANES, Part, Remote};
@@ -243,7 +244,13 @@ impl Remote {
         let (at, pane) = self.agent(m)?;
         let text = m["text"].as_str().filter(|t| !t.is_empty());
         let text = text.ok_or(("bad_request", "no text".to_string()))?.to_string();
-        let call = Call::Session { pane, verb: SessionVerb::Prompt { text } };
+        let step = match m["step"].as_str() {
+            Some(id) => {
+                Some(Step::of(id).ok_or(("bad_request", format!("there is no step {id}")))?)
+            }
+            None => None,
+        };
+        let call = Call::Session { pane, verb: SessionVerb::Prompt { text, step } };
         self.ask(at, call, conn, req, Carries::Nothing)
     }
 
@@ -288,6 +295,12 @@ impl Remote {
     /// A project's reopening dismissed, a project closed, an answer to a
     /// weave's card, or an act on an Eval.
     fn act_on(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
+        // Notifications opened or cleared: gone on every device.
+        if m["act"] == "put_away" {
+            let notices = serde_json::from_value(m["notices"].clone())
+                .map_err(|_| ("bad_request", "each notice has its id and its time".to_string()))?;
+            return self.ask(CONTROL, Call::PutAway { notices }, conn, req, Carries::Nothing);
+        }
         // A project reopened after an unclean end, dismissed.
         if m["act"] == "dismiss" {
             let at = self.project_named(m)?;

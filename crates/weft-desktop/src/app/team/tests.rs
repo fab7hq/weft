@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 use weft_proto::{Call, Event, WeaveVerb};
 
+use weft_core::notice::State;
+
 use super::super::tests::{Wire, pumped, turn_of, wired_app};
 use super::*;
 use crate::action::{Action, BarAct, FileAct, Notified, TeamAct, TeamSetting, WindowAct};
@@ -979,7 +981,7 @@ fn the_bell_lists_a_teams_cards_and_steps_until_each_is_closed_or_over() {
         team_notices(&app),
         [
             s("delivery · lead", "Stopped and could not restart"),
-            s("delivery · builder", "Next step waits for your yes"),
+            s("delivery · builder", "Send the next step?"),
             s("delivery · builder", "No news for 10 min"),
         ]
     );
@@ -1006,6 +1008,36 @@ fn the_bell_lists_a_teams_cards_and_steps_until_each_is_closed_or_over() {
     let round = testing(team, delivery());
     app.store.clients[0].weaves = vec![TeamView::read(&round)];
     assert!(team_notices(&app).is_empty());
+}
+
+/// A work that ended by itself is told until its page is opened; one stopped,
+/// a test round's, or one still going is not.
+#[test]
+fn the_bell_tells_of_a_work_that_ended_until_it_is_seen() {
+    let mut view = ready();
+    (view["cards"], view["staged"]) = (json!([]), json!([]));
+    view["items"] = json!({
+        "ask_2": {"state": "not_done", "title": "Prices", "at": 1000, "ready_at": 1700, "steps": []},
+        "ask_3": {"state": "done", "title": "Poem", "at": 1500, "ready_at": 1800, "steps": []},
+        "ask_4": {"state": "stopped", "title": "Song", "at": 1600, "stopped_at": 1900, "steps": []},
+        "ask_5": {"state": "done", "title": "Try", "at": 1600, "ready_at": 1950, "trial": true, "steps": []},
+        "ask_6": {"state": "working", "title": "Now", "at": 1960, "steps": []}});
+    let (_tmp, mut app, mut wire) = with_teams(vec![told(view)]);
+    let ended = |app: &WeftDesktopApp| -> Vec<(String, State)> {
+        let works = app.notices().into_iter().filter(|n| matches!(n.about, Notified::Work { .. }));
+        works.map(|n| (n.place, n.state)).collect()
+    };
+    let poem = ("delivery · Poem".to_string(), State::Done);
+    let prices = ("delivery · Prices".to_string(), State::Failed);
+    assert_eq!(ended(&app), [poem, prices.clone()]);
+
+    // Its page opened from the bell or from the team: seen on every device.
+    app.dispatch(TeamAct::Show { project: root(), weave: "delivery".into() });
+    app.dispatch(TeamAct::Work("ask_3".into()));
+    assert_eq!(ended(&app), [prices]);
+    let calls = wire.calls();
+    let put = |c: &Call| matches!(c, Call::PutAway { notices } if notices[..] == [("work ask_3 1800".to_string(), 1800)]);
+    assert!(calls.iter().any(|(_, c)| put(c)), "{calls:?}");
 }
 
 #[test]
@@ -1170,8 +1202,10 @@ fn a_steps_ended_session_opens_though_it_is_in_no_list() {
             session: "antigravity/78342b7f".into()
         })
     );
-    let (_, call) = wire.call();
-    assert!(matches!(&call, Call::Read { what, .. } if what == "conversation"), "{call:?}");
+    let calls = wire.calls();
+    let read =
+        |(_, c): &(u64, Call)| matches!(c, Call::Read { what, .. } if what == "conversation");
+    assert!(calls.iter().any(read), "{calls:?}");
     // Its foot names its team, and nothing resumes it here.
     let el = app.render();
     let foot = layer(&el, "resume foot").expect("a foot").all_text();
@@ -1547,7 +1581,7 @@ fn the_coach_is_talked_to_on_its_page_as_any_agent_is() {
     app.message_field().type_text("why that one?");
     app.dispatch(crate::action::PaneAct::SendMessage);
     let sent = wire.calls().into_iter().any(|(_, c)| {
-        matches!(c, Call::Session { pane: 9, verb: weft_proto::SessionVerb::Prompt { text } } if text == "why that one?")
+        matches!(c, Call::Session { pane: 9, verb: weft_proto::SessionVerb::Prompt { text, .. } } if text == "why that one?")
     });
     assert!(sent);
 }

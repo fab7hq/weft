@@ -4,7 +4,9 @@
 use weft_core::session::Runs;
 
 use super::*;
-use crate::action::{Action, BarAct, Menu, Notified, PaneAct, SessionAct, SheetAct, WindowAct};
+use crate::action::{
+    Action, BarAct, FootMenu, Menu, Notified, PaneAct, SessionAct, SheetAct, WindowAct,
+};
 use crate::keys::Shortcut;
 
 /// Two clicks on one button closer than this are one.
@@ -196,7 +198,10 @@ impl WeftDesktopApp {
     /// To what the agent in front asks, or, with the keyboard there already,
     /// to what waits next for the person: on its first answer.
     fn next_waiting(&mut self) {
-        let waiting: Vec<_> = self.notices().into_iter().map(|n| n.about).collect();
+        let asks = |n: &crate::notices::Notice| {
+            n.state == weft_core::notice::State::Asks && n.about != Notified::Device
+        };
+        let waiting: Vec<_> = self.notices().into_iter().filter(asks).map(|n| n.about).collect();
         let front = self.front().map(|(project, pane)| Notified::Agent { project, pane });
         let here = waiting.iter().position(|w| Some(w) == front.as_ref());
         let asked = self.render().find_layer("request").map(stops_in).unwrap_or_default();
@@ -299,6 +304,12 @@ impl WeftDesktopApp {
             !matches!(self.typing.focus, Focus::Button | Focus::Terminal | Focus::Message);
         let level = self.level();
         if level == MENU {
+            // Out of the ring by Escape is a message like any other again.
+            if self.dialogs.menu == Some(Menu::Foot(FootMenu::Ring))
+                && let Some((project, pane)) = self.front()
+            {
+                self.set_step(&project, pane, None);
+            }
             self.dispatch(WindowAct::ClosePopovers);
             return true;
         }

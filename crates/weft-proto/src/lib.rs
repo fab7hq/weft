@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use weft_core::ledger::Unit;
+use weft_core::steps::Step;
 
 /// The pane an app's own login prints in, and takes the person's typing: the
 /// machine's, and no agent's.
@@ -136,6 +137,11 @@ pub enum Call {
     /// tables are taken out of `config.toml`, a copy of it kept. Answers as
     /// [`Call::ConfigGet`] does.
     ConfigRetire,
+    /// Notifications opened or cleared, each by its id and when it came:
+    /// gone on every client. Never one that asks.
+    PutAway {
+        notices: Vec<(String, i64)>,
+    },
     /// One key of `config.toml` set, or taken out when `value` is `None`:
     /// `scope` is `machine`, the only one there is, and `key` the path in the
     /// file. Applied to every open project at once, and every client is told
@@ -235,38 +241,22 @@ pub enum Call {
 /// What a client asks of an agent that runs with no terminal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionVerb {
-    Prompt {
-        text: String,
-    },
+    /// The person's words, and the step they picked for them.
+    Prompt { text: String, step: Option<Step> },
     /// Something for a message in the inbox: `send` it now, `edit` it, which
     /// takes it out and answers its `text`, or `delete` it.
-    Inbox {
-        id: String,
-        act: String,
-    },
+    Inbox { id: String, act: String },
     /// Answer the request `ask`: allow it or not, once or where it offers it
     /// for this session, or for each of its questions the options picked or
     /// the person's own words.
-    Answer {
-        ask: u64,
-        allow: bool,
-        for_session: bool,
-        picked: Vec<Vec<String>>,
-    },
+    Answer { ask: u64, allow: bool, for_session: bool, picked: Vec<Vec<String>> },
     /// End the turn that runs.
     Cancel,
     /// Change its model or its effort, by the app's own id.
-    Pick {
-        model: Option<String>,
-        effort: Option<String>,
-    },
+    Pick { model: Option<String>, effort: Option<String> },
     /// Open the app's own terminal on the session, in place of it, drawn on
     /// the light sheet when `light`.
-    Terminal {
-        rows: u16,
-        cols: u16,
-        light: bool,
-    },
+    Terminal { rows: u16, cols: u16, light: bool },
     /// Close that terminal and take the session again.
     Back,
     /// Start it, when it does not run: the app's record of trust is read
@@ -279,7 +269,13 @@ pub enum SessionVerb {
 impl SessionVerb {
     fn json(&self) -> Value {
         match self {
-            SessionVerb::Prompt { text } => json!({"verb": "prompt", "text": text}),
+            SessionVerb::Prompt { text, step } => {
+                let mut prompt = json!({"verb": "prompt", "text": text});
+                if let Some(step) = step {
+                    prompt["step"] = json!(step);
+                }
+                prompt
+            }
             SessionVerb::Answer { ask, allow, for_session, picked } => {
                 json!({"verb": "answer", "ask": ask, "allow": allow, "for_session": for_session,
                        "picked": picked})
@@ -303,7 +299,14 @@ impl SessionVerb {
         let s = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
         let n = |k: &str| p.get(k).and_then(Value::as_u64);
         Some(match s("verb")?.as_str() {
-            "prompt" => SessionVerb::Prompt { text: s("text")? },
+            "prompt" => SessionVerb::Prompt {
+                text: s("text")?,
+                // One it does not know is no prompt: it would go out without.
+                step: match s("step") {
+                    Some(step) => Some(Step::of(&step)?),
+                    None => None,
+                },
+            },
             "answer" => SessionVerb::Answer {
                 ask: n("ask")?,
                 allow: p.get("allow")?.as_bool()?,
@@ -680,6 +683,10 @@ pub enum Event {
     Workspace {
         setup: Option<weft_core::workspace::Needs>,
     },
+    /// The notifications put away, by this client or another.
+    Notices {
+        away: weft_core::notice::Away,
+    },
     /// `weft remote`'s view, as it last published it.
     Remote {
         view: Value,
@@ -864,6 +871,7 @@ impl Call {
             | Call::Read { .. }
             | Call::Available
             | Call::ConfigGet
+            | Call::PutAway { .. }
             | Call::RemoteView { .. }
             | Call::Update { .. }
             | Call::Detach
@@ -910,6 +918,7 @@ impl Call {
             Call::Turbo { on } => ("project.turbo", json!({"on": on})),
             Call::ConfigGet => ("config.get", json!({})),
             Call::ConfigRetire => ("config.retire", json!({})),
+            Call::PutAway { notices } => ("notices.put_away", json!({"notices": notices})),
             Call::ConfigSet { scope, key, value } => {
                 ("config.set", json!({"scope": scope, "key": key, "value": value}))
             }
@@ -1012,6 +1021,9 @@ impl Call {
             "project.turbo" => Call::Turbo { on: p.get("on")?.as_bool()? },
             "config.get" => Call::ConfigGet,
             "config.retire" => Call::ConfigRetire,
+            "notices.put_away" => {
+                Call::PutAway { notices: serde_json::from_value(p.get("notices")?.clone()).ok()? }
+            }
             "config.set" => Call::ConfigSet {
                 scope: s("scope")?,
                 key: p
@@ -1077,6 +1089,7 @@ impl Event {
             Event::Presence { at } => ("presence", json!({"at": at})),
             Event::Turbo { on } => ("turbo", json!({"on": on})),
             Event::Config { config } => ("config", config.clone()),
+            Event::Notices { away } => ("notices", json!({"away": away})),
             Event::StartAtLogin { on } => ("start_at_login", json!({"on": on})),
             Event::Reopened { since } => ("project.reopened", json!({"since": since})),
             Event::Closed => ("project.closed", json!({})),
@@ -1132,6 +1145,9 @@ impl Event {
             "presence" => Event::Presence { at: p.get("at")?.as_i64()? },
             "turbo" => Event::Turbo { on: p.get("on")?.as_bool()? },
             "config" => Event::Config { config: p.clone() },
+            "notices" => {
+                Event::Notices { away: serde_json::from_value(p.get("away")?.clone()).ok()? }
+            }
             "start_at_login" => Event::StartAtLogin { on: p.get("on")?.as_bool()? },
             "project.reopened" => Event::Reopened { since: p.get("since")?.as_i64() },
             "project.closed" => Event::Closed,
@@ -1447,7 +1463,14 @@ mod tests {
                 session: Some("s1".into()),
                 folder: Some("/w".into()),
             },
-            Call::Session { pane: 3, verb: SessionVerb::Prompt { text: "Hi.\nNow.".into() } },
+            Call::Session {
+                pane: 3,
+                verb: SessionVerb::Prompt { text: "Hi.\nNow.".into(), step: None },
+            },
+            Call::Session {
+                pane: 3,
+                verb: SessionVerb::Prompt { text: "Hi.".into(), step: Some(Step::Plan) },
+            },
             Call::Session {
                 pane: 3,
                 verb: SessionVerb::Answer {
@@ -1539,6 +1562,7 @@ mod tests {
             Call::Turbo { on: true },
             Call::ConfigGet,
             Call::ConfigRetire,
+            Call::PutAway { notices: vec![("eval evl_1".into(), 9)] },
             Call::ConfigSet {
                 scope: "machine".into(),
                 key: vec!["routing".into(), "eval".into()],
@@ -1802,6 +1826,13 @@ mod tests {
             Event::Presence { at: 1_790_000_000_000 },
             Event::Turbo { on: true },
             Event::Config { config: json!({"machine": {"turbo": true}, "project": null}) },
+            Event::Notices {
+                away: weft_core::notice::Away {
+                    before: 5,
+                    ids: [("eval evl_1".to_string(), 9)].into(),
+                    seen: [("update Weft 0.9.2".to_string(), 7)].into(),
+                },
+            },
             Event::StartAtLogin { on: false },
             Event::Reopened { since: Some(1_790_000_000_000) },
             Event::Weave { state: json!({"weave": "demo", "staged": [], "cards": []}) },

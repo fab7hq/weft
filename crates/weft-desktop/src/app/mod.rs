@@ -42,6 +42,7 @@ use weft_core::conversation::Item;
 use weft_core::export::NoteOn;
 use weft_core::harness::Harnesses;
 use weft_core::state::{SavedPaneTab, SavedTabGroup, WeftState, WindowBounds};
+use weft_core::steps::Rule;
 use weft_core::tree::{self, Facts};
 use weft_core::words;
 
@@ -294,8 +295,29 @@ impl WeftDesktopApp {
                 // Emptied, the list denies nothing: it stays, as written.
                 (list_key, Some(Value::Array(list)))
             }
+            // One rule of a step: its text, whether it is on, or none of it.
+            ["steps", step, "rules", at] => {
+                let set = self.steps().into_iter().find(|s| s.step.id() == step);
+                let mut rules = set.map(|s| s.rules).unwrap_or_default();
+                let at = at.parse().unwrap_or(rules.len());
+                match (value, rules.get_mut(at)) {
+                    (Some(Value::Bool(on)), Some(rule)) => rule.on = on,
+                    (Some(Value::String(text)), Some(rule)) => rule.text = text,
+                    (Some(Value::String(text)), None) => rules.push(Rule { text, on: true }),
+                    (None, Some(_)) => _ = rules.remove(at),
+                    _ => {}
+                }
+                let list = ["steps", step, "rules"].map(String::from).to_vec();
+                (list, serde_json::to_value(rules).ok())
+            }
             _ => (key.to_vec(), value),
         }
+    }
+
+    /// The steps as the machine last said them.
+    pub(crate) fn steps(&self) -> Vec<weft_core::steps::Set> {
+        let config = self.links().find_map(|c| c.config.as_ref());
+        config.map(weft_core::steps::of_config).unwrap_or_default()
     }
 
     /// What a setting's field starts with: the setting as written, or a
@@ -310,6 +332,14 @@ impl WeftDesktopApp {
                 .links()
                 .find_map(|c| c.config.as_ref()?["effective"]["keep_days"].as_u64())
                 .map_or(serde_json::Value::Null, |d| serde_json::json!(d.to_string())),
+            ["steps", step, part, of] => {
+                let set = self.steps().into_iter().find(|s| s.step.id() == step);
+                let said = set.and_then(|s| match part {
+                    "rules" => Some(s.rules.get(of.parse::<usize>().ok()?)?.text.clone()),
+                    _ => Some(s.commands.get(of)?.command.clone()),
+                });
+                serde_json::json!(said)
+            }
             _ => self.setting_now(key),
         };
         match v {
@@ -1073,12 +1103,13 @@ impl WeftDesktopApp {
                 }
             }
             (Then::Working(_), Err(_)) => self.fail(said),
-            (Then::Said { pane, text }, Err(_)) => {
-                self.back_in_field(root, pane, &text);
+            (Then::Said { pane, text, step }, Err(_)) => {
+                self.back_in_field(root, pane, &text, step);
                 self.fail(said);
             }
             (Then::Draft { pane }, Ok(v)) => {
-                self.back_in_field(root, pane, v["text"].as_str().unwrap_or_default());
+                let step = v["step"].as_str().and_then(weft_core::steps::Step::of);
+                self.back_in_field(root, pane, v["text"].as_str().unwrap_or_default(), step);
             }
             (Then::Draft { .. }, Err(_)) => self.fail(said),
             // The Seal stands whether or not its Git note was added.
@@ -1200,10 +1231,10 @@ impl WeftDesktopApp {
     /// A project would not open: tell why, once while the reason stays the
     /// same.
     pub fn not_opened(&mut self, root: &Path, why: &str) {
-        if self.store.not_opened.get(root).is_some_and(|told| told == why) {
+        if self.store.not_opened.get(root).is_some_and(|(told, _)| told == why) {
             return;
         }
-        self.store.not_opened.insert(root.to_path_buf(), why.to_string());
+        self.store.not_opened.insert(root.to_path_buf(), (why.to_string(), Self::now()));
         let project = ProjectClient::name_of(root);
         self.notices.push(Notice {
             tag: root.display().to_string(),
@@ -1369,6 +1400,9 @@ impl WeftDesktopApp {
     /// for the project's files again, and lists them from the first.
     pub fn message_changed(&mut self) {
         let Some(tab) = self.active_tab() else { return };
+        if self.dialogs.menu == Some(Menu::Foot(crate::action::FootMenu::Ring)) {
+            self.dialogs.menu = None;
+        }
         let field = self.message_field();
         let at =
             weft_core::file_pick::mention_at(field.text(), field.cursor()).map(|(r, _)| r.start);
@@ -1559,6 +1593,11 @@ impl WeftDesktopApp {
         window
     }
 
+    /// Not connected yet, or lost and tried again.
+    fn is_awaited(&self, c: &ProjectClient) -> bool {
+        !c.is_connected() && (c.lost.is_some() || !self.store.not_opened.contains_key(&c.root))
+    }
+
     fn drawn(&self) -> Element {
         let projects = self.tree_projects();
         let harnesses = self.harnesses();
@@ -1569,9 +1608,11 @@ impl WeftDesktopApp {
         let header = render_header(&HeaderProps {
             machine: machine.clone(),
             sidebar_open: self.state.settings.sidebar_open,
-            unread: notices.len(),
+            notices: notices.len(),
+            asks: notices.iter().any(|n| n.state == weft_core::notice::State::Asks),
             notices_open: self.dialogs.menu == Some(Menu::Notices),
-            link: self.store.clients.iter().find(|c| !c.is_connected()).map(|c| {
+            // One that could not be opened is in the bell, with why.
+            link: self.store.clients.iter().find(|c| self.is_awaited(c)).map(|c| {
                 let key = match c.lost {
                     Some(_) => "web.link.reconnecting",
                     None => "web.link.connecting",
@@ -1705,6 +1746,8 @@ impl WeftDesktopApp {
                 },
                 setting_editing: self.settings.editing.as_ref(),
                 setting_text: self.settings.field.text(),
+                step: self.settings.step,
+                step_app: self.settings.step_app.as_deref(),
                 keep_custom: self.settings.keep_custom,
                 each_reader: self.settings.each_reader,
                 machine: &machine,

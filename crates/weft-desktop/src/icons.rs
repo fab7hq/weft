@@ -16,6 +16,12 @@ pub enum Icon {
     Settings,
     Stop,
     Undo,
+    Agent,
+    Team,
+    Eval,
+    Remote,
+    Project,
+    Update,
 }
 
 impl Icon {
@@ -46,6 +52,16 @@ impl Icon {
             }
             Icon::Stop => r#"<rect x="4" y="4" width="8" height="8" rx="1" fill="INK"/>"#,
             Icon::Undo => r#"<path d="M5.5 3L3 5.5 5.5 8M3.2 5.5H10a3.2 3.2 0 0 1 0 6.5H6"/>"#,
+            Icon::Agent => r#"<path d="M2.5 3.5h11v7.5H7l-3 2.5V11H2.5z"/>"#,
+            Icon::Team => {
+                r#"<circle cx="8" cy="3.8" r="1.8"/><circle cx="3.6" cy="12" r="1.8"/><circle cx="12.4" cy="12" r="1.8"/><path d="M7.1 5.4l-2.6 5M8.9 5.4l2.6 5"/>"#
+            }
+            Icon::Eval => r#"<circle cx="7" cy="7" r="4.5"/><path d="M10.3 10.3l3.2 3.2"/>"#,
+            Icon::Remote => {
+                r#"<path d="M2.5 6.5a8 8 0 0 1 11 0M4.7 9a4.8 4.8 0 0 1 6.6 0"/><circle cx="8" cy="11.8" r=".8" fill="INK"/>"#
+            }
+            Icon::Project => r#"<path d="M2 4h4.5l1.3 1.7H14v7H2z"/>"#,
+            Icon::Update => r#"<path d="M8 10.5V3M5 5.8l3-3 3 3M3 13h10"/>"#,
             Icon::Layout => {
                 r#"<rect x="1.5" y="1.5" width="13" height="13" rx="2"/><path d="M8 1.5v13M1.5 8h13"/>"#
             }

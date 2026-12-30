@@ -145,6 +145,9 @@ pub struct Harness {
     /// (`[sign_in]`).
     #[serde(default)]
     pub sign_in: Option<SignIn>,
+    /// Its command for each step a person can pick for a message (`[steps]`).
+    #[serde(default)]
+    pub steps: crate::steps::Commands,
 }
 
 /// A harness's own login. Weft never sees what is typed there.
@@ -272,6 +275,7 @@ impl Harness {
             servers: serde_json::from_value(p["servers"].clone()).ok(),
             headless: crate::headless::Headless::of(&p["headless"])?,
             sign_in: serde_json::from_value(p["sign_in"].clone()).ok(),
+            steps: serde_json::from_value(p["steps"].clone()).unwrap_or_default(),
         })
     }
 

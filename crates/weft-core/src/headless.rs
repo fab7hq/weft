@@ -56,10 +56,13 @@ pub struct Headless {
     /// a session with no terminal on another one.
     #[serde(default)]
     pub own_model: Option<OwnModel>,
-    /// Its mode that plans and changes nothing, for one that does not take a
-    /// typed `/plan` without its terminal: Weft then sets the mode.
+    /// Its mode that plans and changes nothing. Weft sets it for a typed
+    /// `/plan`.
     #[serde(default)]
     pub plan_mode: Option<String>,
+    /// It takes a typed `/plan` itself with no terminal.
+    #[serde(default)]
+    pub plan_typed: bool,
     /// The tool whose request for permission asks the person to approve a
     /// plan, or a request beside the protocol's that asks it: a decision of
     /// theirs, whatever they allow without asking.
@@ -73,9 +76,6 @@ pub struct Headless {
     /// protocol has no request for it.
     #[serde(default)]
     pub lists: Option<Lists>,
-    /// What the person types for its own review, for a harness that has one.
-    #[serde(default)]
-    pub review: Option<String>,
     /// How it tells a session's past, for a harness whose own record does not
     /// say all of it.
     #[serde(default)]
@@ -279,9 +279,8 @@ mod tests {
     }
 
     #[test]
-    fn each_app_names_its_login_and_its_own_review_where_it_has_one() {
+    fn each_app_names_its_login() {
         let login = |name: &str| file(name)["sign_in"]["command"][0].clone();
-        let review = |name: &str| Headless::of(&file(name)["headless"]).unwrap().review;
         for (name, words) in [
             ("claude-code", "auth"),
             ("codex", "login"),
@@ -289,8 +288,6 @@ mod tests {
             ("antigravity", "login"),
         ] {
             assert_eq!(login(name), words, "{name}");
-            let own = ["claude-code", "codex"].contains(&name).then(|| "/review".to_string());
-            assert_eq!(review(name), own, "{name}");
         }
     }
 }

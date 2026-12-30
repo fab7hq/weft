@@ -18,12 +18,17 @@ pub enum Lookup {
     Found,
     /// It does not exist there yet.
     NotYet,
+    /// It exists there, but not as an address this reads.
+    Unclear,
     /// No name server could be asked (no resolver, no network, no answer).
     CannotAsk,
 }
 
 const A: u16 = 1;
 const NS: u16 = 2;
+const CNAME: u16 = 5;
+/// The code of an answer that a name does not exist.
+const NO_SUCH_NAME: u8 = 3;
 const WAIT: Duration = Duration::from_secs(2);
 
 /// Ask whether `address`'s name is published at its zone's name servers.
@@ -50,11 +55,7 @@ pub fn published(address: &str) -> Lookup {
         .collect();
     for server in servers {
         if let Some(answer) = ask(server, host, A, false) {
-            return if answer.rcode == 0 && answer.count(A) > 0 {
-                Lookup::Found
-            } else {
-                Lookup::NotYet
-            };
+            return answer.said();
         }
     }
     Lookup::CannotAsk
@@ -138,6 +139,15 @@ impl Answer {
         Some(Answer { rcode, records })
     }
 
+    /// What it says of the name it was asked for.
+    fn said(&self) -> Lookup {
+        match self.rcode {
+            NO_SUCH_NAME => Lookup::NotYet,
+            0 if self.count(A) + self.count(CNAME) > 0 => Lookup::Found,
+            _ => Lookup::Unclear,
+        }
+    }
+
     fn count(&self, kind: u16) -> usize {
         self.records.iter().filter(|(k, _)| *k == kind).count()
     }
@@ -207,6 +217,19 @@ mod tests {
         assert_eq!(a.count(A), 0);
         assert!(Answer::parse(&ns_answer(7, 0), 8).is_none(), "another question's answer");
         assert_eq!(Answer::parse(&ns_answer(9, 3), 9).unwrap().rcode, 3, "no such name");
+    }
+
+    /// Only "no such name" keeps an address from the phone for good.
+    #[test]
+    fn a_name_is_not_there_only_when_its_server_says_so() {
+        let answer = |rcode, kinds: &[u16]| {
+            Answer { rcode, records: kinds.iter().map(|k| (*k, None)).collect() }.said()
+        };
+        assert_eq!(answer(3, &[]), Lookup::NotYet);
+        assert_eq!(answer(0, &[A]), Lookup::Found);
+        assert_eq!(answer(0, &[CNAME]), Lookup::Found, "it points at a name elsewhere");
+        assert_eq!(answer(0, &[]), Lookup::Unclear, "an address of another kind, or none");
+        assert_eq!(answer(5, &[]), Lookup::Unclear, "refused");
     }
 
     #[test]

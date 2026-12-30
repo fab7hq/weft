@@ -59,8 +59,6 @@ pub struct Project {
     /// The harnesses the person can start here, fresh, as
     /// `agents.available` last answered.
     starts: Vec<String>,
-    /// The harness files, as the daemon read them: how to resume a session.
-    files: Harnesses,
     /// What the project still needs before RingFrame is set up in it, if it
     /// is not.
     setup: Option<Needs>,
@@ -123,7 +121,6 @@ impl Project {
             zone: answer["agents"]["zone"].as_i64().unwrap_or(0),
             readiness: answer["readiness"].clone(),
             starts: Vec::new(),
-            files: serde_json::from_value(answer["harnesses"].clone()).unwrap_or_default(),
             setup: serde_json::from_value(answer["setup"].clone()).unwrap_or_default(),
             standing: Value::Null,
             turbo: answer["turbo"].as_bool().unwrap_or(false),
@@ -249,6 +246,7 @@ impl Project {
         let evals = unit.map(|unit| eval_page::done(&self.work.record, unit)).unwrap_or_default();
         json!({"type": "session", "agent": agent_id(&self.key, session.pane), "session": session,
                "stands": {"mark": mark, "said": said}, "asks_for": session.asks_for(),
+               "question": session.question(self.titles.get(&session.harness).unwrap_or(&session.harness)),
                "evals": evals})
     }
 
@@ -389,7 +387,21 @@ impl Project {
         }
         row["turbo"] = self.turbo.into();
         row["reopened"] = self.reopened.into();
+        row["ended_evals"] = self.ended_evals();
         row
+    }
+
+    /// Each Eval the bell tells of, with whose session it read, when it read
+    /// one: a team's item is named by its team.
+    fn ended_evals(&self) -> Value {
+        let ended = weft_core::notice::evals(&self.work.record).into_iter().map(|e| {
+            let row = e.unit.strip_prefix("session:").and_then(|id| self.session_row(id));
+            let mut told = json!(e);
+            told["harness"] = row.map(|r| r.harness.clone()).into();
+            told["session"] = row.and_then(|r| r.title.clone()).into();
+            told
+        });
+        ended.collect()
     }
 
     /// Take what `agents.available` answered; whether it changed.
@@ -437,9 +449,7 @@ impl Project {
             .iter()
             .map(|h| {
                 let title = self.titles.get(h).map_or(h.as_str(), String::as_str);
-                // The app's own review, as it is typed.
-                let review = self.files.find(h).and_then(|h| h.headless.review.as_deref());
-                json!({"project": self.name, "harness": h, "title": title, "review": review})
+                json!({"project": self.name, "harness": h, "title": title})
             })
             .collect()
     }
@@ -1005,8 +1015,8 @@ mod tests {
         assert_eq!(
             p.harnesses(),
             [
-                json!({"project": "weft", "harness": "claude", "title": "Claude Code", "review": null}),
-                json!({"project": "weft", "harness": "codex", "title": "codex", "review": null})
+                json!({"project": "weft", "harness": "claude", "title": "Claude Code"}),
+                json!({"project": "weft", "harness": "codex", "title": "codex"})
             ]
         );
         let session = |id: Option<&str>| Call::StartSession {
@@ -1016,9 +1026,6 @@ mod tests {
         };
         assert_eq!(p.start("codex"), Ok(session(None)));
         assert_eq!(p.start("sh").unwrap_err().0, "no_harness");
-        let files = weft_core::harness::fixture::harnesses();
-        p.files = weft_core::harness::Harnesses(vec![files.find("codex").unwrap().clone()]);
-        assert_eq!(p.harnesses()[1]["review"], "/review", "its own review, as it is typed");
         let ended = weft_core::sessions::State::Ended;
         p.sessions.push(weft_core::sessions::Row::of("codex", "s_old", ended, None, 5));
         assert_eq!(p.resume("codex", "s_old"), Ok(session(Some("s_old"))));

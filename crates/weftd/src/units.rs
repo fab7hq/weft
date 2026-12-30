@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use ringframe::evidence::runs_nothing;
 use weft_core::own::{Call, Turn, Unit, Whose, Words, whose};
 use weft_core::sessions::is_id;
+use weft_core::steps::Said;
 
 /// A larger file is named and not kept.
 const KEEP_BYTES: u64 = 16 * 1024 * 1024;
@@ -212,6 +213,11 @@ impl Units {
     /// Weft itself wrote `text` to the unit's session.
     pub fn told(&mut self, unit: &str, text: &str) {
         self.change(unit, |u| _ = u.told.insert(prompt_digest(text)));
+    }
+
+    /// The person's message went with a step.
+    pub fn stepped(&mut self, unit: &str, said: Said) {
+        self.change(unit, |u| u.said.push(said));
     }
 
     pub fn said(&mut self, unit: &str, words: Words) {

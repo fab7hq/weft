@@ -21,8 +21,13 @@ speaks = "acp"
 command = ["acp"]
 request = { command = "CommandLine", about = ["toolSummary"] }   # in a request, the command it asks for, and what is only said of it
 no_ends_turn = true   # and drops a prompt that comes just then
+plan_mode = "plan"
+plan_typed = true   # it takes a typed /plan itself: Weft does not set the mode
 own_model = { file = "settings.json", key = "model" }   # it starts on a default of its own
 lists = { command = ["models"], efforts = ["none", "low", "medium", "high", "xhigh", "max"] }   # prints its models, each at each effort
+
+[steps]   # what goes before the person's message for each step of the ring; a step not named here sends its rules alone
+commands = { brainstorm = "/grill-me", plan = "/plan", implement = "/goal" }
 
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = "settings.json"

@@ -302,7 +302,7 @@ mod tests {
                 vec![
                     (
                         "bundle.toml",
-                        "cc1340863864af1cb34504c0f9b9e5795b0edb952e1c1a3a46c855be9eaf0f61",
+                        "b432466014412482aa2b6e467750cd37540a382c7c67344f9747d088b5419b68",
                     ),
                     (
                         "config/harnesses/antigravity.toml",

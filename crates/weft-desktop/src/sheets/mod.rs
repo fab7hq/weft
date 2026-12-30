@@ -17,6 +17,7 @@ mod seal;
 mod session;
 mod settings;
 mod start;
+mod steps;
 mod team;
 mod team_agent;
 mod team_work;
@@ -27,6 +28,7 @@ mod work;
 use std::path::Path;
 
 use weft_core::harness::Harnesses;
+use weft_core::steps::Step;
 
 use crate::app::{ActiveSheet, BottomBarState};
 use crate::daemon::ProjectClient;
@@ -61,6 +63,9 @@ pub struct SheetProps<'a> {
     /// The setting being typed, and its text.
     pub setting_editing: Option<&'a Vec<String>>,
     pub setting_text: &'a str,
+    /// The step Settings shows, and the app its command is for.
+    pub step: Step,
+    pub step_app: Option<&'a str>,
     /// Keep finished sessions shows Custom, whatever the days.
     pub keep_custom: bool,
     /// Each reader's model and effort are open in Settings › Eval.

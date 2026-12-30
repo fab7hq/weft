@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use ringframe::api;
 use weft_core::conversation::{Conversation, Item, Kind};
 use weft_core::own::{Turn, Unit, Words};
+use weft_core::steps::Said;
 use weft_core::turns::stamp;
 
 use crate::units::{Units, prompt_digest};
@@ -80,7 +81,7 @@ pub fn of(units: &Units, id: &str, transcripts: &Transcripts) -> Option<api::Uni
                 stamp(unit.began as i64)
             ));
         }
-        add(&mut out, &said, &turns, &unit.told);
+        add(&mut out, &said, &turns, unit);
     }
     // What a team is for stood before anything was said to it.
     let first = out.messages.iter().map(|m| m.at.clone()).min();
@@ -137,14 +138,9 @@ fn asked(out: &mut api::Unit, units: &Units, item: &Unit, transcripts: &Transcri
                 let (Some(t), Some(text)) = (i.at, &i.text) else { continue };
                 let new = from < until(t) as u64 && t as u64 <= *at;
                 let new = new && before.is_none_or(|b| t as u64 > b);
-                if new && !lead.told.contains(&prompt_digest(text)) {
+                if let Some(text) = persons(lead, text).filter(|_| new) {
                     heard = true;
-                    put(&Words {
-                        at: t as u64,
-                        by: "person".into(),
-                        text: text.clone(),
-                        asked: true,
-                    });
+                    put(&Words { at: t as u64, by: "person".into(), text, asked: true });
                 }
             }
         }
@@ -219,15 +215,19 @@ fn until(at: i64) -> i64 {
     if at % 1000 == 0 { at + 999 } else { at }
 }
 
+/// The person's own words of a message in the unit's session: none where Weft
+/// wrote it, and without what a step sent with them.
+fn persons(unit: &Unit, text: &str) -> Option<String> {
+    if unit.told.contains(&prompt_digest(text)) {
+        return None;
+    }
+    Some(Said::of(text, &unit.said).map_or(text, |s| &s.words).to_string())
+}
+
 /// Put what was said in one session with the unit, where the turn it was said
 /// in is the unit's own. A message comes before its turn begins, and a reply
 /// after.
-fn add(
-    out: &mut api::Unit,
-    said: &[Item],
-    turns: &[(&Turn, bool)],
-    told: &std::collections::BTreeSet<String>,
-) {
+fn add(out: &mut api::Unit, said: &[Item], turns: &[(&Turn, bool)], unit: &Unit) {
     let mut last = 0;
     for i in said {
         let at = i.at.unwrap_or(last);
@@ -243,13 +243,13 @@ fn add(
             continue;
         }
         let text = i.text.clone().filter(|t| !t.trim().is_empty());
-        let says = |by: &str| text.map(|text| api::Said { at: stamp(at), by: by.into(), text });
+        let says = |by: &str, text| api::Said { at: stamp(at), by: by.into(), text };
         match i.kind {
             Kind::Person => {
-                let persons = |s: &api::Said| !told.contains(&prompt_digest(&s.text));
-                out.messages.extend(says("person").filter(persons));
+                let words = text.and_then(|t| persons(unit, &t));
+                out.messages.extend(words.map(|w| says("person", w)));
             }
-            Kind::Agent => out.replies.extend(says("agent")),
+            Kind::Agent => out.replies.extend(text.map(|t| says("agent", t))),
             Kind::Step => out.checks.extend(i.command.clone().map(|command| {
                 let settles = |o: &&Item| o.kind == Kind::Outcome && o.call == i.call;
                 let later = || said.iter().find(settles).filter(|_| i.call.is_some())?.failed;
@@ -290,6 +290,10 @@ mod tests {
         }
 
         fn review(&self, lines: &[(&str, i64, &str)]) -> api::Unit {
+            self.reviewed("a", lines)
+        }
+
+        fn reviewed(&self, id: &str, lines: &[(&str, i64, &str)]) -> api::Unit {
             let map = serde_json::json!({
                 "verified": "", "path": "", "find": "{session}.jsonl", "time": "at",
                 "person": {"when": {"type": "person"}, "text": "text"},
@@ -306,7 +310,7 @@ mod tests {
             std::fs::write(self.dir.path().join("s.jsonl"), text).unwrap();
             let map = Conversation::of(&map).unwrap();
             let all = [("h".to_string(), (map, self.dir.path().to_path_buf()))];
-            of(&self.units, "a", &Transcripts { kept: all.into(), ..Default::default() }).unwrap()
+            of(&self.units, id, &Transcripts { kept: all.into(), ..Default::default() }).unwrap()
         }
     }
 
@@ -420,6 +424,30 @@ mod tests {
         ]);
         assert_eq!(texts(&got.messages), ["Keep the docs right.", "Name the owner too."]);
         assert_eq!(texts(&got.replies), ["Write plan.txt.", "Written."]);
+    }
+
+    /// A step's command and rules are Weft's, not what the person asked for.
+    #[test]
+    fn a_review_reads_the_words_of_a_step_and_not_its_rules() {
+        use weft_core::steps::{Step, Stepped};
+        let sent = Stepped {
+            step: Step::Implement,
+            command: "/goal".into(),
+            rules: vec!["Do one step at a time.".into()],
+        };
+        let (session, lead) = ("Fix the login.", "Ship the docs.");
+        let whole = |words: &str| sent.whole(words);
+        let said = |words: &str| vec![Said { words: words.into(), sent: sent.clone() }];
+
+        let mut own = unit("s", &[turn(1000, 2000)]);
+        own.said = said(session);
+        let got = Bench::new(&[own]).reviewed("s", &[("person", 900, &whole(session))]);
+        assert_eq!(texts(&got.messages), [session]);
+
+        let mut leads = unit("lead", &[turn(1000, 9000)]);
+        leads.said = said(lead);
+        let got = Bench::new(&[item(&[5000]), leads]).review(&[("person", 900, &whole(lead))]);
+        assert_eq!(texts(&got.messages), ["Keep the docs right.", lead]);
     }
 
     #[test]

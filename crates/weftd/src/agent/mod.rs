@@ -183,6 +183,9 @@ pub trait Protocol: Send {
     fn hear(&mut self, message: &Value) -> Heard;
     /// `id` is Weft's own for this prompt, a UUID; [`Event::Arrived`] names it.
     fn prompt(&mut self, id: &str, text: &str) -> Vec<Value>;
+    /// Put it back from planning to how it worked before; nothing when it
+    /// does not plan.
+    fn leave_plan(&mut self) -> Vec<Value>;
     /// Whether the harness names a prompt as it takes it, not only once it is
     /// done with it.
     fn signs_at_once(&self) -> bool {
@@ -221,6 +224,31 @@ pub fn protocol(how: &Headless, start: Start, own_model: Option<String>) -> Box<
 fn to_plan(typed: &str) -> Option<&str> {
     let rest = typed.strip_prefix("/plan")?;
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
+/// The mode a session is in, and the one it goes back to after planning.
+#[derive(Debug, Default)]
+struct Mode {
+    now: Option<String>,
+    before: Option<String>,
+}
+
+impl Mode {
+    fn is(&mut self, mode: &str, planning: Option<&String>) {
+        self.now = Some(mode.into());
+        if planning.is_none_or(|p| p != mode) {
+            self.before = self.now.clone();
+        }
+    }
+
+    /// The mode to go back to, when it plans now.
+    fn leaves(&mut self, planning: Option<&String>) -> Option<String> {
+        if self.now.is_none() || self.now.as_ref() != planning {
+            return None;
+        }
+        self.now = Some(self.before.clone().unwrap_or_else(|| "default".into()));
+        self.now.clone()
+    }
 }
 
 /// What a typed command that starts no turn came to. `rests` when no turn

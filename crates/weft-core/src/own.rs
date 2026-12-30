@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::steps::Said;
+
 /// One unit of work, as its file keeps it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unit {
@@ -41,6 +43,9 @@ pub struct Unit {
     /// them is the person's.
     #[serde(default)]
     pub told: BTreeSet<String>,
+    /// The person's messages that went with a step, oldest first.
+    #[serde(default)]
+    pub said: Vec<Said>,
     /// An item's: each time its team's lead asked for a step of it, with the
     /// unit of the lead's session.
     #[serde(default)]

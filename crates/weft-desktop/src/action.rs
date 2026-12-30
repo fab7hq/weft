@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use weft_core::steps::Step;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Window(WindowAct),
@@ -52,8 +54,10 @@ pub enum WindowAct {
     OpenSettings,
     /// The bell: its Notifications opened or closed.
     ToggleNotices,
-    /// A notification opened: marked read, and what it is about in front.
+    /// A notification opened: what it is about in front.
     OpenNotice(Notified),
+    /// Every notification that asks nothing, put away.
+    ClearNotices,
     RequestQuit,
     Focus(Focus),
 }
@@ -65,12 +69,25 @@ pub enum Notified {
     Agent { project: PathBuf, pane: u32 },
     /// A team's card or staged step, by its id.
     Team { project: PathBuf, weave: String, id: String },
+    /// A piece of a team's work, ended.
+    Work { project: PathBuf, weave: String, item: String },
+    /// An Eval that ended.
+    Eval { project: PathBuf, eval: String },
+    /// Remote, whose address is late.
+    Remote,
+    /// A device asking to be allowed, whose question is under the window.
+    Device,
+    /// A project that did not open.
+    Project(PathBuf),
+    /// What Updates lists as behind.
+    Updates,
 }
 
 /// Settings' sections, listed beside the one shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     General,
+    Steps,
     Eval,
     Apps,
 }
@@ -234,6 +251,9 @@ pub enum SheetAct {
     Toggle(Setting),
     /// A setting's choices shown, or hidden again, by its key.
     OpenChoice(Vec<String>),
+    /// The step Settings shows, and the app its command is for.
+    StepShown(Step),
+    StepApp(String),
     /// A setting chosen; `None` takes it out.
     Choose {
         key: Vec<String>,
@@ -348,12 +368,6 @@ pub enum PaneAct {
         group: usize,
         tab: usize,
     },
-    /// The agent's app's own review: what starts it, in the message field.
-    OwnReview {
-        group: usize,
-        tab: usize,
-        types: String,
-    },
     /// Whether to end the agent, asked first.
     AskEnd {
         project: PathBuf,
@@ -431,6 +445,7 @@ impl Menu {
             Menu::Layout(_) => "layout menu".into(),
             Menu::Tab(_) => "tab menu".into(),
             Menu::Foot(FootMenu::Inbox) => "inbox".into(),
+            Menu::Foot(FootMenu::Ring) => "ring".into(),
             Menu::Foot(_) | Menu::Reader(_) => "pick list".into(),
             Menu::Choice(key) => format!("choices {key}"),
         }
@@ -443,6 +458,8 @@ pub enum FootMenu {
     Inbox,
     Models,
     Efforts,
+    /// The steps' ring.
+    Ring,
 }
 
 /// What a session's conversation and its foot ask.
@@ -452,6 +469,8 @@ pub enum SessionAct {
     Menu(FootMenu),
     Model(String),
     Effort(String),
+    /// The step of the message in the field: picked, or taken off again.
+    Step(Step),
     /// End the turn that runs.
     Stop,
     /// `send`, `edit` or `delete` a message in the inbox.

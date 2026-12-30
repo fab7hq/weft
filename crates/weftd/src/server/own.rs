@@ -10,6 +10,7 @@ use serde_json::json;
 use weft_core::conversation::Item;
 use weft_core::own::{Unit, Words};
 use weft_core::signal::Sent;
+use weft_core::steps::Said;
 
 use super::headless::new_id;
 use super::{Answer, Session};
@@ -28,6 +29,8 @@ pub(super) struct Own {
     items: HashMap<String, String>,
     /// By project and pane.
     at: HashMap<(usize, u32), Works>,
+    /// The messages that went with a step, by the session they went to.
+    stepped: HashMap<(String, String), Vec<Said>>,
 }
 
 #[derive(Default)]
@@ -38,6 +41,8 @@ struct Works {
     turn: Option<(String, u64)>,
     /// What Weft wrote to it, until the turn that it begins.
     told: Vec<String>,
+    /// What went with a step, until its session's id is known.
+    stepped: Vec<Said>,
 }
 
 /// What is said of a team's item, and by whom.
@@ -75,12 +80,23 @@ impl Own {
         let sessions = units.all().filter(|u| !u.item).flat_map(of).collect();
         let led = |u: &Unit| Some((u.id.clone(), u.harness.clone()?));
         let items = units.all().filter(|u| u.item).filter_map(led).collect();
-        Own { watch: Watch::over(units), sessions, items, at: HashMap::new() }
+        let mut stepped = HashMap::<_, Vec<Said>>::new();
+        for unit in units.all().filter(|u| !u.said.is_empty()) {
+            for session in &unit.sessions {
+                stepped.entry(session.clone()).or_default().extend(unit.said.iter().cloned());
+            }
+        }
+        Own { watch: Watch::over(units), sessions, items, at: HashMap::new(), stepped }
     }
 
     /// The harness sessions a session of Weft's has had.
     pub fn sessions_of(&self, id: &str) -> impl Iterator<Item = &(String, String)> {
         self.sessions.iter().filter(move |(_, unit)| *unit == id).map(|(session, _)| session)
+    }
+
+    /// The messages that went to a session with a step.
+    pub fn stepped(&self, session: &(String, String)) -> &[Said] {
+        self.stepped.get(session).map(Vec::as_slice).unwrap_or_default()
     }
 
     /// The harness of a session, or of an item's lead.
@@ -192,7 +208,13 @@ impl Session {
         if self.own.at.contains_key(&(at, pane))
             && let Some(who) = self.who(at, pane)
         {
+            let key = (who.harness.clone(), session.to_string());
             self.session_unit(at, pane, &Who { session: Some(session.into()), ..who });
+            let here = self.own.at.entry((at, pane)).or_default();
+            let stepped = std::mem::take(&mut here.stepped);
+            if !stepped.is_empty() {
+                self.own.stepped.entry(key).or_default().extend(stepped);
+            }
         }
     }
 
@@ -267,6 +289,23 @@ impl Session {
     /// The person sent an agent with no terminal a message, or it is told one.
     pub(super) fn own_prompted(&mut self, at: usize, pane: u32) {
         self.turn_begins(at, pane);
+    }
+
+    /// What was just sent there went with a step: its app's own record does
+    /// not tell the words from the rest.
+    pub(super) fn own_stepped(&mut self, at: usize, pane: u32, said: Said) {
+        let Some(who) = self.who(at, pane) else { return };
+        let here = self.own.at.entry((at, pane)).or_default();
+        match who.session {
+            Some(id) => {
+                let stepped = self.own.stepped.entry((who.harness, id)).or_default();
+                stepped.push(said.clone());
+            }
+            None => here.stepped.push(said.clone()),
+        }
+        if let Some((unit, _)) = here.turn.clone() {
+            self.own.watch.tell(move |units| units.stepped(&unit, said));
+        }
     }
 
     /// What an agent with no terminal does.

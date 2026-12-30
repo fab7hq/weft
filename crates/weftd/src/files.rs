@@ -165,6 +165,7 @@ mod tests {
             kind: Kind::Agent,
             at: None,
             text: None,
+            sent: None,
             tool: None,
             arg: None,
             call: None,

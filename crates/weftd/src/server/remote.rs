@@ -106,7 +106,7 @@ impl Session {
                 }
                 match (view["tunnel"].as_str(), view["answers"] == true) {
                     (Some("up"), true) => Some(Ok(())),
-                    (Some("up"), false) => {
+                    (Some("up" | "late"), _) => {
                         job.now(ADDRESS);
                         None
                     }

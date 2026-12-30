@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::steps::Stepped;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
@@ -31,9 +33,17 @@ pub struct Message {
     /// Weft's own, for a team: gone when the team is stopped.
     #[serde(default)]
     pub team: bool,
+    /// The step the person picked for it, and what goes with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<Stepped>,
 }
 
 impl Message {
+    /// All that its agent gets.
+    pub fn whole(&self) -> String {
+        self.sent.as_ref().map_or_else(|| self.text.clone(), |s| s.whole(&self.text))
+    }
+
     pub fn in_inbox(&self) -> bool {
         matches!(self.state, State::NotSent | State::Unconfirmed)
     }
@@ -63,8 +73,8 @@ const SIGN_WITHIN: i64 = 30_000;
 pub struct Queue(pub Vec<Message>);
 
 impl Queue {
-    pub fn add(&mut self, id: String, text: String, team: bool, now: i64) {
-        self.0.push(Message { id, text, at: now, state: State::Waiting, team });
+    pub fn add(&mut self, id: String, text: String, sent: Option<Stepped>, team: bool, now: i64) {
+        self.0.push(Message { id, text, at: now, state: State::Waiting, team, sent });
     }
 
     /// The next message to hand over, which counts as handed over from now on:
@@ -120,8 +130,8 @@ mod tests {
 
     fn two() -> Queue {
         let mut q = Queue::default();
-        q.add("a".into(), "one".into(), false, 0);
-        q.add("b".into(), "two".into(), false, 0);
+        q.add("a".into(), "one".into(), None, false, 0);
+        q.add("b".into(), "two".into(), None, false, 0);
         q
     }
 

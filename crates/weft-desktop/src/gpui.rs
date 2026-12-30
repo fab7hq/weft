@@ -30,6 +30,9 @@ pub mod palette {
     pub const BLUE_BORDER: &str = "#58a6ff";
     pub const RED: &str = "#f85149";
     pub const RED_BG: &str = "#2d1216";
+    /// The steps', around the ring from its top.
+    pub const STEPS: [&str; 4] = ["#e1d473", "#8dd692", "#bda5f1", "#ef93bc"];
+    const STEPS_LIGHT: [&str; 4] = ["#837600", "#398141", "#7453ae", "#b0457b"];
     /// Corners: a boxed control's, and a menu's, popover's or sheet's.
     pub const RADIUS_CONTROL: u32 = 4;
     pub const RADIUS_PANEL: u32 = 6;
@@ -77,6 +80,9 @@ pub mod palette {
             ORANGE => "#c2590a",
             RED => "#c82829",
             RED_BG => "#fceaea",
+            s if STEPS.contains(&s) => {
+                STEPS_LIGHT[STEPS.iter().position(|c| *c == s).unwrap_or_default()]
+            }
             "#388bfd55" => "#1d5fd633",
             // The hairline grid, Next before an answer, and a ready app's line.
             "#25355038" => "#0f172a0f",
@@ -103,6 +109,11 @@ pub mod palette {
             (LINE, "#d5dde9"),
             (CANVAS, "#f5f7fa"),
             (SURFACE, "#ffffff"),
+            (LINE_HOVER, "#b8c5d9"),
+            (STEPS[0], STEPS_LIGHT[0]),
+            (STEPS[1], STEPS_LIGHT[1]),
+            (STEPS[2], STEPS_LIGHT[2]),
+            (STEPS[3], STEPS_LIGHT[3]),
         ] {
             if out.contains(dark) {
                 out = out.replace(dark, light);

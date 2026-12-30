@@ -255,6 +255,7 @@ impl WeftDesktopApp {
             let _ = c.read("eval", &eval, None, Then::EvalView { eval: eval.clone() });
         }
         self.places.push(ActiveSheet::EvalView { project, eval, at });
+        self.page_seen();
         self.settle();
     }
 

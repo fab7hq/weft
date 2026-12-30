@@ -29,6 +29,7 @@ mod jobs;
 mod judges;
 mod login;
 mod models;
+mod notices;
 mod offers;
 mod own;
 mod prepare;
@@ -453,6 +454,8 @@ pub struct Session {
     update: Option<Newer>,
     /// What each agent app last said it offers to run on.
     models: models::Kept,
+    /// Which notifications were put away.
+    notices: notices::Notices,
     sign_ins: sign_in::SignIns,
     _held: Option<crate::versions::Held>,
     /// What takes a while, told as it goes: made here, kept on the board.
@@ -783,6 +786,7 @@ impl Session {
             dismissed: None,
             update: None,
             models: models::Kept::read(config),
+            notices: notices::Notices::read(config),
             sign_ins: Default::default(),
             _held: crate::versions::hold_own(),
             jobs,
@@ -841,6 +845,8 @@ impl Session {
                     let done = matches!(answer, Answer::Done);
                     self.answer(by, answer);
                     if done {
+                        // What was told of the units last is written first.
+                        self.own.watch.ask(|_| ());
                         return Ok(());
                     }
                     if let Some(at) = self.dismissed.take() {
@@ -912,9 +918,11 @@ impl Session {
                 }
                 // What the machine's apps have is told to every client.
                 Wake::Setup { to: Viewer::Project(_), view } => {
+                    self.behind_noticed(&view);
                     self.clients.broadcast_all(&Out::Setup { view })
                 }
                 Wake::Setup { to: Viewer::Client(id), view } => {
+                    self.behind_noticed(&view);
                     self.clients.send_to(id, &Line::Event(Out::Setup { view }))
                 }
                 Wake::Models(did) => self.models_did(did),
@@ -1751,6 +1759,7 @@ impl Session {
             // What is already waiting on a person, so a client that
             // arrives after it was staged can still answer it.
             "remote": self.clients.remote.as_ref().map(|(_, v)| v),
+            "notices": self.notices.away,
             "pendings": self.projects[at]
                 .waiting
                 .iter()
@@ -1808,16 +1817,17 @@ impl Session {
                 return Ok(if protocol == PROTOCOL {
                     self.clients.names.insert(client, name);
                     Answer::Ok(serde_json::json!({
-                        "protocol": PROTOCOL,
-                        "name": self.machine_name(),
-                        "system_name": crate::machine::system_name(),
-                        // What is the machine's, not a project's: Settings
-                        // shows it before any project is open.
-                        "harnesses": self.harness_files(),
-                        "start_at_login": self.start_at_login(),
-                        "remote": self.clients.remote.as_ref().map(|(_, v)| v),
-                        "update": self.update.as_ref().map(|u| &u.version),
-                    }))
+                                "protocol": PROTOCOL,
+                                "name": self.machine_name(),
+                                "system_name": crate::machine::system_name(),
+                                // What is the machine's, not a project's: Settings
+                                // shows it before any project is open.
+                                "harnesses": self.harness_files(),
+                                "start_at_login": self.start_at_login(),
+                                "remote": self.clients.remote.as_ref().map(|(_, v)| v),
+                    "notices": self.notices.away,
+                                "update": self.update.as_ref().map(|u| &u.version),
+                            }))
                 } else {
                     Answer::No(
                         "protocol",
@@ -1828,6 +1838,11 @@ impl Session {
             // Opening resizes nothing: another window may be drawing these
             // agents at its own size.
             Call::Open { path: project, rows, cols, raw } => {
+                // One already open keeps its agents, whatever became of its folder.
+                let root = weft_core::state::normalize_project_path(Path::new(&project));
+                if !root.is_dir() && !self.projects.iter().any(|p| p.root == root && !p.closed) {
+                    return Ok(Answer::No("no_folder", "its folder is gone".into()));
+                }
                 self.clients.sizes.insert(client, (rows, cols));
                 if raw {
                     self.clients.quiet.remove(&client);
@@ -2028,6 +2043,7 @@ impl Session {
                 return Ok(self.set_config((client, call_id), &scope, key, value));
             }
             Call::ConfigRetire => return Ok(self.retire_projects()),
+            Call::PutAway { notices } => self.put_away(notices),
             Call::RemoteView { view } => {
                 if !self.clients.named(client, "weft-remote") {
                     return Ok(Answer::No("not_remote", "only weft remote has a view".into()));

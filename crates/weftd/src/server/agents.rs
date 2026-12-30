@@ -718,7 +718,8 @@ impl Session {
     ) -> Answer {
         use crate::conversation as c;
         use crate::harness::OnThisMachine;
-        use weft_core::conversation::Cursor;
+        use weft_core::conversation::{Cursor, Kind};
+        use weft_core::steps::Said;
         let cursor = |t: Option<String>| t.map(|t| Cursor::of(&t).ok_or(())).transpose();
         let (Ok(before), Ok(after)) = (cursor(before), cursor(after)) else {
             return Answer::No("bad_request", "that cursor is not one weftd gave".into());
@@ -734,6 +735,14 @@ impl Session {
             None => c::page(mapping, path.as_deref(), before),
         };
         if let c::Answer::Page { items, .. } | c::Answer::Grown { items, .. } = &mut read {
+            let of = session.map(|s| (harness.to_string(), s.to_string()));
+            let stepped = of.as_ref().map(|of| self.own.stepped(of)).unwrap_or_default();
+            for item in items.iter_mut().filter(|i| i.kind == Kind::Person) {
+                let said = item.text.as_deref().and_then(|t| Said::of(t, stepped));
+                if let Some(said) = said {
+                    (item.text, item.sent) = (Some(said.words.clone()), Some(said.sent.clone()));
+                }
+            }
             let home = std::env::var_os("HOME").map(PathBuf::from);
             let base = crate::files::Base { root: &p.root, home: home.as_deref() };
             crate::files::refs(items, &base, files);
@@ -1196,6 +1205,24 @@ mod index_tests {
         d.call(Call::Hello { client: "new".into(), protocol: PROTOCOL }).unwrap();
         let path = d.root.display().to_string();
         assert!(d.call(Call::Open { path, rows: 24, cols: 80, raw: true }).is_ok());
+    }
+
+    /// A folder that is gone opens no project; one already open stays open,
+    /// its agents still at work.
+    #[test]
+    fn a_project_whose_folder_is_gone_is_not_opened() {
+        let mut d = Daemon::start();
+        let open = |path: &std::path::Path| Call::Open {
+            path: path.display().to_string(),
+            rows: 24,
+            cols: 80,
+            raw: true,
+        };
+        let root = d.root.clone();
+        assert_eq!(d.call(open(&root.join("gone"))), Err("no_folder".into()));
+        d.open();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(d.call(open(&root)).is_ok());
     }
 
     /// What made or sent an Ask is refused by name: never a plain send, and

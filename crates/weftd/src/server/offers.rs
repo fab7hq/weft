@@ -41,7 +41,7 @@ impl Session {
             let why = "that commit is not one this work can go back to";
             return Answer::No("no_commit", why.into());
         };
-        self.prompt(at, pane, after_seal::undo_request(&title, &picked.id), false)
+        self.prompt(at, pane, (after_seal::undo_request(&title, &picked.id), None), false)
     }
 
     /// The commits Undo offers for the rejected work this Eval read.

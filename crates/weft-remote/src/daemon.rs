@@ -151,6 +151,8 @@ pub fn allowed(call: &Call) -> bool {
         // that is set on the machine only (weft-after-desktop ADR-0003 D6).
         // Settings are the machine's: a project has none.
         Call::ConfigGet | Call::ConfigRetire => true,
+        // Notifications the person opened or cleared there.
+        Call::PutAway { .. } => true,
         Call::ConfigSet { scope, key, .. } => {
             let first = key.first().map(String::as_str);
             scope == "machine" && !matches!(first, Some("harnesses" | "remote" | "projects"))
@@ -379,7 +381,7 @@ mod tests {
                 eval: Some("evl_1".into()),
                 draft: None,
             },
-            Call::Session { pane: 0, verb: SessionVerb::Prompt { text: "hi".into() } },
+            Call::Session { pane: 0, verb: SessionVerb::Prompt { text: "hi".into(), step: None } },
             Call::Session { pane: 0, verb: SessionVerb::Resume },
             Call::StartSession { harness: "sh".into(), session: None, folder: None },
             Call::EvalOpen {

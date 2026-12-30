@@ -40,7 +40,30 @@ fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
-/// What the tunnel's thread is doing (`tunnel.rs`).
+/// A tunnel: what its thread is doing (`tunnel.rs`), and its waits.
+struct Tunnel {
+    program: Program,
+    backoff: Backoff,
+}
+
+impl Tunnel {
+    fn started(at: Duration) -> Self {
+        let program = Program::Running { since: at, address: None };
+        Tunnel { program, backoff: Backoff::default() }
+    }
+
+    fn address(&self) -> Option<&str> {
+        match &self.program {
+            Program::Running { address, .. } => address.as_deref(),
+            Program::Waiting { .. } => None,
+        }
+    }
+
+    fn ended(&mut self, at: Duration) {
+        self.program = Program::Waiting { until: at + self.backoff.wait() };
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Program {
     /// Running since `since`, with the address it gave, if it gave one.
@@ -58,14 +81,23 @@ struct World {
     network: bool,
     /// What Cloudflare carries to this machine.
     carried: HashSet<String>,
-    program: Program,
-    backoff: Backoff,
+    first: Tunnel,
+    /// The one beside it, when the rules opened it.
+    second: Option<Tunnel>,
+    /// The most tunnels that ran at once, and how many were started.
+    most: usize,
+    started: u32,
+    /// How long after each name is given it is published, in their order;
+    /// `NAME_PUBLISHED` for the rest.
+    published: Vec<Duration>,
+    /// The provider refuses every new tunnel.
+    refuses: bool,
     /// The program ends this long after the network goes, if it does.
     exits_offline: Option<Duration>,
     offline_since: Option<Duration>,
     names: u32,
     /// When each name was given.
-    given: std::collections::HashMap<String, Duration>,
+    given: std::collections::HashMap<String, (usize, Duration)>,
     recovery: Recovery,
     /// Answers on their way: when they arrive, and what they answer.
     answers: Vec<(Duration, Answer)>,
@@ -92,8 +124,12 @@ impl World {
             wall,
             network,
             carried: HashSet::new(),
-            program: Program::Running { since: Duration::ZERO, address: None },
-            backoff: Backoff::default(),
+            first: Tunnel::started(Duration::ZERO),
+            second: None,
+            most: 1,
+            started: 1,
+            published: Vec::new(),
+            refuses: false,
             exits_offline: None,
             offline_since: None,
             names: 0,
@@ -102,6 +138,7 @@ impl World {
             answers: Vec::new(),
             service: None,
         };
+        w.recovery.may_open_second = true;
         w.tick();
         w
     }
@@ -123,10 +160,14 @@ impl World {
     }
 
     fn address(&self) -> Option<&str> {
-        match &self.program {
-            Program::Running { address, .. } => address.as_deref(),
-            Program::Waiting { .. } => None,
-        }
+        self.first.address()
+    }
+
+    /// Whether this address's name is published.
+    fn is_published(&self, address: &str) -> bool {
+        let Some((n, at)) = self.given.get(address) else { return false };
+        let after = self.published.get(*n).copied().unwrap_or(NAME_PUBLISHED);
+        self.t >= *at + after
     }
 
     /// The machine's side is done: the phone can reach it.
@@ -139,41 +180,59 @@ impl World {
     }
 
     fn ended(&mut self) {
-        let wait = self.backoff.wait();
-        self.program = Program::Waiting { until: self.t + wait };
+        self.first.ended(self.t);
     }
 
-    /// One second of the world, then the loop's tick.
-    fn tick(&mut self) {
-        // The tunnel's program.
-        match self.program.clone() {
+    /// One second of a tunnel's program: the address it gave now, if it did.
+    fn runs(&mut self, tunnel: &mut Tunnel) -> Option<String> {
+        match tunnel.program.clone() {
             Program::Running { since, address: None } => {
-                if self.network && self.t >= since + ADDRESS_AFTER {
-                    self.names += 1;
-                    let name = format!("https://run-{}.trycloudflare.com", self.names);
+                if self.refuses && self.t > since {
+                    tunnel.ended(self.t);
+                } else if self.network && self.t >= since + ADDRESS_AFTER {
+                    let name = format!("https://run-{}.trycloudflare.com", self.names + 1);
                     self.carried.insert(name.clone());
-                    self.given.insert(name.clone(), self.t);
-                    self.program = Program::Running { since, address: Some(name) };
-                    self.backoff.reset();
-                    self.recovery.health.new_name(self.mono());
-                    let (mono, address) = (self.mono(), self.address().map(str::to_string));
-                    let act = self.recovery.report(mono, address.as_deref(), true);
-                    self.perform(act.into_iter().collect());
+                    self.given.insert(name.clone(), (self.names as usize, self.t));
+                    self.names += 1;
+                    tunnel.program = Program::Running { since, address: Some(name.clone()) };
+                    tunnel.backoff.reset();
+                    return Some(name);
                 } else if self.t >= since + ADDRESS_WITHIN {
-                    self.ended();
+                    tunnel.ended(self.t);
                 }
             }
             Program::Running { .. } => {
                 let gone_for = self.offline_since.map(|s| self.t - s);
                 if self.exits_offline.zip(gone_for).is_some_and(|(after, gone)| gone >= after) {
-                    self.ended();
+                    tunnel.ended(self.t);
                 }
             }
             Program::Waiting { until } if self.t >= until => {
-                self.program = Program::Running { since: self.t, address: None };
+                self.started += 1;
+                tunnel.program = Program::Running { since: self.t, address: None };
             }
             Program::Waiting { .. } => {}
         }
+        None
+    }
+
+    /// One second of the world, then the loop's tick.
+    fn tick(&mut self) {
+        // The tunnels' programs.
+        let mut first = std::mem::replace(&mut self.first, Tunnel::started(self.t));
+        if self.runs(&mut first).is_some() {
+            self.recovery.health.new_name(self.mono());
+        }
+        self.first = first;
+        if let Some(mut second) = self.second.take() {
+            let had = second.address().is_some();
+            let gave = self.runs(&mut second);
+            if gave.is_some() || had && second.address().is_none() {
+                self.recovery.second_is(self.mono(), gave);
+            }
+            self.second = Some(second);
+        }
+        self.most = self.most.max(1 + usize::from(self.second.is_some()));
         // Answers that arrived.
         let (now, later): (Vec<_>, Vec<_>) =
             self.answers.drain(..).partition(|(at, _)| *at <= self.t);
@@ -192,22 +251,18 @@ impl World {
                 }
                 Answer::Network => self.recovery.network(self.mono(), self.network),
                 Answer::Name(address) => {
-                    let published =
-                        self.given.get(&address).is_some_and(|g| self.t >= *g + NAME_PUBLISHED);
-                    let lookup = match (self.network, published) {
+                    let lookup = match (self.network, self.is_published(&address)) {
                         (false, _) => Lookup::CannotAsk,
                         (true, true) => Lookup::Found,
                         (true, false) => Lookup::NotYet,
                     };
-                    self.recovery.health.name_seen(self.mono(), lookup);
-                    let address = self.address().map(str::to_string);
-                    self.recovery
-                        .report(self.mono(), address.as_deref(), true)
-                        .into_iter()
-                        .collect()
+                    let first = self.address().map(str::to_string);
+                    self.recovery.named(self.mono(), &address, first.as_deref(), lookup);
+                    Vec::new()
                 }
                 Answer::Report(address) => {
                     if self.network {
+                        assert!(self.is_published(&address), "a phone is told no such name");
                         self.service = Some(address.clone());
                         self.recovery.reported.taken(&address, self.mono());
                     } else {
@@ -234,15 +289,28 @@ impl World {
                 // A poke wakes a thread waiting to start again; one that runs
                 // drops pokes from before it ended.
                 Act::PokeTunnel => {
-                    if let Program::Waiting { .. } = self.program {
-                        self.backoff.reset();
-                        self.program = Program::Running { since: self.t, address: None };
+                    for tunnel in std::iter::once(&mut self.first).chain(&mut self.second) {
+                        if let Program::Waiting { .. } = tunnel.program {
+                            self.started += 1;
+                            *tunnel = Tunnel::started(self.t);
+                        }
                     }
                 }
                 Act::Recycle => {
-                    if let Program::Running { .. } = self.program {
+                    if let Program::Running { .. } = self.first.program {
                         self.ended();
                     }
+                }
+                Act::RecycleSecond => self.second.as_mut().unwrap().ended(self.t),
+                Act::OpenSecond => {
+                    assert!(self.second.is_none());
+                    self.started += 1;
+                    self.second = Some(Tunnel::started(self.t));
+                }
+                Act::CloseSecond => self.second = None,
+                Act::TakeSecond(address) => {
+                    self.first = self.second.take().unwrap();
+                    assert_eq!(self.address(), Some(address.as_str()));
                 }
             }
         }
@@ -380,6 +448,53 @@ fn logging_in_works_within_60_s() {
         w.network_up();
         w.works_within(budget(60) - secs(network_after));
     }
+}
+
+/// Cloudflare publishes a name late, as in December 2026: the phone is told
+/// of no address before it exists, and a second tunnel stands beside the
+/// first until one of them has a name.
+#[test]
+fn a_name_published_late_is_waited_for_beside_a_second() {
+    for (names, within) in [
+        // The second's name is there first.
+        (vec![secs(600), secs(5)], 30 + 15),
+        // The first's is, while the second waits.
+        (vec![secs(400), secs(600)], 400 + 10),
+        // Neither for long: both are given up after 15 minutes.
+        (vec![secs(9000), secs(9000)], 15 * 60 + 30),
+    ] {
+        let mut w = World::start(true);
+        w.published = names.clone();
+        let took = w.works_within(secs(within));
+        assert_eq!(w.most, 2, "{names:?}");
+        assert!(w.started <= 4, "{names:?}: {} started", w.started);
+        w.run_for(secs(300));
+        assert!(w.works() && w.second.is_none(), "{names:?}: one is left, and it is kept");
+        eprintln!("{names:?}: {took:?}");
+    }
+}
+
+/// Where a machine has one address, a second tunnel would take the first's.
+#[test]
+fn no_second_is_opened_where_the_address_is_the_machines() {
+    let mut w = World::start(true);
+    w.recovery.may_open_second = false;
+    w.published = vec![secs(500)];
+    w.works_within(secs(500 + 20));
+    assert_eq!((w.most, w.started), (1, 1));
+}
+
+/// A provider that refuses for too many asks is asked less and less.
+#[test]
+fn a_provider_that_refuses_is_not_asked_on_and_on() {
+    let mut w = World::settled();
+    w.refuses = true;
+    w.ended();
+    let before = w.started;
+    w.run_for(secs(600));
+    assert!(w.started - before <= 9, "{} in ten minutes", w.started - before);
+    w.refuses = false;
+    w.works_within(secs(5 * 60 + 30));
 }
 
 /// The scenarios fail when a target is missed: a tunnel never carried again

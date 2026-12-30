@@ -85,6 +85,9 @@ fn remote_status(remote: Option<&Value>, heard: bool) -> (String, &'static str) 
     if !on {
         return (word("desktop.remote.off").to_string(), palette::MUTED);
     }
+    if remote.is_some_and(|v| v["tunnel"] == "late") {
+        return (word("desktop.remote.starting").to_string(), palette::AMBER);
+    }
     let n = remote.and_then(|v| v["devices"].as_array()).map_or(0, Vec::len);
     let said = match n {
         0 => word("desktop.remote.on").to_string(),

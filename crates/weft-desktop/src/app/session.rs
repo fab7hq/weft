@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use weft_core::conversation::{Item, Kind};
 use weft_core::queue::{Message, State};
 use weft_core::session::{Runs, Session};
+use weft_core::steps::Step;
 use weft_proto::SessionVerb;
 
 use super::WeftDesktopApp;
@@ -25,6 +26,8 @@ pub struct Talk {
     pub answering: Option<Answering>,
     /// What was answered in it, and when: kept in its conversation.
     pub answered: Vec<(i64, String)>,
+    /// The step picked for the message in its field.
+    pub step: Option<Step>,
 }
 
 impl WeftDesktopApp {
@@ -42,6 +45,15 @@ impl WeftDesktopApp {
             || self.eval_in_front().is_some()
             || self.opening_in_front()
             || self.coach_shown().is_some()
+    }
+
+    /// The step picked for the message in this agent's field.
+    pub(super) fn step_of(&self, project: &Path, pane: u32) -> Option<Step> {
+        self.talks.get(&(project.to_path_buf(), pane))?.step
+    }
+
+    pub(super) fn set_step(&mut self, project: &Path, pane: u32, step: Option<Step>) {
+        self.talks.entry((project.to_path_buf(), pane)).or_default().step = step;
     }
 
     /// Where the keyboard rests: the message field of the agent in front, or
@@ -103,6 +115,7 @@ impl WeftDesktopApp {
             connected: c.is_connected(),
             heard: c.lost,
             draft: self.message_text(),
+            step: self.step_of(&tab.project, tab.pane),
             typing,
             files,
             menu: match self.dialogs.menu {
@@ -170,6 +183,12 @@ impl WeftDesktopApp {
         let does = match act {
             SessionAct::Menu(menu) => {
                 self.toggle(Menu::Foot(menu));
+                return;
+            }
+            // The ring stays, for another look or another pick.
+            SessionAct::Step(step) => {
+                let picked = self.step_of(&project, pane) == Some(step);
+                self.set_step(&project, pane, (!picked).then_some(step));
                 return;
             }
             SessionAct::Model(id) => SessionVerb::Pick { model: Some(id), effort: None },
@@ -286,18 +305,27 @@ impl WeftDesktopApp {
     /// A message for an agent: the field is free at once, and has the words
     /// back if it could not be taken.
     pub(super) fn say_to(&mut self, project: &Path, pane: u32, text: String) {
-        let verb = SessionVerb::Prompt { text: text.clone() };
+        let verb = SessionVerb::Prompt { text: text.clone(), step: None };
         let call = weft_proto::Call::Session { pane, verb };
-        let sent =
-            self.client_mut(project).map(|c| c.tell(call, Then::Said { pane, text: text.clone() }));
+        let then = Then::Said { pane, text: text.clone(), step: None };
+        let sent = self.client_mut(project).map(|c| c.tell(call, then));
         if let Some(Err(e)) = sent {
             self.fail(e.to_string());
-            self.back_in_field(project, pane, &text);
+            self.back_in_field(project, pane, &text, None);
         }
     }
 
     /// Words put back in an agent's message field, before what it holds now.
-    pub(super) fn back_in_field(&mut self, project: &Path, pane: u32, words: &str) {
+    pub(super) fn back_in_field(
+        &mut self,
+        project: &Path,
+        pane: u32,
+        words: &str,
+        step: Option<Step>,
+    ) {
+        if step.is_some() {
+            self.set_step(project, pane, step);
+        }
         let field = self.field_of(project, pane);
         let held = field.text().to_string();
         let all = if held.is_empty() { words.to_string() } else { format!("{words}\n{held}") };

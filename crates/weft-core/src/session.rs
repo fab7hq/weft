@@ -229,6 +229,29 @@ impl Session {
         })
     }
 
+    /// What it asks the person, as the bell says it: `Run cargo publish?`.
+    /// `name` is what the person calls its app.
+    pub fn question(&self, name: &str) -> Option<String> {
+        if !self.needs_you() {
+            return None;
+        }
+        let first = |text: &str| text.lines().next().unwrap_or_default().to_string();
+        Some(match self.asks.first().map(|a| &a.what) {
+            _ if self.runs == Runs::Untrusted => word("notice.asks_folder").into(),
+            _ if self.signed_out => fill("notice.asks_sign_in", &[("app", name)]),
+            Some(What::Permission { command: Some(c), .. }) => {
+                fill("notice.asks_run", &[("command", &first(c))])
+            }
+            Some(What::Permission { tool, .. }) => fill("notice.asks_use", &[("tool", tool)]),
+            Some(What::Questions { questions }) => match questions.first() {
+                Some(q) => first(&q.text),
+                None => word("notice.waits").into(),
+            },
+            None if self.reviews().is_some() => word("notice.asks_setup").into(),
+            None => word("notice.waits").into(),
+        })
+    }
+
     /// What its first request asks for, as a list says it.
     fn asks_what(&self) -> &'static str {
         match self.asks.first().map(|a| &a.what) {
@@ -417,6 +440,7 @@ mod tests {
             at: 0,
             state: crate::queue::State::NotSent,
             team: false,
+            sent: None,
         };
         let with = |change: fn(&mut Session)| {
             let mut s = headless.clone();

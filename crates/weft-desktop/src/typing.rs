@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use weft_core::steps::Step;
+
 use crate::action::Focus;
 use crate::text_field::{Shape, TextField};
 
@@ -52,6 +54,9 @@ pub struct SettingsUi {
     pub editing: Option<Vec<String>>,
     /// Keep finished sessions shows Custom, once picked, whatever the days.
     pub keep_custom: bool,
+    /// The step Settings shows, and the app its command is for once picked.
+    pub step: Step,
+    pub step_app: Option<String>,
     /// Each reader's model and effort are open in Settings › Eval.
     pub each_reader: bool,
     /// The tunnel picked in Remote, until it is used.
@@ -64,6 +69,8 @@ impl Default for SettingsUi {
             field: TextField::new(Shape::Line),
             editing: None,
             keep_custom: false,
+            step: Step::Plan,
+            step_app: None,
             each_reader: false,
             remote_pick: None,
         }

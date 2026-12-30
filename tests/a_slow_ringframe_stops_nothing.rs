@@ -218,7 +218,7 @@ impl Client {
 /// The session in `pane` is asked for more and writes `work.txt`: its work,
 /// as an Eval names it.
 fn works(c: &mut Client, dir: &Path, root: &Path, pane: u32) -> String {
-    let verb = SessionVerb::Prompt { text: "Ship it.".into() };
+    let verb = SessionVerb::Prompt { text: "Ship it.".into(), step: None };
     let asked = c.call(Call::Session { pane, verb });
     c.answer(asked, Duration::from_secs(10));
     let deadline = Instant::now() + Duration::from_secs(10);

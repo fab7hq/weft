@@ -67,6 +67,9 @@ pub struct TextRule {
     pub when: Map<String, Value>,
     /// The path of its text: a string, or a list of blocks whose `type` is `text`.
     pub text: String,
+    /// What it begins with, where only those of a kind are messages.
+    #[serde(default)]
+    pub starts: Option<String>,
     /// The marks the harness puts around it: a text without them is not drawn.
     #[serde(default)]
     pub between: Option<[String; 2]>,
@@ -154,6 +157,9 @@ pub struct Item {
     pub at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// The person's: what Weft sent with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<crate::steps::Stepped>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -272,6 +278,7 @@ impl Conversation {
             kind,
             at,
             text: None,
+            sent: None,
             tool: None,
             arg: None,
             call: None,
@@ -281,8 +288,11 @@ impl Conversation {
             mentions: Vec::new(),
         };
         for (kind, rules) in [(Kind::Person, &self.person), (Kind::Agent, &self.agent)] {
-            let said = rules.list().iter().find(|r| fields(entry, &r.when)).and_then(|r| {
+            let mut matching = rules.list().iter().filter(|r| fields(entry, &r.when));
+            let said = matching.find_map(|r| {
                 let raw = path(entry, &r.text).map(text_of)?;
+                let starts = r.starts.as_deref().unwrap_or_default();
+                let raw = Some(raw).filter(|t| t.trim_start().starts_with(starts))?;
                 let said = match &r.between {
                     Some([open, close]) => between_markers(&raw, open, close)?,
                     None => raw,
@@ -578,6 +588,47 @@ mod tests {
         assert!(!format!("{:?}", read.items).contains("one\\ntwo"), "a tool's output");
     }
 
+    /// What a step sent, as each app's own file has it (recorded in HostLab
+    /// with a scripted model): a goal and then a review, or Antigravity's
+    /// `/grill-me`. The person's words come back from each.
+    #[test]
+    fn a_step_reads_as_the_persons_words_from_each_apps_own_file() {
+        use crate::steps::{Said, Step, Stepped};
+        let rules = ["Report only, say HERON-ONE.", "Leave out style, say HERON-TWO."];
+        for (app, text, second, name) in [
+            (
+                "claude-code",
+                include_str!("../tests/fixtures/steps/claude-code.jsonl"),
+                "/code-review",
+                "review",
+            ),
+            ("codex", include_str!("../tests/fixtures/steps/codex.jsonl"), "/review", "review"),
+            ("grok", include_str!("../tests/fixtures/steps/grok.jsonl"), "/code-review", "review"),
+            (
+                "antigravity",
+                include_str!("../tests/fixtures/steps/antigravity.jsonl"),
+                "/grill-me",
+                "brainstorm",
+            ),
+        ] {
+            let said = |command: &str, name: &str| Said {
+                words: format!("Look at the heron file of {name}x. CASE:hello"),
+                sent: Stepped {
+                    step: Step::Review,
+                    command: command.into(),
+                    rules: rules.map(String::from).into(),
+                },
+            };
+            let said = [said("/goal", "goal"), said(second, name)];
+            let read = mapping(app).read(text.as_bytes(), 0).expect("readable");
+            let persons = read.items.iter().filter(|i| i.kind == Kind::Person);
+            let words: Vec<_> = persons
+                .map(|i| Said::of(i.text.as_deref().unwrap(), &said).map(|s| &s.words))
+                .collect();
+            assert_eq!(words, [Some(&said[0].words), Some(&said[1].words)], "{app}");
+        }
+    }
+
     /// A long paste is drawn as what was pasted, beside what was typed.
     #[test]
     fn a_pasted_text_is_drawn_without_its_tags() {
@@ -811,6 +862,7 @@ mod tests {
             kind: Kind::Agent,
             at: None,
             text: Some("`a.md`".into()),
+            sent: None,
             tool: None,
             arg: None,
             call: None,

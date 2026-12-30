@@ -23,7 +23,7 @@ command = ["agent", "stdio"]
 question = "_x.ai/ask_user_question"
 request = { command = "command", about = ["description"] }   # in a request, the command it asks for, and what is only said of it
 no_ends_turn = true   # and drops a prompt that comes just then
-plan_mode = "plan"   # a typed /plan reaches its model as words here
+plan_mode = "plan"
 plan_ready = "_x.ai/exit_plan_mode"   # its request for the person's yes to a plan
 signed_in = "/_meta/defaultAuthMethodId"   # in its first answer: null when nobody is
 lists = { forget = ["sessions", "delete"] }   # its models and their efforts are told by a session alone: one with nothing said in it, deleted after
@@ -51,6 +51,9 @@ person = { when = { "params.update.sessionUpdate" = "user_message_chunk" }, text
 agent = { when = { "params.update.sessionUpdate" = "agent_message_chunk" }, text = "params.update.content.text" }
 steps = { when = { "params.update.sessionUpdate" = "tool_call" }, tool = "/params/update/_meta/x.ai~1tool/name", input = "params.update.rawInput", call = "params.update.toolCallId" }
 outcomes = { when = { "params.update.sessionUpdate" = ["tool_call", "tool_call_update"], "params.update.status" = ["completed", "failed"] }, call = "params.update.toolCallId", failed = { "params.update.status" = "failed" }, exit = { text = "params.update.rawOutput.exit_code", code = [""] } }
+
+[steps]   # what goes before the person's message for each step of the ring; a step not named here sends its rules alone
+commands = { plan = "/plan", implement = "/goal", review = "/code-review" }
 
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = "trusted_folders.toml"

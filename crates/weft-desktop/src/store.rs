@@ -27,8 +27,8 @@ pub struct Store {
     pub followed_at: Option<std::time::Instant>,
     /// The ended sessions read, each as its project and its row's key.
     pub past_read: Vec<(PathBuf, String)>,
-    /// Why each project last failed to open, as told.
-    pub not_opened: HashMap<PathBuf, String>,
+    /// Why each project last failed to open, as told, and since when.
+    pub not_opened: HashMap<PathBuf, (String, i64)>,
     /// Folders the person just picked: once connected, made ready if they
     /// have no Git.
     pub to_prepare: std::collections::HashSet<PathBuf>,

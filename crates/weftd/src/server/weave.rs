@@ -2603,14 +2603,17 @@ impl Session {
     }
 
     /// Close each weave's agent panes idle for [`IDLE_CLOSE`], but those the
-    /// person typed in: their conversations stay resumable.
+    /// person typed in: their conversations stay resumable. One whose command
+    /// still runs is not idle: closing it would end the command.
     pub(super) fn close_idle_weave_panes(&mut self, at: usize) {
         let now = std::time::Instant::now();
         let mut closing = Vec::new();
         let p = &mut self.projects[at];
         let idle = p.teams.on.iter().flat_map(|w| &w.idle).map(|(pane, _)| *pane);
         let seats: Vec<_> = idle.filter_map(|pane| Some((pane, p.seat(pane)?))).collect();
+        let left = |pane| seats.iter().any(|(p, s)| *p == pane && s.left);
         for running in &mut p.teams.on {
+            running.idle.iter_mut().filter(|(p, _)| left(*p)).for_each(|(_, since)| *since = now);
             let idle = idle_to_close(&running.idle, &running.typed_in, now);
             running.idle.retain(|(p, _)| !idle.contains(p));
             for &pane in &idle {
@@ -4814,13 +4817,21 @@ pub(super) const ON_ITS_OWN: (u64, u64) = (u64::MAX - 1, 0);
 /// How long an agent pane may sit idle before it closes.
 const IDLE_CLOSE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
+fn idle_close() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(ms) = std::env::var("WEFT_TEST_IDLE_MS").ok().and_then(|ms| ms.parse().ok()) {
+        return std::time::Duration::from_millis(ms);
+    }
+    IDLE_CLOSE
+}
+
 /// The idle panes to close now: idle for [`IDLE_CLOSE`], and not typed in.
 fn idle_to_close(
     idle: &[(u32, std::time::Instant)],
     typed_in: &[u32],
     now: std::time::Instant,
 ) -> Vec<u32> {
-    let due = |since: &std::time::Instant| now.duration_since(*since) >= IDLE_CLOSE;
+    let due = |since: &std::time::Instant| now.duration_since(*since) >= idle_close();
     idle.iter().filter(|(p, since)| due(since) && !typed_in.contains(p)).map(|(p, _)| *p).collect()
 }
 
@@ -8373,7 +8384,7 @@ done
         // and the failed step is sent again, once.
         let path = d.root.display().to_string();
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
-        let go_on = weft_proto::SessionVerb::Prompt { text: "Sign in again.".into() };
+        let go_on = weft_proto::SessionVerb::Prompt { text: "Sign in again.".into(), step: None };
         d.call(Call::Session { pane: helper, verb: go_on }).unwrap();
         d.typed(helper, "Sign in again.");
         d.ends_turn(helper, "Signed in.", None);
@@ -10558,7 +10569,7 @@ done
         let path = d.root.display().to_string();
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
         let person = |d: &mut Daemon, text: &str| {
-            let verb = weft_proto::SessionVerb::Prompt { text: text.into() };
+            let verb = weft_proto::SessionVerb::Prompt { text: text.into(), step: None };
             d.call(Call::Session { pane: lead, verb }).unwrap();
             d.typed(lead, text);
         };
@@ -10684,7 +10695,7 @@ done
             d.ends_turn(lead, "Ready.", None);
             let path = d.root.display().to_string();
             d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
-            let verb = weft_proto::SessionVerb::Prompt { text: "Split a bill.".into() };
+            let verb = weft_proto::SessionVerb::Prompt { text: "Split a bill.".into(), step: None };
             d.call(Call::Session { pane: lead, verb }).unwrap();
             d.typed(lead, "Split a bill.");
             let ask = WeaveVerb::Ask {
@@ -10759,7 +10770,7 @@ done
         d.wait_for("reported", |d| d.mail_states().len() == 1);
 
         // The person's own turn in it asks them: no team card says so.
-        let own = weft_proto::SessionVerb::Prompt { text: "Clean up.".into() };
+        let own = weft_proto::SessionVerb::Prompt { text: "Clean up.".into(), step: None };
         d.call(Call::Session { pane, verb: own }).unwrap();
         d.typed(pane, "Clean up.");
         d.says(pane, &[permission("rm build")]);
@@ -13496,7 +13507,8 @@ done
         d.typed(pane, "/rf:weave");
         let path = d.root.display().to_string();
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
-        let first = SessionVerb::Prompt { text: "A team that reads what rivals ship.".into() };
+        let first =
+            SessionVerb::Prompt { text: "A team that reads what rivals ship.".into(), step: None };
         d.call(Call::Session { pane, verb: first }).unwrap();
         d.typed(pane, "A team that reads what rivals ship.");
         write_research(&d.root);

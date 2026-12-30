@@ -18,7 +18,7 @@ impl Session {
     /// Hand a send to its agent: its queue takes it whatever the agent is at.
     pub(super) fn send_waiting(&mut self, project: usize, w: Waiting) {
         let text = String::from_utf8_lossy(&w.payload).into_owned();
-        if let Err(e) = self.send_to(project, w.pane, (w.id.clone(), text), true) {
+        if let Err(e) = self.send_to(project, w.pane, (w.id.clone(), text, None), true) {
             let why = format!("not sent, as it cannot be kept: {e}");
             eprintln!("weft: a message to an agent is {why}");
             self.weave_step_received(project, &w.id, Err(why));

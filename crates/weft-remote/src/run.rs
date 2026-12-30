@@ -63,7 +63,8 @@ impl Settings {
 pub enum Wake {
     Daemon(Heard),
     Socket(Socket),
-    Tunnel(TunnelEvent),
+    /// What the tunnel of this number did.
+    Tunnel(u32, TunnelEvent),
     SignIn(SignIn),
     Tick,
     /// A push service said a device's subscription is gone.
@@ -201,6 +202,8 @@ struct Asking {
     name: String,
     login: String,
     since: Instant,
+    /// When it asked, in milliseconds.
+    at: i64,
 }
 
 /// A project open in the daemon.
@@ -243,6 +246,8 @@ struct Remote {
     control: daemon::Project,
     /// How each harness stands, as the machine's own link was last told.
     control_standing: Value,
+    /// Which of the bell's notifications were put away, as the daemon says.
+    away_notices: Value,
     projects: Vec<Option<Open>>,
     view: View,
     shown: Value,
@@ -252,7 +257,11 @@ struct Remote {
     /// the address (remote.md §11a).
     recovery: Recovery,
     cancel: Arc<AtomicBool>,
-    tunnel: Option<Tunnel>,
+    tunnel: Option<Running>,
+    /// The tunnel beside it while its address has no name yet.
+    second: Option<Running>,
+    /// How many tunnels were started: each one's number.
+    tunnels: u32,
     /// The tunnel adapter chosen, once it is found.
     adapter: Option<Tool>,
     /// The loopback port the tunnel carries.
@@ -283,38 +292,36 @@ struct Remote {
     update: Option<String>,
 }
 
-/// Where the tunnel stands: up, with no adapter chosen, or with the chosen
-/// adapter's program missing (remote.md §7, §7a).
+/// A tunnel started here.
+struct Running {
+    number: u32,
+    tunnel: Tunnel,
+    /// The file its program's pid is kept in.
+    kept: &'static str,
+}
+
+/// Where the pids of the two tunnels that may run are kept.
+const KEPT: [&str; 2] = ["tunnel.pid", "tunnel-2.pid"];
+
+/// Where the tunnel stands: ready to start, with no adapter chosen, or with
+/// the chosen adapter's program missing (remote.md §7, §7a).
 enum Ready {
-    Up(Tunnel, Tool),
+    Start(Tool, PathBuf),
     Choose(Vec<Tool>),
     Missing(Tool),
 }
 
-/// The chosen tunnel to `port`, if its program is where `[remote] program`
-/// says or on `PATH`; its events go to the loop.
-fn start_tunnel(weft: &std::path::Path, port: u16, tx: &Sender<Wake>) -> Ready {
+/// The chosen tunnel, if its program is where `[remote] program` says or on
+/// `PATH`.
+fn chosen_tunnel(weft: &std::path::Path) -> Ready {
     let config = std::fs::read_to_string(weft.join("config.toml")).unwrap_or_default();
     let config = weft_core::config::read(&config, &Default::default());
     let chosen = config.remote().tunnel.as_deref().and_then(|id| Tool::tunnel(weft, id));
     let Some(tool) = chosen else { return Ready::Choose(Tool::tunnels(weft)) };
-    let Some(program) = tunnel::find(config.remote().program.as_deref(), &tool.program) else {
-        return Ready::Missing(tool);
-    };
-    // A tunnel a killed weft remote left running is stopped first.
-    let kept = weft.join("remote").join("tunnel.pid");
-    tunnel::stop_left(&kept, &program);
-    let tunnel = Tunnel::new(program, tool.run.clone(), tool.address.clone()).keeping_pid(kept);
-    let events = tunnel.start(port);
-    let tx = tx.clone();
-    std::thread::spawn(move || {
-        while let Ok(e) = events.recv() {
-            if tx.send(Wake::Tunnel(e)).is_err() {
-                return;
-            }
-        }
-    });
-    Ready::Up(tunnel, tool)
+    match tunnel::find(config.remote().program.as_deref(), &tool.program) {
+        Some(program) => Ready::Start(tool, program),
+        None => Ready::Missing(tool),
+    }
 }
 
 /// The tunnel adapters to choose from, as the Remote view lists them.
@@ -360,6 +367,7 @@ impl Remote {
             gate: Gate::default(),
             asking: None,
             conns: HashMap::new(),
+            away_notices: control.opened["notices"].clone(),
             control,
             control_standing: Value::Null,
             projects: Vec::new(),
@@ -369,6 +377,8 @@ impl Remote {
             recovery: Recovery::new(Instant::now(), SystemTime::now()),
             cancel: Arc::default(),
             tunnel: None,
+            second: None,
+            tunnels: 0,
             adapter: None,
             port,
             links,
@@ -406,8 +416,13 @@ impl Remote {
                     self.socket(s);
                     true
                 }
-                Wake::Tunnel(e) => {
-                    self.tunnel(e);
+                Wake::Tunnel(number, e) => {
+                    let is = |r: &Option<Running>| r.as_ref().is_some_and(|r| r.number == number);
+                    if is(&self.tunnel) {
+                        self.tunnel(e);
+                    } else if is(&self.second) {
+                        self.second(e);
+                    }
                     true
                 }
                 Wake::SignIn(s) => {
@@ -427,10 +442,9 @@ impl Remote {
                     true
                 }
                 Wake::Named(address, lookup) => {
-                    if self.view.address.as_deref() == Some(address.as_str()) {
-                        self.recovery.health.name_seen(Instant::now(), lookup);
-                        self.report();
-                    }
+                    let first = self.view.address.as_deref();
+                    self.recovery.named(Instant::now(), &address, first, lookup);
+                    self.recover();
                     true
                 }
                 Wake::Network(online) => {
@@ -528,6 +542,11 @@ impl Remote {
                 self.to_devices(&json!({"type": "settings", "settings": config}));
             }
             Heard::Event(_, Event::Config { .. }) => {}
+            Heard::Event(CONTROL, Event::Notices { away }) => {
+                self.away_notices = json!(away);
+                self.to_devices(&json!({"type": "notices", "away": self.away_notices}));
+            }
+            Heard::Event(_, Event::Notices { .. }) => {}
             Heard::Event(_, Event::Update { version }) => {
                 if version != self.update {
                     self.update = version;
@@ -719,7 +738,7 @@ impl Remote {
         self.view.asking = self
             .asking
             .as_ref()
-            .map(|a| json!({"device": a.device, "name": a.name, "login": a.login}));
+            .map(|a| json!({"device": a.device, "name": a.name, "login": a.login, "at": a.at}));
         let view = self.view.json();
         if view != self.shown {
             let _ = self.control.call(Call::RemoteView { view: view.clone() });
@@ -773,6 +792,9 @@ impl Remote {
                 if self.view.can_change_tunnel && self.view.signing_in.is_none() =>
             {
                 self.tunnel = None;
+                self.second = None;
+                self.recovery.stopped();
+                self.view.late = None;
                 self.view.up = false;
                 self.view.address = None;
                 self.view.tunnel_why = None;
@@ -836,11 +858,16 @@ impl Remote {
         self.view.missing = None;
         self.view.tunnel_why = None;
         self.view.can_change_tunnel = Tool::tunnels(&self.settings.weft).len() > 1;
-        match start_tunnel(&self.settings.weft, self.port, &self.tx) {
-            Ready::Up(tunnel, tool) => {
+        match chosen_tunnel(&self.settings.weft) {
+            Ready::Start(tool, program) => {
                 self.view.note = tool.note.clone();
                 self.view.tunnel_title = Some(tool.title.clone());
-                self.tunnel = Some(tunnel);
+                self.recovery.may_open_second = tool.new_address;
+                // A tunnel a killed weft remote left running is stopped first.
+                for kept in KEPT {
+                    tunnel::stop_left(&self.dir.join(kept), &program);
+                }
+                self.tunnel = Some(self.start_tunnel(&tool, program, KEPT[0]));
                 self.adapter = Some(tool);
                 if self.machine.is_none() && self.view.signing_in.is_none() {
                     self.sign_in();
@@ -853,6 +880,34 @@ impl Remote {
                 self.adapter = Some(tool);
             }
         }
+    }
+
+    /// Start this adapter's tunnel to here; its events go to the loop.
+    fn start_tunnel(&mut self, tool: &Tool, program: PathBuf, kept: &'static str) -> Running {
+        self.tunnels += 1;
+        let (number, tx) = (self.tunnels, self.tx.clone());
+        let tunnel = Tunnel::new(program, tool.run.clone(), tool.address.clone())
+            .keeping_pid(self.dir.join(kept));
+        let events = tunnel.start(self.port);
+        std::thread::spawn(move || {
+            while let Ok(e) = events.recv() {
+                if tx.send(Wake::Tunnel(number, e)).is_err() {
+                    return;
+                }
+            }
+        });
+        Running { number, tunnel, kept }
+    }
+
+    /// The second tunnel is not shown until it takes the first's place.
+    fn second(&mut self, event: TunnelEvent) {
+        let address = match event {
+            TunnelEvent::Address(address) => Some(address),
+            TunnelEvent::Ended(_) => None,
+            TunnelEvent::Said(_) => return,
+        };
+        self.recovery.second_is(Instant::now(), address);
+        self.recover();
     }
 
     fn tunnel(&mut self, event: TunnelEvent) {
@@ -882,6 +937,25 @@ impl Remote {
         let joined = self.machine.is_some();
         let act = self.recovery.report(Instant::now(), address.as_deref(), joined);
         self.perform(act.into_iter().collect());
+    }
+
+    /// Ask the recovery rules what is due now, and do it.
+    fn recover(&mut self) {
+        let address = self.view.address.clone().filter(|_| self.view.up);
+        let acts = self.recovery.tick(
+            Instant::now(),
+            SystemTime::now(),
+            address.as_deref(),
+            self.tunnel.is_some(),
+            self.machine.is_some(),
+        );
+        self.perform(acts);
+        let health = &self.recovery.health;
+        if self.view.up && health.published(Instant::now()) {
+            self.view.late = None;
+        } else if self.view.up && self.view.late.is_none() && health.late(Instant::now()) {
+            self.view.late = Some(crate::agents::now());
+        }
     }
 
     /// Do what the recovery rules say.
@@ -915,15 +989,35 @@ impl Remote {
                     });
                 }
                 Act::PokeTunnel => {
-                    if let Some(t) = &self.tunnel {
-                        t.back();
+                    for t in self.tunnel.iter().chain(&self.second) {
+                        t.tunnel.back();
                     }
                 }
                 Act::Recycle => {
                     self.view.up = false;
                     if let Some(t) = &self.tunnel {
-                        t.recycle();
+                        t.tunnel.recycle();
                     }
+                }
+                Act::RecycleSecond => {
+                    if let Some(t) = &self.second {
+                        t.tunnel.recycle();
+                    }
+                }
+                Act::CloseSecond => self.second = None,
+                Act::OpenSecond => {
+                    let first = self.tunnel.as_ref().map(|t| t.kept);
+                    let kept = KEPT.into_iter().find(|k| Some(*k) != first).expect("two");
+                    if let Ready::Start(tool, program) = chosen_tunnel(&self.settings.weft) {
+                        self.second = Some(self.start_tunnel(&tool, program, kept));
+                    }
+                }
+                Act::TakeSecond(address) => {
+                    self.tunnel = self.second.take();
+                    self.view.address = Some(address);
+                    (self.view.up, self.view.answers) = (true, false);
+                    self.view.tunnel_why = None;
+                    self.report();
                 }
             }
         }
@@ -970,15 +1064,7 @@ impl Remote {
         // the machine wakes: a quick tunnel Cloudflare dropped while it slept
         // still runs here and still shows its address, but carries nothing.
         // With no tunnel up, look at the network, so its return is noticed.
-        let address = self.view.address.clone().filter(|_| self.view.up);
-        let acts = self.recovery.tick(
-            Instant::now(),
-            SystemTime::now(),
-            address.as_deref(),
-            self.tunnel.is_some(),
-            self.machine.is_some(),
-        );
-        self.perform(acts);
+        self.recover();
         if self.asking.as_ref().is_some_and(|a| a.since.elapsed() >= ASK_WITHIN) {
             let a = self.asking.take().expect("asking");
             self.refuse(a.conn, "expired");
@@ -1072,7 +1158,8 @@ impl Remote {
                    "vapid": self.vapid, "agents": agents, "sessions": sessions,
                    "tree": self.tree(),
                    "harnesses": self.harnesses(), "pendings": pendings,
-                   "update": self.update_json(), "panes": PANES}),
+                   "update": self.update_json(), "notices": self.away_notices,
+                   "panes": PANES}),
         );
         // Each open project's jobs, so a device that connects while one
         // runs shows it, and one that missed an Eval that could not open
@@ -1124,8 +1211,14 @@ impl Remote {
         if name.is_empty() || self.asking.is_some() || !self.gate.may_ask(Instant::now()) {
             return self.refuse(conn, "busy");
         }
-        self.asking =
-            Some(Asking { conn, device: a.device, name, login: a.login, since: Instant::now() });
+        self.asking = Some(Asking {
+            conn,
+            device: a.device,
+            name,
+            login: a.login,
+            since: Instant::now(),
+            at: agents::now(),
+        });
         self.send(conn, json!({"type": "asking"}));
     }
 

@@ -96,6 +96,7 @@ mod tests {
             }),
             resume: argv(&["resume"]),
             sign_in: None,
+            steps: Default::default(),
             unset_env: Vec::new(),
             manifest: None,
             skills: None,

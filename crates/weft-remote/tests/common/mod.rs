@@ -429,7 +429,10 @@ impl Harness {
             account: weft_remote::account::Account::at(service, login),
             key: fab7().verifying_key(),
             // The test tunnel's name is no real one: its name servers answer it.
-            names: |_| weft_remote::names::Lookup::Found,
+            names: |address| match address.contains("late-") {
+                true => weft_remote::names::Lookup::NotYet,
+                false => weft_remote::names::Lookup::Found,
+            },
         };
         std::thread::spawn(move || weft_remote::run::serve(settings).unwrap());
         app.wait_view(|v| v["state"] == state);

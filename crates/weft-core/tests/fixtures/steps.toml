@@ -1,0 +1,33 @@
+# The four steps of Weft's ring, and the rules each one adds under the person's
+# message. A person switches a rule off, rewrites it or adds one in Weft's
+# Settings › Steps; what they change is kept there, never here. The command that
+# goes before the message is each app's own: `[steps]` in its harness file.
+# No test has shown that these rules make the work better. Claim no gain.
+
+[brainstorm]
+rules = [
+  "Change no file.",
+  "Ask me first where a wrong guess would be costly.",
+  "Look for what would prove you wrong, and say what you found.",
+]
+
+[plan]
+rules = [
+  "Once I approve the plan, write it to plans/<name>/plan.md and stop. Building it is a later request.",
+  "Say for each step what done means, as a check that can be run.",
+  "Start from the simplest version that works end to end, and grow it.",
+]
+
+[implement]
+rules = [
+  "Do one step at a time.",
+  "Show each check as it runs, with its result.",
+  "When a check fails, fix the code, never the check.",
+]
+
+[review]
+rules = [
+  "Report only. Change no file.",
+  "Say first what makes the result wrong.",
+  "Leave out style.",
+]

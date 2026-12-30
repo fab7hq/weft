@@ -29,9 +29,11 @@ fn installed(dir: &Path) -> std::path::PathBuf {
     let config =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/ringframe/tests/fixtures/config");
     copy(&config, &fab7.join("ringframe/config"));
-    for (folder, file) in
-        [("weft/harnesses", "claude-code.toml"), ("weft/tools", "cloudflared.toml")]
-    {
+    for (folder, file) in [
+        ("weft/harnesses", "claude-code.toml"),
+        ("weft/tools", "cloudflared.toml"),
+        ("weft/steps", "steps.toml"),
+    ] {
         std::fs::create_dir_all(fab7.join(folder)).unwrap();
         std::fs::write(fab7.join(folder).join(file), "# shipped\n").unwrap();
     }
@@ -125,7 +127,7 @@ fn a_first_start_sets_up_its_home_from_what_came_with_it() {
     let bundled = "bundled v0.8.3\n";
     assert_eq!(read(".fab7/weft/harnesses/claude-code.toml"), "# shipped\n");
     assert_eq!(read(".fab7/weft/tools/cloudflared.toml"), "# shipped\n");
-    for dir in [".fab7/rf/config", ".fab7/weft/harnesses", ".fab7/weft/tools"] {
+    for dir in [".fab7/rf/config", ".fab7/weft/harnesses", ".fab7/weft/tools", ".fab7/weft/steps"] {
         assert_eq!(read(&format!("{dir}/.revision")), bundled, "{dir}");
     }
 
@@ -156,7 +158,7 @@ fn a_checkouts_files_are_kept_when_weft_starts() {
     });
     let home = dir.path().join("home");
     let weft = home.join(".fab7/weft");
-    for part in ["harnesses", "tools", "weaves"] {
+    for part in ["harnesses", "tools", "steps", "weaves"] {
         std::fs::create_dir_all(weft.join(part)).unwrap();
         std::fs::write(weft.join(part).join("old.toml"), "# a release's\n").unwrap();
         std::fs::write(weft.join(part).join(".revision"), "v0.0.1\n").unwrap();

@@ -53,7 +53,17 @@ impl Session {
             "what_stops": what_stops,
             "unreadable": read.unreadable,
             "models": self.models.all(),
+            "steps": self.steps(),
         })
+    }
+
+    /// The steps a message can be sent with, as they stand now.
+    pub(super) fn steps(&self) -> Vec<weft_core::steps::Set> {
+        let harnesses = self.harness_files();
+        let read = crate::routing::read_at(&self.config, &harnesses);
+        let shipped = self.config.with_file_name("steps").join("steps.toml");
+        let shipped = std::fs::read_to_string(shipped).unwrap_or_default();
+        weft_core::steps::sets(&harnesses, &weft_core::steps::Rules::read(&shipped), &read)
     }
 
     /// What changes for each project whose own settings stop, in the words

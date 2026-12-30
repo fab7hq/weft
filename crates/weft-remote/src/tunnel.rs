@@ -24,11 +24,12 @@ pub enum TunnelEvent {
 /// How long the program has to print its address.
 pub const ADDRESS_WITHIN: Duration = Duration::from_secs(30);
 const FIRST_WAIT: Duration = Duration::from_secs(2);
-/// At most this long between starts, so a tunnel is back within it of the
-/// network returning.
-const LONGEST_WAIT: Duration = Duration::from_secs(30);
+/// At most this long between starts. A provider that refuses for too many
+/// asks (TryCloudflare: a 429 after about 13 in ten minutes) is not asked on
+/// and on. The network's return does not wait for it (`Tunnel::back`).
+const LONGEST_WAIT: Duration = Duration::from_secs(5 * 60);
 
-/// The wait before each start again: 2, 4, 8 … 30 seconds, and from 2 again
+/// The wait before each start again: 2, 4, 8 … 300 seconds, and from 2 again
 /// once the tunnel gave an address or the network came back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Backoff(Duration);
@@ -325,10 +326,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_wait_between_starts_doubles_to_thirty_seconds_and_resets() {
+    fn the_wait_between_starts_doubles_to_five_minutes_and_resets() {
         let mut b = Backoff::default();
-        let waits: Vec<u64> = (0..7).map(|_| b.wait().as_secs()).collect();
-        assert_eq!(waits, [2, 4, 8, 16, 30, 30, 30]);
+        let waits: Vec<u64> = (0..10).map(|_| b.wait().as_secs()).collect();
+        assert_eq!(waits, [2, 4, 8, 16, 32, 64, 128, 256, 300, 300]);
         b.reset();
         assert_eq!(b.wait().as_secs(), 2, "from the first again");
     }

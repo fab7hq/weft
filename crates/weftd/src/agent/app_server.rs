@@ -33,6 +33,8 @@ pub struct AppServer {
     /// The prompts sent and not answered yet, by their call.
     prompts: HashMap<u64, Prompt>,
     calls: u64,
+    /// The thread plans, or may: one that is gone on with does not say.
+    plans: bool,
 }
 
 /// A prompt as it was sent.
@@ -59,6 +61,7 @@ const LEFT: &str = "left ";
 impl AppServer {
     pub fn new(start: Start) -> Self {
         AppServer {
+            plans: start.resume.is_some(),
             start,
             thread: None,
             turn: None,
@@ -82,7 +85,8 @@ impl AppServer {
     /// what it says beside the thread. None for a message of words.
     fn command(&self, typed: &str) -> Option<(&'static str, Value)> {
         if to_plan(typed) == Some("") {
-            return Some(("thread/settings/update", json!({"collaborationMode": self.planning()})));
+            let plan = self.works_in("plan");
+            return Some(("thread/settings/update", json!({"collaborationMode": plan})));
         }
         let (name, rest) = typed.split_once(char::is_whitespace).unwrap_or((typed, ""));
         Some(match (name, rest.trim()) {
@@ -99,11 +103,11 @@ impl AppServer {
         })
     }
 
-    fn planning(&self) -> Value {
+    fn works_in(&self, mode: &str) -> Value {
         let (model, effort) = &self.runs;
         let settings =
             json!({"model": model, "reasoning_effort": effort, "developer_instructions": null});
-        json!({"mode": "plan", "settings": settings})
+        json!({"mode": mode, "settings": settings})
     }
 
     fn answered(&mut self, message: &Value) -> Heard {
@@ -310,6 +314,7 @@ impl AppServer {
                 }))
             }
             "thread/settings/updated" if child.is_none() => {
+                self.plans = params["threadSettings"]["collaborationMode"]["mode"] == "plan";
                 let now = runs(&params["threadSettings"], "effort");
                 (std::mem::replace(&mut self.runs, now.clone()) != now).then(|| self.in_effect())
             }
@@ -468,6 +473,7 @@ impl Protocol for AppServer {
 
     fn prompt(&mut self, id: &str, text: &str) -> Vec<Value> {
         if let Some((method, mut params)) = self.command(text) {
+            self.plans |= method == "thread/settings/update";
             params["threadId"] = json!(self.thread);
             let turn = matches!(method, "thread/goal/set" | "review/start");
             let call = self.call(method, params);
@@ -479,11 +485,21 @@ impl Protocol for AppServer {
         let mut params =
             json!({"threadId": self.thread, "input": input, "clientUserMessageId": id});
         if to_plan.is_some() {
-            params["collaborationMode"] = self.planning();
+            params["collaborationMode"] = self.works_in("plan");
+            self.plans = true;
         }
         let call = self.call("turn/start", params);
         self.prompts.insert(self.calls, Prompt { id: id.into(), turn: true, command: false });
         vec![call]
+    }
+
+    /// It stays in it otherwise, and a goal set there never starts.
+    fn leave_plan(&mut self) -> Vec<Value> {
+        if !std::mem::take(&mut self.plans) {
+            return Vec::new();
+        }
+        let work = json!({"threadId": self.thread, "collaborationMode": self.works_in("default")});
+        vec![self.call("thread/settings/update", work)]
     }
 
     /// The turn, and the commands it left running: they outlive it here.

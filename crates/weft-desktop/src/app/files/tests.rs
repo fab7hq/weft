@@ -22,6 +22,7 @@ fn a_ref(path: &str, kind: FileKind) -> Ref {
 
 fn said(id: &str, kind: Kind, text: Option<&str>, refs: Vec<Ref>) -> Item {
     Item {
+        sent: None,
         command: None,
         id: id.into(),
         kind,

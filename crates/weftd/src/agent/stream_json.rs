@@ -9,8 +9,8 @@ use weft_core::headless::Headless;
 use weft_core::models::Model;
 
 use super::{
-    Answer, Ask, End, Event, Heard, Kind, Models, Named, Pick, Protocol, Running, Start, What,
-    able, cannot_show, command_done, levels, list, named, picked, questions, text, to_plan,
+    Answer, Ask, End, Event, Heard, Kind, Mode, Models, Named, Pick, Protocol, Running, Start,
+    What, able, cannot_show, command_done, levels, list, named, picked, questions, text, to_plan,
 };
 use crate::turns::now_millis;
 
@@ -25,6 +25,7 @@ pub struct StreamJson {
     /// The change of mode that a typed command asked for and is not answered
     /// yet, and Weft's id of the prompt.
     command: Option<(Value, String)>,
+    mode: Mode,
     /// The models the harness listed, and the one last picked.
     models: Value,
     picked: Option<String>,
@@ -62,6 +63,7 @@ impl StreamJson {
             asked: 0,
             prompts: Vec::new(),
             command: None,
+            mode: Mode::default(),
             models: Value::Null,
             picked: None,
             commands: HashMap::new(),
@@ -276,6 +278,11 @@ impl Protocol for StreamJson {
             self.session = Some(id.into());
             events.push(Event::Session(id.into()));
         }
+        if let Some(mode) =
+            message["permissionMode"].as_str().filter(|_| message["type"] == "system")
+        {
+            self.mode.is(mode, self.how.plan_mode.as_ref());
+        }
         let child = message["parent_tool_use_id"].as_str().map(str::to_string);
         match message["type"].as_str().unwrap_or_default() {
             "control_response" => {
@@ -343,11 +350,18 @@ impl Protocol for StreamJson {
         let mode = self.how.plan_mode.clone().zip(to_plan(text));
         let Some((mode, text)) = mode else { return vec![self.say(id, text)] };
         let set = self.control(json!({"subtype": "set_permission_mode", "mode": mode}));
+        self.mode.now = Some(mode);
         if text.is_empty() {
             self.command = Some((set["request_id"].clone(), id.into()));
             return vec![set];
         }
         vec![set, self.say(id, text)]
+    }
+
+    fn leave_plan(&mut self) -> Vec<Value> {
+        let before = self.mode.leaves(self.how.plan_mode.as_ref());
+        let set = |mode| self.control(json!({"subtype": "set_permission_mode", "mode": mode}));
+        before.map(set).into_iter().collect()
     }
 
     fn cancel(&mut self) -> Vec<Value> {

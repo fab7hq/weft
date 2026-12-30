@@ -305,12 +305,17 @@ pub(super) fn render(props: &SheetProps) -> Element {
                 palette::TEXT,
             ));
             let up = s("tunnel") == "up";
-            let tunnel = if up {
-                fill("desktop.remote.tunnel_up", &[("address", &s("address"))])
+            body = body.child(if s("tunnel") == "late" {
+                let late = fill("desktop.remote.tunnel_late", &[("tunnel", &s("tunnel_title"))]);
+                note(late, palette::TEXT)
             } else {
-                word("desktop.remote.tunnel_starting").to_string()
-            };
-            body = body.child(div().font_mono().font_size(12).color(palette::MUTED).text(tunnel));
+                let tunnel = if up {
+                    fill("desktop.remote.tunnel_up", &[("address", &s("address"))])
+                } else {
+                    word("desktop.remote.tunnel_starting").to_string()
+                };
+                div().font_mono().font_size(12).color(palette::MUTED).text(tunnel)
+            });
             if !s("tunnel_why").is_empty() {
                 body = body.child(tunnel_why(&s("tunnel_title"), &s("tunnel_why")));
             }

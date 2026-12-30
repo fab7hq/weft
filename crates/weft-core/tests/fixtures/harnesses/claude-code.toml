@@ -33,9 +33,13 @@ command = ["-p", "--input-format", "stream-json", "--output-format", "stream-jso
 resume = ["--resume"]
 question = "AskUserQuestion"
 request = { command = "command", about = ["description"] }   # in a request, the command it asks for, and what is only said of it
-plan_mode = "plan"   # it takes no typed /plan here
+plan_mode = "plan"
 plan_ready = "ExitPlanMode"   # its request for this one is the person's yes to a plan
-review = "/review"   # what a person types for its own review
+
+[steps]   # what goes before the person's message for each step of the ring; a step not named here sends its rules alone
+commands = { plan = "/plan", implement = "/goal", review = "/code-review" }
+adds = { implement = "Planning is over: change what the work needs." }   # a rule its command needs: a turn that /goal starts is not told that plan mode ended
+most = { "/goal" = 4000 }   # the characters a command takes, rules included
 
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = ".claude.json"
@@ -153,6 +157,10 @@ person = [
   # Sent by Weft with no terminal. One from elsewhere, such as another session, names its origin.
   { when = { type = "user", promptSource = "sdk", origin = [] }, text = "message.content" },
   { when = { type = "attachment", "attachment.type" = "queued_command", "attachment.commandMode" = "prompt", "attachment.origin" = [] }, text = "attachment.prompt" },
+  # A goal, and a command that is a prompt of its own, such as `/code-review`: neither says who sent it. Its other
+  # commands, such as `/model`, say nothing to the agent (claude-code 2.1.347).
+  { when = { type = "user", rowSource = "local" }, text = "message.content", starts = "<command-name>/goal</command-name>", between = ["<command-args>", "</command-args>"] },
+  { when = { type = "user", rowSource = "local" }, text = "message.content", starts = "/" },
 ]
 agent = { when = { type = "assistant" }, text = "message.content" }
 steps = { when = { type = "assistant" }, in = "message.content", kind = "tool_use", call = "id", tool = "name", input = "input" }

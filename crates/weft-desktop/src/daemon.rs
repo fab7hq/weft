@@ -21,6 +21,7 @@ use weft_core::queue::Message;
 use weft_core::readiness::Readiness;
 use weft_core::routing::Routing;
 use weft_core::session::{Mark, Runs, Session};
+use weft_core::steps::Step;
 use weft_core::turns::Turn;
 use weft_core::work::Work;
 use weft_proto::team::TeamView;
@@ -307,6 +308,7 @@ pub enum Then {
     Said {
         pane: u32,
         text: String,
+        step: Option<Step>,
     },
     /// A message out of the inbox, back to its pane's field.
     Draft {
@@ -563,6 +565,8 @@ pub struct ProjectClient {
     /// asked again, it stays offered or greyed as it was.
     pub settled: HashMap<String, weft_core::onboarding::State>,
     pub remote: Option<Value>,
+    /// Which of the bell's notifications were put away, on any device.
+    pub away: weft_core::notice::Away,
     pub records: Value,
     pub work: Work,
     /// The daemon has said which panes the project has: a tab of any other is
@@ -639,6 +643,11 @@ pub enum Again {
     Refused(String),
 }
 
+/// What was put away, as the daemon's answer says it.
+fn away_of(said: &Value) -> weft_core::notice::Away {
+    serde_json::from_value(said["notices"].clone()).unwrap_or_default()
+}
+
 impl ProjectClient {
     /// A project not connected to the daemon (yet, or any more): it shows what
     /// it last knew, and every call is refused until it is connected.
@@ -661,6 +670,7 @@ impl ProjectClient {
             setup: None,
             settled: HashMap::new(),
             remote: None,
+            away: Default::default(),
             records: serde_json::json!({}),
             work: Default::default(),
             opened: false,
@@ -742,6 +752,7 @@ impl ProjectClient {
                     .unwrap_or_default();
                 client.start_at_login = said["start_at_login"].as_bool().unwrap_or(false);
                 client.remote = said.get("remote").filter(|v| !v.is_null()).cloned();
+                client.away = away_of(&said);
                 client.update = said["update"].as_str().map(str::to_string);
                 let config = client.send(Call::ConfigGet)?;
                 client.config = client.wait(config)?.ok();
@@ -873,6 +884,7 @@ impl ProjectClient {
         self.needs =
             opened.get("setup").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten();
         self.remote = opened.get("remote").filter(|v| !v.is_null()).cloned();
+        self.away = away_of(opened);
         if let Some(r) = opened.get("routing") {
             self.routing = Routing::opened(r);
         }
@@ -1397,6 +1409,7 @@ impl ProjectClient {
             Event::Reopened { since } => self.reopened_since = since,
             Event::Closed => self.closed = true,
             Event::Update { version } => self.update = version,
+            Event::Notices { away } => self.away = away,
             Event::Presence { .. } | Event::RemoteAct { .. } | Event::Signal(_) => {}
             Event::Remote { view } => {
                 self.remote = Some(view);
@@ -1462,13 +1475,13 @@ impl ProjectClient {
     }
 
     /// A message the person wrote, for the agent in this pane.
-    pub fn say(&mut self, pane: u32, text: &str) -> Result<()> {
+    pub fn say(&mut self, pane: u32, text: &str, step: Option<Step>) -> Result<()> {
         if let Some(p) = self.view_mut(pane) {
             p.scroll_to_bottom();
         }
         let text = text.to_string();
-        let verb = weft_proto::SessionVerb::Prompt { text: text.clone() };
-        self.tell(Call::Session { pane, verb }, Then::Said { pane, text }).map(|_| ())
+        let verb = weft_proto::SessionVerb::Prompt { text: text.clone(), step };
+        self.tell(Call::Session { pane, verb }, Then::Said { pane, text, step }).map(|_| ())
     }
 
     pub fn scroll(&mut self, pane: u32, delta: i32) {
@@ -1505,6 +1518,11 @@ impl ProjectClient {
     /// The machine's turbo, as `config.toml` says: off until it is turned on.
     pub fn machine_turbo(&self) -> bool {
         self.config.as_ref().and_then(|c| c["machine"]["turbo"].as_bool()).unwrap_or(false)
+    }
+
+    /// Notifications opened or cleared here, gone on every device.
+    pub fn put_away(&mut self, notices: Vec<(String, i64)>) -> Result<u64> {
+        self.tell(Call::PutAway { notices }, Then::Refusal)
     }
 
     pub fn set_start_at_login(&mut self, on: bool, program: &str, path: &str) -> Result<u64> {

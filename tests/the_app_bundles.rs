@@ -14,6 +14,7 @@ fn fab7(dir: &Path) -> std::path::PathBuf {
         ("ringframe/config/harnesses", "codex.toml"),
         ("weft/harnesses", "codex.toml"),
         ("weft/tools", "cloudflared.toml"),
+        ("weft/steps", "steps.toml"),
     ] {
         let at = fab7.join("products").join(part);
         std::fs::create_dir_all(&at).unwrap();
@@ -23,11 +24,12 @@ fn fab7(dir: &Path) -> std::path::PathBuf {
 }
 
 /// What came with the app, as a first start reads it.
-const CARRIED: [&str; 4] = [
+const CARRIED: [&str; 5] = [
     "fab7/ringframe/bundle.toml",
     "fab7/ringframe/config/harnesses/codex.toml",
     "fab7/weft/harnesses/codex.toml",
     "fab7/weft/tools/cloudflared.toml",
+    "fab7/weft/steps/steps.toml",
 ];
 
 fn stub(dir: &Path, name: &str) {

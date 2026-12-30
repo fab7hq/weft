@@ -7,11 +7,12 @@ use std::path::Path;
 use weft_core::eval_line::EvalLine;
 use weft_core::queue::{Message, State};
 use weft_core::session::{Named, Runs, Session, What};
+use weft_core::steps::{STEPS, Step};
 use weft_core::words::{fill, say, word};
 
 use crate::action::{Focus, FootMenu, PaneAct, SessionAct};
 use crate::gpui::{
-    Element, Run, div, edge_bar, input_el, palette, rich, span, terminal_el, textarea_el,
+    Element, Run, div, edge_bar, input_el, palette, rich, span, svg_el, terminal_el, textarea_el,
 };
 use crate::icons::{Icon, icon};
 use crate::request::{Answering, Need, chooses};
@@ -29,6 +30,8 @@ pub struct Foot<'a> {
     /// When it was last heard from, once it went.
     pub heard: Option<i64>,
     pub draft: &'a str,
+    /// The step picked for it.
+    pub step: Option<Step>,
     pub typing: bool,
     /// The files the field's `@` word lists.
     pub files: Option<Element>,
@@ -404,6 +407,30 @@ fn composer(f: &Foot) -> Element {
             off_unless(key(Icon::Play, word("composer.send"), ink), act)
         }
     };
+    let ring_open = f.menu == Some(FootMenu::Ring);
+    let ring_name = word(if ring_open { "steps.close" } else { "steps.title" });
+    let ring_key = div()
+        .layer("steps")
+        .role("button")
+        .aria_label(ring_name)
+        .on_click(f.does(SessionAct::Menu(FootMenu::Ring)))
+        .w(34)
+        .h(34)
+        .shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .child(if ring_open { icon(Icon::Close, palette::MUTED) } else { small_ring(f.step) });
+    let picked = f.step.map(|s| {
+        div()
+            .layer("step picked")
+            .shrink_0()
+            .style("padding", "0 6px 0 2px")
+            .font_size(13)
+            .font_weight(500)
+            .color(step_colour(s))
+            .text(s.name())
+    });
     let add = div()
         .layer("attach a file")
         .role("button")
@@ -419,7 +446,8 @@ fn composer(f: &Foot) -> Element {
 
     // At about 7.6 px a letter, whether the words fit beside the rest.
     let letters = |t: &str| t.chars().count() as f32 * 7.6;
-    let beside = f.width - 40.0 - 34.0 - 42.0 - 60.0;
+    let step = f.step.map_or(0.0, |s| letters(s.name()) + 8.0);
+    let beside = f.width - 40.0 - 68.0 - 42.0 - 60.0 - step;
     let room = beside - letters(model).min(230.0) - letters(effort.unwrap_or_default());
     let tall =
         f.coach_of.is_some() || room < 260.0 || f.draft.contains('\n') || letters(f.draft) > room;
@@ -437,9 +465,14 @@ fn composer(f: &Foot) -> Element {
         .flex_col()
         .pad(5, 5)
         .bg(palette::SURFACE)
-        .border(if f.typing { palette::BLUE_BORDER } else { palette::LINE_HOVER })
+        .border(match f.step {
+            Some(step) => step_colour(step),
+            None if f.typing => palette::BLUE_BORDER,
+            None => palette::LINE_HOVER,
+        })
         .panel_corners();
-    let row = div().self_stretch().flex_row().items_center().gap(4).child(add);
+    let left = div().shrink_0().flex_row().items_center().child(ring_key).children(picked);
+    let row = div().self_stretch().flex_row().items_center().gap(4).child(left.child(add));
     body = if tall {
         let words = div().self_stretch().flex_col().style("padding", "7px 9px 8px");
         body.child(words.child(field)).child(row.child(div().flex_1()).child(picks).child(send))
@@ -451,9 +484,135 @@ fn composer(f: &Foot) -> Element {
     body = match f.menu {
         Some(FootMenu::Models) => body.child(picking(f, FootMenu::Models, model)),
         Some(FootMenu::Efforts) => body.child(picking(f, FootMenu::Efforts, model)),
+        Some(FootMenu::Ring) => body.child(ring(f)),
         _ => body,
     };
     column(div().flex_col().style("padding", "6px 0 14px").child(body))
+}
+
+/// A step's colour: its part of the ring, and what is sent with it.
+pub fn step_colour(step: Step) -> &'static str {
+    palette::STEPS[place(step)]
+}
+
+fn place(step: Step) -> usize {
+    STEPS.iter().position(|s| *s == step).unwrap_or_default()
+}
+
+/// A point of a circle about `c`, at an angle from its right, clockwise.
+fn point(c: f32, r: f32, degrees: f32) -> String {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    format!("{:.2} {:.2}", c + r * cos, c + r * sin)
+}
+
+/// The ring as its button has it: four arcs, the one picked in its colour.
+fn small_ring(picked: Option<Step>) -> Element {
+    let arcs = STEPS.iter().enumerate().map(|(i, step)| {
+        let turn = 90.0 * i as f32;
+        let (from, to) = (point(11.0, 7.6, turn - 122.0), point(11.0, 7.6, turn - 58.0));
+        let (ink, faint) = match picked {
+            Some(p) if p == *step => (step_colour(p), "1"),
+            Some(_) => (palette::MUTED, ".4"),
+            None => (palette::MUTED, "1"),
+        };
+        format!(r#"<path d="M{from}A7.6 7.6 0 0 1 {to}" stroke="{ink}" stroke-opacity="{faint}"/>"#)
+    });
+    let arcs: String = arcs.collect();
+    svg_el(format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22" fill="none" stroke-width="4">{arcs}</svg>"#
+    ))
+    .w(22)
+    .h(22)
+    .shrink_0()
+}
+
+/// The ring over the field's button: a part for each step with its sign, and
+/// the name of the one picked in its middle.
+fn ring(f: &Foot) -> Element {
+    const SIGNS: [&str; 4] = [
+        r#"<path d="M8 1.8a4.3 4.3 0 0 0-2.4 7.9V11h4.800V9.7A4.3 4.3 0 0 0 8 1.8zM6.2 13.6h3.6"/>"#,
+        r#"<path d="M3 4h1M3 8h1M3 12h1M6.5 4H13M6.5 8H13M6.5 12H10.5"/>"#,
+        r#"<path d="M1.5 8c2.2-2.6 4.3-3.6 6.5-3.6S12.3 5.4 14.5 8c-2.2 2.6-4.3 3.6-6.5 3.6S3.7 10.600 1.5 8zM5.5 8h5"/>"#,
+        r#"<circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2L13.7 13.7"/>"#,
+    ];
+    let part = |(i, step): (usize, &Step)| {
+        let (from, to) = (90.0 * i as f32 - 135.0, 90.0 * i as f32 - 45.0);
+        // Between two parts, as wide at their inner edge as at their outer.
+        let gap = |r: f32| (1.6 / r).to_degrees();
+        let (outer, inner) = (gap(78.0), gap(41.0));
+        let edge = format!(
+            "M{}A78 78 0 0 1 {}L{}A41 41 0 0 0 {}Z",
+            point(82.0, 78.0, from + outer),
+            point(82.0, 78.0, to - outer),
+            point(82.0, 41.0, to - inner),
+            point(82.0, 41.0, from + inner),
+        );
+        let turn = (from + 45.0).to_radians();
+        let (x, y) = (73.0 + 59.0 * turn.cos(), 73.0 + 59.0 * turn.sin());
+        let colour = step_colour(*step);
+        let (fill, ink) = match f.step == Some(*step) {
+            true => ("1", palette::CANVAS),
+            false => (".13", colour),
+        };
+        let sign = SIGNS[i];
+        format!(
+            r#"<path d="{edge}" fill="{colour}" fill-opacity="{fill}"/><g transform="translate({x:.1} {y:.1}) scale(1.125)" stroke="{ink}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">{sign}</g>"#
+        )
+    };
+    let parts: String = STEPS.iter().enumerate().map(part).collect();
+    let (surface, line) = (palette::SURFACE, palette::LINE_HOVER);
+    let drawn = svg_el(format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="164" height="164" viewBox="0 0 164 164" fill="none"><circle cx="82" cy="82" r="81" fill="{surface}" stroke="{line}"/>{parts}</svg>"#
+    ))
+    .w(164)
+    .h(164);
+    // Where each part is pressed: left, top, width and height.
+    const AT: [[u32; 4]; 4] =
+        [[27, 0, 110, 41], [123, 27, 41, 110], [27, 123, 110, 41], [0, 27, 41, 110]];
+    let keys = STEPS.iter().zip(AT).map(|(step, [x, y, w, h])| {
+        div()
+            .layer(format!("step {}", step.id()))
+            .role("menuitemradio")
+            .aria_label(step.name())
+            .aria_selected(f.step == Some(*step))
+            .on_click(f.does(SessionAct::Step(*step)))
+            .style("position", "absolute")
+            .style("left", format!("{x}px"))
+            .style("top", format!("{y}px"))
+            .w(w)
+            .h(h)
+    });
+    let name = f.step.map(|s| {
+        div()
+            .layer("ring name")
+            .style("position", "absolute")
+            .style("left", "41px")
+            .style("top", "73px")
+            .w(82)
+            .flex_row()
+            .justify_center()
+            .font_size(12)
+            .font_weight(500)
+            .style("line-height", "18px")
+            .text(s.name())
+    });
+    div()
+        .style("position", "absolute")
+        .style("bottom", "100%")
+        .style("left", "0px")
+        .style("padding-bottom", "8px")
+        .child(
+            div()
+                .layer("ring")
+                .role("menu")
+                .aria_label(word("steps.title"))
+                .style("position", "relative")
+                .w(164)
+                .h(164)
+                .child(drawn)
+                .children(name)
+                .children(keys),
+        )
 }
 
 /// The app's own list of models, or of the model's efforts, over the field.

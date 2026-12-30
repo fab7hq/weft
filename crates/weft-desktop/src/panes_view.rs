@@ -8,9 +8,10 @@ use std::path::PathBuf;
 use weft_core::conversation::{Item, Kind};
 use weft_core::session::{Mark, Session};
 use weft_core::state::{SavedPaneTab, SavedPanesLayout, SavedTabGroup, SplitLayout};
+use weft_core::steps::Stepped;
 use weft_core::{eval_page, words};
 
-use crate::action::{Focus, PaneAct};
+use crate::action::{FileAct, Focus, PaneAct};
 use crate::daemon::ProjectClient;
 use crate::gpui::{Element, div, edge_bar, img_el, palette, span};
 use crate::icons::{Icon, icon};
@@ -792,19 +793,8 @@ pub fn render_tab_menu(m: &TabMenu, tabs: usize, client: &ProjectClient, pane: u
 
     let new = crate::action::TreeAct::StartAgent { project: project(), harness: name.clone() };
     let runs = agent.filter(|s| s.here() && client.is_connected());
-    let review = runs
-        .filter(|s| s.runs == weft_core::session::Runs::Headless)
-        .and(app)
-        .and_then(|h| Some((h.title.clone(), h.headless.review.clone()?)));
-    let title = review.as_ref().map(|(title, _)| called("tab.review", title)).unwrap_or_default();
-    let first = [
-        item("tab menu New session", called("tab.new_session", &name), app.map(|_| new.into())),
-        item(
-            "tab menu Review",
-            title,
-            review.map(|(_, types)| PaneAct::OwnReview { group, tab, types }.into()),
-        ),
-    ];
+    let first =
+        [item("tab menu New session", called("tab.new_session", &name), app.map(|_| new.into()))];
     let word = |key: &str| words::word(key).to_string();
     let layout = [
         item("tab menu Close", word("tab.close"), Some(PaneAct::CloseTab { group, tab }.into())),
@@ -990,7 +980,14 @@ fn kept_of(props: &PanesProps, client: &ProjectClient, s: &Session) -> Vec<(i64,
 }
 
 /// A message of the person's.
-fn person(text: &str, beside: &str) -> Element {
+fn person(text: &str, beside: &str, sent: Option<(&Stepped, FileAct, bool)>) -> Element {
+    let step = sent.as_ref().map(|(sent, ..)| sent.step);
+    let colour = step.map_or(palette::BLUE_BORDER, crate::session_view::step_colour);
+    let named = div()
+        .flex_row()
+        .gap(8)
+        .child(span("YOU").font_weight(600).color(palette::BLUE_BORDER))
+        .children(step.map(|s| span(s.name()).font_weight(600).color(colour)));
     div()
         .layer("msg you")
         .self_stretch()
@@ -1000,7 +997,7 @@ fn person(text: &str, beside: &str) -> Element {
         .style("padding", "12px 16px 12px 19px")
         .bg(palette::SURFACE)
         .border(palette::LINE)
-        .child(edge_bar("left", 3, palette::BLUE_BORDER))
+        .child(edge_bar("left", 3, colour))
         .child(
             div()
                 .self_stretch()
@@ -1008,10 +1005,60 @@ fn person(text: &str, beside: &str) -> Element {
                 .justify_between()
                 .font_mono()
                 .font_size(11)
-                .child(span("YOU").font_weight(600).color(palette::BLUE_BORDER))
+                .child(named)
                 .child(span(beside).color(palette::DIM)),
         )
         .child(div().font_size(14).style("line-height", "21px").text(text))
+        .children(sent.map(|(sent, unfold, open)| all_sent(text, sent, unfold, open)))
+}
+
+/// What went with a step's message: how many rules, and opened, all of it.
+fn all_sent(words: &str, sent: &Stepped, unfold: FileAct, open: bool) -> Element {
+    let said = match sent.rules.len() {
+        0 => words::word("steps.no_rules").to_string(),
+        1 => words::word("steps.one_rule").to_string(),
+        n => words::fill("steps.rules", &[("n", &n.to_string())]),
+    };
+    let whole = open.then(|| {
+        div()
+            .layer("step sent whole")
+            .self_stretch()
+            .pad(10, 12)
+            .bg(palette::CANVAS)
+            .border(palette::LINE)
+            .font_mono()
+            .font_size(12)
+            .style("line-height", "19px")
+            .text(sent.whole(words))
+    });
+    let caret = if open { "▾" } else { "▸" };
+    div()
+        .self_stretch()
+        .flex_col()
+        .gap(6)
+        .style("padding-top", "4px")
+        .child(
+            div()
+                .layer("step sent")
+                .on_click(unfold)
+                .font_size(12)
+                .style("line-height", "18px")
+                .color(palette::MUTED)
+                .text(format!("{caret} {said}")),
+        )
+        .children(whole)
+}
+
+/// What unfolds a message's step, and whether it is unfolded.
+fn sent_of<'a>(
+    sent: Option<&'a Stepped>,
+    (project, pane): (&std::path::Path, u32),
+    id: &str,
+    files: &crate::files::Files,
+) -> Option<(&'a Stepped, FileAct, bool)> {
+    let key = (project.to_path_buf(), pane, id.to_string());
+    let open = files.unfolded.contains(&key);
+    Some((sent?, FileAct::Unfold { project: key.0, pane, item: key.2 }, open))
 }
 
 fn render_conversation_viewport(
@@ -1057,9 +1104,12 @@ fn render_conversation_viewport(
     let landed = client.view(tab.pane).map_or(&[][..], |v| &v.landed);
     let items = props.conversations.get(&(tab.project.clone(), tab.pane));
     let coming = crate::app::session::coming(landed, &s.sending, items.map_or(&[], |i| i));
-    chat_col.extend(coming.into_iter().map(|(m, sending)| match sending {
-        true => person(&m.text, words::word("session.sending")),
-        false => person(&m.text, &crate::tree_view::clock(m.at, zone)),
+    chat_col.extend(coming.into_iter().map(|(m, sending)| {
+        let sent = sent_of(m.sent.as_ref(), (&tab.project, tab.pane), &m.id, props.files);
+        match sending {
+            true => person(&m.text, words::word("session.sending"), sent),
+            false => person(&m.text, &crate::tree_view::clock(m.at, zone), sent),
+        }
     }));
     chat_col.extend(crate::session_view::render_now(s, crate::tree_view::now_millis()));
     chat_col.extend(render_stopped(s, zone));
@@ -1193,7 +1243,8 @@ fn conversation_blocks(
                 let text = items[i].text.as_deref().unwrap_or("");
                 let clock =
                     items[i].at.map_or_else(String::new, |at| crate::tree_view::clock(at, zone));
-                chat_col.push(person(text, &clock).id(items[i].id.clone()));
+                let sent = sent_of(items[i].sent.as_ref(), (project, pane), &items[i].id, files);
+                chat_col.push(person(text, &clock, sent).id(items[i].id.clone()));
                 i += 1;
             }
             Kind::Agent => {

@@ -153,6 +153,7 @@ impl WeftDesktopApp {
                 let Some((project, weave)) = self.team_open() else { return };
                 self.leave_team_edit();
                 self.places.push(ActiveSheet::TeamWork { project, weave, item });
+                self.page_seen();
             }
             TeamAct::Resume => {
                 let Some((project, weave)) = self.team_open() else { return };

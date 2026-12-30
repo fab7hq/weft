@@ -24,6 +24,9 @@ pub struct View {
     pub up: bool,
     /// Weft's own answer came back through its address.
     pub answers: bool,
+    /// Since when, in milliseconds, the tunnel's provider is late to publish
+    /// an address: none until one is published.
+    pub late: Option<i64>,
     /// The devices allowed here.
     pub devices: Vec<Value>,
     /// A device asking to be allowed: `{device, name, login}`.
@@ -84,6 +87,11 @@ impl View {
             v["tunnel"] = json!(if self.up { "up" } else { "starting" });
             if self.up && self.answers {
                 v["answers"] = json!(true);
+            }
+            if let Some(since) = self.late {
+                v["tunnel"] = json!("late");
+                v["late_since"] = json!(since);
+                v["tunnel_title"] = json!(self.tunnel_title);
             }
             if let Some(note) = &self.note {
                 v["note"] = json!(note);

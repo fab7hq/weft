@@ -13,6 +13,10 @@ is the release its harness file's `[conversation]` `verified` names, and
 | `codex.jsonl` | codex-cli 0.162.1 | `event_msg` `item_completed` with `UserMessage`, `AgentMessage`, `CommandExecution` (its status says failed) | `session_meta`, `response_item` (the model's input), `Reasoning`, `turn_context`, `world_state`, `token_count`, `task_started`, `task_complete` |
 | `grok.jsonl` | Grok Build 2.0.31 | `user` text inside `<user_query>` lines (the person, and what starts an approved plan); `assistant` text blocks (replies); `assistant` `tool_use` blocks (steps, with no outcome) | what is beside `<user_query>`, such as an attached skill |
 
+`../steps/` has the lines that a step's message left in each harness's own file: a goal and a review, or
+Antigravity's `/grill-me`, recorded with a scripted model (Claude Code 2.1.347, codex-cli 0.177.4, Grok Build 2.0.31,
+agy 1.5.30).
+
 `stand-in.jsonl` is no harness's: the record of the tests' stand-in apps, as `harness::fixture::RECORD` reads it.
 
 Antigravity has none: its transcript gives a command's result only as free

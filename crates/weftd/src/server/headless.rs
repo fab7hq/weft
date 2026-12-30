@@ -11,6 +11,7 @@ use weft_core::models::Offers;
 use weft_core::queue::{Kept, Message, Queue, State};
 use weft_core::session;
 use weft_core::signal::Sent;
+use weft_core::steps::{Said, Step, Stepped};
 use weft_core::turns::{Started, Turn};
 use weft_core::weave::state::StepState;
 use weft_proto::SessionVerb;
@@ -100,6 +101,9 @@ pub(super) struct Seat {
     pub harness: String,
     pub session: Option<String>,
     pub running: bool,
+    /// Whether something it started still runs with its turn over: it ends
+    /// with the session.
+    pub left: bool,
 }
 
 impl Project {
@@ -111,7 +115,8 @@ impl Project {
     pub(super) fn seat(&self, pane: u32) -> Option<Seat> {
         let a = self.roster.agents.iter().find(|a| a.pane == pane)?;
         let session = a.session.clone().filter(|_| a.begun);
-        Some(Seat { harness: a.harness.clone(), session, running: a.here() })
+        let left = !a.running.is_empty();
+        Some(Seat { harness: a.harness.clone(), session, running: a.here(), left })
     }
 
     /// Whether what runs in this pane reads an Eval: it is no agent of the
@@ -703,7 +708,7 @@ impl Session {
             && let Some(m) = a.queue.next(now_millis())
         {
             // A command alone may leave nothing in the session.
-            a.begun |= !m.text.starts_with('/');
+            a.begun |= m.sent.is_some() || !m.text.starts_with('/');
             if let Err(e) = a.keep(&root) {
                 eprintln!("weft: a message is not sent, as it cannot be kept: {e}");
                 a.queue.arrived(&m.id);
@@ -711,15 +716,19 @@ impl Session {
                 continue;
             }
             let Runs::Headless { process, .. } = &a.runs else { return };
-            process.prompt(&m.id, &m.text);
+            let works = m.sent.as_ref().is_some_and(|s| s.step != Step::Plan);
+            process.prompt(&m.id, &m.whole(), works);
             a.turn = Some(true);
-            let said = json!({"prompt": m.text, "id": m.id});
+            let said = json!({"prompt": m.text, "id": m.id, "sent": m.sent});
             self.clients.broadcast(at, &Out::Said { pane, said });
             match m.team {
                 true => self.own_told(at, pane, &m.text),
                 false => self.lead_told(at, pane, &m.text),
             }
             self.own_prompted(at, pane);
+            if let Some(sent) = m.sent {
+                self.own_stepped(at, pane, Said { words: m.text, sent });
+            }
         }
         self.tell_agent(at, pane);
     }
@@ -1299,9 +1308,20 @@ impl Session {
                 Runs::Terminal { .. } => self.hand_over(at, pane, Next::Headless),
                 _ => {}
             },
-            SessionVerb::Prompt { text } => {
+            SessionVerb::Prompt { text, step } => {
+                let harness = a.harness.clone();
+                let set = step.and_then(|s| self.steps().into_iter().find(|set| set.step == s));
+                if let Some((has, most)) = set.as_ref().and_then(|s| s.too_long(&harness, &text)) {
+                    let command = &set.as_ref().expect("a step").commands[&harness].command;
+                    return Answer::No(
+                        "too_long",
+                        format!(
+                            "{command} takes {most} characters, and this is {has} with its rules"
+                        ),
+                    );
+                }
                 self.weave_typed_in(at, pane);
-                return self.prompt(at, pane, text, false);
+                return self.prompt(at, pane, (text, set.map(|s| s.sent(&harness))), false);
             }
             SessionVerb::Inbox { id, act } => return self.in_inbox(at, pane, &id, &act),
             SessionVerb::Answer { ask, allow, for_session, picked } => {
@@ -1357,14 +1377,20 @@ impl Session {
 
     /// Queue a message and hand it over, also during a turn. One for a session
     /// that takes none now is in its inbox; one that does not run has none.
-    pub(super) fn prompt(&mut self, at: usize, pane: u32, text: String, team: bool) -> Answer {
+    pub(super) fn prompt(
+        &mut self,
+        at: usize,
+        pane: u32,
+        (text, sent): (String, Option<Stepped>),
+        team: bool,
+    ) -> Answer {
         let Some(id) = new_id() else {
             return no("failed", "the system gave no randomness for the message's id");
         };
         if self.agent(at, pane).is_none_or(|a| !a.running()) {
             return no_process();
         }
-        match self.send_to(at, pane, (id.clone(), text), team) {
+        match self.send_to(at, pane, (id.clone(), text, sent), team) {
             Ok(()) => Answer::Ok(json!({"id": id})),
             Err(e) => Answer::No("not_kept", format!("the message cannot be kept: {e}")),
         }
@@ -1376,12 +1402,12 @@ impl Session {
         &mut self,
         at: usize,
         pane: u32,
-        (id, text): (String, String),
+        (id, text, sent): (String, String, Option<Stepped>),
         team: bool,
     ) -> std::io::Result<()> {
         let root = self.projects[at].root.clone();
         let Some(a) = self.agent(at, pane) else { return Ok(()) };
-        a.queue.add(id.clone(), text, team, now_millis());
+        a.queue.add(id.clone(), text, sent, team, now_millis());
         if !matches!(a.runs, Runs::Headless { .. } | Runs::Handing(Next::Headless)) {
             a.queue.held(now_millis());
         }
@@ -1430,7 +1456,7 @@ impl Session {
             // Sent again, it is another message: an id is used once.
             "send" => {
                 self.lead_untold(at, pane, &m);
-                let sent = self.prompt(at, pane, m.text, m.team);
+                let sent = self.prompt(at, pane, (m.text, m.sent), m.team);
                 if let Answer::Ok(new) = &sent {
                     self.team_sent_again(at, pane, id, new["id"].as_str().unwrap_or_default());
                 }
@@ -1440,7 +1466,7 @@ impl Session {
                 let _ = self.keep_and_tell(at, pane);
                 self.lead_untold(at, pane, &m);
                 self.team_took_back(at, pane, id);
-                Answer::Ok(json!({"text": m.text}))
+                Answer::Ok(json!({"text": m.text, "step": m.sent.map(|s| s.step)}))
             }
             _ => {
                 a.queue.0.push(m);
@@ -1487,7 +1513,8 @@ if [ "$1" != headless ]; then
 fi
 echo "$*" >> log
 while read -r line; do
-  id=$(echo "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+  case "$line" in *'"session/prompt"'* | *'"session/set_mode"'*) printf '%s\n' "$line" >> told ;; esac
+  id=$(printf '%s\n' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
   case "$line" in
     *'"initialize"'*) echo "{\"id\":$id,\"result\":{\"agentCapabilities\":{}}}" ;;
     *'"session/set_config_option"'*) echo "picked $line" >> log ;;
@@ -1734,7 +1761,7 @@ echo "headless ends" >> log
         }
 
         fn say(&mut self, text: &str) {
-            self.verb(SessionVerb::Prompt { text: text.into() }).unwrap();
+            self.verb(SessionVerb::Prompt { text: text.into(), step: None }).unwrap();
         }
 
         /// Hear until the agent stands so.
@@ -2043,6 +2070,73 @@ done
         assert_eq!(b.state["turn"], json!(false));
     }
 
+    /// The step a person picks goes with that one message: its command before
+    /// their words and its rules under them. Weft keeps the words apart.
+    #[test]
+    fn a_step_goes_with_one_message_and_the_words_stay_the_persons() {
+        let mut b = Bench::made(true, |h| _ = h.steps.most.insert("/goal".into(), 40));
+        std::fs::create_dir_all(b.dir.path().join("weft/steps")).unwrap();
+        let shipped =
+            "[plan]\nrules = [\"Keep it short.\"]\n[implement]\nrules = [\"One by one.\"]\n";
+        std::fs::write(b.dir.path().join("weft/steps/steps.toml"), shipped).unwrap();
+        b.start(None);
+        b.until("headless", Some(false));
+        let say = |b: &mut Bench, text: &str, step| {
+            b.verb(SessionVerb::Prompt { text: text.into(), step })?;
+            b.until("headless", Some(true));
+            b.until("headless", Some(false));
+            Ok::<_, String>(())
+        };
+        say(&mut b, "Move it.", Some(Step::Plan)).unwrap();
+        say(&mut b, "Build it.", Some(Step::Implement)).unwrap();
+        say(&mut b, "Thanks.", None).unwrap();
+        let long = "It is twenty-nine letters, so.";
+        assert_eq!(say(&mut b, long, Some(Step::Implement)), Err("too_long".into()));
+
+        while b.file("told").lines().count() < 5 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let told: Vec<Value> =
+            b.file("told").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let whole = ["Move it.\n\nKeep it short.", "/goal Build it.\n\nOne by one.", "Thanks."];
+        let mode = |v: &Value| v["params"]["modeId"].as_str().map(|m| format!("mode {m}"));
+        let text = |v: &Value| v["params"]["prompt"][0]["text"].as_str().map(str::to_string);
+        assert_eq!(
+            told.iter().filter_map(|v| mode(v).or(text(v))).collect::<Vec<_>>(),
+            ["mode plan", whole[0], "mode default", whole[1], whole[2]]
+        );
+        let said: Vec<_> = b.said.iter().filter(|s| s["prompt"].is_string()).collect();
+        let said: Vec<_> = said.iter().map(|s| (&s["prompt"], &s["sent"]["step"])).collect();
+        assert_eq!(
+            json!(said),
+            json!([["Move it.", "plan"], ["Build it.", "implement"], ["Thanks.", null]])
+        );
+
+        // The app's own record has all of it, the last with its lines run together.
+        let kept = b.dir.path().join("sessions/p/s1");
+        std::fs::create_dir_all(&kept).unwrap();
+        let line = |text: &str| json!({"at": "2026-01-01T00:00:00Z", "by": "person", "text": text});
+        let run = "One by one. Build it. One by one.";
+        let all = [&format!("/plan {}", whole[0]), "Build it. One by one.", whole[2], run];
+        let record: String = all.iter().map(|t| format!("{}\n", line(t))).collect();
+        std::fs::write(kept.join("record.jsonl"), record).unwrap();
+        let want = json!([
+            ["Move it.", {"step": "plan", "command": "/plan", "rules": ["Keep it short."]}],
+            ["Build it.", {"step": "implement", "command": "/goal", "rules": ["One by one."]}],
+            ["Thanks.", null],
+            [run, null],
+        ]);
+        let shown = |read: &Value| {
+            let items = read["conversation"]["items"].as_array().unwrap().clone();
+            json!(items.iter().map(|i| (&i["text"], &i["sent"])).collect::<Vec<_>>())
+        };
+        b.verb(SessionVerb::End).unwrap();
+        b.until("ended", Some(false));
+        assert_eq!(shown(&b.read("conversation", "app/s1").unwrap()), want);
+        let (mut b, _) = b.restart();
+        assert_eq!(shown(&b.read("conversation", "app/s1").unwrap()), want, "a new daemon");
+    }
+
     /// Opening it ends the process that holds the session, and all that the
     /// process started.
     #[test]
@@ -2095,8 +2189,11 @@ done
         answer(&mut b, &wider, (false, true));
         assert!(asks(&mut b, "ask wider").is_some(), "a no is never kept as a yes");
         b.start(None);
-        b.call(Call::Session { pane: 1, verb: SessionVerb::Prompt { text: "ask one".into() } })
-            .unwrap();
+        b.call(Call::Session {
+            pane: 1,
+            verb: SessionVerb::Prompt { text: "ask one".into(), step: None },
+        })
+        .unwrap();
         while b.readers.get(&1).is_none_or(|s| s["asks"] == json!([])) {
             b.next();
         }
@@ -2933,7 +3030,10 @@ done
         assert_eq!(b.inbox(), [("die now".into(), "unconfirmed".into())]);
         let id = b.first();
         assert_eq!(b.act(&id, "send"), Err("not_running".into()));
-        assert_eq!(b.verb(SessionVerb::Prompt { text: "x".into() }), Err("not_running".into()));
+        assert_eq!(
+            b.verb(SessionVerb::Prompt { text: "x".into(), step: None }),
+            Err("not_running".into())
+        );
         // It goes on with the session, and the message stays the person's.
         b.verb(SessionVerb::Resume).unwrap();
         b.until("headless", Some(false));

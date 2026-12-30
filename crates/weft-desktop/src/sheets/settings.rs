@@ -84,6 +84,7 @@ pub(super) fn render(props: &SheetProps, tab: SettingsTab) -> Element {
     let tab = if stops.is_some() { SettingsTab::Eval } else { tab };
     let body = match tab {
         SettingsTab::General => general(props),
+        SettingsTab::Steps => super::steps::render(props),
         SettingsTab::Eval => eval(props),
         SettingsTab::Apps => super::harnesses::render(props),
     };
@@ -185,8 +186,9 @@ fn what_stops(props: &SheetProps) -> Option<Element> {
 }
 
 /// The sections, in their order: each by its name in a layer, and its word.
-const SECTIONS: [(SettingsTab, &str, &str); 3] = [
+const SECTIONS: [(SettingsTab, &str, &str); 4] = [
     (SettingsTab::General, "General", "settings.general"),
+    (SettingsTab::Steps, "Steps", "settings.steps"),
     (SettingsTab::Eval, "Eval", "settings.eval"),
     (SettingsTab::Apps, "Agent apps", "settings.apps"),
 ];

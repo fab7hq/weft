@@ -99,7 +99,7 @@ install_files() {
     from=local
     [ ! -s "$bundled/.revision" ] || from="bundled $(cat "$bundled/.revision")"
     mkdir -p "$HOME/.fab7/weft"
-    for part in harnesses tools weaves; do
+    for part in harnesses tools steps weaves; do
         rm -rf "$HOME/.fab7/weft/$part.new"
         # A fab7 without a part leaves its folder empty, not an older release's.
         if [ -d "$bundled/weft/$part" ]; then

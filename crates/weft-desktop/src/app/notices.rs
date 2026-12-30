@@ -1,105 +1,314 @@
-//! The bell's Notifications: what they list, Mark all as read, and opening
-//! one. Reading is the daemon's to keep; this only asks.
+//! The bell's Notifications: what they list, opening one, and putting them
+//! away. What was put away is the daemon's to keep.
 
+use std::path::Path;
+
+use weft_core::notice::{self, Kind, State};
 use weft_core::sessions::State as SessionState;
 use weft_core::turns;
+use weft_core::words::{fill, word};
 
 use super::WeftDesktopApp;
-use crate::action::{Notified, TeamAct};
+use crate::action::{Notified, TeamAct, WindowAct};
+use crate::daemon::ProjectClient;
 use crate::notices::{Notice, said_at};
+use crate::places::ActiveSheet;
+use crate::team::Team;
+use crate::tree_view::Listed;
+
+/// Where one is: its project, its agent, its session, without the parts there
+/// are not.
+fn place<'a>(parts: impl IntoIterator<Item = Option<&'a str>>) -> String {
+    let parts: Vec<&str> = parts.into_iter().flatten().filter(|p| !p.is_empty()).collect();
+    parts.join(" · ")
+}
+
+/// A team's cards and staged steps the person did not close, but a change
+/// offered and an agent app asking (its agent's), and its works that ended by
+/// themselves with nothing decided. A card with nothing to press asks nothing.
+fn of_team(root: &Path, team: &Team) -> Vec<Notice> {
+    let cards = team.needs_you.iter().filter(|r| r.notice && !r.read).map(|r| {
+        // Its agent's, else its work's.
+        let work = r.work.and_then(|i| team.work.get(i)).map(|w| w.title.as_str());
+        Notice {
+            id: format!("card {} {}", r.id, r.at),
+            kind: Kind::Team,
+            state: if r.button.is_some() { State::Asks } else { State::Failed },
+            place: place([Some(team.title.as_str()), r.agent.as_deref().or(work)]),
+            title: r.short.clone(),
+            at: r.at,
+            when: String::new(),
+            about: Notified::Team {
+                project: root.to_path_buf(),
+                weave: team.name.clone(),
+                id: r.id.clone(),
+            },
+        }
+    });
+    let decided = |w: &crate::team::Work| w.read.now.as_ref().is_some_and(|e| e.seal.is_some());
+    let ended = team.work.iter().filter(|w| !w.test && !w.resumes && !decided(w));
+    let ended = ended.filter_map(|w| {
+        let (state, title) = match (w.done, w.over) {
+            (true, _) => (State::Done, "notice.work_done"),
+            (_, true) => (State::Failed, "notice.work_not_done"),
+            _ => return None,
+        };
+        let at = w.ready_at?;
+        Some(Notice {
+            id: format!("work {} {at}", w.item),
+            kind: Kind::Team,
+            state,
+            place: place([Some(team.title.as_str()), Some(w.title.as_str())]),
+            title: word(title).to_string(),
+            at,
+            when: String::new(),
+            about: Notified::Work {
+                project: root.to_path_buf(),
+                weave: team.name.clone(),
+                item: w.item.clone(),
+            },
+        })
+    });
+    cards.chain(ended).collect()
+}
+
+/// Each agent with a pane whose turn waits for the person.
+fn of_agents(client: &ProjectClient, listed: &Listed) -> Vec<Notice> {
+    let rows = listed.project.agents.rows.iter();
+    let waiting = rows.filter(|a| a.state == SessionState::Running && turns::is_asking(a.turn));
+    let notices = waiting.filter_map(|a| {
+        let pane = a.pane?;
+        let asks = client.agent(pane).and_then(|s| {
+            let name = client.harnesses.find(&s.harness).map_or(&s.harness, |h| &h.title);
+            s.question(name)
+        });
+        // A team's agent is its team's: its app asks its person.
+        let (kind, place) = match crate::team::pane_of(&client.weaves, pane) {
+            Some((weave, agent)) => {
+                let team = crate::team::title_of(&weave);
+                (Kind::Team, place([Some(team.as_str()), Some(agent.as_str())]))
+            }
+            None => {
+                let name = Some(listed.project.name.as_str());
+                (Kind::Agent, place([name, Some(a.harness.as_str()), a.title.as_deref()]))
+            }
+        };
+        Some(Notice {
+            id: format!("agent {pane}"),
+            kind,
+            state: State::Asks,
+            place,
+            title: asks.unwrap_or_else(|| word("notice.waits").to_string()),
+            at: a.at,
+            when: String::new(),
+            about: Notified::Agent { project: listed.root.clone(), pane },
+        })
+    });
+    notices.collect()
+}
+
+/// Each Eval that ended by itself with nothing decided on it.
+fn of_evals(client: &ProjectClient, project: &str, teams: &[Team]) -> Vec<Notice> {
+    let evals = notice::evals(&client.work.record).into_iter().map(|e| {
+        let place = match e.unit.split_once(':') {
+            Some(("item", item)) => {
+                let of =
+                    teams.iter().find_map(|t| Some((t, t.work.iter().find(|w| w.item == item)?)));
+                place([
+                    Some(of.map_or(project, |(t, _)| &t.title)),
+                    of.map(|(_, w)| w.title.as_str()),
+                ])
+            }
+            Some((_, id)) => {
+                let row = client.sessions.iter().find(|r| r.id == id);
+                let title = row.and_then(|r| r.title.as_deref());
+                place([Some(project), row.map(|r| r.harness.as_str()), title])
+            }
+            None => project.to_string(),
+        };
+        Notice {
+            id: format!("eval {}", e.eval),
+            kind: Kind::Eval,
+            state: e.state,
+            place,
+            title: e.title,
+            at: e.at,
+            when: String::new(),
+            about: Notified::Eval { project: client.root.clone(), eval: e.eval },
+        }
+    });
+    evals.collect()
+}
 
 impl WeftDesktopApp {
-    /// Every notification: each agent with a pane whose turn waits for the
-    /// person, then each team's card and staged step the person did not
-    /// close, but a change offered and an agent app asking (its agent's); a
-    /// test round's none. Each goes when what it is about is over.
+    /// Every notification, by type, each type's newest first: what asks until
+    /// it is answered, and what happened until it is opened, cleared or over.
     pub fn notices(&self) -> Vec<Notice> {
         self.notices_of(&self.tree_projects())
     }
 
     /// The notifications, from the tree's rows of each project.
-    pub(super) fn notices_of(&self, projects: &[crate::tree_view::Listed]) -> Vec<Notice> {
+    pub(super) fn notices_of(&self, projects: &[Listed]) -> Vec<Notice> {
         let now = Self::now();
         let mut out = Vec::new();
         for listed in projects {
             let Some(client) = self.client(&listed.root) else { continue };
-            let zone = client.zone;
-            let waiting = listed
-                .project
-                .agents
-                .rows
+            out.extend(of_agents(client, listed));
+            let teams: Vec<Team> = client
+                .weaves
                 .iter()
-                .filter(|a| a.state == SessionState::Running && turns::is_asking(a.turn));
-            for a in waiting {
-                let Some(pane) = a.pane else { continue };
-                // A team's agent is named by its team: its app asks its person.
-                let asks = client.agent(pane).and_then(|s| s.asks_for());
-                let place = match crate::team::pane_of(&client.weaves, pane) {
-                    Some((weave, agent)) => {
-                        format!("{} · {agent}", crate::team::title_of(&weave))
-                    }
-                    None => {
-                        let parts = [
-                            Some(listed.project.name.as_str()),
-                            Some(&a.harness),
-                            a.title.as_deref(),
-                        ];
-                        let place: Vec<&str> =
-                            parts.into_iter().flatten().filter(|p| !p.is_empty()).collect();
-                        place.join(" · ")
-                    }
-                };
-                out.push(Notice {
-                    place,
-                    title: asks.map_or_else(
-                        || weft_core::words::word("notice.waits").to_string(),
-                        |asks| crate::team::capital(&asks),
-                    ),
-                    at: a.at,
-                    when: said_at(a.at, now, zone),
-                    about: Notified::Agent { project: listed.root.clone(), pane },
-                });
-            }
-            for view in client.weaves.iter().filter(|v| !v.trial) {
-                let team = crate::team::shown(client, view, now);
-                for r in team.needs_you.iter().filter(|r| r.notice && !r.read) {
-                    // Its agent's, else its work's.
-                    let of = r
-                        .agent
-                        .clone()
-                        .or(r.work.and_then(|i| team.work.get(i).map(|w| w.title.clone())));
-                    let place = match of {
-                        Some(of) => format!("{} · {of}", team.title),
-                        None => team.title.clone(),
-                    };
-                    let title = r.short.clone();
-                    out.push(Notice {
-                        place,
-                        title,
-                        at: r.at,
-                        when: said_at(r.at, now, zone),
-                        about: Notified::Team {
-                            project: listed.root.clone(),
-                            weave: team.name.clone(),
-                            id: r.id.clone(),
-                        },
-                    });
-                }
-            }
+                .filter(|v| !v.trial)
+                .map(|view| crate::team::shown(client, view, now))
+                .collect();
+            out.extend(teams.iter().flat_map(|t| of_team(&listed.root, t)));
+            out.extend(of_evals(client, &listed.project.name, &teams));
         }
-        out.sort_by_key(|n| std::cmp::Reverse(n.at));
+        out.extend(self.of_remote());
+        out.extend(self.not_open());
+        out.extend(self.behind());
+        let none = notice::Away::default();
+        let away = self.links().next().map_or(&none, |c| &c.away);
+        out.retain(|n| n.state == State::Asks || !away.has(&n.id, n.at));
+        out.sort_by_key(|n| (n.kind, std::cmp::Reverse(n.at)));
+        let zone = self.links().next().map_or(0, |c| c.zone);
+        for n in &mut out {
+            n.when = said_at(n.at, now, zone);
+        }
         out
     }
 
-    /// A notification opened: what it is about in front, an agent's pane with
-    /// its request, or its team's page at the notice.
+    /// A device asking to be allowed, and a tunnel whose address is late.
+    fn of_remote(&self) -> Vec<Notice> {
+        let Some(view) = self.remote_view() else { return Vec::new() };
+        let of = |id: String, state, place: &str, title, at, about| Notice {
+            id,
+            kind: Kind::Remote,
+            state,
+            place: place.to_string(),
+            title: word(title).to_string(),
+            at,
+            when: String::new(),
+            about,
+        };
+        let asking = view["asking"]["name"].as_str().map(|name| {
+            let at = view["asking"]["at"].as_i64().unwrap_or(0);
+            of("device".into(), State::Asks, name, "notice.asks_device", at, Notified::Device)
+        });
+        let late = view["late_since"].as_i64().map(|at| {
+            let tunnel = view["tunnel_title"].as_str().unwrap_or_default();
+            let id = format!("remote late {at}");
+            of(id, State::Waiting, tunnel, "notice.remote_late", at, Notified::Remote)
+        });
+        asking.into_iter().chain(late).collect()
+    }
+
+    fn not_open(&self) -> Vec<Notice> {
+        let all = self.store.not_opened.iter().map(|(root, (why, at))| {
+            let gone = !root.exists();
+            let why = if gone { word("notice.folder_gone") } else { why.as_str() };
+            Notice {
+                id: format!("project {} {at}", root.display()),
+                kind: Kind::Project,
+                state: State::Failed,
+                place: ProjectClient::name_of(root),
+                title: fill("notice.not_opened", &[("why", why)]),
+                at: *at,
+                when: String::new(),
+                about: Notified::Project(root.clone()),
+            }
+        });
+        all.collect()
+    }
+
+    fn behind(&self) -> Vec<Notice> {
+        let seen = |id: &str| self.links().find_map(|c| c.away.seen.get(id).copied());
+        let all = self.setup_view().map(notice::updates).unwrap_or_default().into_iter();
+        all.filter_map(|u| {
+            Some(Notice {
+                at: seen(&u.id)?,
+                id: u.id,
+                kind: Kind::Update,
+                state: State::Available,
+                place: u.name.to_string(),
+                title: u.title,
+                when: String::new(),
+                about: Notified::Updates,
+            })
+        })
+        .collect()
+    }
+
+    /// Put away on every device, and here at once.
+    fn put_notices_away(&mut self, notices: Vec<(String, i64)>) {
+        if notices.is_empty() {
+            return;
+        }
+        let links = self.store.clients.iter_mut().chain(&mut self.store.own_link);
+        for c in links {
+            c.away.put(notices.clone());
+        }
+        if let Some(c) = self.machine_link_mut() {
+            let _ = c.put_away(notices);
+        }
+    }
+
+    pub(super) fn clear_notices(&mut self) {
+        let all = self.notices().into_iter().filter(|n| n.state != State::Asks);
+        let all = all.map(|n| (n.id, n.at)).collect();
+        self.put_notices_away(all);
+    }
+
+    /// The page just opened shows what a notification is about: it is seen. One
+    /// that ends while its page is open is told: nobody may be looking.
+    pub(super) fn page_seen(&mut self) {
+        let shown: fn(&Notified, &ActiveSheet) -> bool = |about, page| match (about, page) {
+            (Notified::Eval { eval, .. }, ActiveSheet::EvalView { eval: shown, .. }) => {
+                eval == shown
+            }
+            (Notified::Work { item, .. }, ActiveSheet::TeamWork { item: shown, .. }) => {
+                item == shown
+            }
+            (Notified::Remote, ActiveSheet::Remote) => true,
+            (Notified::Updates, ActiveSheet::Updates) => true,
+            _ => false,
+        };
+        let Some(page) = self.places.page() else { return };
+        if !matches!(
+            page,
+            ActiveSheet::EvalView { .. }
+                | ActiveSheet::TeamWork { .. }
+                | ActiveSheet::Remote
+                | ActiveSheet::Updates
+        ) {
+            return;
+        }
+        let seen = self.notices().into_iter().filter(|n| shown(&n.about, page));
+        let seen = seen.map(|n| (n.id, n.at)).collect();
+        self.put_notices_away(seen);
+    }
+
+    /// A notification opened: what it is about in front, and, when it asks
+    /// nothing, it is gone.
     pub(super) fn open_notice_of(&mut self, about: Notified) {
+        let of = self.notices().into_iter().filter(|n| n.about == about && n.state != State::Asks);
+        let of = of.map(|n| (n.id, n.at)).collect();
+        self.put_notices_away(of);
         match about {
+            Notified::Remote => self.dispatch(WindowAct::OpenRemote),
+            Notified::Updates => self.dispatch(WindowAct::OpenUpdates),
+            // Its question is under the window; what it says of a project is
+            // all there is to see.
+            Notified::Device | Notified::Project(_) => {}
+            Notified::Eval { project, eval } => self.show_eval(project, eval, Vec::new()),
             Notified::Agent { project, pane } => {
                 self.places.close();
                 self.show_request(&project, pane);
                 self.bring_to_front(project, pane);
                 self.settle();
+            }
+            Notified::Work { project, weave, item } => {
+                self.team_act(TeamAct::Show { project, weave });
+                self.team_act(TeamAct::Work(item));
             }
             Notified::Team { project, weave, id } => {
                 self.team_act(TeamAct::Show { project, weave });

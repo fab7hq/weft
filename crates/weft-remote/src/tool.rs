@@ -20,6 +20,9 @@ pub struct Tool {
     pub run: Vec<String>,
     /// The end of the host its address has.
     pub address: String,
+    /// Each start gives an address of its own, so a second may run beside
+    /// one whose address nobody can reach yet.
+    pub new_address: bool,
     /// Said wherever it is on: what it can see.
     pub note: Option<String>,
     /// Where the person reads how to install it.
@@ -77,6 +80,7 @@ impl Tool {
             program,
             run,
             address,
+            new_address: t.get("new_address").and_then(toml::Value::as_bool).unwrap_or_default(),
             note: s("note"),
             guide: s("guide"),
         })
@@ -99,6 +103,7 @@ mod tests {
         assert_eq!(tool.program, "cloudflared");
         assert!(tool.run.iter().any(|w| w.contains("{port}")), "{:?}", tool.run);
         assert_eq!(tool.address, ".trycloudflare.com");
+        assert!(tool.new_address);
         assert!(tool.note.is_some());
         assert_eq!(
             tool.guide.as_deref(),
@@ -119,6 +124,7 @@ mod tests {
         assert_eq!(tool.program, "tailscale");
         assert_eq!(tool.run, ["funnel", "{port}"]);
         assert_eq!(tool.address, ".ts.net");
+        assert!(!tool.new_address, "one address to a machine: a second would take its place");
         assert!(tool.note.is_some());
         assert_eq!(
             tool.guide.as_deref(),

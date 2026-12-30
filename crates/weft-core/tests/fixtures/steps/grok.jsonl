@@ -1,0 +1,4 @@
+{"role":"user","message":{"content":[{"type":"text","text":"<user_query>\n/goal Look at the heron file of goalx. CASE:hello\n\nReport only, say HERON-ONE.\nLeave out style, say HERON-TWO.\n</user_query>\n<manually_attached_skills>\nThe user has manually attached the following skills to their message.\nThese skills contain specific instructions or workflows that the "}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}
+{"role":"user","message":{"content":[{"type":"text","text":"<user_query>\n/code-review Look at the heron file of reviewx. CASE:hello\n\nReport only, say HERON-ONE.\nLeave out style, say HERON-TWO.\n</user_query>\n<manually_attached_skills>\nThe user has manually attached the following skills to their message.\nThese skills contain specific instructions or workflows "}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}

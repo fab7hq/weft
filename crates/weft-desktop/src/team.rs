@@ -635,7 +635,7 @@ impl Team {
                 Row {
                     id: st.id.clone(),
                     title: fill("team.staged_title", &[("step", &first)]),
-                    short: word("team.staged_title_short").to_string(),
+                    short: word("notice.team_step").to_string(),
                     about,
                     agent: Some(st.agent.clone()),
                     item: st.item.clone(),

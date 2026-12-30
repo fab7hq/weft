@@ -189,7 +189,7 @@ fn works(
         std::fs::OpenOptions::new().create(true).append(true).open(kept.join("record.jsonl"));
     writeln!(transcript.as_mut().unwrap(), "{said}").unwrap();
     let asked = beside(dir, "typed", pane).lines().count();
-    c.call(Call::Session { pane, verb: SessionVerb::Prompt { text: words.into() } });
+    c.call(Call::Session { pane, verb: SessionVerb::Prompt { text: words.into(), step: None } });
     let deadline = Instant::now() + Duration::from_secs(10);
     while beside(dir, "typed", pane).lines().count() == asked {
         assert!(Instant::now() < deadline, "the work was never sent");

@@ -9,7 +9,8 @@ use super::*;
 /// Speaks ACP, keeping each prompt it was handed by pane. What a prompt says
 /// decides what it does: opening with `XHOLD` it runs until it is stopped,
 /// `XDIE` ends the process the first time, `XFAIL` fails the first time,
-/// `XASK` asks first, `XEDIT` makes a file. An Eval's reader answers once its answer is there.
+/// `XASK` asks first, `XEDIT` makes a file, `XLEFT` leaves a command running
+/// until `left-done` is there. An Eval's reader answers once its answer is there.
 /// Each session's transcript is kept where its harness keeps it.
 const APP: &str = r#"#!/bin/sh
 cd "$(dirname "$0")" || exit 1
@@ -45,6 +46,10 @@ while read -r line; do
     *'"session/prompt"'*)
       case "$line" in *XDIE*) once died && exit ;; esac
       case "$line" in *XFAIL*) once failed && { signs; echo "{\"id\":$id,\"error\":{\"code\":-1,\"message\":\"overloaded\"}}"; continue; } ;; esac
+      case "$line" in *XLEFT*)
+        echo '{"method":"_x.ai/task_backgrounded","params":{"update":{"task_id":"c1","command":"cargo test"}}}'
+        ( while [ ! -e left-done ]; do kill -0 $PPID 2> /dev/null || exit; sleep 0.05; done
+          echo '{"method":"_x.ai/task_completed","params":{"update":{"task_snapshot":{"task_id":"c1"}}}}' ) & ;; esac
       say "first words"
       case "$line" in *XEDIT*)
         echo "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s$me\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"e\",\"title\":\"run\",\"rawInput\":{\"command\":\"edit\"}}}}"
@@ -123,6 +128,15 @@ impl Daemon {
 
     fn session(&mut self, pane: u64, verb: SessionVerb) -> Result<Value, String> {
         self.call(Call::Session { pane: pane as u32, verb })
+    }
+
+    /// Whether this agent has a process, as a window that opens is told.
+    fn is_open(&mut self, pane: u64) -> bool {
+        let path = self.root.to_string_lossy().into_owned();
+        let open = Call::Open { rows: 24, cols: 80, path, raw: false };
+        let sessions = self.call(open).unwrap()["sessions"].clone();
+        let mut all = sessions.as_array().unwrap().iter();
+        all.any(|s| s["pane"] == pane && s["runs"] == "headless")
     }
 
     /// What this agent asks the person now, as a window that opens is told.
@@ -257,14 +271,14 @@ fn in_turbo_what_an_agent_asks_to_do_is_allowed_at_once() {
     assert_eq!(d.step_is("reported")["reply"], "allowed");
     assert_eq!(d.cards("asks_you"), [] as [Value; 0]);
     // A plan is the person's to approve.
-    d.session(lead as u64, SessionVerb::Prompt { text: "XASKPLAN".into() }).unwrap();
+    d.session(lead as u64, SessionVerb::Prompt { text: "XASKPLAN".into(), step: None }).unwrap();
     d.wait_for("it asks", |d| d.cards("asks_you").len() == 1);
     d.session(lead as u64, SessionVerb::Cancel).unwrap();
     d.wait_for("stopped", |d| d.cards("asks_you").is_empty());
     // Turned off, an agent that runs already asks its person again.
     let (scope, key) = ("machine".into(), vec!["turbo".into()]);
     d.call(Call::ConfigSet { scope, key, value: Some(json!(false)) }).unwrap();
-    d.session(lead as u64, SessionVerb::Prompt { text: "XASK".into() }).unwrap();
+    d.session(lead as u64, SessionVerb::Prompt { text: "XASK".into(), step: None }).unwrap();
     d.wait_for("it asks", |d| d.cards("asks_you").len() == 1);
 }
 
@@ -334,6 +348,37 @@ fn a_step_whose_turn_the_person_stops_is_no_report() {
     d.session(pane, SessionVerb::Cancel).unwrap();
     let step = d.step_is("stopped");
     assert_eq!((&step["reply"], &step["tried"]), (&Value::Null, &json!([])));
+}
+
+/// Closing it would end the command.
+#[test]
+fn an_idle_agent_stays_open_while_a_command_it_started_still_runs() {
+    // SAFETY: nextest runs each test in a process of its own.
+    unsafe { std::env::set_var("WEFT_TEST_IDLE_MS", "300") };
+    let mut d = Daemon::headless(true);
+    let (lead, _) = d.asked("XLEFT test it");
+    let left = d.step_is("reported")["pane"].as_u64().unwrap();
+    let (agent, text) = ("helper".into(), "Read it".into());
+    let verb = WeaveVerb::Ask { agent, from: None, after: None, text, build: None };
+    d.lead_verb(lead, verb).unwrap();
+    let other = move |d: &Daemon| {
+        let items = d.state()["items"].as_object().cloned().unwrap_or_default();
+        let mut steps = items.values().map(|i| &i["steps"][0]);
+        steps.find(|s| s["pane"] != left && s["state"] == "reported")?["pane"].as_u64()
+    };
+    d.wait_for("the other's report", |d| other(d).is_some());
+    let other = other(&d).unwrap();
+    let closes = |d: &mut Daemon, pane| {
+        let until = Instant::now() + Duration::from_secs(15);
+        while d.is_open(pane) {
+            assert!(Instant::now() < until, "pane {pane} closes in time");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    closes(&mut d, other);
+    assert!(d.is_open(left), "it rested first, and its command still runs");
+    std::fs::write(d.dir.path().join("left-done"), "").unwrap();
+    closes(&mut d, left);
 }
 
 #[test]
@@ -421,7 +466,7 @@ fn an_item_is_reviewed_by_what_it_is_for_and_a_decision_is_of_one_result() {
     d.open();
     let lead = d.start_demo();
     d.wait_for("the lead is at rest", |d| d.state()["lead"]["received"] == true);
-    let prompt = SessionVerb::Prompt { text: "XHOLD Greet them in made.txt.".into() };
+    let prompt = SessionVerb::Prompt { text: "XHOLD Greet them in made.txt.".into(), step: None };
     d.session(lead.into(), prompt).unwrap();
     d.wait_for("the lead works", |d| d.prompts(lead.into()).len() == 2);
     let ask = |after: Option<String>, text: &str| WeaveVerb::Ask {

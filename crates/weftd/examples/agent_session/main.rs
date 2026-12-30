@@ -91,7 +91,7 @@ fn run(h: &Harness, folder: &str, mark: &str, resume: Option<String>) {
         match line.split_once(' ').unwrap_or((&line, "")) {
             ("prompt", text) => {
                 sent += 1;
-                session.prompt(&format!("{sent:08}-0000-4000-8000-{began:012x}"), text);
+                session.prompt(&format!("{sent:08}-0000-4000-8000-{began:012x}"), text, false);
             }
             ("model", id) => session.pick(&Pick::Model(id.into())),
             ("effort", id) => session.pick(&Pick::Effort(id.into())),

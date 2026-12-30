@@ -992,6 +992,48 @@ fn a_typed_plan_is_the_harnesss_own_mode() {
     assert!(p.prompt("p1", "/plan")[0].to_string().contains("\"/plan\""));
 }
 
+/// Work asked of a session that plans is put back to the mode it was in
+/// before, and one that does not plan is told nothing.
+#[test]
+fn work_takes_a_session_out_of_planning_first() {
+    let said = |v: &[Value]| v.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+    // Told by the app itself, as when the person approves a plan or picks a mode.
+    let claude = |mode| json!({"type": "system", "subtype": "status", "permissionMode": mode});
+    let acp = |mode| {
+        json!({"method": "session/update", "params": {"sessionId": "s",
+            "update": {"sessionUpdate": "current_mode_update", "currentModeId": mode}}})
+    };
+    let codex = |mode| {
+        json!({"method": "thread/settings/updated", "params": {"threadId": "t",
+            "threadSettings": {"collaborationMode": {"mode": mode}}}})
+    };
+    type Tells<'a> = &'a dyn Fn(&'static str) -> Value;
+    let apps: [(&str, Tells, &str); 4] = [
+        ("claude-code", &claude, "acceptEdits"),
+        ("grok", &acp, "default"),
+        ("antigravity", &acp, "default"),
+        ("codex", &codex, "default"),
+    ];
+    for (app, tells, before) in apps {
+        let mut p = speaking(app, "/w".into());
+        p.open();
+        runs_on(&mut p, &models_of(app)[0]);
+        p.hear(&tells(before));
+        assert!(p.leave_plan().is_empty(), "{app}: it does not plan");
+        p.hear(&tells("plan"));
+        let left = p.leave_plan();
+        assert_eq!(left.len(), 1, "{app}");
+        assert!(said(&left).contains(&format!("\"{before}\"")), "{app}: {left:?}");
+        assert!(p.leave_plan().is_empty(), "{app}: it is out already");
+
+        // Weft's own `/plan` counts before the app says so.
+        if app != "antigravity" {
+            p.prompt("p1", "/plan Move it.");
+            assert!(said(&p.leave_plan()).contains(&format!("\"{before}\"")), "{app}");
+        }
+    }
+}
+
 /// Grok asks for a plan's approval by a request of its own: the person's yes
 /// lets it out of plan mode, and a no keeps it planning.
 #[test]

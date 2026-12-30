@@ -2775,6 +2775,7 @@ mod tests {
                     app.ensure_tab_in_active_pane(SavedPaneTab { project: root.clone(), pane });
                     let items = (0..40)
                         .map(|i| weft_core::conversation::Item {
+                            sent: None,
                             command: None,
                             id: format!("{n}.{i}"),
                             kind: weft_core::conversation::Kind::Person,

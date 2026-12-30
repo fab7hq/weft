@@ -9,8 +9,10 @@ use crate::gpui::{Element, div, img_el, palette, span, svg_el};
 pub struct HeaderProps {
     pub machine: String,
     pub sidebar_open: bool,
-    /// How many notifications are unread: the bell's count.
-    pub unread: usize,
+    /// How many notifications there are, and whether one asks: the bell's
+    /// count and colour.
+    pub notices: usize,
+    pub asks: bool,
     /// The bell's Notifications are open.
     pub notices_open: bool,
     /// What the link to Weft on this machine is doing, while it is not up.
@@ -106,7 +108,7 @@ pub fn render_header(props: &HeaderProps) -> Element {
                 .text(words::word("settings.back")),
         );
     }
-    bar = bar.child(bell(props.unread, props.notices_open));
+    bar = bar.child(bell(props.notices, props.asks, props.notices_open));
 
     bar.child(
         div()
@@ -134,13 +136,14 @@ fn bell_svg(colour: &str) -> String {
     )
 }
 
-/// The bell: grey with nothing unread; amber, with how many, when anything
-/// is. Open, a ring round it. The count sits beside the bell, not in it: a
+/// The bell: grey with no notification; with how many, amber while one asks
+/// and blue when none does. Open, a ring round it. The count sits beside the bell, not in it: a
 /// box's border is drawn over what it holds.
-pub fn bell(unread: usize, open: bool) -> Element {
-    let (line, bg, stroke) = match unread {
-        0 => (palette::LINE, palette::SURFACE, palette::DIM),
-        _ => (palette::AMBER_BORDER, palette::AMBER_BG, palette::AMBER),
+pub fn bell(count: usize, asks: bool, open: bool) -> Element {
+    let (line, bg, stroke) = match (count, asks) {
+        (0, _) => (palette::LINE, palette::SURFACE, palette::DIM),
+        (_, true) => (palette::AMBER_BORDER, palette::AMBER_BG, palette::AMBER),
+        (_, false) => (palette::BLUE_BORDER, palette::SURFACE, palette::BLUE_BORDER),
     };
     let mut bell = div()
         .layer("bell")
@@ -166,11 +169,11 @@ pub fn bell(unread: usize, open: bool) -> Element {
                 .style("left", "-4px")
                 .w(38)
                 .h(38)
-                .border(if unread > 0 { palette::AMBER_BORDER } else { palette::LINE_HOVER }),
+                .border(if count > 0 { line } else { palette::LINE_HOVER }),
         );
     }
     let mut at = div().layer("bell at").shrink_0().style("position", "relative").child(bell);
-    if unread > 0 {
+    if count > 0 {
         at = at.child(
             div()
                 .layer("bell count")
@@ -183,14 +186,14 @@ pub fn bell(unread: usize, open: bool) -> Element {
                 .flex_row()
                 .items_center()
                 .justify_center()
-                .bg(palette::AMBER_BORDER)
+                .bg(line)
                 .style("border-radius", format!("{}px", palette::RADIUS_CONTROL))
                 .font_mono()
                 .font_weight(600)
                 .style("font-size", "10.5px")
                 .style("line-height", "16px")
                 .color(palette::CANVAS)
-                .text(unread.to_string()),
+                .text(count.to_string()),
         );
     }
     at

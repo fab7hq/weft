@@ -9,8 +9,9 @@ use weft_core::headless::Headless;
 use weft_core::models::Model;
 
 use super::{
-    Answer, Ask, Choice, End, Event, Heard, Kind, Models, Named, Pick, Protocol, Question, Running,
-    Start, What, client, command_done, list, named, not_shown, picked, questions, text, to_plan,
+    Answer, Ask, Choice, End, Event, Heard, Kind, Mode, Models, Named, Pick, Protocol, Question,
+    Running, Start, What, client, command_done, list, named, not_shown, picked, questions, text,
+    to_plan,
 };
 use crate::turns::now_millis;
 
@@ -30,6 +31,7 @@ pub struct Acp {
     /// The change of mode that a typed command asked for and is not answered
     /// yet, and Weft's id of the prompt.
     command: Option<(u64, String)>,
+    mode: Mode,
     /// The past it is asked for, as far as it has said it.
     past: Option<Past>,
     /// The models still to be asked for their efforts, and what the session
@@ -71,6 +73,7 @@ impl Acp {
             calls: 0,
             prompts: Vec::new(),
             command: None,
+            mode: Mode::default(),
             past: None,
             asking: None,
         }
@@ -142,6 +145,9 @@ impl Acp {
                     heard.events.insert(0, Event::Session(id));
                     return heard;
                 }
+                if let Some(mode) = result["modes"]["currentModeId"].as_str() {
+                    self.mode.is(mode, self.how.plan_mode.as_ref());
+                }
                 let mut events = vec![Event::Session(id), Event::Ready];
                 events.extend(self.can_set(&result["configOptions"]));
                 Heard { events, send: self.begin_on_own(&result["models"]) }
@@ -187,6 +193,11 @@ impl Acp {
         asking.call = self.calls;
         self.asking = Some(asking);
         Heard { events: Vec::new(), send }
+    }
+
+    fn set_mode(&mut self, mode: &str) -> Value {
+        let params = json!({"sessionId": self.session, "modeId": mode});
+        self.call("session/set_mode", params)
     }
 
     fn say(&mut self, id: &str, text: &str) -> Value {
@@ -455,6 +466,11 @@ impl Protocol for Acp {
             (Some("session/update"), None) => {
                 let params = &message["params"];
                 let child = self.child(params);
+                if let Some(mode) =
+                    params["update"]["currentModeId"].as_str().filter(|_| child.is_none())
+                {
+                    self.mode.is(mode, self.how.plan_mode.as_ref());
+                }
                 match params["update"]["sessionUpdate"].as_str() {
                     Some("config_option_update") if child.is_none() && !self.start.only_lists => {
                         self.can_set(&params["update"]["configOptions"]).into()
@@ -479,15 +495,20 @@ impl Protocol for Acp {
     }
 
     fn prompt(&mut self, id: &str, text: &str) -> Vec<Value> {
-        let mode = self.how.plan_mode.clone().zip(to_plan(text));
-        let Some((mode, text)) = mode else { return vec![self.say(id, text)] };
-        let params = json!({"sessionId": self.session, "modeId": mode});
-        let set = self.call("session/set_mode", params);
+        let mode = self.how.plan_mode.clone().filter(|_| !self.how.plan_typed);
+        let Some((mode, text)) = mode.zip(to_plan(text)) else { return vec![self.say(id, text)] };
+        let set = self.set_mode(&mode);
+        self.mode.now = Some(mode);
         if text.is_empty() {
             self.command = Some((self.calls, id.into()));
             return vec![set];
         }
         vec![set, self.say(id, text)]
+    }
+
+    fn leave_plan(&mut self) -> Vec<Value> {
+        let before = self.mode.leaves(self.how.plan_mode.as_ref());
+        before.map(|mode| self.set_mode(&mode)).into_iter().collect()
     }
 
     fn cancel(&mut self) -> Vec<Value> {
