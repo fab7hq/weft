@@ -572,6 +572,43 @@ impl Agent {
         Some((sent, said))
     }
 
+    /// What its receipts are still to say of its session, given what they say
+    /// `last`: its own stream tells it, whether or not its harness's hooks
+    /// run. None in its own terminal, which tells Weft nothing, and while
+    /// nothing was said in the session.
+    fn unrecorded(&self, last: Option<Turn>) -> Option<Sent> {
+        let session = self.session.clone().filter(|_| self.begun && self.judge.is_none())?;
+        let (now, process) = match &self.runs {
+            // One that ran here: its process is gone, or being ended.
+            _ if !self.here() && self.run > 0 => (Turn::Ended, None),
+            Runs::Headless { process, ready: true } => {
+                let now = match (self.turn == Some(true), last) {
+                    _ if !self.asks.is_empty() => Turn::Waiting,
+                    (true, _) => Turn::Working,
+                    // Taken up again, and nothing said yet.
+                    (false, Some(Turn::Ended | Turn::Ready)) => Turn::Ready,
+                    (false, _) => Turn::TurnEnded,
+                };
+                (now, Some(process.leader()))
+            }
+            _ => return None,
+        };
+        if last == Some(now) {
+            return None;
+        }
+        let started = process.and_then(|pid| Some((pid, crate::process::life(pid)?.start)));
+        Some(Sent {
+            harness: self.harness.clone(),
+            session,
+            state: json!(now).as_str().map(Into::into),
+            outcome: (now == Turn::TurnEnded && self.error.is_some()).then(|| "failed".into()),
+            asking: Some(now == Turn::Waiting),
+            pid: started.as_ref().map(|(pid, _)| *pid),
+            pid_start: started.map(|(_, start)| start),
+            ..Default::default()
+        })
+    }
+
     /// The agent itself works: a goal goes on by turns nobody prompted.
     fn works_on(&mut self, child: &Option<String>) {
         if child.is_none() {
@@ -712,8 +749,21 @@ impl Session {
         if let Some(state) = self.agent(at, pane).map(|a| json!(a.state())) {
             self.clients.broadcast(at, &Out::Session { state });
         }
+        self.record_agent(at, pane);
         // The list moves only with what it is made from.
         self.tell_agents(at);
+    }
+
+    /// Write how an agent's session stands in Weft's receipts, by which it is
+    /// listed once no agent holds it.
+    fn record_agent(&mut self, at: usize, pane: u32) {
+        let p = &self.projects[at];
+        let Some(a) = p.roster.agents.iter().find(|a| a.pane == pane) else { return };
+        let said = a.session.as_ref().and_then(|id| p.roster.turns.session(&a.harness, id));
+        if let Some(sent) = a.unrecorded(said.map(|s| s.latest)) {
+            let root = p.root.clone();
+            self.write_receipt(&root, &sent);
+        }
     }
 
     /// Start an agent on a new session or a recorded one. One Weft already
@@ -2825,6 +2875,47 @@ done
         assert_eq!(b.start(Some("s1")), pane);
         b.until("headless", Some(false));
         assert_eq!(b.log(), ["headless", "loads", "headless ends", "headless", "loads"]);
+    }
+
+    /// No hook runs here: its app's plugin may be missing.
+    #[test]
+    fn a_session_no_hook_told_of_is_listed_after_its_agent_and_the_daemon_are_gone() {
+        let mut b = Bench::new(true);
+        b.start(None);
+        b.until("headless", Some(false));
+        let rows = |b: &mut Bench| b.open()["agents"]["sessions"].as_array().unwrap().clone();
+        b.say("hello");
+        b.until("headless", Some(true));
+        b.until("headless", Some(false));
+        let (mut b, agent) = b.restart();
+        assert_eq!(agent, Value::Null, "no agent holds it");
+        let now = rows(&mut b);
+        let of = |r: &Value| (r["id"].clone(), r["state"].clone(), r["resumable"].clone());
+        let ended = [(json!("s1"), json!("ended"), json!(true))];
+        assert_eq!(now.iter().map(of).collect::<Vec<_>>(), ended, "{now:?}");
+
+        // Gone on with and closed, with nothing more said: it stays.
+        for _ in 0..2 {
+            (b, _) = b.restart();
+            let pane = b.start(Some("s1"));
+            b.until("headless", Some(false));
+            b.call(Call::CloseAgent { pane }).unwrap();
+            let until = Instant::now() + Duration::from_secs(20);
+            let now = loop {
+                let now = rows(&mut b);
+                if now.iter().all(|r| r["pane"] != json!(pane)) {
+                    break now;
+                }
+                assert!(Instant::now() < until, "still held: {now:?}");
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            assert_eq!(now.iter().map(of).collect::<Vec<_>>(), ended, "{now:?}");
+        }
+        let project = crate::receipts::project_dir(&b.dir.path().join("weft/sessions"), &b.root);
+        let text = std::fs::read_to_string(project.join("app/s1.jsonl")).unwrap();
+        let events: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let events: Vec<_> = events.iter().map(|e| e["event"].as_str().unwrap()).collect();
+        assert_eq!(events, ["working", "turn_ended", "ended", "ready", "ended"]);
     }
 
     #[test]

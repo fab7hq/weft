@@ -546,7 +546,7 @@ impl Session {
     /// Record a signal in Weft's receipts and, when it added a line, in the
     /// turns of the open project it belongs to. weftd writes every receipt,
     /// so this is how the turns follow them without reading the folder.
-    fn write_receipt(&mut self, root: &Path, sent: &weft_core::signal::Sent) {
+    pub(super) fn write_receipt(&mut self, root: &Path, sent: &weft_core::signal::Sent) {
         let now = crate::turns::now_millis();
         if !matches!(crate::receipts::record(&self.receipts, root, sent, now), Ok(true)) {
             return;
