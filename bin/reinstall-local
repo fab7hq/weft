@@ -85,7 +85,9 @@ EOF
 
 # Configuration, harness and tool files from `bundled`, a fab7 folder as a
 # build carries it. `latest`: RingFrame's configuration at fab7's latest
-# release first, as install.sh does.
+# release first, as install.sh does. Each of Weft's folders records where it
+# came from and the schema of its files, as a release's do: a starting daemon
+# puts the newest release over a home whose folders do not say it.
 install_files() {
     bundled=$1
     if { [ "${2:-}" = latest ] && "$bin_dir/ringframe" init --global >/dev/null 2>&1; } ||
@@ -94,11 +96,20 @@ install_files() {
     else
         printf '  config  not installed\n'
     fi
+    from=local
+    [ ! -s "$bundled/.revision" ] || from="bundled $(cat "$bundled/.revision")"
     mkdir -p "$HOME/.fab7/weft"
     for part in harnesses tools weaves; do
-        [ -d "$bundled/weft/$part" ] || continue
         rm -rf "$HOME/.fab7/weft/$part.new"
-        cp -R "$bundled/weft/$part" "$HOME/.fab7/weft/$part.new"
+        # A fab7 without a part leaves its folder empty, not an older release's.
+        if [ -d "$bundled/weft/$part" ]; then
+            cp -R "$bundled/weft/$part" "$HOME/.fab7/weft/$part.new"
+        else
+            mkdir "$HOME/.fab7/weft/$part.new"
+        fi
+        printf '%s\n' "$from" >"$HOME/.fab7/weft/$part.new/.revision"
+        sed -n "s#^\"weft/$part\" = \"\(.*\)\".*#\1#p" "$bundled/ringframe/bundle.toml" \
+            >"$HOME/.fab7/weft/$part.new/.schema"
         rm -rf "$HOME/.fab7/weft/$part"
         mv "$HOME/.fab7/weft/$part.new" "$HOME/.fab7/weft/$part"
         printf '  %-7s %s\n' "${part%s}" "$(ls "$HOME/.fab7/weft/$part" | sed -n 's/\.toml$//p' | tr '\n' ' ')"

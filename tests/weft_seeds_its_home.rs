@@ -143,6 +143,66 @@ fn a_first_start_sets_up_its_home_from_what_came_with_it() {
     let _ = std::fs::remove_dir_all(&run);
 }
 
+/// `bin/reinstall-local` puts a checkout's files over a release's, one of
+/// whose parts the checkout no longer has: the Weft that starts then runs with
+/// them, and puts no release over them.
+#[test]
+fn a_checkouts_files_are_kept_when_weft_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    installed(&dir.path().join("release"));
+    let bundled = dir.path().join(match cfg!(target_os = "macos") {
+        true => "release/Weft.app/Contents/Resources/fab7",
+        false => "release/fab7",
+    });
+    let home = dir.path().join("home");
+    let weft = home.join(".fab7/weft");
+    for part in ["harnesses", "tools", "weaves"] {
+        std::fs::create_dir_all(weft.join(part)).unwrap();
+        std::fs::write(weft.join(part).join("old.toml"), "# a release's\n").unwrap();
+        std::fs::write(weft.join(part).join(".revision"), "v0.0.1\n").unwrap();
+    }
+    // `ringframe init --global --from <config>`, as it records what it copied.
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(
+        bin.join("ringframe"),
+        "#!/bin/sh\nmkdir -p \"$HOME/.fab7/rf\"\ncp -R \"$4\" \"$HOME/.fab7/rf/config\"\n\
+         tag=$(cat \"$4/../../.revision\" 2>/dev/null)\n\
+         echo \"${tag:+bundled }${tag:-local}\" >\"$HOME/.fab7/rf/config/.revision\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        bin.join("ringframe"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("bin/reinstall-local");
+    let install = || {
+        let _ = std::fs::remove_dir_all(home.join(".fab7/rf"));
+        let done = Command::new("sh")
+            .arg("-euc")
+            .arg("eval \"$(sed -n '/^install_files() {/,/^}/p' \"$1\")\"; install_files \"$2\"")
+            .args([Path::new("sh"), &script, &bundled])
+            .env("HOME", &home)
+            .env("bin_dir", &bin)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    };
+    let read = |p: &str| std::fs::read_to_string(weft.join(p)).unwrap_or_default();
+
+    install();
+    assert_eq!(read("harnesses/.revision"), "bundled v0.8.3\n", "a release's own copy");
+    assert!(weftd::fab7::runs_with(&home));
+
+    std::fs::remove_file(bundled.join(".revision")).unwrap();
+    install();
+    assert_eq!(read("harnesses/claude-code.toml"), "# shipped\n");
+    assert_eq!(read("harnesses/.revision"), "local\n");
+    assert!(!weft.join("weaves/old.toml").exists(), "a part the checkout does not have");
+    assert!(weftd::fab7::runs_with(&home));
+}
+
 /// Weft 0.8 kept a model of its own, Sense, in Weft's folder. This one starts
 /// without it and asks for none of its releases, leaves what it finds there
 /// as it is, and refuses what used to change it.
