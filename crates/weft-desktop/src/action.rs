@@ -404,8 +404,6 @@ pub enum PaneAct {
         pane: u32,
     },
     SendMessage,
-    /// Send it when the agent finishes.
-    HoldMessage,
     /// Something for an agent that runs with no terminal.
     Session {
         project: PathBuf,
@@ -455,7 +453,6 @@ impl Menu {
             Menu::Layout(_) => "layout menu".into(),
             Menu::TerminalWaits(_) => "terminal waits".into(),
             Menu::Tab(_) => "tab menu".into(),
-            Menu::Foot(FootMenu::Inbox) => "inbox".into(),
             Menu::Foot(FootMenu::Ring) => "ring".into(),
             Menu::Foot(FootMenu::Model) => "model panel".into(),
             Menu::Reader(_) => "pick list".into(),
@@ -467,7 +464,6 @@ impl Menu {
 /// What opens over the foot of the agent in front.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FootMenu {
-    Inbox,
     /// The model, its effort and what is used.
     Model,
     /// The steps' ring.
@@ -492,8 +488,8 @@ pub enum SessionAct {
     /// A subagent's conversation in place of its agent's, by its id; none, the
     /// agent's own again.
     SubAgent(Option<String>),
-    /// `send`, `edit` or `delete` a message in the inbox.
-    Inbox {
+    /// `send`, `edit` or `delete` a message its agent does not have.
+    Message {
         id: String,
         act: &'static str,
     },
@@ -503,8 +499,6 @@ pub enum SessionAct {
         option: usize,
         many: bool,
     },
-    /// What it needs is put away: it still waits.
-    Close,
     /// Answer it as chosen, or open the terminal its app asks in.
     Proceed,
     /// Its app's own terminal, opened or closed.

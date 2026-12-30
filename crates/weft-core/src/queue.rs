@@ -1,8 +1,7 @@
 //! What is on its way to one session: each message is handed to its agent once
 //! and stays here until the agent's harness says that it arrived. One that
-//! gave no sign, or cannot be sent as it is, waits in the session's inbox for
-//! the person. One its agent has not had yet waits there too, and goes by
-//! itself: once the agent finishes, or runs again.
+//! gave no sign, or cannot be sent as it is, stays for the person. One its
+//! agent has not had yet goes by itself as soon as the agent can take it.
 //! Nothing here is ever sent a second time by itself.
 
 use std::path::PathBuf;
@@ -15,15 +14,13 @@ use crate::steps::Stepped;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
-    /// In the inbox: it waits until the agent finishes, or runs again.
-    Held,
     /// To be handed over as soon as the session takes prompts.
     Waiting,
     /// Handed over, with no sign yet.
     Handed,
-    /// In the inbox: it was never handed over.
+    /// The person's to act on: it was never handed over.
     NotSent,
-    /// In the inbox: it was handed over and gave no sign.
+    /// The person's to act on: it was handed over and gave no sign.
     Unconfirmed,
 }
 
@@ -44,6 +41,14 @@ pub struct Message {
     /// The files the person added to it, each by its whole path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<PathBuf>,
+    /// The file that was gone as it was to go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gone: Option<String>,
+}
+
+/// What a file is called where it is told of.
+pub fn file_name(path: &std::path::Path) -> String {
+    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
 /// The words of a message that is its files alone: their names, `[shot.png]`.
@@ -69,8 +74,6 @@ pub struct Says {
     pub text: String,
     pub sent: Option<Stepped>,
     pub files: Vec<PathBuf>,
-    /// It waits until the agent finishes.
-    pub hold: bool,
 }
 
 impl From<String> for Says {
@@ -100,8 +103,9 @@ impl Message {
         self.files.iter().filter(|f| picture_type(&f.to_string_lossy()).is_some())
     }
 
-    pub fn in_inbox(&self) -> bool {
-        matches!(self.state, State::Held | State::NotSent | State::Unconfirmed)
+    /// Whether it stays until the person acts.
+    pub fn undelivered(&self) -> bool {
+        matches!(self.state, State::NotSent | State::Unconfirmed)
     }
 
     fn becomes(&mut self, state: State, now: i64) {
@@ -130,16 +134,9 @@ pub struct Queue(pub Vec<Message>);
 
 impl Queue {
     pub fn add(&mut self, id: String, says: Says, team: bool, now: i64) {
-        let Says { text, sent, files, hold } = says;
-        let state = if hold { State::Held } else { State::Waiting };
-        self.0.push(Message { id, text, at: now, state, team, sent, files });
-    }
-
-    /// The agent finished: the first message held for it goes, and the next
-    /// one once it has finished with that.
-    pub fn let_go(&mut self, now: i64) -> bool {
-        let held = self.0.iter_mut().find(|m| m.state == State::Held);
-        held.map(|m| m.becomes(State::Waiting, now)).is_some()
+        let Says { text, sent, files } = says;
+        let state = State::Waiting;
+        self.0.push(Message { id, text, at: now, state, team, sent, files, gone: None });
     }
 
     /// The next message to hand over, which counts as handed over from now on:
@@ -160,12 +157,8 @@ impl Queue {
     /// The session takes nothing now: what the person sent waits until it runs
     /// again, and a team's is not sent.
     pub fn wait(&mut self, now: i64) {
-        for m in self.0.iter_mut().filter(|m| matches!(m.state, State::Held | State::Waiting)) {
-            match m.team {
-                true => m.becomes(State::NotSent, now),
-                // It says since when it waits.
-                false => m.state = State::Held,
-            }
+        for m in self.0.iter_mut().filter(|m| m.team && m.state == State::Waiting) {
+            m.becomes(State::NotSent, now);
         }
     }
 
@@ -188,10 +181,10 @@ impl Queue {
         some
     }
 
-    /// Take a message out of the inbox: to delete it, to write on it, or to
-    /// send it again as a new one.
+    /// Take out a message its agent does not have, or may not: to delete it, to
+    /// write on it, or to send it again as a new one.
     pub fn take(&mut self, id: &str) -> Option<Message> {
-        let at = self.0.iter().position(|m| m.id == id && m.in_inbox())?;
+        let at = self.0.iter().position(|m| m.id == id && m.state != State::Handed)?;
         Some(self.0.remove(at))
     }
 }
@@ -218,7 +211,7 @@ mod tests {
         assert_eq!(handed, ["one", "two"]);
         assert!(q.arrived("b") && !q.arrived("b"));
         assert_eq!(states(&q), [("a", State::Handed)]);
-        assert!(q.take("a").is_none(), "it is not in the inbox");
+        assert!(q.take("a").is_none(), "its agent has it, or will say so");
     }
 
     #[test]
@@ -228,12 +221,7 @@ mod tests {
             Stepped { step: Step::Review, command: "/r".into(), rules: vec!["Be brief.".into()] };
         let files = ["/a/shot 1.PNG", "/a/login.log"].map(PathBuf::from).into();
         let mut q = Queue::default();
-        q.add(
-            "a".into(),
-            Says { text: "Why?".into(), sent: Some(sent), files, hold: false },
-            false,
-            0,
-        );
+        q.add("a".into(), Says { text: "Why?".into(), sent: Some(sent), files }, false, 0);
         let m = &q.0[0];
         assert_eq!(m.whole(true), "/r Why?\n\n/a/login.log\n\nBe brief.");
         assert_eq!(m.words(false), "Why?\n\n/a/shot 1.PNG\n/a/login.log");
@@ -247,12 +235,11 @@ mod tests {
         q.add("t".into(), "a step".to_string().into(), true, 0);
         q.wait(2);
         assert!(q.unsigned(2) && !q.unsigned(3));
-        let stand = [("a", State::Unconfirmed), ("b", State::Held), ("t", State::NotSent)];
+        let stand = [("a", State::Unconfirmed), ("b", State::Waiting), ("t", State::NotSent)];
         assert_eq!(states(&q), stand);
-        assert_eq!(q.next(3), None);
         // Only what its agent never had goes by itself, and a team's does not.
-        assert!(q.let_go(3) && !q.let_go(3));
         assert_eq!(q.next(3).unwrap().id, "b");
+        assert_eq!(q.next(3), None);
         q.arrived("b");
         q.take("t");
         q.add("b".into(), "two".to_string().into(), false, 3);
@@ -261,24 +248,6 @@ mod tests {
         assert!(q.arrived("a"));
         assert_eq!(q.take("b").unwrap().text, "two");
         assert_eq!(q, Queue::default());
-    }
-
-    #[test]
-    fn a_held_message_goes_once_the_agent_finished_and_one_at_a_time() {
-        let mut q = Queue::default();
-        for id in ["a", "b", "c"] {
-            let says = Says { text: id.into(), hold: true, ..Says::default() };
-            q.add(id.into(), says, false, 0);
-        }
-        assert!(q.next(1).is_none() && q.0.iter().all(Message::in_inbox));
-        assert!(q.let_go(1));
-        assert_eq!(q.next(1).unwrap().id, "a");
-        assert_eq!(q.next(1), None, "the next waits for its own turn's end");
-        assert_eq!(q.take("b").unwrap().text, "b");
-        // Its session gone, it waits for that to run again.
-        q.wait(2);
-        assert_eq!(states(&q), [("a", State::Handed), ("c", State::Held)]);
-        assert!(q.let_go(3));
     }
 
     #[test]

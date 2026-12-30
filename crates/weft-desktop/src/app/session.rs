@@ -11,7 +11,7 @@ use weft_core::words::{fill, word};
 use weft_proto::SessionVerb;
 
 use super::WeftDesktopApp;
-use crate::action::{Action, Focus, FootMenu, Menu, PaneAct, SessionAct, SheetAct};
+use crate::action::{Action, Focus, Menu, PaneAct, SessionAct, SheetAct};
 use crate::added::{Added, Given, Shown};
 use crate::daemon::Then;
 use crate::gpui::Element;
@@ -82,8 +82,9 @@ impl WeftDesktopApp {
     /// Files the person gave now: their agent is in front, its field ready. One
     /// that takes no message takes none.
     pub fn give(&mut self, project: &Path, pane: u32, given: Vec<Given>) {
-        let runs = self.client(project).and_then(|c| c.agent(pane)).map(|s| s.runs);
-        if !matches!(runs, Some(Runs::Starting | Runs::Headless)) {
+        let s = self.client(project).and_then(|c| c.agent(pane));
+        let (runs, asks) = (s.map(|s| s.runs), s.is_some_and(|s| !s.asks.is_empty()));
+        if !matches!(runs, Some(Runs::Starting | Runs::Headless)) || asks {
             return;
         }
         self.acts.failed = None;
@@ -132,11 +133,8 @@ impl WeftDesktopApp {
                     && !self.sub_agent_in_front()
                     && matches!(s.runs, Runs::Starting | Runs::Headless) =>
             {
-                if s.signed_out {
-                    Focus::Terminal
-                } else {
-                    Focus::Message
-                }
+                // What it asks is answered first: its field takes no words.
+                if s.signed_out || !s.asks.is_empty() { Focus::Terminal } else { Focus::Message }
             }
             _ => Focus::Terminal,
         }
@@ -148,12 +146,16 @@ impl WeftDesktopApp {
         let mut needs = Vec::new();
         for c in &self.store.clients {
             for p in &c.panes {
-                needs
-                    .extend(p.session.as_ref().map(|s| ((c.root.clone(), p.id), Answering::of(s))));
+                let of = |s| ((c.root.clone(), p.id), Answering::of(s), c.is_connected());
+                needs.extend(p.session.as_ref().map(of));
             }
         }
-        for (key, now) in needs {
+        for (key, now, connected) in needs {
             let talk = self.talks.entry(key).or_default();
+            // An answer on its way as the daemon went is not known to be there.
+            if let Some(a) = talk.answering.as_mut().filter(|_| !connected) {
+                a.sent = false;
+            }
             if talk.answering.as_ref().map(|a| a.need) != now.as_ref().map(|a| a.need) {
                 talk.answering = now;
             }
@@ -214,10 +216,6 @@ impl WeftDesktopApp {
             width: self.panes_width(),
             split: self.state.panes.groups.len() > 1,
             coach_of: coach.as_deref(),
-            reviews: self.talks.get(&(tab.project.clone(), tab.pane)).is_some_and(|t| {
-                let shown = t.answering.as_ref().filter(|a| !a.closed);
-                shown.is_some_and(|a| matches!(a.need, Need::Hooks(_) | Need::Servers(_)))
-            }),
             making: self.making_panes().contains_key(&(tab.project.clone(), tab.pane)),
             on: self.eval_in_front(),
             opening: c.opens_eval(session.unit.as_deref()),
@@ -233,7 +231,7 @@ impl WeftDesktopApp {
 
     /// The person's own words for one part of what the agent in front asks.
     pub fn request_field(&mut self, part: usize) -> Option<&mut TextField> {
-        let answering = self.front_talk()?.answering.as_mut().filter(|a| !a.closed)?;
+        let answering = self.front_talk()?.answering.as_mut().filter(|a| !a.sent)?;
         answering.own.get_mut(part)
     }
 
@@ -259,11 +257,11 @@ impl WeftDesktopApp {
         }
     }
 
-    /// A request put away shows again once its agent is brought to front.
-    pub(super) fn show_request(&mut self, project: &Path, pane: u32) {
-        let talk = self.talks.get_mut(&(project.to_path_buf(), pane));
-        if let Some(a) = talk.and_then(|t| t.answering.as_mut()) {
-            a.closed = false;
+    /// What the person answered could not be taken: it asks still, as they
+    /// chose.
+    pub(super) fn answer_again(&mut self, project: &Path, pane: u32) {
+        if let Some(a) = self.answering(project, pane) {
+            a.sent = false;
         }
     }
 
@@ -299,17 +297,15 @@ impl WeftDesktopApp {
                 }
                 return self.settle();
             }
-            SessionAct::Inbox { id, act } => {
+            SessionAct::Message { id, act } => {
                 if act == "delete" {
-                    let again = SessionAct::Inbox { id: id.clone(), act };
+                    let again = SessionAct::Message { id: id.clone(), act };
                     let yes = crate::session_view::session_act(&project, pane, again);
                     if self.asks_first("delete_message", &[], yes) {
                         return;
                     }
                 }
-                self.dialogs.menu = (s.inbox.len() > 1).then_some(Menu::Foot(FootMenu::Inbox));
                 if act == "edit" {
-                    self.dialogs.menu = None;
                     let verb = SessionVerb::Inbox { id, act: act.into() };
                     let call = weft_proto::Call::Session { pane, verb };
                     self.ask_of(&project, call, Then::Draft { pane });
@@ -321,13 +317,6 @@ impl WeftDesktopApp {
                 if let Some(a) = self.answering(&project, pane) {
                     a.choose(part, option, many);
                 }
-                return;
-            }
-            SessionAct::Close => {
-                if let Some(a) = self.answering(&project, pane) {
-                    a.closed = true;
-                }
-                self.settle();
                 return;
             }
             SessionAct::Proceed => return self.proceed(&project, &s),
@@ -381,7 +370,7 @@ impl WeftDesktopApp {
     fn proceed(&mut self, project: &Path, s: &Session) {
         let key = (project.to_path_buf(), s.pane);
         let answering = self.talks.get(&key).and_then(|t| t.answering.clone());
-        let Some(a) = answering.filter(|a| !a.closed) else { return };
+        let Some(a) = answering.filter(|a| !a.sent) else { return };
         if a.need == Need::SignedOut {
             return self.sign_in(&s.harness);
         }
@@ -393,12 +382,16 @@ impl WeftDesktopApp {
         let now = now_millis();
         let zone = self.client(project).map_or(0, |c| c.zone);
         let kept = a.kept(s, &verb, &crate::tree_view::clock(now, zone));
-        self.session_verb(project, s.pane, verb);
+        let call = weft_proto::Call::Session { pane: s.pane, verb };
+        let then = Then::Answered { pane: s.pane };
+        if let Some(Err(e)) = self.client_mut(project).map(|c| c.tell(call, then)) {
+            return self.fail(e.to_string());
+        }
         if let Some(talk) = self.talks.get_mut(&key) {
             talk.answered.extend(kept.map(|k| (now, k)));
             // One answer each: what is asked next comes with what weftd says.
             if let Some(a) = &mut talk.answering {
-                a.closed = true;
+                a.sent = true;
             }
         }
         if let Some(words) = words {
@@ -410,8 +403,7 @@ impl WeftDesktopApp {
     /// A message for an agent: the field is free at once, and has the words
     /// back if it could not be taken.
     pub(super) fn say_to(&mut self, project: &Path, pane: u32, text: String) {
-        let verb =
-            SessionVerb::Prompt { text: text.clone(), step: None, files: vec![], hold: false };
+        let verb = SessionVerb::Prompt { text: text.clone(), step: None, files: vec![] };
         let call = weft_proto::Call::Session { pane, verb };
         let then = Then::Said { pane, text: text.clone(), step: None, files: vec![] };
         let sent = self.client_mut(project).map(|c| c.tell(call, then));

@@ -45,10 +45,8 @@ fn tab_goes_from_the_message_field_through_the_eval_line_and_back_to_it() {
     let (_tmp, mut app, _wire) = talking(files_to_check());
     assert_eq!(app.typing.focus, Focus::Message);
     press(&mut app, &["tab"]);
-    assert_eq!((app.typing.focus, on(&app).as_deref()), (Focus::Button, Some("inbox button")));
-    press(&mut app, &["tab"]);
-    assert_eq!(on(&app).as_deref(), Some("Eval"));
-    press(&mut app, &["shift-tab", "shift-tab"]);
+    assert_eq!((app.typing.focus, on(&app).as_deref()), (Focus::Button, Some("Eval")));
+    press(&mut app, &["shift-tab"]);
     assert_eq!((app.typing.focus, on(&app)), (Focus::Message, None));
     // Escape gives the keyboard back to the message.
     press(&mut app, &["tab", "escape"]);
@@ -58,7 +56,7 @@ fn tab_goes_from_the_message_field_through_the_eval_line_and_back_to_it() {
 #[test]
 fn a_menu_opens_with_enter_moves_with_the_arrows_and_gives_the_keyboard_back() {
     let (_tmp, mut app, mut wire) = talking(with(json!({})));
-    press(&mut app, &["tab", "tab"]);
+    press(&mut app, &["tab"]);
     press(&mut app, &["enter"]);
     assert_eq!(app.dialogs.menu, Some(Menu::Foot(FootMenu::Model)));
     assert_eq!(on(&app).as_deref(), Some("pick Opus 5.5"), "on the one in use");
@@ -73,11 +71,12 @@ fn a_menu_opens_with_enter_moves_with_the_arrows_and_gives_the_keyboard_back() {
 }
 
 #[test]
-fn a_request_that_arrives_leaves_the_keyboard_and_the_arrows_and_proceed_answer_it() {
+fn a_key_meant_for_the_draft_never_answers_and_the_arrows_and_proceed_do() {
     let (_tmp, mut app, mut wire) = talking(with(json!({})));
     app.message_field().type_text("and then");
     told(&mut app, &mut wire, a_question());
-    assert_eq!(app.typing.focus, Focus::Message, "a key meant for the draft never answers");
+    press(&mut app, &["down", "enter"]);
+    assert_eq!((app.typing.focus, asked(&mut wire)), (Focus::Terminal, vec![]));
 
     let (running, waits) = (weft_core::sessions::State::Running, weft_core::turns::Turn::Waiting);
     let mut row = weft_core::sessions::Row::of("claude", "s7", running, Some(waits), 1);
@@ -89,7 +88,7 @@ fn a_request_that_arrives_leaves_the_keyboard_and_the_arrows_and_proceed_answer_
     assert_eq!(on(&app).as_deref(), Some("option South"));
     press(&mut app, &["tab"]);
     assert_eq!(app.typing.focus, Focus::Request(0));
-    press(&mut app, &["tab", "tab"]);
+    press(&mut app, &["tab"]);
     assert_eq!(on(&app).as_deref(), Some("btn Proceed"));
     press(&mut app, &["enter"]);
     assert!(matches!(asked(&mut wire).as_slice(), [SessionVerb::Answer { ask: 1, .. }]));
@@ -178,6 +177,6 @@ fn the_pointer_takes_the_keyboard_off_a_button() {
     let (_tmp, mut app, _wire) = talking(files_to_check());
     press(&mut app, &["tab"]);
     app.clicked();
-    does(&mut app, SessionAct::Menu(FootMenu::Inbox));
+    does(&mut app, SessionAct::Menu(FootMenu::Model));
     assert_eq!((app.typing.focus, on(&app)), (Focus::Message, None));
 }

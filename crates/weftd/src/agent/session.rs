@@ -131,7 +131,7 @@ impl Session {
         self.protocol.lock().expect("protocol").signs_at_once()
     }
 
-    /// End the turn that runs.
+    /// End the turn that runs, whoever began it.
     pub fn cancel(&self) {
         let messages = self.protocol.lock().expect("protocol").cancel();
         self.send(messages);

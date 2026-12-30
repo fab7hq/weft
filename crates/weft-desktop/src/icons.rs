@@ -12,7 +12,6 @@ pub enum Icon {
     Copy,
     Check,
     Bin,
-    Inbox,
     Running,
     Terminal,
     Layout,
@@ -44,9 +43,6 @@ impl Icon {
             }
             Icon::Check => r#"<path d="M3 8.5l3.5 3.5L13 4.5"/>"#,
             Icon::Bin => r#"<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>"#,
-            Icon::Inbox => {
-                r#"<path d="M2.5 9l2-5.5h7l2 5.5v3.5h-11zM2.5 9h3.2c.3 1 1.2 1.6 2.3 1.6S10 10 10.3 9h3.2"/>"#
-            }
             Icon::Running => {
                 return (
                     18,

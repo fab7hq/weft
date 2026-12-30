@@ -329,7 +329,8 @@ pub struct Session {
     pub eval: Option<EvalLine>,
     /// On its way to the agent.
     pub sending: Vec<Message>,
-    /// Back with the person: not sent, or with no sign that it arrived.
+    /// Not with the agent: one that waits until it can take it, one not sent,
+    /// or one with no sign that it arrived.
     pub inbox: Vec<Message>,
     /// What its turn does now.
     pub doing: Option<Doing>,
@@ -512,7 +513,7 @@ impl Session {
     /// How a list says it stands.
     pub fn stands(&self) -> (Mark, String) {
         let said = |mark, key: &str| (mark, word(key).to_string());
-        let (mark, how) = match self.runs {
+        match self.runs {
             Runs::Closed => said(Mark::Ended, "session.ended"),
             Runs::Ended if self.stopped.is_some() || self.error.is_some() => {
                 said(Mark::Ended, "session.stopped")
@@ -533,21 +534,27 @@ impl Session {
                 Some(false) => said(Mark::Idle, "turn.ready"),
                 None => said(Mark::Unknown, "session.unknown"),
             },
-        };
-        match self.unsent() {
-            n if n > 0 && matches!(mark, Mark::Works | Mark::Idle | Mark::Unknown) => {
-                (mark, fill("session.inbox", &[("n", &n.to_string())]))
-            }
-            _ => (mark, how),
         }
     }
 }
 
 impl Session {
-    /// How many messages in its inbox wait for the person. One they hold goes
-    /// by itself.
-    pub fn unsent(&self) -> usize {
-        self.inbox.iter().filter(|m| m.state != State::Held).count()
+    /// Why a message that is not with the agent is not, as said beside its
+    /// state: when one that waits goes, or what became of any other.
+    pub fn why(&self, m: &Message) -> String {
+        let key = match (m.state, self.runs) {
+            (State::Unconfirmed, _) => "message.unconfirmed_why",
+            (State::NotSent, _) => match &m.gone {
+                Some(name) => return fill("message.gone", &[("name", name)]),
+                None => "message.not_sent_why",
+            },
+            (_, Runs::Opening | Runs::Terminal) => "message.waits_terminal",
+            (_, Runs::Ended | Runs::Closed) => "message.waits_run",
+            _ if self.signed_out => "message.waits_sign_in",
+            _ if !self.asks.is_empty() => "message.waits_answer",
+            _ => "message.waits_run",
+        };
+        fill(key, &[("harness", &self.harness)])
     }
 }
 
@@ -618,13 +625,14 @@ mod tests {
             team: false,
             files: vec![],
             sent: None,
+            gone: None,
         };
         let with = |change: fn(&mut Session)| {
             let mut s = headless.clone();
             change(&mut s);
             s
         };
-        let goes = Message { state: State::Held, ..message.clone() };
+        let goes = Message { state: State::Waiting, ..message.clone() };
         let goes = Session { inbox: vec![goes], turn: Some(true), ..headless.clone() };
         let held = Session { inbox: vec![message], ..headless.clone() };
         let asking = Session { asks: vec![ask], turn: Some(true), ..held.clone() };
@@ -642,7 +650,7 @@ mod tests {
             (with(|s| s.runs = Runs::Terminal), Mark::Idle, "in its terminal"),
             (with(|s| s.runs = Runs::Ended), Mark::Ended, "ended"),
             (with(|s| (s.runs, s.stopped) = (Runs::Ended, Some(1))), Mark::Ended, "stopped"),
-            (held, Mark::Idle, "1 in its inbox"),
+            (held, Mark::Idle, "ready"),
             (goes, Mark::Works, "working"),
             (asking, Mark::Needs, "asks a question"),
             (with(|s| s.turn = Some(true)), Mark::Works, "working"),

@@ -191,7 +191,7 @@ fn works(
     let asked = beside(dir, "typed", pane).lines().count();
     c.call(Call::Session {
         pane,
-        verb: SessionVerb::Prompt { text: words.into(), step: None, files: vec![], hold: false },
+        verb: SessionVerb::Prompt { text: words.into(), step: None, files: vec![] },
     });
     let deadline = Instant::now() + Duration::from_secs(10);
     while beside(dir, "typed", pane).lines().count() == asked {

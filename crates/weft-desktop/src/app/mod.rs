@@ -1144,6 +1144,10 @@ impl WeftDesktopApp {
                 self.back_in_field(root, pane, &text, step, files);
                 self.fail(said);
             }
+            (Then::Answered { pane }, Err(_)) => {
+                self.answer_again(root, pane);
+                self.fail(said);
+            }
             (Then::Draft { pane }, Ok(v)) => {
                 let step = v["step"].as_str().and_then(weft_core::steps::Step::of);
                 let files = serde_json::from_value(v["files"].clone()).unwrap_or_default();
@@ -1935,7 +1939,7 @@ impl WeftDesktopApp {
         match action {
             Action::Team(TeamAct::Save { .. } | TeamAct::Test { .. }) => None,
             Action::Team(_) => self.team_open().map(|(project, name)| On::Team(project, name)),
-            Action::Pane(PaneAct::SendMessage | PaneAct::HoldMessage) => agent(),
+            Action::Pane(PaneAct::SendMessage) => agent(),
             Action::Pane(PaneAct::Session {
                 project,
                 pane,

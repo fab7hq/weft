@@ -242,8 +242,8 @@ pub enum Call {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionVerb {
     /// The person's words, the step they picked for them, and the files they
-    /// added, each by its whole path. `hold`: they go when the agent finishes.
-    Prompt { text: String, step: Option<Step>, files: Vec<PathBuf>, hold: bool },
+    /// added, each by its whole path.
+    Prompt { text: String, step: Option<Step>, files: Vec<PathBuf> },
     /// Something for a message in the inbox: `send` it now, `edit` it, which
     /// takes it out and answers its `text`, or `delete` it.
     Inbox { id: String, act: String },
@@ -251,7 +251,8 @@ pub enum SessionVerb {
     /// for this session, or for each of its questions the options picked or
     /// the person's own words.
     Answer { ask: u64, allow: bool, for_session: bool, picked: Vec<Vec<String>> },
-    /// End the turn that runs.
+    /// End all that works in it: the turn, its subagents and the commands it
+    /// left running.
     Cancel,
     /// Stop one thing that runs beside its turn, by the app's id of it.
     Stop { id: String },
@@ -272,16 +273,13 @@ pub enum SessionVerb {
 impl SessionVerb {
     fn json(&self) -> Value {
         match self {
-            SessionVerb::Prompt { text, step, files, hold } => {
+            SessionVerb::Prompt { text, step, files } => {
                 let mut prompt = json!({"verb": "prompt", "text": text});
                 if let Some(step) = step {
                     prompt["step"] = json!(step);
                 }
                 if !files.is_empty() {
                     prompt["files"] = json!(files);
-                }
-                if *hold {
-                    prompt["hold"] = json!(true);
                 }
                 prompt
             }
@@ -320,7 +318,6 @@ impl SessionVerb {
                     Some(files) => serde_json::from_value(files.clone()).ok()?,
                     None => Vec::new(),
                 },
-                hold: p.get("hold") == Some(&Value::Bool(true)),
             },
             "answer" => SessionVerb::Answer {
                 ask: n("ask")?,
@@ -1481,12 +1478,7 @@ mod tests {
             },
             Call::Session {
                 pane: 3,
-                verb: SessionVerb::Prompt {
-                    text: "Hi.\nNow.".into(),
-                    step: None,
-                    files: vec![],
-                    hold: false,
-                },
+                verb: SessionVerb::Prompt { text: "Hi.\nNow.".into(), step: None, files: vec![] },
             },
             Call::Session {
                 pane: 3,
@@ -1494,7 +1486,6 @@ mod tests {
                     text: "Hi.".into(),
                     step: Some(Step::Plan),
                     files: vec![],
-                    hold: false,
                 },
             },
             Call::Session {

@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use weft_core::notice::{self, Kind, State};
+use weft_core::queue::State as Sent;
 use weft_core::sessions::State as SessionState;
 use weft_core::turns;
 use weft_core::words::{fill, word};
@@ -82,17 +83,7 @@ fn of_agents(client: &ProjectClient, listed: &Listed) -> Vec<Notice> {
             let name = client.harnesses.find(&s.harness).map_or(&s.harness, |h| &h.title);
             s.question(name)
         });
-        // A team's agent is its team's: its app asks its person.
-        let (kind, place) = match crate::team::pane_of(&client.weaves, pane) {
-            Some((weave, agent)) => {
-                let team = crate::team::title_of(&weave);
-                (Kind::Team, place([Some(team.as_str()), Some(agent.as_str())]))
-            }
-            None => {
-                let name = Some(listed.project.name.as_str());
-                (Kind::Agent, place([name, Some(a.harness.as_str()), a.title.as_deref()]))
-            }
-        };
+        let (kind, place) = whose(client, &listed.project.name, pane);
         Some(Notice {
             id: format!("agent {pane}"),
             kind,
@@ -103,6 +94,43 @@ fn of_agents(client: &ProjectClient, listed: &Listed) -> Vec<Notice> {
             when: String::new(),
             about: Notified::Agent { project: listed.root.clone(), pane },
         })
+    });
+    notices.collect()
+}
+
+/// Whose an agent's notification is, and where: its team's, when it has one.
+fn whose(client: &ProjectClient, project: &str, pane: u32) -> (Kind, String) {
+    if let Some((weave, agent)) = crate::team::pane_of(&client.weaves, pane) {
+        let team = crate::team::title_of(&weave);
+        return (Kind::Team, place([Some(team.as_str()), Some(agent.as_str())]));
+    }
+    let row = client.row_of(pane);
+    let harness = client.agent(pane).map(|s| s.harness.as_str());
+    (Kind::Agent, place([Some(project), harness, row.and_then(|r| r.title.as_deref())]))
+}
+
+/// Each message that stays until the person acts: one its agent may have, and
+/// one it was never sent. A team's own is told by the team.
+fn of_messages(client: &ProjectClient, project: &str) -> Vec<Notice> {
+    let sessions = client.panes.iter().filter_map(|p| p.session.as_ref());
+    let sessions = sessions.filter(|s| s.judge.is_none());
+    let all = sessions.flat_map(|s| s.inbox.iter().map(move |m| (s, m)));
+    let notices = all.filter(|(_, m)| m.undelivered() && !m.team).map(|(s, m)| {
+        let (state, title) = match m.state {
+            Sent::Unconfirmed => (State::Asks, "notice.send_again"),
+            _ => (State::Failed, "notice.not_sent"),
+        };
+        let (kind, place) = whose(client, project, s.pane);
+        Notice {
+            id: format!("message {}", m.id),
+            kind,
+            state,
+            place,
+            title: word(title).to_string(),
+            at: m.at,
+            when: String::new(),
+            about: Notified::Agent { project: client.root.clone(), pane: s.pane },
+        }
     });
     notices.collect()
 }
@@ -154,6 +182,7 @@ impl WeftDesktopApp {
         for listed in projects {
             let Some(client) = self.client(&listed.root) else { continue };
             out.extend(of_agents(client, listed));
+            out.extend(of_messages(client, &listed.project.name));
             let teams: Vec<Team> = client
                 .weaves
                 .iter()
@@ -302,7 +331,6 @@ impl WeftDesktopApp {
             Notified::Eval { project, eval } => self.show_eval(project, eval, Vec::new()),
             Notified::Agent { project, pane } => {
                 self.places.close();
-                self.show_request(&project, pane);
                 self.bring_to_front(project, pane);
                 self.settle();
             }

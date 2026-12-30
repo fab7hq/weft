@@ -1,5 +1,5 @@
 //! What a session needs of the person, one thing at a time, and how it is
-//! answered: choose or write, then Proceed. Close answers nothing.
+//! answered: choose or write, then Proceed. It stays until it is answered.
 
 use weft_core::session::{Ask, Runs, Session, What};
 use weft_core::words::{fill, word};
@@ -81,8 +81,8 @@ pub struct Answering {
     /// Of each thing to choose, the options picked and the words written.
     pub picked: Vec<Vec<usize>>,
     pub own: Vec<TextField>,
-    /// Put away: the agent still waits.
-    pub closed: bool,
+    /// The answer is on its way: it shows again if that could not be taken.
+    pub sent: bool,
 }
 
 impl Answering {
@@ -93,7 +93,7 @@ impl Answering {
             _ => 0,
         };
         let own = (0..parts).map(|_| TextField::new(Shape::Area)).collect();
-        Some(Self { need, picked: vec![Vec::new(); parts], own, closed: false })
+        Some(Self { need, picked: vec![Vec::new(); parts], own, sent: false })
     }
 
     pub fn choose(&mut self, part: usize, option: usize, many: bool) {

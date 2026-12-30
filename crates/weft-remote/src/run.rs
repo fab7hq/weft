@@ -1167,7 +1167,7 @@ impl Remote {
                    "tree": self.tree(),
                    "harnesses": self.harnesses(), "pendings": pendings,
                    "update": self.update_json(), "notices": self.away_notices,
-                   "panes": PANES, "message": ["files", "hold"]}),
+                   "panes": PANES, "message": ["files"]}),
         );
         // Each open project's jobs, so a device that connects while one
         // runs shows it, and one that missed an Eval that could not open

@@ -114,12 +114,7 @@ fn an_agent_at_rest_has_its_conversation_its_eval_line_and_its_field() {
 
     app.message_field().set_text("fix the login");
     app.dispatch(PaneAct::SendMessage);
-    let prompt = SessionVerb::Prompt {
-        text: "fix the login".into(),
-        step: None,
-        files: vec![],
-        hold: false,
-    };
+    let prompt = SessionVerb::Prompt { text: "fix the login".into(), step: None, files: vec![] };
     assert_eq!(asked(&mut wire), vec![prompt]);
     assert_eq!(app.message_field().text(), "");
 }
@@ -242,7 +237,12 @@ fn while_it_works_the_button_stops_the_turn_and_sends_once_words_are_typed() {
     assert_eq!(text(&tree, "eval line said"), "Eval when claude finishes");
     assert!(off(&tree, "terminal button"), "its terminal opens once no turn runs");
     assert!(tree.find_layer("Send").is_none());
-    let stop = tree.find_layer("The agent works. Stop this turn").unwrap().action.clone().unwrap();
+    let stop = tree
+        .find_layer("The agent works. Stop everything it runs")
+        .unwrap()
+        .action
+        .clone()
+        .unwrap();
     app.dispatch(stop);
     assert_eq!(asked(&mut wire), vec![SessionVerb::Cancel]);
     app.message_field().set_text("and the tests");
@@ -288,7 +288,7 @@ fn a_command_is_asked_in_the_conversation_and_answered_once() {
     let ask = json!([{"id": 4, "child": null, "tool": "Bash", "input": {},
                       "command": "cargo publish --dry-run", "for_session": true}]);
     let (_tmp, mut app, mut wire) = talking(with(json!({"turn": true, "asks": ask})));
-    assert_eq!(app.typing.focus, Focus::Message, "a request never takes the keyboard");
+    assert_eq!(app.typing.focus, Focus::Terminal, "a request never takes the keyboard");
     let tree = app.render();
     let shown = text(&tree, "request");
     for said in [
@@ -306,7 +306,6 @@ fn a_command_is_asked_in_the_conversation_and_answered_once() {
     app.store.clients[0].sessions.push(row);
     assert!(text(&app.render(), "request").contains("11:31"), "and since when it waits");
     assert!(off(&tree, "btn Proceed"), "nothing is chosen");
-    assert!(tree.find_layer("Send").is_some(), "it waits: there is no turn to stop");
     does(&mut app, SessionAct::Proceed);
     does(&mut app, SessionAct::Choose { part: 0, option: 0, many: false });
     assert_eq!(asked(&mut wire), vec![], "choosing sends nothing");
@@ -361,13 +360,9 @@ fn words_in_place_of_a_yes_deny_and_go_to_the_agent() {
     app.typed();
     does(&mut app, SessionAct::Proceed);
     let no = SessionVerb::Answer { ask: 4, allow: false, for_session: false, picked: vec![] };
-    let words = SessionVerb::Prompt {
-        text: "move it instead".into(),
-        step: None,
-        files: vec![],
-        hold: false,
-    };
+    let words = SessionVerb::Prompt { text: "move it instead".into(), step: None, files: vec![] };
     assert_eq!(asked(&mut wire), vec![no, words]);
+    told(&mut app, &mut wire, with(json!({"turn": true})));
     assert_eq!(app.typing.focus, Focus::Message, "the keyboard goes back to the message field");
 }
 
@@ -388,26 +383,86 @@ fn a_yes_to_a_command_shows_all_that_it_allows() {
     }
 }
 
+/// The person cannot put a question away, nor write past it: the field of its
+/// agent keeps what they wrote and takes nothing, until it is answered or its
+/// turn is stopped.
 #[test]
-fn a_request_put_away_still_waits_and_is_back_with_its_agent() {
+fn a_question_stays_until_it_is_answered_and_its_agent_takes_no_words() {
+    let ask = |id: u64, command: &str| {
+        json!([{"id": id, "child": null, "tool": "Bash", "input": {},
+                "command": command, "for_session": true}])
+    };
+    let (_tmp, mut app, mut wire) = talking(at_rest());
+    app.message_field().set_text("then push");
+    told(&mut app, &mut wire, with(json!({"turn": true, "asks": ask(4, "rm it")})));
+    let tree = app.render();
+    assert!(tree.find_layer("btn Close request").is_none());
+    let foot = text(&tree, "composer");
+    assert!(foot.contains("then push") && foot.contains("Answer claude first"), "{foot}");
+    for layer in ["steps", "attach a file"] {
+        assert!(off(&tree, layer), "{layer}");
+    }
+    assert_ne!(app.typing.focus, Focus::Message);
+    app.dispatch(PaneAct::SendMessage);
+    app.give(&weft(), 7, vec![Given::File("/w/a.log".into())]);
+    assert_eq!(asked(&mut wire), vec![], "nothing goes past it");
+    assert!(app.added(&weft(), 7).is_empty());
+    let stop = act(&tree, "The agent works. Stop everything it runs");
+    app.dispatch(stop);
+    assert_eq!(asked(&mut wire), vec![SessionVerb::Cancel]);
+    // Another request is asked afresh.
+    does(&mut app, SessionAct::Choose { part: 0, option: 1, many: false });
+    told(&mut app, &mut wire, with(json!({"turn": true, "asks": ask(5, "rm that")})));
+    let tree = app.render();
+    assert!(text(&tree, "request").contains("rm that") && off(&tree, "btn Proceed"));
+    // Answered, the field is the person's again, with their draft.
+    told(&mut app, &mut wire, at_rest());
+    assert_eq!((app.typing.focus, app.message_text()), (Focus::Message, "then push"));
+}
+
+/// One agent's question is its own: the field of another takes words.
+#[test]
+fn an_agent_that_asks_keeps_no_other_from_a_message() {
     let ask = json!([{"id": 4, "child": null, "tool": "Bash", "input": {},
                       "command": "rm it", "for_session": true}]);
     let (_tmp, mut app, mut wire) = talking(with(json!({"turn": true, "asks": ask})));
-    does(&mut app, SessionAct::Choose { part: 0, option: 1, many: false });
-    does(&mut app, SessionAct::Close);
-    assert!(app.render().find_layer("request").is_none());
-    assert_eq!(asked(&mut wire), vec![], "Close answers nothing");
-    assert_eq!(app.store.clients[0].view(7).unwrap().turn, Some(weft_core::turns::Turn::Waiting));
-    app.dispatch(PaneAct::SelectTab { group: 0, tab: 0 });
-    let tree = app.render();
-    assert!(!off(&tree, "btn Proceed"), "as it was chosen");
-    // Another request is asked afresh.
-    let next = json!([{"id": 5, "child": null, "tool": "Bash", "input": {},
-                       "command": "rm that", "for_session": true}]);
-    does(&mut app, SessionAct::Close);
-    told(&mut app, &mut wire, with(json!({"turn": true, "asks": next})));
-    let tree = app.render();
-    assert!(text(&tree, "request").contains("rm that") && off(&tree, "btn Proceed"));
+    let other = with(json!({"pane": 8, "harness": "codex", "session": "s8"}));
+    wire.event(Event::Session { state: other });
+    pumped(&mut app, |a| a.store.clients[0].agent(8).is_some());
+    app.ensure_tab_in_active_pane(SavedPaneTab { project: weft(), pane: 8 });
+    app.settle();
+    wire.calls();
+    assert_eq!(app.typing.focus, Focus::Message);
+    app.message_field().set_text("go on");
+    app.dispatch(PaneAct::SendMessage);
+    let sent = wire.calls().into_iter().map(|(_, c)| c);
+    let verb = SessionVerb::Prompt { text: "go on".into(), step: None, files: vec![] };
+    assert!(sent.collect::<Vec<_>>().contains(&Call::Session { pane: 8, verb }));
+}
+
+/// An answer that could not be taken, or whose daemon went, leaves the
+/// question there, as it was chosen.
+#[test]
+fn a_question_is_back_when_its_answer_was_not_taken() {
+    let ask = json!([{"id": 4, "child": null, "tool": "Bash", "input": {},
+                      "command": "rm it", "for_session": true}]);
+    let (_tmp, mut app, mut wire) = talking(with(json!({"turn": true, "asks": ask})));
+    let answer = |app: &mut WeftDesktopApp| {
+        does(app, SessionAct::Choose { part: 0, option: 0, many: false });
+        does(app, SessionAct::Proceed);
+        assert!(app.render().find_layer("request").is_none(), "it is on its way");
+    };
+    answer(&mut app);
+    let (id, _) = wire.call();
+    wire.refuse(id, "no");
+    pumped(&mut app, |a| a.render().find_layer("request").is_some());
+    assert!(!off(&app.render(), "btn Proceed"), "as it was chosen");
+
+    answer(&mut app);
+    drop(wire);
+    pumped(&mut app, |a| !a.store.clients[0].is_connected());
+    app.settle();
+    assert!(app.render().find_layer("request").is_some());
 }
 
 #[test]
@@ -424,7 +479,7 @@ fn what_the_app_asks_for_itself_opens_its_terminal() {
         let folder = tree.find_layer("request folder").map(Element::all_text);
         assert_eq!(folder.as_deref(), (!field).then_some("/work/weft"), "{title}");
         assert_eq!(tree.find_layer("composer").is_some(), field, "{title}");
-        assert!(tree.find_layer("eval line").is_none(), "{title}");
+        assert_eq!(tree.find_layer("eval line").is_some(), field, "{title}: it asks nothing of it");
         assert_eq!(
             app.typing.focus == Focus::Message,
             field,
@@ -502,9 +557,6 @@ pub(crate) fn long_words(app: &mut WeftDesktopApp, wire: &mut Wire, asks: bool) 
     let items = vec![said("1:0", Kind::Person, None), said("2:0", Kind::Agent, None)];
     app.store.conversations.insert((weft(), 7), items);
     app.message_field().set_text(&word);
-    if !asks {
-        does(app, SessionAct::Menu(FootMenu::Inbox));
-    }
 }
 
 #[test]
@@ -561,29 +613,52 @@ fn a_session_that_does_not_run_has_resume_alone() {
     assert!(tree.find_layer("agent stopped").is_none());
 }
 
+/// What did not reach its agent stands at the end of the conversation, each
+/// with why and what can be done, and in the bell where the person has to act.
 #[test]
-fn the_inbox_holds_what_did_not_arrive_until_the_person_acts() {
-    let inbox = json!([
-        {"id": "a", "text": "run the tests", "at": 1_700_000_000_000_i64, "state": "not_sent"},
-        {"id": "b", "text": "then push", "at": 1_700_000_060_000_i64, "state": "unconfirmed"}]);
-    let (_tmp, mut app, mut wire) = talking(with(json!({"inbox": inbox})));
-    let tree = app.render();
-    assert_eq!(text(&tree, "inbox count"), "2");
-    assert!(tree.find_layer("inbox").is_none());
-    does(&mut app, SessionAct::Menu(FootMenu::Inbox));
-    let tree = app.render();
-    let shown = text(&tree, "inbox");
-    for said in ["Inbox 2", "run the tests", "Not sent", "then push", "Unconfirmed"] {
-        assert!(shown.contains(said), "{said}: {shown}");
+fn what_its_agent_does_not_have_stands_in_the_conversation_until_the_person_acts() {
+    let one = |id: &str, text: &str, state: &str| json!({"id": id, "text": text, "at": 1_700_000_000_000_i64, "state": state});
+    let mut gone = one("a", "run the tests", "not_sent");
+    gone["gone"] = json!("colours.png");
+    let inbox =
+        json!([gone, one("b", "then push", "unconfirmed"), one("c", "and rest", "waiting")]);
+    let (_tmp, mut app, mut wire) = talking(with(json!({"inbox": inbox, "runs": "terminal"})));
+    let shown = |app: &WeftDesktopApp| {
+        let tree = app.render();
+        let all = super::tests::every(&tree);
+        let of = |e: &&&Element| {
+            e.layer_name.as_deref() == Some("msg you") && e.find_layer("message state").is_some()
+        };
+        all.iter().filter(of).map(|e| e.all_text()).collect::<Vec<_>>()
+    };
+    let all = shown(&app);
+    for (at, words, why) in [
+        (0, "run the tests", "! Not sent · colours.png is gone"),
+        (1, "then push", "? Unconfirmed · claude may have it"),
+        (2, "and rest", "○ Waiting · goes when claude’s terminal closes"),
+    ] {
+        assert!(all[at].contains(words) && all[at].contains(why), "{:?}", all[at]);
     }
-    assert!(tree.find_layer("Send now").is_some() && tree.find_layer("Send again").is_some());
-    does(&mut app, SessionAct::Inbox { id: "a".into(), act: "send" });
-    let send = SessionVerb::Inbox { id: "a".into(), act: "send".into() };
+    let of = |n: &crate::notices::Notice| n.id.starts_with("message ");
+    let told_of: Vec<_> =
+        app.notices().into_iter().filter(of).map(|n| (n.title, n.state)).collect();
+    use weft_core::notice::State as Is;
+    let send_again = ("Send your message again?".to_string(), Is::Asks);
+    let not_sent = ("Your message was not sent".to_string(), Is::Failed);
+    assert!(told_of.contains(&send_again) && told_of.contains(&not_sent), "{told_of:?}");
+    assert_eq!(told_of.len(), 2, "one that waits asks nothing: {told_of:?}");
+
+    // Sent again only by the person, and only where a session takes it.
+    assert!(off(&app.render(), "Send again"));
+    told(&mut app, &mut wire, with(json!({"inbox": inbox})));
+    let again = act(&app.render(), "Send again");
+    app.dispatch(again);
+    let send = SessionVerb::Inbox { id: "b".into(), act: "send".into() };
     assert_eq!(asked(&mut wire), vec![send]);
 
     // Back in the field, before what is typed there.
     app.message_field().set_text("typed since");
-    does(&mut app, SessionAct::Inbox { id: "b".into(), act: "edit" });
+    does(&mut app, SessionAct::Message { id: "b".into(), act: "edit" });
     let (id, call) = wire.call();
     assert!(matches!(call, Call::Session { verb: SessionVerb::Inbox { .. }, .. }));
     wire.answer(id, json!({"text": "then push", "files": ["/w/a.log"]}));
@@ -592,7 +667,7 @@ fn the_inbox_holds_what_did_not_arrive_until_the_person_acts() {
     assert_eq!(app.added(&weft(), 7)[0].name, "a.log");
 
     // Delete asks first: what was not sent is gone for good.
-    does(&mut app, SessionAct::Inbox { id: "a".into(), act: "delete" });
+    does(&mut app, SessionAct::Message { id: "a".into(), act: "delete" });
     let sure = app.render().find_layer("Sure dialog").expect("asked first").all_text();
     assert!(sure.contains("Delete this message?"), "{sure}");
     app.dispatch(crate::action::BarAct::Proceed);
@@ -1248,7 +1323,7 @@ fn a_step_picked_on_the_ring_goes_with_one_message() {
     app.dispatch(PaneAct::SendMessage);
     let (id, call) = wire.call();
     let text = "Move the parser".to_string();
-    let verb = SessionVerb::Prompt { text, step: Some(Step::Plan), files: vec![], hold: false };
+    let verb = SessionVerb::Prompt { text, step: Some(Step::Plan), files: vec![] };
     assert_eq!(call, Call::Session { pane: 7, verb });
     assert_eq!((app.message_text(), said(&app)), ("", None), "a normal message again");
     wire.refuse(id, "/goal takes 4000 characters");
@@ -1373,7 +1448,7 @@ fn files_added_to_a_message_go_with_it_once_they_are_ready() {
     app.dispatch(PaneAct::SendMessage);
     let (id, call) = wire.call();
     let files = vec![PathBuf::from("/w/shot.png")];
-    let verb = SessionVerb::Prompt { text: "Why?".into(), step: None, files, hold: false };
+    let verb = SessionVerb::Prompt { text: "Why?".into(), step: None, files };
     assert_eq!(call, Call::Session { pane: 7, verb });
     assert!(app.added(&weft(), 7).is_empty() && app.message_text().is_empty());
 
@@ -1388,35 +1463,8 @@ fn files_added_to_a_message_go_with_it_once_they_are_ready() {
     app.message_field().set_text("");
     app.dispatch(PaneAct::SendMessage);
     let files = vec![PathBuf::from("/w/shot.png")];
-    let verb = SessionVerb::Prompt { text: String::new(), step: None, files, hold: false };
+    let verb = SessionVerb::Prompt { text: String::new(), step: None, files };
     assert_eq!(asked(&mut wire), vec![verb]);
-}
-
-#[test]
-fn a_message_is_held_only_while_the_agent_works_and_nothing_of_it_needs_the_person() {
-    let (_t, mut app, _wire) = talking(at_rest());
-    app.message_field().set_text("Then this");
-    assert!(app.render().find_layer("hold").is_none(), "it is ready");
-
-    let held = json!({"id": "h", "text": "Then this", "at": 0, "state": "held", "team": false});
-    let works = with(json!({"runs": "headless", "turn": true, "inbox": [held]}));
-    let (_t, mut app, mut wire) = talking(works);
-    assert!(app.render().find_layer("hold").is_none(), "nothing is written");
-    app.message_field().set_text("Then this");
-    let hold = act(&app.render(), "hold");
-    app.dispatch(hold);
-    let (_, call) = wire.call();
-    let verb =
-        SessionVerb::Prompt { text: "Then this".into(), step: None, files: vec![], hold: true };
-    assert_eq!(call, Call::Session { pane: 7, verb });
-    assert!(app.message_text().is_empty());
-
-    let tree = app.render();
-    assert!(tree.find_layer("inbox count").is_none());
-    let inbox = act(&tree, "inbox button");
-    app.dispatch(inbox);
-    let said = text(&app.render(), "inbox message");
-    assert!(said.contains("Goes when claude finishes"), "{said}");
 }
 
 #[test]

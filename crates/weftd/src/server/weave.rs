@@ -911,7 +911,7 @@ impl Session {
     /// lead's mail. Only the person sends it again, or takes it back.
     pub(super) fn team_holds(&mut self, at: usize, pane: u32) {
         let held: Vec<(String, StepState)> = self
-            .inbox_of(at, pane)
+            .undelivered_of(at, pane)
             .into_iter()
             .filter_map(|id| Some((id.clone(), self.held_as(at, pane, &id)?)))
             .collect();
@@ -8388,7 +8388,6 @@ done
             text: "Sign in again.".into(),
             step: None,
             files: vec![],
-            hold: false,
         };
         d.call(Call::Session { pane: helper, verb: go_on }).unwrap();
         d.typed(helper, "Sign in again.");
@@ -10574,12 +10573,8 @@ done
         let path = d.root.display().to_string();
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
         let person = |d: &mut Daemon, text: &str| {
-            let verb = weft_proto::SessionVerb::Prompt {
-                text: text.into(),
-                step: None,
-                files: vec![],
-                hold: false,
-            };
+            let verb =
+                weft_proto::SessionVerb::Prompt { text: text.into(), step: None, files: vec![] };
             d.call(Call::Session { pane: lead, verb }).unwrap();
             d.typed(lead, text);
         };
@@ -10709,7 +10704,6 @@ done
                 text: "Split a bill.".into(),
                 step: None,
                 files: vec![],
-                hold: false,
             };
             d.call(Call::Session { pane: lead, verb }).unwrap();
             d.typed(lead, "Split a bill.");
@@ -10785,12 +10779,8 @@ done
         d.wait_for("reported", |d| d.mail_states().len() == 1);
 
         // The person's own turn in it asks them: no team card says so.
-        let own = weft_proto::SessionVerb::Prompt {
-            text: "Clean up.".into(),
-            step: None,
-            files: vec![],
-            hold: false,
-        };
+        let own =
+            weft_proto::SessionVerb::Prompt { text: "Clean up.".into(), step: None, files: vec![] };
         d.call(Call::Session { pane, verb: own }).unwrap();
         d.typed(pane, "Clean up.");
         d.says(pane, &[permission("rm build")]);
@@ -13531,7 +13521,6 @@ done
             text: "A team that reads what rivals ship.".into(),
             step: None,
             files: vec![],
-            hold: false,
         };
         d.call(Call::Session { pane, verb: first }).unwrap();
         d.typed(pane, "A team that reads what rivals ship.");

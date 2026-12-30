@@ -50,7 +50,6 @@ impl WeftDesktopApp {
             held,
             Action::Pane(
                 PaneAct::SendMessage
-                    | PaneAct::HoldMessage
                     | PaneAct::Session { act: SessionAct::Model(_) | SessionAct::Effort(_), .. }
             ) | Action::Sheet(
                 SheetAct::CommitSetting | SheetAct::Choose { .. } | SheetAct::HowHard(_)
@@ -110,7 +109,7 @@ impl WeftDesktopApp {
                                 | SessionAct::Step(_)
                                 | SessionAct::TakeOff(_)
                                 | SessionAct::Effort(_)
-                                | SessionAct::Inbox { .. },
+                                | SessionAct::Message { .. },
                             ..
                         }
                 )
@@ -1091,9 +1090,6 @@ impl WeftDesktopApp {
                     let _ = self.save_state();
                     self.select_front();
                 }
-                if let Some((project, pane)) = self.front() {
-                    self.show_request(&project, pane);
-                }
                 self.typing.focus = self.rest();
             }
             PaneAct::DropTab { group, tab, target } => self.drag_pane_tab(group, tab, target),
@@ -1147,8 +1143,11 @@ impl WeftDesktopApp {
             PaneAct::CloseFilePick => self.typing.file_pick.closed = self.typing.file_pick.at,
             // The window opens the system's picker; without one, nothing.
             PaneAct::AttachFile => {}
-            say @ (PaneAct::SendMessage | PaneAct::HoldMessage) => {
-                let hold = say == PaneAct::HoldMessage;
+            PaneAct::SendMessage => {
+                // Its question is answered first.
+                if self.front_agent().is_some_and(|(_, s)| !s.asks.is_empty()) {
+                    return;
+                }
                 let text = self.message_field().text().to_string();
                 let Some(tab) = self.active_tab() else { return };
                 let step = self.step_of(&tab.project, tab.pane);
@@ -1159,7 +1158,7 @@ impl WeftDesktopApp {
                 // It goes once all that was added to it is ready.
                 let files = added.iter().map(|a| a.file.clone()).collect::<Option<Vec<_>>>();
                 let Some(files) = files else { return };
-                let said = |c: &mut ProjectClient| c.say(tab.pane, &text, step, files, hold);
+                let said = |c: &mut ProjectClient| c.say(tab.pane, &text, step, files);
                 let sent = self.client_mut(&tab.project).map(said);
                 match sent {
                     // Kept in the field until it is sent.
@@ -1348,7 +1347,6 @@ impl WeftDesktopApp {
         let session = if row.is_none() { named.unwrap_or(session) } else { session };
         if let Some(pane) = pane {
             self.places.close();
-            self.show_request(project, pane);
             self.bring_to_front(project.to_path_buf(), pane);
             self.settle();
         } else if let Some(key) = key {

@@ -661,9 +661,6 @@ impl Protocol for Acp {
     }
 
     fn cancel(&mut self) -> Vec<Value> {
-        if self.prompts.is_empty() {
-            return Vec::new();
-        }
         let params = json!({"sessionId": self.session});
         vec![json!({"jsonrpc": "2.0", "method": "session/cancel", "params": params})]
     }

@@ -301,6 +301,39 @@ fn a_cancelled_turn_ends_as_cancelled_and_the_next_one_runs() {
     }
 }
 
+/// The one it is listed by while it runs, so that its request goes with it.
+#[test]
+fn a_subagents_request_names_it_as_what_runs_does() {
+    let mut p = speaking("claude-code", PathBuf::new());
+    let lines = recording("claude-code", "subagent");
+    let begun = lines.iter().find(|l| l["v"]["task_type"] == "local_agent").unwrap();
+    let began = p.hear(&begun["v"]).events;
+    let of = |e: &Event| if let Event::Began(r) = e { Some(r.id.clone()) } else { None };
+    let agent = began.iter().find_map(of).unwrap();
+    let asked = json!({"type": "control_request", "request_id": "r1", "request": {
+        "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"},
+        "agent_id": begun["v"]["task_id"]}});
+    let events = p.hear(&asked).events;
+    let asks = |e: &Event| if let Event::Asks(ask) = e { ask.child.clone() } else { None };
+    assert_eq!(events.iter().find_map(asks), Some(agent));
+}
+
+/// A command left running ended, and the harness went on by itself.
+#[test]
+fn a_turn_the_harness_began_itself_is_ended_as_any_other() {
+    for (harness, ends) in
+        [("claude-code", "/request/subtype"), ("grok", "/method"), ("antigravity", "/method")]
+    {
+        let mut p = speaking(harness, PathBuf::new());
+        for line in recording(harness, "left") {
+            p.hear(&line["v"]);
+        }
+        let sent = p.cancel();
+        let how = sent[0].pointer(ends).and_then(Value::as_str);
+        assert!(matches!(how, Some("interrupt" | "session/cancel")), "{harness}: {sent:?}");
+    }
+}
+
 #[test]
 fn what_a_subagent_does_is_told_apart_and_its_request_says_so() {
     for harness in FOUR {

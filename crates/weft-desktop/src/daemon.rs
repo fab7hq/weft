@@ -311,7 +311,11 @@ pub enum Then {
         step: Option<Step>,
         files: Vec<PathBuf>,
     },
-    /// A message out of the inbox, back to its pane's field.
+    /// The answer to what the agent in this pane asks: refused, it asks still.
+    Answered {
+        pane: u32,
+    },
+    /// A message its agent does not have, back to its pane's field.
     Draft {
         pane: u32,
     },
@@ -1482,18 +1486,13 @@ impl ProjectClient {
         text: &str,
         step: Option<Step>,
         files: Vec<PathBuf>,
-        hold: bool,
     ) -> Result<()> {
         if let Some(p) = self.view_mut(pane) {
             p.scroll_to_bottom();
         }
         let text = text.to_string();
-        let verb = weft_proto::SessionVerb::Prompt {
-            text: text.clone(),
-            step,
-            files: files.clone(),
-            hold,
-        };
+        let verb =
+            weft_proto::SessionVerb::Prompt { text: text.clone(), step, files: files.clone() };
         self.tell(Call::Session { pane, verb }, Then::Said { pane, text, step, files }).map(|_| ())
     }
 

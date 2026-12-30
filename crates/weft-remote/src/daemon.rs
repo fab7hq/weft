@@ -384,12 +384,7 @@ mod tests {
             },
             Call::Session {
                 pane: 0,
-                verb: SessionVerb::Prompt {
-                    text: "hi".into(),
-                    step: None,
-                    files: vec![],
-                    hold: false,
-                },
+                verb: SessionVerb::Prompt { text: "hi".into(), step: None, files: vec![] },
             },
             Call::Session { pane: 0, verb: SessionVerb::Resume },
             Call::StartSession { harness: "sh".into(), session: None, folder: None },

@@ -255,8 +255,7 @@ impl Remote {
         self.placed(&files)?;
         let text = m["text"].as_str().filter(|t| !t.is_empty() || !files.is_empty());
         let text = text.ok_or(("bad_request", "no text".to_string()))?.to_string();
-        let hold = m["hold"] == true;
-        let call = Call::Session { pane, verb: SessionVerb::Prompt { text, step, files, hold } };
+        let call = Call::Session { pane, verb: SessionVerb::Prompt { text, step, files } };
         self.ask(at, call, conn, req, Carries::Nothing)
     }
 

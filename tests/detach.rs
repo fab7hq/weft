@@ -32,7 +32,7 @@ fn start(harness: &str) -> Call {
 fn say(pane: u32, text: &str) -> Call {
     Call::Session {
         pane,
-        verb: SessionVerb::Prompt { text: text.into(), step: None, files: vec![], hold: false },
+        verb: SessionVerb::Prompt { text: text.into(), step: None, files: vec![] },
     }
 }
 

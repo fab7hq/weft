@@ -1120,6 +1120,7 @@ fn person(
     sent: Option<(&Stepped, FileAct, bool)>,
     by: Option<&str>,
     (files, attached): (&crate::files::Files, Option<Element>),
+    not_there: Option<(&'static str, Element)>,
 ) -> Element {
     let step = sent.as_ref().map(|(sent, ..)| sent.step);
     let colour = step.map_or(palette::BLUE_BORDER, crate::session_view::step_colour);
@@ -1137,7 +1138,7 @@ fn person(
         .style("padding", "12px 16px 12px 19px")
         .bg(palette::SURFACE)
         .border(palette::LINE)
-        .child(edge_bar("left", 3, colour))
+        .child(edge_bar("left", 3, not_there.as_ref().map_or(colour, |(edge, _)| *edge)))
         .child(
             div()
                 .self_stretch()
@@ -1161,6 +1162,7 @@ fn person(
         )
         .children(attached)
         .children(sent.map(|(sent, unfold, open)| all_sent(text, sent, unfold, open)))
+        .children(not_there.map(|(_, line)| line))
 }
 
 /// The whole message as its app wrote it, to the clipboard: on the message
@@ -1287,7 +1289,15 @@ fn render_conversation_viewport(
             false => when(m.at, zone),
         };
         let with = with_files(&went, (&tab.project, tab.pane), props.files);
-        person(m.theirs(), &clock, sent, None, with)
+        person(m.theirs(), &clock, sent, None, with, None)
+    }));
+    let at = (tab.project.as_path(), client.is_connected());
+    chat_col.extend(s.inbox.iter().map(|m| {
+        let sent = sent_of(m.sent.as_ref(), (&tab.project, tab.pane), &m.id, props.files);
+        let went = crate::files::going(m);
+        let with = with_files(&went, (&tab.project, tab.pane), props.files);
+        let state = crate::session_view::not_with_agent(at, s, m);
+        person(m.theirs(), &when(m.at, zone), sent, None, with, Some(state))
     }));
     chat_col.extend(crate::session_view::render_now(s, crate::tree_view::now_millis()));
     chat_col.extend(render_stopped(s, zone));
@@ -1469,7 +1479,7 @@ fn conversation_blocks(
                 let sent = sent_of(items[i].sent.as_ref(), (project, pane), &items[i].id, files);
                 let by = whose.asked.as_deref();
                 let with = with_files(&items[i].files, (project, pane), files);
-                chat_col.push(person(text, &clock, sent, by, with).id(items[i].id.clone()));
+                chat_col.push(person(text, &clock, sent, by, with, None).id(items[i].id.clone()));
                 i += 1;
             }
             Kind::Agent => {

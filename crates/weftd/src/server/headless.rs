@@ -79,8 +79,6 @@ pub(super) struct Agent {
     stopped: Option<i64>,
     /// Its messages that did not arrive yet, and the file they are kept in.
     queue: Queue,
-    /// It started, or its last turn ended by itself, and nothing went since.
-    finished: bool,
     kept: PathBuf,
     /// Whether its harness names a message as it takes it.
     signs_at_once: bool,
@@ -171,7 +169,7 @@ enum Next {
     /// Its size, in rows and columns, and whether it is drawn on the light sheet.
     Terminal((u16, u16), bool),
     Nothing,
-    /// Gone from the project, but for what its inbox still holds.
+    /// Gone from the project, but for messages it does not have.
     Closed,
 }
 
@@ -226,7 +224,6 @@ impl Agent {
             error: None,
             stopped: None,
             queue: Queue::default(),
-            finished: false,
             kept: inboxes.join(format!("{}.json", new_token()?)),
             signs_at_once: false,
             picks: Vec::new(),
@@ -277,21 +274,6 @@ impl Agent {
     /// Whether it runs, or stands at its harness's question about the folder.
     pub(super) fn here(&self) -> bool {
         !matches!(self.runs, Runs::Ended | Runs::Handing(Next::Nothing | Next::Closed))
-    }
-
-    /// The first message that waits for its end goes, once it finished: no
-    /// subagent of its works on, nor a goal. A turn that was stopped or failed
-    /// lets none go: they wait for the next one.
-    fn lets_go(&mut self) -> bool {
-        let rests = self.turn == Some(false) && !self.signed_out && self.has_all();
-        let over = self.finished && rests && !self.works_on_alone();
-        self.finished &= !over;
-        over && self.queue.let_go(now_millis())
-    }
-
-    /// Whether it goes on by itself with its turn over.
-    fn works_on_alone(&self) -> bool {
-        self.goal_going == Some(true) || self.state().delegates()
     }
 
     /// Whether nothing sent to it still waits to be handed over.
@@ -388,7 +370,13 @@ impl Agent {
             Runs::Handing(Next::Terminal(..)) => session::Runs::Opening,
             Runs::Handing(Next::Nothing | Next::Closed) | Runs::Ended => session::Runs::Ended,
         };
-        let (inbox, sending) = self.queue.0.iter().cloned().partition(|m| m.in_inbox());
+        // One that cannot go before the person or its process does something is
+        // not on its way.
+        let goes = matches!(self.runs, Runs::Headless { .. } | Runs::Handing(Next::Headless))
+            && self.asks.is_empty()
+            && !self.signed_out;
+        let waits = |m: &Message| m.undelivered() || (m.state == State::Waiting && !goes);
+        let (inbox, sending) = self.queue.0.iter().cloned().partition(waits);
         session::Session {
             pane: self.pane,
             harness: self.harness.clone(),
@@ -584,7 +572,7 @@ impl Agent {
                     *ready = true;
                 }
                 (self.signed_out, self.works) = (false, true);
-                (self.finished, self.goal_going) = (true, None);
+                self.goal_going = None;
                 if let Runs::Headless { process, .. } = &self.runs {
                     self.picks.iter().for_each(|p| process.pick(p));
                 }
@@ -592,15 +580,17 @@ impl Agent {
             Event::Session(id) => self.holds(&id),
             Event::Asks(ask) => {
                 self.asked += 1;
+                self.asks.retain(|(_, earlier)| !ask.repeats(earlier));
                 self.asks.push((self.asked, ask));
             }
             Event::Ended(how) => {
                 self.turn = Some(false);
-                self.finished = how == agent::End::Done;
                 // A turn it starts by itself names no prompt: its words are its own.
                 self.goes_on = false;
                 self.refusing = false;
-                self.asks.clear();
+                // A subagent that works on still waits for its answer.
+                let works = |id: &String| self.running.iter().any(|r| r.id == *id);
+                self.asks.retain(|(_, ask)| ask.child.as_ref().is_some_and(works));
                 // One that names each as it takes it may still do so.
                 if !self.signs_at_once {
                     self.queue.unsigned(now_millis());
@@ -665,6 +655,8 @@ impl Agent {
                 self.comes(known, None);
             }
             Event::Over(id, how) => {
+                // Nobody waits for its answer now.
+                self.asks.retain(|(_, ask)| ask.child.as_ref() != Some(&id));
                 let said = self.children_said.remove(&id).unwrap_or_default();
                 let at = self.running.iter().position(|r| r.id == id)?;
                 let was = self.running.remove(at);
@@ -901,13 +893,19 @@ impl Session {
             }
             let Runs::Headless { process, .. } = &a.runs else { return };
             let seen = process.takes_pictures(&m.whole(true));
-            let pictures = m.pictures().filter(|_| seen).map(|p| Picture::read(p)).collect();
+            // One that is gone is not to be read by its path either.
+            let gone = m.files.iter().find(|f| !f.is_file()).cloned();
+            let pictures = match &gone {
+                Some(_) => Err(std::io::ErrorKind::NotFound.into()),
+                None => m.pictures().filter(|_| seen).map(|p| Picture::read(p)).collect(),
+            };
             let pictures: Vec<_> = match pictures {
                 Ok(pictures) => pictures,
                 Err(e) => {
                     eprintln!("weft: a message is not sent, as a file of it does not read: {e}");
                     a.queue.arrived(&m.id);
-                    a.queue.0.push(Message { state: State::NotSent, ..m });
+                    let gone = gone.map(|f| weft_core::queue::file_name(&f));
+                    a.queue.0.push(Message { state: State::NotSent, gone, ..m });
                     let _ = a.keep(&root);
                     continue;
                 }
@@ -915,7 +913,7 @@ impl Session {
             // Another step picked is another mode; words alone go on in the plan.
             let works = m.sent.as_ref().is_some_and(|s| s.step != Step::Plan);
             process.prompt(&m.id, &m.whole(seen), &pictures, works);
-            (a.turn, a.finished) = (Some(true), false);
+            a.turn = Some(true);
             a.came.clear();
             // They may be opened from the message at once.
             a.files.extend(m.files.iter().filter_map(|f| f.canonicalize().ok()));
@@ -1235,8 +1233,8 @@ impl Session {
         }
     }
 
-    /// It is gone from the project, unless its inbox holds something for the
-    /// person yet; and the project with it when no window has it open and
+    /// It is gone from the project, unless it left a message for the person
+    /// yet; and the project with it when no window has it open and
     /// nothing else runs: a window may leave before its agent's end is done.
     fn agent_closed(&mut self, at: usize, pane: u32) {
         let Some(a) = self.agent(at, pane) else { return };
@@ -1342,7 +1340,6 @@ impl Session {
                 let ended = matches!(*event, Event::Ended(_));
                 let judge = a.judge.is_some();
                 let said = a.heard(*event);
-                let goes = a.lets_go();
                 let by = a.began_by(before.turn);
                 let other = a.session != session;
                 let (changed, moved) = (a.state() != before, a.queue != queue);
@@ -1361,7 +1358,7 @@ impl Session {
                     self.tell_agent(at, pane);
                 }
                 // What came while a no ended the turn goes now.
-                if ready || ended || goes {
+                if ready || ended {
                     self.hand_messages(at, pane);
                 }
                 if judge {
@@ -1424,10 +1421,6 @@ impl Session {
             a.goal_going = sent.goal_going.or(a.goal_going);
         }
         if !matches!(a.runs, Runs::Terminal { .. }) {
-            // Its turn may have ended before its hook said that the goal is over.
-            if a.lets_go() {
-                self.hand_messages(at, pane);
-            }
             return;
         }
         if !own {
@@ -1536,12 +1529,10 @@ impl Session {
                 Runs::Terminal { .. } => self.hand_over(at, pane, Next::Headless),
                 _ => {}
             },
-            SessionVerb::Prompt { text, step, files, hold } => {
+            SessionVerb::Prompt { text, step, files } => {
                 if !files.iter().all(|f| f.is_absolute() && f.is_file()) {
                     return no("no_file", "a file added to it is not there");
                 }
-                // The agent finished meanwhile: it goes now.
-                let hold = hold && (a.turn == Some(true) || a.works_on_alone());
                 let text = if text.trim().is_empty() { named(&files) } else { text };
                 let harness = a.harness.clone();
                 let set = step.and_then(|s| self.steps().into_iter().find(|set| set.step == s));
@@ -1557,9 +1548,9 @@ impl Session {
                 }
                 self.weave_typed_in(at, pane);
                 let sent = set.map(|s| s.sent(&harness));
-                return self.prompt(at, pane, Says { text, sent, files, hold }, false);
+                return self.prompt(at, pane, Says { text, sent, files }, false);
             }
-            SessionVerb::Inbox { id, act } => return self.in_inbox(at, pane, &id, &act),
+            SessionVerb::Inbox { id, act } => return self.act_on_message(at, pane, &id, &act),
             SessionVerb::Answer { ask, allow, for_session, picked } => {
                 let Runs::Headless { process, .. } = &a.runs else { return no_process() };
                 let Some(found) = a.asks.iter().position(|(id, _)| *id == ask) else {
@@ -1582,7 +1573,18 @@ impl Session {
             }
             SessionVerb::Cancel => {
                 let Runs::Headless { process, .. } = &a.runs else { return no_process() };
-                process.cancel();
+                let turn = a.turn != Some(false);
+                let delegates = a.running.iter().any(|r| r.kind == agent::Kind::Agent);
+                // It ended as the person pressed.
+                if !turn && !delegates && a.asks.is_empty() {
+                    return no("not_running", "that is over already");
+                }
+                if turn {
+                    process.cancel();
+                }
+                // Its subagents, and the commands it left running, go on past
+                // its turn.
+                a.running.iter().filter(|r| r.stops).for_each(|r| process.stop(&r.id));
             }
             SessionVerb::Stop { id } => {
                 let Runs::Headless { process, .. } = &a.runs else { return no_process() };
@@ -1620,7 +1622,7 @@ impl Session {
     }
 
     /// Queue a message and hand it over, also during a turn. One for a session
-    /// that takes none now waits in its inbox; one that does not run has none.
+    /// that takes none now waits until it does; one that does not run has none.
     pub(super) fn prompt(&mut self, at: usize, pane: u32, says: Says, team: bool) -> Answer {
         let Some(id) = new_id() else {
             return no("failed", "the system gave no randomness for the message's id");
@@ -1635,7 +1637,7 @@ impl Session {
     }
 
     /// The same for what Weft itself sends, such as a team's step: to one
-    /// that takes nothing now, it is in the inbox.
+    /// that takes nothing now, it is not sent.
     pub(super) fn send_to(
         &mut self,
         at: usize,
@@ -1658,7 +1660,7 @@ impl Session {
         Ok(())
     }
 
-    /// How a message of this agent's stands while it is in its inbox.
+    /// What became of a message this agent did not get, or may not have.
     pub(super) fn held_as(&self, at: usize, pane: u32, id: &str) -> Option<StepState> {
         let a = self.projects[at].roster.agents.iter().find(|a| a.pane == pane)?;
         match a.queue.0.iter().find(|m| m.id == id)?.state {
@@ -1668,33 +1670,33 @@ impl Session {
         }
     }
 
-    /// The messages in this agent's inbox, by their ids.
-    pub(super) fn inbox_of(&self, at: usize, pane: u32) -> Vec<String> {
+    /// The messages of this agent's that stay for the person, by their ids.
+    pub(super) fn undelivered_of(&self, at: usize, pane: u32) -> Vec<String> {
         let a = self.projects[at].roster.agents.iter().find(|a| a.pane == pane);
-        let held = a.into_iter().flat_map(|a| &a.queue.0).filter(|m| m.in_inbox());
+        let held = a.into_iter().flat_map(|a| &a.queue.0).filter(|m| m.undelivered());
         held.map(|m| m.id.clone()).collect()
     }
 
-    /// The agent whose inbox holds this message.
+    /// The agent this message is for, while it does not have it.
     pub(super) fn holder_of(&self, at: usize, id: &str) -> Option<u32> {
         let holds = |a: &&Agent| a.queue.0.iter().any(|m| m.id == id);
         self.projects[at].roster.agents.iter().find(holds).map(|a| a.pane)
     }
 
-    /// The person's own act on a message in the inbox.
-    fn in_inbox(&mut self, at: usize, pane: u32, id: &str, act: &str) -> Answer {
+    /// The person's own act on a message its agent does not have, or may not.
+    fn act_on_message(&mut self, at: usize, pane: u32, id: &str, act: &str) -> Answer {
         let Some(a) = self.agent(at, pane) else { return no_process() };
         if act == "send" && !a.running() {
             return no_process();
         }
         let Some(m) = a.queue.take(id) else {
-            return no("no_message", "that message is not in the inbox any more");
+            return no("no_message", "that message is with its agent, or gone");
         };
         match act {
             // Sent again, it is another message: an id is used once.
             "send" => {
                 self.lead_untold(at, pane, &m);
-                let says = Says { text: m.text, sent: m.sent, files: m.files, hold: false };
+                let says = Says { text: m.text, sent: m.sent, files: m.files };
                 let sent = self.prompt(at, pane, says, m.team);
                 if let Answer::Ok(new) = &sent {
                     self.team_sent_again(at, pane, id, new["id"].as_str().unwrap_or_default());
@@ -1798,17 +1800,19 @@ while read -r line; do
       (while [ ! -e left-done ]; do kill -0 $PPID 2> /dev/null || exit; sleep 0.05; done
        echo '{"method":"_x.ai/task_completed","params":{"sessionId":"s1","update":{"task_snapshot":{"task_id":"t1","exit_code":1}}}}'
        echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"One failed."}}}}'
-       echo '{"method":"_x.ai/session_notification","params":{"sessionId":"s1","update":{"sessionUpdate":"turn_completed","stop_reason":"end_turn"}}}') & ;;
+       case "$line" in *"until stopped"*) touch own; while [ -e own ]; do kill -0 $PPID 2> /dev/null || exit; sleep 0.05; done; how=cancelled ;; *) how=end_turn ;; esac
+       echo '{"method":"_x.ai/session_notification","params":{"sessionId":"s1","update":{"sessionUpdate":"turn_completed","stop_reason":"'$how'"}}}') & ;;
     *delegate*)
       echo '{"method":"_x.ai/session_notification","params":{"sessionId":"s1","update":{"sessionUpdate":"subagent_spawned","subagent_id":"c1","description":"Look"}}}'
       echo '{"method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"user_message_chunk","content":{"text":"Find who calls it."}}}}'
+      case "$line" in *"may it"*) for q in c-first c-again; do echo '{"id":"'$q'","method":"session/request_permission","params":{"sessionId":"c1","toolCall":{"toolCallId":"t3","title":"rm","rawInput":{"command":"rm it"}},"options":[{"optionId":"y","kind":"allow_once"},{"optionId":"n","kind":"reject_once"}]}}'; done ;; esac
       echo "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
       echo '{"method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"tool_call","toolCallId":"t2","title":"Read","rawInput":{"path":"src/sync.rs"}}}}'
       (while [ ! -e child-done ]; do kill -0 $PPID 2> /dev/null || exit; sleep 0.05; done
        echo '{"method":"session/update","params":{"sessionId":"c1","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"Two callers.\\nBoth in sync."}}}}'
        echo '{"method":"_x.ai/session_notification","params":{"sessionId":"s1","update":{"sessionUpdate":"subagent_finished","subagent_id":"c1","status":"completed"}}}') & ;;
     *die*) exit ;;
-    *'"session/cancel"'*) if [ -e stays ]; then echo "{\"id\":$(cat stays),\"result\":{\"stopReason\":\"cancelled\"}}"; rm stays; fi ;;
+    *'"session/cancel"'*) rm -f own; if [ -e stays ]; then echo "{\"id\":$(cat stays),\"result\":{\"stopReason\":\"cancelled\"}}"; rm stays; fi ;;
     *'"_x.ai/subagent/cancel"'*) printf '%s\n' "$line" > told-stop ;;
     *'"session/prompt"'*)
       echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"hi"}}}}'
@@ -1989,7 +1993,21 @@ echo "headless ends" >> log
             (self, opened["sessions"][0].clone())
         }
 
-        /// Each message in the inbox, and why it is there.
+        /// Have it ask before a tool, and give the request's id.
+        fn asks(&mut self) -> u64 {
+            self.say("ask first");
+            while self.state["asks"] == json!([]) {
+                self.next();
+            }
+            self.state["asks"][0]["id"].as_u64().unwrap()
+        }
+
+        /// What was sent to its app, in order.
+        fn prompts(&self) -> Vec<&str> {
+            self.said.iter().filter_map(|s| s["prompt"].as_str()).collect()
+        }
+
+        /// Each message that is not with the agent, and why.
         fn inbox(&self) -> Vec<(String, String)> {
             let text = |v: &Value| v.as_str().unwrap().to_string();
             let all = self.state["inbox"].as_array().unwrap();
@@ -2015,13 +2033,8 @@ echo "headless ends" >> log
         }
 
         fn say(&mut self, text: &str) {
-            self.verb(SessionVerb::Prompt {
-                text: text.into(),
-                step: None,
-                files: vec![],
-                hold: false,
-            })
-            .unwrap();
+            self.verb(SessionVerb::Prompt { text: text.into(), step: None, files: vec![] })
+                .unwrap();
         }
 
         /// Hear until the agent stands so.
@@ -2042,17 +2055,8 @@ echo "headless ends" >> log
             self.call(Call::Input { pane: 0, bytes }).unwrap();
         }
 
-        /// The hook of a turn's end, which says whether its goal goes on.
-        fn goal(&mut self, session: &str, going: bool) {
-            self.hooked(session, "turn_ended", Some(going));
-        }
-
         /// A hook of the app's, as `weft-signal` sends one.
         fn hook(&mut self, session: &str, state: &str) {
-            self.hooked(session, state, None);
-        }
-
-        fn hooked(&mut self, session: &str, state: &str, goal_going: Option<bool>) {
             use std::io::Write as _;
             let token = std::fs::read_to_string(self.dir.path().join("token")).unwrap();
             let sent = Sent {
@@ -2063,7 +2067,7 @@ echo "headless ends" >> log
                 state: Some(state.into()),
                 pane: Some(0),
                 token: Some(token.trim().into()),
-                goal_going,
+                goal_going: None,
                 ..Default::default()
             };
             let mut to = UnixStream::connect(self.dir.path().join("s")).unwrap();
@@ -2388,8 +2392,7 @@ done
         b.until("headless", Some(false));
         let mut sent = 0;
         let mut modes = |b: &mut Bench, step| {
-            b.verb(SessionVerb::Prompt { text: "Go on.".into(), step, files: vec![], hold: false })
-                .unwrap();
+            b.verb(SessionVerb::Prompt { text: "Go on.".into(), step, files: vec![] }).unwrap();
             b.until("headless", Some(true));
             b.until("headless", Some(false));
             sent += 1;
@@ -2412,10 +2415,9 @@ done
     }
 
     /// A picture goes as a picture where the app takes one, and any other
-    /// file by its path under the words. One that is not there sends nothing,
-    /// and one gone before its message goes has that wait in the inbox.
+    /// file by its path under the words. One that is not there sends nothing.
     #[test]
-    fn files_go_with_a_message_and_one_that_is_gone_holds_it() {
+    fn files_go_with_a_message() {
         for sees in [true, false] {
             let mut b = Bench::made(true, |_| ());
             let at = |name: &str| b.dir.path().join(name);
@@ -2432,7 +2434,6 @@ done
                 text: "Why?".into(),
                 step: None,
                 files: files.to_vec(),
-                hold: false,
             };
             assert_eq!(b.verb(prompt(&["/gone.png".into()])), Err("no_file".into()));
             assert_eq!(b.verb(prompt(&["shot.png".into()])), Err("no_file".into()));
@@ -2466,8 +2467,7 @@ done
             [("Why?", &files[..1]), ("Why?", &[]), ("And here?", &files), ("", &files[..1])];
         for (text, files) in sends {
             let files = files.to_vec();
-            b.verb(SessionVerb::Prompt { text: text.into(), step: None, files, hold: false })
-                .unwrap();
+            b.verb(SessionVerb::Prompt { text: text.into(), step: None, files }).unwrap();
             b.until("headless", Some(true));
             b.until("headless", Some(false));
             std::thread::sleep(Duration::from_millis(5));
@@ -2518,18 +2518,16 @@ done
         std::fs::write(b.dir.path().join("sees"), "").unwrap();
         b.start(None);
         b.until("headless", Some(false));
-        let prompt =
-            |hold| SessionVerb::Prompt { text: " ".into(), step: None, files: files.clone(), hold };
-        b.verb(prompt(false)).unwrap();
+        let prompt = SessionVerb::Prompt { text: " ".into(), step: None, files: files.clone() };
+        b.verb(prompt.clone()).unwrap();
         b.until("headless", Some(true));
         b.until("headless", Some(false));
         let told: Value = serde_json::from_str(b.file("told").lines().next().unwrap()).unwrap();
         let words = format!("[shot.png] [a log.txt]\n\n{}", files[1].display());
         assert_eq!(told["params"]["prompt"][0]["text"], json!(words));
 
-        b.say("linger");
-        b.until("headless", Some(true));
-        b.verb(prompt(true)).unwrap();
+        b.asks();
+        b.verb(prompt).unwrap();
         while b.state["inbox"].as_array().is_none_or(Vec::is_empty) {
             b.next();
         }
@@ -2553,7 +2551,7 @@ done
         };
         let (sent, waits) = (old("a"), old("b"));
         let kept = json!({"project": "/another", "harness": "stand-in", "folder": "/another",
-            "session": null, "messages": [{"id": "m", "text": "Why?", "at": 0, "state": "held",
+            "session": null, "messages": [{"id": "m", "text": "Why?", "at": 0, "state": "waiting",
             "team": false, "files": [waits]}]});
         std::fs::create_dir_all(weft.join("inboxes")).unwrap();
         std::fs::write(weft.join("inboxes/x.json"), kept.to_string()).unwrap();
@@ -2565,23 +2563,28 @@ done
         assert!(!sent.exists() && waits.exists());
     }
 
+    /// One gone before its message goes: that is not sent, and says which.
     #[test]
-    fn a_message_whose_picture_is_gone_waits_in_the_inbox_with_its_files() {
+    fn a_message_whose_file_is_gone_is_not_sent_and_stays_with_its_files() {
+        ["shot.png", "a log.txt"].into_iter().for_each(a_file_goes);
+    }
+
+    fn a_file_goes(name: &str) {
         let mut b = Bench::made(true, |_| ());
-        let shot = b.dir.path().join("shot.png");
-        std::fs::write(&shot, b"picture").unwrap();
+        let shot = b.dir.path().join(name);
+        std::fs::write(&shot, b"it").unwrap();
         std::fs::write(b.dir.path().join("sees"), "").unwrap();
         std::fs::write(b.dir.path().join("slow"), "").unwrap();
         b.start(None);
         let files = vec![shot.clone()];
-        b.verb(SessionVerb::Prompt { text: "Why?".into(), step: None, files, hold: false })
-            .unwrap();
+        b.verb(SessionVerb::Prompt { text: "Why?".into(), step: None, files }).unwrap();
         std::fs::remove_file(&shot).unwrap();
         std::fs::remove_file(b.dir.path().join("slow")).unwrap();
         while b.state["inbox"].as_array().is_none_or(Vec::is_empty) {
             b.next();
         }
         let waits = b.state["inbox"][0].clone();
+        assert_eq!(waits["gone"], json!(name));
         assert_eq!((&waits["state"], &waits["files"]), (&json!("not_sent"), &json!([shot])));
         assert!(!b.dir.path().join("told").exists());
         let id = b.first();
@@ -2600,7 +2603,7 @@ done
         b.start(None);
         b.until("headless", Some(false));
         let say = |b: &mut Bench, text: &str, step| {
-            b.verb(SessionVerb::Prompt { text: text.into(), step, files: vec![], hold: false })?;
+            b.verb(SessionVerb::Prompt { text: text.into(), step, files: vec![] })?;
             b.until("headless", Some(true));
             b.until("headless", Some(false));
             Ok::<_, String>(())
@@ -2709,12 +2712,7 @@ done
         b.start(None);
         b.call(Call::Session {
             pane: 1,
-            verb: SessionVerb::Prompt {
-                text: "ask one".into(),
-                step: None,
-                files: vec![],
-                hold: false,
-            },
+            verb: SessionVerb::Prompt { text: "ask one".into(), step: None, files: vec![] },
         })
         .unwrap();
         while b.readers.get(&1).is_none_or(|s| s["asks"] == json!([])) {
@@ -3091,7 +3089,7 @@ done
             b.next();
         }
         b.say("later");
-        while !b.state["sending"].to_string().contains("later") {
+        while !b.state["inbox"].to_string().contains("later") {
             b.next();
         }
         b.call(Call::CloseProject).unwrap();
@@ -3320,96 +3318,33 @@ done
         assert_eq!(read(&mut b, None, "made.txt"), Err("no_file".into()), "no team's file");
     }
 
+    /// Said while a request is open, each waits where the person sees it and
+    /// can take it back, and goes in its order once that is answered.
     #[test]
     fn a_message_said_while_a_request_is_open_goes_once_it_is_answered() {
         let mut b = Bench::new(true);
         b.start(None);
         b.until("headless", Some(false));
-        b.say("ask first");
-        while b.state["asks"] == json!([]) {
-            b.next();
+        let ask = b.asks();
+        for text in ["one", "not this", "two"] {
+            b.say(text);
         }
-        b.say("hello too");
-        assert!(!b.said.iter().any(|s| s["prompt"] == json!("hello too")), "{:?}", b.said);
-        assert_eq!(b.state["inbox"], json!([]), "it waits, and is not the person's again");
-        let ask = b.state["asks"][0]["id"].as_u64().unwrap();
+        let waits = |text: &str| (text.to_string(), "waiting".to_string());
+        assert_eq!(b.inbox(), [waits("one"), waits("not this"), waits("two")]);
+        assert!(!b.state["sending"].to_string().contains("one"), "it is not on its way");
+        let id = b.state["inbox"][1]["id"].as_str().unwrap().to_string();
+        b.act(&id, "delete").unwrap();
         b.verb(SessionVerb::Answer { ask, allow: true, for_session: false, picked: vec![] })
             .unwrap();
-        while !b.said.iter().any(|s| s["words"] == json!("hi")) {
+        while !b.said.iter().any(|s| s["prompt"] == json!("two")) {
             b.next();
         }
-    }
-
-    /// Held while a turn runs, each goes at the end of a turn: one, then the
-    /// next at the end of that one. None goes at once, nor before a subagent
-    /// is done.
-    #[test]
-    fn held_messages_go_one_at_a_time_as_the_agent_finishes() {
-        let mut b = Bench::new(true);
-        b.start(None);
-        b.until("headless", Some(false));
-        let hold = |text: &str| SessionVerb::Prompt {
-            text: text.into(),
-            step: None,
-            files: vec![],
-            hold: true,
-        };
-        b.say("delegate it");
-        while b.state["running"] == json!([]) || b.state["turn"] != json!(false) {
-            b.next();
-        }
-        b.verb(hold("one")).unwrap();
-        b.verb(hold("two")).unwrap();
-        b.verb(SessionVerb::Pick { model: None, effort: None }).unwrap();
-        let held = [("one".into(), "held".into()), ("two".into(), "held".into())];
-        assert_eq!(b.inbox(), held, "its subagent works on");
-        std::fs::write(b.dir.path().join("child-done"), "").unwrap();
-        // What was sent and what was answered, in order.
-        let talk = |b: &Bench| {
-            let all = b.said.iter().filter_map(|s| s["prompt"].as_str().or(s["words"].as_str()));
-            all.map(str::to_string).collect::<Vec<_>>()
-        };
-        while talk(&b).len() < 6 {
-            b.next();
-        }
-        let child = "Two callers.\nBoth in sync.";
-        assert_eq!(talk(&b), ["delegate it", child, "one", "hi", "two", "hi"]);
-        b.until("headless", Some(false));
+        assert_eq!(b.prompts(), ["ask first", "one", "two"]);
         assert_eq!(b.inbox(), []);
-        // Nothing runs any more: there is no end to wait for.
-        b.verb(hold("three")).unwrap();
-        while talk(&b).len() < 7 {
-            b.next();
-        }
     }
 
-    /// The person stops the turn: what they held does not start the agent
-    /// again. It goes once a turn ends by itself.
-    #[test]
-    fn a_held_message_does_not_go_as_a_turn_is_stopped() {
-        let mut b = Bench::new(true);
-        b.start(None);
-        b.until("headless", Some(false));
-        b.say("stay");
-        b.until("headless", Some(true));
-        b.verb(SessionVerb::Prompt {
-            text: "then this".into(),
-            step: None,
-            files: vec![],
-            hold: true,
-        })
-        .unwrap();
-        b.verb(SessionVerb::Cancel).unwrap();
-        b.until("headless", Some(false));
-        assert_eq!(b.inbox(), [("then this".into(), "held".into())]);
-        b.say("hello");
-        while !b.said.iter().any(|s| s["prompt"] == json!("then this")) {
-            b.next();
-        }
-    }
-
-    /// Its app dies, then weftd does: what the agent never had goes once, as
-    /// the session runs again, and what it may have had stays the person's.
+    /// Its session ends, then weftd does: what the agent never had goes once,
+    /// in its order, as the session runs again.
     #[test]
     fn what_never_reached_the_agent_goes_as_its_session_runs_again() {
         let mut b = Bench::new(true);
@@ -3418,31 +3353,28 @@ done
         b.say("hello");
         b.until("headless", Some(true));
         b.until("headless", Some(false));
-        let hold = |b: &mut Bench, text: &str| {
-            let files = vec![];
-            b.verb(SessionVerb::Prompt { text: text.into(), step: None, files, hold: true })
-        };
-        let went = |b: &Bench, text: &str| b.said.iter().filter(|s| s["prompt"] == text).count();
-        b.say("stay");
-        b.until("headless", Some(true));
-        hold(&mut b, "one").unwrap();
-        hold(&mut b, "two").unwrap();
-        b.say("die now");
-        b.until("ended", Some(false));
-        let lost = |b: &Bench| b.inbox().into_iter().filter(|m| m.1 == "unconfirmed").count();
-        let held = |b: &Bench| b.inbox().into_iter().filter(|m| m.1 == "held").count();
-        assert_eq!((lost(&b), held(&b)), (2, 2), "{:?}", b.inbox());
-
-        let (mut b, agent) = b.restart();
-        assert_eq!(agent["inbox"].as_array().unwrap().len(), 4);
-        assert_eq!(went(&b, "one"), 0);
-        b.start(Some("s1"));
-        while went(&b, "two") == 0 {
+        b.asks();
+        b.say("one");
+        b.say("two");
+        b.verb(SessionVerb::End).unwrap();
+        while b.state["runs"] != "ended" {
             b.next();
         }
-        b.until("headless", Some(false));
-        assert_eq!((went(&b, "one"), went(&b, "two"), went(&b, "stay")), (1, 1, 1));
-        assert_eq!((lost(&b), held(&b)), (2, 0), "{:?}", b.inbox());
+        let waits = |b: &Bench| {
+            let all = b.inbox().into_iter().filter(|m| m.1 == "waiting");
+            all.map(|m| m.0).collect::<Vec<_>>()
+        };
+        assert_eq!(waits(&b), ["one", "two"]);
+
+        let (mut b, agent) = b.restart();
+        assert!(agent["inbox"].as_array().unwrap().len() >= 2, "{agent}");
+        b.said.clear();
+        b.start(Some("s1"));
+        while b.prompts().len() < 2 {
+            b.next();
+        }
+        assert_eq!(b.prompts(), ["one", "two"]);
+        assert_eq!(waits(&b), [""; 0]);
     }
 
     /// A turn nobody prompted says what began it, also in a new daemon; one
@@ -3480,29 +3412,62 @@ done
         assert_eq!(b.state["woken"], json!(woken));
     }
 
-    /// Its goal goes on past the end of a turn: what is held waits for the
-    /// goal's end, whenever the app's hook says so.
+    /// Every message of the person is answered by then: what runs is the
+    /// agent's own.
     #[test]
-    fn a_held_message_waits_for_the_goals_end() {
+    fn a_turn_the_agent_begins_itself_can_be_stopped() {
         let mut b = Bench::new(true);
         b.start(None);
         b.until("headless", Some(false));
-        b.say("linger");
-        b.until("headless", Some(true));
-        b.goal("s1", true);
-        b.verb(SessionVerb::Prompt {
-            text: "then this".into(),
-            step: None,
-            files: vec![],
-            hold: true,
-        })
-        .unwrap();
-        std::fs::write(b.dir.path().join("go-on"), "").unwrap();
-        b.until("headless", Some(false));
-        assert_eq!(b.inbox(), [("then this".into(), "held".into())]);
-        b.goal("s1", false);
-        while !b.said.iter().any(|s| s["prompt"] == json!("then this")) {
+        assert_eq!(b.verb(SessionVerb::Cancel), Err("not_running".into()));
+        b.say("rouse until stopped");
+        while b.state["running"] == json!([]) || b.state["turn"] != json!(false) {
             b.next();
+        }
+        std::fs::write(b.dir.path().join("left-done"), "").unwrap();
+        b.until("headless", Some(true));
+        while !b.dir.path().join("own").exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        b.verb(SessionVerb::Cancel).unwrap();
+        b.until("headless", Some(false));
+    }
+
+    /// Its app asks a second time for the same call as the lead rests: only
+    /// that one takes an answer.
+    #[test]
+    fn what_a_subagent_asks_stays_as_its_lead_rests_and_goes_with_the_subagent() {
+        let mut b = Bench::new(true);
+        b.start(None);
+        b.until("headless", Some(false));
+        b.say("delegate it: may it?");
+        b.until("headless", Some(true));
+        b.until("headless", Some(false));
+        let agent = b.state["asks"].clone();
+        assert_eq!(agent.as_array().unwrap().len(), 1, "{agent}");
+        assert_eq!(agent[0]["child"], json!("c1"));
+        std::fs::write(b.dir.path().join("child-done"), "").unwrap();
+        while b.state["running"] != json!([]) {
+            b.next();
+        }
+        assert_eq!(b.state["asks"], json!([]));
+    }
+
+    #[test]
+    fn stopping_an_agent_ends_the_subagent_that_works_past_its_turn() {
+        let mut b = Bench::new(true);
+        b.start(None);
+        b.until("headless", Some(false));
+        b.say("delegate it");
+        while b.state["running"] == json!([]) || b.state["turn"] != json!(false) {
+            b.next();
+        }
+        b.verb(SessionVerb::Cancel).unwrap();
+        let told = b.dir.path().join("told-stop");
+        let until = Instant::now() + Duration::from_secs(20);
+        while !std::fs::read_to_string(&told).is_ok_and(|t| t.contains(r#""subagentId":"c1""#)) {
+            assert!(Instant::now() < until, "its subagent was not stopped");
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -3595,7 +3560,7 @@ done
         b.terminal();
         b.until("terminal", Some(false));
         b.say("not now");
-        assert_eq!(b.inbox(), [("not now".into(), "held".into())]);
+        assert_eq!(b.inbox(), [("not now".into(), "waiting".into())]);
         b.types("a word");
         b.logs("typed a word");
         // Its hooks tell its turns: it is not taken back during one.
@@ -3723,12 +3688,7 @@ done
         let id = b.first();
         assert_eq!(b.act(&id, "send"), Err("not_running".into()));
         assert_eq!(
-            b.verb(SessionVerb::Prompt {
-                text: "x".into(),
-                step: None,
-                files: vec![],
-                hold: false
-            }),
+            b.verb(SessionVerb::Prompt { text: "x".into(), step: None, files: vec![] }),
             Err("not_running".into())
         );
         // It goes on with the session, and the message stays the person's.

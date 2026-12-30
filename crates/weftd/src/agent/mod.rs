@@ -165,6 +165,15 @@ pub struct Ask {
     raw: Value,
 }
 
+impl Ask {
+    /// Asked for a call that was asked for before: the earlier request takes no
+    /// answer any more.
+    pub fn repeats(&self, earlier: &Ask) -> bool {
+        let call = |ask: &Ask| ask.raw.pointer("/toolCall/toolCallId").cloned();
+        call(self).is_some() && call(self) == call(earlier) && self.child == earlier.child
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum What {
     Permission { tool: String, input: Value },
@@ -250,7 +259,8 @@ pub trait Protocol: Send {
     fn signs_at_once(&self) -> bool {
         true
     }
-    /// End the turn that runs; nothing when none does.
+    /// End the turn that runs, whoever began it: the harness says whether one
+    /// does, not what was sent to it.
     fn cancel(&mut self) -> Vec<Value>;
     fn answer(&mut self, ask: &Ask, answer: &Answer) -> Value;
     /// For this session alone. [`Event::Models`] says what came of it.

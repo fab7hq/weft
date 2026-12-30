@@ -154,7 +154,7 @@ fn session(c: &mut Client) -> u32 {
 /// The session in `pane`, in its harness's own terminal once a turn of it
 /// has ended.
 fn in_its_terminal(c: &mut Client, pane: u32) {
-    let said = SessionVerb::Prompt { text: "hello".into(), step: None, files: vec![], hold: false };
+    let said = SessionVerb::Prompt { text: "hello".into(), step: None, files: vec![] };
     c.answer(Call::Session { pane, verb: said }).unwrap();
     c.wait_for(|e| match e {
         Event::Session { state }

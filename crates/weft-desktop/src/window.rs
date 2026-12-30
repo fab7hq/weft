@@ -3751,24 +3751,14 @@ mod tests {
         }
     }
 
-    /// A session whose model, messages, inbox and question have names longer
+    /// A session whose model, messages and question have names longer
     /// than their place: each stays inside the window, and so do its buttons.
     #[test]
     fn long_names_and_words_stay_inside_their_session() {
         windowed(|cx| {
             let (_tmp, shared, _view, mut wire, cx) = opened_view(cx);
             for (asks, places) in [
-                (
-                    false,
-                    &[
-                        "composer",
-                        "inbox message",
-                        "msg you",
-                        "Back to the message field",
-                        "Model",
-                        "Send",
-                    ][..],
-                ),
+                (false, &["composer", "message state", "msg you", "Edit", "Model", "Send"][..]),
                 (true, &["request", "request options"][..]),
             ] {
                 {

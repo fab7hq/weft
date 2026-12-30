@@ -327,9 +327,12 @@ impl StreamJson {
             }
             tool => What::Permission { tool: tool.into(), input: request["input"].clone() },
         };
+        // It names the subagent by its task, told of by the call that began it.
+        let begun = |task: &str| self.agents.iter().find(|(_, t)| *t == task);
+        let child = |task: &str| begun(task).map_or(task, |(call, _)| call).to_string();
         Event::Asks(Ask {
             id: message["request_id"].clone(),
-            child: request["agent_id"].as_str().map(str::to_string),
+            child: request["agent_id"].as_str().map(child),
             what,
             raw: request["input"].clone(),
         })
@@ -532,9 +535,6 @@ impl Protocol for StreamJson {
     }
 
     fn cancel(&mut self) -> Vec<Value> {
-        if self.prompts.is_empty() {
-            return Vec::new();
-        }
         vec![self.control(json!({"subtype": "interrupt"}))]
     }
 

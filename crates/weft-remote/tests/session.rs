@@ -120,20 +120,6 @@ fn a_file_of_a_devices_goes_with_its_message() {
     assert_eq!(d.answer(8)["code"], "no_file");
 }
 
-/// A device is told what a message may ask for, and one it holds for an agent
-/// that is ready goes at once.
-#[test]
-fn a_device_may_hold_a_message() {
-    let mut h = Harness::with("session-held", with_agent);
-    let _app = h.session("work");
-    let (mut d, _) = h.allowed("d_1");
-    let agent = d.agents(1)[0]["agent"].clone();
-    d.send(json!({"type": "session", "agent": agent, "verb": {"verb": "resume"}, "req": 1}));
-    d.answer(1);
-    d.send(json!({"type": "text", "agent": agent, "text": "hello", "hold": true, "req": 2}));
-    assert_eq!(d.answer(2)["type"], "ok");
-}
-
 /// The bytes sent to a place, which was told of five; what it answers.
 fn put(port: u16, path: &str, bytes: &str) -> u16 {
     use std::io::{Read, Write};
