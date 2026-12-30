@@ -239,11 +239,11 @@ mod tests {
     #[test]
     fn the_transcript_path_reaches_weftd_only_where_conversation_names_it() {
         let b = bench();
-        let payload = r#"{"session_id":"g1","cwd":"/w","transcript_path":"/h/.grok/sessions/w/g1/updates.jsonl"}"#;
+        let payload = r#"{"session_id":"g1","cwd":"/w","transcript_path":"/h/.grok/agent-host/projects/w/agent-transcripts/g1/g1.jsonl"}"#;
         let (_, sent) = heard(&b.at, &["grok", "SessionStart"], payload);
         assert_eq!(
             sent.unwrap().transcript.as_deref(),
-            Some("/h/.grok/sessions/w/g1/updates.jsonl")
+            Some("/h/.grok/agent-host/projects/w/agent-transcripts/g1/g1.jsonl")
         );
         let (_, sent) = heard(
             &b.at,

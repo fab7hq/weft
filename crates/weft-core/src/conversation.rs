@@ -93,7 +93,7 @@ pub struct StepRule {
     #[serde(default)]
     pub input: Option<String>,
     /// The path of the id a later outcome names. A step without one is
-    /// settled by its own entry.
+    /// settled by its own entry, where that has a `failed`.
     #[serde(default)]
     pub call: Option<String>,
     /// Fields that say the step failed, in the step itself.
@@ -253,6 +253,13 @@ impl Conversation {
         Ok(Read { items, end: start })
     }
 
+    /// The items of entries that are in no file, oldest first.
+    pub fn read_entries(&self, entries: &[Value]) -> Vec<Item> {
+        let mut items = Vec::new();
+        entries.iter().for_each(|e| self.entry(e, &mut items));
+        items
+    }
+
     /// One entry's items, in order: a message or reply, its steps, then the
     /// outcomes it holds.
     fn entry(&self, entry: &Value, items: &mut Vec<Item>) {
@@ -309,8 +316,12 @@ impl Conversation {
                     command: runs.then(|| self.command_of(&tool, input.as_ref())).flatten(),
                     arg: Some(self.argument_of(&tool, input.as_ref())),
                     tool: Some(self.names.get(&tool).cloned().unwrap_or(tool)),
-                    // A step joined to a later outcome is running until it comes.
-                    failed: if rule.call.is_some() { failed.then_some(true) } else { Some(failed) },
+                    // A step joined to a later outcome is running until it comes; one
+                    // that nothing says the end of is neither well nor failed.
+                    failed: match rule.call.is_some() {
+                        true => failed.then_some(true),
+                        false => rule.failed.is_some().then_some(failed),
+                    },
                     call,
                     ..item(Kind::Step)
                 });
@@ -363,8 +374,12 @@ fn between_markers(text: &str, open: &str, close: &str) -> Option<String> {
 }
 
 /// The value at a dotted path: a number steps into a list, and `-1` is its
-/// last entry.
+/// last entry. One that starts with `/` is a JSON pointer, for keys that hold
+/// a dot.
 fn path<'a>(v: &'a Value, dotted: &str) -> Option<&'a Value> {
+    if dotted.starts_with('/') {
+        return v.pointer(dotted);
+    }
     dotted.split('.').try_fold(v, |v, key| match (v, key) {
         (Value::Array(all), "-1") => all.last(),
         (Value::Array(all), k) => all.get(k.parse::<usize>().ok()?),
@@ -420,6 +435,7 @@ fn blocks<'a>(entry: &'a Value, within: Option<&str>, kind: Option<&str>) -> Vec
 fn text_of(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
         Value::Array(all) => all
             .iter()
             .filter(|b| {
@@ -472,6 +488,7 @@ mod tests {
                     let outcome = match i.failed.or_else(|| settled(&i.call)) {
                         Some(true) => "✗",
                         Some(false) => "✓",
+                        None if i.call.is_none() => "·",
                         None => "running",
                     };
                     Some(format!("step: {} {} {outcome}", i.tool.as_deref()?, i.arg.as_deref()?))
@@ -481,9 +498,9 @@ mod tests {
             .collect()
     }
 
-    /// Grok Build 1.0.52's `updates.jsonl` (ACP session updates), recorded in
-    /// HostLab on the local model: thoughts, hook runs and turn ends are not
-    /// drawn; a step's outcome is a later `tool_call_update`.
+    /// Grok Build 2.0.31's file of a session, recorded in HostLab with a
+    /// scripted model. It has no time, and nothing tells how a step ended. The
+    /// words that start an approved plan are its own, kept as the person's.
     #[test]
     fn grok_reads_as_its_messages_replies_and_steps() {
         let text = include_str!("../tests/fixtures/conversation/grok.jsonl");
@@ -492,22 +509,38 @@ mod tests {
         assert_eq!(
             drawn(&read.items),
             [
-                "person: Reply with the single word ok.",
-                "agent: ok",
-                "person: Reply with the single word ok; that reply completes this task. Do not read or change any file. The lines below are context only and ask for nothing.",
-                "agent: ok",
-                "person: Run the shell command `echo probe-marker` and then reply with its output.",
-                "step: Run echo probe-marker ✓",
-                "agent: probe-marker",
-                "person: Call the tool ask_user_question now with one question, \"Red or blue?\", and the options Red and Blue. Then reply with the answer.",
-                "step: Ask Red or blue? ✓",
-                "agent: Red",
-                "person: Write a one-line plan that says ok.",
-                "step: Write /home/hostlab/.grok/sessions/%2Fruns%2Fprobe-grok-observe%2F2026-10-14T064103565Z%2Fworkspace/01a13924-9f2e-7100-be91-deae6b63716f/plan.md ✓",
-                "step: Plan  ✗",
+                "person: Say hello.",
+                "agent: Hello from the script.",
+                "person: Make it. CASE:quick FILE=/tmp/file/q.txt",
+                "step: Run printf made > /tmp/file/q.txt ·",
+                "agent: QUICK DONE",
+                "person: Try it. CASE:fails",
+                "step: Run echo no; exit 3 ·",
+                "agent: IT FAILED",
+                "person: Write it. CASE:files IN=/tmp/file NAME=one",
+                "step: Write /tmp/file/one-tool.txt ·",
+                "step: Run sleep 1; printf made > /tmp/file/one-made.txt; printf more >> /tmp/file/one-kept.txt; rm /tmp/file/one-gone.txt; sleep 1 ·",
+                "agent: FILES one FILES one FILES one FILES one FILES one FILES one FILES one FILES one FILES one FILES one FILES one FILES one",
+                "person: Please ask me. CASE:question",
+                "step: Ask Which colour should the page use? ·",
+                "agent: ANSWER WAS User questions responses:\nQuestion colour: Selected option(s) amber",
+                "person: /goal Print the greeting once. CASE:hello",
+                "agent: Hello from the script.",
+                "person: Plan it. CASE:planexit",
+                "step: Plan The plan ·",
+                "person: The plan",
+                "agent: PLAN ANSWERED Plan file created at: /home/hostlab/.cursor/plans/the-plan.plan.md",
+                "person: Start one and leave. CASE:lead-leaves",
+                "step: Task One step ·",
+                "agent: LEAD LEAVES",
+                "step: Run sleep 5 ·",
             ]
         );
-        assert!(read.items.iter().all(|i| i.at.is_some()));
+        assert_eq!(read.items[0].text.as_deref(), Some("Say hello.\nIn two lines. CASE:hello"));
+        let steps = read.items.iter().filter(|i| i.kind == Kind::Step);
+        assert!(steps.clone().all(|i| i.call.is_none() && i.failed.is_none()));
+        assert!(steps.filter_map(|i| i.command.as_deref()).any(|c| c == "echo no; exit 3"));
+        assert!(read.items.iter().all(|i| i.at.is_none()));
         let ids: std::collections::BTreeSet<_> = read.items.iter().map(|i| &i.id).collect();
         assert_eq!(ids.len(), read.items.len(), "every id is its own");
     }
@@ -666,19 +699,20 @@ mod tests {
 
     #[test]
     fn a_read_from_an_offset_gives_the_same_items_and_ids() {
-        let text = include_str!("../tests/fixtures/conversation/grok.jsonl");
-        let whole = mapping("grok").read(text.as_bytes(), 0).unwrap().items;
-        let cut = text.match_indices('\n').nth(9).unwrap().0 + 1;
-        let tail = mapping("grok").read(&text.as_bytes()[cut..], cut as u64).unwrap().items;
+        let text = include_str!("../tests/fixtures/conversation/stand-in.jsonl");
+        let c = Conversation::of(&crate::harness::fixture::record()).unwrap();
+        let whole = c.read(text.as_bytes(), 0).unwrap().items;
+        let cut = text.match_indices('\n').nth(4).unwrap().0 + 1;
+        let tail = c.read(&text.as_bytes()[cut..], cut as u64).unwrap().items;
         assert_eq!(whole[whole.len() - tail.len()..], tail[..]);
     }
 
     #[test]
     fn an_unknown_entry_is_not_drawn() {
         let text = concat!(
-            r#"{"timestamp":1791960102,"params":{"update":{"sessionUpdate":"something_new","content":{"type":"text","text":"never"}}}}"#,
+            r#"{"role":"something_new","message":{"content":[{"type":"text","text":"never"}]}}"#,
             "\n",
-            r#"{"timestamp":1791960102,"params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}"#,
+            r#"{"role":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#,
             "\n"
         );
         let items = mapping("grok").read(text.as_bytes(), 0).unwrap().items;
@@ -735,7 +769,7 @@ mod tests {
 
     #[test]
     fn a_line_that_is_not_json_is_unreadable_but_an_unfinished_last_line_waits() {
-        let good = r#"{"timestamp":1,"params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"}}}}"#;
+        let good = r#"{"role":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#;
         let grok = mapping("grok");
         assert_eq!(grok.read(format!("{good}\nnot json\n{good}\n").as_bytes(), 0), Err(Unreadable));
         let read = grok.read(format!("{good}\n{good}").as_bytes(), 0).unwrap();

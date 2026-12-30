@@ -102,11 +102,11 @@ fn an_agent_reads_its_sessions_transcript_and_nothing_else() {
     let root = root.canonicalize().unwrap();
     // The harness's configuration home, where it keeps its transcripts.
     let grok_home = home.path().join("grok-home");
-    let transcript = grok_home.join("sessions/%2Fproject/g1/updates.jsonl");
+    let transcript = grok_home.join("sessions/%2Fproject/g1/record.jsonl");
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-    let fixture = include_str!("../crates/weft-core/tests/fixtures/conversation/grok.jsonl");
+    let fixture = include_str!("../crates/weft-core/tests/fixtures/conversation/stand-in.jsonl");
     let lines: Vec<&str> = fixture.lines().collect();
-    std::fs::write(&transcript, format!("{}\n", lines[..10].join("\n"))).unwrap();
+    std::fs::write(&transcript, format!("{}\n", lines[..5].join("\n"))).unwrap();
 
     let socket = protocol::private_socket("weft-conversation");
     let agents = support::agents_dir(&socket);
@@ -155,7 +155,6 @@ fn an_agent_reads_its_sessions_transcript_and_nothing_else() {
     let kinds: Vec<&str> =
         grown["items"].as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap()).collect();
     assert!(kinds.contains(&"step") && kinds.contains(&"outcome") && !kinds.is_empty(), "{grown}");
-    assert!(!grown.to_string().contains("probe-marker\\n"), "no tool output");
     let forged = c.reply(Call::Read {
         what: "conversation".into(),
         unit: String::new(),
@@ -178,10 +177,9 @@ fn an_agent_reads_its_sessions_transcript_and_nothing_else() {
 
     // A hook that names a file outside the home: it is never read, and the
     // session's own transcript still is.
-    let outside = home.path().join("elsewhere/g1/updates.jsonl");
+    let outside = home.path().join("elsewhere/g1/record.jsonl");
     std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
-    let forged = serde_json::json!({"timestamp": 1_795_000_000, "params": {"update": {
-        "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "forged-marker"}}}});
+    let forged = serde_json::json!({"at": 1_795_000_000, "by": "agent", "text": "forged-marker"});
     std::fs::write(&outside, format!("{forged}\n")).unwrap();
     support::signal(&socket, says(&outside));
     let until = Instant::now() + Duration::from_secs(1);

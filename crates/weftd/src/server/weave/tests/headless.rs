@@ -17,18 +17,18 @@ me=$WEFT_PANE
 printf '%s' "$WEFT_PANE_TOKEN" > "token-$me"
 echo starts >> "log-$me"
 mkdir -p "sessions/p/s$me"
-keeps() { printf '%s\n' "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"params\":{\"update\":{\"sessionUpdate\":\"$1\",\"content\":{\"text\":\"$2\"}}}}" >> "sessions/p/s$me/updates.jsonl"; }
-say() { keeps agent_message_chunk "$1"; echo "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s$me\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"$1\"}}}}"; }
+keeps() { printf '%s\n' "{\"at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"by\":\"$1\",\"text\":\"$2\"}" >> "sessions/p/s$me/record.jsonl"; }
+say() { keeps agent "$1"; echo "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s$me\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"$1\"}}}}"; }
 ends() { echo "{\"id\":$1,\"result\":{\"stopReason\":\"$2\"}}"; }
 signs() {
-  text=$(printf '%s\n' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/')
-  printf '%s\n' "{\"method\":\"_x.ai/queue/changed\",\"params\":{\"sessionId\":\"s$me\",\"entries\":[],\"runningText\":\"$text\"}}"
+  named=$(printf '%s\n' "$line" | sed 's/.*"promptId":"\([^"]*\)".*/\1/')
+  printf '%s\n' "{\"method\":\"_x.ai/queue/changed\",\"params\":{\"sessionId\":\"s$me\",\"entries\":[],\"runningPromptId\":\"$named\"}}"
 }
 once() { [ ! -e "$1-$me" ] && : > "$1-$me"; }
 while read -r line; do
   id=$(printf '%s\n' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
   case "$line" in *'"session/prompt"'*) printf '%s\n' "$line" >> "prompts-$me"
-    keeps user_message_chunk "$(printf '%s\n' "$line" | sed 's/.*"text":"\(.*\)"}\].*/\1/')" ;; esac
+    keeps person "$(printf '%s\n' "$line" | sed 's/.*"text":"\(.*\)"}\].*/\1/')" ;; esac
   case "$line" in
     *'"initialize"'*) echo "{\"id\":$id,\"result\":{\"agentCapabilities\":{}}}" ;;
     *'"session/new"'*) echo "{\"id\":$id,\"result\":{\"sessionId\":\"s$me\",\"configOptions\":[{\"id\":\"m\",\"category\":\"model\",\"currentValue\":\"a\",\"options\":[]},{\"id\":\"e\",\"category\":\"thought_level\",\"currentValue\":\"low\",\"options\":[]}]}}" ;;
@@ -64,6 +64,9 @@ impl Daemon {
             let Some(headless) = table["headless"].as_table_mut() else { return };
             headless.insert("command".into(), toml::Value::Array(Vec::new()));
             headless.insert("plan_ready".into(), "the plan".into());
+            headless.remove("replay");
+            table["conversation"] =
+                weft_core::harness::fixture::RECORD.parse::<toml::Table>().unwrap().into();
         });
         std::fs::write(d.dir.path().join("agent.sh"), APP).unwrap();
         for file in ["lead", "helper"] {

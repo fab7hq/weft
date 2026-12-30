@@ -1342,6 +1342,7 @@ fn render_step_block(
             let (badge, badge_color) = match failed {
                 Some(true) => ("✗", palette::RED),
                 Some(false) => ("✓", palette::TEAL),
+                None if s.call.is_none() => ("·", palette::MUTED),
                 None => (words::word("web.step.running"), palette::MUTED),
             };
             box_el = box_el.child(

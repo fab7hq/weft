@@ -57,6 +57,9 @@ pub fn headless_file(dir: &Path) -> String {
     table.insert("args".into(), args);
     let headless = table["headless"].as_table_mut().expect("headless");
     headless.insert("command".into(), toml::Value::Array(Vec::new()));
+    headless.remove("replay");
+    let record = weft_core::harness::fixture::RECORD.parse::<toml::Table>().expect("toml");
+    table.insert("conversation".into(), record.into());
     let mut config = toml::Table::new();
     config.insert("default".into(), home.to_string_lossy().into_owned().into());
     table.insert("config".into(), toml::Value::Table(config));

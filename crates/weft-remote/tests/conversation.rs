@@ -12,25 +12,23 @@ use std::time::{Duration, Instant};
 use common::{Harness, Shell, with_agent};
 use serde_json::{Value, json};
 
-const FIXTURE: &str = include_str!("../../weft-core/tests/fixtures/conversation/grok.jsonl");
+const FIXTURE: &str = include_str!("../../weft-core/tests/fixtures/conversation/stand-in.jsonl");
 
-/// A project with an agent of the stand-in app, whose own record takes
-/// Grok's shape: the agent, and where its session's transcript goes.
+/// A project with an agent of the stand-in app, with its own
+/// record: the agent, and where its session's transcript goes.
 fn agent_in(h: &Harness, project: &str) -> (Shell, PathBuf) {
     let shell = h.session(project);
     // The stand-in names its session for its project's folder.
-    let transcript = h.dir.join(format!("app-home/sessions/here/{project}/updates.jsonl"));
+    let transcript = h.dir.join(format!("app-home/sessions/here/{project}/record.jsonl"));
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     (shell, transcript)
 }
 
 /// A transcript line written three days ago.
-fn line(kind: &str, text: &str) -> String {
+fn line(by: &str, text: &str) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
     let at = now.as_secs() - 3 * 86_400;
-    json!({"timestamp": at, "params": {"update": {"sessionUpdate": kind,
-        "content": {"type": "text", "text": text}}}})
-    .to_string()
+    json!({"at": at, "by": by, "text": text}).to_string()
 }
 
 #[test]
@@ -48,7 +46,7 @@ fn a_device_reads_and_follows_a_conversation() {
     assert_eq!(read(&mut d, 1, Value::Null)["conversation"]["readable"], false);
 
     let lines: Vec<&str> = FIXTURE.lines().collect();
-    std::fs::write(&transcript, format!("{}\n", lines[..10].join("\n"))).unwrap();
+    std::fs::write(&transcript, format!("{}\n", lines[..5].join("\n"))).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     let page = loop {
         let page = read(&mut d, 2, Value::Null)["conversation"].clone();
@@ -73,7 +71,7 @@ fn a_device_reads_and_follows_a_conversation() {
     // A reply too long for one message comes in parts, whole.
     let long = "word ".repeat(30_000);
     let mut f = std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
-    writeln!(f, "{}", line("agent_message_chunk", &long)).unwrap();
+    writeln!(f, "{}", line("agent", &long)).unwrap();
     let mut text = String::new();
     while text.len() < long.len() {
         let m = d.next_of("conversation");
@@ -97,7 +95,7 @@ fn a_device_reads_and_follows_a_conversation() {
     writeln!(
         std::fs::OpenOptions::new().append(true).open(&transcript).unwrap(),
         "{}",
-        line("agent_message_chunk", "late")
+        line("agent", "late")
     )
     .unwrap();
     d.ws.get_mut().set_read_timeout(Some(Duration::from_millis(2_500))).unwrap();
@@ -137,7 +135,7 @@ fn a_device_that_falls_behind_starts_over() {
     let (_shell, transcript) = agent_in(&h, "conversation");
     let (mut d, _) = h.allowed("d_1");
     let agent = d.agents(1)[0]["agent"].as_str().unwrap().to_string();
-    std::fs::write(&transcript, format!("{}\n", line("user_message_chunk", "hi"))).unwrap();
+    std::fs::write(&transcript, format!("{}\n", line("person", "hi"))).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     let after = loop {
         d.send(json!({"type": "read", "what": "conversation", "agent": agent, "req": 1}));
@@ -150,9 +148,7 @@ fn a_device_that_falls_behind_starts_over() {
     };
     d.send(json!({"type": "follow", "agent": agent, "after": after}));
     let burst: String = (0..100)
-        .map(|n| {
-            format!("{}\n", line("agent_message_chunk", &format!("{n}{}", "x".repeat(50_000))))
-        })
+        .map(|n| format!("{}\n", line("agent", &format!("{n}{}", "x".repeat(50_000)))))
         .collect();
     let mut f = std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
     f.write_all(burst.as_bytes()).unwrap();
@@ -177,8 +173,8 @@ fn a_device_follows_each_of_its_panes_and_one_closing_leaves_the_other() {
         rows.iter().find(|r| r["project"] == p).unwrap()["agent"].as_str().unwrap().to_string()
     };
     let (a1, a2) = (id("one"), id("two"));
-    std::fs::write(&t1, format!("{}\n", line("user_message_chunk", "one"))).unwrap();
-    std::fs::write(&t2, format!("{}\n", line("user_message_chunk", "two"))).unwrap();
+    std::fs::write(&t1, format!("{}\n", line("person", "one"))).unwrap();
+    std::fs::write(&t2, format!("{}\n", line("person", "two"))).unwrap();
     let after = |d: &mut common::Device, agent: &str, req: i64| {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -196,7 +192,7 @@ fn a_device_follows_each_of_its_panes_and_one_closing_leaves_the_other() {
     );
     let grow = |t: &Path, text: &str| {
         let mut f = std::fs::OpenOptions::new().append(true).open(t).unwrap();
-        writeln!(f, "{}", line("agent_message_chunk", text)).unwrap();
+        writeln!(f, "{}", line("agent", text)).unwrap();
     };
     grow(&t1, "reply one");
     grow(&t2, "reply two");
@@ -254,7 +250,7 @@ fn a_device_reads_the_files_an_agent_named() {
     let pdf: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
     std::fs::write(&outside, &pdf).unwrap();
     let said = format!("Wrote `out/report.md` and `{}`.", outside.display());
-    std::fs::write(&transcript, format!("{}\n", line("agent_message_chunk", &said))).unwrap();
+    std::fs::write(&transcript, format!("{}\n", line("agent", &said))).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let refs = loop {

@@ -319,8 +319,8 @@ impl WeftDesktopApp {
         let reach = items.iter().find_map(|i| i.at).filter(|_| older);
         if let Some(view) = self.pane_view_mut(project, pane) {
             view.landed.retain(|m| reach.is_none_or(|first| m.at >= first));
-            let shown = shown(&items, view.landed.first().map(|m| m.at));
-            view.landed.drain(..shown.min(view.landed.len()));
+            let shown = shown(&items, &view.landed.iter().collect::<Vec<_>>());
+            view.landed.drain(..shown);
         }
     }
 }
@@ -336,15 +336,26 @@ pub(crate) fn coming<'a>(
     let handed = sending.iter().filter(|m| m.state == State::Handed);
     let took: Vec<(&Message, bool)> =
         landed.iter().map(|m| (m, false)).chain(handed.map(|m| (m, true))).collect();
-    let seen = shown(items, took.first().map(|(m, _)| m.at)).min(took.len());
+    let seen = shown(items, &took.iter().map(|(m, _)| *m).collect::<Vec<_>>());
     let waiting = sending.iter().filter(|m| m.state != State::Handed).map(|m| (m, true));
     took[seen..].iter().copied().chain(waiting).collect()
 }
 
-/// How many messages of the person's a conversation has since `from`. The
-/// app's clock may be a little before weftd's.
-fn shown(items: &[Item], from: Option<i64>) -> usize {
-    let Some(from) = from else { return 0 };
-    let since = |i: &&Item| i.kind == Kind::Person && i.at.is_none_or(|at| at >= from - 2_000);
-    items.iter().filter(since).count()
+/// How many of what its agent took a conversation has: what is the person's in
+/// it since the first of these, whose app's clock may be a little before
+/// weftd's. One without times has those that its last ones are, by their words.
+fn shown(items: &[Item], took: &[&Message]) -> usize {
+    let Some(first) = took.first() else { return 0 };
+    let persons: Vec<&Item> = items.iter().filter(|i| i.kind == Kind::Person).collect();
+    let most = persons.len().min(took.len());
+    if persons.iter().all(|i| i.at.is_some()) {
+        let since = persons.iter().filter(|i| i.at.is_some_and(|at| at >= first.at - 2_000));
+        return since.count().min(most);
+    }
+    // `/plan` and the like may be kept without the command.
+    let is = |(i, m): (&&Item, &&Message)| {
+        i.text.as_deref().is_some_and(|t| m.text.trim().ends_with(t.trim()))
+    };
+    let last = |n: &usize| persons[persons.len() - n..].iter().zip(took).all(is);
+    (1..=most).rev().find(last).unwrap_or(0)
 }

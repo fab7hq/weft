@@ -50,7 +50,7 @@ while read -r line; do
 done
 "#;
 
-/// The harness `sh`: Grok Build's file, run as [`APP`] in `dir`, its home
+/// The harness `sh`: Grok Build's file with a stand-in's record, run as [`APP`] in `dir`, its home
 /// `home`, which trusts `root`.
 fn harness(dir: &Path, home: &Path, root: &Path) -> weft_core::harness::Harnesses {
     std::fs::create_dir_all(dir).unwrap();
@@ -59,6 +59,8 @@ fn harness(dir: &Path, home: &Path, root: &Path) -> weft_core::harness::Harnesse
     table["program"] = json!("/bin/sh");
     table["args"] = json!([dir.join("app.sh")]);
     table["headless"]["command"] = json!(["headless"]);
+    table["headless"].as_object_mut().unwrap().remove("replay");
+    table["conversation"] = weft_core::harness::fixture::record();
     let h = weft_core::harness::Harness::of("sh", &table).unwrap();
     std::fs::create_dir_all(home).unwrap();
     // SAFETY: this binary holds exactly one test.
@@ -182,10 +184,9 @@ fn works(
     let words = "Add the uptime export to src/uptime.js with a test.";
     let kept = home.join(format!("sessions/p/s-{pane}"));
     std::fs::create_dir_all(&kept).unwrap();
-    let said = json!({"timestamp": "2026-01-01T00:00:00Z", "params": {"update":
-        {"sessionUpdate": "user_message_chunk", "content": {"text": words}}}});
+    let said = json!({"at": "2026-01-01T00:00:00Z", "by": "person", "text": words});
     let mut transcript =
-        std::fs::OpenOptions::new().create(true).append(true).open(kept.join("updates.jsonl"));
+        std::fs::OpenOptions::new().create(true).append(true).open(kept.join("record.jsonl"));
     writeln!(transcript.as_mut().unwrap(), "{said}").unwrap();
     let asked = beside(dir, "typed", pane).lines().count();
     c.call(Call::Session { pane, verb: SessionVerb::Prompt { text: words.into() } });

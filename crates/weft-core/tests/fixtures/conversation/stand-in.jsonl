@@ -1,0 +1,13 @@
+{"at":1791960064,"by":"person","text":"Reply with the single word ok."}
+{"at":1791960065,"by":"agent","text":"ok"}
+{"at":1791960066,"by":"person","text":"Again, please."}
+{"at":1791960067,"by":"noise","text":"x"}
+{"at":1791960068,"by":"agent","text":"ok again"}
+{"at":1791960069,"by":"person","text":"Count the lines of notes.txt."}
+{"at":1791960070,"by":"step","tool":"run","input":{"command":"wc -l notes.txt"},"call":"c1"}
+{"at":1791960071,"by":"outcome","call":"c1"}
+{"at":1791960072,"by":"agent","text":"Two lines."}
+{"at":1791960073,"by":"person","text":"And of no-such-file.txt?"}
+{"at":1791960074,"by":"step","tool":"run","input":{"command":"wc -l no-such-file.txt"},"call":"c2"}
+{"at":1791960075,"by":"outcome","call":"c2","failed":true}
+{"at":1791960076,"by":"agent","text":"There is no such file."}

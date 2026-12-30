@@ -113,12 +113,13 @@ impl Session {
         let project = &self.projects[at];
         let (root, over, tx) =
             (project.root.clone(), settings.ringframe_override(), self.tx.clone());
-        let (watch, transcripts) = (self.own.watch.clone(), self.transcripts(at));
+        let (watch, reads) = (self.own.watch.clone(), self.reads(at));
         std::thread::spawn(move || {
             // RingFrame runs in this thread: should it panic, the open still
             // ends, so the unit is no longer shown opening anywhere.
             let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let project = root.clone();
+                let transcripts = reads.transcripts(&watch, &id);
                 let unit = watch.ask(move |units| {
                     if units.get(&id).is_none_or(|u| u.project != project) {
                         return Err(no("no_unit", "that work is not this project's"));

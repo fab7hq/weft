@@ -1446,32 +1446,6 @@ mod tests {
         assert_eq!((got.text.as_str(), got.key), ("fix it", None), "the payload first");
     }
 
-    /// The Grok fixture's transcript, as grok 1.0.67 writes a `/goal`
-    /// (HostLab probe grok-goal): no prompt hook in its own session, a
-    /// goal_updated line, then the session's SubagentStart for the goal's
-    /// planner, which reads it; the planner's own prompt is not the pane's.
-    #[test]
-    fn a_grok_goal_is_read_from_its_transcript_when_its_planner_starts() {
-        let s = signal("grok");
-        let start = json!({"session_id": "g1", "cwd": "/w", "transcript_path": "/u.jsonl",
-            "subagentType": "general-purpose", "hook_event_name": "SubagentStart"});
-        let goal = json!({"timestamp": 1792678781, "method": "_x.ai/session/update",
-            "params": {"sessionId": "g1", "update": {"sessionUpdate": "goal_updated",
-                       "objective": "[goal-short] Reply with the single word ok.", "status": "active"}}});
-        let other = json!({"method": "session/update", "params": {"update": {"sessionUpdate": "agent_thought_chunk"}}});
-        let file = format!("{goal}\n{other}\n");
-        let end = |_: &str| Some((0, file.clone()));
-        let sent = s.sent("grok", "SubagentStart", &start).expect("the session's own hook");
-        assert_eq!((sent.session.as_str(), sent.forward.as_deref()), ("g1", Some("prompt")));
-        let got = s.prompt_in("SubagentStart", &start, &end, &|_| None).expect("the goal line");
-        assert_eq!(got.text, "[goal-short] Reply with the single word ok.");
-        let planner = json!({"session_id": "g2", "cwd": "/w", "prompt": "You are the Goal Plan Writer",
-            "subagentType": "general-purpose"});
-        let own = s.sent("grok", "UserPromptSubmit", &planner).expect("the planner's own hook");
-        let said = (own.forward.as_deref(), own.prompt.as_deref(), own.child.as_deref());
-        assert_eq!(said, (Some("native_child"), None, Some("g2")), "the planner's, not the pane's");
-    }
-
     /// The Claude Code fixture's transcript, as claude-code 2.1.296 writes a
     /// long `/goal` (HostLab, ringframe-ask-ledger-q42): its prompt hook says
     /// `Goal set: <objective>`, and the transcript keeps the objective whole

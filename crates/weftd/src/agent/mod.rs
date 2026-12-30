@@ -10,11 +10,13 @@ mod acp;
 mod app_server;
 mod left;
 mod offers;
+mod past;
 mod session;
 mod stream_json;
 mod terminal;
 
 use std::path::PathBuf;
+use std::sync::mpsc::Sender;
 
 use serde_json::{Value, json};
 use weft_core::headless::{Headless, Speaks};
@@ -24,6 +26,7 @@ pub use weft_core::session::{Choice, Named, Question};
 pub use account::{sign_in, signed_in};
 pub use left::end_all;
 pub use offers::offers;
+pub use past::{Past, past};
 pub use session::Session;
 pub use terminal::Terminal;
 
@@ -190,6 +193,12 @@ pub trait Protocol: Send {
     fn answer(&mut self, ask: &Ask, answer: &Answer) -> Value;
     /// For this session alone. [`Event::Models`] says what came of it.
     fn pick(&mut self, pick: &Pick) -> Vec<Value>;
+    /// Ask for all that was said and done in the session, each message as the
+    /// harness said it first, sent `to` at once when all is there. It is
+    /// dropped by one that cannot, or that has none to tell.
+    fn past(&mut self, _to: Sender<Vec<Value>>) -> Vec<Value> {
+        Vec::new()
+    }
     /// Every model with its efforts, where the harness lists them so; None
     /// where it tells only those of the model in effect.
     fn able(&self) -> Option<Vec<Model>> {

@@ -7,12 +7,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
+use weft_core::conversation::Item;
 use weft_core::own::{Unit, Words};
 use weft_core::signal::Sent;
 
 use super::headless::new_id;
 use super::{Answer, Session};
-use crate::agent::Event;
+use crate::agent::{Event, Past};
+use crate::harness::{Harness, OnThisMachine};
 use crate::review::Transcripts;
 use crate::turns::now_millis;
 use crate::units::{Units, Watch};
@@ -94,6 +96,55 @@ impl Own {
     /// Whether a turn for this unit runs.
     pub fn runs(&self, id: &str) -> bool {
         self.at.values().any(|w| w.turn.as_ref().is_some_and(|(unit, _)| unit == id))
+    }
+}
+
+/// Reads what was said and done in the sessions of a unit of work, off the
+/// run loop.
+pub(super) struct Reads {
+    harnesses: weft_core::harness::Harnesses,
+    /// The pasts of the sessions that run here, by harness and session.
+    running: Vec<((String, String), Past)>,
+    /// Where the processes of its agents are kept.
+    agents: PathBuf,
+}
+
+impl Reads {
+    /// The transcripts of the harnesses whose own files say all of a session,
+    /// and nothing asked of any.
+    pub fn files(&self) -> Transcripts {
+        let of = |h: &Harness| Some((h.name.clone(), (h.conversation.clone()?, h.config_home())));
+        let all = self.harnesses.iter().filter(|h| h.headless.replay.is_none());
+        Transcripts { kept: all.filter_map(of).collect(), ..Default::default() }
+    }
+
+    /// Those, and the past of each session of `unit` that its harness tells
+    /// itself. It waits.
+    pub fn transcripts(&self, watch: &Watch, unit: &str) -> Transcripts {
+        let id = unit.to_string();
+        let sessions = watch.ask(move |units| crate::review::sessions(units, &id));
+        let mut out = self.files();
+        for (of, folder) in sessions.unwrap_or_default() {
+            if let Some(items) = self.told(&of, &folder) {
+                out.told.insert(of, items);
+            }
+        }
+        out
+    }
+
+    fn told(&self, of: &(String, String), folder: &Path) -> Option<Vec<Item>> {
+        let (harness, session) = of;
+        let h = self.harnesses.find(harness)?;
+        let read = &h.headless.replay.as_ref()?.read;
+        let running = self.running.iter().find(|(is, _)| is == of);
+        let said = match running {
+            Some((_, past)) => past.read(),
+            None => {
+                let mark = format!("past-{session}-{}", std::process::id());
+                crate::agent::past(h, session, folder, &mark, &self.agents)
+            }
+        };
+        Some(read.read_entries(&said?))
     }
 }
 
@@ -291,13 +342,14 @@ impl Session {
         self.own.watch.tell(move |units| units.stretch(&unit, &who.folder, from, now));
     }
 
-    /// Where each harness's transcripts are.
-    pub(super) fn transcripts(&self, at: usize) -> Transcripts {
-        use crate::harness::OnThisMachine;
-        let of = |h: &weft_core::harness::Harness| {
-            Some((h.name.clone(), (h.conversation.clone()?, h.config_home())))
-        };
-        Transcripts(self.projects[at].known.harnesses.iter().filter_map(of).collect())
+    /// What reads this project's units of work.
+    pub(super) fn reads(&self, at: usize) -> Reads {
+        let p = &self.projects[at];
+        Reads {
+            harnesses: p.known.harnesses.clone(),
+            running: p.roster.agents.iter().filter_map(|a| a.past()).collect(),
+            agents: Self::agents_kept(&self.config),
+        }
     }
 
     /// `read review`: what an Eval of the session in this pane, or of `unit`,
@@ -316,10 +368,11 @@ impl Session {
         };
         let works = self.own.runs(&id);
         let agent = self.own.harness_of(&id);
-        let (root, transcripts) = (self.projects[at].root.clone(), self.transcripts(at));
+        let (root, reads) = (self.projects[at].root.clone(), self.reads(at));
         let (watch, tx) = (self.own.watch.clone(), self.tx.clone());
         std::thread::spawn(move || {
             let unit = id.clone();
+            let transcripts = reads.transcripts(&watch, &id);
             let read = watch.ask(move |units| {
                 (units.works(&unit), crate::review::of(units, &unit, &transcripts))
             });

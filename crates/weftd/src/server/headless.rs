@@ -281,6 +281,12 @@ impl Agent {
         (self.harness.clone(), self.session.clone(), self.folder.clone())
     }
 
+    /// The past of its session, while it runs with no terminal.
+    pub(super) fn past(&self) -> Option<((String, String), agent::Past)> {
+        let Runs::Headless { process, ready: true } = &self.runs else { return None };
+        Some(((self.harness.clone(), self.session.clone()?), process.past()))
+    }
+
     /// Whether this token is its own.
     pub(super) fn is(&self, pane: u32, token: &str) -> bool {
         self.pane == pane && self.token == token
@@ -1521,6 +1527,8 @@ echo "headless ends" >> log
             table["program"] = json!("/bin/sh");
             table["args"] = json!([dir.path().join("app.sh")]);
             table["headless"]["command"] = json!(["headless"]);
+            table["headless"].as_object_mut().unwrap().remove("replay");
+            table["conversation"] = weft_core::harness::fixture::record();
             let mut h = Harness::of("app", &table).unwrap();
             change(&mut h);
             // SAFETY: nextest runs each test in a process of its own.
@@ -1759,19 +1767,20 @@ echo "headless ends" >> log
     #[test]
     fn a_session_that_starts_brings_its_apps_kept_models_up_to_date() {
         let mut b = Bench::made(true, |h| {
-            let mut how = Harness::of("grok", &file("grok")).unwrap().headless;
+            // It lists its models as each of its sessions starts.
+            let mut how = Harness::of("claude", &file("claude-code")).unwrap().headless;
             how.command = vec!["headless".into()];
             h.headless = how;
         });
-        let on = json!({"currentModelId": "new", "availableModels": [{"modelId": "new",
-            "name": "New", "_meta": {"reasoningEffort": "low",
-            "reasoningEfforts": [{"value": "low", "label": "Low"}]}}]});
-        let first = json!({"id": 1, "result": {"_meta": {"modelState": on}}});
-        let runs = json!([{"id": "m", "category": "model", "currentValue": "new",
-            "options": [{"value": "new", "name": "New"}]}]);
-        let opened = json!({"id": 2, "result": {"sessionId": "s1", "configOptions": runs}});
-        let app =
-            format!("read -r l; echo '{first}'\nread -r l; echo '{opened}'\ncat > /dev/null\n");
+        let app = r#"while read -r line; do
+  id=$(printf '%s\n' "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+  case "$line" in
+    *'"initialize"'*) said='"models":[{"value":"new","resolvedModel":"new","displayName":"New","supportedEffortLevels":["low"]}]' ;;
+    *) said='"applied":{"model":"new","effort":"low"}' ;;
+  esac
+  echo '{"type":"control_response","response":{"subtype":"success","request_id":"'$id'","response":{'$said'}}}'
+done
+"#;
         std::fs::write(b.dir.path().join("app.sh"), app).unwrap();
         // The app did not say what a new session starts on.
         let kept = b.dir.path().join("weft/models.json");
@@ -1783,11 +1792,12 @@ echo "headless ends" >> log
         b.until("headless", Some(false));
         let said = || -> Value { serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap() };
         let until = Instant::now() + Duration::from_secs(20);
-        while said()["app"]["model"] != "new" {
+        while said()["app"]["models"] == json!([]) {
             assert!(Instant::now() < until, "{}", said());
             std::thread::sleep(Duration::from_millis(20));
         }
-        let efforts = json!([{"id": "low", "name": "Low"}]);
+        let efforts = json!([{"id": "low", "name": "low"}]);
+        assert_eq!(said()["app"]["model"], "new");
         assert_eq!(
             said()["app"]["models"],
             json!([{"id": "new", "name": "New", "efforts": efforts}])
@@ -2203,10 +2213,9 @@ echo "headless ends" >> log
         fn asked_and_made(&mut self) -> String {
             let kept = self.dir.path().join("sessions/p/s1");
             std::fs::create_dir_all(&kept).unwrap();
-            let said = json!({"timestamp": "2026-01-01T00:00:00Z", "params": {"update":
-                {"sessionUpdate": "user_message_chunk",
-                 "content": {"text": "Add made.txt, please."}}}});
-            std::fs::write(kept.join("updates.jsonl"), format!("{said}\n")).unwrap();
+            let said = json!({"at": "2026-01-01T00:00:00Z", "by": "person",
+                "text": "Add made.txt, please."});
+            std::fs::write(kept.join("record.jsonl"), format!("{said}\n")).unwrap();
             self.start(None);
             self.until("headless", Some(false));
             self.edit();
@@ -2584,9 +2593,9 @@ echo "headless ends" >> log
         let mut b = Bench::new(true);
         b.git();
         b.asked_and_made();
-        let kept = b.dir.path().join("sessions/p/s1/updates.jsonl");
-        let line = json!({"timestamp": "2026-01-01T00:00:01Z", "params": {"update":
-            {"sessionUpdate": "agent_message_chunk", "content": {"text": "Wrote `made.txt`."}}}});
+        let kept = b.dir.path().join("sessions/p/s1/record.jsonl");
+        let line = json!({"at": "2026-01-01T00:00:01Z", "by": "agent",
+            "text": "Wrote `made.txt`."});
         let said = std::fs::read_to_string(&kept).unwrap();
         std::fs::write(&kept, format!("{said}{line}\n")).unwrap();
         b.verb(SessionVerb::End).unwrap();

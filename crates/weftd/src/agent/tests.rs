@@ -3,10 +3,14 @@
 //! (`tests/fixtures/agent/`).
 
 use std::collections::VecDeque;
+use std::sync::mpsc::channel;
 
 use serde_json::{Value, json};
 
 use super::*;
+
+/// The call that opens an ACP session.
+const SESSION: u64 = 2;
 
 const FOUR: [&str; 4] = ["claude-code", "codex", "grok", "antigravity"];
 
@@ -40,6 +44,8 @@ fn sent(mut v: Value) -> Value {
     if let Some(params) = v.get_mut("params").and_then(Value::as_object_mut) {
         params.remove("clientInfo");
         params.remove("clientUserMessageId");
+        // Weft's id of the prompt, which Grok Build takes and names it by.
+        params.remove("_meta");
         // Asked for by the recorder in one prompt: Codex has no questions without it.
         params.remove("collaborationMode");
     }
@@ -65,6 +71,12 @@ fn play(harness: &str, op: &str, answers: Vec<Answer>) -> Vec<Event> {
     let mut out: VecDeque<Value> = p.open().into();
     let mut answers: VecDeque<Answer> = answers.into();
     let (mut events, mut open, mut prompts) = (Vec::new(), VecDeque::new(), 0);
+    let ended = lines.clone();
+    // The id a prompt had there, as its answer names it.
+    let named = |call: &Value| {
+        let answer = ended.iter().find(|l| l["way"] == "in" && l["v"]["id"] == *call)?;
+        answer["v"]["result"]["_meta"]["promptId"].as_str().map(str::to_string)
+    };
     for line in lines {
         let v = &line["v"];
         if line["way"] == "in" {
@@ -85,11 +97,14 @@ fn play(harness: &str, op: &str, answers: Vec<Answer>) -> Vec<Event> {
         if let Some(said) = said {
             prompts += 1;
             let id = v["uuid"].as_str().or(v["params"]["clientUserMessageId"].as_str());
-            let id = id.map_or(format!("prompt-{prompts}"), str::to_string);
+            let id = id.map(str::to_string).or_else(|| named(&v["id"]));
+            let id = id.unwrap_or(format!("prompt-{prompts}"));
             out.extend(p.prompt(&id, said));
         } else if v.get("method").is_none() && v["type"] != "control_request" {
             let ask = open.pop_front().expect("a request to answer");
             out.push_back(p.answer(&ask, &answers.pop_front().expect("an answer to it")));
+        } else if v["method"] == "session/load" {
+            out.extend(p.past(channel().0));
         } else if out.is_empty() {
             out.extend(p.cancel());
         }
@@ -329,6 +344,106 @@ fn a_turn_the_harness_begins_itself_as_a_subagent_ends_is_over_when_it_says_so()
     let told = told(&events);
     assert_eq!(count(&told, "ended Done"), 2, "each turn of its own once: {told:#?}");
     assert_eq!(told.last().unwrap(), "ended Done", "{told:#?}");
+}
+
+/// Two of the same words, sent during a turn, are each told apart.
+#[test]
+fn grok_names_each_prompt_by_the_id_it_was_sent_with() {
+    let lines = recording("grok", "past");
+    let sent: Vec<&str> = lines
+        .iter()
+        .filter(|l| l["way"] == "out")
+        .filter_map(|l| l["v"]["params"]["_meta"]["promptId"].as_str())
+        .collect();
+    let events = play("grok", "past", vec![Answer::Allow; 4]);
+    let at = |id: &str| {
+        let mut all = events.iter().enumerate();
+        let first = all.find(|(_, e)| **e == Event::Arrived(id.into())).expect("it arrived").0;
+        assert!(!all.any(|(_, e)| *e == Event::Arrived(id.into())), "once");
+        first
+    };
+    let ended =
+        |from: usize| events[from..].iter().filter(|e| matches!(e, Event::Ended(_))).count();
+    assert_eq!(sent.len(), 6);
+    // The second, and the two sent as it ran, came before that turn's end.
+    assert_eq!([1, 2, 3].map(|n| ended(at(sent[n]))), [3; 3]);
+    let told = told(&events);
+    assert_eq!(count(&told, "ended Done"), 4, "{told:#?}");
+    assert_eq!(told.last().unwrap(), "ended Done", "what it says again is no event: {told:#?}");
+}
+
+#[test]
+fn a_session_that_is_told_again_reads_as_a_conversation() {
+    use weft_core::conversation::Kind;
+    let lines = recording("grok", "past");
+    let of = |v: &Value| v["params"]["cwd"].as_str().map(PathBuf::from);
+    let mut p = speaking("grok", lines.iter().find_map(|l| of(&l["v"])).unwrap());
+    let (to, told) = channel();
+    assert!(p.past(to).is_empty(), "no session yet");
+    assert!(told.recv().is_err());
+    p.hear(&json!({"id": 1, "result": {}}));
+    let session = lines.iter().find_map(|l| l["v"]["result"]["sessionId"].as_str()).unwrap();
+    p.hear(&json!({"id": SESSION, "result": {"sessionId": session}}));
+    let (to, told) = channel();
+    let load = p.past(to).remove(0);
+    let from = lines.iter().position(|l| l["v"]["method"] == "session/load").unwrap();
+    let mut again = lines[from + 1..].to_vec();
+    let answer = again.iter_mut().find(|l| l["v"].get("id").is_some()).unwrap();
+    answer["v"]["id"] = load["id"].clone();
+    let events: Vec<Event> = again.iter().flat_map(|l| p.hear(&l["v"]).events).collect();
+    assert!(!events.iter().any(|e| matches!(e, Event::Words { .. } | Event::Tool { .. })));
+
+    let read = speaking_of("grok").replay.unwrap().read;
+    let items = read.read_entries(&told.recv().unwrap());
+    // What woke it is said again as a message too, and nobody said it.
+    let update = json!({"sessionUpdate": "user_message_chunk",
+        "content": {"text": "<system_notification>\nA task has notified.\n</system_notification>"},
+        "_meta": {"hideFromScrollback": true}});
+    assert_eq!(read.read_entries(&[json!({"params": {"update": update}})]), []);
+    let texts = |kind: Kind| -> Vec<&str> {
+        items.iter().filter(|i| i.kind == kind).filter_map(|i| i.text.as_deref()).collect()
+    };
+    let said = texts(Kind::Person);
+    assert_eq!(said.len(), 6, "the subagent's own prompt is not the person's: {said:?}");
+    assert_eq!(said[4], "Try it. CASE:fails");
+    assert!(texts(Kind::Agent).contains(&"IT FAILED"));
+    assert!(items.iter().all(|i| i.at.is_some()));
+    let ran = |command: &str| {
+        let step = items.iter().find(|i| i.command.as_deref() == Some(command)).expect(command);
+        let outcome = items.iter().find(|i| i.kind == Kind::Outcome && i.call == step.call);
+        outcome.and_then(|o| o.failed)
+    };
+    assert_eq!(ran("echo no; exit 3"), Some(true), "by its exit code");
+    assert_eq!(ran("python3 -c 'import time; time.sleep(3)'"), Some(false));
+}
+
+/// An empty session says them, put on each model in turn.
+#[test]
+fn efforts_that_only_a_session_knows_are_asked_of_one() {
+    let mut p = speaking_to("grok", "/tmp/walk".into(), true);
+    let mut out: VecDeque<Value> = p.open().into();
+    let mut events = Vec::new();
+    for line in recording("grok", "lists") {
+        if line["way"] == "in" {
+            let heard = p.hear(&line["v"]);
+            out.extend(heard.send);
+            events.extend(heard.events);
+        } else {
+            let ours = out.pop_front().expect("something to send");
+            let said = |v: &Value| {
+                let params = &v["params"];
+                (v["method"].clone(), params["configId"].clone(), params["value"].clone())
+            };
+            assert_eq!(said(&ours), said(&line["v"]));
+        }
+    }
+    let Some(Event::Models(on)) = events.last() else { panic!("{events:?}") };
+    assert_eq!((&on.model[..], &on.effort, &on.efforts[..]), ("gemma4:e4b-mxfp8", &None, &[][..]));
+    assert_eq!(events.iter().filter(|e| matches!(e, Event::Models(_))).count(), 1);
+    let able = p.able().unwrap();
+    let efforts = |id: &str| ids(&able.iter().find(|m| m.id == id).expect(id).efforts).join(" ");
+    let all = ["gemma4:e4b-mxfp8", "scripted-b", "scripted-c"].map(efforts);
+    assert_eq!(all, ["", "low high", "medium max"]);
 }
 
 #[test]

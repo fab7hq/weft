@@ -44,7 +44,7 @@ impl Session {
             return;
         };
         let count = of.count;
-        let (root, transcripts) = (self.projects[at].root.clone(), self.transcripts(at));
+        let (root, transcripts) = (self.projects[at].root.clone(), self.reads(at).files());
         let (watch, tx) = (self.own.watch.clone(), self.tx.clone());
         std::thread::spawn(move || {
             let read = watch.ask(move |units| {

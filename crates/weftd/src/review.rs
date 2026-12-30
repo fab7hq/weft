@@ -13,16 +13,34 @@ use weft_core::turns::stamp;
 
 use crate::units::{Units, prompt_digest};
 
-/// Where each harness keeps its sessions' transcripts.
-pub struct Transcripts(pub HashMap<String, (Conversation, PathBuf)>);
+/// Where each harness keeps its sessions' transcripts, and the sessions whose
+/// harness told their past itself.
+#[derive(Default)]
+pub struct Transcripts {
+    pub kept: HashMap<String, (Conversation, PathBuf)>,
+    pub told: HashMap<(String, String), Vec<Item>>,
+}
 
 impl Transcripts {
     /// All that was said and run in a session, oldest first.
-    fn items(&self, (harness, session): &(String, String)) -> Option<Vec<Item>> {
-        let (map, home) = self.0.get(harness)?;
+    fn items(&self, of: &(String, String)) -> Option<Vec<Item>> {
+        if let Some(told) = self.told.get(of) {
+            return Some(told.clone());
+        }
+        let (harness, session) = of;
+        let (map, home) = self.kept.get(harness)?;
         let file = crate::conversation::file(map, home, session)?;
         Some(map.read(&std::fs::read(file).ok()?, 0).ok()?.items)
     }
+}
+
+/// The sessions that [`of`] reads for this unit, each with a folder of its.
+pub fn sessions(units: &Units, id: &str) -> Vec<((String, String), PathBuf)> {
+    let Some(unit) = units.get(id) else { return Vec::new() };
+    let leads = unit.led.iter().filter_map(|(lead, _)| units.get(lead));
+    let all = std::iter::once(unit).chain(leads);
+    let each = all.flat_map(|u| u.sessions.iter().map(|s| (s.clone(), u.project.clone())));
+    each.collect::<std::collections::BTreeMap<_, _>>().into_iter().collect()
 }
 
 /// A session up to the end of its last finished turn, or an item as it was
@@ -288,7 +306,7 @@ mod tests {
             std::fs::write(self.dir.path().join("s.jsonl"), text).unwrap();
             let map = Conversation::of(&map).unwrap();
             let all = [("h".to_string(), (map, self.dir.path().to_path_buf()))];
-            of(&self.units, "a", &Transcripts(all.into())).unwrap()
+            of(&self.units, "a", &Transcripts { kept: all.into(), ..Default::default() }).unwrap()
         }
     }
 
@@ -407,7 +425,7 @@ mod tests {
     #[test]
     fn an_item_is_nothing_to_review_until_it_is_ready() {
         let b = Bench::new(&[Unit { ready: None, ..item(&[]) }]);
-        assert_eq!(of(&b.units, "a", &Transcripts(HashMap::new())), None);
+        assert_eq!(of(&b.units, "a", &Transcripts::default()), None);
     }
 
     #[test]

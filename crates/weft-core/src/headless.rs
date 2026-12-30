@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::conversation::Conversation;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Headless {
     pub speaks: Speaks,
@@ -70,6 +72,27 @@ pub struct Headless {
     /// What the person types for its own review, for a harness that has one.
     #[serde(default)]
     pub review: Option<String>,
+    /// How it tells a session's past, for a harness whose own record does not
+    /// say all of it.
+    #[serde(default)]
+    pub replay: Option<Replay>,
+}
+
+/// A recorded session it says again on its protocol, message by message, as
+/// it was said first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replay {
+    /// What is true in a message of the past: a JSON pointer.
+    pub marked: String,
+    /// How such a message reads.
+    pub read: Conversation,
+}
+
+impl Replay {
+    /// Whether this message is of the past.
+    pub fn marks(&self, message: &Value) -> bool {
+        message.pointer(&self.marked) == Some(&Value::Bool(true))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,18 +153,19 @@ pub enum Lists {
     /// line: its id and its name in columns, as `two-high` and `Two (High)`.
     /// Its `efforts` are from the lowest; another word there is the model's.
     Printed { command: Vec<String>, efforts: Vec<String> },
-    /// In its first answer: a JSON pointer to them, and in each model, to its
-    /// efforts and the one it is on.
-    Answered { at: String, efforts: String, effort: String },
+    /// Told by a session alone: one with nothing said in it, and `forget` is
+    /// the words before its id that delete it.
+    InSession { forget: Vec<String> },
 }
 
-/// A message that lists the prompts a harness holds, by their text.
+/// A message that lists the prompts a harness holds, by the ids they were sent
+/// with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Queue {
     pub method: String,
-    /// The list of those that wait, each with its `text`.
+    /// The list of those that wait, each with its `id`.
     pub waiting: String,
-    /// The text of the one that runs.
+    /// The id of the one that runs.
     pub running: String,
 }
 
@@ -246,7 +270,7 @@ mod tests {
             ("antigravity", "login"),
         ] {
             assert_eq!(login(name), words, "{name}");
-            let own = (name != "antigravity").then(|| "/review".to_string());
+            let own = ["claude-code", "codex"].contains(&name).then(|| "/review".to_string());
             assert_eq!(review(name), own, "{name}");
         }
     }

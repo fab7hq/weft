@@ -11,7 +11,9 @@ is the release its harness file's `[conversation]` `verified` names, and
 | --- | --- | --- | --- |
 | `claude-code.jsonl` | Claude Code 2.1.296 | `user` with `origin.kind = human` (the person); `assistant` text blocks (replies); `assistant` `tool_use` blocks (steps); `user` `tool_result` blocks (outcomes) | thinking, attachments, `system`, `mode`, `permission-mode`, `file-history-snapshot`, `last-prompt`, `ai-title`, the interruption's `user` text |
 | `codex.jsonl` | codex-cli 0.162.1 | `event_msg` `item_completed` with `UserMessage`, `AgentMessage`, `CommandExecution` (its status says failed) | `session_meta`, `response_item` (the model's input), `Reasoning`, `turn_context`, `world_state`, `token_count`, `task_started`, `task_complete` |
-| `grok.jsonl` | Grok Build 1.0.52 | `session/update` `user_message_chunk`, `agent_message_chunk`, `tool_call` (steps), `tool_call_update` with status completed or failed (outcomes) | `agent_thought_chunk`, `hook_execution`, `turn_completed`, `current_mode_update`, `background_tasks`, a `tool_call_update` with no status |
+| `grok.jsonl` | Grok Build 2.0.31 | `user` text inside `<user_query>` lines (the person, and what starts an approved plan); `assistant` text blocks (replies); `assistant` `tool_use` blocks (steps, with no outcome) | what is beside `<user_query>`, such as an attached skill |
+
+`stand-in.jsonl` is no harness's: the record of the tests' stand-in apps, as `harness::fixture::RECORD` reads it.
 
 Antigravity has none: its transcript gives a command's result only as free
 text, joined to its call by nothing.

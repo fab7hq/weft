@@ -25,12 +25,30 @@ no_ends_turn = true   # and drops a prompt that comes just then
 plan_mode = "plan"   # a typed /plan reaches its model as words here
 plan_ready = "_x.ai/exit_plan_mode"   # its request for the person's yes to a plan
 signed_in = "/_meta/defaultAuthMethodId"   # in its first answer: null when nobody is
-lists = { at = "/_meta/modelState", efforts = "/_meta/reasoningEfforts", effort = "/_meta/reasoningEffort" }   # its models, there as well
-review = "/review"   # what a person types for its own review
+lists = { forget = ["sessions", "delete"] }   # its models and their efforts are told by a session alone: one with nothing said in it, deleted after
 child = "/toolCall/_meta/x.ai~1requestingSessionId"
-queue = { method = "_x.ai/queue/changed", waiting = "entries", running = "runningText" }
+queue = { method = "_x.ai/queue/changed", waiting = "entries", running = "runningPromptId" }   # by the id each prompt was sent with
 subagents = { method = "_x.ai/session_notification", began = "subagent_spawned", ended = "subagent_finished", id = "subagent_id" }
 own_turn = { method = "_x.ai/session_notification", ended = "turn_completed", how = "stop_reason" }
+
+# Its own file of a session has neither times nor how a command ended. A session
+# loaded says all of it again, each message marked, and no model is called (grok
+# 2.0.31, recorded in HostLab). What woke it is there as a message too, which its
+# own terminal hides.
+[headless.replay]
+marked = "/params/_meta/isReplay"
+
+[headless.replay.read]
+verified = "grok 2.0.31"
+path = "transcript_path"
+time = "params._meta.agentTimestampMs"
+skip = ["/params/update/_meta/hideFromScrollback"]
+commands = ["run_terminal_command"]
+argument = { run_terminal_command = "command" }
+person = { when = { "params.update.sessionUpdate" = "user_message_chunk" }, text = "params.update.content.text" }
+agent = { when = { "params.update.sessionUpdate" = "agent_message_chunk" }, text = "params.update.content.text" }
+steps = { when = { "params.update.sessionUpdate" = "tool_call" }, tool = "/params/update/_meta/x.ai~1tool/name", input = "params.update.rawInput", call = "params.update.toolCallId" }
+outcomes = { when = { "params.update.sessionUpdate" = ["tool_call", "tool_call_update"], "params.update.status" = ["completed", "failed"] }, call = "params.update.toolCallId", failed = { "params.update.status" = "failed" }, exit = { text = "params.update.rawOutput.exit_code", code = [""] } }
 
 [trust]   # where it records the folders the person trusts, and what one yes covers
 file = "trusted_folders.toml"
@@ -62,26 +80,19 @@ status = "status"
 # Payload paths are dotted; `forward` passes a prompt or a tool to
 # `ringframe observe`.
 # Every payload carries Claude Code's snake_case fields beside its own camelCase
-# ones, and `prompt` is the text as typed: a long paste whole, and `/plan <text>`
-# as `<text>` (grok 1.0.52).
+# ones, and `prompt` is the text as typed: a long paste whole, `/goal <text>` too,
+# and `/plan <text>` as `<text>` (grok 2.0.31).
 # A question is `ask_user_question`; a permission or a plan's approval says so
 # only as a `permission_prompt` notification. Closing a session sends
 # `SessionEnd`, then a `Stop` whose reason is `shutdown`: only an `end_turn` Stop
-# ends a turn. An interrupt is `StopCancelled`.
-# A `/goal` fires no prompt hook in its own session: Grok records it in its
-# transcript as `goal_updated`, its `objective` the prompt without `/goal `, and
-# starts the goal's planning sub-agent, which the session's `SubagentStart`
-# reports (grok 1.0.67, recorded in HostLab). A sub-agent's own hooks carry
+# ends a turn. An interrupt is `StopCancelled`. A sub-agent's own hooks carry
 # `subagentType` and its own session: they are not the pane's.
 [signal]
 session = "session_id"
 # A hook that ends a turn has the agent's last reply.
 said = "last_assistant_message"
 workspace = "cwd"
-prompt = [
-  "prompt",
-  { file = "transcript_path", newest = true, last = { method = "_x.ai/session/update", "params.update.sessionUpdate" = "goal_updated" }, field = "params.update.objective" },
-]
+prompt = "prompt"
 child = "subagentType"
 tool = "tool_name"
 command = "tool_input.command"
@@ -111,31 +122,21 @@ on = [
   { hook = "PostToolUse", tool = "kill_command_or_subagent", forward = "native_stop" },
 ]
 
-# Its own transcript, `updates.jsonl` in the session's folder: ACP session
-# updates, the person's message and the agent's reply each one chunk, a step a
-# `tool_call` and its outcome a later `tool_call_update` (grok 1.0.52, recorded
-# in HostLab). Thoughts, hook runs and turn ends are not drawn.
+# Its own file of a session: who said it and blocks of text and tools, the
+# person's words in `<user_query>`. It has no time, and nothing says how a tool
+# ended (grok 2.0.31, recorded in HostLab). Its tools have other names here than
+# in its hooks and its protocol.
 [conversation]
-verified = "grok 1.0.77"
+verified = "grok 2.0.31"
 path = "transcript_path"
-find = "sessions/*/{session}/updates.jsonl"
+find = "agent-host/projects/*/agent-transcripts/{session}/{session}.jsonl"
 time = "timestamp"
-commands = ["run_terminal_command"]
-person = { when = { "params.update.sessionUpdate" = "user_message_chunk" }, text = "params.update.content.text" }
-agent = { when = { "params.update.sessionUpdate" = "agent_message_chunk" }, text = "params.update.content.text" }
-steps = { when = { "params.update.sessionUpdate" = "tool_call" }, tool = "params.update.title", input = "params.update.rawInput", call = "params.update.toolCallId" }
-outcomes = { when = { "params.update.sessionUpdate" = "tool_call_update", "params.update.status" = ["completed", "failed"] }, call = "params.update.toolCallId", failed = { "params.update.status" = "failed" } }
-
-[conversation.argument]
-run_terminal_command = "command"
-ask_user_question = "questions.0.question"
-write = "file_path"
-
-[conversation.names]
-run_terminal_command = "Run"
-ask_user_question = "Ask"
-write = "Write"
-exit_plan_mode = "Plan"
+commands = ["Shell"]
+person = { when = { role = "user" }, text = "message.content", between = ["<user_query>\n", "\n</user_query>"] }
+agent = { when = { role = "assistant" }, text = "message.content" }
+steps = { when = { role = "assistant" }, in = "message.content", kind = "tool_use", tool = "name", input = "input" }
+argument = { Shell = "command", Read = "path", Write = "path", StrReplace = "path", Delete = "path", EditNotebook = "target_notebook", Glob = "glob_pattern", Grep = "pattern", WebSearch = "search_term", Task = "description", AskQuestion = "questions.0.prompt", CreatePlan = "name", CallMcpTool = "toolName" }
+names = { Shell = "Run", StrReplace = "Update", EditNotebook = "Update", AskQuestion = "Ask", CreatePlan = "Plan" }
 
 # What Settings offers an Eval judge that runs here, and how one starts. A
 # judge is a session Weft starts with `-m` and `--effort` (Grok Build CLI

@@ -3781,7 +3781,7 @@ impl Session {
                 None => {
                     self.projects[at].teams.shown.files.insert(id.clone(), None);
                     let (watch, tx) = (self.own.watch.clone(), self.tx.clone());
-                    let (unit, transcripts) = (id.clone(), self.transcripts(at));
+                    let (unit, transcripts) = (id.clone(), self.reads(at).files());
                     let item = id.clone();
                     std::thread::spawn(move || {
                         let files = watch.ask(move |units| {
@@ -6060,7 +6060,8 @@ while read -r line; do
       [ -n "$t" ] && echo "{\"jsonrpc\":\"2.0\",\"id\":$t,\"result\":{\"stopReason\":\"end_turn\"}}"
       text=$(printf '%s\n' "$line" | sed -e 's/.*"text":"\(.*\)","type":"text".\].*/\1/' -e t \
         -e 's/.*"type":"text","text":"\(.*\)".\].*/\1/')
-      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"_x.ai/queue/changed\",\"params\":{\"sessionId\":\"$(cat "sid-$me")\",\"entries\":[],\"runningText\":\"$text\"}}"
+      named=$(printf '%s\n' "$line" | sed 's/.*"promptId":"\([^"]*\)".*/\1/')
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"_x.ai/queue/changed\",\"params\":{\"sessionId\":\"$(cat "sid-$me")\",\"entries\":[],\"runningPromptId\":\"$named\"}}"
       printf '%b\n' "$(printf '%s' "$text" | sed 's/\\"/"/g')" > "typing-$me"
       echo "$id" > "turn-$me"
       cat "typing-$me" >> "typed-$me" ;;

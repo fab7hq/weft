@@ -1,5 +1,6 @@
-//! What a harness offers to run on, asked of the harness itself with no
-//! session opened: nothing of it is kept there, and no model is called.
+//! What a harness offers to run on, asked of the harness itself: no model is
+//! called. One that tells them only in a session is given an empty one, which is
+//! deleted after.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -32,16 +33,27 @@ pub fn offers(h: &Harness, folder: &Path, mark: &str, kept: &Path) -> Option<Off
     };
     let (session, events) = Session::start(h, start, mark, kept).ok()?;
     let _waited = crate::process::waits_for(session.leader());
-    let on = first(&events)?;
-    Some(Offers { model: on.model, effort: on.effort, models: session.able()? })
+    let (opened, on) = first(&events);
+    let models = session.able();
+    drop(session);
+    if let (Some(id), Some(Lists::InSession { forget })) = (opened, &h.headless.lists) {
+        prints(h, &h.argv(&[&forget[..], &[id]].concat()), folder);
+    }
+    let on = on?;
+    Some(Offers { model: on.model, effort: on.effort, models: models? })
 }
 
-fn first(events: &Receiver<Event>) -> Option<Models> {
+/// The session it opened to tell, where it did, and what a new one runs on.
+fn first(events: &Receiver<Event>) -> (Option<String>, Option<Models>) {
+    let mut opened = None;
     let until = Instant::now() + WITHIN;
     loop {
-        match events.recv_timeout(until.saturating_duration_since(Instant::now())).ok()? {
-            Event::Models(models) => return Some(models),
-            Event::Refused(_) | Event::SignedOut | Event::Gone(_) => return None,
+        match events.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(Event::Models(models)) => return (opened, Some(models)),
+            Ok(Event::Session(id)) => opened = Some(id),
+            Err(_) | Ok(Event::Refused(_) | Event::SignedOut | Event::Gone(_)) => {
+                return (opened, None);
+            }
             _ => {}
         }
     }
@@ -101,8 +113,6 @@ mod tests {
 
     use super::*;
 
-    const LISTED: &str = r#"{"id":1,"result":{"_meta":{"defaultAuthMethodId":AUTH,"modelState":{"currentModelId":"big","availableModels":[{"modelId":"big","name":"Big 2","_meta":{"reasoningEffort":"low","reasoningEfforts":[{"value":"low","label":"Low"},{"value":"max","label":"Max"}]}},{"modelId":"small","name":"Small 1"}]}}}}"#;
-
     fn named(id: &str, name: &str) -> Named {
         Named { id: id.into(), name: name.into() }
     }
@@ -115,7 +125,10 @@ mod tests {
         table["program"] = json!("/bin/sh");
         match table["headless"]["lists"].get_mut("command") {
             Some(words) => *words = json!([dir.path().join("agent.sh"), words[0]]),
-            None => table["headless"]["command"] = json!([dir.path().join("agent.sh")]),
+            None => {
+                table["args"] = json!([dir.path().join("agent.sh")]);
+                table["headless"]["command"] = json!([]);
+            }
         }
         let h = Harness::of("stand-in", &table).unwrap();
         let got = offers(&h, dir.path(), "offers", &dir.path().join("agents"));
@@ -123,20 +136,22 @@ mod tests {
     }
 
     #[test]
-    fn a_first_answer_that_lists_the_models_is_all_that_is_asked_for() {
-        let answers = |auth: &str| {
-            let listed = LISTED.replace("AUTH", auth);
-            format!("while read -r line; do echo \"$line\" >> asked; echo '{listed}'; done")
+    fn a_session_opened_to_list_the_models_is_deleted_after() {
+        let first = r#"{"id":1,"result":{"_meta":{"defaultAuthMethodId":"key","modelState":{"currentModelId":"default","availableModels":[{"modelId":"default","name":"Auto"}]}}}}"#;
+        let opened = r#"{"id":2,"result":{"sessionId":"5e551011","configOptions":[{"id":"model","category":"model","currentValue":"big","options":[{"value":"big","name":"Big 2"}]}]}}"#;
+        let script = |first: &str| {
+            format!(
+                "[ $# = 0 ] || {{ echo \"$*\" >> asked; exit; }}\nread -r _; echo '{first}'; read -r line || exit; echo \"$line\" >> asked; echo '{opened}'; read -r _"
+            )
         };
-        let (got, asked) = said("grok", &answers("\"key\""));
-        let efforts = vec![named("low", "Low"), named("max", "Max")];
-        let big = Model { id: "big".into(), name: "Big 2".into(), efforts };
-        let small = Model { id: "small".into(), name: "Small 1".into(), efforts: Vec::new() };
-        let on =
-            Offers { model: "big".into(), effort: Some("low".into()), models: vec![big, small] };
-        assert_eq!(got, Some(on));
-        assert_eq!(asked.lines().count(), 1, "no session: {asked}");
-        assert_eq!(said("grok", &answers("null")).0, None, "signed out");
+        let (got, asked) = said("grok", &script(first));
+        let big = Model { id: "big".into(), name: "Big 2".into(), efforts: Vec::new() };
+        assert_eq!(got, Some(Offers { model: "big".into(), effort: None, models: vec![big] }));
+        let asked: Vec<&str> = asked.lines().collect();
+        assert!(asked[0].contains("session/new"), "{asked:?}");
+        assert_eq!(asked[1..], ["sessions delete 5e551011"]);
+        let (got, asked) = said("grok", &script(&first.replace("\"key\"", "null")));
+        assert_eq!((got, &asked[..]), (None, ""), "signed out: no session");
     }
 
     #[test]

@@ -553,6 +553,30 @@ fn a_message_its_record_had_before_it_was_taken_shows_once() {
     assert_eq!(mine(&app), 1, "and its record has it");
 }
 
+/// An app whose record has no times: what was said there before is not taken
+/// for a message it has not written yet, and the message is, once it is there.
+#[test]
+fn a_message_stays_until_a_record_without_times_has_its_words() {
+    let at = 1_700_000_000_000_i64;
+    let sending = json!([{"id": "a", "text": "/plan fix it", "at": at, "state": "handed"}]);
+    let (_tmp, mut app, mut wire) = talking(with(json!({"turn": true, "sending": sending})));
+    told(&mut app, &mut wire, with(json!({"turn": true})));
+    let page = |app: &mut WeftDesktopApp, said: &[&str]| {
+        let item = |(n, t): (usize, &&str)| json!({"id": format!("{n}.0"), "kind": "person", "at": null, "text": t});
+        let items: Vec<_> = said.iter().enumerate().map(item).collect();
+        let page = json!({"conversation": {"before": null, "after": "99", "items": items}});
+        let then = crate::daemon::Then::Conversation { pane: 7 };
+        app.take_answer(
+            &weft(),
+            crate::daemon::Answered { then, act: None, answer: Ok(page), code: String::new() },
+        );
+        app.render().all_text().matches("fix it").count()
+    };
+    assert_eq!(page(&mut app, &["hello", "and then"]), 1, "still to be written");
+    assert_eq!(page(&mut app, &["hello", "and then", "fix it"]), 1, "its record has it");
+    assert!(app.store.clients[0].view(7).unwrap().landed.is_empty());
+}
+
 /// Some apps say that they took a message only as its turn ends, with it in
 /// their record all along.
 #[test]

@@ -1,14 +1,16 @@
 //! The Agent Client Protocol: JSON-RPC, where a turn is one long request and
 //! its answer is the turn's end.
 
+use std::sync::mpsc::Sender;
+
 use serde_json::{Map, Value, json};
 
-use weft_core::headless::{Headless, Lists};
+use weft_core::headless::Headless;
 use weft_core::models::Model;
 
 use super::{
-    Answer, Ask, Choice, End, Event, Heard, Models, Pick, Protocol, Question, Start, What, client,
-    command_done, list, named, not_shown, picked, questions, text, to_plan,
+    Answer, Ask, Choice, End, Event, Heard, Models, Named, Pick, Protocol, Question, Start, What,
+    client, command_done, list, named, not_shown, picked, questions, text, to_plan,
 };
 
 pub struct Acp {
@@ -18,21 +20,38 @@ pub struct Acp {
     session: Option<String>,
     /// What can be set in the session, as the harness said it last.
     options: Value,
-    /// Each model with its efforts, where its first answer lists them.
+    /// Each model with its efforts, once they were asked for.
     models: Vec<Model>,
     calls: u64,
-    /// The prompts the harness has not ended yet: the request, Weft's id of
-    /// the prompt and its text.
+    /// The prompts the harness has not ended yet: the request and Weft's id of
+    /// the prompt.
     prompts: Vec<Prompt>,
     /// The change of mode that a typed command asked for and is not answered
     /// yet, and Weft's id of the prompt.
     command: Option<(u64, String)>,
+    /// The past it is asked for, as far as it has said it.
+    past: Option<Past>,
+    /// The models still to be asked for their efforts, and what the session
+    /// began on.
+    asking: Option<Asking>,
+}
+
+struct Past {
+    call: u64,
+    said: Vec<Value>,
+    to: Sender<Vec<Value>>,
+}
+
+struct Asking {
+    call: u64,
+    on: Models,
+    /// By their place among the models, the last of them asked for now.
+    left: Vec<usize>,
 }
 
 struct Prompt {
     call: u64,
     id: String,
-    text: String,
     arrived: bool,
 }
 
@@ -51,6 +70,8 @@ impl Acp {
             calls: 0,
             prompts: Vec::new(),
             command: None,
+            past: None,
+            asking: None,
         }
     }
 
@@ -87,6 +108,16 @@ impl Acp {
             let events = command_done(prompt, refused, self.prompts.is_empty());
             return Heard { events, send: Vec::new() };
         }
+        if let Some(past) = self.past.take_if(|p| p.call == call) {
+            // Without an answer that it did, nobody is told a part of it.
+            if message.get("result").is_some() {
+                let _ = past.to.send(past.said);
+            }
+            return Heard::default();
+        }
+        if self.asking.as_ref().is_some_and(|a| a.call == call) {
+            return self.efforts_said(&message["result"]["configOptions"]);
+        }
         if let Some(error) = message.get("error") {
             let mut events = signed_out(message);
             events.push(Event::Refused(refusal(error)));
@@ -95,13 +126,9 @@ impl Acp {
         let result = &message["result"];
         match call {
             INITIALIZE => {
-                let on = self.listed(result);
-                if self.start.only_lists {
-                    return if self.how.signed_in.as_ref().is_some_and(|at| nobody(result, at)) {
-                        Event::SignedOut.into()
-                    } else {
-                        on.unwrap_or(Event::Refused("it lists no models".into())).into()
-                    };
+                let signed_in = self.how.signed_in.as_ref();
+                if self.start.only_lists && signed_in.is_some_and(|at| nobody(result, at)) {
+                    return Event::SignedOut.into();
                 }
                 let send = vec![self.begin(&result["agentCapabilities"])];
                 Heard { events: Vec::new(), send }
@@ -109,6 +136,11 @@ impl Acp {
             SESSION => {
                 let id = self.start.resume.clone().unwrap_or_else(|| text(&result["sessionId"]));
                 self.session = Some(id.clone());
+                if self.start.only_lists {
+                    let mut heard = self.ask_efforts(&result["configOptions"]);
+                    heard.events.insert(0, Event::Session(id));
+                    return heard;
+                }
                 let mut events = vec![Event::Session(id), Event::Ready];
                 events.extend(self.can_set(&result["configOptions"]));
                 Heard { events, send: self.begin_on_own(&result["models"]) }
@@ -117,32 +149,53 @@ impl Acp {
         }
     }
 
-    /// Its models, as its first answer lists them, and the one it starts on.
-    fn listed(&mut self, answer: &Value) -> Option<Event> {
-        let Some(Lists::Answered { at, efforts, effort }) = &self.how.lists else { return None };
-        let said = answer.pointer(at)?;
-        let models = list(&said["availableModels"]);
-        let one = |m: &Value| Model {
-            id: text(&m["modelId"]),
-            name: text(&m["name"]),
-            efforts: named(m.pointer(efforts).unwrap_or(&Value::Null), "value", "label"),
+    /// A session tells the efforts of the model it is on alone: put it on each
+    /// of the others in turn. Nothing is said in it.
+    fn ask_efforts(&mut self, options: &Value) -> Heard {
+        self.options = options.clone();
+        let on = self.in_effect();
+        if on.models.is_empty() {
+            return Event::Refused("it lists no models".into()).into();
+        }
+        let model = |m: &Named| Model {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            efforts: if m.id == on.model { on.efforts.clone() } else { Vec::new() },
         };
-        self.models = models.iter().map(one).collect();
-        let on = models.iter().find(|m| m["modelId"] == said["currentModelId"]);
-        Some(Event::Models(Models {
-            model: text(&said["currentModelId"]),
-            models: named(&said["availableModels"], "modelId", "name"),
-            effort: on.and_then(|m| m.pointer(effort)?.as_str()).map(str::to_string),
-            efforts: on.map(|m| one(m).efforts).unwrap_or_default(),
-        }))
+        self.models = on.models.iter().map(model).collect();
+        let others = (0..on.models.len()).rev().filter(|n| on.models[*n].id != on.model);
+        let left = others.collect();
+        self.asking = Some(Asking { call: 0, on, left });
+        self.ask_next()
+    }
+
+    /// The efforts of the one asked for last; none where it was refused.
+    fn efforts_said(&mut self, options: &Value) -> Heard {
+        let asked = self.asking.as_mut().and_then(|a| a.left.pop());
+        if let Some(model) = asked.filter(|_| options.is_array()) {
+            self.options = options.clone();
+            self.models[model].efforts = self.in_effect().efforts;
+        }
+        self.ask_next()
+    }
+
+    fn ask_next(&mut self) -> Heard {
+        let Some(mut asking) = self.asking.take() else { return Heard::default() };
+        let Some(next) = asking.left.last() else { return Event::Models(asking.on).into() };
+        let send = self.pick(&Pick::Model(self.models[*next].id.clone()));
+        asking.call = self.calls;
+        self.asking = Some(asking);
+        Heard { events: Vec::new(), send }
     }
 
     fn say(&mut self, id: &str, text: &str) -> Value {
         let prompt = json!([{"type": "text", "text": text}]);
-        let params = json!({"sessionId": self.session, "prompt": prompt});
+        let mut params = json!({"sessionId": self.session, "prompt": prompt});
+        if self.how.queue.is_some() {
+            params["_meta"] = json!({"promptId": id});
+        }
         let request = self.call("session/prompt", params);
-        let (id, text) = (id.to_string(), text.to_string());
-        self.prompts.push(Prompt { call: self.calls, id, text, arrived: false });
+        self.prompts.push(Prompt { call: self.calls, id: id.into(), arrived: false });
         request
     }
 
@@ -164,14 +217,18 @@ impl Acp {
             return None;
         }
         self.options = options.clone();
+        Some(Event::Models(self.in_effect()))
+    }
+
+    fn in_effect(&self) -> Models {
         let model = self.option("model");
         let effort = self.option("thought_level");
-        Some(Event::Models(Models {
+        Models {
             model: text(&model["currentValue"]),
             models: named(&model["options"], "value", "name"),
             effort: effort["currentValue"].as_str().map(str::to_string),
             efforts: named(&effort["options"], "value", "name"),
-        }))
+        }
     }
 
     fn option(&self, category: &str) -> &Value {
@@ -220,26 +277,21 @@ impl Acp {
         Event::Asks(Ask { id: message["id"].clone(), child, what, raw: params.clone() }).into()
     }
 
-    /// The harness names the prompts it holds by their text alone, the ends
-    /// trimmed: each is the first of those sent that it can be.
+    /// The harness names the prompts it holds by the ids they were sent with.
     fn arrived(&mut self, message: &Value) -> Heard {
         let Some(queue) = self.how.queue.as_ref().filter(|q| message["method"] == *q.method) else {
             return Heard::default();
         };
         let params = &message["params"];
-        let waiting = list(&params[&queue.waiting]).iter().map(|e| &e["text"]);
-        let mut events = Vec::new();
-        let texts = waiting.chain([&params[&queue.running]]).filter_map(Value::as_str);
-        let mut left: Vec<&str> = texts.map(str::trim).collect();
-        for prompt in &mut self.prompts {
-            let Some(at) = left.iter().position(|t| *t == prompt.text.trim()) else { continue };
-            left.remove(at);
-            if !prompt.arrived {
-                prompt.arrived = true;
-                events.push(Event::Arrived(prompt.id.clone()));
-            }
-        }
-        Heard { events, send: Vec::new() }
+        let waiting = list(&params[&queue.waiting]).iter().map(|e| &e["id"]);
+        let held: Vec<&Value> = waiting.chain([&params[&queue.running]]).collect();
+        let new =
+            self.prompts.iter_mut().filter(|p| !p.arrived && held.iter().any(|h| **h == p.id));
+        let events = new.map(|p| {
+            p.arrived = true;
+            Event::Arrived(p.id.clone())
+        });
+        Heard { events: events.collect(), send: Vec::new() }
     }
 
     /// A subagent began its work or ended it, as the harness says beside the
@@ -369,13 +421,20 @@ impl Protocol for Acp {
     }
 
     fn hear(&mut self, message: &Value) -> Heard {
+        if self.how.replay.as_ref().is_some_and(|r| r.marks(message)) {
+            let own = message["params"]["sessionId"].as_str() == self.session.as_deref();
+            if let Some(past) = self.past.as_mut().filter(|_| own) {
+                past.said.push(message.clone());
+            }
+            return Heard::default();
+        }
         match (message["method"].as_str(), message.get("id")) {
             (Some(_), Some(_)) => self.asks(message),
             (Some("session/update"), None) => {
                 let params = &message["params"];
                 let child = self.child(params);
                 match params["update"]["sessionUpdate"].as_str() {
-                    Some("config_option_update") if child.is_none() => {
+                    Some("config_option_update") if child.is_none() && !self.start.only_lists => {
                         self.can_set(&params["update"]["configOptions"]).into()
                     }
                     _ => update(&params["update"], child).into(),
@@ -424,6 +483,16 @@ impl Protocol for Acp {
         let id = self.option(category)["id"].clone();
         let params = json!({"sessionId": self.session, "configId": id, "value": value});
         vec![self.call("session/set_config_option", params)]
+    }
+
+    fn past(&mut self, to: Sender<Vec<Value>>) -> Vec<Value> {
+        if self.how.replay.is_none() || self.session.is_none() {
+            return Vec::new();
+        }
+        let at = json!({"sessionId": self.session, "cwd": self.start.folder, "mcpServers": []});
+        let load = self.call("session/load", at);
+        self.past = Some(Past { call: self.calls, said: Vec::new(), to });
+        vec![load]
     }
 
     fn answer(&mut self, ask: &Ask, answer: &Answer) -> Value {

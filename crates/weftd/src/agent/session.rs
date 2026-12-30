@@ -13,6 +13,7 @@ use serde_json::Value;
 use weft_core::models::Model;
 
 use super::left::{MARK, Seen};
+use super::past::Past;
 use super::{Answer, Ask, Event, Pick, Protocol, Start, protocol};
 use crate::harness::{Harness, OnThisMachine};
 
@@ -24,7 +25,7 @@ const LOOK: Duration = Duration::from_secs(1);
 /// To the thread that writes to the harness, so that one that does not read
 /// keeps nobody waiting. None once the session is being ended: its input is
 /// closed then.
-type Out = Arc<Mutex<Option<Sender<Value>>>>;
+pub(super) type Out = Arc<Mutex<Option<Sender<Value>>>>;
 
 /// Where what it says goes. None once it is gone: a process it left behind
 /// still holds its output, and speaks for nobody.
@@ -157,6 +158,11 @@ impl Session {
         self.protocol.lock().expect("protocol").able()
     }
 
+    /// Its past, to be asked for beside whatever it does.
+    pub fn past(&self) -> Past {
+        Past::new(self.protocol.clone(), self.out.clone())
+    }
+
     fn send(&self, messages: impl IntoIterator<Item = Value>) {
         send(&self.out, messages);
     }
@@ -181,7 +187,7 @@ fn not_an_id() -> std::io::Error {
     std::io::Error::other("the session's id is not one")
 }
 
-fn send(out: &Out, messages: impl IntoIterator<Item = Value>) {
+pub(super) fn send(out: &Out, messages: impl IntoIterator<Item = Value>) {
     if let Some(out) = out.lock().expect("out").as_ref() {
         for message in messages {
             let _ = out.send(message);

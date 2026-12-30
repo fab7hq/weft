@@ -593,6 +593,9 @@ pub fn with_agent(dir: &Path) {
     table.insert("args".into(), vec![script].into());
     let headless = table["headless"].as_table_mut().unwrap();
     headless.insert("command".into(), vec!["headless".to_string()].into());
+    headless.remove("replay");
+    let record: toml::Table = weft_core::harness::fixture::RECORD.parse().unwrap();
+    table.insert("conversation".into(), record.into());
     std::fs::write(dir.join("harnesses/app.toml"), toml::to_string(&table).unwrap()).unwrap();
     std::fs::write(home.join("config.toml"), "[folder_trust]\nenabled = false\n").unwrap();
 }

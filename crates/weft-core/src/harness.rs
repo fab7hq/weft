@@ -374,6 +374,23 @@ pub mod fixture {
         serde_json::to_value(text(name).parse::<toml::Table>().expect("toml")).expect("json")
     }
 
+    /// The `[conversation]` of a stand-in for any harness: a line for each
+    /// thing said or done, with its time, as `conversation/stand-in.jsonl` has.
+    pub const RECORD: &str = r#"
+verified = "stand-in"
+path = "transcript_path"
+find = "sessions/*/{session}/record.jsonl"
+time = "at"
+person = { when = { by = "person" }, text = "text" }
+agent = { when = { by = "agent" }, text = "text" }
+steps = { when = { by = "step" }, tool = "tool", input = "input", call = "call" }
+outcomes = { when = { by = "outcome" }, call = "call", failed = { failed = true } }
+"#;
+
+    pub fn record() -> Value {
+        serde_json::to_value(RECORD.parse::<toml::Table>().expect("toml")).expect("json")
+    }
+
     /// Claude Code and Codex, as the daemon would read them.
     pub fn harnesses() -> Harnesses {
         let files = ["claude-code", "codex"].map(|n| (n.to_string(), text(n).to_string()));

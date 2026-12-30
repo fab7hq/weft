@@ -241,28 +241,29 @@ mod tests {
     use weft_core::conversation::Kind;
     use weft_core::harness::fixture::file as harness_file;
 
-    fn grok() -> Conversation {
-        Conversation::of(&harness_file("grok")["conversation"]).unwrap()
+    fn record() -> Conversation {
+        Conversation::of(&weft_core::harness::fixture::record()).unwrap()
     }
 
-    const FIXTURE: &str = include_str!("../../weft-core/tests/fixtures/conversation/grok.jsonl");
+    const FIXTURE: &str =
+        include_str!("../../weft-core/tests/fixtures/conversation/stand-in.jsonl");
 
-    /// A configuration home holding one session's transcript, as Grok keeps it.
+    /// A configuration home holding one session's transcript.
     fn home(session: &str, text: &str) -> (tempfile::TempDir, PathBuf) {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("sessions/%2Fw").join(session);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("updates.jsonl"), text).unwrap();
-        let path = dir.join("updates.jsonl");
+        std::fs::write(dir.join("record.jsonl"), text).unwrap();
+        let path = dir.join("record.jsonl");
         (home, path)
     }
 
     #[test]
     fn the_file_is_the_sessions_inside_the_configuration_home() {
         let (h, path) = home("s1", FIXTURE);
-        let found = file(&grok(), h.path(), "s1").expect("found by find");
+        let found = file(&record(), h.path(), "s1").expect("found by find");
         assert_eq!(found, path.canonicalize().unwrap());
-        assert_eq!(file(&grok(), h.path(), "s2"), None);
+        assert_eq!(file(&record(), h.path(), "s2"), None);
     }
 
     #[test]
@@ -277,12 +278,8 @@ mod tests {
     /// and none reads more than it needs.
     #[test]
     fn pages_from_the_end_cover_every_item_once() {
-        let line = |n: usize| {
-            json!({"timestamp": n, "params": {"update": {"sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": format!("reply {n}")}}}})
-        };
-        let noise = json!({"timestamp": 1, "params": {"update": {"sessionUpdate": "agent_thought_chunk",
-            "content": {"type": "text", "text": "x".repeat(70_000)}}}});
+        let line = |n: usize| json!({"at": n, "by": "agent", "text": format!("reply {n}")});
+        let noise = json!({"at": 1, "by": "noise", "text": "x".repeat(70_000)});
         let text: String =
             (0..130)
                 .map(|n| {
@@ -297,7 +294,7 @@ mod tests {
         let mut seen = Vec::new();
         let mut before = None;
         loop {
-            let Answer::Page { items, before: b, after } = page(&grok(), Some(&path), before)
+            let Answer::Page { items, before: b, after } = page(&record(), Some(&path), before)
             else {
                 panic!()
             };
@@ -315,32 +312,32 @@ mod tests {
     #[test]
     fn after_gives_only_new_lines_and_a_replaced_or_shrunk_file_resets() {
         let lines: Vec<&str> = FIXTURE.lines().collect();
-        let (_h, path) = home("s1", &format!("{}\n", lines[..10].join("\n")));
-        let Answer::Page { after: from, .. } = page(&grok(), Some(&path), None) else { panic!() };
-        assert_eq!(after(&grok(), Some(&path), from), Answer::Same, "the length has not changed");
+        let (_h, path) = home("s1", &format!("{}\n", lines[..5].join("\n")));
+        let Answer::Page { after: from, .. } = page(&record(), Some(&path), None) else { panic!() };
+        assert_eq!(after(&record(), Some(&path), from), Answer::Same, "the length has not changed");
         std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
-        let Answer::Grown { items, after: next } = after(&grok(), Some(&path), from) else {
+        let Answer::Grown { items, after: next } = after(&record(), Some(&path), from) else {
             panic!()
         };
         assert!(items.iter().any(|i| i.kind == Kind::Step));
-        let whole = page(&grok(), Some(&path), None);
+        let whole = page(&record(), Some(&path), None);
         let Answer::Page { items: all, .. } = &whole else { panic!() };
         assert_eq!(all[all.len() - items.len()..], items[..], "the same items and ids");
-        assert_eq!(after(&grok(), Some(&path), next), Answer::Same);
+        assert_eq!(after(&record(), Some(&path), next), Answer::Same);
         std::fs::write(&path, "{}\n").unwrap();
-        assert_eq!(after(&grok(), Some(&path), next), Answer::Reset, "shrunk");
+        assert_eq!(after(&record(), Some(&path), next), Answer::Reset, "shrunk");
         let other = path.with_file_name("other.jsonl");
         std::fs::write(&other, FIXTURE).unwrap();
         std::fs::rename(&other, &path).unwrap();
-        assert_eq!(after(&grok(), Some(&path), from), Answer::Reset, "replaced");
-        assert_eq!(page(&grok(), Some(&path), Some(from)), Answer::Reset);
+        assert_eq!(after(&record(), Some(&path), from), Answer::Reset, "replaced");
+        assert_eq!(page(&record(), Some(&path), Some(from)), Answer::Reset);
     }
 
     #[test]
     fn no_file_or_one_that_is_not_json_is_unreadable() {
-        assert_eq!(page(&grok(), None, None), Answer::Unreadable);
+        assert_eq!(page(&record(), None, None), Answer::Unreadable);
         let (_h, path) = home("s1", "not json\n");
-        assert_eq!(page(&grok(), Some(&path), None), Answer::Unreadable);
+        assert_eq!(page(&record(), Some(&path), None), Answer::Unreadable);
     }
 
     #[test]
