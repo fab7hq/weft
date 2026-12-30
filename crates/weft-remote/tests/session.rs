@@ -80,6 +80,71 @@ fn no_device_reaches_an_agents_terminal() {
     }
 }
 
+/// A file added to a message on a device: its place, its bytes over HTTP, and
+/// the message that names it. A message names no other file of the machine.
+#[test]
+fn a_file_of_a_devices_goes_with_its_message() {
+    let mut h = Harness::with("session-added", with_agent);
+    let _app = h.session("work");
+    let (mut d, _) = h.allowed("d_1");
+    let agent = d.agents(1)[0]["agent"].clone();
+    d.send(json!({"type": "session", "agent": agent, "verb": {"verb": "resume"}, "req": 1}));
+    d.answer(1);
+
+    let place = |size: u64, req: i64| json!({"type": "place", "agent": agent, "name": "../a log.txt", "size": size, "req": req});
+    d.send(place(50 * 1024 * 1024 + 1, 2));
+    assert_eq!(d.answer(2)["code"], "too_big");
+    d.send(place(5, 3));
+    let place = d.answer(3)["place"].clone();
+    let (url, file) = (place["url"].as_str().unwrap(), place["file"].as_str().unwrap());
+    assert!(url.starts_with("/u/") && file.ends_with("/a log.txt"), "{place}");
+
+    let say = |file: &str, req: i64| json!({"type": "text", "agent": agent, "text": "hello", "files": [file], "req": req});
+    d.send(say(file, 4));
+    assert_eq!(d.answer(4)["code"], "no_file", "it has not arrived");
+    assert_eq!(put(h.port, url, "wor"), 400, "cut off");
+    assert_eq!(put(h.port, url, "words"), 204);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "words");
+    d.send(say(file, 5));
+    assert_eq!(d.answer(5)["type"], "ok");
+
+    let other = h.dir.join("work/secret.txt");
+    std::fs::write(&other, "x").unwrap();
+    let around = format!("{file}/../../../../work/secret.txt");
+    let verb = json!({"verb": "prompt", "text": "hello", "files": [other]});
+    d.send(say(other.to_str().unwrap(), 6));
+    assert_eq!(d.answer(6)["code"], "no_file");
+    d.send(say(&around, 7));
+    assert_eq!(d.answer(7)["code"], "no_file");
+    d.send(json!({"type": "session", "agent": agent, "verb": verb, "req": 8}));
+    assert_eq!(d.answer(8)["code"], "no_file");
+}
+
+/// A device is told what a message may ask for, and one it holds for an agent
+/// that is ready goes at once.
+#[test]
+fn a_device_may_hold_a_message() {
+    let mut h = Harness::with("session-held", with_agent);
+    let _app = h.session("work");
+    let (mut d, _) = h.allowed("d_1");
+    let agent = d.agents(1)[0]["agent"].clone();
+    d.send(json!({"type": "session", "agent": agent, "verb": {"verb": "resume"}, "req": 1}));
+    d.answer(1);
+    d.send(json!({"type": "text", "agent": agent, "text": "hello", "hold": true, "req": 2}));
+    assert_eq!(d.answer(2)["type"], "ok");
+}
+
+/// The bytes sent to a place, which was told of five; what it answers.
+fn put(port: u16, path: &str, bytes: &str) -> u16 {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(s, "PUT {path} HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\n{bytes}").unwrap();
+    s.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).unwrap();
+    answer.split(' ').nth(1).unwrap().parse().unwrap()
+}
+
 /// `+` in the message field: the names of the project's files that match,
 /// the best first, and nothing of what is in them.
 #[test]

@@ -327,7 +327,8 @@ fn general(props: &SheetProps) -> Element {
             word("settings.notify_what"),
             notify != Some(false),
         ))
-        .child(keep_row(props))
+        .child(keep_row(props, "sessions", "settings.keep"))
+        .child(keep_row(props, "files", "settings.keep_files"))
 }
 
 /// Appearance: System, Light or Dark, stored on this device only.
@@ -409,7 +410,7 @@ fn name_row(props: &SheetProps) -> Element {
         .child(field)
 }
 
-/// Keep finished sessions' choices: a number of days and its word; 0 keeps
+/// The choices of how long something is kept: a number of days and its word; 0 keeps
 /// them all.
 const KEEP: [(u64, &str); 4] = [
     (3, "settings.keep.3"),
@@ -418,15 +419,28 @@ const KEEP: [(u64, &str); 4] = [
     (0, "settings.keep.forever"),
 ];
 
-/// Keep finished sessions: 3 days, a week, a month, Custom or Keep forever.
-/// Custom shows a field of days beside the choice, kept on Enter.
-fn keep_row(props: &SheetProps) -> Element {
-    let key = vec!["sessions".to_string(), "keep_days".to_string()];
+/// Where the daemon says how many days apply of a setting that is a number of
+/// them; none for any other.
+pub fn days_of(key: &[String]) -> Option<&'static str> {
+    match key {
+        [of, days] if days == "keep_days" => match of.as_str() {
+            "sessions" => Some("keep_days"),
+            "files" => Some("keep_files_days"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// How long something is kept: 3 days, a week, a month, Custom or Keep
+/// forever. Custom shows a field of days beside the choice, kept on Enter.
+fn keep_row(props: &SheetProps, of: &str, name: &'static str) -> Element {
+    let key = vec![of.to_string(), "keep_days".to_string()];
     let days = props
         .links()
-        .find_map(|c| c.config.as_ref()?["effective"]["keep_days"].as_u64())
+        .find_map(|c| c.config.as_ref()?["effective"][days_of(&key)?].as_u64())
         .unwrap_or(weft_core::config::KEEP_DAYS);
-    let preset = KEEP.iter().find(|(d, _)| *d == days).filter(|_| !props.keep_custom);
+    let preset = KEEP.iter().find(|(d, _)| *d == days).filter(|_| props.keep_custom != Some(&key));
     let said = preset.map_or(word("settings.keep.custom"), |(_, w)| word(w));
     let dotted = key.join(".");
     let pick = div()
@@ -439,9 +453,9 @@ fn keep_row(props: &SheetProps) -> Element {
         .font_size(13)
         .text(format!("{said} ▾"));
     let mut row = line_row(
-        "setting Keep finished sessions",
-        word("settings.keep"),
-        Some(word("settings.keep_what")),
+        format!("setting {}", word(name)),
+        word(name),
+        Some(word(&format!("{name}_what"))),
     )
     .child(pick);
     if preset.is_none() {
@@ -469,7 +483,7 @@ fn keep_row(props: &SheetProps) -> Element {
             let act = SheetAct::Choose { key: key.clone(), value: Some(json!(d)) };
             list = list.child(option(word(w), act));
         }
-        list = list.child(option(word("settings.keep.custom"), SheetAct::KeepCustom));
+        list = list.child(option(word("settings.keep.custom"), SheetAct::KeepCustom(key.clone())));
         let forever = SheetAct::Choose { key: key.clone(), value: Some(json!(0)) };
         list.child(option(word("settings.keep.forever"), forever))
     });

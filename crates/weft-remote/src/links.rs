@@ -1,7 +1,9 @@
 //! Private links to the files an agent pointed at. A device that opens one
 //! is given `/f/<token>/<name>`, which serves that one file on the tunnel's
 //! port while it is in use: by range, so a large file, a PDF or a video loads
-//! only what is read. The token is the only key; tokens live in memory.
+//! only what is read. A device that adds a file to a message is given
+//! `/u/<token>`, which takes that one file, once. The token is the only key;
+//! tokens live in memory.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -21,6 +23,8 @@ const HEAD_MAX: usize = 16 * 1024;
 
 struct Link {
     file: PathBuf,
+    /// It takes the file, of this size, instead of serving it.
+    takes: Option<u64>,
     device: String,
     used: Instant,
 }
@@ -33,26 +37,41 @@ pub struct Links(Arc<Mutex<HashMap<String, Link>>>);
 impl Links {
     /// A new link to `file` for `device`: its path, `/f/<token>/<name>`.
     pub fn make(&self, file: &Path, device: &str) -> String {
-        use base64ct::{Base64UrlUnpadded, Encoding};
-        let mut raw = [0u8; 32];
-        getrandom::fill(&mut raw).expect("the system's randomness");
-        let token = Base64UrlUnpadded::encode_string(&raw);
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        format!("/f/{}/{}", self.add(file, None, device), escape(&name))
+    }
+
+    /// A link that takes `file` from `device`, once and only when it is of
+    /// `size`: its path, `/u/<token>`.
+    pub fn take(&self, file: &Path, size: u64, device: &str) -> String {
+        format!("/u/{}", self.add(file, Some(size), device))
+    }
+
+    fn add(&self, file: &Path, takes: Option<u64>, device: &str) -> String {
+        let token = random();
         let mut links = self.0.lock().expect("links");
         links.retain(|_, l| l.used.elapsed() < LAPSE);
-        let link =
-            Link { file: file.to_path_buf(), device: device.to_string(), used: Instant::now() };
-        links.insert(token.clone(), link);
-        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        format!("/f/{token}/{}", escape(&name))
+        let (file, device) = (file.to_path_buf(), device.to_string());
+        links.insert(token.clone(), Link { file, takes, device, used: Instant::now() });
+        token
     }
 
     /// The file a token serves, while it has not lapsed; each use keeps it
     /// for another while, so a long video or document read goes on.
     fn file(&self, token: &str) -> Option<PathBuf> {
         let mut links = self.0.lock().expect("links");
-        let link = links.get_mut(token).filter(|l| l.used.elapsed() < LAPSE)?;
+        let live = |l: &&mut Link| l.takes.is_none() && l.used.elapsed() < LAPSE;
+        let link = links.get_mut(token).filter(live)?;
         link.used = Instant::now();
         Some(link.file.clone())
+    }
+
+    /// The file a token takes, and its size, while it has not lapsed.
+    fn place(&self, token: &str) -> Option<(PathBuf, u64)> {
+        let mut links = self.0.lock().expect("links");
+        let link = links.get_mut(token).filter(|l| l.used.elapsed() < LAPSE)?;
+        link.used = Instant::now();
+        Some((link.file.clone(), link.takes?))
     }
 
     /// A device that is no longer allowed: its links stop serving.
@@ -61,10 +80,20 @@ impl Links {
     }
 }
 
+/// 32 random bytes, as they may stand in a URL's path or a file's name.
+pub fn random() -> String {
+    use base64ct::{Base64UrlUnpadded, Encoding};
+    let mut raw = [0u8; 32];
+    getrandom::fill(&mut raw).expect("the system's randomness");
+    Base64UrlUnpadded::encode_string(&raw)
+}
+
 /// Whether a connection's first bytes ask for a link rather than the
 /// WebSocket.
 pub fn asks_for_link(first: &[u8]) -> bool {
-    [&b"GET /f/"[..], b"HEAD /f/", b"OPTIONS /f/"].iter().any(|m| first.starts_with(m))
+    [&b"GET /f/"[..], b"HEAD /f/", b"OPTIONS /f/", b"PUT /u/", b"OPTIONS /u/"]
+        .iter()
+        .any(|m| first.starts_with(m))
 }
 
 /// Answer a connection's requests for links until it closes, idles, or asks
@@ -75,8 +104,11 @@ pub fn serve(stream: TcpStream, links: &Links) {
     }
     let Ok(mut out) = stream.try_clone() else { return };
     let mut reader = BufReader::new(stream);
-    while let Some(request) = head(&mut reader) {
-        let answer = answer(&request, links);
+    while let Some(mut request) = head(&mut reader) {
+        let answer = match request.method.as_str() {
+            "PUT" => take(&mut request, &mut reader, links),
+            _ => answer(&request, links),
+        };
         if write(&mut out, &request, answer).is_err() || !request.keep_alive {
             return;
         }
@@ -87,6 +119,10 @@ struct Request {
     method: String,
     target: String,
     range: Option<String>,
+    /// How long its body is; none when it does not say.
+    length: Option<u64>,
+    /// Its body comes in pieces, each with its own length.
+    chunked: bool,
     keep_alive: bool,
 }
 
@@ -108,6 +144,8 @@ fn head(reader: &mut impl BufRead) -> Option<Request> {
         method: method.to_string(),
         target: target.to_string(),
         range: None,
+        length: None,
+        chunked: false,
         keep_alive: version == "HTTP/1.1",
     };
     if !asks_for_link(format!("{method} {target}").as_bytes()) {
@@ -123,10 +161,99 @@ fn head(reader: &mut impl BufRead) -> Option<Request> {
         let value = value.trim();
         match name.to_ascii_lowercase().as_str() {
             "range" => request.range = Some(value.to_string()),
+            "content-length" => request.length = Some(value.parse().ok()?),
+            "transfer-encoding" => request.chunked = value.eq_ignore_ascii_case("chunked"),
             "connection" if value.eq_ignore_ascii_case("close") => request.keep_alive = false,
             "connection" if value.eq_ignore_ascii_case("keep-alive") => request.keep_alive = true,
             _ => {}
         }
+    }
+}
+
+/// Take a file into its place: whole and of the size it was said to have, or
+/// not at all. Sent again after it was taken, it is heard and not kept.
+fn take(request: &mut Request, reader: &mut impl BufRead, links: &Links) -> Answer {
+    let token = request.target.strip_prefix("/u/").unwrap_or_default();
+    let taken = match links.place(token) {
+        None => Err(404),
+        Some((_, size)) if request.length.is_some_and(|l| l != size) => Err(400),
+        Some((file, size)) => {
+            let body: Box<dyn Read> = match (request.chunked, request.length) {
+                (true, _) => Box::new(Chunks { from: reader, left: 0, over: false }),
+                (false, Some(_)) => Box::new(reader.take(size)),
+                (false, None) => Box::new(std::io::empty()),
+            };
+            keep(body, &file, size)
+        }
+    };
+    // What is left of its body is no request.
+    request.keep_alive &= taken.is_ok();
+    let headers = vec![
+        ("Access-Control-Allow-Origin", ORIGIN.to_string()),
+        ("Vary", "Origin".to_string()),
+        ("Content-Length", "0".to_string()),
+    ];
+    Answer { status: taken.map_or_else(|status| status, |()| 204), headers, body: None }
+}
+
+fn keep(mut body: impl Read, file: &Path, size: u64) -> Result<(), u16> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let whole = |n: std::io::Result<u64>| n.ok().filter(|n| *n == size).ok_or(400u16).map(|_| ());
+    if file.exists() {
+        return whole(std::io::copy(&mut body, &mut std::io::sink()));
+    }
+    let dir = file.parent().ok_or(500u16)?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|_| 500u16)?;
+    let part = dir.join(format!(".{}", random()));
+    let kept = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part);
+    // One byte more than it may have tells one that is too long.
+    let kept = kept.map_err(|_| 500u16).and_then(|mut out| {
+        whole(std::io::copy(&mut body.take(size + 1), &mut out))?;
+        std::fs::rename(&part, file).map_err(|_| 500)
+    });
+    if kept.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    kept
+}
+
+/// A body sent in pieces.
+struct Chunks<'a, R> {
+    from: &'a mut R,
+    left: u64,
+    over: bool,
+}
+
+impl<R: BufRead> Read for Chunks<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let cut = || std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+        let line = |from: &mut R| {
+            let mut line = String::new();
+            from.by_ref().take(1024).read_line(&mut line)?;
+            if line.ends_with('\n') { Ok(line) } else { Err(cut()) }
+        };
+        if self.over || buf.is_empty() {
+            return Ok(0);
+        }
+        if self.left == 0 {
+            let size = line(self.from)?;
+            let size = size.split(';').next().unwrap_or_default().trim();
+            self.left = u64::from_str_radix(size, 16).map_err(|_| cut())?;
+            if self.left == 0 {
+                while !line(self.from)?.trim().is_empty() {}
+                self.over = true;
+                return Ok(0);
+            }
+        }
+        let n = self.from.by_ref().take(self.left).read(buf)?;
+        if n == 0 {
+            return Err(cut());
+        }
+        self.left -= n as u64;
+        if self.left == 0 {
+            line(self.from)?;
+        }
+        Ok(n)
     }
 }
 
@@ -148,8 +275,12 @@ fn answer(request: &Request, links: &Links) -> Answer {
     };
     if request.method == "OPTIONS" {
         let mut h = cors;
-        h.push(("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS".into()));
-        h.push(("Access-Control-Allow-Headers", "Range".into()));
+        let (methods, headers) = match request.target.starts_with("/u/") {
+            true => ("PUT, OPTIONS", "Content-Type"),
+            false => ("GET, HEAD, OPTIONS", "Range"),
+        };
+        h.push(("Access-Control-Allow-Methods", methods.into()));
+        h.push(("Access-Control-Allow-Headers", headers.into()));
         h.push(("Access-Control-Max-Age", "600".into()));
         return bare(204, h);
     }
@@ -220,7 +351,9 @@ fn write(out: &mut TcpStream, request: &Request, a: Answer) -> std::io::Result<(
         200 => "OK",
         204 => "No Content",
         206 => "Partial Content",
+        400 => "Bad Request",
         404 => "Not Found",
+        500 => "Internal Server Error",
         _ => "Range Not Satisfiable",
     };
     let mut head = format!("HTTP/1.1 {} {reason}\r\n", a.status);
@@ -292,6 +425,8 @@ mod tests {
             method: "GET".into(),
             target: target.into(),
             range: range.map(str::to_string),
+            length: None,
+            chunked: false,
             keep_alive: true,
         }
     }
@@ -343,6 +478,50 @@ mod tests {
         assert_eq!(answer(&get(&link, None), &links).status, 404, "its device was forgotten");
     }
 
+    /// A whole file is taken into its place, in one piece or in many; one cut
+    /// off, or of another size, leaves nothing there and may come again.
+    #[test]
+    fn a_link_takes_its_one_file_only_whole_and_once() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("files/x/a photo.jpg");
+        let links = Links::default();
+        let link = links.take(&file, 10, "d_1");
+        let put = |link: &str, head: &str, body: &str| {
+            let said = format!("PUT {link} HTTP/1.1\r\n{head}\r\n\r\n{body}");
+            let mut reader = std::io::Cursor::new(said.into_bytes());
+            let mut request = head_of(&mut reader);
+            let status = take(&mut request, &mut reader, &links).status;
+            (status, request.keep_alive)
+        };
+        let there = || std::fs::read_dir(file.parent().unwrap()).unwrap().count();
+        assert_eq!(put(&link, "Content-Length: 10", "01234"), (400, false), "cut off");
+        assert_eq!(put(&link, "Content-Length: 11", "0123456789a"), (400, false));
+        assert_eq!(
+            put(&link, "Transfer-Encoding: chunked", "b\r\n0123456789a\r\n0\r\n\r\n").0,
+            400
+        );
+        assert_eq!(put(&link, "Transfer-Encoding: chunked", "4\r\n0123\r\n6\r\n45").0, 400);
+        assert_eq!(there(), 0);
+        let pieces = "4\r\n0123\r\n6;x=y\r\n456789\r\n0\r\n\r\n";
+        assert_eq!(put(&link, "Transfer-Encoding: chunked", pieces), (204, true));
+        assert_eq!((std::fs::read(&file).unwrap(), there()), (b"0123456789".to_vec(), 1));
+        // Its answer was lost and it comes again: the first one stays.
+        assert_eq!(put(&link, "Content-Length: 10", "9876543210"), (204, true));
+        assert_eq!(std::fs::read(&file).unwrap(), b"0123456789");
+        // Neither kind of link does the other's.
+        let token = link.strip_prefix("/u/").unwrap();
+        assert_eq!(answer(&get(&format!("/f/{token}/a"), None), &links).status, 404);
+        let served = links.make(&file, "d_1");
+        let token = served.split('/').nth(2).unwrap();
+        assert_eq!(put(&format!("/u/{token}"), "Content-Length: 1", "x").0, 404);
+        links.forget("d_1");
+        assert_eq!(put(&link, "Content-Length: 10", "0123456789").0, 404);
+    }
+
+    fn head_of(reader: &mut impl BufRead) -> Request {
+        head(reader).expect("a head")
+    }
+
     #[test]
     fn a_gone_file_is_not_found_and_a_preflight_allows_range() {
         let t = tempfile::tempdir().unwrap();
@@ -361,6 +540,8 @@ mod tests {
     fn only_link_requests_are_taken_from_the_websocket() {
         assert!(asks_for_link(b"GET /f/abc/x.pdf HTTP/1.1\r\n"));
         assert!(asks_for_link(b"OPTIONS /f/abc/x.pdf HTTP/1.1\r\n"));
+        assert!(asks_for_link(b"PUT /u/abc H") && asks_for_link(b"OPTIONS /u/a"));
+        assert!(!asks_for_link(b"PUT /f/abc H"));
         assert!(!asks_for_link(b"GET /ws HTTP/1.1\r\n"));
         assert!(!asks_for_link(b"GET /fx HTTP/1.1\r\n"));
     }

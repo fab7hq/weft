@@ -121,6 +121,19 @@ fn a_harness_without_a_mapping_reads_as_unreadable() {
     d.send(json!({"type": "read", "what": "conversation", "agent": agent, "req": 1}));
     let ok = d.answer(1);
     assert_eq!(ok["conversation"], json!({"readable": false, "items": []}), "{ok}");
+    // One of its subagents', of which nothing was told: its own answers say whose.
+    d.send(
+        json!({"type": "read", "what": "conversation", "agent": agent, "child": "c1", "req": 4}),
+    );
+    let ok = d.answer(4);
+    assert_eq!(ok["conversation"], json!({"readable": false, "items": []}), "{ok}");
+    d.send(json!({"type": "follow", "agent": agent, "child": "c1", "after": "1-0"}));
+    assert_eq!(
+        d.next_of("conversation"),
+        json!({"type": "conversation", "agent": agent, "child": "c1", "readable": false})
+    );
+    d.send(json!({"type": "read", "what": "conversation", "agent": agent, "child": 5, "req": 5}));
+    assert_eq!(d.answer(5)["code"], "bad_request");
     d.send(json!({"type": "read", "what": "conversation", "agent": agent, "before": 5, "req": 2}));
     assert_eq!(d.answer(2)["code"], "bad_request");
     d.send(json!({"type": "read", "what": "conversation", "agent": "nobody-9", "req": 3}));

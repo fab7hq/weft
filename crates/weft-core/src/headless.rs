@@ -44,6 +44,18 @@ pub struct Headless {
     /// protocol.
     #[serde(default)]
     pub subagents: Option<Subagents>,
+    /// The tool whose call starts a subagent, for a harness that says nothing
+    /// more of one: its turn holds the subagent's work.
+    #[serde(default)]
+    pub delegates: Option<Delegates>,
+    /// The tool it keeps its list of steps with, for a harness that does not
+    /// tell the list as its protocol does.
+    #[serde(default)]
+    pub list: Option<OwnList>,
+    /// Where it says how full the conversation is, for a harness that does not
+    /// tell it as its protocol does.
+    #[serde(default)]
+    pub context: Option<Fill>,
     /// How it says that a command was left running or is done, beside the
     /// protocol.
     #[serde(default)]
@@ -185,6 +197,46 @@ pub struct Subagents {
     /// Where it says what the subagent does.
     #[serde(default)]
     pub name: Option<String>,
+    /// Where it says how one ended.
+    #[serde(default)]
+    pub how: Option<String>,
+    /// How it is asked to stop one.
+    #[serde(default)]
+    pub stop: Option<Stop>,
+}
+
+/// A request that stops one thing that runs, and what it calls its id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stop {
+    pub method: String,
+    pub id: String,
+}
+
+/// A tool, and where a call of it says what the subagent is and what it is to
+/// do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Delegates {
+    pub tool: String,
+    pub name: String,
+    pub task: String,
+}
+
+/// A tool whose every call holds the whole list, and where each step of it has
+/// its words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnList {
+    pub tool: String,
+    pub steps: String,
+    pub text: String,
+}
+
+/// JSON pointers: into a prompt's answer for what is used and the model that
+/// answered, and into that model's entry for what it can hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fill {
+    pub used: String,
+    pub model: String,
+    pub size: String,
 }
 
 /// The messages that say a command was left running and that it is done, each
@@ -197,6 +249,17 @@ pub struct Left {
     pub name: String,
     pub ended: String,
     pub ended_id: String,
+    /// The code it exited with, and whether it was stopped.
+    #[serde(default)]
+    pub exit: Option<String>,
+    #[serde(default)]
+    pub stopped: Option<String>,
+    /// All it printed so far, in an update of the call it is named by.
+    #[serde(default)]
+    pub printed: Option<String>,
+    /// How it is asked to stop one.
+    #[serde(default)]
+    pub stop: Option<Stop>,
 }
 
 /// A message whose update is of the kind that says a turn is over.

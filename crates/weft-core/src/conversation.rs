@@ -173,6 +173,9 @@ pub struct Item {
     /// whether the step it settles failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<bool>,
+    /// The person's: the files that went with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<crate::files::SentFile>,
     /// The files it points at, as weftd found them on the disk.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<crate::files::Ref>,
@@ -284,6 +287,7 @@ impl Conversation {
             call: None,
             command: None,
             failed: None,
+            files: Vec::new(),
             refs: Vec::new(),
             mentions: Vec::new(),
         };
@@ -613,19 +617,22 @@ mod tests {
         ] {
             let said = |command: &str, name: &str| Said {
                 words: format!("Look at the heron file of {name}x. CASE:hello"),
-                sent: Stepped {
+                sent: Some(Stepped {
                     step: Step::Review,
                     command: command.into(),
                     rules: rules.map(String::from).into(),
-                },
+                }),
+                files: Vec::new(),
+                at: 0,
             };
             let said = [said("/goal", "goal"), said(second, name)];
             let read = mapping(app).read(text.as_bytes(), 0).expect("readable");
             let persons = read.items.iter().filter(|i| i.kind == Kind::Person);
             let words: Vec<_> = persons
-                .map(|i| Said::of(i.text.as_deref().unwrap(), &said).map(|s| &s.words))
+                .map(|i| said.iter().find_map(|s| s.is(i.text.as_deref().unwrap())))
                 .collect();
-            assert_eq!(words, [Some(&said[0].words), Some(&said[1].words)], "{app}");
+            let want = said.each_ref().map(|s| Some(s.words.clone()));
+            assert_eq!(words, want, "{app}");
         }
     }
 
@@ -868,6 +875,7 @@ mod tests {
             call: None,
             command: None,
             failed: None,
+            files: Vec::new(),
             refs: Vec::new(),
             mentions: vec!["a.md".into()],
         };

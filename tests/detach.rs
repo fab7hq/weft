@@ -30,7 +30,10 @@ fn start(harness: &str) -> Call {
 
 /// A prompt the person sends the agent in `pane`.
 fn say(pane: u32, text: &str) -> Call {
-    Call::Session { pane, verb: SessionVerb::Prompt { text: text.into(), step: None } }
+    Call::Session {
+        pane,
+        verb: SessionVerb::Prompt { text: text.into(), step: None, files: vec![], hold: false },
+    }
 }
 
 /// What the agent in `pane` was sent, once it holds `needle`.

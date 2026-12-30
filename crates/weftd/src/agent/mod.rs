@@ -15,13 +15,15 @@ mod session;
 mod stream_json;
 mod terminal;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 use serde_json::{Value, json};
 use weft_core::headless::{Headless, Speaks};
 use weft_core::models::Model;
-pub use weft_core::session::{Choice, Kind, Named, Question, Running};
+pub use weft_core::session::{
+    Choice, Context, Doing, Done, How, Is, Kind, Limit, Listed, Named, Question, Running,
+};
 
 pub use account::{sign_in, signed_in};
 pub use left::end_all;
@@ -79,6 +81,8 @@ pub enum Event {
     Asks(Ask),
     /// The agent is at rest, every prompt it took answered; or one failed.
     Ended(End),
+    /// Whether the goal it was given goes on past its turn's end.
+    Goal(bool),
     /// The model and effort in effect, and those there are: once known, and
     /// after each change.
     Models(Models),
@@ -97,8 +101,30 @@ pub enum Event {
     /// subagent, a command left running, a wake that is set. Said again when
     /// more is known of it.
     Began(Running),
-    /// What was told by this id runs no more.
-    Over(String),
+    /// What a subagent was asked to do, whole.
+    Task {
+        child: String,
+        text: String,
+    },
+    /// What the command left running by this id printed last.
+    Printed(String, String),
+    /// The wake that was set by this id came, and begins a turn.
+    Woke(String),
+    /// What was told by this id runs no more, and how it ended where the
+    /// harness says so.
+    Over(String, Option<How>),
+    /// The agent's own list of steps, whole.
+    Listed(Vec<Listed>),
+    /// How full the conversation is. None once what was said of it is old.
+    Context(Option<Context>),
+    /// What is used of the person's plan, for the spans of time it names.
+    Limits(Vec<Limit>),
+}
+
+impl Event {
+    fn task(child: &str, text: String) -> Self {
+        Event::Task { child: child.into(), text }
+    }
 }
 
 /// What a session runs on and what it can change to, all in the harness's own
@@ -176,13 +202,46 @@ impl From<Option<Event>> for Heard {
     }
 }
 
+/// What a command printed, as its harness tells it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Print {
+    /// The end of it, or all of it.
+    Said(String),
+    /// The file it is written to.
+    File(PathBuf),
+}
+
+/// A picture that goes with a prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub path: PathBuf,
+    pub mime: &'static str,
+    /// Its bytes, in base64.
+    pub data: String,
+}
+
+impl Picture {
+    pub fn read(path: &Path) -> std::io::Result<Self> {
+        use base64ct::{Base64, Encoding};
+        let named = path.to_string_lossy();
+        let mime = weft_core::files::picture_type(&named)
+            .ok_or_else(|| std::io::Error::other("not a picture an agent takes"))?;
+        let data = Base64::encode_string(&std::fs::read(path)?);
+        Ok(Picture { path: path.into(), mime, data })
+    }
+}
+
 /// One protocol. Every message is one line of JSON.
 pub trait Protocol: Send {
     /// What to send once the harness runs.
     fn open(&mut self) -> Vec<Value>;
     fn hear(&mut self, message: &Value) -> Heard;
     /// `id` is Weft's own for this prompt, a UUID; [`Event::Arrived`] names it.
-    fn prompt(&mut self, id: &str, text: &str) -> Vec<Value>;
+    fn prompt(&mut self, id: &str, text: &str, pictures: &[Picture]) -> Vec<Value>;
+    /// Whether pictures can go with this text.
+    fn takes_pictures(&self, _text: &str) -> bool {
+        true
+    }
     /// Put it back from planning to how it worked before; nothing when it
     /// does not plan.
     fn leave_plan(&mut self) -> Vec<Value>;
@@ -200,6 +259,14 @@ pub trait Protocol: Send {
     /// harness said it first, sent `to` at once when all is there. It is
     /// dropped by one that cannot, or that has none to tell.
     fn past(&mut self, _to: Sender<Vec<Value>>) -> Vec<Value> {
+        Vec::new()
+    }
+    /// Stop one thing that runs beside the turn, by the id it was told with;
+    /// nothing where the harness has no way to.
+    fn stop(&mut self, id: &str) -> Vec<Value>;
+    /// What each command left running printed last. It is looked at now and
+    /// then: one that prints much would tell of every line.
+    fn printed(&self) -> Vec<(String, Print)> {
         Vec::new()
     }
     /// Every model with its efforts, where the harness lists them so; None

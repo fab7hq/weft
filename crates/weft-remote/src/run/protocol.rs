@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use weft_core::steps::Step;
 use weft_proto::{Call, Event, SessionVerb};
 
-use super::{Asked, Carries, Gather, Gathering, PANES, Part, Remote};
+use super::{Asked, Carries, Gather, Gathering, PANES, Part, Remote, Whose};
 use crate::agents;
 use crate::daemon::CONTROL;
 
@@ -27,6 +27,7 @@ impl Remote {
         let outcome = match m["type"].as_str() {
             Some("became") => self.became(conn, m, &req),
             Some("text") => self.text(conn, m, &req),
+            Some("place") => return self.place(conn, m, &req),
             Some("session") => self.session(conn, m, &req),
             Some("eval") => self.eval(conn, m, &req),
             Some("act") => self.act_on(conn, m, &req),
@@ -109,8 +110,8 @@ impl Remote {
             let kept = (asked.conn, asked.req.clone(), std::time::Instant::now());
             self.answered.insert((at, id), kept);
         }
-        if let Carries::Follow(conn, at, pane) = asked.carries {
-            return self.followed(conn, (at, pane), answer.ok());
+        if let Carries::Follow(conn, whose) = asked.carries {
+            return self.followed(conn, &whose, answer.ok());
         }
         if let Carries::Part(g, part) = asked.carries {
             return self.gathered(g, part, answer.ok());
@@ -139,8 +140,9 @@ impl Remote {
                         let pane = v["pane"].as_u64().unwrap_or_default() as u32;
                         ok["agent"] = self.agent_id(at, pane).into();
                     }
-                    Carries::Conversation(agent) => {
-                        let (page, rest) = crate::conversation::page(&v["conversation"], &agent);
+                    Carries::Conversation(agent, child) => {
+                        let whose = crate::conversation::whose(&agent, child.as_deref());
+                        let (page, rest) = crate::conversation::page(&v["conversation"], &whose);
                         ok["conversation"] = page;
                         self.send(asked.conn, ok);
                         for m in rest {
@@ -242,16 +244,63 @@ impl Remote {
     /// A message: put to an agent as its prompt.
     fn text(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
         let (at, pane) = self.agent(m)?;
-        let text = m["text"].as_str().filter(|t| !t.is_empty());
-        let text = text.ok_or(("bad_request", "no text".to_string()))?.to_string();
         let step = match m["step"].as_str() {
             Some(id) => {
                 Some(Step::of(id).ok_or(("bad_request", format!("there is no step {id}")))?)
             }
             None => None,
         };
-        let call = Call::Session { pane, verb: SessionVerb::Prompt { text, step } };
+        let files = m["files"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let files: Vec<_> = files.map(std::path::PathBuf::from).collect();
+        self.placed(&files)?;
+        let text = m["text"].as_str().filter(|t| !t.is_empty() || !files.is_empty());
+        let text = text.ok_or(("bad_request", "no text".to_string()))?.to_string();
+        let hold = m["hold"] == true;
+        let call = Call::Session { pane, verb: SessionVerb::Prompt { text, step, files, hold } };
         self.ask(at, call, conn, req, Carries::Nothing)
+    }
+
+    /// Where the files devices send are kept.
+    fn files(&self) -> std::path::PathBuf {
+        self.settings.weft.join("files")
+    }
+
+    /// Only a file that a device sent goes with a device's message: any other
+    /// one of the machine its agent reads itself, as the person allows it.
+    fn placed(&self, files: &[std::path::PathBuf]) -> Result<(), Refusal> {
+        let kept = self.files();
+        let whole = |f: &std::path::PathBuf| {
+            let plain = f.components().all(|c| c != std::path::Component::ParentDir);
+            plain && f.starts_with(&kept) && f.is_file()
+        };
+        match files.iter().all(whole) {
+            true => Ok(()),
+            false => Err(("no_file", "a file added to it is not there".into())),
+        }
+    }
+
+    /// A place for one file that goes with a message: a private link that
+    /// takes it, and what the message names it by.
+    fn place(&mut self, conn: u64, m: &Value, req: &Value) {
+        let made = (|| {
+            self.agent(m)?;
+            let size = m["size"].as_u64().ok_or(("bad_request", "no size".to_string()))?;
+            if size > weft_core::files::ADDED_MOST {
+                return Err(("too_big", "a file may have 50 MB".into()));
+            }
+            let device = self.conns.get(&conn).and_then(|c| c.device.clone());
+            let device = device.ok_or(("gone", "the device is not known".to_string()))?;
+            let name = weft_core::files::plain_name(m["name"].as_str().unwrap_or_default());
+            let file = self.files().join(crate::links::random()).join(name);
+            Ok((self.links.take(&file, size, &device), file))
+        })();
+        match made {
+            Ok((url, file)) => {
+                let place = json!({"url": url, "file": file});
+                self.send(conn, json!({"type": "ok", "req": req, "place": place}));
+            }
+            Err((code, message)) => self.error(conn, req, code, &message),
+        }
     }
 
     /// What the person asks of an agent with no terminal, as the desktop
@@ -260,6 +309,9 @@ impl Remote {
         let (at, pane) = self.agent(m)?;
         let verb = SessionVerb::of(&m["verb"]);
         let verb = verb.ok_or(("bad_request", "no such verb, or not whole".to_string()))?;
+        if let SessionVerb::Prompt { files, .. } = &verb {
+            self.placed(files)?;
+        }
         let call = Call::Session { pane, verb };
         if !crate::daemon::allowed(&call) {
             return Err(("not_allowed", "its own terminal is for the machine".into()));
@@ -531,15 +583,20 @@ impl Remote {
                 Value::String(b) => Some(b.clone()),
                 _ => return Err(("bad_request", "before is a cursor".into())),
             };
+            let child = child_of(m)?;
+            if child.is_some() && pane.is_none() {
+                return Err(("bad_request", "an ended session has no subagents".into()));
+            }
+            let what = if child.is_some() { "child" } else { "conversation" };
             let call = Call::Read {
-                what: "conversation".into(),
-                unit,
+                what: what.into(),
+                unit: child.clone().unwrap_or(unit),
                 pane,
                 before,
                 after: None,
                 q: None,
             };
-            return self.ask(at, call, conn, req, Carries::Conversation(named));
+            return self.ask(at, call, conn, req, Carries::Conversation(named, child));
         }
         if req.is_null() {
             return Err(("bad_request", "a read is answered by its req".into()));
@@ -846,15 +903,14 @@ impl Remote {
         let mut next: Vec<super::Following> = Vec::new();
         for f in std::iter::once(m).chain(also).filter(|f| !f["agent"].is_null()).take(PANES) {
             let (at, pane) = self.agent(f)?;
-            if next.iter().any(|n| (n.at, n.pane) == (at, pane)) {
+            let whose = Whose { at, pane, child: child_of(f)? };
+            if next.iter().any(|n| n.whose == whose) {
                 continue;
             }
             let after = f["after"].as_str().ok_or(("bad_request", "no after".to_string()))?;
-            next.push(match was.iter().find(|w| (w.at, w.pane) == (at, pane)) {
-                Some(w) => {
-                    super::Following { at, pane, after: w.after.clone(), reading: w.reading }
-                }
-                None => super::Following { at, pane, after: after.into(), reading: false },
+            next.push(match was.iter().find(|w| w.whose == whose) {
+                Some(w) => super::Following { whose, after: w.after.clone(), reading: w.reading },
+                None => super::Following { whose, after: after.into(), reading: false },
             });
         }
         if let Some(c) = self.conns.get_mut(&conn) {
@@ -863,42 +919,44 @@ impl Remote {
         Ok(false)
     }
 
-    /// The device's follow of this agent, if it still has one.
-    fn following(&mut self, conn: u64, (at, pane): (usize, u32)) -> Option<&mut super::Following> {
+    /// The device's follow of this conversation, if it still has one.
+    fn following(&mut self, conn: u64, whose: &Whose) -> Option<&mut super::Following> {
         let c = self.conns.get_mut(&conn)?;
-        c.following.iter_mut().find(|f| (f.at, f.pane) == (at, pane))
+        c.following.iter_mut().find(|f| f.whose == *whose)
     }
 
     /// Once a second: what each followed agent's file added, one read at a
     /// time for each. Nothing is read while no device follows one.
     pub(super) fn read_followed(&mut self) {
-        let due: Vec<(u64, usize, u32, String)> = self
+        let due: Vec<(u64, Whose, String)> = self
             .conns
             .iter_mut()
             .flat_map(|(id, c)| {
                 c.following.iter_mut().filter(|f| !f.reading).map(move |f| {
                     f.reading = true;
-                    (*id, f.at, f.pane, f.after.clone())
+                    (*id, f.whose.clone(), f.after.clone())
                 })
             })
             .collect();
-        for (conn, at, pane, after) in due {
+        for (conn, whose, after) in due {
+            let at = whose.at;
+            let what = if whose.child.is_some() { "child" } else { "conversation" };
             let call = Call::Read {
-                what: "conversation".into(),
-                unit: String::new(),
-                pane: Some(pane),
+                what: what.into(),
+                unit: whose.child.clone().unwrap_or_default(),
+                pane: Some(whose.pane),
                 before: None,
                 after: Some(after),
                 q: None,
             };
             match self.call(at, call) {
                 Some(id) => {
-                    let carries = Carries::Follow(conn, at, pane);
+                    let carries = Carries::Follow(conn, whose);
                     let asked = Asked { conn, req: Value::Null, carries };
                     self.calls.insert((at, id), asked);
                 }
                 None => {
-                    if let Some(f) = self.following(conn, (at, pane)) {
+                    if let Some(f) = self.following(conn, &whose) {
                         f.reading = false;
                     }
                 }
@@ -909,17 +967,23 @@ impl Remote {
     /// What a followed agent's file grew by: sent to the device that follows
     /// it, or `reset` when it must read the newest page again (the file
     /// changed, or the device fell behind), or `readable: false`.
-    fn followed(&mut self, conn: u64, (at, pane): (usize, u32), answer: Option<Value>) {
+    fn followed(&mut self, conn: u64, whose: &Whose, answer: Option<Value>) {
         // A read for an agent the device no longer follows is dropped.
-        let Some(f) = self.following(conn, (at, pane)) else { return };
+        let Some(f) = self.following(conn, whose) else { return };
         f.reading = false;
         let queued = self.conns.get(&conn).map_or(0, |c| c.outbox.queued());
         let read = answer.map(|v| v["conversation"].clone()).unwrap_or(Value::Null);
-        let agent = self.agent_id(at, pane);
+        let agent = self.agent_id(whose.at, whose.pane);
+        let named = crate::conversation::whose(&agent, whose.child.as_deref());
+        let says = |key: &str, is: bool| {
+            let mut m = named.clone();
+            m[key] = is.into();
+            m
+        };
         // Only this agent's follow ends; the device's other panes keep theirs.
         let stop = |s: &mut Self| {
             if let Some(c) = s.conns.get_mut(&conn) {
-                c.following.retain(|f| (f.at, f.pane) != (at, pane));
+                c.following.retain(|f| f.whose != *whose);
             }
         };
         let told = |s: &mut Self, m: Value| {
@@ -927,10 +991,10 @@ impl Remote {
             s.send(conn, m);
         };
         if read["reset"] == true {
-            return told(self, json!({"type": "conversation", "agent": agent, "reset": true}));
+            return told(self, says("reset", true));
         }
         if read["readable"] != true {
-            return told(self, json!({"type": "conversation", "agent": agent, "readable": false}));
+            return told(self, says("readable", false));
         }
         let (Some(items), Some(after)) = (read["items"].as_array(), read["after"].as_str()) else {
             return;
@@ -938,17 +1002,26 @@ impl Remote {
         if items.is_empty() {
             return;
         }
-        let messages = crate::conversation::grown(items, after, &agent);
+        let messages = crate::conversation::grown(items, after, &named);
         // A device this far behind starts over from the newest page rather
         // than be sent more than its queue holds.
         if queued + messages.len() > crate::socket::QUEUE {
-            return told(self, json!({"type": "conversation", "agent": agent, "reset": true}));
+            return told(self, says("reset", true));
         }
-        if let Some(f) = self.following(conn, (at, pane)) {
+        if let Some(f) = self.following(conn, whose) {
             f.after = after.to_string();
         }
         for m in messages {
             self.send(conn, m);
         }
+    }
+}
+
+/// The subagent a device means, when it means one's conversation.
+fn child_of(m: &Value) -> Result<Option<String>, Refusal> {
+    match &m["child"] {
+        Value::Null => Ok(None),
+        Value::String(id) => Ok(Some(id.clone())),
+        _ => Err(("bad_request", "child is a subagent's id".into())),
     }
 }

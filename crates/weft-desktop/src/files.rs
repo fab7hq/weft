@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use weft_core::files::{FileKind, Ref};
+use weft_core::files::{FileKind, Ref, SentFile};
 
 use crate::action::FileAct;
 use crate::app::WeftDesktopApp;
@@ -13,6 +13,88 @@ use crate::gpui::{Element, Run, div, palette, rich};
 /// A file's name: the last part of its path.
 pub fn name(path: &str) -> &str {
     path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
+}
+
+/// The name of a file that was sent: a picture that was copied has none of
+/// its own.
+fn sent_name(path: &str) -> &str {
+    match name(path).split_once('.') {
+        Some(("screenshot", _)) => weft_core::words::word("composer.screenshot"),
+        _ => name(path),
+    }
+}
+
+/// The files that went with a message of the person's, under its words: each
+/// opens its file, and one that is no longer there says so.
+pub fn sent(sent: &[SentFile], (project, pane): (&Path, u32), files: &Files) -> Element {
+    let one = |f: &SentFile| {
+        let named = sent_name(&f.path);
+        let shown = files.pictures.get(&f.path).cloned().flatten();
+        let sign = match shown.filter(|_| f.now.is_some()) {
+            Some(photo) => crate::gpui::photo_el(photo).w(44).h(30),
+            None => crate::icons::icon(
+                crate::icons::Icon::File,
+                if f.now.is_some() { palette::TEXT } else { palette::DIM },
+            ),
+        };
+        let said = match f.now {
+            Some(_) => named.to_string(),
+            None => weft_core::words::fill("file.not_kept", &[("name", named)]),
+        };
+        let text = div()
+            .style("min-width", "0")
+            .style("max-width", "320px")
+            .style("white-space", "nowrap")
+            .style("overflow", "hidden")
+            .style("text-overflow", "ellipsis")
+            .font_size(13)
+            .text(said);
+        let chip = div()
+            .layer(if f.now.is_some() { "sent file" } else { "sent file gone" })
+            .h(40)
+            .flex_row()
+            .items_center()
+            .gap(8)
+            .style("min-width", "0")
+            .style("padding", "0 12px 0 6px")
+            .bg(palette::CANVAS);
+        match &f.now {
+            Some(file) => chip
+                .border(palette::LINE)
+                .role("button")
+                .aria_label(f.path.clone())
+                .on_click(FileAct::Open {
+                    project: project.to_path_buf(),
+                    pane,
+                    file: file.clone(),
+                })
+                .child(sign.shrink_0())
+                .child(text),
+            None => chip
+                .border_dashed(palette::LINE)
+                .color(palette::DIM)
+                .child(sign.shrink_0())
+                .child(text),
+        }
+    };
+    div()
+        .layer("sent files")
+        .self_stretch()
+        .flex_row()
+        .style("flex-wrap", "wrap")
+        .gap(6)
+        .style("padding-top", "2px")
+        .children(sent.iter().map(one))
+}
+
+/// Those of a message that its conversation does not have yet.
+pub fn going(m: &weft_core::queue::Message) -> Vec<SentFile> {
+    let of = |f: &PathBuf| {
+        let path = f.to_string_lossy().into_owned();
+        let kind = weft_core::files::kind_named(&path).unwrap_or(FileKind::Other);
+        SentFile { now: Some(Ref { path: path.clone(), kind, size: 0, modified: 0 }), path }
+    };
+    m.files.iter().map(of).collect()
 }
 
 /// A size as a chip shows it: `820 B`, `4.2 KB`, `41 KB`, `3.5 MB`.
@@ -162,9 +244,9 @@ fn form_encoded(value: &str) -> String {
 
 /// The pane number a team's page holds its file under: no agent's.
 pub const SHEET: u32 = u32::MAX;
-/// The first of the numbers ended sessions go by, counted down: no pane has
-/// them.
-pub const PAST: u32 = SHEET - 1;
+/// The first of the numbers conversations that are no pane's own go by, counted
+/// down: no pane has them.
+pub const APART: u32 = SHEET - 1;
 
 /// The conversation's width beside a file, until the divider is dragged.
 pub const CONVERSATION_WIDTH: f32 = 420.0;
@@ -181,6 +263,11 @@ pub struct Files {
     pub width: f32,
     /// The messages whose chips all show, by their agent and item.
     pub unfolded: std::collections::HashSet<(PathBuf, u32, String)>,
+    /// What is shown of each picture that was sent, by its path: none until
+    /// it is read, or when it does not read.
+    pub pictures: std::collections::HashMap<String, Option<crate::added::Shown>>,
+    /// The words of the message just copied, whose sign says so for a moment.
+    pub copied: Option<String>,
     /// Files to hand to the machine's own app.
     pub outside: Vec<PathBuf>,
     /// Files to show in the machine's file manager.
@@ -194,6 +281,8 @@ impl Default for Files {
             next: 0,
             width: CONVERSATION_WIDTH,
             unfolded: Default::default(),
+            pictures: Default::default(),
+            copied: None,
             outside: Vec::new(),
             reveal: Vec::new(),
         }
@@ -235,6 +324,26 @@ fn on_disk(project: &Path, path: &str) -> PathBuf {
 const VIEWER: bool = cfg!(target_os = "macos");
 
 impl WeftDesktopApp {
+    /// The pictures sent in the conversations read here that nothing is shown
+    /// of yet, each asked for once.
+    pub fn pictures_wanted(&mut self) -> Vec<String> {
+        let read = self.store.conversations.values().flatten().flat_map(|i| i.files.clone());
+        let view = |v: &crate::daemon::PaneView| {
+            let sending = v.session.iter().flat_map(|s| &s.sending);
+            v.landed.iter().chain(sending).flat_map(going).collect::<Vec<_>>()
+        };
+        let going = self.store.clients.iter().flat_map(|c| &c.panes).flat_map(view);
+        let mut wanted = Vec::new();
+        for f in read.chain(going).collect::<Vec<_>>() {
+            let picture = f.now.is_some_and(|now| now.kind == FileKind::Image);
+            if picture && !self.files.pictures.contains_key(&f.path) {
+                self.files.pictures.insert(f.path.clone(), None);
+                wanted.push(f.path);
+            }
+        }
+        wanted
+    }
+
     pub(crate) fn file_act(&mut self, act: FileAct) {
         match act {
             FileAct::Open { project, pane, mut file } => {

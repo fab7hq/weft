@@ -371,6 +371,7 @@ fn item(id: &str, kind: Kind, at: Option<i64>, text: Option<&str>) -> Item {
         arg: None,
         call: None,
         failed: None,
+        files: Vec::new(),
         refs: Vec::new(),
         sent: None,
         mentions: Vec::new(),
@@ -620,8 +621,8 @@ fn a_restored_split_keeps_each_agent_in_its_own_pane() {
     let mut initial = WeftState { open_projects: vec![weft()], ..Default::default() };
     initial.panes.layout = SplitLayout::TwoColumns;
     initial.panes.groups = vec![
-        SavedTabGroup { active_tab: 0, tabs: vec![tab(0)] },
-        SavedTabGroup { active_tab: 0, tabs: vec![tab(1)] },
+        SavedTabGroup { tabs: vec![tab(0)], ..Default::default() },
+        SavedTabGroup { tabs: vec![tab(1)], ..Default::default() },
     ];
     let tmp = home_with(initial.clone());
     let mut app = WeftDesktopApp::new(tmp.path().to_path_buf(), "studio");
@@ -1425,7 +1426,7 @@ fn every_tab_has_a_close_and_it_hides_the_tab_while_its_agent_runs_on() {
 fn a_hidden_tab_stays_hidden_when_its_project_connects_again() {
     let tab = |pane| SavedPaneTab { project: weft(), pane };
     let mut initial = WeftState { open_projects: vec![weft()], ..Default::default() };
-    initial.panes.groups = vec![SavedTabGroup { active_tab: 0, tabs: vec![tab(0)] }];
+    initial.panes.groups = vec![SavedTabGroup { tabs: vec![tab(0)], ..Default::default() }];
     initial.panes.hidden = vec![tab(1), tab(7)];
     let tmp = home_with(initial);
     let mut app = WeftDesktopApp::new(tmp.path().to_path_buf(), "studio");
@@ -1516,23 +1517,6 @@ fn an_at_word_in_the_message_lists_the_projects_files_and_a_pick_takes_its_place
     app.message_field().type_text(" @");
     app.message_changed();
     assert_eq!(app.file_matches(), None, "not while the field is left");
-}
-
-#[test]
-fn the_paperclip_puts_any_picked_file_at_the_caret_as_an_at_path() {
-    let (_tmp, mut app, mut wire) = wired_app();
-    app.state.panes.groups.clear();
-    start(&mut app, &mut wire, "claude");
-    let foot = app.render().find_layer("session foot").expect("a running agent's").clone();
-    let clip = foot.find_layer("attach a file").expect("beside the field");
-    assert!(clip.find_action(&Action::Pane(PaneAct::AttachFile)).is_some());
-    app.message_field().type_text("compare with");
-    app.attach_file(Path::new("/tmp/other project/notes.md"));
-    assert_eq!(app.message_field().text(), "compare with @/tmp/other project/notes.md ");
-    assert_eq!(app.typing.focus, Focus::Message);
-    app.message_field().set_text("");
-    app.attach_file(Path::new("/a.txt"));
-    assert_eq!(app.message_field().text(), "@/a.txt ", "no space before it at the start");
 }
 
 #[test]
@@ -1868,7 +1852,7 @@ fn settings_keep_finished_sessions_as_chosen_or_typed() {
     app.dispatch(forever);
     assert_eq!(wire.call().1, set(Some(json!(0))), "0 keeps them all");
 
-    app.dispatch(SheetAct::KeepCustom);
+    app.dispatch(SheetAct::KeepCustom(key.clone()));
     assert_eq!(app.typing.focus, Focus::Setting, "Custom's field takes the keyboard");
     assert_eq!(app.settings.field.text(), "7", "it starts as the days now");
     let dom = app.render();
@@ -1884,6 +1868,39 @@ fn settings_keep_finished_sessions_as_chosen_or_typed() {
     let row = dom.find_layer("setting Keep finished sessions").unwrap();
     assert_eq!(row.find_layer("setting value").unwrap().all_text(), "Custom ▾");
     assert_eq!(row.find_layer("setting days").unwrap().all_text(), "12");
+}
+
+/// Keep files you send has the same choices, for its own days.
+#[test]
+fn settings_keep_the_files_that_were_sent_as_chosen_or_typed() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    let effective = json!({"keep_days": 30, "keep_files_days": 7});
+    app.store.clients[0].config = Some(json!({"machine": {}, "effective": effective}));
+    app.dispatch(WindowAct::OpenSettings);
+    let key = vec!["files".to_string(), "keep_days".to_string()];
+    let set = |value| Call::ConfigSet { scope: "machine".into(), key: key.clone(), value };
+    let said = |app: &WeftDesktopApp, row: &str| {
+        let dom = app.render();
+        dom.find_layer(&format!("setting {row}"))
+            .unwrap()
+            .find_layer("setting value")
+            .unwrap()
+            .all_text()
+    };
+    assert_eq!(said(&app, "Keep files you send"), "A week ▾");
+    app.dispatch(SheetAct::OpenChoice(key.clone()));
+    let dom = app.render();
+    let list = dom.find_layer("choices files.keep_days").expect("the choices");
+    let month = list.find_layer("choice A month").unwrap().action.clone().unwrap();
+    app.dispatch(month);
+    assert_eq!(wire.call().1, set(Some(json!(30))));
+    app.dispatch(SheetAct::KeepCustom(key.clone()));
+    assert_eq!(app.settings.field.text(), "7", "its own days, not a session's");
+    assert_eq!(said(&app, "Keep files you send"), "Custom ▾");
+    assert_eq!(said(&app, "Keep finished sessions"), "A month ▾", "as it was");
+    app.settings.field.set_text("14");
+    app.dispatch(SheetAct::CommitSetting);
+    assert_eq!(wire.call().1, set(Some(json!(14))));
 }
 
 /// A switch as Settings draws it: on or off.

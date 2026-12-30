@@ -115,10 +115,17 @@ struct Conn {
 /// An agent a device follows: what was added after `after` is read once a
 /// second, and only one read at a time.
 struct Following {
-    at: usize,
-    pane: u32,
+    whose: Whose,
     after: String,
     reading: bool,
+}
+
+/// A conversation: an agent's, or that of one of its subagents.
+#[derive(Clone, PartialEq)]
+struct Whose {
+    at: usize,
+    pane: u32,
+    child: Option<String>,
 }
 
 /// A call made for a device's request, waiting for the daemon's answer.
@@ -141,14 +148,15 @@ enum Carries {
     Starts,
     /// One part of a read being gathered, by its gathering.
     Part(u64, Part),
-    /// A page of an agent's conversation, by the agent's id.
-    Conversation(String),
+    /// A page of a conversation, by the agent's id, and the subagent's when it
+    /// is one's.
+    Conversation(String, Option<String>),
     /// A file an agent's conversation pointed at, located: given a link.
     File,
     /// A project's files, by name: those that match what is sought.
     Files(String),
-    /// What a followed agent's file grew by, for this device and agent.
-    Follow(u64, usize, u32),
+    /// What a followed conversation grew by, for this device.
+    Follow(u64, Whose),
     /// The machine's settings, as `config.get` answers them.
     Settings,
     /// What the daemon answered a read, whole, under the read's name.
@@ -1159,7 +1167,7 @@ impl Remote {
                    "tree": self.tree(),
                    "harnesses": self.harnesses(), "pendings": pendings,
                    "update": self.update_json(), "notices": self.away_notices,
-                   "panes": PANES}),
+                   "panes": PANES, "message": ["files", "hold"]}),
         );
         // Each open project's jobs, so a device that connects while one
         // runs shows it, and one that missed an Eval that could not open

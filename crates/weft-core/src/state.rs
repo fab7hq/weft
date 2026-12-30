@@ -140,6 +140,9 @@ pub struct SavedTabGroup {
     pub active_tab: usize,
     #[serde(default)]
     pub tabs: Vec<SavedPaneTab>,
+    /// Its side pane, with what its agent has running, is open.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub side: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,10 +251,12 @@ mod tests {
                     SavedTabGroup {
                         active_tab: 0,
                         tabs: vec![SavedPaneTab { project: PathBuf::from("/work/alpha"), pane: 1 }],
+                        side: true,
                     },
                     SavedTabGroup {
                         active_tab: 0,
                         tabs: vec![SavedPaneTab { project: PathBuf::from("/work/alpha"), pane: 2 }],
+                        side: false,
                     },
                 ],
                 hidden: vec![SavedPaneTab { project: PathBuf::from("/work/alpha"), pane: 3 }],

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 use weft_core::conversation::Item;
 use weft_core::own::{Unit, Words};
+use weft_core::session::Woken;
 use weft_core::signal::Sent;
 use weft_core::steps::Said;
 
@@ -31,6 +32,8 @@ pub(super) struct Own {
     at: HashMap<(usize, u32), Works>,
     /// The messages that went with a step, by the session they went to.
     stepped: HashMap<(String, String), Vec<Said>>,
+    /// What began each turn that nobody prompted, by its session.
+    woken: HashMap<(String, String), Vec<Woken>>,
 }
 
 #[derive(Default)]
@@ -86,7 +89,13 @@ impl Own {
                 stepped.entry(session.clone()).or_default().extend(unit.said.iter().cloned());
             }
         }
-        Own { watch: Watch::over(units), sessions, items, at: HashMap::new(), stepped }
+        let mut woken = HashMap::<_, Vec<Woken>>::new();
+        for unit in units.all().filter(|u| !u.woken.is_empty()) {
+            for session in &unit.sessions {
+                woken.entry(session.clone()).or_default().extend(unit.woken.iter().cloned());
+            }
+        }
+        Own { watch: Watch::over(units), sessions, items, at: HashMap::new(), stepped, woken }
     }
 
     /// The harness sessions a session of Weft's has had.
@@ -97,6 +106,14 @@ impl Own {
     /// The messages that went to a session with a step.
     pub fn stepped(&self, session: &(String, String)) -> &[Said] {
         self.stepped.get(session).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// What began each turn of a session that nobody prompted: the last ones.
+    pub fn woken(&self, harness: &str, session: Option<&str>) -> Vec<Woken> {
+        const MOST: usize = 100;
+        let of = session.and_then(|s| self.woken.get(&(harness.into(), s.into())));
+        let all = of.map(Vec::as_slice).unwrap_or_default();
+        all[all.len().saturating_sub(MOST)..].to_vec()
     }
 
     /// The harness of a session, or of an item's lead.
@@ -291,21 +308,34 @@ impl Session {
         self.turn_begins(at, pane);
     }
 
-    /// What was just sent there went with a step: its app's own record does
-    /// not tell the words from the rest.
+    /// What was just sent there, where its app's own record does not tell all
+    /// of it: it went with a step or with files, or another one with the same
+    /// words did.
     pub(super) fn own_stepped(&mut self, at: usize, pane: u32, said: Said) {
         let Some(who) = self.who(at, pane) else { return };
         let here = self.own.at.entry((at, pane)).or_default();
-        match who.session {
-            Some(id) => {
-                let stepped = self.own.stepped.entry((who.harness, id)).or_default();
-                stepped.push(said.clone());
-            }
-            None => here.stepped.push(said.clone()),
+        let kept = match who.session {
+            Some(id) => self.own.stepped.entry((who.harness, id)).or_default(),
+            None => &mut here.stepped,
+        };
+        let whole = said.sent.is_none() && said.files.is_empty();
+        if whole && !kept.iter().any(|k| k.words == said.words) {
+            return;
         }
+        kept.push(said.clone());
         if let Some((unit, _)) = here.turn.clone() {
             self.own.watch.tell(move |units| units.stepped(&unit, said));
         }
+    }
+
+    /// The agent began a turn that nobody prompted.
+    pub(super) fn own_went_on(&mut self, at: usize, pane: u32, by: Vec<Woken>) {
+        let Some(who) = self.who(at, pane) else { return };
+        let Some(id) = who.session.clone() else { return };
+        let Some(unit) = self.session_unit(at, pane, &who) else { return };
+        self.own.woken.entry((who.harness, id)).or_default().extend(by.iter().cloned());
+        self.own.watch.tell(move |units| units.woken(&unit, by));
+        self.tell_woken(at, pane);
     }
 
     /// What an agent with no terminal does.

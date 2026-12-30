@@ -99,7 +99,7 @@ fn play(harness: &str, op: &str, answers: Vec<Answer>) -> Vec<Event> {
             let id = v["uuid"].as_str().or(v["params"]["clientUserMessageId"].as_str());
             let id = id.map(str::to_string).or_else(|| named(&v["id"]));
             let id = id.unwrap_or(format!("prompt-{prompts}"));
-            out.extend(p.prompt(&id, said));
+            out.extend(p.prompt(&id, said, &[]));
         } else if v.get("method").is_none() && v["type"] != "control_request" {
             let ask = open.pop_front().expect("a request to answer");
             out.push_back(p.answer(&ask, &answers.pop_front().expect("an answer to it")));
@@ -143,10 +143,13 @@ fn told(events: &[Event]) -> Vec<String> {
             },
             Event::Ended(how) => format!("ended {how:?}"),
             Event::Refused(why) => format!("refused {why}"),
-            Event::Models(_) => continue,
+            Event::Printed(..) | Event::Task { .. } => continue,
+            Event::Models(_) | Event::Context(_) | Event::Limits(_) | Event::Listed(_) => continue,
+            Event::Goal(going) => format!("goal {going}"),
             Event::SignedOut => "signed out".into(),
             Event::HooksToReview(n) => format!("{n} hooks to review"),
             Event::Gone(_) => "gone".into(),
+            Event::Woke(_) => "woke".into(),
             Event::Began(r) => {
                 running.retain(|was| was.id != r.id);
                 running.push(r);
@@ -156,7 +159,7 @@ fn told(events: &[Event]) -> Vec<String> {
                     Kind::Wake => format!("wakes at {}", r.at.unwrap()),
                 }
             }
-            Event::Over(id) => {
+            Event::Over(id, _) => {
                 let Some(at) = running.iter().position(|r| r.id == *id) else { continue };
                 match running.remove(at).kind {
                     Kind::Agent => "child rests".into(),
@@ -329,7 +332,7 @@ fn a_subagent_is_at_work_from_its_start_to_its_end() {
     let meanwhile = &claude[at("child works")..at("child rests")];
     assert!(meanwhile.contains(&"ended Done".to_string()), "{claude:#?}");
     // Antigravity answers the prompt only once its subagent is done, so its
-    // turn holds the subagent's work; it says nothing more of it.
+    // turn holds the subagent's work.
     let lines = recording("antigravity", "subagent");
     let child = |l: &Value| {
         l["v"]["params"]["update"]["toolCallId"].as_str().is_some_and(|id| id.contains(':'))
@@ -337,7 +340,233 @@ fn a_subagent_is_at_work_from_its_start_to_its_end() {
     let last_child = lines.iter().rposition(child);
     let answered = lines.iter().rposition(|l| l["v"]["result"]["stopReason"].is_string());
     assert!(last_child.is_some() && last_child < answered);
-    assert_eq!(count(&told(&heard("antigravity", "subagent")), "child works"), 0);
+    let told = told(&play("antigravity", "team", op_answers("team")));
+    let at = |line: &str| told.iter().position(|t| t == line);
+    assert!(at("child works").is_some() && at("child works") < at("child rests"), "{told:#?}");
+    assert!(at("child rests") < at("ended Done"), "{told:#?}");
+}
+
+/// What it is started for is told as it begins, how it ended as it does, and
+/// what it does and says carries the id it began with.
+#[test]
+fn a_subagent_has_a_name_and_an_end_and_its_steps_are_its_own() {
+    for (harness, name, how) in [
+        ("claude-code", "One step", Some(How::Finished)),
+        ("codex", "Do the step. CASE:child FILE=/var/tmp/codex-child", Some(How::Finished)),
+        ("grok", "One step", Some(How::Finished)),
+        ("antigravity", "Step worker", None),
+    ] {
+        let events = match harness {
+            "claude-code" => heard(harness, "subagent"),
+            _ => play(harness, "team", op_answers("team")),
+        };
+        let began = events.iter().find_map(|e| match e {
+            Event::Began(r) if r.kind == Kind::Agent => Some(r.clone()),
+            _ => None,
+        });
+        let began = began.expect(harness);
+        assert_eq!(began.name, name, "{harness}");
+        let over = events.iter().find_map(|e| match e {
+            Event::Over(id, how) if *id == began.id => Some(*how),
+            _ => None,
+        });
+        assert_eq!(over, Some(how), "{harness}");
+        let asked = events.iter().find_map(|e| match e {
+            Event::Task { child, text } if *child == began.id => Some(text.as_str()),
+            _ => None,
+        });
+        let asked = asked.unwrap_or_else(|| panic!("{harness}: its task is not told"));
+        assert!(asked.contains("CASE:"), "{harness}: {asked}");
+        let of = |e: &Event| match e {
+            Event::Tool { child, .. } | Event::Words { child, .. } => child.clone(),
+            Event::Asks(ask) => ask.child.clone(),
+            _ => None,
+        };
+        let children: Vec<_> = events.iter().filter_map(of).collect();
+        assert!(!children.is_empty(), "{harness}");
+        assert!(children.iter().all(|c| *c == began.id), "{harness}: {children:?}");
+    }
+    let one = heard("codex", "leaves").into_iter().find_map(|e| match e {
+        Event::Began(r) => Some(r.name),
+        _ => None,
+    });
+    assert_eq!(one.as_deref(), Some("step"));
+}
+
+/// Two calls started a subagent before either did a thing: which one works is
+/// not said, and none is given its steps.
+#[test]
+fn a_step_of_one_of_two_subagents_is_not_given_to_either() {
+    let mut p = speaking("antigravity", PathBuf::new());
+    let mut call = |id: &str, name: &str| {
+        let input = json!({"Role": id, "Prompt": "Look"});
+        let update = json!({"sessionUpdate": "tool_call", "toolCallId": id, "name": name, "rawInput": input});
+        let params = json!({"update": update});
+        p.hear(&json!({"method": "session/update", "params": params})).events
+    };
+    call("one", "invoke_subagent");
+    call("two", "invoke_subagent");
+    let steps = call("9b53:three", "run_command");
+    let [Event::Tool { child: Some(child), .. }] = steps.as_slice() else { panic!("{steps:?}") };
+    assert_eq!(child, "9b53");
+}
+
+/// Recorded as each was stopped alone, by the harness's own call: what the
+/// adapter asks for is what was asked there, and the end is told after it.
+#[test]
+fn one_thing_that_runs_is_stopped_alone_where_its_harness_can() {
+    for harness in ["claude-code", "codex", "grok"] {
+        for op in ["stop-agent", "stop-command"] {
+            let mut p = speaking(harness, PathBuf::new());
+            let (mut asked, mut wanted) = (Vec::new(), Vec::new());
+            let (mut runs, mut over) = (None, None);
+            for line in recording(harness, op) {
+                let v = &line["v"];
+                if line["way"] == "out" {
+                    let one: &Running = runs.as_ref().expect("it runs");
+                    assert!(one.stops, "{harness} {op}");
+                    if asked.is_empty() {
+                        asked = p.stop(&one.id);
+                    }
+                    wanted.push(v.clone());
+                    continue;
+                }
+                for event in p.hear(v).events {
+                    match event {
+                        Event::Began(r) if runs.is_none() => runs = Some(r),
+                        Event::Over(id, how) if runs.as_ref().is_some_and(|r| r.id == id) => {
+                            assert!(!asked.is_empty(), "{harness} {op}: over before its stop");
+                            over = Some(how);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let named = |all: Vec<Value>| -> Vec<Value> {
+                let what = |v: Value| json!([v["method"], v["params"], v["request"]]);
+                all.into_iter().map(what).collect()
+            };
+            assert_eq!(named(asked), named(wanted), "{harness} {op}");
+            let how = over.unwrap_or_else(|| panic!("{harness} {op}: no end told"));
+            if op == "stop-agent" {
+                assert_eq!(how, Some(How::Stopped), "{harness}");
+            }
+        }
+    }
+    // Antigravity has no way to: nothing is asked, and its row offers none.
+    let events = heard("antigravity", "team");
+    let agent = events.iter().find_map(|e| match e {
+        Event::Began(r) => Some(r.clone()),
+        _ => None,
+    });
+    let agent = agent.expect("its subagent");
+    assert!(!agent.stops);
+    assert!(speaking("antigravity", PathBuf::new()).stop(&agent.id).is_empty());
+}
+
+/// A command that printed a line every 3 s, left running.
+#[test]
+fn what_a_command_left_running_prints_is_told_until_it_is_over() {
+    for harness in ["claude-code", "codex", "grok"] {
+        let mut p = speaking(harness, PathBuf::new());
+        let (mut said, mut runs) = (Vec::new(), None);
+        for line in recording(harness, "prints") {
+            for event in p.hear(&line["v"]).events {
+                match event {
+                    Event::Began(r) => runs = Some(r.id),
+                    Event::Over(id, _) if runs.as_ref() == Some(&id) => runs = None,
+                    _ => {}
+                }
+            }
+            for (id, print) in p.printed() {
+                assert_eq!(Some(&id), runs.as_ref(), "{harness}");
+                said.push(print);
+            }
+        }
+        assert_eq!((runs, p.printed()), (None, Vec::new()), "{harness}");
+        match said.pop().expect(harness) {
+            Print::File(path) => assert!(path.ends_with("tasks/bctx4l2bt.output"), "{harness}"),
+            Print::Said(text) => {
+                assert_eq!(weft_core::session::last_printed(&text), "line 5", "{harness}");
+            }
+        }
+    }
+}
+
+/// As `heard`, in a session with one prompt sent.
+fn heard_prompted(harness: &str, op: &str) -> Vec<Event> {
+    let mut p = speaking(harness, PathBuf::new());
+    p.open();
+    if harness == "grok" || harness == "antigravity" {
+        p.hear(&json!({"id": 1, "result": {}}));
+    }
+    let mut events = Vec::new();
+    for line in recording(harness, op) {
+        events.extend(p.hear(&line["v"]).events);
+        if line["v"]["result"]["sessionId"].is_string() {
+            p.prompt("one", "Go on", &[]);
+        }
+    }
+    events
+}
+
+#[test]
+fn its_own_list_of_steps_is_told_with_how_each_stands() {
+    for (harness, last) in [
+        ("claude-code", vec![("Read it", Is::Done), ("Write it", Is::Now)]),
+        ("codex", vec![("Read it", Is::Done), ("Write it", Is::Now)]),
+        ("grok", vec![("Read it", Is::Done), ("Write it", Is::Now)]),
+        ("antigravity", vec![("Read it", Is::Done), ("Write it", Is::Now), ("Check it", Is::ToDo)]),
+    ] {
+        let told = heard_prompted(harness, "list").into_iter().rev().find_map(|e| match e {
+            Event::Listed(list) => Some(list),
+            _ => None,
+        });
+        let told = told.expect(harness);
+        let told: Vec<_> = told.iter().map(|l| (l.text.as_str(), l.is)).collect();
+        assert_eq!(told, last, "{harness}");
+    }
+}
+
+#[test]
+fn how_full_the_conversation_is_is_told_with_what_it_can_hold() {
+    for (harness, used, size) in [
+        ("claude-code", 1000, 65_536),
+        ("codex", 1020, 258_400),
+        ("grok", 1020, 65_536),
+        ("antigravity", 1020, 1_048_576),
+    ] {
+        let told = heard_prompted(harness, "list").into_iter().rev().find_map(|e| match e {
+            Event::Context(context) => Some(context),
+            _ => None,
+        });
+        assert_eq!(told.expect(harness), Some(Context { used, size }), "{harness}");
+    }
+    // Nothing is kept of what was said before the conversation was made shorter.
+    let mut p = speaking("claude-code", PathBuf::new());
+    let shorter = p.hear(&json!({"type": "system", "subtype": "compact_boundary"})).events;
+    assert_eq!(shorter, [Event::Context(None)]);
+}
+
+/// Recorded on accounts with a plan; the lab's own have none.
+#[test]
+fn what_is_used_of_a_plan_is_told_for_the_spans_it_names() {
+    let limits = |harness: &str| {
+        let told = heard(harness, "limits").into_iter().find_map(|e| match e {
+            Event::Limits(limits) => Some(limits),
+            _ => None,
+        });
+        told.expect(harness)
+    };
+    let week = 7 * 24 * 60;
+    let limit = |minutes, percent, resets| Limit { minutes, percent, resets: Some(resets) };
+    assert_eq!(
+        limits("claude-code"),
+        [limit(300, 32, 1_788_784_800_000), limit(week, 34, 1_788_984_000_000)]
+    );
+    assert_eq!(limits("codex"), [limit(week, 32, 1_789_437_637_000)]);
+    let none = |e: &Event| matches!(e, Event::Limits(_));
+    assert!(!heard_prompted("codex", "list").iter().any(none));
 }
 
 #[test]
@@ -402,6 +631,41 @@ fn a_command_goes_on_as_its_sessions_past_is_read() {
     assert_eq!(of, ["left", "over", "left", "over"], "{told:#?}");
 }
 
+/// Where the app says how a command ended, so does Weft.
+#[test]
+fn a_command_left_running_ends_as_its_app_says() {
+    use How::*;
+    let recorded = [
+        ("claude-code", "left", Finished),
+        ("claude-code", "stop-command", Stopped),
+        ("grok", "left", Finished),
+        ("grok", "stop-command", Stopped),
+    ];
+    for (harness, op, how) in recorded {
+        let events = heard(harness, op);
+        let commands: Vec<&String> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Began(r) if r.kind == Kind::Command => Some(&r.id),
+                _ => None,
+            })
+            .collect();
+        let last = events.iter().rev().find_map(|e| match e {
+            Event::Over(id, how) if commands.contains(&id) => Some(*how),
+            _ => None,
+        });
+        assert_eq!(last, Some(Some(how)), "{harness} {op}");
+    }
+}
+
+/// A wake that came is told from one that was taken back.
+#[test]
+fn a_wake_that_came_begins_a_turn() {
+    let woke = |op: &str| count(&told(&heard("claude-code", op)), "woke");
+    let came = ["wake", "schedule", "unset", "unschedule"].map(woke);
+    assert_eq!(came, [1, 1, 0, 0]);
+}
+
 #[test]
 fn a_wake_is_told_with_its_time_until_it_comes_or_is_taken_back() {
     let told_of = |op: &str| told(&heard("claude-code", op));
@@ -411,6 +675,19 @@ fn a_wake_is_told_with_its_time_until_it_comes_or_is_taken_back() {
     assert!(at(&woke, "ended Done") < at(&woke, "wakes no more"), "{woke:#?}");
     let back = told_of("unset");
     assert!(at(&back, "wakes at 1798610700000") < at(&back, "wakes no more"), "{back:#?}");
+    let came = told_of("schedule");
+    assert!(at(&came, "wakes at 1798641720000") < at(&came, "ended Done"), "{came:#?}");
+    assert!(at(&came, "ended Done") < at(&came, "wakes no more"), "{came:#?}");
+    let dropped = told_of("unschedule");
+    assert!(at(&dropped, "wakes at 1798709400000") < at(&dropped, "wakes no more"), "{dropped:#?}");
+    let words = |op: &str| {
+        heard("claude-code", op).into_iter().find_map(|e| match e {
+            Event::Began(r) => Some(r.name),
+            _ => None,
+        })
+    };
+    assert_eq!(words("unschedule").as_deref(), Some("Look at the build again"));
+    assert_eq!(words("schedule").as_deref(), Some("It is time. CASE:woken-cron"));
 }
 
 #[test]
@@ -420,7 +697,7 @@ fn a_turn_the_harness_begins_itself_as_a_subagent_ends_is_over_when_it_says_so()
     let lines = recording("grok", "leaves");
     let (opened, rest) = lines.split_at(2);
     opened.iter().for_each(|l| drop(p.hear(&l["v"])));
-    p.prompt("one", "Start one and leave. CASE:lead-leaves");
+    p.prompt("one", "Start one and leave. CASE:lead-leaves", &[]);
     let events: Vec<Event> = rest.iter().flat_map(|l| p.hear(&l["v"]).events).collect();
     let told = told(&events);
     assert_eq!(count(&told, "ended Done"), 2, "each turn of its own once: {told:#?}");
@@ -837,7 +1114,7 @@ fn a_prompt_that_fails_as_signed_out_is_told_from_any_other_failure() {
             let mut p = speaking(harness, "/w".into());
             p.open();
             runs_on(&mut p, &models_of(harness)[0]);
-            let prompt = p.prompt("p1", "hello").remove(0);
+            let prompt = p.prompt("p1", "hello", &[]).remove(0);
             let mut messages = failed(harness, signed_out);
             if messages[0].get("id").is_some() {
                 messages[0]["id"] = prompt["id"].clone();
@@ -916,7 +1193,7 @@ fn a_typed_command_is_the_app_servers_own_call() {
         let mut p = speaking("codex", "/w".into());
         p.open();
         runs_on(&mut p, &models_of("codex")[0]);
-        let sent = p.prompt("p1", typed).remove(0);
+        let sent = p.prompt("p1", typed, &[]).remove(0);
         params["threadId"] = json!("t");
         assert_eq!((&sent["method"], &sent["params"]), (&json!(method), &params), "{typed}");
         // Taken once the app says so, and not when it refuses.
@@ -926,11 +1203,64 @@ fn a_typed_command_is_the_app_servers_own_call() {
         let rest = (!turn).then_some(Event::Ended(End::Done));
         let arrived = Event::Arrived("p1".into());
         assert_eq!(yes.events, [Some(arrived), rest].into_iter().flatten().collect::<Vec<_>>());
-        let sent = p.prompt("p2", typed).remove(0);
+        let sent = p.prompt("p2", typed, &[]).remove(0);
         let no = p.hear(&json!({"id": sent["id"], "error": {"message": "not now"}}));
         let failed = Event::Ended(End::Failed("not now".into()));
         assert_eq!(no.events, [Event::Refused("not now".into()), failed], "{typed}");
     }
+}
+
+#[test]
+fn the_app_server_says_whether_its_goal_goes_on() {
+    let mut p = speaking("codex", "/w".into());
+    p.open();
+    runs_on(&mut p, &models_of("codex")[0]);
+    let mut told = |method: &str, of: Value| {
+        let mut params = json!({"threadId": "t"});
+        params.as_object_mut().unwrap().extend(of.as_object().unwrap().clone());
+        p.hear(&json!({"method": method, "params": params})).events
+    };
+    for (status, going) in [("active", true), ("paused", false), ("complete", false)] {
+        let goal = json!({"goal": {"objective": "Ship it", "status": status}});
+        assert_eq!(told("thread/goal/updated", goal), [Event::Goal(going)], "{status}");
+    }
+    assert_eq!(told("thread/goal/cleared", json!({})), [Event::Goal(false)]);
+}
+
+/// As each app took one in the lab.
+#[test]
+fn a_picture_goes_with_the_words_as_each_app_takes_one() {
+    let mime = "image/jpeg";
+    let picture = Picture { path: "/a/photo.jpg".into(), mime, data: "AAAA".into() };
+    for harness in FOUR {
+        let mut p = speaking(harness, "/w".into());
+        p.open();
+        runs_on(&mut p, &models_of(harness)[0]);
+        if matches!(harness, "grok" | "antigravity") {
+            let can = json!({"promptCapabilities": {"image": true}});
+            p.hear(&json!({"id": 1, "result": {"agentCapabilities": can}}));
+        }
+        assert!(p.takes_pictures("Look"), "{harness}");
+        let sent = p.prompt("p1", "Look", std::slice::from_ref(&picture)).remove(0);
+        let (input, shown) = match harness {
+            "codex" => {
+                (&sent["params"]["input"], json!({"type": "localImage", "path": "/a/photo.jpg"}))
+            }
+            "grok" | "antigravity" => (
+                &sent["params"]["prompt"],
+                json!({"type": "image", "mimeType": mime, "data": "AAAA"}),
+            ),
+            _ => (
+                &sent["message"]["content"],
+                json!({"type": "image", "source": {"type": "base64", "media_type": mime, "data": "AAAA"}}),
+            ),
+        };
+        assert_eq!((&input[0]["text"], &input[1]), (&json!("Look"), &shown), "{harness}");
+    }
+    // Codex's own commands take words alone.
+    let p = speaking("codex", "/w".into());
+    assert!(!p.takes_pictures("/goal Ship it") && !p.takes_pictures("/review the parser"));
+    assert!(p.takes_pictures("/plan the parser"));
 }
 
 /// A prompt whose turn never starts leaves no turn to wait for.
@@ -939,9 +1269,9 @@ fn a_prompt_the_app_server_refuses_ends_its_turn() {
     let mut p = speaking("codex", "/w".into());
     p.open();
     runs_on(&mut p, &models_of("codex")[0]);
-    let sent = p.prompt("p1", "hello").remove(0);
+    let sent = p.prompt("p1", "hello", &[]).remove(0);
     assert_eq!(p.hear(&json!({"id": sent["id"], "result": {}})).events, []);
-    let sent = p.prompt("p2", "hello").remove(0);
+    let sent = p.prompt("p2", "hello", &[]).remove(0);
     let no = p.hear(&json!({"id": sent["id"], "error": {"message": "no"}}));
     let failed = Event::Ended(End::Failed("no".into()));
     assert_eq!(no.events, [Event::Refused("no".into()), failed]);
@@ -952,12 +1282,12 @@ fn a_command_with_a_message_plans_it_and_other_words_stay_words() {
     let mut p = speaking("codex", "/w".into());
     p.open();
     runs_on(&mut p, &models_of("codex")[0]);
-    let sent = p.prompt("p1", "/plan Move the parser.").remove(0);
+    let sent = p.prompt("p1", "/plan Move the parser.", &[]).remove(0);
     assert_eq!(sent["method"], "turn/start");
     assert_eq!(sent["params"]["input"][0]["text"], "Move the parser.");
     assert_eq!(sent["params"]["collaborationMode"]["mode"], "plan");
     for words in ["/goals are fine", "Do it.\n/goal Ship it", "/w/src/main.rs fails", "/goal"] {
-        let sent = p.prompt("p2", words).remove(0);
+        let sent = p.prompt("p2", words, &[]).remove(0);
         assert_eq!(sent["method"], "turn/start", "{words}");
         assert_eq!(sent["params"]["input"][0]["text"], words);
         assert!(sent["params"].get("collaborationMode").is_none(), "{words}");
@@ -972,7 +1302,7 @@ fn a_typed_plan_is_the_harnesss_own_mode() {
         let mut p = speaking(harness, "/w".into());
         p.open();
         runs_on(&mut p, &models_of(harness)[0]);
-        let sent = p.prompt("p1", "/plan");
+        let sent = p.prompt("p1", "/plan", &[]);
         assert_eq!(sent.len(), 1, "{harness}: no turn runs");
         assert!(sent[0].to_string().contains("\"plan\""), "{harness}: {sent:?}");
         let id = sent[0].get("request_id").or(sent[0].get("id"));
@@ -981,15 +1311,15 @@ fn a_typed_plan_is_the_harnesss_own_mode() {
         let done = [Event::Arrived("p1".into()), Event::Ended(End::Done)];
         assert_eq!(p.hear(&yes).events, done, "{harness}");
 
-        let sent = p.prompt("p2", "/plan Move the parser.");
+        let sent = p.prompt("p2", "/plan Move the parser.", &[]);
         assert_eq!(sent.len(), 2, "{harness}");
         assert!(sent[1].to_string().contains("\"Move the parser.\""), "{harness}: {sent:?}");
         for words in ["/planning is hard", "Then /plan it"] {
-            assert_eq!(p.prompt("p3", words).len(), 1, "{harness}");
+            assert_eq!(p.prompt("p3", words, &[]).len(), 1, "{harness}");
         }
     }
     let mut p = speaking("antigravity", "/w".into());
-    assert!(p.prompt("p1", "/plan")[0].to_string().contains("\"/plan\""));
+    assert!(p.prompt("p1", "/plan", &[])[0].to_string().contains("\"/plan\""));
 }
 
 /// Work asked of a session that plans is put back to the mode it was in
@@ -1028,7 +1358,7 @@ fn work_takes_a_session_out_of_planning_first() {
 
         // Weft's own `/plan` counts before the app says so.
         if app != "antigravity" {
-            p.prompt("p1", "/plan Move it.");
+            p.prompt("p1", "/plan Move it.", &[]);
             assert!(said(&p.leave_plan()).contains(&format!("\"{before}\"")), "{app}");
         }
     }

@@ -41,6 +41,15 @@ pub struct Ref {
     pub modified: i64,
 }
 
+/// A file that went with a message of the person's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentFile {
+    pub path: String,
+    /// As it is now; none when it is no longer there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<Ref>,
+}
+
 fn table() -> &'static BTreeMap<String, FileKind> {
     static TABLE: OnceLock<BTreeMap<String, FileKind>> = OnceLock::new();
     TABLE.get_or_init(|| {
@@ -109,6 +118,33 @@ pub fn mime_of(path: &str) -> &'static str {
         _ if kind_named(path) == Some(FileKind::Text) => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }
+}
+
+/// The most a file sent to a machine for a message may have, in bytes.
+pub const ADDED_MOST: u64 = 50 * 1024 * 1024;
+
+/// A file's own name as it can be kept: no folder of it, nothing hidden and
+/// no control character, and short enough for any disk.
+pub fn plain_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let plain: String = last.chars().filter(|c| !c.is_control()).collect();
+    let plain = plain.trim().trim_start_matches('.');
+    let (stem, ext) = match plain.rsplit_once('.') {
+        Some((stem, ext)) if ext.len() <= 16 => (stem, format!(".{ext}")),
+        _ => (plain, String::new()),
+    };
+    let mut stem = stem.to_string();
+    while stem.len() + ext.len() > 120 {
+        stem.pop();
+    }
+    if stem.is_empty() { format!("file{ext}") } else { stem + &ext }
+}
+
+/// The media type of a picture an agent's app takes as one; any other file
+/// goes to it by its path.
+pub fn picture_type(path: &str) -> Option<&'static str> {
+    let mime = mime_of(path);
+    matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp").then_some(mime)
 }
 
 /// The kind, corrected by the file's first bytes: a "text" file holding a
@@ -213,6 +249,25 @@ fn decode(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_kept_plain_and_with_its_ending() {
+        let plain = [
+            ("photo 1.HEIC", "photo 1.HEIC"),
+            ("../../etc/passwd", "passwd"),
+            ("C:\\a\\b.txt", "b.txt"),
+            (".env", "env"),
+            ("a\nb.md", "ab.md"),
+            ("", "file"),
+            ("..", "file"),
+            ("x/.png", "png"),
+        ];
+        for (name, kept) in plain {
+            assert_eq!(plain_name(name), kept, "{name:?}");
+        }
+        let long = plain_name(&format!("{}.pdf", "é".repeat(200)));
+        assert!(long.len() <= 120 && long.ends_with("é.pdf"), "{long}");
+    }
 
     #[test]
     fn a_kind_comes_from_the_extension_in_any_case() {

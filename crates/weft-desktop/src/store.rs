@@ -7,6 +7,15 @@ use std::path::PathBuf;
 use crate::daemon::ProjectClient;
 use weft_core::conversation::Item;
 
+/// Whose conversation it is, when it is no pane's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Apart {
+    /// An ended session's, by its row's key.
+    Past(String),
+    /// That of a subagent of a pane's agent, by its harness's id.
+    Child { pane: u32, id: String },
+}
+
 #[derive(Default)]
 pub struct Store {
     /// What the machine is called until the daemon says.
@@ -25,8 +34,11 @@ pub struct Store {
     pub conversation_cursors: HashMap<(PathBuf, u32), (Option<String>, String)>,
     /// When the shown conversations were last read for what their files added.
     pub followed_at: Option<std::time::Instant>,
-    /// The ended sessions read, each as its project and its row's key.
-    pub past_read: Vec<(PathBuf, String)>,
+    /// The conversations read that are no pane's own, each with its project.
+    pub apart: Vec<(PathBuf, Apart)>,
+    /// The subagent whose conversation stands in place of its agent's, by its
+    /// harness's id.
+    pub sub_agents: HashMap<(PathBuf, u32), String>,
     /// Why each project last failed to open, as told, and since when.
     pub not_opened: HashMap<PathBuf, (String, i64)>,
     /// Folders the person just picked: once connected, made ready if they

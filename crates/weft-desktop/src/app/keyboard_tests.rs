@@ -60,7 +60,7 @@ fn a_menu_opens_with_enter_moves_with_the_arrows_and_gives_the_keyboard_back() {
     let (_tmp, mut app, mut wire) = talking(with(json!({})));
     press(&mut app, &["tab", "tab"]);
     press(&mut app, &["enter"]);
-    assert_eq!(app.dialogs.menu, Some(Menu::Foot(FootMenu::Models)));
+    assert_eq!(app.dialogs.menu, Some(Menu::Foot(FootMenu::Model)));
     assert_eq!(on(&app).as_deref(), Some("pick Opus 5.5"), "on the one in use");
     press(&mut app, &["down", "enter"]);
     let picked = SessionVerb::Pick { model: Some("haiku".into()), effort: None };

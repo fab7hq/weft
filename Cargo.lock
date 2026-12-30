@@ -7012,6 +7012,7 @@ dependencies = [
  "anyhow",
  "gpui-pre",
  "gpui-pre-platform",
+ "image",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "raw-window-handle",
@@ -7073,6 +7074,7 @@ name = "weftd"
 version = "0.9.1"
 dependencies = [
  "anyhow",
+ "base64ct",
  "jiff",
  "libc",
  "portable-pty",

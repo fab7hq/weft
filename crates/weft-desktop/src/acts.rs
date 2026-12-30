@@ -75,6 +75,12 @@ impl Acts {
         self.list.iter().find(|a| a.action == *action && a.on == *on)
     }
 
+    /// Of what was asked last and is not answered yet, the first `what` takes.
+    pub fn waits<T>(&self, what: impl Fn(&Action) -> Option<T>) -> Option<T> {
+        let works = self.list.iter().rev().filter(|a| a.stands == Stands::Works);
+        works.map(|a| &a.action).find_map(what)
+    }
+
     /// An act was sent, in the place of an earlier one the same.
     pub fn began(
         &mut self,

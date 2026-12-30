@@ -23,6 +23,8 @@ request = { command = "CommandLine", about = ["toolSummary"] }   # in a request,
 no_ends_turn = true   # and drops a prompt that comes just then
 plan_mode = "plan"
 plan_typed = true   # it takes a typed /plan itself: Weft does not set the mode
+delegates = { tool = "invoke_subagent", name = "Role", task = "Prompt" }   # it says nothing more of a subagent: its turn lasts until the subagent is done
+list = { tool = "update_steps", steps = "steps", text = "title" }
 own_model = { file = "settings.json", key = "model" }   # it starts on a default of its own
 lists = { command = ["models"], efforts = ["none", "low", "medium", "high", "xhigh", "max"] }   # prints its models, each at each effort
 

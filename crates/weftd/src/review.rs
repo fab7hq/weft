@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use ringframe::api;
 use weft_core::conversation::{Conversation, Item, Kind};
 use weft_core::own::{Turn, Unit, Words};
-use weft_core::steps::Said;
 use weft_core::turns::stamp;
 
 use crate::units::{Units, prompt_digest};
@@ -221,7 +220,8 @@ fn persons(unit: &Unit, text: &str) -> Option<String> {
     if unit.told.contains(&prompt_digest(text)) {
         return None;
     }
-    Some(Said::of(text, &unit.said).map_or(text, |s| &s.words).to_string())
+    let sent = unit.said.iter().rev().find_map(|s| s.is(text));
+    Some(sent.unwrap_or_else(|| text.to_string()))
 }
 
 /// Put what was said in one session with the unit, where the turn it was said
@@ -264,6 +264,8 @@ fn add(out: &mut api::Unit, said: &[Item], turns: &[(&Turn, bool)], unit: &Unit)
 
 #[cfg(test)]
 mod tests {
+    use weft_core::steps::Said;
+
     use super::*;
 
     fn turn(from: u64, to: u64) -> Turn {
@@ -437,7 +439,9 @@ mod tests {
         };
         let (session, lead) = ("Fix the login.", "Ship the docs.");
         let whole = |words: &str| sent.whole(words);
-        let said = |words: &str| vec![Said { words: words.into(), sent: sent.clone() }];
+        let said = |words: &str| {
+            vec![Said { words: words.into(), sent: Some(sent.clone()), files: Vec::new(), at: 0 }]
+        };
 
         let mut own = unit("s", &[turn(1000, 2000)]);
         own.said = said(session);

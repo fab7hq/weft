@@ -2,6 +2,7 @@
 
 pub mod action;
 pub mod acts;
+pub mod added;
 pub mod app;
 pub mod bottom_bar;
 pub mod closing;
@@ -20,11 +21,13 @@ pub mod keys;
 pub mod markdown_view;
 pub mod notices;
 pub mod panes_view;
+pub mod picked;
 pub mod places;
 pub mod request;
 pub mod seal_dialog;
 pub mod session_view;
 pub mod sheets;
+pub mod side;
 pub mod skip_view;
 pub mod store;
 pub mod team;

@@ -1,7 +1,8 @@
 //! `stream-json`: a line each way, and control requests beside the
 //! conversation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
 
@@ -9,8 +10,9 @@ use weft_core::headless::Headless;
 use weft_core::models::Model;
 
 use super::{
-    Answer, Ask, End, Event, Heard, Kind, Mode, Models, Named, Pick, Protocol, Running, Start,
-    What, able, cannot_show, command_done, levels, list, named, picked, questions, text, to_plan,
+    Answer, Ask, Context, End, Event, Heard, How, Is, Kind, Limit, Listed, Mode, Models, Named,
+    Pick, Picture, Print, Protocol, Running, Start, What, able, cannot_show, command_done, levels,
+    list, named, picked, questions, text, to_plan,
 };
 use crate::turns::now_millis;
 
@@ -29,11 +31,25 @@ pub struct StreamJson {
     /// The models the harness listed, and the one last picked.
     models: Value,
     picked: Option<String>,
-    /// The commands the tools were given, by their call, during a turn: what
-    /// is left running is told by its call.
-    commands: HashMap<String, String>,
+    /// What the tools were given, by their call, during a turn: what is left
+    /// running or set for later is told by its call.
+    calls: HashMap<String, Value>,
     /// What was left running, as it was last told.
     left: Vec<Running>,
+    /// Its own id of each subagent that works, by the call that started it.
+    agents: HashMap<String, String>,
+    /// The file that each command's output goes to, by the command's id.
+    outputs: HashMap<String, PathBuf>,
+    /// The turns it set for a time of the day, by its id of each.
+    schedules: Vec<Running>,
+    /// Those of them that repeat.
+    repeats: HashSet<String>,
+    /// Its own list of steps, by its id of each.
+    list: Vec<(String, Listed)>,
+    /// The model of its last words, the tokens that went to it, and what it
+    /// can hold.
+    filled: (String, u64),
+    size: Option<u64>,
 }
 
 /// The first control request: its answer says the harness takes prompts.
@@ -66,8 +82,15 @@ impl StreamJson {
             mode: Mode::default(),
             models: Value::Null,
             picked: None,
-            commands: HashMap::new(),
+            calls: HashMap::new(),
             left: Vec::new(),
+            agents: HashMap::new(),
+            outputs: HashMap::new(),
+            schedules: Vec::new(),
+            repeats: HashSet::new(),
+            list: Vec::new(),
+            filled: Default::default(),
+            size: None,
         }
     }
 
@@ -79,18 +102,16 @@ impl StreamJson {
             .map(|t| {
                 let id = text(&t["task_id"]);
                 let known = self.left.iter().find(|r| r.id == id).cloned();
-                known.unwrap_or_else(|| Running {
-                    id,
-                    kind: Kind::Command,
-                    name: text(&t["description"]),
-                    since: t["start_time"].as_i64().unwrap_or_else(now_millis),
-                    at: None,
+                known.unwrap_or_else(|| {
+                    let since = t["start_time"].as_i64().unwrap_or_else(now_millis);
+                    let name = text(&t["description"]);
+                    Running { stops: true, ..Running::new(id, Kind::Command, name, since) }
                 })
             })
             .collect();
         let was = std::mem::replace(&mut self.left, now);
         let over = was.iter().filter(|r| !self.left.iter().any(|n| n.id == r.id));
-        let mut events: Vec<_> = over.map(|r| Event::Over(r.id.clone())).collect();
+        let mut events: Vec<_> = over.map(|r| Event::Over(r.id.clone(), None)).collect();
         let new = self.left.iter().filter(|n| !was.iter().any(|r| r.id == n.id));
         events.extend(new.cloned().map(Event::Began));
         events
@@ -98,37 +119,135 @@ impl StreamJson {
 
     /// A task started: a subagent, or a command, whose call says the command
     /// itself. A command that its turn waits for is not left running.
-    fn task_started(&mut self, message: &Value) -> Option<Event> {
+    fn task_started(&mut self, message: &Value) -> Vec<Event> {
         let call = text(&message["tool_use_id"]);
         if message["task_type"] == "local_agent" {
-            return Some(Event::Began(Running {
-                id: call,
-                kind: Kind::Agent,
-                name: text(&message["description"]),
-                since: now_millis(),
-                at: None,
-            }));
+            self.agents.insert(call.clone(), text(&message["task_id"]));
+            let name = text(&message["description"]);
+            let agent = Running::new(call.clone(), Kind::Agent, name, now_millis());
+            let began = Event::Began(Running { stops: true, ..agent });
+            let asked = message["prompt"].as_str().map(String::from);
+            return [began].into_iter().chain(asked.map(|t| Event::task(&call, t))).collect();
         }
-        let command = self.commands.get(&call)?;
-        let left = self.left.iter_mut().find(|r| message["task_id"] == *r.id)?;
-        left.name.clone_from(command);
-        Some(Event::Began(left.clone()))
+        let command = self.calls.get(&call).and_then(|c| self.how.request.command(c));
+        let left = self.left.iter_mut().find(|r| message["task_id"] == *r.id);
+        let named = command.zip(left).map(|(command, left)| {
+            left.name = command.into();
+            Event::Began(left.clone())
+        });
+        named.into_iter().collect()
     }
 
-    /// What a tool's result says of the session's own wake: when it is set
-    /// for, or zero once it is taken back.
-    fn wake(message: &Value) -> Option<Event> {
-        let at = message["tool_use_result"]["scheduledFor"].as_i64()?;
-        if at == 0 {
-            return Some(Event::Over(WAKE.into()));
-        }
-        Some(Event::Began(Running {
-            id: WAKE.into(),
-            kind: Kind::Wake,
-            name: String::new(),
-            since: now_millis(),
+    /// What a tool's result says of a turn the session is to begin itself: its
+    /// one wake, with its time or zero once it is taken back, or a schedule,
+    /// by its own id. Its words are in the call.
+    fn wake(&mut self, message: &Value) -> Option<Event> {
+        let result = &message["tool_use_result"];
+        let call = self.calls.get(&text(&message["message"]["content"][0]["tool_use_id"]));
+        let words = |key: &str| call.map(|c| text(&c[key])).filter(|w| !w.is_empty());
+        let name = words("reason").or_else(|| words("prompt")).unwrap_or_default();
+        let set = |id: String, at| Running {
             at: Some(at),
-        }))
+            ..Running::new(id, Kind::Wake, name, now_millis())
+        };
+        if let Some(at) = result["scheduledFor"].as_i64() {
+            return Some(match at {
+                0 => Event::Over(WAKE.into(), None),
+                at => Event::Began(set(WAKE.into(), at)),
+            });
+        }
+        let id = result["id"].as_str()?;
+        self.schedules.retain(|s| s.id != id);
+        let Some(at) = result["nextFireAt"].as_i64() else {
+            return Some(Event::Over(id.into(), None));
+        };
+        let set = set(id.into(), at);
+        if result["recurring"] == true {
+            self.repeats.insert(id.into());
+        }
+        self.schedules.push(set.clone());
+        Some(Event::Began(set))
+    }
+
+    /// A schedule began a turn, and the app does not say which: those whose
+    /// time has come. One that repeats is on, its next time not said.
+    fn schedule_came(&mut self) -> Vec<Event> {
+        let now = now_millis();
+        let (come, wait) = std::mem::take(&mut self.schedules)
+            .into_iter()
+            .partition::<Vec<_>, _>(|s| s.at.is_some_and(|at| at <= now));
+        self.schedules = wait;
+        // One that repeats says no next time: it came, when no other can have.
+        if come.is_empty()
+            && let [one] = self.schedules.iter().filter(|s| s.at.is_none()).collect::<Vec<_>>()[..]
+        {
+            return vec![Event::Woke(one.id.clone())];
+        }
+        let mut events = Vec::new();
+        for mut s in come {
+            events.push(Event::Woke(s.id.clone()));
+            if self.repeats.contains(&s.id) {
+                s.at = None;
+                events.push(Event::Began(s.clone()));
+                self.schedules.push(s);
+            } else {
+                events.push(Event::Over(s.id, None));
+            }
+        }
+        events
+    }
+
+    /// A step was added to its own list, or changed.
+    fn listed(&mut self, message: &Value) -> Option<Event> {
+        let result = &message["tool_use_result"];
+        if let Some(id) = result["task"]["id"].as_str() {
+            let step = Listed { text: text(&result["task"]["subject"]), is: Is::ToDo };
+            self.list.push((id.into(), step));
+        } else {
+            let id = result["taskId"].as_str()?;
+            let to = result["statusChange"]["to"].as_str();
+            if to == Some("deleted") {
+                self.list.retain(|(of, _)| of != id);
+            }
+            let call = self.calls.get(&text(&message["message"]["content"][0]["tool_use_id"]));
+            let subject = call.and_then(|c| c["subject"].as_str());
+            if let Some((_, step)) = self.list.iter_mut().find(|(of, _)| of == id) {
+                step.is = to.and_then(Is::of).unwrap_or(step.is);
+                step.text = subject.map_or_else(|| std::mem::take(&mut step.text), Into::into);
+            }
+        }
+        Some(Event::Listed(self.list.iter().map(|(_, step)| step.clone()).collect()))
+    }
+
+    /// The agent's own words say what went to its model for them.
+    fn fills(&mut self, message: &Value) -> Option<Event> {
+        let (model, usage) = (text(&message["model"]), &message["usage"]);
+        let parts = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"];
+        let used = parts.iter().filter_map(|p| usage[p].as_u64()).sum();
+        if used == 0 {
+            return None;
+        }
+        if !same(&model, &self.filled.0) {
+            self.size = None;
+        }
+        self.filled = (model, used);
+        self.context()
+    }
+
+    fn context(&self) -> Option<Event> {
+        let size = self.size.filter(|size| *size > 0)?;
+        Some(Event::Context(Some(Context { used: self.filled.1, size })))
+    }
+
+    /// The end of a turn says what each of its models can hold.
+    fn holds(&mut self, message: &Value) -> Option<Event> {
+        let mut models = message["modelUsage"].as_object()?.iter();
+        let size = models.find(|(id, _)| same(id, &self.filled.0))?.1["contextWindow"].as_u64();
+        if size == self.size {
+            return None;
+        }
+        self.size = size;
+        self.context()
     }
 
     fn control(&mut self, request: Value) -> Value {
@@ -159,14 +278,20 @@ impl StreamJson {
         }
     }
 
-    fn say(&mut self, id: &str, text: &str) -> Value {
+    fn say(&mut self, id: &str, text: &str, pictures: &[Picture]) -> Value {
         self.prompts.push(id.into());
+        let shown = pictures.iter().map(|p| {
+            let source = json!({"type": "base64", "media_type": p.mime, "data": p.data});
+            json!({"type": "image", "source": source})
+        });
+        let words = json!({"type": "text", "text": text});
+        let content: Vec<_> = std::iter::once(words).chain(shown).collect();
         json!({
             "type": "user",
             "uuid": id,
             "session_id": self.session.as_deref().unwrap_or_default(),
             "parent_tool_use_id": null,
-            "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+            "message": {"role": "user", "content": content},
         })
     }
 
@@ -256,6 +381,21 @@ impl StreamJson {
     }
 }
 
+/// What is used of the person's plan. A span it names otherwise is not told.
+fn limits(info: &Value) -> Option<Event> {
+    let spans = [("five_hour", 5 * 60), ("seven_day", 7 * 24 * 60)];
+    let of = |(name, minutes): &(&str, u32)| {
+        let span = &info["unifiedWindows"][name];
+        Some(Limit {
+            minutes: *minutes,
+            percent: (span["utilization"].as_f64()? * 100.0).round().clamp(0.0, 100.0) as u8,
+            resets: span["resetsAt"].as_i64().map(|s| s * 1000),
+        })
+    };
+    let limits: Vec<_> = spans.iter().filter_map(of).collect();
+    (!limits.is_empty()).then_some(Event::Limits(limits))
+}
+
 /// The efforts of an entry of its list of models.
 fn efforts(model: &Value) -> Vec<Named> {
     levels(list(&model["supportedEffortLevels"]).iter())
@@ -298,27 +438,37 @@ impl Protocol for StreamJson {
             "command_lifecycle" if message["state"] == "queued" => {
                 events.push(Event::Arrived(text(&message["command_uuid"])));
             }
-            // The wake that was set starts a turn. One of a schedule the
-            // app keeps, and restores with the session, has another source.
+            // The wake that was set starts a turn, or a schedule does.
             "command_lifecycle" if message["wakeup_source"] == "loop_wakeup" => {
-                events.push(Event::Over(WAKE.into()));
+                events.extend([Event::Woke(WAKE.into()), Event::Over(WAKE.into(), None)]);
             }
+            "command_lifecycle" if message["wakeup_source"] == "schedule_wakeup" => {
+                events.extend(self.schedule_came());
+            }
+            "rate_limit_event" => events.extend(limits(&message["rate_limit_info"])),
             // Our own prompt, said back.
             "user" if message["isReplay"] == true => {}
             "user" | "assistant" => {
                 if message["error"] == "authentication_failed" {
                     events.push(Event::SignedOut);
                 }
+                let own = child.is_none();
                 let told = Self::said(message, child);
                 for event in &told {
-                    if let Event::Tool { id, input, .. } = event
-                        && let Some(command) = self.how.request.command(input)
-                    {
-                        self.commands.insert(id.clone(), command.into());
+                    if let Event::Tool { id, input, .. } = event {
+                        self.calls.insert(id.clone(), input.clone());
                     }
                 }
                 events.extend(told);
-                events.extend(Self::wake(message));
+                let left = &message["tool_use_result"];
+                if let Some(file) = left["backgroundOutputPath"].as_str() {
+                    self.outputs.insert(text(&left["backgroundTaskId"]), file.into());
+                }
+                if own {
+                    events.extend(self.wake(message));
+                    events.extend(self.listed(message));
+                    events.extend(self.fills(&message["message"]));
+                }
             }
             "stream_event" => {
                 let event = &message["event"];
@@ -331,14 +481,31 @@ impl Protocol for StreamJson {
                 }
             }
             "result" => {
-                self.commands.clear();
+                self.calls.clear();
+                events.extend(self.holds(message));
                 events.extend(self.ended(message));
             }
             "system" => match message["subtype"].as_str().unwrap_or_default() {
                 "background_tasks_changed" => events.extend(self.left_running(&message["tasks"])),
                 "task_started" => events.extend(self.task_started(message)),
-                // A subagent's end, by the call that started it, as its words are.
-                "task_notification" => events.push(Event::Over(text(&message["tool_use_id"]))),
+                // Its end: a subagent's by the call that started it, as its words are.
+                "task_notification" => {
+                    let how = match message["status"].as_str() {
+                        Some("completed") => Some(How::Finished),
+                        Some("failed") => Some(How::Failed),
+                        Some("stopped" | "killed") => Some(How::Stopped),
+                        _ => None,
+                    };
+                    let (task, call) = (text(&message["task_id"]), text(&message["tool_use_id"]));
+                    self.outputs.remove(&task);
+                    self.agents.remove(&call);
+                    // A command goes by its own id.
+                    let left = self.left.iter().position(|r| r.id == task);
+                    let id = left.map_or(call, |at| self.left.remove(at).id);
+                    events.push(Event::Over(id, how));
+                }
+                // What was said of it is of before.
+                "compact_boundary" => events.push(Event::Context(None)),
                 _ => {}
             },
             _ => {}
@@ -346,16 +513,16 @@ impl Protocol for StreamJson {
         Heard { events, send }
     }
 
-    fn prompt(&mut self, id: &str, text: &str) -> Vec<Value> {
+    fn prompt(&mut self, id: &str, text: &str, pictures: &[Picture]) -> Vec<Value> {
         let mode = self.how.plan_mode.clone().zip(to_plan(text));
-        let Some((mode, text)) = mode else { return vec![self.say(id, text)] };
+        let Some((mode, text)) = mode else { return vec![self.say(id, text, pictures)] };
         let set = self.control(json!({"subtype": "set_permission_mode", "mode": mode}));
         self.mode.now = Some(mode);
-        if text.is_empty() {
+        if text.is_empty() && pictures.is_empty() {
             self.command = Some((set["request_id"].clone(), id.into()));
             return vec![set];
         }
-        vec![set, self.say(id, text)]
+        vec![set, self.say(id, text, pictures)]
     }
 
     fn leave_plan(&mut self) -> Vec<Value> {
@@ -369,6 +536,19 @@ impl Protocol for StreamJson {
             return Vec::new();
         }
         vec![self.control(json!({"subtype": "interrupt"}))]
+    }
+
+    fn stop(&mut self, id: &str) -> Vec<Value> {
+        let left = self.left.iter().any(|r| r.id == id).then(|| id.to_string());
+        let task = self.agents.get(id).cloned().or(left);
+        let stop = |task| self.control(json!({"subtype": "stop_task", "task_id": task}));
+        task.map(stop).into_iter().collect()
+    }
+
+    fn printed(&self) -> Vec<(String, Print)> {
+        let file =
+            |r: &Running| Some((r.id.clone(), Print::File(self.outputs.get(&r.id)?.clone())));
+        self.left.iter().filter_map(file).collect()
     }
 
     fn pick(&mut self, pick: &Pick) -> Vec<Value> {

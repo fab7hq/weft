@@ -4,26 +4,27 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ::gpui::{
-    Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, ClipboardItem, Context,
-    CursorStyle, Div, ElementId, EntityInputHandler, FocusHandle, Focusable, FollowMode,
-    FontWeight, IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions, Pixels, Point, Render, Rgba,
-    Role, ScrollHandle, ScrollWheelEvent, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, SystemNotification, UTF16Selection, WeakEntity, Window,
-    WindowBounds as GpuiWindowBounds, WindowId, WindowOptions, div as gpui_div, point, prelude::*,
-    px, relative, rgba, size,
+    Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, ClipboardEntry, ClipboardItem,
+    Context, CursorStyle, Div, ElementId, EntityInputHandler, ExternalPaths, FocusHandle,
+    Focusable, FollowMode, FontWeight, IntoElement, KeyDownEvent, ListAlignment, ListState,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions,
+    Pixels, Point, Render, Rgba, Role, ScrollHandle, ScrollWheelEvent, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, SystemNotification, UTF16Selection,
+    WeakEntity, Window, WindowBounds as GpuiWindowBounds, WindowId, WindowOptions, div as gpui_div,
+    point, prelude::*, px, relative, rgba, size,
 };
 use anyhow::Result;
 use weft_core::state::WindowBounds;
 use weft_core::text_keys::System;
 
 use crate::action::{Action, Focus, PaneAct, SheetAct, TeamAct, WindowAct};
+use crate::added::Given;
 use crate::app::WeftDesktopApp;
 use crate::daemon::{Again, ProjectClient};
 use crate::gpui::{Element, palette};
@@ -33,6 +34,10 @@ use crate::terminal_input::{self, Act, Button, Held};
 use crate::terminal_view::TerminalView;
 use crate::text_field::{Outcome, TextField};
 use crate::text_input::{self as field_view, FieldElement, Look, Painted};
+
+mod picking;
+mod sliding;
+use picking::Picks;
 
 /// The text field `which` names, when it is one and is there.
 fn field(app: &mut WeftDesktopApp, which: Focus) -> Option<&mut TextField> {
@@ -92,6 +97,8 @@ struct InheritedText {
     nowrap: bool,
     ellipsis: bool,
     pre: bool,
+    /// In a box that does something when clicked.
+    clicked: bool,
 }
 
 struct GpuiDesktopView {
@@ -137,6 +144,12 @@ struct GpuiDesktopView {
     /// The divider being dragged: where the pointer started, and the
     /// conversation's width then.
     resizing: Option<(f32, f32)>,
+    /// A slider is held.
+    sliding: bool,
+    /// The words picked in a conversation, and the drag that picks them.
+    picks: Picks,
+    /// Counts the messages copied.
+    copies: u64,
     /// The window is drawn on the light sheet.
     light: bool,
     /// The appearance the system was last told to draw its own parts in.
@@ -268,11 +281,13 @@ fn at_path<'a>(root: &'a Element, path: &str) -> Option<&'a Element> {
 }
 
 /// Whether a box holds what is read when it is drawn, not from its element:
-/// a text field's words, what shows only away from a scroll's end, a file's
-/// page that hides while a tab is dragged. Such a box is never a part.
+/// a text field's words, what shows only away from a scroll's end or under
+/// the pointer, a file's page that hides while a tab is dragged. Such a box is
+/// never a part.
 fn reads_as_drawn(el: &Element) -> bool {
     el.field.is_some()
         || el.ends.is_some()
+        || el.on_point
         || el.tag == "viewer"
         || el.children.iter().any(reads_as_drawn)
 }
@@ -670,6 +685,9 @@ impl GpuiDesktopView {
             #[cfg(target_os = "macos")]
             viewers: RefCell::default(),
             resizing: None,
+            sliding: false,
+            picks: Picks::new(cx),
+            copies: 0,
             light: false,
             #[cfg(target_os = "macos")]
             told: None,
@@ -714,6 +732,92 @@ impl GpuiDesktopView {
         .detach();
     }
 
+    /// The system's file picker, for the message of the agent in front.
+    fn pick_files(&self, cx: &mut Context<Self>) {
+        let front = self.shared.lock().ok().and_then(|g| g.app.front());
+        let Some((project, pane)) = front else { return };
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(SharedString::from(weft_core::words::word("composer.add"))),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await {
+                let given = paths.into_iter().map(Given::File).collect();
+                let _ = this.update(cx, |this, cx| this.give(&project, pane, given, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Files for an agent's message, from the picker, a paste or a drop.
+    fn give(&self, project: &Path, pane: u32, given: Vec<Given>, cx: &mut Context<Self>) {
+        if let Ok(mut guard) = self.shared.lock() {
+            guard.app.give(project, pane, given);
+        }
+        cx.notify();
+    }
+
+    /// What was added since is made ready, and what is shown of the pictures
+    /// that were sent, apart from the window: a photo takes a while.
+    fn make_ready(&self, cx: &mut Context<Self>) {
+        let Ok(mut guard) = self.shared.lock() else { return };
+        for path in guard.app.pictures_wanted() {
+            let read = path.clone();
+            let read = cx
+                .background_spawn(async move { crate::added::shown(std::path::Path::new(&read)) });
+            cx.spawn(async move |this, cx| {
+                let shown = read.await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Ok(mut guard) = this.shared.lock() {
+                        guard.app.files.pictures.insert(path, shown);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        let Some(folder) = crate::added::folder() else { return };
+        for (id, given) in std::mem::take(&mut guard.app.to_make_ready) {
+            let folder = folder.clone();
+            let made = cx.background_spawn(async move { crate::added::ready(given, &folder) });
+            cx.spawn(async move |this, cx| {
+                let made = made.await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Ok(mut guard) = this.shared.lock() {
+                        guard.app.made_ready(id, made);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// The message copied says so for a moment, from the last time.
+    fn says_copied(&mut self, words: String, cx: &mut Context<Self>) {
+        const MOMENT: Duration = Duration::from_millis(1500);
+        self.copies += 1;
+        let copy = self.copies;
+        if let Ok(mut guard) = self.shared.lock() {
+            guard.app.files.copied = Some(words);
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MOMENT).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.copies == copy
+                    && let Ok(mut guard) = this.shared.lock()
+                {
+                    guard.app.files.copied = None;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn dispatch_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
         match &action {
@@ -734,6 +838,10 @@ impl GpuiDesktopView {
                 }
                 cx.notify();
             }
+            Action::Window(WindowAct::Copy(words)) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
+                return self.says_copied(words.clone(), cx);
+            }
             // Only a web page: a guide is a tool file's, which the person
             // installed but did not write.
             Action::Sheet(SheetAct::OpenGuide(url)) => {
@@ -743,8 +851,7 @@ impl GpuiDesktopView {
                 return;
             }
             Action::Pane(crate::action::PaneAct::AttachFile) => {
-                let prompt = weft_core::words::word("desktop.attach");
-                return self.pick(false, prompt, cx, |app, path| app.attach_file(&path));
+                return self.pick_files(cx);
             }
             Action::Sheet(SheetAct::Locate(harness)) => {
                 let harness = harness.clone();
@@ -779,6 +886,19 @@ impl GpuiDesktopView {
             }
         }
 
+        // Words picked in a conversation, by the system's own copy keys. In a
+        // terminal Linux's are the agent's.
+        let in_terminal = self.shared.lock().is_ok_and(|g| g.app.typing_in_terminal());
+        let copies = shortcut == Some(Shortcut::Copy)
+            || (!in_terminal
+                && weft_core::text_keys::edit(System::this(), &chord(ks))
+                    == Some(weft_core::text_keys::Edit::Copy));
+        if copies && let Some(words) = self.picked_words() {
+            cx.stop_propagation();
+            cx.write_to_clipboard(ClipboardItem::new_string(words));
+            return;
+        }
+
         // Tab, the arrows, Enter and Escape work the buttons and lists that
         // show, unless an input method composes or the file list takes them.
         let pressed = self.shared.lock().ok().and_then(|g| g.app.pressed(&chord(ks)));
@@ -806,6 +926,13 @@ impl GpuiDesktopView {
             }
             if self.field_key(event, cx) {
                 cx.stop_propagation();
+                // One thing is picked at a time: words in the field now.
+                let picks = self.shared.lock().is_ok_and(|mut g| {
+                    focused(&mut g.app).is_some_and(|f| !f.selection().is_empty())
+                });
+                if picks {
+                    self.unpick(cx);
+                }
             }
             if !shortcut.is_some_and(Shortcut::in_fields) {
                 return;
@@ -900,8 +1027,17 @@ impl GpuiDesktopView {
         match outcome {
             Outcome::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Outcome::Paste => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    f.paste(&text);
+                let copied = cx.read_from_clipboard();
+                let given = copied.as_ref().filter(|_| which == Focus::Message).map(given);
+                match given.filter(|g| !g.is_empty()).zip(guard.app.front()) {
+                    Some((given, (project, pane))) => guard.app.give(&project, pane, given),
+                    None => {
+                        if let Some(text) = copied.and_then(|item| item.text())
+                            && let Some(f) = field(&mut guard.app, which)
+                        {
+                            f.paste(&text);
+                        }
+                    }
                 }
             }
             Outcome::Send => match which {
@@ -1242,6 +1378,20 @@ impl GpuiDesktopView {
         }
         let mut child_is_row = false;
 
+        // A sign on a message, under the pointer; none while words are picked.
+        let picking = self.picks.picking.is_some();
+        let row = self.picks.saying.borrow().as_ref().map(|s| s.row.clone());
+        if el.on_point {
+            d = d.opacity(0.0);
+            if let Some(row) = row.clone().filter(|_| !picking) {
+                d = d.group_hover(row, |s| s.opacity(1.0));
+            }
+        }
+        text_style.clicked |= el.action.is_some();
+        if row.is_some() && el.text.is_some() && !text_style.clicked {
+            d = d.cursor_text();
+        }
+
         if text_style.font_mono {
             d = d.font_family(crate::fonts::MONO);
         }
@@ -1297,6 +1447,10 @@ impl GpuiDesktopView {
             {
                 return d.child(view).into_any_element();
             }
+        }
+
+        if el.tag == "slider" {
+            d = d.child(Self::slides(el, cx));
         }
 
         // The divider beside a file: dragged, the conversation's width follows.
@@ -1366,11 +1520,7 @@ impl GpuiDesktopView {
                 .filter(|(_, run)| run.mono)
                 .map(|(range, _)| (range.clone(), SharedString::from(crate::fonts::MONO)))
                 .collect();
-            d = d.child(
-                ::gpui::StyledText::new(t.clone())
-                    .with_highlights(highlights)
-                    .with_font_family_overrides(mono),
-            );
+            d = d.child(self.picks.words(t, t, 0, path, highlights).mono(mono));
         } else if let Some(t) = &el.text
             && !t.is_empty()
         {
@@ -1378,14 +1528,17 @@ impl GpuiDesktopView {
                 Some(lines) => {
                     let lh = text_style.line_height.unwrap_or(text_style.font_size * 1.4);
                     let mut lines_col = gpui_div().flex().flex_col().w_full();
+                    let mut from = 0;
                     for (line, nowrap) in lines {
                         let row = gpui_div().min_h(px(lh));
                         let row = if nowrap { row.whitespace_nowrap() } else { row };
-                        lines_col = lines_col.child(row.child(line));
+                        let words = self.picks.words(line, t, from, path, Vec::new());
+                        lines_col = lines_col.child(row.child(words));
+                        from += line.len() + 1;
                     }
                     d = d.child(lines_col);
                 }
-                None => d = d.child(t.clone()),
+                None => d = d.child(self.picks.words(t, t, 0, path, Vec::new())),
             }
         }
 
@@ -1402,7 +1555,7 @@ impl GpuiDesktopView {
                 .and_then(|(_, v)| v.trim_end_matches("px").parse().ok())
                 .unwrap_or(0.0);
             let shown = self.listed(el, &key, text_style, path, action, gap, cx);
-            return d.child(shown).into_any_element();
+            return self.conversation_pointer(d, key, cx).child(shown).into_any_element();
         }
 
         // The room this box gives its children.
@@ -1436,6 +1589,13 @@ impl GpuiDesktopView {
             d = d.on_drop(cx.listener(move |this, dragged: &TabDrag, window, cx| {
                 let act = PaneAct::DropTab { group: dragged.group, tab: dragged.tab, target };
                 this.dispatch_action(act.into(), window, cx);
+            }));
+        }
+
+        if let Some((project, pane)) = el.takes_files.clone() {
+            d = d.on_drop(cx.listener(move |this, dropped: &ExternalPaths, _, cx| {
+                let given = dropped.paths().iter().cloned().map(Given::File).collect();
+                this.give(&project, pane, given, cx);
             }));
         }
 
@@ -1489,18 +1649,22 @@ impl GpuiDesktopView {
                         stateful.tooltip(move |_, cx| cx.new(|_| SignName(said.clone())).into());
                 }
             }
-            if let Some(action) = el.action.clone() {
-                stateful = stateful.cursor_pointer().hover(|s| s.opacity(0.88)).on_mouse_down(
+            // A slider's levels are for the keyboard: it has the pointer itself.
+            if let Some(action) = el.action.clone().filter(|_| el.tag != "level") {
+                stateful = stateful.cursor_pointer();
+                if !(picking && row.is_some()) {
+                    stateful = stateful.hover(|s| s.opacity(0.88));
+                }
+                let on_release = el.on_release && row.is_some();
+                stateful = stateful.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        let again = this.shared.lock().is_ok_and(|mut guard| {
-                            guard.app.clicked();
-                            guard.app.clicked_again(&action)
-                        });
-                        if !again {
-                            this.dispatch_action(action.clone(), window, cx);
+                        if on_release {
+                            this.picks.pressed = Some(action.clone());
+                            return;
                         }
+                        cx.stop_propagation();
+                        this.click(action.clone(), window, cx);
                     }),
                 );
             }
@@ -1733,6 +1897,7 @@ impl GpuiDesktopView {
             Listed { state, blocks: Rc::default(), text: Rc::new(Cell::new(text)) }
         });
         listed.text.set(text);
+        let pieces = self.picks.draws(key);
         {
             // The blocks that changed: what lies between the same first ones
             // and the same last ones.
@@ -1746,13 +1911,23 @@ impl GpuiDesktopView {
                 .take_while(|(a, b)| a == b)
                 .count();
             if first < blocks.len().max(new.len()) {
-                listed.state.splice(first..blocks.len() - last, new.len() - first - last);
+                let changed = first..blocks.len() - last;
+                let picked = self.picks.picked.take();
+                self.picks.picked.replace(picked.and_then(|(k, p)| {
+                    if k != key {
+                        return Some((k, p));
+                    }
+                    let became = &new[first..new.len() - last];
+                    Some((k, p.follow(changed.clone(), &blocks, became)?))
+                }));
+                listed.state.splice(changed, new.len() - first - last);
                 *blocks = new.clone();
             }
         }
         let (blocks, text, base) =
             (Rc::clone(&listed.blocks), Rc::clone(&listed.text), path.to_string());
         let desktop = cx.weak_entity();
+        let key = key.to_string();
         // Each block as wide as the list, laid out on its own.
         let room = Room { width: true, height: false, flex: true, row: false };
         ::gpui::list(listed.state.clone(), move |ix, _window, cx| {
@@ -1760,10 +1935,19 @@ impl GpuiDesktopView {
             let built = block.zip(desktop.upgrade()).map(|(block, desktop)| {
                 let at = format!("{base}/{ix}");
                 desktop.update(cx, |view, cx| {
-                    view.build_gpui_element(&block, text.get(), false, &at, Some(room), cx)
+                    view.picks.builds(&key, ix, &at, &pieces);
+                    let built =
+                        view.build_gpui_element(&block, text.get(), false, &at, Some(room), cx);
+                    view.picks.built();
+                    built
                 })
             });
-            let mut row = gpui_div().w_full().flex().flex_col().items_center();
+            let mut row = gpui_div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .group(SharedString::from(format!("{key} {ix}")));
             if ix > 0 {
                 row = row.pt(px(gap));
             }
@@ -1885,12 +2069,8 @@ impl Render for DragChip {
 /// Text of more than one line, or kept as written: each line on its own, and
 /// whether it stays on one line rather than wrapping. `None` for text that
 /// flows as it is.
-fn text_lines(t: &str, pre: bool, nowrap: bool) -> Option<Vec<(String, bool)>> {
-    (pre || t.contains('\n')).then(|| {
-        t.split('\n')
-            .map(|line| (if line.is_empty() { " ".to_string() } else { line.to_string() }, nowrap))
-            .collect()
-    })
+fn text_lines(t: &str, pre: bool, nowrap: bool) -> Option<Vec<(&str, bool)>> {
+    (pre || t.contains('\n')).then(|| t.split('\n').map(|line| (line, nowrap)).collect())
 }
 
 /// Every style the views may use. Each is drawn by [`style`]; a view that
@@ -2254,6 +2434,7 @@ impl EntityInputHandler for GpuiDesktopView {
 impl Render for GpuiDesktopView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use weft_core::state::Appearance;
+        self.make_ready(cx);
         let appearance =
             self.shared.lock().map(|g| g.app.state.settings.appearance).unwrap_or_default();
         // The title bar, menus and a file's page are the system's: told the
@@ -2280,6 +2461,7 @@ impl Render for GpuiDesktopView {
             }
         }
         palette::set_light(light);
+        self.picks.drawing(cx);
         // Drawn for terminals' output alone, the tree and its parts are as
         // they were; told anything else, both are built again.
         let output_only = std::mem::take(&mut self.output_only);
@@ -2301,6 +2483,7 @@ impl Render for GpuiDesktopView {
             nowrap: false,
             ellipsis: false,
             pre: false,
+            clicked: false,
         };
         let drawn = gpui_div()
             .track_focus(&self.focus_handle)
@@ -2308,13 +2491,21 @@ impl Render for GpuiDesktopView {
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _window, cx| this.resize(e, cx)))
             // A click anywhere on Weft's own view takes the keyboard back
             // from a file's page, or from the window once a page is gone.
-            .capture_any_mouse_down(|_: &MouseDownEvent, _window, _cx| {
+            .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _window, cx| {
                 #[cfg(target_os = "macos")]
                 crate::viewer::take_keys(_window);
-            })
+                this.pressed_anywhere(e, cx);
+            }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _window, _cx| this.resizing = None),
+                cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                    this.resizing = None;
+                    this.let_go(window, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, window, cx| this.let_go(window, cx)),
             )
             .size_full()
             .flex()
@@ -2350,15 +2541,50 @@ impl Render for GpuiDesktopView {
                 }
             }
         }
-        drawn.child(root)
+        drawn.child(root).child(Self::follows_a_drag(cx))
     }
 }
 
-/// One of Weft's own pictures, drawn from its SVG at the size its styles give.
+/// The files and pictures that were copied; none where words were. Files
+/// copied bring their names as words too.
+fn given(copied: &ClipboardItem) -> Vec<Given> {
+    let all = copied.entries().iter().flat_map(|entry| match entry {
+        ClipboardEntry::ExternalPaths(paths) => {
+            paths.paths().iter().cloned().map(Given::File).collect()
+        }
+        ClipboardEntry::Image(image) => match ending(image.format) {
+            Some(ending) => vec![Given::Copied { bytes: image.bytes.clone(), ending }],
+            None => vec![],
+        },
+        ClipboardEntry::String(_) => vec![],
+    });
+    let all: Vec<Given> = all.collect();
+    let words = copied.entries().iter().any(|e| matches!(e, ClipboardEntry::String(_)));
+    let files = all.iter().any(|g| matches!(g, Given::File(_)));
+    if words && !files { vec![] } else { all }
+}
+
+fn ending(format: ::gpui::ImageFormat) -> Option<&'static str> {
+    use ::gpui::ImageFormat as F;
+    Some(match format {
+        F::Png => "png",
+        F::Jpeg => "jpg",
+        F::Webp => "webp",
+        F::Gif => "gif",
+        F::Svg => "svg",
+        F::Bmp => "bmp",
+        F::Tiff => "tiff",
+        F::Ico | F::Pnm => return None,
+    })
+}
+
+/// A picture, at the size its styles give: the person's own, or one of
+/// Weft's, drawn from its SVG.
 fn picture(el: &Element) -> AnyElement {
     let named = |k: &str| el.attrs.iter().chain(&el.styles).find(|(n, _)| n == k).map(|(_, v)| v);
     let owned: Option<String>;
     let bytes: &[u8] = match named("svg") {
+        _ if el.photo.is_some() => el.photo.as_ref().unwrap(),
         Some(svg) if palette::light() => {
             owned = Some(palette::theme_svg(svg));
             owned.as_deref().unwrap().as_bytes()
@@ -2378,8 +2604,15 @@ fn picture(el: &Element) -> AnyElement {
             }
         }
     };
-    let image = Arc::new(::gpui::Image::from_bytes(::gpui::ImageFormat::Svg, bytes.to_vec()));
+    let form = match el.photo {
+        Some(_) => ::gpui::ImageFormat::Png,
+        None => ::gpui::ImageFormat::Svg,
+    };
+    let image = Arc::new(::gpui::Image::from_bytes(form, bytes.to_vec()));
     let mut picture = ::gpui::img(image).flex_none();
+    if el.photo.is_some() {
+        picture = picture.rounded(px(3.));
+    }
     if let Some(w) = named("width").and_then(|v| parse_px(v)) {
         picture = picture.w(px(w));
     }
@@ -2471,7 +2704,7 @@ mod tests {
     use super::*;
     use crate::app::tests::{Wire, start, wired_app};
     use crate::daemon::PaneView;
-    use ::gpui::{TestAppContext, VisualTestContext};
+    use ::gpui::{ClipboardString, FileDropEvent, TestAppContext, VisualTestContext};
     use weft_core::state::SavedPaneTab;
     use weft_core::text_keys::Edit;
 
@@ -2785,6 +3018,7 @@ mod tests {
                             arg: None,
                             call: None,
                             failed: None,
+                            files: Vec::new(),
                             refs: Vec::new(),
                             mentions: Vec::new(),
                         })
@@ -2858,6 +3092,346 @@ mod tests {
             show(cx, None);
             assert!(at_end(cx, second), "at its end");
             assert!(cx.debug_bounds("scroll to end").is_none(), "at its end, no button");
+        });
+    }
+
+    /// One thing said or done in a conversation.
+    fn an_item(id: &str, kind: weft_core::conversation::Kind, text: &str) -> Item {
+        let step = kind == weft_core::conversation::Kind::Step;
+        Item {
+            sent: None,
+            command: None,
+            id: id.into(),
+            kind,
+            at: None,
+            text: (!step).then(|| text.to_string()),
+            tool: step.then(|| "Read".to_string()),
+            arg: step.then(|| text.to_string()),
+            call: None,
+            failed: None,
+            files: Vec::new(),
+            refs: Vec::new(),
+            mentions: Vec::new(),
+        }
+    }
+
+    use weft_core::conversation::{Item, Kind};
+
+    const ANSWER: &str = "It tries **once** more, then signs out.\n\n```\nat = expires - 60\n```";
+
+    /// An agent in front whose conversation is `items`, drawn.
+    fn talking(
+        shared: &Arc<Mutex<SharedState>>,
+        items: Vec<Item>,
+        cx: &mut VisualTestContext,
+    ) -> (PathBuf, u32) {
+        let key = {
+            let mut g = shared.lock().unwrap();
+            let app = &mut g.app;
+            let root = app.store.clients[0].root.clone();
+            app.state.panes.groups[0].tabs.clear();
+            let mut shown = PaneView::new(200, "claude".into());
+            shown.session = Some(weft_core::session::Session {
+                pane: 200,
+                harness: "claude".into(),
+                runs: weft_core::session::Runs::Headless,
+                ..Default::default()
+            });
+            app.store.clients[0].panes.push(shown);
+            app.ensure_tab_in_active_pane(SavedPaneTab { project: root.clone(), pane: 200 });
+            app.store.conversations.insert((root.clone(), 200), items);
+            (root, 200)
+        };
+        drawn(cx);
+        key
+    }
+
+    fn drawn(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+    }
+
+    /// Pressed, a slider shows the level under the pointer and follows it,
+    /// past its end too; the level is picked once, as it is let go.
+    #[test]
+    fn a_slider_follows_the_pointer_and_picks_as_it_is_let_go() {
+        use crate::action::{FootMenu, SessionAct};
+        windowed(|cx| {
+            let (_tmp, shared, view, mut wire, cx) = opened_view(cx);
+            let (project, pane) = talking(&shared, a_talk(), cx);
+            {
+                let mut g = shared.lock().unwrap();
+                let agent = g.app.store.clients[0].panes.iter_mut().find(|p| p.id == pane);
+                let s = agent.unwrap().session.as_mut().unwrap();
+                let named = |n: &str| weft_core::session::Named { id: n.into(), name: n.into() };
+                s.runs = weft_core::session::Runs::Headless;
+                (s.model, s.effort) = ("opus".into(), Some("high".into()));
+                s.efforts = ["low", "medium", "high", "max"].map(named).to_vec();
+                let act = SessionAct::Menu(FootMenu::Model);
+                g.app.dispatch(PaneAct::Session { project, pane, act });
+            }
+            view.update(cx, |_, cx| cx.notify());
+            drawn(cx);
+            wire.calls();
+            let level = || shared.lock().unwrap().app.dialogs.level;
+            let low = left(cx, "effort low", 5.0);
+            press(cx, low);
+            cx.run_until_parked();
+            assert_eq!(level(), Some(0));
+            let medium = left(cx, "effort medium", 5.0);
+            drag(cx, medium);
+            assert_eq!(level(), Some(1));
+            assert!(wire.calls().is_empty(), "nothing is picked while it is held");
+            let past = left(cx, "effort max", 2000.0);
+            drag(cx, past);
+            assert_eq!(level(), Some(3));
+            let_go(cx, past);
+            assert_eq!(level(), None);
+            let asked = wire.calls();
+            assert_eq!(asked.len(), 1, "{asked:?}");
+            assert!(format!("{asked:?}").contains("max"), "{asked:?}");
+        });
+    }
+
+    /// The person's message, the answer with code in it, and the steps.
+    fn a_talk() -> Vec<Item> {
+        vec![
+            an_item("1", Kind::Person, "Refresh the token"),
+            an_item("2", Kind::Agent, ANSWER),
+            an_item("3", Kind::Step, "src/login.rs"),
+        ]
+    }
+
+    fn left(cx: &mut VisualTestContext, name: &'static str, dx: f32) -> Point<Pixels> {
+        let b = cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} was not drawn"));
+        point(b.left() + px(dx), b.top() + b.size.height / 2.0)
+    }
+
+    fn press(cx: &mut VisualTestContext, at: Point<Pixels>) {
+        cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    }
+
+    fn drag(cx: &mut VisualTestContext, to: Point<Pixels>) {
+        cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+    }
+
+    fn let_go(cx: &mut VisualTestContext, at: Point<Pixels>) {
+        cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+    }
+
+    /// What this system's copy key puts on the clipboard.
+    fn copied(cx: &mut VisualTestContext) -> Option<String> {
+        cx.write_to_clipboard(ClipboardItem::new_string("nothing".into()));
+        cx.simulate_keystrokes(key(Edit::Copy));
+        cx.read_from_clipboard().and_then(|c| c.text()).filter(|t| t != "nothing")
+    }
+
+    /// Dragged from the start of the answer into the steps under it, its words
+    /// go to the clipboard as they read, the message field having the
+    /// keyboard; the window's tree is not built again for it, nor any part
+    /// drawn again.
+    #[test]
+    fn a_drag_over_blocks_picks_their_words_and_redraws_nothing_else() {
+        windowed(|cx| {
+            let (_tmp, shared, view, _wire, cx) = opened_view(cx);
+            talking(&shared, a_talk(), cx);
+            let from = left(cx, "md paragraph", -4.0);
+            let to = left(cx, "tool steps folded", 4000.0);
+            press(cx, from);
+            drag(cx, point(from.x + px(30.0), from.y));
+            let counts = |cx: &mut VisualTestContext| {
+                view.read_with(cx, |v, cx| {
+                    let parts: usize = v.parts.borrow().values().map(|p| p.read(cx).drawn).sum();
+                    (v.builds, parts)
+                })
+            };
+            let before = counts(cx);
+            for x in [60.0, 90.0, 120.0, 150.0] {
+                drag(cx, point(from.x + px(x), from.y));
+            }
+            assert_eq!(counts(cx), before, "only what is picked drew again");
+            drag(cx, to);
+            let_go(cx, to);
+            let words = "It tries once more, then signs out.\n\nat = expires - 60\n\n▸ 1 tool step · Read src/login.rs";
+            assert_eq!(copied(cx).as_deref(), Some(words));
+            assert!(cx.debug_bounds("tool steps folded").is_some(), "a drag opens no step");
+            // A press elsewhere puts it away.
+            press(cx, from);
+            let_go(cx, from);
+            assert_eq!(copied(cx), None);
+        });
+    }
+
+    /// More is said, a page is read in above and the conversation is
+    /// scrolled away: the same words are picked, though none is in sight.
+    #[test]
+    fn what_is_picked_stays_while_the_agent_writes_and_the_conversation_scrolls() {
+        windowed(|cx| {
+            let (_tmp, shared, view, _wire, cx) = opened_view(cx);
+            let at = talking(&shared, a_talk(), cx);
+            let from = left(cx, "md paragraph", -4.0);
+            let to = left(cx, "md code", 4000.0);
+            press(cx, from);
+            drag(cx, to);
+            let say = |cx: &mut VisualTestContext, items: Vec<Item>| {
+                shared.lock().unwrap().app.store.conversations.insert(at.clone(), items);
+                view.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            };
+            // Still dragged, more comes.
+            let mut items = a_talk();
+            items.extend((4..60).map(|n| an_item(&n.to_string(), Kind::Agent, "and more")));
+            say(cx, items.clone());
+            let_go(cx, to);
+            let words = "It tries once more, then signs out.\n\nat = expires - 60";
+            assert!(cx.debug_bounds("md code").is_none(), "scrolled out of sight");
+            assert_eq!(copied(cx).as_deref(), Some(words));
+            let mut older: Vec<_> =
+                (0..5).map(|n| an_item(&format!("o{n}"), Kind::Person, "before")).collect();
+            older.extend(items);
+            say(cx, older);
+            assert_eq!(copied(cx).as_deref(), Some(words));
+        });
+    }
+
+    /// A file let go of over the conversation, one copied, and a picture
+    /// copied are added to its message; words copied go in the field, whatever
+    /// else of them was copied too.
+    #[test]
+    fn files_and_pictures_dropped_and_pasted_are_added_to_the_message() {
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: nextest gives each test its own process.
+        unsafe { std::env::set_var("HOME", home.path()) };
+        let log = home.path().join("login.log");
+        std::fs::write(&log, "401").unwrap();
+        windowed(move |cx| {
+            let (_tmp, shared, _view, _wire, cx) = opened_view(cx);
+            let (project, pane) = talking(&shared, a_talk(), cx);
+            let paths = || ExternalPaths([log.clone()].into_iter().collect());
+            let over = left(cx, "md paragraph", 20.0);
+            cx.simulate_event(FileDropEvent::Entered { position: over, paths: paths() });
+            cx.simulate_event(FileDropEvent::Submit { position: over });
+            let paste = |cx: &mut VisualTestContext, entries: Vec<ClipboardEntry>| {
+                cx.write_to_clipboard(ClipboardItem { entries });
+                cx.simulate_keystrokes(key(Edit::Paste));
+            };
+            let words = |t: &str| ClipboardEntry::String(ClipboardString::new(t.into()));
+            let picture = || {
+                let bytes = b"as copied".to_vec();
+                ClipboardEntry::Image(::gpui::Image::from_bytes(::gpui::ImageFormat::Png, bytes))
+            };
+            paste(cx, vec![ClipboardEntry::ExternalPaths(paths()), words("login.log")]);
+            paste(cx, vec![picture()]);
+            paste(cx, vec![words("a cell of a sheet"), picture()]);
+            cx.executor().allow_parking();
+            for _ in 0..200 {
+                cx.run_until_parked();
+                let guard = shared.lock().unwrap();
+                if guard.app.added(&project, pane).iter().all(|a| a.file.is_some()) {
+                    break;
+                }
+                drop(guard);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let mut guard = shared.lock().unwrap();
+            let all = guard.app.added(&project, pane).to_vec();
+            let names: Vec<_> = all.iter().map(|a| a.name.as_str()).collect();
+            assert_eq!(names, ["login.log", "login.log", "Screenshot"]);
+            assert_eq!(all[0].file.as_ref(), Some(&log), "its own path");
+            let kept = all[2].file.as_ref().expect("kept");
+            assert!(kept.starts_with(home.path().join(".fab7/weft/files")), "{kept:?}");
+            assert_eq!(std::fs::read(kept).unwrap(), b"as copied");
+            assert_eq!(guard.app.message_field().text(), "a cell of a sheet");
+        });
+    }
+
+    #[test]
+    fn a_click_still_opens_a_step_and_two_and_three_pick_a_word_and_a_paragraph() {
+        windowed(|cx| {
+            let (_tmp, shared, _view, _wire, cx) = opened_view(cx);
+            talking(&shared, a_talk(), cx);
+            let at = left(cx, "md paragraph", 4.0);
+            let times = |cx: &mut VisualTestContext, click_count: usize| {
+                let (button, modifiers) = (MouseButton::Left, Default::default());
+                cx.simulate_event(MouseDownEvent {
+                    position: at,
+                    modifiers,
+                    button,
+                    click_count,
+                    first_mouse: false,
+                });
+                cx.simulate_event(MouseUpEvent { position: at, modifiers, button, click_count });
+                cx.run_until_parked();
+            };
+            times(cx, 2);
+            assert_eq!(copied(cx).as_deref(), Some("It"));
+            times(cx, 3);
+            assert_eq!(copied(cx).as_deref(), Some("It tries once more, then signs out."));
+            let step = left(cx, "tool steps folded", 60.0);
+            press(cx, step);
+            let_go(cx, step);
+            drawn(cx);
+            assert!(cx.debug_bounds("tool steps open").is_some(), "a click opens it");
+        });
+    }
+
+    /// Held past the conversation's top, a drag scrolls it and goes on
+    /// picking.
+    #[test]
+    fn a_drag_held_past_the_edge_scrolls_the_conversation() {
+        windowed(|cx| {
+            let (_tmp, shared, view, _wire, cx) = opened_view(cx);
+            let items = (0..30).map(|n| {
+                an_item(&n.to_string(), Kind::Person, &format!("message {n} of the talk"))
+            });
+            talking(&shared, items.collect(), cx);
+            let list = cx.debug_bounds("pane conversation").expect("the conversation");
+            let from = point(list.center().x, list.bottom() - px(40.0));
+            press(cx, from);
+            drag(cx, point(from.x, list.top() - px(30.0)));
+            for _ in 0..100 {
+                cx.executor().advance_clock(Duration::from_millis(30));
+                cx.run_until_parked();
+            }
+            let top = view.read_with(cx, |v, _| {
+                let lists = v.lists.borrow();
+                let talk = lists.values().find(|l| l.state.item_count() == 30);
+                talk.expect("the conversation").state.logical_scroll_top().item_ix
+            });
+            assert_eq!(top, 0, "scrolled to its top");
+            let_go(cx, point(from.x, list.top() - px(30.0)));
+            let words = copied(cx).expect("words");
+            assert!(words.contains("message 1 of the talk"), "{words}");
+            assert!(words.contains("message 28 of the talk"), "{words}");
+        });
+    }
+
+    /// The sign on a message copies it as its app wrote it, not as drawn.
+    #[test]
+    fn a_messages_sign_copies_it_as_it_was_written() {
+        windowed(|cx| {
+            let (_tmp, shared, view, _wire, cx) = opened_view(cx);
+            talking(&shared, vec![an_item("2", Kind::Agent, ANSWER)], cx);
+            let at = left(cx, "btn Copy", 13.0);
+            press(cx, at);
+            let_go(cx, at);
+            let text = cx.read_from_clipboard().and_then(|c| c.text());
+            assert_eq!(text.as_deref(), Some(ANSWER));
+            // It says so for a moment, from the last time.
+            let says = || shared.lock().unwrap().app.files.copied.is_some();
+            assert!(says());
+            cx.executor().advance_clock(Duration::from_millis(1000));
+            view.update(cx, |v, cx| v.says_copied(ANSWER.into(), cx));
+            cx.executor().advance_clock(Duration::from_millis(1000));
+            cx.run_until_parked();
+            assert!(says());
+            cx.executor().advance_clock(Duration::from_millis(600));
+            cx.run_until_parked();
+            assert!(!says());
         });
     }
 
@@ -3307,11 +3881,8 @@ mod tests {
         assert_eq!(text_lines("one line", false, false), None);
         assert_eq!(
             text_lines("first\n\nthird", false, false),
-            Some(vec![("first".into(), false), (" ".into(), false), ("third".into(), false)])
+            Some(vec![("first", false), ("", false), ("third", false)])
         );
-        assert_eq!(
-            text_lines("a\nb", false, true),
-            Some(vec![("a".into(), true), ("b".into(), true)])
-        );
+        assert_eq!(text_lines("a\nb", false, true), Some(vec![("a", true), ("b", true)]));
     }
 }

@@ -59,6 +59,8 @@ pub enum WindowAct {
     /// Every notification that asks nothing, put away.
     ClearNotices,
     RequestQuit,
+    /// These words, to the clipboard.
+    Copy(String),
     Focus(Focus),
 }
 
@@ -246,7 +248,7 @@ pub enum SheetAct {
     RetireProjects,
     /// Keep finished sessions' Custom picked: its field of days takes the
     /// keyboard.
-    KeepCustom,
+    KeepCustom(Vec<String>),
     /// A switch in Settings turned: the machine's, through the daemon.
     Toggle(Setting),
     /// A setting's choices shown, or hidden again, by its key.
@@ -345,6 +347,11 @@ pub enum SheetAct {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneAct {
     ToggleLayoutMenu(usize),
+    /// A pane's side pane, by its group: what its agent has running.
+    ToggleSide(usize),
+    ShowSide(usize),
+    /// Why its agent's terminal does not open now.
+    ToggleTerminalWaits(usize),
     SplitRight(usize),
     SplitDown(usize),
     MoveTabNext(usize),
@@ -397,6 +404,8 @@ pub enum PaneAct {
         pane: u32,
     },
     SendMessage,
+    /// Send it when the agent finishes.
+    HoldMessage,
     /// Something for an agent that runs with no terminal.
     Session {
         project: PathBuf,
@@ -409,8 +418,7 @@ pub enum PaneAct {
     MoveFilePick(i32),
     /// The file list closed for the `@` word it is for.
     CloseFilePick,
-    /// The system's file picker, for any file: the one picked goes in at the
-    /// caret as `@path`.
+    /// The system's file picker: each file picked is added to the message.
     AttachFile,
 }
 
@@ -426,6 +434,8 @@ pub enum Menu {
     Project(PathBuf),
     /// A pane's layout, by its group.
     Layout(usize),
+    /// Why the terminal does not open now, by the pane's group.
+    TerminalWaits(usize),
     /// A tab's right-click menu.
     Tab(crate::panes_view::TabMenu),
     Foot(FootMenu),
@@ -443,10 +453,12 @@ impl Menu {
             Menu::Notices => "notifications".into(),
             Menu::Project(_) => "project menu".into(),
             Menu::Layout(_) => "layout menu".into(),
+            Menu::TerminalWaits(_) => "terminal waits".into(),
             Menu::Tab(_) => "tab menu".into(),
             Menu::Foot(FootMenu::Inbox) => "inbox".into(),
             Menu::Foot(FootMenu::Ring) => "ring".into(),
-            Menu::Foot(_) | Menu::Reader(_) => "pick list".into(),
+            Menu::Foot(FootMenu::Model) => "model panel".into(),
+            Menu::Reader(_) => "pick list".into(),
             Menu::Choice(key) => format!("choices {key}"),
         }
     }
@@ -456,8 +468,8 @@ impl Menu {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FootMenu {
     Inbox,
-    Models,
-    Efforts,
+    /// The model, its effort and what is used.
+    Model,
     /// The steps' ring.
     Ring,
 }
@@ -471,8 +483,15 @@ pub enum SessionAct {
     Effort(String),
     /// The step of the message in the field: picked, or taken off again.
     Step(Step),
+    /// A file added to the message in the field, taken off again.
+    TakeOff(u64),
     /// End the turn that runs.
     Stop,
+    /// Stop one thing it has running, by its app's id of it.
+    StopOne(String),
+    /// A subagent's conversation in place of its agent's, by its id; none, the
+    /// agent's own again.
+    SubAgent(Option<String>),
     /// `send`, `edit` or `delete` a message in the inbox.
     Inbox {
         id: String,

@@ -1,7 +1,7 @@
 //! The declarative element tree the views build and the window draws, and
 //! the guideline's palette.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::action::{Action, Focus};
 
@@ -12,6 +12,8 @@ pub mod palette {
     pub const SURFACE_ALT: &str = "#0b111d";
     pub const TERMINAL_BG: &str = "#05080f";
     pub const SELECTED_BG: &str = "#16233a";
+    /// What lies under words a person picked.
+    pub const PICKED: &str = "#2e4c76";
     /// What lies under an open list.
     pub const SCRIM: &str = "#090d168c";
     pub const TITLEBAR_BG: &str = "#151b28";
@@ -66,6 +68,7 @@ pub mod palette {
             SELECTED_BG => "#e2eaf5",
             TITLEBAR_BG => "#e8eef5",
             SCRIM => "#0f172a52",
+            PICKED => "#1d5fd6",
             LINE => "#d5dde9",
             LINE_HOVER => "#b8c5d9",
             TEXT => "#0f172a",
@@ -154,8 +157,17 @@ pub struct Element {
     pub drop: Option<crate::panes_view::DropTarget>,
     /// Shows that a tab dragged over it would drop here.
     pub drop_glow: bool,
+    /// The agent whose message a file let go of here is added to.
+    pub takes_files: Option<(PathBuf, u32)>,
+    /// A picture of the person's, as a PNG.
+    pub photo: Option<crate::added::Shown>,
     /// The button the keyboard is on.
     pub marked: bool,
+    /// It acts as the pointer is let go where it was pressed, so its words
+    /// can be dragged over.
+    pub on_release: bool,
+    /// Drawn only while the pointer is on the conversation's block it is in.
+    pub on_point: bool,
     /// Rich text: how each range of `text` is styled.
     pub runs: Vec<(std::ops::Range<usize>, Run)>,
     pub children: Vec<Element>,
@@ -199,7 +211,11 @@ pub fn div() -> Element {
         drag: None,
         drop: None,
         drop_glow: false,
+        takes_files: None,
+        photo: None,
         marked: false,
+        on_release: false,
+        on_point: false,
         runs: Vec::new(),
         children: Vec::new(),
     }
@@ -237,6 +253,14 @@ pub fn img_el(name: &str) -> Element {
     let mut el = div();
     el.tag = "img";
     el.attrs.push(("src".into(), name.into()));
+    el
+}
+
+/// A small picture of the person's, at the width and height its styles give.
+pub fn photo_el(photo: crate::added::Shown) -> Element {
+    let mut el = div();
+    el.tag = "img";
+    el.photo = Some(photo);
     el
 }
 
@@ -302,6 +326,22 @@ pub fn divider_el(width: f32) -> Element {
     let mut el = div();
     el.tag = "divider";
     el.attrs.push(("data-width".into(), format!("{width:.0}")));
+    el
+}
+
+/// A slider: pressed or dragged along, it shows the level under the pointer
+/// and does what that level's `level_el` does as it is let go.
+pub fn slider_el() -> Element {
+    let mut el = div();
+    el.tag = "slider";
+    el
+}
+
+/// One level of a slider, in order, for the keyboard to be on. The pointer's
+/// is the slider's own.
+pub fn level_el(action: impl Into<Action>) -> Element {
+    let mut el = div().on_click(action);
+    el.tag = "level";
     el
 }
 
@@ -491,6 +531,11 @@ impl Element {
         self
     }
 
+    pub fn takes_files(mut self, project: &Path, pane: u32) -> Self {
+        self.takes_files = Some((project.to_path_buf(), pane));
+        self
+    }
+
     pub fn drop_glow(mut self) -> Self {
         self.drop_glow = true;
         self
@@ -499,6 +544,27 @@ impl Element {
     pub fn on_click(mut self, action: impl Into<Action>) -> Self {
         self.action = Some(action.into());
         self
+    }
+
+    /// A click on words that can be picked: done as the pointer is let go, if
+    /// it picked nothing.
+    pub fn on_release(mut self, action: impl Into<Action>) -> Self {
+        self.on_release = true;
+        self.on_click(action)
+    }
+
+    /// Drawn only while the pointer is on the conversation's block it is in.
+    pub fn on_point(mut self) -> Self {
+        self.on_point = true;
+        self
+    }
+
+    /// Whether its children stand on one line.
+    pub fn is_row(&self) -> bool {
+        match self.styles.iter().find(|(k, _)| k == "flex-direction") {
+            Some((_, way)) => way == "row",
+            None => self.children.iter().any(|c| c.tag == "span"),
+        }
     }
 
     /// A right click: its menu, at the pointer.

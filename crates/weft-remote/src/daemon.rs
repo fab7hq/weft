@@ -188,6 +188,7 @@ pub fn allowed(call: &Call) -> bool {
                     | "eval"
                     | "window"
                     | "conversation"
+                    | "child"
                     | "file"
                     | "files"
                     | "sessions"
@@ -381,7 +382,15 @@ mod tests {
                 eval: Some("evl_1".into()),
                 draft: None,
             },
-            Call::Session { pane: 0, verb: SessionVerb::Prompt { text: "hi".into(), step: None } },
+            Call::Session {
+                pane: 0,
+                verb: SessionVerb::Prompt {
+                    text: "hi".into(),
+                    step: None,
+                    files: vec![],
+                    hold: false,
+                },
+            },
             Call::Session { pane: 0, verb: SessionVerb::Resume },
             Call::StartSession { harness: "sh".into(), session: None, folder: None },
             Call::EvalOpen {

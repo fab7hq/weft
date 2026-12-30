@@ -45,6 +45,7 @@ impl Session {
                 "notify": read.notify(),
                 "ringframe": ringframe,
                 "keep_days": read.keep_days(),
+                "keep_files_days": read.keep_files_days(),
             },
             "unknown": read.unknown,
             "ignored": read.ignored,
@@ -243,6 +244,7 @@ impl Session {
     /// `config.toml` read again for every project, and every client told:
     /// the settings, and turbo when that moved.
     fn reread_config(&mut self) {
+        self.sent_cleared = None;
         for at in 0..self.projects.len() {
             let p = &mut self.projects[at];
             let config = crate::routing::read_at(&self.config, &p.known.harnesses);

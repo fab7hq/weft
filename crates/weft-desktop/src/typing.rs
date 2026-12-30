@@ -52,8 +52,8 @@ pub struct SettingsUi {
     /// project's, or a project's own.
     pub field: TextField,
     pub editing: Option<Vec<String>>,
-    /// Keep finished sessions shows Custom, once picked, whatever the days.
-    pub keep_custom: bool,
+    /// The setting of days that shows Custom, once picked, whatever its days.
+    pub keep_custom: Option<Vec<String>>,
     /// The step Settings shows, and the app its command is for once picked.
     pub step: Step,
     pub step_app: Option<String>,
@@ -68,7 +68,7 @@ impl Default for SettingsUi {
         SettingsUi {
             field: TextField::new(Shape::Line),
             editing: None,
-            keep_custom: false,
+            keep_custom: None,
             step: Step::Plan,
             step_app: None,
             each_reader: false,

@@ -98,7 +98,7 @@ fn a_push_goes_when_an_agent_waits_for_a_person_who_is_away() {
     answered(&mut d, &agent, ask, 4);
     d.send(json!({"type": "seen", "foreground": false, "agent": null}));
     let pane = agent.rsplit_once('-').unwrap().1.parse().unwrap();
-    let prompt = SessionVerb::Prompt { text: "ask".into(), step: None };
+    let prompt = SessionVerb::Prompt { text: "ask".into(), step: None, files: vec![], hold: false };
     shell.app.call(Call::Session { pane, verb: prompt });
     turn_is(&mut d, "waiting");
     std::thread::sleep(Duration::from_millis(1000));

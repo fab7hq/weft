@@ -7,15 +7,18 @@ use weft_core::conversation::{Item, Kind};
 use weft_core::queue::{Message, State};
 use weft_core::session::{Runs, Session};
 use weft_core::steps::Step;
+use weft_core::words::{fill, word};
 use weft_proto::SessionVerb;
 
 use super::WeftDesktopApp;
-use crate::action::{Focus, FootMenu, Menu, SessionAct, SheetAct};
+use crate::action::{Action, Focus, FootMenu, Menu, PaneAct, SessionAct, SheetAct};
+use crate::added::{Added, Given, Shown};
 use crate::daemon::Then;
 use crate::gpui::Element;
 use crate::panes_view::file_list;
 use crate::request::{Answering, Need};
 use crate::session_view::{Foot, render_foot};
+use crate::store::Apart;
 use crate::text_field::TextField;
 use crate::tree_view::now_millis;
 
@@ -28,6 +31,8 @@ pub struct Talk {
     pub answered: Vec<(i64, String)>,
     /// The step picked for the message in its field.
     pub step: Option<Step>,
+    /// The files added to it.
+    pub added: Vec<Added>,
 }
 
 impl WeftDesktopApp {
@@ -56,14 +61,82 @@ impl WeftDesktopApp {
         self.talks.entry((project.to_path_buf(), pane)).or_default().step = step;
     }
 
+    pub(crate) fn added(&self, project: &Path, pane: u32) -> &[Added] {
+        self.talks.get(&(project.to_path_buf(), pane)).map_or(&[], |t| &t.added)
+    }
+
+    /// Files added to the message of an agent, in its field: each shows at once and
+    /// goes once it is ready, as the window says when it has seen to
+    /// `to_make_ready`.
+    fn add(&mut self, project: &Path, pane: u32, given: Vec<Given>) {
+        let key = (project.to_path_buf(), pane);
+        for given in given {
+            self.last_added += 1;
+            let id = self.last_added;
+            let added = Added { id, name: given.name(), shown: None, file: None };
+            self.talks.entry(key.clone()).or_default().added.push(added);
+            self.to_make_ready.push((id, given));
+        }
+    }
+
+    /// Files the person gave now: their agent is in front, its field ready. One
+    /// that takes no message takes none.
+    pub fn give(&mut self, project: &Path, pane: u32, given: Vec<Given>) {
+        let runs = self.client(project).and_then(|c| c.agent(pane)).map(|s| s.runs);
+        if !matches!(runs, Some(Runs::Starting | Runs::Headless)) {
+            return;
+        }
+        self.acts.failed = None;
+        self.add(project, pane, given);
+        if self.front() != Some((project.to_path_buf(), pane)) {
+            self.bring_to_front(project.to_path_buf(), pane);
+        }
+        self.typing.focus = self.rest();
+        self.settle();
+    }
+
+    /// A file is ready to go, or could not be read. One taken off meanwhile
+    /// goes with nothing.
+    pub fn made_ready(&mut self, id: u64, made: std::io::Result<(PathBuf, Option<Shown>)>) {
+        let mut all = self.talks.values_mut();
+        let Some(of) = all.find_map(|t| t.added.iter().any(|a| a.id == id).then_some(&mut t.added))
+        else {
+            return;
+        };
+        let at = of.iter().position(|a| a.id == id).unwrap_or_default();
+        match made {
+            Ok((file, shown)) => (of[at].file, of[at].shown) = (Some(file), shown),
+            Err(e) => {
+                let gone = of.remove(at);
+                let why = match e.kind() {
+                    std::io::ErrorKind::NotFound => word("refused.no_file"),
+                    _ => word("refused.failed"),
+                };
+                self.fail(fill("composer.not_added", &[("name", &gone.name), ("why", why)]));
+            }
+        }
+    }
+
+    pub(super) fn take_off(&mut self, project: &Path, pane: u32, id: u64) {
+        if let Some(t) = self.talks.get_mut(&(project.to_path_buf(), pane)) {
+            t.added.retain(|a| a.id != id);
+        }
+    }
+
     /// Where the keyboard rests: the message field of the agent in front, or
     /// its terminal where that is what shows.
     pub(super) fn rest(&self) -> Focus {
         match self.front_agent() {
             Some((_, s))
-                if self.front_shows() && matches!(s.runs, Runs::Starting | Runs::Headless) =>
+                if self.front_shows()
+                    && !self.sub_agent_in_front()
+                    && matches!(s.runs, Runs::Starting | Runs::Headless) =>
             {
-                if s.signed_out { Focus::Terminal } else { Focus::Message }
+                if s.signed_out {
+                    Focus::Terminal
+                } else {
+                    Focus::Message
+                }
             }
             _ => Focus::Terminal,
         }
@@ -99,7 +172,11 @@ impl WeftDesktopApp {
 
     /// What sits under the agent in front: its Eval line and message field,
     /// its own terminal, or Resume.
+    /// A subagent opened in its place takes no words.
     pub(super) fn foot(&self) -> Option<Element> {
+        if self.sub_agent_in_front() {
+            return None;
+        }
         let tab = self.active_tab()?;
         let c = self.client(&tab.project)?;
         let view = c.view(tab.pane)?;
@@ -107,6 +184,16 @@ impl WeftDesktopApp {
         let coach = self.coach_shown();
         let files = self.file_matches().map(|(found, chosen)| file_list(&found, chosen));
         let session = view.session.as_ref()?;
+        // Let go of, the slider stays where it was until the daemon answers.
+        let asked = |a: &Action| match a {
+            Action::Pane(PaneAct::Session { project, pane, act: SessionAct::Effort(id) })
+                if *project == tab.project && *pane == tab.pane =>
+            {
+                session.efforts.iter().position(|e| e.id == *id)
+            }
+            _ => None,
+        };
+        let level = self.dialogs.level.or_else(|| self.acts.waits(asked));
         render_foot(Foot {
             project: &c.root,
             name: &c.name,
@@ -116,12 +203,14 @@ impl WeftDesktopApp {
             heard: c.lost,
             draft: self.message_text(),
             step: self.step_of(&tab.project, tab.pane),
+            added: self.added(&tab.project, tab.pane),
             typing,
             files,
             menu: match self.dialogs.menu {
                 Some(Menu::Foot(menu)) => Some(menu),
                 _ => None,
             },
+            level,
             width: self.panes_width(),
             split: self.state.panes.groups.len() > 1,
             coach_of: coach.as_deref(),
@@ -191,9 +280,25 @@ impl WeftDesktopApp {
                 self.set_step(&project, pane, (!picked).then_some(step));
                 return;
             }
+            SessionAct::TakeOff(id) => {
+                self.take_off(&project, pane, id);
+                return;
+            }
             SessionAct::Model(id) => SessionVerb::Pick { model: Some(id), effort: None },
             SessionAct::Effort(id) => SessionVerb::Pick { model: None, effort: Some(id) },
             SessionAct::Stop => SessionVerb::Cancel,
+            SessionAct::StopOne(id) => SessionVerb::Stop { id },
+            SessionAct::SubAgent(sub) => {
+                let key = (project.clone(), pane);
+                match sub {
+                    Some(id) => {
+                        self.store.sub_agents.insert(key, id.clone());
+                        self.read_apart(&project, Apart::Child { pane, id });
+                    }
+                    None => _ = self.store.sub_agents.remove(&key),
+                }
+                return self.settle();
+            }
             SessionAct::Inbox { id, act } => {
                 if act == "delete" {
                     let again = SessionAct::Inbox { id: id.clone(), act };
@@ -305,27 +410,31 @@ impl WeftDesktopApp {
     /// A message for an agent: the field is free at once, and has the words
     /// back if it could not be taken.
     pub(super) fn say_to(&mut self, project: &Path, pane: u32, text: String) {
-        let verb = SessionVerb::Prompt { text: text.clone(), step: None };
+        let verb =
+            SessionVerb::Prompt { text: text.clone(), step: None, files: vec![], hold: false };
         let call = weft_proto::Call::Session { pane, verb };
-        let then = Then::Said { pane, text: text.clone(), step: None };
+        let then = Then::Said { pane, text: text.clone(), step: None, files: vec![] };
         let sent = self.client_mut(project).map(|c| c.tell(call, then));
         if let Some(Err(e)) = sent {
             self.fail(e.to_string());
-            self.back_in_field(project, pane, &text, None);
+            self.back_in_field(project, pane, &text, None, vec![]);
         }
     }
 
-    /// Words put back in an agent's message field, before what it holds now.
+    /// Words put back in an agent's message field, before what it holds now,
+    /// with the files that went with them.
     pub(super) fn back_in_field(
         &mut self,
         project: &Path,
         pane: u32,
         words: &str,
         step: Option<Step>,
+        files: Vec<PathBuf>,
     ) {
         if step.is_some() {
             self.set_step(project, pane, step);
         }
+        self.add(project, pane, files.into_iter().map(Given::File).collect());
         let field = self.field_of(project, pane);
         let held = field.text().to_string();
         let all = if held.is_empty() { words.to_string() } else { format!("{words}\n{held}") };

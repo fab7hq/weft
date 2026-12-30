@@ -42,6 +42,10 @@ pub const STARTING: &str = r#"# Weft: where each RingFrame act goes, how an Eval
 # keep_days = 7                # an ended session quiet this many days is archived,
 #                              # unless its work is not sealed; 0 keeps them all
 
+# [files]                      # Weft's copies of the files sent with a message
+# keep_days = 7                # one this old is deleted, unless its message
+#                              # still waits; 0 keeps them all
+
 [routing]                      # each act optional
 # ask  = "<harness>"          # a harness, as its harness file is named
 # eval = "<harness>"
@@ -125,11 +129,14 @@ pub struct Config {
     start_at_login: bool,
     /// `[sessions] keep_days`, when set.
     keep_days: Option<u64>,
+    /// `[files] keep_days`, when set.
+    keep_files_days: Option<u64>,
     /// `[steps.<step>]`.
     steps: BTreeMap<Step, Changed>,
 }
 
-/// How many days an ended session is kept listed when nothing says.
+/// How many days an ended session is kept listed, and a file that was sent
+/// is kept, when nothing says.
 pub const KEEP_DAYS: u64 = 7;
 
 /// Parse the file. Nothing readable is nothing set, which is how Weft behaves
@@ -298,6 +305,12 @@ impl Config {
     /// archived; 0 keeps every one.
     pub fn keep_days(&self) -> u64 {
         self.keep_days.unwrap_or(KEEP_DAYS)
+    }
+
+    /// How many days Weft's copy of a file sent with a message is kept; 0
+    /// keeps every one.
+    pub fn keep_files_days(&self) -> u64 {
+        self.keep_files_days.unwrap_or(KEEP_DAYS)
     }
 }
 
@@ -544,6 +557,14 @@ impl Config {
                     for (k, v) in t {
                         match (k.as_str(), v.as_u64()) {
                             ("keep_days", Some(days)) => self.keep_days = Some(days),
+                            _ => self.ignored.push(format!("{here}.{k}")),
+                        }
+                    }
+                }
+                ("files", Value::Object(t)) => {
+                    for (k, v) in t {
+                        match (k.as_str(), v.as_u64()) {
+                            ("keep_days", Some(days)) => self.keep_files_days = Some(days),
                             _ => self.ignored.push(format!("{here}.{k}")),
                         }
                     }
@@ -983,6 +1004,15 @@ mod tests {
                 (7, &["sessions.keep_days".into()][..])
             );
         }
+    }
+
+    #[test]
+    fn files_that_were_sent_are_kept_seven_days_unless_the_machine_says() {
+        assert_eq!(read_(STARTING).keep_files_days(), KEEP_DAYS);
+        let c = read_("[files]\nkeep_days = 0\n[sessions]\nkeep_days = 30\n");
+        assert_eq!((c.keep_files_days(), c.keep_days()), (0, 30), "each its own");
+        let c = read_("[files]\nkeep_days = -1\n");
+        assert_eq!((c.keep_files_days(), c.ignored), (7, vec!["files.keep_days".into()]));
     }
 
     #[test]

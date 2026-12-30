@@ -1,7 +1,8 @@
 //! A running agent session: the harness's process with its protocol on its
 //! standard input and output, and everything it started ended with it.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -11,10 +12,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use weft_core::models::Model;
+use weft_core::session::last_printed;
 
 use super::left::{MARK, Seen};
 use super::past::Past;
-use super::{Answer, Ask, Event, Pick, Protocol, Start, protocol};
+use super::{Answer, Ask, Event, Pick, Picture, Print, Protocol, Start, protocol};
 use crate::harness::{Harness, OnThisMachine};
 
 /// How long a harness has to end by itself once its input is closed.
@@ -99,6 +101,7 @@ impl Session {
             drop(read);
         });
         let pid = child.id();
+        follow(Arc::downgrade(&protocol), Arc::downgrade(&events));
         std::thread::spawn(move || gone(pid, &all_read, &errors, &events));
         watch(Arc::downgrade(&seen));
         Ok((Session { child, protocol, out, seen }, heard))
@@ -111,11 +114,16 @@ impl Session {
 
     /// Hand a prompt over, also during a turn. `id` is a UUID of Weft's own.
     /// `works`: not one to plan, so a session that plans is taken out first.
-    pub fn prompt(&self, id: &str, text: &str, works: bool) {
+    pub fn prompt(&self, id: &str, text: &str, pictures: &[Picture], works: bool) {
         let mut protocol = self.protocol.lock().expect("protocol");
         let mut messages = if works { protocol.leave_plan() } else { Vec::new() };
-        messages.extend(protocol.prompt(id, text));
+        messages.extend(protocol.prompt(id, text, pictures));
         self.send(messages);
+    }
+
+    /// Whether pictures can go with this text.
+    pub fn takes_pictures(&self, text: &str) -> bool {
+        self.protocol.lock().expect("protocol").takes_pictures(text)
     }
 
     /// Whether the harness names a prompt as it takes it.
@@ -132,6 +140,12 @@ impl Session {
     pub fn answer(&self, ask: &Ask, answer: &Answer) {
         let message = self.protocol.lock().expect("protocol").answer(ask, answer);
         self.send([message]);
+    }
+
+    /// Stop one thing that runs beside the turn.
+    pub fn stop(&self, id: &str) {
+        let messages = self.protocol.lock().expect("protocol").stop(id);
+        self.send(messages);
     }
 
     /// End the session: its input closes, and the harness is killed if it is
@@ -267,6 +281,47 @@ pub(super) fn watch(seen: Weak<Mutex<Seen>>) {
     });
 }
 
+/// Tell what the commands left running printed last, each time it is another
+/// line, for as long as the harness runs.
+fn follow(protocol: Weak<Mutex<Box<dyn Protocol>>>, events: Weak<Mutex<Option<Sender<Event>>>>) {
+    std::thread::spawn(move || {
+        let mut told: HashMap<String, String> = HashMap::new();
+        loop {
+            std::thread::sleep(LOOK);
+            let (Some(protocol), Some(events)) = (protocol.upgrade(), events.upgrade()) else {
+                return;
+            };
+            let printed = protocol.lock().expect("protocol").printed();
+            told.retain(|id, _| printed.iter().any(|(of, _)| of == id));
+            for (id, print) in printed {
+                let line = last_printed(&match print {
+                    Print::Said(text) => text,
+                    Print::File(path) => end_of(&path).unwrap_or_default(),
+                });
+                if line.is_empty() || told.get(&id) == Some(&line) {
+                    continue;
+                }
+                told.insert(id.clone(), line.clone());
+                match events.lock().expect("events").as_ref() {
+                    Some(events) => drop(events.send(Event::Printed(id, line))),
+                    None => return,
+                }
+            }
+        }
+    });
+}
+
+/// The end of a file that may be long and still grow.
+fn end_of(path: &Path) -> std::io::Result<String> {
+    const KEPT: u64 = 4096;
+    let mut file = std::fs::File::open(path)?;
+    let from = file.metadata()?.len().saturating_sub(KEPT);
+    file.seek(SeekFrom::Start(from))?;
+    let mut end = Vec::new();
+    file.take(KEPT).read_to_end(&mut end)?;
+    Ok(String::from_utf8_lossy(&end).into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -322,7 +377,7 @@ echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUp
 echo '{"id":3,"result":{"stopReason":"end_turn"}}'
 echo 'out of luck' >&2"#;
         let (session, events, _dir) = started(turn, "talks");
-        session.prompt("p1", "hello", false);
+        session.prompt("p1", "hello", &[], false);
         assert_eq!(next(&events), Event::Words { text: "hi".into(), child: None });
         assert_eq!(next(&events), Event::Arrived("p1".into()), "by its answer");
         assert_eq!(next(&events), Event::Ended(End::Done));
@@ -338,7 +393,7 @@ wait"#;
 
     /// Start [`COMMANDS`], and stay until weftd has looked.
     fn its_commands(session: &Session, events: &Receiver<Event>) -> Vec<u32> {
-        session.prompt("p1", "run them", false);
+        session.prompt("p1", "run them", &[], false);
         let Event::Words { text: said, .. } = next(events) else { panic!("no pids") };
         std::thread::sleep(LOOK * 2);
         said.split(' ').map(|p| p.parse().unwrap()).collect()
@@ -381,8 +436,41 @@ wait"#;
     fn a_harness_that_does_not_read_keeps_nobody_waiting() {
         let (session, _events, _dir) = started("sleep 600", "deaf");
         let from = Instant::now();
-        session.prompt("p1", &"x".repeat(1 << 20), false);
-        session.prompt("p2", "and this", false);
+        session.prompt("p1", &"x".repeat(1 << 20), &[], false);
+        session.prompt("p2", "and this", &[], false);
         assert!(from.elapsed() < Duration::from_secs(1));
+    }
+
+    /// Of a file, only the end is read, however long it is.
+    #[test]
+    fn the_end_of_what_a_command_wrote_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("out");
+        std::fs::write(&file, "a long line of output\n".repeat(5000) + "the last\n").unwrap();
+        let end = end_of(&file).unwrap();
+        assert!(end.len() <= 4096);
+        assert_eq!(last_printed(&end), "the last");
+        assert!(end_of(&dir.path().join("none")).is_err());
+    }
+
+    #[test]
+    fn a_command_left_running_tells_its_last_line_as_it_changes() {
+        let turn = r#"echo '{"method":"_x.ai/task_backgrounded","params":{"sessionId":"s1","update":{"task_id":"t1","command":"cargo test"}}}'
+for n in 1 2; do
+  echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","rawOutput":{"output_for_prompt":"line '$n'\\n"}}}}'
+  sleep 1.5
+done
+sleep 5"#;
+        let (session, events, _dir) = started(turn, "printed");
+        session.prompt("p1", "go", &[], false);
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut lines = Vec::new();
+        while lines.len() < 2 && Instant::now() < until {
+            if let Ok(Event::Printed(id, line)) = events.recv_timeout(Duration::from_secs(5)) {
+                lines.push((id, line));
+            }
+        }
+        let line = |n: u8| ("t1".to_string(), format!("line {n}"));
+        assert_eq!(lines, [line(1), line(2)]);
     }
 }

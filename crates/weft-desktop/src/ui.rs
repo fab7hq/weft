@@ -296,7 +296,30 @@ pub fn pick_list(head: Option<String>, wide: u32, rows: Vec<PickRow>) -> Element
             .color(palette::DIM)
             .text(h.to_uppercase())
     });
-    let rows = rows.into_iter().map(|r| {
+    div()
+        .layer("pick list")
+        .w(wide)
+        .flex_col()
+        .style("padding", "4px 0 6px 0")
+        .bg(palette::SURFACE)
+        .border(palette::BLUE_BORDER)
+        .panel_corners()
+        .style("max-height", "320px")
+        .style("overflow-y", "auto")
+        .shows(at.map_or(0, |at| at + skip))
+        .children(head)
+        .children(choices(rows))
+}
+
+/// The choices alone, in a list that scrolls to the one picked.
+pub fn pick_rows(rows: Vec<PickRow>) -> Element {
+    let at = rows.iter().position(|r| r.picked).unwrap_or_default();
+    let list = div().self_stretch().flex_col().style("overflow-y", "auto");
+    list.shows(at).children(choices(rows))
+}
+
+fn choices(rows: Vec<PickRow>) -> impl Iterator<Item = Element> {
+    rows.into_iter().map(|r| {
         let mut row = div()
             .layer(format!("pick {}", r.name))
             .self_stretch()
@@ -319,20 +342,7 @@ pub fn pick_list(head: Option<String>, wide: u32, rows: Vec<PickRow>) -> Element
             Some(act) => row.on_click(act),
             None => row.style("opacity", "0.45"),
         }
-    });
-    div()
-        .layer("pick list")
-        .w(wide)
-        .flex_col()
-        .style("padding", "4px 0 6px 0")
-        .bg(palette::SURFACE)
-        .border(palette::BLUE_BORDER)
-        .panel_corners()
-        .style("max-height", "320px")
-        .style("overflow-y", "auto")
-        .shows(at.map_or(0, |at| at + skip))
-        .children(head)
-        .children(rows)
+    })
 }
 
 /// The colour of a mark: ✓ teal, ✗ red, anything else amber.

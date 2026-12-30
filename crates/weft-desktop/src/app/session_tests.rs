@@ -13,6 +13,7 @@ use super::*;
 use crate::action::{
     Action, Answer, BarAct, Focus, FootMenu, PaneAct, SessionAct, SettingsTab, SheetAct,
 };
+use crate::added::Given;
 use crate::eval_dialog::EvalMenu;
 use crate::gpui::Element;
 
@@ -113,7 +114,12 @@ fn an_agent_at_rest_has_its_conversation_its_eval_line_and_its_field() {
 
     app.message_field().set_text("fix the login");
     app.dispatch(PaneAct::SendMessage);
-    let prompt = SessionVerb::Prompt { text: "fix the login".into(), step: None };
+    let prompt = SessionVerb::Prompt {
+        text: "fix the login".into(),
+        step: None,
+        files: vec![],
+        hold: false,
+    };
     assert_eq!(asked(&mut wire), vec![prompt]);
     assert_eq!(app.message_field().text(), "");
 }
@@ -125,9 +131,19 @@ fn what_an_agent_left_running_keeps_its_terminal_closed_and_is_named() {
     let test = json!({"id": "t1", "kind": "command", "name": "cargo test", "since": 1});
     let (_tmp, mut app, mut wire) = talking(with(json!({"running": [test]})));
     let button = app.render().find_layer("terminal button").unwrap().clone();
-    assert!(button.action.is_none());
     let said = button.aria_label.as_deref();
     assert_eq!(said, Some("cargo test still runs. The terminal would end it."));
+    // Pressed, it opens no terminal: it says so, and leads to what runs.
+    app.dispatch(button.action.unwrap());
+    assert_eq!(asked(&mut wire), vec![]);
+    let why = text(&app.render(), "terminal waits");
+    assert!(why.contains("cargo test still runs. The terminal would end it."), "{why}");
+    let show = app.render().find_layer("btn Show what is running").unwrap().clone();
+    app.dispatch(show.action.unwrap());
+    let tree = app.render();
+    assert!(tree.find_layer("terminal waits").is_none());
+    assert!(text(&tree, "side pane").contains("cargo test"));
+    app.dispatch(PaneAct::ToggleSide(0));
 
     let end = PaneAct::AskEnd { project: weft(), pane: 7 };
     app.dispatch(end);
@@ -139,6 +155,84 @@ fn what_an_agent_left_running_keeps_its_terminal_closed_and_is_named() {
     let button = app.render().find_layer("terminal button").unwrap().clone();
     assert!(button.action.is_some());
     assert_eq!(button.aria_label.as_deref(), Some("Terminal"));
+}
+
+#[test]
+fn the_side_pane_shows_what_runs_and_stops_one_thing_alone() {
+    let running = json!([
+        {"id": "a1", "kind": "agent", "name": "Find other callers", "since": 1, "stops": true},
+        {"id": "t1", "kind": "command", "name": "cargo test", "since": 1, "printed": "ok"},
+        {"id": "w1", "kind": "wake", "name": "Look again", "since": 1},
+    ]);
+    let (_tmp, mut app, mut wire) = talking(with(json!({"running": running})));
+    assert!(app.render().find_layer("side pane").is_none());
+    let button = app.render().find_layer("side pane button").unwrap().clone();
+    assert_eq!(button.aria_label.as_deref(), Some("Side pane, 2 running"));
+    app.dispatch(button.action.unwrap());
+    let tree = app.render();
+    assert!(text(&tree, "side row cargo test").ends_with("ok"));
+    assert!(tree.find_layer("side row Look again").is_some());
+    assert!(tree.find_layer("stop cargo test").is_none(), "its app cannot stop it alone");
+    app.dispatch(tree.find_layer("stop Find other callers").unwrap().action.clone().unwrap());
+    assert_eq!(asked(&mut wire), vec![SessionVerb::Stop { id: "a1".into() }]);
+
+    // It stays open, and is kept with the layout.
+    told(&mut app, &mut wire, at_rest());
+    assert_eq!(text(&app.render(), "side pane"), "Nothing running");
+    assert!(app.state.panes.groups[0].side);
+    app.dispatch(PaneAct::ToggleSide(0));
+    assert!(app.render().find_layer("side pane").is_none());
+}
+
+/// Its conversation is read by its own id, takes what it changes in place, and
+/// leaves nothing to write in until its lead is back.
+#[test]
+fn a_sub_agent_opens_in_place_of_its_agent_and_takes_no_words() {
+    let runs = json!({"id": "a1", "kind": "agent", "name": "Find other callers", "since": 1});
+    let (_tmp, mut app, mut wire) = talking(with(json!({"running": [runs]})));
+    app.dispatch(PaneAct::ToggleSide(0));
+    let open = app.render().find_layer("side row Find other callers").unwrap().action.clone();
+    app.dispatch(open.unwrap());
+    let (id, call) = wire.call();
+    let Call::Read { what, unit, pane, .. } = call else { panic!("{call:?}") };
+    assert_eq!((what.as_str(), unit.as_str(), pane), ("child", "a1", Some(7)));
+    let item =
+        |id: &str, kind: &str, text: &str| json!({"id": id, "kind": kind, "at": 1, "text": text});
+    let page = |items: Value, after: &str| json!({"conversation": {"readable": true, "items": items, "before": null, "after": after}});
+    let first = json!([item("0.0", "person", "Find them."), item("1.0", "agent", "Look")]);
+    wire.answer(id, page(first, "9-2"));
+    pumped(&mut app, |a| a.render().find_layer("msg find other callers").is_some());
+
+    let tree = app.render();
+    let head = text(&tree, "sub agent head");
+    assert!(head.starts_with("‹ claude Find other callers working · "), "{head}");
+    assert!(text(&tree, "msg you").starts_with("CLAUDE ASKED"));
+    assert!(tree.find_layer("Send").is_none(), "it takes no words");
+    assert_eq!(app.typing.focus, Focus::Terminal);
+
+    app.follow_conversations(std::time::Instant::now() + std::time::Duration::from_secs(5));
+    let calls = wire.calls().into_iter();
+    let mut reads = calls.filter(|(_, c)| matches!(c, Call::Read { what, .. } if what == "child"));
+    let (id, call) = reads.next().expect("what it adds is read while it is open");
+    assert!(matches!(call, Call::Read { after: Some(after), .. } if after == "9-2"));
+    wire.answer(id, page(json!([item("1.0", "agent", "Looking.")]), "9-3"));
+    pumped(&mut app, |a| text(&a.render(), "msg find other callers").ends_with("Looking."));
+
+    // Over, it stays open; nothing told of it any more, its agent is back.
+    let done = json!({"id": "a1", "name": "Find other callers", "since": 1, "at": 61_001, "how": "finished"});
+    told(&mut app, &mut wire, with(json!({"done": [done]})));
+    assert!(text(&app.render(), "sub agent head").ends_with("finished · 1 min"));
+    let back = app.render().find_layer("back to its agent").unwrap().action.clone().unwrap();
+    app.dispatch(back);
+    let tree = app.render();
+    assert!(tree.find_layer("sub agent head").is_none());
+    assert_eq!(app.typing.focus, Focus::Message);
+
+    let open = tree.find_layer("side row Find other callers").unwrap().action.clone();
+    app.dispatch(open.unwrap());
+    assert!(app.render().find_layer("sub agent head").is_some());
+    told(&mut app, &mut wire, at_rest());
+    assert!(app.render().find_layer("sub agent head").is_none());
 }
 
 #[test]
@@ -230,6 +324,34 @@ fn a_command_is_asked_in_the_conversation_and_answered_once() {
 }
 
 #[test]
+fn a_turn_nobody_prompted_says_over_it_what_began_it() {
+    let woken = json!([
+        {"at": 2_000, "kind": "command", "name": "cargo test\necho", "how": "failed"},
+        {"at": 4_000, "kind": "wake", "name": "Look at the build again"},
+        {"at": 6_000, "kind": "agent", "name": ""},
+    ]);
+    let (_tmp, mut app, _wire) = talking(with(json!({"woken": woken})));
+    let said = |id: &str, at: i64| json!({"id": id, "kind": "agent", "at": at, "text": format!("said {id}")});
+    let step = json!({"id": "s", "kind": "step", "at": 4_500, "tool": "Read", "arg": "a.rs"});
+    let items = json!([said("1", 1_000), said("2", 3_000), step, said("3", 5_000)]);
+    app.store.conversations.insert((weft(), 7), serde_json::from_value(items).unwrap());
+    let all = text(&app.render(), "pane conversation");
+    let at = |what: &str| all.find(what).unwrap_or_else(|| panic!("{what}: {all}"));
+    let order = [
+        "said 1",
+        "cargo test",
+        "failed",
+        "said 2",
+        "Timer · Look at the build again",
+        "Read",
+        "said 3",
+        "Sub agent",
+        "ended",
+    ];
+    assert!(order.windows(2).all(|w| at(w[0]) < at(w[1])), "{all}");
+}
+
+#[test]
 fn words_in_place_of_a_yes_deny_and_go_to_the_agent() {
     let ask = json!([{"id": 4, "child": null, "tool": "Bash", "input": {},
                       "command": "rm it", "for_session": true}]);
@@ -239,7 +361,12 @@ fn words_in_place_of_a_yes_deny_and_go_to_the_agent() {
     app.typed();
     does(&mut app, SessionAct::Proceed);
     let no = SessionVerb::Answer { ask: 4, allow: false, for_session: false, picked: vec![] };
-    let words = SessionVerb::Prompt { text: "move it instead".into(), step: None };
+    let words = SessionVerb::Prompt {
+        text: "move it instead".into(),
+        step: None,
+        files: vec![],
+        hold: false,
+    };
     assert_eq!(asked(&mut wire), vec![no, words]);
     assert_eq!(app.typing.focus, Focus::Message, "the keyboard goes back to the message field");
 }
@@ -367,6 +494,7 @@ pub(crate) fn long_words(app: &mut WeftDesktopApp, wire: &mut Wire, asks: bool) 
         arg: tool.map(|_| word.clone()),
         call: None,
         failed: None,
+        files: Vec::new(),
         refs: vec![],
         sent: None,
         mentions: vec![],
@@ -458,9 +586,10 @@ fn the_inbox_holds_what_did_not_arrive_until_the_person_acts() {
     does(&mut app, SessionAct::Inbox { id: "b".into(), act: "edit" });
     let (id, call) = wire.call();
     assert!(matches!(call, Call::Session { verb: SessionVerb::Inbox { .. }, .. }));
-    wire.answer(id, json!({"text": "then push"}));
+    wire.answer(id, json!({"text": "then push", "files": ["/w/a.log"]}));
     pumped(&mut app, |a| a.message_text().starts_with("then push"));
     assert_eq!(app.message_field().text(), "then push\ntyped since");
+    assert_eq!(app.added(&weft(), 7)[0].name, "a.log");
 
     // Delete asks first: what was not sent is gone for good.
     does(&mut app, SessionAct::Inbox { id: "a".into(), act: "delete" });
@@ -525,6 +654,7 @@ fn a_message_shows_from_the_moment_it_is_sent_and_once() {
         arg: None,
         call: None,
         failed: None,
+        files: Vec::new(),
         refs: vec![],
         sent: None,
         mentions: vec![],
@@ -569,6 +699,7 @@ fn a_message_its_record_had_before_it_was_taken_shows_once() {
         arg: None,
         call: None,
         failed: None,
+        files: Vec::new(),
         refs: vec![],
         sent: None,
         mentions: vec![],
@@ -623,6 +754,7 @@ fn a_message_its_conversation_has_is_not_shown_as_sending_too() {
         arg: None,
         call: None,
         failed: None,
+        files: Vec::new(),
         refs: vec![],
         sent: None,
         mentions: vec![],
@@ -639,24 +771,47 @@ fn a_message_its_conversation_has_is_not_shown_as_sending_too() {
 #[test]
 fn a_model_is_picked_from_the_apps_own_list() {
     let (_tmp, mut app, mut wire) = talking(at_rest());
-    does(&mut app, SessionAct::Menu(FootMenu::Models));
-    assert_eq!(text(&app.render(), "pick list"), "CLAUDE’S MODELS Opus 5.5 ✓ Haiku 5.5");
+    does(&mut app, SessionAct::Menu(FootMenu::Model));
+    let panel = "CLAUDE’S MODELS Opus 5.5 ✓ Haiku 5.5 EFFORT low high";
+    assert_eq!(text(&app.render(), "model panel"), panel);
     does(&mut app, SessionAct::Model("haiku".into()));
     let pick = |model: Option<&str>, effort: Option<&str>| SessionVerb::Pick {
         model: model.map(Into::into),
         effort: effort.map(Into::into),
     };
     assert_eq!(asked(&mut wire), vec![pick(Some("haiku"), None)]);
-    assert!(app.render().find_layer("pick list").is_none(), "picked, the list goes");
-    does(&mut app, SessionAct::Menu(FootMenu::Efforts));
-    assert_eq!(text(&app.render(), "pick list"), "OPUS 5.5’S EFFORT low high ✓");
+    assert!(app.render().find_layer("model panel").is_none(), "picked, the panel goes");
+    let level = |app: &WeftDesktopApp, id: &str| {
+        app.render().find_layer(&format!("effort {id}")).unwrap().aria_selected == Some(true)
+    };
+    does(&mut app, SessionAct::Menu(FootMenu::Model));
+    assert!(level(&app, "high"));
     does(&mut app, SessionAct::Effort("low".into()));
     assert_eq!(asked(&mut wire), vec![pick(None, Some("low"))]);
+    assert!(level(&app, "low"), "the slider stays where it was let go");
 
     // A model with no levels shows none; one with no list is words.
     told(&mut app, &mut wire, with(json!({"models": [], "effort": null, "efforts": []})));
     let tree = app.render();
-    assert!(off(&tree, "Model") && tree.find_layer("Effort").is_none());
+    assert!(off(&tree, "Model"));
+    assert_eq!(text(&tree, "Model"), "opus");
+}
+
+#[test]
+fn how_full_the_conversation_is_and_the_limits_stand_with_the_model() {
+    let resets = crate::tree_view::now_millis() + 24 * 3_600_000;
+    let used = json!({"context": {"used": 124_000, "size": 200_000},
+        "limits": [{"minutes": 300, "percent": 41, "resets": null}, {"minutes": 10_080, "percent": 20, "resets": resets}],
+        "models": [], "efforts": [], "effort": null});
+    let (_tmp, mut app, mut wire) = talking(with(used));
+    assert_eq!(text(&app.render(), "Model"), "opus 62%");
+    does(&mut app, SessionAct::Menu(FootMenu::Model));
+    let panel = text(&app.render(), "model panel");
+    let said = "CONTEXT This conversation 62% full 5-hour limit 41% Week 20% · resets ";
+    assert!(panel.starts_with(said), "{panel}");
+    // None of it told, there is nothing to open.
+    told(&mut app, &mut wire, with(json!({"models": [], "efforts": [], "effort": null})));
+    assert!(off(&app.render(), "Model"));
 }
 
 #[test]
@@ -1093,7 +1248,7 @@ fn a_step_picked_on_the_ring_goes_with_one_message() {
     app.dispatch(PaneAct::SendMessage);
     let (id, call) = wire.call();
     let text = "Move the parser".to_string();
-    let verb = SessionVerb::Prompt { text, step: Some(Step::Plan) };
+    let verb = SessionVerb::Prompt { text, step: Some(Step::Plan), files: vec![], hold: false };
     assert_eq!(call, Call::Session { pane: 7, verb });
     assert_eq!((app.message_text(), said(&app)), ("", None), "a normal message again");
     wire.refuse(id, "/goal takes 4000 characters");
@@ -1190,4 +1345,83 @@ fn settings_change_a_steps_rules_and_commands() {
     assert_eq!(only, "Codex takes /plan, /goal here. It reads anything else as words.");
     app.dispatch(act(&app.render(), "reset step"));
     assert_eq!(set(&mut app), ("steps.plan".into(), None));
+}
+
+/// Files show at once over the words and go with them once all are ready.
+#[test]
+fn files_added_to_a_message_go_with_it_once_they_are_ready() {
+    let (_t, mut app, mut wire) = talking(at_rest());
+    let given = |path: &str| Given::File(path.into());
+    app.give(&weft(), 7, vec![given("/w/shot.png"), given("/w/a.log"), given("/w/gone")]);
+    let tree = app.render();
+    assert_eq!(text(&tree, "added files"), "shot.png a.log gone");
+    let add = act(&tree, "attach a file");
+    assert_eq!(add, Action::Pane(PaneAct::AttachFile));
+    assert_eq!(app.typing.focus, Focus::Message);
+    app.message_field().set_text("Why?");
+    assert_eq!(app.render().find_layer("Send").unwrap().action, None, "none of them is ready");
+    app.dispatch(PaneAct::SendMessage);
+    assert_eq!(asked(&mut wire), vec![]);
+
+    let ids: Vec<u64> = std::mem::take(&mut app.to_make_ready).iter().map(|(id, _)| *id).collect();
+    app.made_ready(ids[0], Ok(("/w/shot.png".into(), None)));
+    app.made_ready(ids[2], Err(std::io::ErrorKind::NotFound.into()));
+    assert_eq!(app.acts.failed.as_deref(), Some("gone: No such file"));
+    app.made_ready(ids[1], Ok(("/w/a.log".into(), None)));
+    let off = act(&app.render(), "take off a.log");
+    app.dispatch(off);
+    app.dispatch(PaneAct::SendMessage);
+    let (id, call) = wire.call();
+    let files = vec![PathBuf::from("/w/shot.png")];
+    let verb = SessionVerb::Prompt { text: "Why?".into(), step: None, files, hold: false };
+    assert_eq!(call, Call::Session { pane: 7, verb });
+    assert!(app.added(&weft(), 7).is_empty() && app.message_text().is_empty());
+
+    // Refused, it is back whole.
+    wire.refuse(id, "not_running");
+    pumped(&mut app, |a| a.message_text() == "Why?");
+    assert_eq!(app.added(&weft(), 7)[0].name, "shot.png");
+
+    // It goes with no words too.
+    let ids: Vec<u64> = std::mem::take(&mut app.to_make_ready).iter().map(|(id, _)| *id).collect();
+    ids.into_iter().for_each(|id| app.made_ready(id, Ok(("/w/shot.png".into(), None))));
+    app.message_field().set_text("");
+    app.dispatch(PaneAct::SendMessage);
+    let files = vec![PathBuf::from("/w/shot.png")];
+    let verb = SessionVerb::Prompt { text: String::new(), step: None, files, hold: false };
+    assert_eq!(asked(&mut wire), vec![verb]);
+}
+
+#[test]
+fn a_message_is_held_only_while_the_agent_works_and_nothing_of_it_needs_the_person() {
+    let (_t, mut app, _wire) = talking(at_rest());
+    app.message_field().set_text("Then this");
+    assert!(app.render().find_layer("hold").is_none(), "it is ready");
+
+    let held = json!({"id": "h", "text": "Then this", "at": 0, "state": "held", "team": false});
+    let works = with(json!({"runs": "headless", "turn": true, "inbox": [held]}));
+    let (_t, mut app, mut wire) = talking(works);
+    assert!(app.render().find_layer("hold").is_none(), "nothing is written");
+    app.message_field().set_text("Then this");
+    let hold = act(&app.render(), "hold");
+    app.dispatch(hold);
+    let (_, call) = wire.call();
+    let verb =
+        SessionVerb::Prompt { text: "Then this".into(), step: None, files: vec![], hold: true };
+    assert_eq!(call, Call::Session { pane: 7, verb });
+    assert!(app.message_text().is_empty());
+
+    let tree = app.render();
+    assert!(tree.find_layer("inbox count").is_none());
+    let inbox = act(&tree, "inbox button");
+    app.dispatch(inbox);
+    let said = text(&app.render(), "inbox message");
+    assert!(said.contains("Goes when claude finishes"), "{said}");
+}
+
+#[test]
+fn an_agent_that_takes_no_message_takes_no_file() {
+    let (_t, mut app, _wire) = talking(with(json!({"runs": "ended"})));
+    app.give(&weft(), 7, vec![Given::File("/w/a.log".into())]);
+    assert!(app.added(&weft(), 7).is_empty() && app.to_make_ready.is_empty());
 }

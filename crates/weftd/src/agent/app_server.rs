@@ -6,9 +6,9 @@ use serde_json::{Map, Value, json};
 use weft_core::models::Model;
 
 use super::{
-    Answer, Ask, End, Event, Heard, Kind, Models, Named, Pick, Protocol, Running, Start, What,
-    able, cannot_show, client, command_done, levels, list, named, not_shown, picked, questions,
-    text, to_plan,
+    Answer, Ask, Context, End, Event, Heard, How, Is, Kind, Limit, Listed, Models, Named, Pick,
+    Picture, Print, Protocol, Running, Start, What, able, cannot_show, client, command_done,
+    levels, list, named, not_shown, picked, questions, text, to_plan,
 };
 use crate::turns::now_millis;
 
@@ -26,7 +26,12 @@ pub struct AppServer {
     changes: HashMap<String, Value>,
     /// The commands that started and are not done, with their thread: those
     /// its turn leaves are what it left running.
-    commands: Vec<(String, Running)>,
+    commands: Vec<Started>,
+    /// The turn that runs in each subagent's thread.
+    children: HashMap<String, String>,
+    /// What each subagent was started for, by its thread.
+    tasks: HashMap<String, String>,
+    limits: Vec<Limit>,
     /// The models the harness listed, then what the thread runs on.
     models: Value,
     runs: (String, Option<String>),
@@ -35,6 +40,17 @@ pub struct AppServer {
     calls: u64,
     /// The thread plans, or may: one that is gone on with does not say.
     plans: bool,
+}
+
+/// A command that started and is not done.
+struct Started {
+    thread: String,
+    process: String,
+    is: Running,
+    /// Its turn is over, and it was told as left running.
+    left: bool,
+    /// The end of what it printed.
+    printed: String,
 }
 
 /// A prompt as it was sent.
@@ -69,6 +85,9 @@ impl AppServer {
             steps: HashMap::new(),
             changes: HashMap::new(),
             commands: Vec::new(),
+            children: HashMap::new(),
+            tasks: HashMap::new(),
+            limits: Vec::new(),
             models: Value::Null,
             runs: Default::default(),
             prompts: HashMap::new(),
@@ -210,14 +229,20 @@ impl AppServer {
     /// A command started or is done.
     fn command_told(&mut self, thread: String, item: &Value, starts: bool) -> Option<Event> {
         let id = text(&item["id"]);
-        let was = self.commands.iter().position(|(_, r)| r.id == id);
+        let was = self.commands.iter().position(|c| c.is.id == id);
         if !starts {
-            return was.map(|at| Event::Over(self.commands.remove(at).1.id));
+            return was.map(|at| Event::Over(self.commands.remove(at).is.id, None));
         }
         if was.is_none() {
-            let (kind, name) = (Kind::Command, text(&item["command"]));
-            let since = now_millis();
-            self.commands.push((thread, Running { id, kind, name, since, at: None }));
+            let is = Running::new(id, Kind::Command, text(&item["command"]), now_millis());
+            let (is, process) = (Running { stops: true, ..is }, text(&item["processId"]));
+            self.commands.push(Started {
+                thread,
+                process,
+                is,
+                left: false,
+                printed: String::new(),
+            });
         }
         None
     }
@@ -225,8 +250,13 @@ impl AppServer {
     /// A thread's turn is over and commands of it are not done: they are left
     /// running. The harness is asked which, for one whose end was not told.
     fn leaves(&mut self, thread: &str) -> Heard {
-        let of = self.commands.iter().filter(|(of, _)| of == thread);
-        let events: Vec<_> = of.map(|(_, r)| Event::Began(r.clone())).collect();
+        let of = self.commands.iter_mut().filter(|c| c.thread == thread);
+        let events: Vec<_> = of
+            .map(|c| {
+                c.left = true;
+                Event::Began(c.is.clone())
+            })
+            .collect();
         if events.is_empty() {
             return Heard::default();
         }
@@ -240,12 +270,13 @@ impl AppServer {
     /// without the shell that runs it.
     fn left(&mut self, thread: &str, listed: &[Value]) -> Vec<Event> {
         let mut events = Vec::new();
-        self.commands.retain_mut(|(of, r)| {
-            if of != thread {
+        self.commands.retain_mut(|c| {
+            let r = &mut c.is;
+            if c.thread != thread {
                 return true;
             }
             let Some(now) = listed.iter().find(|l| l["itemId"] == *r.id) else {
-                events.push(Event::Over(r.id.clone()));
+                events.push(Event::Over(r.id.clone(), None));
                 return false;
             };
             r.name = text(&now["command"]);
@@ -259,6 +290,34 @@ impl AppServer {
     fn child(&self, params: &Value) -> Option<String> {
         let of = params["threadId"].as_str()?;
         (self.thread.as_deref() != Some(of)).then(|| of.to_string())
+    }
+
+    /// What a subagent is started for: the words it was given, or else the
+    /// name it has among the others.
+    fn starts(&mut self, item: &Value) {
+        if item["tool"] == "spawnAgent" {
+            for thread in list(&item["receiverThreadIds"]) {
+                self.tasks.insert(text(thread), text(&item["prompt"]));
+            }
+        } else if item["type"] == "subAgentActivity" {
+            let path = text(&item["agentPath"]);
+            let name = path.rsplit('/').next().unwrap_or_default().to_string();
+            self.tasks.entry(text(&item["agentThreadId"])).or_insert(name);
+        }
+    }
+
+    /// Each of the two spans it tells of. One left out is as it was.
+    fn limited(&mut self, said: &Value) -> Option<Event> {
+        for span in [&said["primary"], &said["secondary"]] {
+            let minutes = span["windowDurationMins"].as_u64().and_then(|m| u32::try_from(m).ok());
+            let Some((minutes, used)) = minutes.zip(span["usedPercent"].as_f64()) else { continue };
+            let percent = used.round().clamp(0.0, 100.0) as u8;
+            let resets = span["resetsAt"].as_i64().map(|s| s * 1000);
+            self.limits.retain(|l| l.minutes != minutes);
+            self.limits.push(Limit { minutes, percent, resets });
+        }
+        self.limits.sort_by_key(|l| l.minutes);
+        (!self.limits.is_empty()).then(|| Event::Limits(self.limits.clone()))
     }
 
     fn asks(&self, message: &Value) -> Heard {
@@ -288,11 +347,49 @@ impl AppServer {
             // A subagent is a thread of its own, and works by its turns.
             "turn/started" | "turn/completed" if child.is_some() => child.map(|id| match method {
                 "turn/started" => {
-                    let (kind, since) = (Kind::Agent, now_millis());
-                    Event::Began(Running { id, kind, name: String::new(), since, at: None })
+                    self.children.insert(id.clone(), text(&params["turn"]["id"]));
+                    let name = self.tasks.get(&id).cloned().unwrap_or_default();
+                    let agent = Running::new(id, Kind::Agent, name, now_millis());
+                    Event::Began(Running { stops: true, ..agent })
                 }
-                _ => Event::Over(id),
+                _ => Event::Over(
+                    id,
+                    Some(match turn_ended(&params["turn"]) {
+                        End::Done => How::Finished,
+                        End::Cancelled => How::Stopped,
+                        End::Failed(_) => How::Failed,
+                    }),
+                ),
             }),
+            "turn/plan/updated" if child.is_none() => {
+                let step = |s: &Value| {
+                    Some(Listed { text: text(&s["step"]), is: Is::of(s["status"].as_str()?)? })
+                };
+                let steps: Option<Vec<_>> = list(&params["plan"]).iter().map(step).collect();
+                steps.map(Event::Listed)
+            }
+            // Paused, blocked or out of its budget, it does not go on either.
+            "thread/goal/updated" if child.is_none() => {
+                Some(Event::Goal(params["goal"]["status"] == "active"))
+            }
+            "thread/goal/cleared" if child.is_none() => Some(Event::Goal(false)),
+            "thread/tokenUsage/updated" if child.is_none() => {
+                let used = &params["tokenUsage"];
+                let size = used["modelContextWindow"].as_u64().filter(|size| *size > 0);
+                let used = used["last"]["totalTokens"].as_u64();
+                Some(Event::Context(used.zip(size).map(|(used, size)| Context { used, size })))
+            }
+            "item/commandExecution/outputDelta" => {
+                const KEPT: usize = 4096;
+                let id = params["itemId"].as_str()?;
+                let printed = &mut self.commands.iter_mut().find(|c| c.is.id == id)?.printed;
+                printed.push_str(params["delta"].as_str()?);
+                let over = printed.len().saturating_sub(KEPT);
+                let from = (over..).find(|at| printed.is_char_boundary(*at)).unwrap_or_default();
+                printed.drain(..from);
+                None
+            }
+            "account/rateLimits/updated" => self.limited(&params["rateLimits"]),
             // Told of a turn that is over, as a subagent's end is: nothing
             // starts with it.
             "item/started"
@@ -307,11 +404,7 @@ impl AppServer {
             "turn/completed" => {
                 self.turn = None;
                 self.ended = params["turn"]["id"].as_str().map(str::to_string);
-                Some(Event::Ended(match params["turn"]["status"].as_str() {
-                    Some("interrupted") => End::Cancelled,
-                    Some("failed") => End::Failed(text(&params["turn"]["error"]["message"])),
-                    _ => End::Done,
-                }))
+                Some(Event::Ended(turn_ended(&params["turn"])))
             }
             "thread/settings/updated" if child.is_none() => {
                 self.plans = params["threadSettings"]["collaborationMode"]["mode"] == "plan";
@@ -324,6 +417,7 @@ impl AppServer {
             }
             "item/started" | "item/completed" => {
                 let item = &params["item"];
+                self.starts(item);
                 if item["type"] == "fileChange" {
                     let id = text(&item["id"]);
                     if method == "item/started" {
@@ -342,6 +436,14 @@ impl AppServer {
             }
             _ => None,
         }
+    }
+}
+
+fn turn_ended(turn: &Value) -> End {
+    match turn["status"].as_str() {
+        Some("interrupted") => End::Cancelled,
+        Some("failed") => End::Failed(text(&turn["error"]["message"])),
+        _ => End::Done,
     }
 }
 
@@ -412,8 +514,13 @@ fn declined(message: &Value) -> Heard {
 fn told_of(item: &Value, starts: bool, child: Option<String>) -> Option<Event> {
     let id = text(&item["id"]);
     match item["type"].as_str()? {
-        "userMessage" if !starts => (child.is_none() && item["clientId"].is_string())
-            .then(|| Event::Arrived(text(&item["clientId"]))),
+        "userMessage" if !starts => match child {
+            Some(child) => {
+                let words = list(&item["content"]).iter().filter_map(|c| c["text"].as_str());
+                Some(Event::task(&child, words.collect::<Vec<_>>().join("\n")))
+            }
+            None => item["clientId"].as_str().map(|id| Event::Arrived(id.into())),
+        },
         "reasoning" if starts => Some(Event::Thinking { child }),
         "userMessage" | "agentMessage" | "reasoning" => None,
         name if starts => {
@@ -471,7 +578,12 @@ impl Protocol for AppServer {
         }
     }
 
-    fn prompt(&mut self, id: &str, text: &str) -> Vec<Value> {
+    /// A command of its own takes words alone.
+    fn takes_pictures(&self, text: &str) -> bool {
+        self.command(text).is_none()
+    }
+
+    fn prompt(&mut self, id: &str, text: &str, pictures: &[Picture]) -> Vec<Value> {
         if let Some((method, mut params)) = self.command(text) {
             self.plans |= method == "thread/settings/update";
             params["threadId"] = json!(self.thread);
@@ -481,7 +593,9 @@ impl Protocol for AppServer {
             return vec![call];
         }
         let to_plan = to_plan(text);
-        let input = json!([{"type": "text", "text": to_plan.unwrap_or(text), "text_elements": []}]);
+        let words = json!({"type": "text", "text": to_plan.unwrap_or(text), "text_elements": []});
+        let shown = pictures.iter().map(|p| json!({"type": "localImage", "path": p.path}));
+        let input: Vec<_> = std::iter::once(words).chain(shown).collect();
         let mut params =
             json!({"threadId": self.thread, "input": input, "clientUserMessageId": id});
         if to_plan.is_some() {
@@ -510,6 +624,26 @@ impl Protocol for AppServer {
             self.call("turn/interrupt", json!({"threadId": thread, "turnId": turn})),
             self.call("thread/backgroundTerminals/clean", json!({"threadId": thread})),
         ]
+    }
+
+    /// A subagent's commands outlive its turn, as the session's own do.
+    fn stop(&mut self, id: &str) -> Vec<Value> {
+        if let Some(turn) = self.children.get(id).cloned() {
+            return vec![
+                self.call("turn/interrupt", json!({"threadId": id, "turnId": turn})),
+                self.call("thread/backgroundTerminals/clean", json!({"threadId": id})),
+            ];
+        }
+        let Some(c) = self.commands.iter().find(|c| c.left && c.is.id == id) else {
+            return Vec::new();
+        };
+        let of = json!({"threadId": c.thread, "processId": c.process});
+        vec![self.call("thread/backgroundTerminals/terminate", of)]
+    }
+
+    fn printed(&self) -> Vec<(String, Print)> {
+        let left = self.commands.iter().filter(|c| c.left);
+        left.map(|c| (c.is.id.clone(), Print::Said(c.printed.clone()))).collect()
     }
 
     fn pick(&mut self, pick: &Pick) -> Vec<Value> {

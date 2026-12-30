@@ -46,11 +46,26 @@ fn size(v: &Value) -> usize {
     v.to_string().len()
 }
 
+/// Whose conversation a message is of: an agent's, or one of its subagents'.
+pub fn whose(agent: &str, child: Option<&str>) -> Value {
+    let mut whose = json!({"type": "conversation", "agent": agent});
+    if let Some(child) = child {
+        whose["child"] = child.into();
+    }
+    whose
+}
+
+fn message(whose: &Value, items: Vec<Value>) -> Value {
+    let mut m = whose.clone();
+    m["items"] = items.into();
+    m
+}
+
 /// A page as a device gets it: the `conversation` its `ok` carries, then the
 /// earlier parts of an item the page holds only some of, a message each. A
 /// page that does not fit one message ends early, with at least one item or
 /// part, and its `before` is that item's line.
-pub fn page(answer: &Value, agent: &str) -> (Value, Vec<Value>) {
+pub fn page(answer: &Value, whose: &Value) -> (Value, Vec<Value>) {
     let mut page = answer.clone();
     let items = answer["items"].as_array().cloned().unwrap_or_default();
     let all = pieces(&items);
@@ -65,7 +80,7 @@ pub fn page(answer: &Value, agent: &str) -> (Value, Vec<Value>) {
     let mut rest = Vec::new();
     if let Some(cut) = kept.first().filter(|p| p["part"].as_u64().is_some_and(|n| n > 1)) {
         for part in all[..first].iter().filter(|p| p["id"] == cut["id"]) {
-            rest.push(json!({"type": "conversation", "agent": agent, "items": [part]}));
+            rest.push(message(whose, vec![part.clone()]));
         }
     }
     if first > 0 {
@@ -81,8 +96,8 @@ pub fn page(answer: &Value, agent: &str) -> (Value, Vec<Value>) {
 
 /// What a followed agent's file grew by, as `conversation` messages that
 /// each fit one: the cursor goes on the last.
-pub fn grown(items: &[Value], after: &str, agent: &str) -> Vec<Value> {
-    let empty = json!({"type": "conversation", "agent": agent, "items": []});
+pub fn grown(items: &[Value], after: &str, whose: &Value) -> Vec<Value> {
+    let empty = message(whose, Vec::new());
     let room = MESSAGE.saturating_sub(size(&empty) + after.len() + 16);
     let mut messages: Vec<Vec<Value>> = vec![Vec::new()];
     let mut used = 0;
@@ -100,7 +115,7 @@ pub fn grown(items: &[Value], after: &str, agent: &str) -> Vec<Value> {
         .into_iter()
         .enumerate()
         .map(|(n, items)| {
-            let mut m = json!({"type": "conversation", "agent": agent, "items": items});
+            let mut m = message(whose, items);
             if n == last {
                 m["after"] = after.into();
             }
@@ -132,6 +147,16 @@ mod tests {
     }
 
     #[test]
+    fn every_message_of_a_subagents_conversation_names_it() {
+        let long = item("0.0", &"x".repeat(MESSAGE * 2));
+        let of = whose("a-0", Some("c1"));
+        let (_, rest) = page(&json!({"readable": true, "items": [long], "after": "7-9"}), &of);
+        let grown = grown(&[long], "7-9", &of);
+        assert!(!rest.is_empty() && grown.len() > 1);
+        assert!(rest.iter().chain(&grown).all(|m| m["agent"] == "a-0" && m["child"] == "c1"));
+    }
+
+    #[test]
     fn a_long_message_goes_in_parts_and_nothing_is_cut() {
         let long = "é".repeat(PART);
         let all = pieces(&[item("0.0", "hi"), item("10.0", &long)]);
@@ -145,7 +170,7 @@ mod tests {
         let items: Vec<Value> =
             (0..30).map(|n| item(&format!("{}.0", n * 100), &"x".repeat(4_000))).collect();
         let answer = json!({"readable": true, "items": items, "before": null, "after": "7-3000"});
-        let (page, rest) = page(&answer, "a-0");
+        let (page, rest) = page(&answer, &whose("a-0", None));
         let kept = page["items"].as_array().unwrap();
         assert!(kept.len() < 30 && !kept.is_empty() && rest.is_empty());
         assert!(page.to_string().len() <= MESSAGE);
@@ -154,7 +179,7 @@ mod tests {
         assert_eq!(page["before"], format!("7-{first}"));
         let small =
             json!({"readable": true, "items": [item("0.0", "hi")], "before": null, "after": "7-9"});
-        assert_eq!(super::page(&small, "a-0").0["before"], Value::Null);
+        assert_eq!(super::page(&small, &whose("a-0", None)).0["before"], Value::Null);
     }
 
     #[test]
@@ -162,7 +187,7 @@ mod tests {
         let long = "y".repeat(PART * 3);
         let answer = json!({"readable": true, "items": [item("0.0", "hi"), item("5.0", &long)],
                             "before": null, "after": "7-9"});
-        let (page, rest) = page(&answer, "a-0");
+        let (page, rest) = page(&answer, &whose("a-0", None));
         let mut all: Vec<Value> = page["items"].as_array().unwrap().clone();
         assert!(page.to_string().len() <= MESSAGE);
         for m in &rest {
@@ -178,7 +203,7 @@ mod tests {
     fn what_grew_fits_messages_and_the_cursor_is_on_the_last() {
         let items: Vec<Value> =
             (0..40).map(|n| item(&format!("{n}.0"), &"z".repeat(3_000))).collect();
-        let messages = grown(&items, "7-99", "a-0");
+        let messages = grown(&items, "7-99", &whose("a-0", None));
         assert!(messages.len() > 1);
         assert!(messages.iter().all(|m| m.to_string().len() <= MESSAGE));
         assert!(messages[..messages.len() - 1].iter().all(|m| m.get("after").is_none()));

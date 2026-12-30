@@ -5,13 +5,13 @@ use std::sync::mpsc::Sender;
 
 use serde_json::{Map, Value, json};
 
-use weft_core::headless::Headless;
+use weft_core::headless::{Delegates, Headless};
 use weft_core::models::Model;
 
 use super::{
-    Answer, Ask, Choice, End, Event, Heard, Kind, Mode, Models, Named, Pick, Protocol, Question,
-    Running, Start, What, client, command_done, list, named, not_shown, picked, questions, text,
-    to_plan,
+    Answer, Ask, Choice, Context, End, Event, Heard, How, Is, Kind, Listed, Mode, Models, Named,
+    Pick, Picture, Print, Protocol, Question, Running, Start, What, client, command_done, list,
+    named, not_shown, picked, questions, text, to_plan,
 };
 use crate::turns::now_millis;
 
@@ -28,6 +28,8 @@ pub struct Acp {
     /// The prompts the harness has not ended yet: the request and Weft's id of
     /// the prompt.
     prompts: Vec<Prompt>,
+    /// Its model takes pictures.
+    sees: bool,
     /// The change of mode that a typed command asked for and is not answered
     /// yet, and Weft's id of the prompt.
     command: Option<(u64, String)>,
@@ -37,6 +39,13 @@ pub struct Acp {
     /// The models still to be asked for their efforts, and what the session
     /// began on.
     asking: Option<Asking>,
+    /// Its entries of the models, for what each can hold.
+    entries: Value,
+    /// The calls that started a subagent in this turn, where nothing else is
+    /// said of one, and the subagent's own id once that is certain.
+    delegated: Vec<(String, Option<String>)>,
+    /// The commands left running, and what each printed.
+    commands: Vec<(String, String)>,
 }
 
 struct Past {
@@ -72,10 +81,14 @@ impl Acp {
             models: Vec::new(),
             calls: 0,
             prompts: Vec::new(),
+            sees: false,
             command: None,
             mode: Mode::default(),
             past: None,
             asking: None,
+            entries: Value::Null,
+            delegated: Vec::new(),
+            commands: Vec::new(),
         }
     }
 
@@ -103,6 +116,7 @@ impl Acp {
             if message.get("result").is_some() && !prompt.arrived {
                 events.push(Event::Arrived(prompt.id));
             }
+            events.extend(self.filled(&message["result"]));
             events.extend(self.ended(end(message)));
             return Heard { events, send: Vec::new() };
         }
@@ -134,12 +148,15 @@ impl Acp {
                 if self.start.only_lists && signed_in.is_some_and(|at| nobody(result, at)) {
                     return Event::SignedOut.into();
                 }
-                let send = vec![self.begin(&result["agentCapabilities"])];
+                let can = &result["agentCapabilities"];
+                self.sees = can["promptCapabilities"]["image"] == true;
+                let send = vec![self.begin(can)];
                 Heard { events: Vec::new(), send }
             }
             SESSION => {
                 let id = self.start.resume.clone().unwrap_or_else(|| text(&result["sessionId"]));
                 self.session = Some(id.clone());
+                self.entries = result["models"]["availableModels"].clone();
                 if self.start.only_lists {
                     let mut heard = self.ask_efforts(&result["configOptions"]);
                     heard.events.insert(0, Event::Session(id));
@@ -200,8 +217,11 @@ impl Acp {
         self.call("session/set_mode", params)
     }
 
-    fn say(&mut self, id: &str, text: &str) -> Value {
-        let prompt = json!([{"type": "text", "text": text}]);
+    fn say(&mut self, id: &str, text: &str, pictures: &[Picture]) -> Value {
+        let shown =
+            pictures.iter().map(|p| json!({"type": "image", "mimeType": p.mime, "data": p.data}));
+        let words = json!({"type": "text", "text": text});
+        let prompt: Vec<_> = std::iter::once(words).chain(shown).collect();
         let mut params = json!({"sessionId": self.session, "prompt": prompt});
         if self.how.queue.is_some() {
             params["_meta"] = json!({"promptId": id});
@@ -251,9 +271,74 @@ impl Acp {
     /// Some end a prompt's request as soon as another one comes, its turn still
     /// running; others go on with the next. None is at rest until the last one
     /// is answered.
-    fn ended(&self, end: End) -> Option<Event> {
-        let rests = self.prompts.is_empty() || matches!(end, End::Failed(_));
-        rests.then_some(Event::Ended(end))
+    fn ended(&mut self, end: End) -> Vec<Event> {
+        if !self.prompts.is_empty() && !matches!(end, End::Failed(_)) {
+            return Vec::new();
+        }
+        // They are done with the turn: how each ended is not said.
+        let delegated = std::mem::take(&mut self.delegated).into_iter();
+        let over = delegated.map(|(call, _)| Event::Over(call, None));
+        over.chain([Event::Ended(end)]).collect()
+    }
+
+    /// How full the conversation is, by a prompt's answer and the entry of the
+    /// model that gave it.
+    fn filled(&self, result: &Value) -> Option<Event> {
+        let how = self.how.context.as_ref()?;
+        let model = result.pointer(&how.model)?;
+        let entry = list(&self.entries).iter().find(|m| m["modelId"] == *model)?;
+        let (used, size) = (result.pointer(&how.used)?.as_u64()?, entry.pointer(&how.size)?);
+        let size = size.as_u64().filter(|size| *size > 0)?;
+        Some(Event::Context(Some(Context { used, size })))
+    }
+
+    /// A call that starts a subagent.
+    fn delegates(&mut self, update: &Value) -> Vec<Event> {
+        let how = self.how.delegates.as_ref();
+        let starts =
+            |how: &&Delegates| update["sessionUpdate"] == "tool_call" && tool(update) == how.tool;
+        let Some(how) = how.filter(starts) else { return Vec::new() };
+        let (id, input) = (text(&update["toolCallId"]), &update["rawInput"]);
+        self.delegated.push((id.clone(), None));
+        let asked = Event::task(&id, text(&input[&how.task]));
+        let agent = Running::new(id, Kind::Agent, text(&input[&how.name]), now_millis());
+        vec![Event::Began(agent), asked]
+    }
+
+    /// The call that started a subagent stands for it, once only one can have:
+    /// nothing says which of several did.
+    fn known(&mut self, child: String) -> String {
+        if let Some((call, _)) = self.delegated.iter().find(|(_, c)| c.as_ref() == Some(&child)) {
+            return call.clone();
+        }
+        let mut open = self.delegated.iter_mut().filter(|(_, c)| c.is_none());
+        let (Some(one), None) = (open.next(), open.next()) else { return child };
+        one.1 = Some(child);
+        one.0.clone()
+    }
+
+    /// What a command left running printed so far.
+    fn prints(&mut self, update: &Value) {
+        let Some(at) = self.how.left.as_ref().and_then(|l| l.printed.as_ref()) else { return };
+        let of = self.commands.iter_mut().find(|(id, _)| update["toolCallId"] == **id);
+        if let Some(((_, printed), said)) = of.zip(update.pointer(at).and_then(Value::as_str)) {
+            *printed = said.into();
+        }
+    }
+
+    /// Its own list, by the protocol's message or by the tool it keeps it with.
+    fn listed(&self, update: &Value) -> Option<Event> {
+        let (steps, words) = match (update["sessionUpdate"].as_str()?, &self.how.list) {
+            ("plan", _) => (&update["entries"], "content"),
+            ("tool_call", Some(how)) if tool(update) == how.tool => {
+                (&update["rawInput"][&how.steps], how.text.as_str())
+            }
+            _ => return None,
+        };
+        let step =
+            |s: &Value| Some(Listed { text: text(&s[words]), is: Is::of(s["status"].as_str()?)? });
+        let steps: Option<Vec<_>> = steps.as_array()?.iter().map(step).collect();
+        steps.map(Event::Listed)
     }
 
     /// The subagent a message is about: another session than this one, or a
@@ -314,27 +399,49 @@ impl Acp {
         let kind = update["sessionUpdate"].as_str()?;
         let id = text(&update[&how.id]);
         if kind == how.ended {
-            return Some(Event::Over(id));
+            let how = how.how.as_ref().and_then(|at| update[at].as_str());
+            let how = match how {
+                Some("completed") => Some(How::Finished),
+                Some("failed") => Some(How::Failed),
+                Some("cancelled") => Some(How::Stopped),
+                _ => None,
+            };
+            return Some(Event::Over(id, how));
         }
         let name = how.name.as_ref().map(|at| text(&update[at])).unwrap_or_default();
         let since = now_millis();
-        let agent = Running { id, kind: Kind::Agent, name, since, at: None };
+        let agent = Running::new(id, Kind::Agent, name, since);
+        let agent = Running { stops: how.stop.is_some(), ..agent };
         (kind == how.began).then_some(Event::Began(agent))
     }
 
     /// A command was left running or is done, as the harness says beside the
     /// protocol. One it takes up again, as it does when its session is loaded
     /// again, is told as done and as left once more.
-    fn left(&self, message: &Value) -> Option<Event> {
+    fn left(&mut self, message: &Value) -> Option<Event> {
         let how = self.how.left.as_ref()?;
         let method = message["method"].as_str()?;
         let said = |at: &str| message["params"].pointer(at).map(text).unwrap_or_default();
         if method == how.ended {
-            return Some(Event::Over(said(&how.ended_id)));
+            let id = said(&how.ended_id);
+            self.commands.retain(|(of, _)| *of != id);
+            let at = |at: &Option<String>| message["params"].pointer(at.as_deref()?);
+            let stopped = at(&how.stopped).is_some_and(|s| *s == true);
+            let how = match at(&how.exit).and_then(Value::as_i64) {
+                _ if stopped => Some(How::Stopped),
+                Some(0) => Some(How::Finished),
+                code => code.map(|_| How::Failed),
+            };
+            return Some(Event::Over(id, how));
         }
         let (kind, since) = (Kind::Command, now_millis());
-        let command = Running { id: said(&how.id), kind, name: said(&how.name), since, at: None };
-        (method == how.began).then_some(Event::Began(command))
+        let (id, name) = (said(&how.id), said(&how.name));
+        let command = Running { stops: how.stop.is_some(), ..Running::new(id, kind, name, since) };
+        if method != how.began {
+            return None;
+        }
+        self.commands.push((command.id.clone(), String::new()));
+        Some(Event::Began(command))
     }
 
     /// A turn the harness began itself is over. One of a prompt ends with that
@@ -348,6 +455,11 @@ impl Acp {
     }
 }
 
+/// What a call's tool is called.
+fn tool(update: &Value) -> String {
+    text(update.get("name").unwrap_or(&update["title"]))
+}
+
 fn update(update: &Value, child: Option<String>) -> Option<Event> {
     let id = || text(&update["toolCallId"]);
     match update["sessionUpdate"].as_str()? {
@@ -355,9 +467,14 @@ fn update(update: &Value, child: Option<String>) -> Option<Event> {
             Some(Event::Words { text: text(&update["content"]["text"]), child })
         }
         "agent_thought_chunk" => Some(Event::Thinking { child }),
+        // What its lead asked of it; the person's own come back only as a
+        // session is loaded.
+        "user_message_chunk" if update["_meta"]["hideFromScrollback"] != true => {
+            child.map(|c| Event::task(&c, text(&update["content"]["text"])))
+        }
         "tool_call" => Some(Event::Tool {
             id: id(),
-            name: text(update.get("name").unwrap_or(&update["title"])),
+            name: tool(update),
             input: update["rawInput"].clone(),
             child,
             since: None,
@@ -462,7 +579,15 @@ impl Protocol for Acp {
             return Heard::default();
         }
         match (message["method"].as_str(), message.get("id")) {
-            (Some(_), Some(_)) => self.asks(message),
+            (Some(_), Some(_)) => {
+                let mut heard = self.asks(message);
+                for event in &mut heard.events {
+                    if let Event::Asks(Ask { child: Some(child), .. }) = event {
+                        *child = self.known(std::mem::take(child));
+                    }
+                }
+                heard
+            }
             (Some("session/update"), None) => {
                 let params = &message["params"];
                 let child = self.child(params);
@@ -475,7 +600,25 @@ impl Protocol for Acp {
                     Some("config_option_update") if child.is_none() && !self.start.only_lists => {
                         self.can_set(&params["update"]["configOptions"]).into()
                     }
-                    _ => update(&params["update"], child).into(),
+                    Some("usage_update") if child.is_none() => {
+                        let of = |key: &str| params["update"][key].as_u64();
+                        let filled = of("used").zip(of("size").filter(|size| *size > 0));
+                        filled
+                            .map(|(used, size)| Event::Context(Some(Context { used, size })))
+                            .into()
+                    }
+                    _ => {
+                        self.prints(&params["update"]);
+                        let own = child.is_none();
+                        let child = child.map(|c| self.known(c));
+                        let mut events: Vec<_> =
+                            update(&params["update"], child).into_iter().collect();
+                        if own {
+                            events.extend(self.listed(&params["update"]));
+                            events.extend(self.delegates(&params["update"]));
+                        }
+                        Heard { events, send: Vec::new() }
+                    }
                 }
             }
             (Some(_), None) => {
@@ -494,16 +637,22 @@ impl Protocol for Acp {
         self.how.queue.is_some()
     }
 
-    fn prompt(&mut self, id: &str, text: &str) -> Vec<Value> {
+    fn takes_pictures(&self, _text: &str) -> bool {
+        self.sees
+    }
+
+    fn prompt(&mut self, id: &str, text: &str, pictures: &[Picture]) -> Vec<Value> {
         let mode = self.how.plan_mode.clone().filter(|_| !self.how.plan_typed);
-        let Some((mode, text)) = mode.zip(to_plan(text)) else { return vec![self.say(id, text)] };
+        let Some((mode, text)) = mode.zip(to_plan(text)) else {
+            return vec![self.say(id, text, pictures)];
+        };
         let set = self.set_mode(&mode);
         self.mode.now = Some(mode);
-        if text.is_empty() {
+        if text.is_empty() && pictures.is_empty() {
             self.command = Some((self.calls, id.into()));
             return vec![set];
         }
-        vec![set, self.say(id, text)]
+        vec![set, self.say(id, text, pictures)]
     }
 
     fn leave_plan(&mut self) -> Vec<Value> {
@@ -517,6 +666,21 @@ impl Protocol for Acp {
         }
         let params = json!({"sessionId": self.session});
         vec![json!({"jsonrpc": "2.0", "method": "session/cancel", "params": params})]
+    }
+
+    fn stop(&mut self, id: &str) -> Vec<Value> {
+        let left = self.commands.iter().any(|(of, _)| of == id);
+        let how = match left {
+            true => self.how.left.as_ref().and_then(|l| l.stop.clone()),
+            false => self.how.subagents.as_ref().and_then(|s| s.stop.clone()),
+        };
+        let Some(how) = how else { return Vec::new() };
+        vec![self.call(&how.method, json!({"sessionId": self.session, how.id.as_str(): id}))]
+    }
+
+    fn printed(&self) -> Vec<(String, Print)> {
+        let said = |(id, printed): &(String, String)| (id.clone(), Print::Said(printed.clone()));
+        self.commands.iter().map(said).collect()
     }
 
     fn pick(&mut self, pick: &Pick) -> Vec<Value> {

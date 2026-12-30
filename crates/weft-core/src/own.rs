@@ -46,6 +46,9 @@ pub struct Unit {
     /// The person's messages that went with a step, oldest first.
     #[serde(default)]
     pub said: Vec<Said>,
+    /// What began each turn of it that nobody prompted, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub woken: Vec<crate::session::Woken>,
     /// An item's: each time its team's lead asked for a step of it, with the
     /// unit of the lead's session.
     #[serde(default)]

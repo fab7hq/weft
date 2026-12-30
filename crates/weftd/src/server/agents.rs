@@ -688,6 +688,40 @@ impl Session {
         read
     }
 
+    /// The same of a subagent of a pane's session, by its harness's id.
+    pub(super) fn child_conversation(
+        &mut self,
+        at: usize,
+        (pane, child): (u32, &str),
+        before: Option<String>,
+        after: Option<String>,
+    ) -> Answer {
+        use crate::conversation as c;
+        use weft_core::conversation::Cursor;
+        let cursor = |t: Option<String>| t.map(|t| Cursor::of(&t).ok_or(())).transpose();
+        let (Ok(before), Ok(after)) = (cursor(before), cursor(after)) else {
+            return Answer::No("bad_request", "that cursor is not one weftd gave".into());
+        };
+        let project = &mut self.projects[at];
+        let root = project.root.clone();
+        let Some(a) = project.roster.agents.iter_mut().find(|a| a.pane == pane) else {
+            return Answer::No("no_pane", "there is no such pane here".into());
+        };
+        let Some(told) = a.children.get(child) else {
+            return Answer::Ok(c::Answer::Unreadable.json());
+        };
+        let mut read = match after {
+            Some(after) => told.after(after),
+            None => told.page(before),
+        };
+        if let c::Answer::Page { items, .. } | c::Answer::Grown { items, .. } = &mut read {
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let base = crate::files::Base { root: &root, home: home.as_deref() };
+            crate::files::refs(items, &base, &mut a.files);
+        }
+        Answer::Ok(read.json())
+    }
+
     /// The same of a session no pane holds, by its row's key.
     pub(super) fn session_conversation(
         &mut self,
@@ -718,7 +752,7 @@ impl Session {
     ) -> Answer {
         use crate::conversation as c;
         use crate::harness::OnThisMachine;
-        use weft_core::conversation::{Cursor, Kind};
+        use weft_core::conversation::Cursor;
         use weft_core::steps::Said;
         let cursor = |t: Option<String>| t.map(|t| Cursor::of(&t).ok_or(())).transpose();
         let (Ok(before), Ok(after)) = (cursor(before), cursor(after)) else {
@@ -737,12 +771,7 @@ impl Session {
         if let c::Answer::Page { items, .. } | c::Answer::Grown { items, .. } = &mut read {
             let of = session.map(|s| (harness.to_string(), s.to_string()));
             let stepped = of.as_ref().map(|of| self.own.stepped(of)).unwrap_or_default();
-            for item in items.iter_mut().filter(|i| i.kind == Kind::Person) {
-                let said = item.text.as_deref().and_then(|t| Said::of(t, stepped));
-                if let Some(said) = said {
-                    (item.text, item.sent) = (Some(said.words.clone()), Some(said.sent.clone()));
-                }
-            }
+            Said::tell(items, stepped);
             let home = std::env::var_os("HOME").map(PathBuf::from);
             let base = crate::files::Base { root: &p.root, home: home.as_deref() };
             crate::files::refs(items, &base, files);

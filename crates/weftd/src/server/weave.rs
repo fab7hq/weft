@@ -8384,7 +8384,12 @@ done
         // and the failed step is sent again, once.
         let path = d.root.display().to_string();
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
-        let go_on = weft_proto::SessionVerb::Prompt { text: "Sign in again.".into(), step: None };
+        let go_on = weft_proto::SessionVerb::Prompt {
+            text: "Sign in again.".into(),
+            step: None,
+            files: vec![],
+            hold: false,
+        };
         d.call(Call::Session { pane: helper, verb: go_on }).unwrap();
         d.typed(helper, "Sign in again.");
         d.ends_turn(helper, "Signed in.", None);
@@ -10569,7 +10574,12 @@ done
         let path = d.root.display().to_string();
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
         let person = |d: &mut Daemon, text: &str| {
-            let verb = weft_proto::SessionVerb::Prompt { text: text.into(), step: None };
+            let verb = weft_proto::SessionVerb::Prompt {
+                text: text.into(),
+                step: None,
+                files: vec![],
+                hold: false,
+            };
             d.call(Call::Session { pane: lead, verb }).unwrap();
             d.typed(lead, text);
         };
@@ -10695,7 +10705,12 @@ done
             d.ends_turn(lead, "Ready.", None);
             let path = d.root.display().to_string();
             d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
-            let verb = weft_proto::SessionVerb::Prompt { text: "Split a bill.".into(), step: None };
+            let verb = weft_proto::SessionVerb::Prompt {
+                text: "Split a bill.".into(),
+                step: None,
+                files: vec![],
+                hold: false,
+            };
             d.call(Call::Session { pane: lead, verb }).unwrap();
             d.typed(lead, "Split a bill.");
             let ask = WeaveVerb::Ask {
@@ -10770,7 +10785,12 @@ done
         d.wait_for("reported", |d| d.mail_states().len() == 1);
 
         // The person's own turn in it asks them: no team card says so.
-        let own = weft_proto::SessionVerb::Prompt { text: "Clean up.".into(), step: None };
+        let own = weft_proto::SessionVerb::Prompt {
+            text: "Clean up.".into(),
+            step: None,
+            files: vec![],
+            hold: false,
+        };
         d.call(Call::Session { pane, verb: own }).unwrap();
         d.typed(pane, "Clean up.");
         d.says(pane, &[permission("rm build")]);
@@ -13507,8 +13527,12 @@ done
         d.typed(pane, "/rf:weave");
         let path = d.root.display().to_string();
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
-        let first =
-            SessionVerb::Prompt { text: "A team that reads what rivals ship.".into(), step: None };
+        let first = SessionVerb::Prompt {
+            text: "A team that reads what rivals ship.".into(),
+            step: None,
+            files: vec![],
+            hold: false,
+        };
         d.call(Call::Session { pane, verb: first }).unwrap();
         d.typed(pane, "A team that reads what rivals ship.");
         write_research(&d.root);

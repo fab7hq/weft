@@ -11,12 +11,15 @@ use weft_core::steps::{STEPS, Step};
 use weft_core::words::{fill, say, word};
 
 use crate::action::{Focus, FootMenu, PaneAct, SessionAct};
+use crate::added::Added;
+use crate::daemon::ProjectClient;
 use crate::gpui::{
-    Element, Run, div, edge_bar, input_el, palette, rich, span, svg_el, terminal_el, textarea_el,
+    Element, Run, div, edge_bar, input_el, level_el, palette, photo_el, rich, slider_el, span,
+    svg_el, terminal_el, textarea_el,
 };
 use crate::icons::{Icon, icon};
 use crate::request::{Answering, Need, chooses};
-use crate::ui::{PickRow, Size, Tone, button, icon_only, pick_list};
+use crate::ui::{PickRow, Size, Tone, button, icon_only, pick_rows};
 
 pub struct Foot<'a> {
     pub project: &'a Path,
@@ -32,10 +35,14 @@ pub struct Foot<'a> {
     pub draft: &'a str,
     /// The step picked for it.
     pub step: Option<Step>,
+    /// The files added to it.
+    pub added: &'a [Added],
     pub typing: bool,
     /// The files the field's `@` word lists.
     pub files: Option<Element>,
     pub menu: Option<FootMenu>,
+    /// The level the effort's slider is dragged over.
+    pub level: Option<usize>,
     pub width: f32,
     pub split: bool,
     /// What its app asks in its own terminal shows over it.
@@ -138,6 +145,7 @@ pub fn render_foot(f: Foot) -> Option<Element> {
         Runs::Starting | Runs::Headless => {
             let foot = div()
                 .layer("session foot")
+                .takes_files(f.project, s.pane)
                 .self_stretch()
                 .shrink_0()
                 .flex_col()
@@ -296,8 +304,10 @@ fn eval_line(f: &Foot) -> Element {
 }
 
 fn inbox_button(f: &Foot) -> Element {
-    let n = f.session.inbox.len();
+    // One the person holds goes by itself: only the rest waits for them.
+    let (all, n) = (f.session.inbox.len(), f.session.unsent());
     let (ink, line, bg) = match n {
+        0 if all > 0 => (palette::TEXT, palette::LINE, palette::SURFACE),
         0 => (palette::MUTED, palette::LINE, palette::SURFACE),
         _ => (palette::AMBER, palette::AMBER_BORDER, palette::AMBER_BG),
     };
@@ -308,7 +318,7 @@ fn inbox_button(f: &Foot) -> Element {
             format!(
                 "{} {}",
                 word("inbox.title"),
-                if n > 0 { n.to_string() } else { String::new() }
+                if all > 0 { all.to_string() } else { String::new() }
             )
             .trim(),
         )
@@ -357,56 +367,72 @@ fn composer(f: &Foot) -> Element {
         Some(team) => format!("{team} · {}", word("team.coach_name")),
         None => format!("{} · {}", f.name, s.harness),
     };
-    let pick = |menu: FootMenu, list: &[Named], said: &str, name: &str, ink: &str| {
-        let open = f.menu == Some(menu);
-        let el = div()
-            .layer(name)
-            .aria_label(name)
-            .h(34)
-            .flex_row()
-            .items_center()
-            .pad(0, 7)
-            .font_size(13)
-            .color(if open { palette::BLUE_BORDER } else { ink })
-            .style("white-space", "nowrap")
-            .style("overflow", "hidden")
-            .style("text-overflow", "ellipsis")
-            .text(said.to_string());
-        let el = if open { el.bg(palette::SELECTED_BG) } else { el };
-        // An app that says no list has its model by name, not to be changed.
-        match list.is_empty() || !f.connected {
-            true => el,
-            false => el.role("button").on_click(f.does(SessionAct::Menu(menu))),
-        }
-    };
     let model = called(&s.models, &s.model);
     let effort = s.effort.as_deref().filter(|_| !s.efforts.is_empty());
     let effort = effort.map(|e| called(&s.efforts, e));
-    let picks = div()
-        .flex_row()
-        .items_center()
-        .justify_end()
-        .style("min-width", "0")
-        .style("max-width", "300px")
-        .style("overflow", "hidden")
-        .style("padding-right", "6px")
-        .children((!model.is_empty()).then(|| {
-            pick(FootMenu::Models, &s.models, model, word("composer.model"), palette::TEXT)
-        }))
-        .children(effort.map(|e| {
-            pick(FootMenu::Efforts, &s.efforts, e, word("composer.effort"), palette::MUTED)
-                .shrink_0()
-        }));
+    let filled = weft_core::uses::filled(s).map(|n| fill("uses.percent", &[("n", &n.to_string())]));
+    let open = f.menu == Some(FootMenu::Model);
+    let ink = |rest| if open { palette::BLUE_BORDER } else { rest };
+    let small = |said: String| div().shrink_0().color(ink(palette::MUTED)).text(said);
+    let shows = !model.is_empty() || filled.is_some();
+    let picks = div().flex_row().style("min-width", "0").style("padding-right", "6px").children(
+        shows.then(|| {
+            let el = div()
+                .layer("Model")
+                .aria_label(word("composer.panel"))
+                .h(34)
+                .flex_row()
+                .items_center()
+                .gap(8)
+                .pad(0, 7)
+                .font_size(13)
+                .style("min-width", "0")
+                .style("max-width", "294px")
+                .style("white-space", "nowrap")
+                .child(crate::tree_view::line(model).color(ink(palette::TEXT)))
+                .children(effort.map(|e| small(e.to_string())))
+                .children(filled.map(small));
+            let el = if open { el.bg(palette::SELECTED_BG) } else { el };
+            // An app that says no more has its model by name, not to be changed.
+            let more = !s.models.is_empty()
+                || (s.effort.is_some() && s.efforts.len() > 1)
+                || !weft_core::uses::uses(s, f.now, f.zone).is_empty();
+            match more && f.connected {
+                true => el.role("button").on_click(f.does(SessionAct::Menu(FootMenu::Model))),
+                false => el,
+            }
+        }),
+    );
 
     let works = s.turn == Some(true) && !s.needs_you();
-    let send = match works && f.draft.trim().is_empty() && f.connected {
+    let empty = f.draft.trim().is_empty() && f.added.is_empty();
+    let ready = f.added.iter().all(|a| a.file.is_some());
+    let send = match works && empty && f.connected {
         true => running(word("session.stop_turn"), f.does(SessionAct::Stop)),
         false => {
             let ink = (palette::CANVAS, palette::BLUE, palette::BLUE_BORDER);
-            let act = f.connected.then_some(PaneAct::SendMessage);
+            let act = (f.connected && ready).then_some(PaneAct::SendMessage);
             off_unless(key(Icon::Play, word("composer.send"), ink), act)
         }
     };
+    // It works, by itself or through a subagent: a message can wait for its end.
+    let runs = s.runs == Runs::Headless && (s.turn == Some(true) || s.delegates());
+    let hold = (runs && !empty).then(|| {
+        let el = div()
+            .layer("hold")
+            .role("button")
+            .aria_label(word("composer.hold"))
+            .h(34)
+            .shrink_0()
+            .flex_row()
+            .items_center()
+            .pad(0, 12)
+            .border(palette::LINE_HOVER)
+            .font_size(13)
+            .color(palette::TEXT)
+            .text(word("composer.hold"));
+        off_unless(el, (f.connected && ready).then_some(PaneAct::HoldMessage))
+    });
     let ring_open = f.menu == Some(FootMenu::Ring);
     let ring_name = word(if ring_open { "steps.close" } else { "steps.title" });
     let ring_key = div()
@@ -434,7 +460,7 @@ fn composer(f: &Foot) -> Element {
     let add = div()
         .layer("attach a file")
         .role("button")
-        .aria_label(word("desktop.attach"))
+        .aria_label(word("composer.add"))
         .on_click(PaneAct::AttachFile)
         .w(34)
         .h(34)
@@ -447,7 +473,8 @@ fn composer(f: &Foot) -> Element {
     // At about 7.6 px a letter, whether the words fit beside the rest.
     let letters = |t: &str| t.chars().count() as f32 * 7.6;
     let step = f.step.map_or(0.0, |s| letters(s.name()) + 8.0);
-    let beside = f.width - 40.0 - 68.0 - 42.0 - 60.0 - step;
+    let held = if hold.is_some() { 62.0 } else { 0.0 };
+    let beside = f.width - 40.0 - 68.0 - 42.0 - 60.0 - step - held;
     let room = beside - letters(model).min(230.0) - letters(effort.unwrap_or_default());
     let tall =
         f.coach_of.is_some() || room < 260.0 || f.draft.contains('\n') || letters(f.draft) > room;
@@ -470,24 +497,71 @@ fn composer(f: &Foot) -> Element {
             None if f.typing => palette::BLUE_BORDER,
             None => palette::LINE_HOVER,
         })
-        .panel_corners();
+        .panel_corners()
+        .children((!f.added.is_empty()).then(|| added(f)));
     let left = div().shrink_0().flex_row().items_center().child(ring_key).children(picked);
     let row = div().self_stretch().flex_row().items_center().gap(4).child(left.child(add));
     body = if tall {
         let words = div().self_stretch().flex_col().style("padding", "7px 9px 8px");
-        body.child(words.child(field)).child(row.child(div().flex_1()).child(picks).child(send))
+        body.child(words.child(field))
+            .child(row.child(div().flex_1()).child(picks).children(hold).child(send))
     } else {
         let words = div().flex_1().flex_col().style("min-width", "0").pad(0, 6);
-        body.child(row.child(words.child(field)).child(picks.shrink_0()).child(send))
+        let row = row.child(words.child(field)).child(picks.shrink_0());
+        body.child(row.children(hold).child(send))
     };
     body = body.children(f.files.clone());
     body = match f.menu {
-        Some(FootMenu::Models) => body.child(picking(f, FootMenu::Models, model)),
-        Some(FootMenu::Efforts) => body.child(picking(f, FootMenu::Efforts, model)),
+        Some(FootMenu::Model) => body.child(model_panel(f)),
         Some(FootMenu::Ring) => body.child(ring(f)),
         _ => body,
     };
     column(div().flex_col().style("padding", "6px 0 14px").child(body))
+}
+
+/// What was added to the message, over its words: faint until it is ready.
+fn added(f: &Foot) -> Element {
+    let chip = |a: &Added| {
+        let sign = match a.shown.clone() {
+            Some(photo) => photo_el(photo).w(44).h(30).shrink_0(),
+            None => icon(Icon::File, palette::TEXT),
+        };
+        let name = div()
+            .style("min-width", "0")
+            .style("max-width", "240px")
+            .style("white-space", "nowrap")
+            .style("overflow", "hidden")
+            .style("text-overflow", "ellipsis")
+            .font_size(13)
+            .text(a.name.clone());
+        let off = crate::ui::icon_only(
+            format!("take off {}", a.name),
+            Icon::Close,
+            &fill("composer.remove", &[("name", &a.name)]),
+        );
+        let faint = if a.file.is_some() { "1" } else { ".45" };
+        let what = div().flex_row().items_center().gap(8).style("min-width", "0");
+        div()
+            .layer("added file")
+            .h(40)
+            .flex_row()
+            .items_center()
+            .gap(8)
+            .style("min-width", "0")
+            .style("padding", "0 2px 0 6px")
+            .bg(palette::CANVAS)
+            .border(palette::LINE)
+            .child(what.style("opacity", faint).child(sign).child(name))
+            .child(off.role("button").on_click(f.does(SessionAct::TakeOff(a.id))))
+    };
+    div()
+        .layer("added files")
+        .self_stretch()
+        .flex_row()
+        .style("flex-wrap", "wrap")
+        .gap(6)
+        .style("padding", "3px 3px 7px")
+        .children(f.added.iter().map(chip))
 }
 
 /// A step's colour: its part of the ring, and what is sent with it.
@@ -615,34 +689,167 @@ fn ring(f: &Foot) -> Element {
         )
 }
 
-/// The app's own list of models, or of the model's efforts, over the field.
-fn picking(f: &Foot, menu: FootMenu, model: &str) -> Element {
+/// Over the field: the app's own models, the model's efforts, and what is
+/// used. A part its app does not tell is left out.
+fn model_panel(f: &Foot) -> Element {
     let s = f.session;
-    let (head, list, now, wide) = match menu {
-        FootMenu::Efforts => {
-            (fill("composer.efforts", &[("model", model)]), &s.efforts, s.effort.as_deref(), 200)
-        }
-        _ => (say("composer.models", &s.harness), &s.models, Some(s.model.as_str()), 260),
+    let heading = |said: String, first: bool| {
+        let el = div()
+            .self_stretch()
+            .shrink_0()
+            .style("padding", "10px 12px 4px 12px")
+            .font_mono()
+            .font_size(11)
+            .font_weight(600)
+            .color(palette::DIM)
+            .text(said.to_uppercase());
+        if first { el } else { el.border_top(palette::LINE) }
     };
-    let rows = list.iter().map(|n| PickRow {
+    let rows = s.models.iter().map(|n| PickRow {
         name: n.name.clone(),
         note: String::new(),
-        picked: Some(n.id.as_str()) == now,
-        act: Some(
-            f.does(match menu {
-                FootMenu::Efforts => SessionAct::Effort(n.id.clone()),
-                _ => SessionAct::Model(n.id.clone()),
-            })
-            .into(),
-        ),
+        picked: n.id == s.model,
+        act: Some(f.does(SessionAct::Model(n.id.clone())).into()),
     });
-    let list = pick_list(Some(head), wide, rows.collect());
+    let mut parts = Vec::new();
+    if !s.models.is_empty() {
+        parts.push(heading(say("composer.models", &s.harness), true));
+        parts.push(pick_rows(rows.collect()).layer("models").style("max-height", "240px"));
+    }
+    if s.effort.is_some() && s.efforts.len() > 1 {
+        parts.push(heading(word("composer.effort").into(), parts.is_empty()));
+        parts.push(efforts(f));
+    }
+    let uses = weft_core::uses::uses(s, f.now, f.zone);
+    if !uses.is_empty() {
+        parts.push(heading(word("composer.context").into(), parts.is_empty()));
+        parts.extend(uses.iter().map(used));
+    }
+    let panel = div()
+        .layer("model panel")
+        .w(PANEL)
+        .flex_col()
+        .style("padding", "4px 0 12px 0")
+        .bg(palette::SURFACE)
+        .border(palette::BLUE_BORDER)
+        .panel_corners()
+        .children(parts);
     div()
         .style("position", "absolute")
         .style("bottom", "100%")
         .style("right", "52px")
         .style("padding-bottom", "8px")
-        .child(list)
+        .child(panel)
+}
+
+/// How wide the panel is, and a line in it.
+const PANEL: u32 = 300;
+const LINE: u32 = PANEL - 2 - 2 * 12;
+
+/// A slider with the model's own levels, the least first as its app lists
+/// them: it moves as it is dragged and the level is picked as it is let go.
+fn efforts(f: &Foot) -> Element {
+    const KNOB: u32 = 16;
+    let s = f.session;
+    let last = s.efforts.len() - 1;
+    let now = s.efforts.iter().position(|e| Some(e.id.as_str()) == s.effort.as_deref());
+    let at = f.level.or(now).map(|at| at.min(last));
+    let knob = at.map(|at| (LINE - KNOB) * at as u32 / last as u32);
+    let bar = |x: u32, w: u32, colour| {
+        let el = div().style("position", "absolute").style("left", format!("{x}px"));
+        el.style("top", "4px").w(w).h(8).bg(colour).style("border-radius", "4px")
+    };
+    let track = div()
+        .self_stretch()
+        .h(KNOB)
+        .style("position", "relative")
+        .child(bar(0, LINE, palette::LINE_HOVER))
+        .children(knob.map(|x| bar(0, x + KNOB / 2, palette::BLUE_BORDER)))
+        .children(knob.map(|x| {
+            let el = div().style("position", "absolute").style("left", format!("{x}px"));
+            el.style("top", "0px")
+                .w(KNOB)
+                .h(KNOB)
+                .bg(palette::BLUE_BORDER)
+                .style("border-radius", "8px")
+        }));
+    // Where the names would run into each other, only the ends' and the one
+    // picked are said.
+    let long: usize = s.efforts.iter().map(|e| e.name.chars().count() + 2).sum();
+    let named = |i: &usize| long <= 44 || *i == 0 || *i == last || Some(*i) == at;
+    let names = (0..=last).filter(named).map(|i| {
+        let name = crate::tree_view::line(&s.efforts[i].name).style("min-width", "0");
+        match Some(i) == at {
+            true => name.font_weight(600).color(palette::BLUE_BORDER),
+            false => name.color(palette::MUTED),
+        }
+    });
+    // The keyboard goes from level to level.
+    let wide = LINE as f32 / s.efforts.len() as f32;
+    let levels = s.efforts.iter().enumerate().map(|(i, e)| {
+        let el = level_el(f.does(SessionAct::Effort(e.id.clone())));
+        el.layer(format!("effort {}", e.id))
+            .role("menuitemradio")
+            .aria_label(&e.name)
+            .aria_selected(Some(i) == at)
+            .style("position", "absolute")
+            .style("left", format!("{:.0}px", wide * i as f32))
+            .style("top", "0px")
+            .w(wide as u32)
+            .h(40)
+    });
+    div().self_stretch().shrink_0().style("padding", "6px 12px 10px 12px").child(
+        slider_el()
+            .layer("effort")
+            .self_stretch()
+            .h(40)
+            .style("position", "relative")
+            .flex_col()
+            .gap(6)
+            .child(track)
+            .child(
+                div()
+                    .self_stretch()
+                    .flex_row()
+                    .justify_between()
+                    .gap(8)
+                    .font_size(12)
+                    .style("line-height", "18px")
+                    .children(names),
+            )
+            .children(levels),
+    )
+}
+
+fn used(u: &weft_core::uses::Use) -> Element {
+    let bar = |w: u32, colour| div().w(w).h(4).bg(colour).style("border-radius", "2px");
+    let of = LINE * u32::from(u.percent) / 100;
+    div()
+        .layer(format!("used {}", u.name))
+        .self_stretch()
+        .shrink_0()
+        .flex_col()
+        .gap(5)
+        .style("padding", "5px 12px")
+        .font_size(13)
+        .style("line-height", "17px")
+        .child(
+            div()
+                .self_stretch()
+                .flex_row()
+                .justify_between()
+                .gap(10)
+                .child(crate::tree_view::line(&u.name).style("min-width", "0"))
+                .child(div().shrink_0().color(palette::MUTED).text(&u.said)),
+        )
+        .child(
+            div()
+                .w(LINE)
+                .h(4)
+                .bg(palette::LINE)
+                .style("border-radius", "2px")
+                .child(bar(of, palette::BLUE_BORDER)),
+        )
 }
 
 /// What did not reach the session, as mail: why, when, and what to do with
@@ -689,12 +896,16 @@ fn inbox(f: &Foot) -> Element {
 }
 
 fn mail(f: &Foot, m: &Message) -> Element {
-    let unconfirmed = m.state == State::Unconfirmed;
-    let (mark, ink, state, why, send) = match unconfirmed {
-        true => {
-            ("?", palette::AMBER, "inbox.unconfirmed", "inbox.unconfirmed_why", "inbox.send_again")
-        }
-        false => ("■", palette::AMBER, "inbox.not_sent", "inbox.not_sent_why", "inbox.send_now"),
+    let (mark, ink, state, why, send) = match m.state {
+        State::Held => ("●", palette::TEAL, None, "inbox.held", "inbox.send_now"),
+        State::Unconfirmed => (
+            "?",
+            palette::AMBER,
+            Some("inbox.unconfirmed"),
+            "inbox.unconfirmed_why",
+            "inbox.send_again",
+        ),
+        _ => ("■", palette::AMBER, Some("inbox.not_sent"), "inbox.not_sent_why", "inbox.send_now"),
     };
     // One sent now goes only where there is a session to take it.
     let takes = f.connected && f.session.runs == Runs::Headless;
@@ -729,7 +940,7 @@ fn mail(f: &Foot, m: &Message) -> Element {
                         .gap(4)
                         .font_size(12)
                         .color(palette::MUTED)
-                        .child(span(word(state)).shrink_0().color(palette::AMBER))
+                        .children(state.map(|s| span(word(s)).shrink_0().color(palette::AMBER)))
                         .child(div().flex_1().text(say(why, &f.session.harness))),
                 ),
         )
@@ -1049,22 +1260,33 @@ pub fn still(s: &Session, zone: i64) -> Option<(String, bool)> {
     s.still(|at| crate::tree_view::clock(at, zone))
 }
 
+/// Why its terminal does not open while no turn runs: what still runs, which
+/// the terminal would end.
+pub fn terminal_waits(s: &Session, zone: i64) -> Option<String> {
+    if s.runs != Runs::Headless || s.turn != Some(false) {
+        return None;
+    }
+    let (said, one) = still(s, zone)?;
+    let key = if one { "desktop.terminal.one" } else { "desktop.terminal.all" };
+    Some(fill(key, &[("still", &said)]))
+}
+
 /// The terminal button, beside the layout's. Off for something that still
-/// runs, it says what that is: the terminal would end it.
-pub fn terminal_button(project: &Path, s: &Session, connected: bool, zone: i64) -> Element {
+/// runs, it says what that is; pressed, it says so under it (`told`).
+pub fn terminal_button(client: &ProjectClient, s: &Session, group: usize, told: bool) -> Element {
+    let connected = client.is_connected();
     let open = matches!(s.runs, Runs::Opening | Runs::Terminal);
     // It opens and closes only while no turn runs, and opens once nothing does.
     let may = s.may_open() || (s.runs == Runs::Terminal && s.turn != Some(true));
-    let act = (connected && may).then(|| session_act(project, s.pane, SessionAct::Terminal));
-    let rests = s.runs == Runs::Headless && s.turn == Some(false);
-    let name = match still(s, zone).filter(|_| rests) {
-        Some((said, one)) => {
-            let key = if one { "desktop.terminal.one" } else { "desktop.terminal.all" };
-            fill(key, &[("still", &said)])
-        }
-        None => word("web.view.terminal").to_string(),
+    let act = (connected && may).then(|| session_act(&client.root, s.pane, SessionAct::Terminal));
+    let waits = terminal_waits(s, client.zone);
+    let plain = word("web.view.terminal");
+    let name = waits.as_deref().filter(|_| !told).unwrap_or(plain);
+    let el = sign(Icon::Terminal, name, act).layer("terminal button");
+    let el = match waits {
+        Some(_) => el.on_click(PaneAct::ToggleTerminalWaits(group)),
+        None => el,
     };
-    let el = sign(Icon::Terminal, &name, act).layer("terminal button");
     if open { el.bg(palette::SELECTED_BG).border(palette::BLUE_BORDER) } else { el }
 }
 

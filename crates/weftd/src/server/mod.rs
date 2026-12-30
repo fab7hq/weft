@@ -37,6 +37,7 @@ mod remote;
 mod sends;
 mod sign_in;
 mod signals;
+mod sub_agents;
 mod weave;
 mod weave_make;
 mod weave_setup;
@@ -459,6 +460,8 @@ pub struct Session {
     sign_ins: sign_in::SignIns,
     _held: Option<crate::versions::Held>,
     /// What takes a while, told as it goes: made here, kept on the board.
+    /// When old copies of files that were sent were last cleared.
+    sent_cleared: Option<std::time::Instant>,
     jobs: jobs::Jobs,
     board: jobs::Board,
     acts: acts::Acts,
@@ -790,6 +793,7 @@ impl Session {
             sign_ins: Default::default(),
             _held: crate::versions::hold_own(),
             jobs,
+            sent_cleared: None,
             board: jobs::Board::default(),
             acts: Default::default(),
             own: own::Own::new(config),
@@ -1375,6 +1379,7 @@ impl Session {
     /// Tell each project's clients when its record has moved, or an agent's
     /// state has.
     fn follow_the_record(&mut self) {
+        self.clear_sent_when_due();
         for at in 0..self.projects.len() {
             if self.projects[at].closed {
                 continue;
@@ -1969,6 +1974,10 @@ impl Session {
                         Some(pane) => self.conversation(at, pane, before, after),
                         None => self.session_conversation(at, &unit, before, after),
                     });
+                }
+                if what == "child" {
+                    let Some(pane) = pane else { return Ok(Answer::no_project()) };
+                    return Ok(self.child_conversation(at, (pane, &unit), before, after));
                 }
                 if what == "review" {
                     return Ok(self.reviewed((client, call_id), at, pane, &unit));

@@ -81,6 +81,8 @@ pub struct SealAsking {
 pub struct Dialogs {
     /// The one menu open.
     pub menu: Option<Menu>,
+    /// The level a slider in it is dragged over.
+    pub level: Option<usize>,
     /// The one dialog open.
     pub bar: BottomBarState,
     /// The act now done was confirmed by the person.

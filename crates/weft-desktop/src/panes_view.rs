@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use weft_core::conversation::{Item, Kind};
-use weft_core::session::{Mark, Session};
+use weft_core::session::{How, Mark, Session, Woken};
 use weft_core::state::{SavedPaneTab, SavedPanesLayout, SavedTabGroup, SplitLayout};
 use weft_core::steps::Stepped;
 use weft_core::{eval_page, words};
@@ -89,7 +89,9 @@ fn split_pane(
     }
 
     let insert_at = (group_idx + 1).min(panes.groups.len());
-    panes.groups.insert(insert_at, SavedTabGroup { active_tab: 0, tabs: vec![moved_tab] });
+    panes
+        .groups
+        .insert(insert_at, SavedTabGroup { active_tab: 0, tabs: vec![moved_tab], side: false });
     panes.focused_group = insert_at;
     panes.layout = match (panes.groups.len(), right) {
         (1, _) => SplitLayout::Single,
@@ -143,6 +145,7 @@ pub fn join_all_panes(panes: &mut SavedPanesLayout) {
         return;
     }
     let mut all_tabs = Vec::new();
+    let side = panes.groups.get(panes.focused_group).is_some_and(|g| g.side);
     for g in panes.groups.drain(..) {
         for t in g.tabs {
             if !all_tabs.iter().any(|e: &SavedPaneTab| e.project == t.project && e.pane == t.pane) {
@@ -151,7 +154,7 @@ pub fn join_all_panes(panes: &mut SavedPanesLayout) {
         }
     }
     let active = all_tabs.len().saturating_sub(1);
-    panes.groups.push(SavedTabGroup { active_tab: active, tabs: all_tabs });
+    panes.groups.push(SavedTabGroup { active_tab: active, tabs: all_tabs, side });
     panes.layout = SplitLayout::Single;
     panes.focused_group = 0;
 }
@@ -247,10 +250,15 @@ pub struct PanesProps<'a> {
     pub panes: &'a SavedPanesLayout,
     pub clients: &'a [ProjectClient],
     pub layout_menu_pane: Option<usize>,
+    /// The pane whose terminal button says why it does not open.
+    pub terminal_waits: Option<usize>,
     pub conversations: &'a HashMap<(PathBuf, u32), Vec<Item>>,
     pub unfolded_steps: &'a HashSet<(PathBuf, u32, usize)>,
     /// What the window holds of each agent that runs with no terminal.
     pub talks: &'a HashMap<(PathBuf, u32), crate::app::session::Talk>,
+    /// The subagent whose conversation stands in place of its agent's: the
+    /// number its conversation goes by, and its id.
+    pub sub_agents: &'a HashMap<(PathBuf, u32), (u32, String)>,
     pub focus: Focus,
     /// What sits under the panes, for the agent in front.
     pub foot: Option<Element>,
@@ -458,7 +466,8 @@ fn tab_label(
     }
 }
 
-/// The active pane's own controls: its agent's terminal, then the layout button.
+/// The active pane's own controls: its agent's terminal, the layout button,
+/// then its side pane's.
 fn render_view_controls(
     props: &PanesProps,
     g_idx: usize,
@@ -479,10 +488,9 @@ fn render_view_controls(
         .child(icon(Icon::Layout, palette::TEXT))
         .child(span("▾").font_size(10).color(palette::MUTED));
     if let Some((client, s)) = tab.and_then(|t| agent_of(props, t)) {
-        return vec![
-            terminal_button(&client.root, s, client.is_connected(), client.zone),
-            layout_btn,
-        ];
+        let side = props.panes.groups.get(g_idx).is_some_and(|g| g.side);
+        let terminal = terminal_button(client, s, g_idx, props.terminal_waits == Some(g_idx));
+        return vec![terminal, layout_btn, crate::side::button(g_idx, s, side)];
     }
     vec![layout_btn]
 }
@@ -633,8 +641,26 @@ fn render_pane_group(
             None => render_no_agent(props, g_idx, tab, split),
             Some(agent) => {
                 let width = pane_width(props, props.panes.groups.len());
-                let said = render_conversation_viewport(props, g_idx, tab, agent, None);
-                with_file(props, tab, said, width)
+                let sub = sub_agent(props, tab, agent);
+                let (head, said) = match sub {
+                    Some((head, said)) => (Some(head), said),
+                    None => (None, render_conversation_viewport(props, g_idx, tab, agent, None)),
+                };
+                let body = match group.side {
+                    true => with_side(props, tab, said, agent, width),
+                    false => with_file(props, tab, said, width),
+                };
+                match head {
+                    Some(head) => div()
+                        .layer("pane with sub agent")
+                        .self_stretch()
+                        .flex_1()
+                        .flex_col()
+                        .style("min-height", "0")
+                        .child(head)
+                        .child(body),
+                    None => body,
+                }
             }
         }
     } else {
@@ -716,6 +742,14 @@ fn render_pane_group(
 
     if props.layout_menu_pane == Some(g_idx) {
         pane_col = pane_col.child(render_layout_menu(g_idx));
+    }
+    let waits = active_tab.filter(|_| props.terminal_waits == Some(g_idx));
+    if let Some((client, s)) = waits.and_then(|t| agent_of(props, t))
+        && let Some(said) = crate::session_view::terminal_waits(s, client.zone)
+    {
+        // Under its button, which the two others stand after.
+        let right = 12 + crate::side::button_width(s) + 8 + 45 + 8;
+        pane_col = pane_col.child(crate::side::terminal_waits(g_idx, said, right));
     }
 
     pane_col
@@ -890,6 +924,45 @@ fn with_file(props: &PanesProps, tab: &SavedPaneTab, conversation: Element, pane
     }
 }
 
+/// The conversation, the file open beside it, and what its agent has running
+/// at their right: over the conversation in a pane too narrow for both.
+fn with_side(
+    props: &PanesProps,
+    tab: &SavedPaneTab,
+    conversation: Element,
+    (client, s): (&ProjectClient, &Session),
+    pane: f32,
+) -> Element {
+    use crate::side::{FITS, WIDTH};
+    // A file's page would be drawn over it, so beside a file it has its own room.
+    let over = pane < FITS && props.files.of(&tab.project, tab.pane).is_none();
+    let room = if over { pane } else { pane - WIDTH as f32 };
+    let open = props.sub_agents.get(&(tab.project.clone(), tab.pane)).map(|(_, id)| id.as_str());
+    let side = crate::side::render(client, s, open);
+    let side = match over {
+        true => side
+            .style("position", "absolute")
+            .style("top", "0")
+            .style("right", "0")
+            .style("bottom", "0"),
+        false => side,
+    };
+    div()
+        .layer("pane with side")
+        .self_stretch()
+        .flex_1()
+        .flex_row()
+        .style("min-height", "0")
+        .style("position", "relative")
+        .child(div().flex_1().self_stretch().flex_col().style("min-width", "0").child(with_file(
+            props,
+            tab,
+            conversation,
+            room,
+        )))
+        .child(side)
+}
+
 /// A tab whose agent this window holds no session of: ended, or not told yet.
 fn render_no_agent(props: &PanesProps, g_idx: usize, tab: &SavedPaneTab, split: bool) -> Element {
     let is_focused = props.panes.focused_group == g_idx;
@@ -944,8 +1017,57 @@ fn to_end(project: &std::path::Path, pane: u32) -> Element {
         .text("↓")
 }
 
-/// What stands in an agent's conversation besides what was said: each
-/// request answered, and each Eval of it, which opens.
+/// When something of a conversation was: its time, and its day when that is
+/// not today.
+fn when(at: i64, zone: i64) -> String {
+    if at <= 0 {
+        return String::new();
+    }
+    weft_core::sessions::when(at, crate::tree_view::now_millis(), zone)
+}
+
+/// Over a turn that nobody prompted: what began it.
+fn woke(by: &Woken, zone: i64) -> Element {
+    let (mark, name, code, said) = by.line();
+    let ink = match (by.kind, by.how) {
+        (weft_core::session::Kind::Wake, _) => palette::ORANGE,
+        (_, Some(How::Finished)) => palette::TEAL,
+        (_, Some(How::Failed)) => palette::RED,
+        _ => palette::MUTED,
+    };
+    let (first, then) = match by.kind {
+        weft_core::session::Kind::Wake if name.is_empty() => (said.to_string(), None),
+        weft_core::session::Kind::Wake => (format!("{said} · {name}"), None),
+        _ => (name, Some(said)),
+    };
+    let what = div()
+        .style("min-width", "0")
+        .style("overflow", "hidden")
+        .style("text-overflow", "ellipsis")
+        .style("white-space", "nowrap");
+    let what = if code { what.font_mono().font_size(12) } else { what };
+    let line = div()
+        .self_stretch()
+        .flex_row()
+        .items_center()
+        .gap(8)
+        .style("padding-top", "12px")
+        .border_top(palette::LINE)
+        .font_size(13)
+        .style("line-height", "18px")
+        .color(palette::MUTED)
+        .child(div().shrink_0().font_size(11).color(ink).text(mark))
+        .child(what.text(first))
+        .children(then.map(|said| div().shrink_0().text(said)))
+        .child(div().flex_1())
+        .child(
+            div().shrink_0().font_mono().font_size(11).color(palette::DIM).text(when(by.at, zone)),
+        );
+    div().layer("woken").self_stretch().flex_col().style("padding", "18px 0 6px 0").child(line)
+}
+
+/// What stands in an agent's conversation besides what was said: what began
+/// a turn by itself, each request answered, and each Eval of it, which opens.
 fn kept_of(props: &PanesProps, client: &ProjectClient, s: &Session) -> Vec<(i64, Element)> {
     let talk = props.talks.get(&(client.root.clone(), s.pane));
     let answered = talk.into_iter().flat_map(|t| &t.answered).map(|(at, said)| {
@@ -962,7 +1084,7 @@ fn kept_of(props: &PanesProps, client: &ProjectClient, s: &Session) -> Vec<(i64,
     });
     let evals = s.unit.as_deref().map(|unit| eval_page::done(&client.work.record, unit));
     let evals = evals.unwrap_or_default().into_iter().enumerate().map(|(n, e)| {
-        let clock = crate::tree_view::clock(e.at, client.zone);
+        let clock = when(e.at, client.zone);
         let said = format!("{} {} · {clock} · {} ›", words::word("evline.eval"), n + 1, e.found);
         let open = crate::action::SheetAct::EvalView { project: client.root.clone(), eval: e.id };
         let link = div()
@@ -974,19 +1096,37 @@ fn kept_of(props: &PanesProps, client: &ProjectClient, s: &Session) -> Vec<(i64,
             .text(said);
         (e.at, link)
     });
-    let mut all: Vec<_> = answered.chain(evals).collect();
+    let woken = s.woken.iter().map(|by| (by.at, woke(by, client.zone)));
+    let mut all: Vec<_> = woken.chain(answered).chain(evals).collect();
     all.sort_by_key(|(at, _)| *at);
     all
 }
 
+/// The files that went with a message, drawn, beside what the window has of
+/// files.
+fn with_files<'a>(
+    sent: &[weft_core::files::SentFile],
+    at: (&std::path::Path, u32),
+    files: &'a crate::files::Files,
+) -> (&'a crate::files::Files, Option<Element>) {
+    (files, (!sent.is_empty()).then(|| crate::files::sent(sent, at, files)))
+}
+
 /// A message of the person's.
-fn person(text: &str, beside: &str, sent: Option<(&Stepped, FileAct, bool)>) -> Element {
+/// `by`: who asked, when it is not the person.
+fn person(
+    text: &str,
+    beside: &str,
+    sent: Option<(&Stepped, FileAct, bool)>,
+    by: Option<&str>,
+    (files, attached): (&crate::files::Files, Option<Element>),
+) -> Element {
     let step = sent.as_ref().map(|(sent, ..)| sent.step);
     let colour = step.map_or(palette::BLUE_BORDER, crate::session_view::step_colour);
     let named = div()
         .flex_row()
         .gap(8)
-        .child(span("YOU").font_weight(600).color(palette::BLUE_BORDER))
+        .child(span(by.unwrap_or("YOU")).font_weight(600).color(palette::BLUE_BORDER))
         .children(step.map(|s| span(s.name()).font_weight(600).color(colour)));
     div()
         .layer("msg you")
@@ -1006,10 +1146,46 @@ fn person(text: &str, beside: &str, sent: Option<(&Stepped, FileAct, bool)>) -> 
                 .font_mono()
                 .font_size(11)
                 .child(named)
-                .child(span(beside).color(palette::DIM)),
+                .child(
+                    div()
+                        .flex_row()
+                        .gap(8)
+                        .items_center()
+                        .children((!text.is_empty()).then(|| copy_sign(text, files)))
+                        .child(span(beside).color(palette::DIM)),
+                ),
         )
-        .child(div().font_size(14).style("line-height", "21px").text(text))
+        .children(
+            (!text.is_empty() || attached.is_none())
+                .then(|| div().font_size(14).style("line-height", "21px").text(text)),
+        )
+        .children(attached)
         .children(sent.map(|(sent, unfold, open)| all_sent(text, sent, unfold, open)))
+}
+
+/// The whole message as its app wrote it, to the clipboard: on the message
+/// under the pointer, no taller than the line it stands on.
+fn copy_sign(text: &str, files: &crate::files::Files) -> Element {
+    let (sign, said, ink) = match files.copied.as_deref() == Some(text) {
+        true => (crate::icons::Icon::Check, "copied", palette::TEAL),
+        false => (crate::icons::Icon::Copy, "copy", palette::MUTED),
+    };
+    div().layer("copy place").style("position", "relative").w(26).h(14).shrink_0().on_point().child(
+        div()
+            .layer("btn Copy")
+            .role("button")
+            .aria_label(words::word(said))
+            .on_click(crate::action::WindowAct::Copy(text.to_string()))
+            .style("position", "absolute")
+            .style("top", "-4px")
+            .style("left", "0")
+            .w(26)
+            .h(22)
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .child(crate::icons::icon(sign, ink).w(14).h(14)),
+    )
 }
 
 /// What went with a step's message: how many rules, and opened, all of it.
@@ -1040,7 +1216,7 @@ fn all_sent(words: &str, sent: &Stepped, unfold: FileAct, open: bool) -> Element
         .child(
             div()
                 .layer("step sent")
-                .on_click(unfold)
+                .on_release(unfold)
                 .font_size(12)
                 .style("line-height", "18px")
                 .color(palette::MUTED)
@@ -1093,8 +1269,7 @@ fn render_conversation_viewport(
         chat_col.extend(reading(client, older));
         chat_col.extend(conversation_blocks(
             items,
-            speaks.unwrap_or(harness),
-            (&tab.project, tab.pane),
+            &Whose::own(speaks.unwrap_or(harness), &tab.project, tab.pane),
             props.files,
             props.unfolded_steps,
             (s.turn == Some(true) && client.lost.is_none(), zone),
@@ -1106,10 +1281,13 @@ fn render_conversation_viewport(
     let coming = crate::app::session::coming(landed, &s.sending, items.map_or(&[], |i| i));
     chat_col.extend(coming.into_iter().map(|(m, sending)| {
         let sent = sent_of(m.sent.as_ref(), (&tab.project, tab.pane), &m.id, props.files);
-        match sending {
-            true => person(&m.text, words::word("session.sending"), sent),
-            false => person(&m.text, &crate::tree_view::clock(m.at, zone), sent),
-        }
+        let went = crate::files::going(m);
+        let clock = match sending {
+            true => words::word("session.sending").to_string(),
+            false => when(m.at, zone),
+        };
+        let with = with_files(&went, (&tab.project, tab.pane), props.files);
+        person(m.theirs(), &clock, sent, None, with)
     }));
     chat_col.extend(crate::session_view::render_now(s, crate::tree_view::now_millis()));
     chat_col.extend(render_stopped(s, zone));
@@ -1118,7 +1296,7 @@ fn render_conversation_viewport(
     chat_col.extend(answering.and_then(|a| {
         let focus = if props.panes.focused_group == g_idx { props.focus } else { Focus::Terminal };
         let since = client.row_of(s.pane).map(|r| r.last);
-        let when = since.filter(|at| *at > 0).map(|at| crate::tree_view::clock(at, zone));
+        let when = since.filter(|at| *at > 0).map(|at| when(at, zone));
         render_request((&tab.project, &client.name), when, s, a, focus)
     }));
 
@@ -1155,9 +1333,8 @@ pub fn past_talk(
         None => reading(client, Then::Conversation { pane }).into_iter().collect(),
         Some(items) => {
             let at = (false, client.zone);
-            let said = (root, pane);
-            let blocks =
-                conversation_blocks(items, harness, said, files, unfolded_steps, at, Vec::new());
+            let whose = Whose::own(harness, root, pane);
+            let blocks = conversation_blocks(items, &whose, files, unfolded_steps, at, Vec::new());
             reading(client, Then::Older { pane }).into_iter().chain(blocks).collect()
         }
     };
@@ -1184,6 +1361,7 @@ fn scrolls(project: &std::path::Path, pane: u32, blocks: Vec<Element>) -> Elemen
         .children(blocks.into_iter().map(|block| block.self_stretch().style("min-width", "0")));
     div()
         .layer("pane conversation box")
+        .takes_files(project, pane)
         .self_stretch()
         .flex_1()
         .flex_col()
@@ -1203,16 +1381,62 @@ fn reading(c: &ProjectClient, then: crate::daemon::Then) -> Option<Element> {
     Some(crate::waiting::failed(crate::waiting::could_not_read(why), Some(again.into())))
 }
 
+/// Whose conversation is drawn: who speaks in it, who asked when that is not
+/// the person, and the pane its files open beside.
+struct Whose<'a> {
+    name: &'a str,
+    asked: Option<String>,
+    project: &'a std::path::Path,
+    pane: u32,
+    files: u32,
+}
+
+impl<'a> Whose<'a> {
+    fn own(name: &'a str, project: &'a std::path::Path, pane: u32) -> Self {
+        Whose { name, asked: None, project, pane, files: pane }
+    }
+}
+
+/// The subagent opened in place of a tab's agent: its head, and its own
+/// conversation, read only.
+fn sub_agent(
+    props: &PanesProps,
+    tab: &SavedPaneTab,
+    (client, s): (&ProjectClient, &Session),
+) -> Option<(Element, Element)> {
+    use crate::daemon::Then;
+    let (number, id) = props.sub_agents.get(&(tab.project.clone(), tab.pane))?;
+    let (root, pane) = (tab.project.as_path(), *number);
+    let child = weft_core::side::child(s, id, crate::tree_view::now_millis())?;
+    let blocks = match props.conversations.get(&(tab.project.clone(), pane)) {
+        None => reading(client, Then::Conversation { pane }).into_iter().collect(),
+        Some(items) => {
+            let whose = Whose {
+                name: &child.name.to_lowercase(),
+                asked: Some(words::say("side.asked", &s.harness).to_uppercase()),
+                project: root,
+                pane,
+                files: tab.pane,
+            };
+            let at = (child.works && client.lost.is_none(), client.zone);
+            let (files, steps) = (props.files, props.unfolded_steps);
+            let said = conversation_blocks(items, &whose, files, steps, at, Vec::new());
+            reading(client, Then::Older { pane }).into_iter().chain(said).collect()
+        }
+    };
+    Some((crate::side::head(client, s, &child), scrolls(root, pane, blocks)))
+}
+
 /// The conversation's blocks, in order.
 fn conversation_blocks(
     items: &[Item],
-    harness: &str,
-    (project, pane): (&std::path::Path, u32),
+    whose: &Whose,
     files: &crate::files::Files,
     unfolded_steps: &HashSet<(PathBuf, u32, usize)>,
     (works, zone): (bool, i64),
     kept: Vec<(i64, Element)>,
 ) -> Vec<Element> {
+    let (harness, project, pane) = (whose.name, whose.project, whose.pane);
     let mut kept = kept.into_iter().peekable();
     // The last thing an agent that works said has the circle that says so.
     let mut chat_col = Vec::new();
@@ -1241,10 +1465,11 @@ fn conversation_blocks(
         match items[i].kind {
             Kind::Person => {
                 let text = items[i].text.as_deref().unwrap_or("");
-                let clock =
-                    items[i].at.map_or_else(String::new, |at| crate::tree_view::clock(at, zone));
+                let clock = items[i].at.map_or_else(String::new, |at| when(at, zone));
                 let sent = sent_of(items[i].sent.as_ref(), (project, pane), &items[i].id, files);
-                chat_col.push(person(text, &clock, sent).id(items[i].id.clone()));
+                let by = whose.asked.as_deref();
+                let with = with_files(&items[i].files, (project, pane), files);
+                chat_col.push(person(text, &clock, sent, by, with).id(items[i].id.clone()));
                 i += 1;
             }
             Kind::Agent => {
@@ -1255,8 +1480,7 @@ fn conversation_blocks(
                     format!("msg {harness} {agent_msg_count}")
                 };
                 let text = items[i].text.as_deref().unwrap_or("");
-                let clock =
-                    items[i].at.map_or_else(String::new, |at| crate::tree_view::clock(at, zone));
+                let clock = items[i].at.map_or_else(String::new, |at| when(at, zone));
                 let (name, colour) = match works && last_agent == Some(i) {
                     true => (format!("● {harness}"), palette::TEAL),
                     false => (harness.to_string(), palette::TEXT),
@@ -1279,18 +1503,20 @@ fn conversation_blocks(
                                 .font_mono()
                                 .font_size(11)
                                 .child(span(name).font_weight(600).color(colour))
-                                .child(span(clock).color(palette::DIM)),
+                                .child(span(clock).color(palette::DIM))
+                                .child(div().flex_1())
+                                .children((!text.is_empty()).then(|| copy_sign(text, files))),
                         )
                         .child(crate::markdown_view::message(text))
                         .children(files_named(
                             &items[i],
-                            (project, pane),
+                            (project, whose.files),
                             files.unfolded.contains(&(
                                 project.to_path_buf(),
-                                pane,
+                                whose.files,
                                 items[i].id.clone(),
                             )),
-                            files.of(project, pane).map(|v| v.file.path.as_str()),
+                            files.of(project, whose.files).map(|v| v.file.path.as_str()),
                         )),
                 );
                 i += 1;
@@ -1357,7 +1583,7 @@ fn render_step_block(
 
     let mut box_el = div()
         .layer(if is_open { "tool steps open" } else { "tool steps folded" })
-        .on_click(toggle_act)
+        .on_release(toggle_act)
         .self_stretch()
         .style("position", "relative")
         .flex_col()

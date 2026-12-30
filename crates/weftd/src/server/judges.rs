@@ -602,7 +602,7 @@ impl Session {
         }
         for (pane, prompt) in sends {
             let Some(id) = headless::new_id() else { continue };
-            if let Err(e) = self.send_to(at, pane, (id, prompt, None), true) {
+            if let Err(e) = self.send_to(at, pane, (id, prompt.into()), true) {
                 eprintln!("weft: an Eval's task is not sent, as it cannot be kept: {e}");
             }
         }

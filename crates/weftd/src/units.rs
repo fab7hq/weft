@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 use ringframe::evidence::runs_nothing;
 use weft_core::own::{Call, Turn, Unit, Whose, Words, whose};
+use weft_core::session::Woken;
 use weft_core::sessions::is_id;
 use weft_core::steps::Said;
 
@@ -218,6 +219,11 @@ impl Units {
     /// The person's message went with a step.
     pub fn stepped(&mut self, unit: &str, said: Said) {
         self.change(unit, |u| u.said.push(said));
+    }
+
+    /// It began a turn that nobody prompted.
+    pub fn woken(&mut self, unit: &str, by: Vec<Woken>) {
+        self.change(unit, |u| u.woken.extend(by));
     }
 
     pub fn said(&mut self, unit: &str, words: Words) {

@@ -135,7 +135,7 @@ impl WeftDesktopApp {
     }
 
     /// The terminal in front takes every key, unless something is over it.
-    fn typing_in_terminal(&self) -> bool {
+    pub fn typing_in_terminal(&self) -> bool {
         let Some((project, pane)) = self.terminal_in_front() else { return false };
         let runs = self.client(&project).and_then(|c| c.agent(pane)).map(|s| s.runs);
         self.typing.focus == Focus::Terminal
@@ -365,7 +365,7 @@ impl WeftDesktopApp {
         if now == MENU && was != MENU && by_key {
             let window = self.drawn();
             let Some(menu) = self.top(&window).into_iter().next() else { return };
-            let picked = menu.shows.and_then(|at| menu.children.get(at)?.action.clone());
+            let picked = in_view(menu).cloned();
             if let Some(to) = picked.map(Stop::Act).or_else(|| stops_in(menu).into_iter().next()) {
                 self.go(to);
             }
@@ -379,6 +379,12 @@ impl WeftDesktopApp {
             }
         }
     }
+}
+
+/// What a menu's list keeps in view does.
+fn in_view(menu: &Element) -> Option<&Action> {
+    let own = menu.shows.and_then(|at| menu.children.get(at)?.action.as_ref());
+    own.or_else(|| menu.children.iter().find_map(in_view))
 }
 
 /// The Eval's item that shows.

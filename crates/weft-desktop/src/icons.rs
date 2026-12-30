@@ -8,11 +8,15 @@ pub enum Icon {
     Add,
     Close,
     Edit,
+    File,
+    Copy,
+    Check,
     Bin,
     Inbox,
     Running,
     Terminal,
     Layout,
+    Side,
     Settings,
     Stop,
     Undo,
@@ -34,6 +38,11 @@ impl Icon {
             Icon::Edit => {
                 r#"<path d="M3 13l.7-2.9L10.6 3.2a1.2 1.2 0 0 1 1.7 0l.5.5a1.2 1.2 0 0 1 0 1.7L5.9 12.3z"/>"#
             }
+            Icon::File => r#"<path d="M4 1.5h5l3 3v10H4zM9 1.5v3h3"/>"#,
+            Icon::Copy => {
+                r#"<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/>"#
+            }
+            Icon::Check => r#"<path d="M3 8.5l3.5 3.5L13 4.5"/>"#,
             Icon::Bin => r#"<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>"#,
             Icon::Inbox => {
                 r#"<path d="M2.5 9l2-5.5h7l2 5.5v3.5h-11zM2.5 9h3.2c.3 1 1.2 1.6 2.3 1.6S10 10 10.3 9h3.2"/>"#
@@ -46,6 +55,9 @@ impl Icon {
             }
             Icon::Terminal => {
                 r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10.5h3"/>"#
+            }
+            Icon::Side => {
+                r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M10 2.5v11"/>"#
             }
             Icon::Settings => {
                 r#"<path d="M2.5 5h6M11.5 5h2M2.5 11h2M7.5 11h6"/><circle cx="10" cy="5" r="1.5"/><circle cx="6" cy="11" r="1.5"/>"#

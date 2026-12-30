@@ -106,7 +106,7 @@ impl Session {
                 "the system gave no randomness for the message's id".into(),
             );
         };
-        if let Err(e) = self.send_to(at, pane, (id, skill, None), false) {
+        if let Err(e) = self.send_to(at, pane, (id, skill.into()), false) {
             return Answer::No("not_kept", format!("the skill's prompt cannot be kept: {e}"));
         }
         let read = std::time::Instant::now();

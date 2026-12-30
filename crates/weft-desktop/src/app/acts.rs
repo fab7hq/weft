@@ -11,7 +11,7 @@ use crate::action::{
     Action, Answer, BarAct, Focus, Menu, PaneAct, SessionAct, SheetAct, TreeAct, WindowAct,
 };
 use crate::acts::Stands;
-use crate::daemon::{Doing, Then, Working};
+use crate::daemon::{Doing, ProjectClient, Then, Working};
 use crate::eval_dialog::EvalMenu;
 use crate::gpui::Element;
 use crate::panes_view::{join_all_panes, move_tab_to_next_pane, split_pane_down, split_pane_right};
@@ -50,6 +50,7 @@ impl WeftDesktopApp {
             held,
             Action::Pane(
                 PaneAct::SendMessage
+                    | PaneAct::HoldMessage
                     | PaneAct::Session { act: SessionAct::Model(_) | SessionAct::Effort(_), .. }
             ) | Action::Sheet(
                 SheetAct::CommitSetting | SheetAct::Choose { .. } | SheetAct::HowHard(_)
@@ -103,9 +104,12 @@ impl WeftDesktopApp {
                 | Action::Sheet(SheetAct::OpenChoice(_))
                 | Action::Pane(
                     PaneAct::ToggleLayoutMenu(_)
+                        | PaneAct::ToggleTerminalWaits(_)
                         | PaneAct::Session {
                             act: SessionAct::Menu(_)
                                 | SessionAct::Step(_)
+                                | SessionAct::TakeOff(_)
+                                | SessionAct::Effort(_)
                                 | SessionAct::Inbox { .. },
                             ..
                         }
@@ -144,7 +148,7 @@ impl WeftDesktopApp {
     }
 
     /// The agent in front: the focused pane's tab in front.
-    pub(super) fn front(&self) -> Option<(PathBuf, u32)> {
+    pub(crate) fn front(&self) -> Option<(PathBuf, u32)> {
         self.active_tab().map(|t| (t.project, t.pane))
     }
 
@@ -172,6 +176,7 @@ impl WeftDesktopApp {
     /// Opens this menu in the place of any other, or closes it.
     pub(super) fn toggle(&mut self, menu: Menu) {
         self.dialogs.menu = (self.dialogs.menu.as_ref() != Some(&menu)).then_some(menu);
+        self.dialogs.level = None;
     }
 
     fn window_act(&mut self, a: WindowAct) {
@@ -191,7 +196,7 @@ impl WeftDesktopApp {
                     .iter_mut()
                     .chain(self.store.own_link.iter_mut())
                     .for_each(|c| c.refused.retain(|t, _| !t.is_settings()));
-                self.settings.keep_custom = false;
+                self.settings.keep_custom = None;
             }
             WindowAct::SetAppearance(appearance) => {
                 self.state.settings.appearance = appearance;
@@ -218,6 +223,8 @@ impl WeftDesktopApp {
             }
             // The window asks the system for the folder, then calls `open_project_path`.
             WindowAct::OpenProject => {}
+            // The clipboard is the window's.
+            WindowAct::Copy(_) => {}
             WindowAct::OpenUpdates => {
                 if let Some(c) = self.setup_link_mut() {
                     let _ = c.setup("look", "", "");
@@ -750,9 +757,8 @@ impl WeftDesktopApp {
                     let _ = c.tell(weft_proto::Call::ConfigRetire, Then::Refusal);
                 }
             }
-            SheetAct::KeepCustom => {
-                self.settings.keep_custom = true;
-                let key = vec!["sessions".to_string(), "keep_days".to_string()];
+            SheetAct::KeepCustom(key) => {
+                self.settings.keep_custom = Some(key.clone());
                 self.sheet_act(SheetAct::EditSetting(key));
             }
             SheetAct::HowHard(how) => {
@@ -777,9 +783,7 @@ impl WeftDesktopApp {
             }
             SheetAct::Choose { key, value } => {
                 // A number of days picked: Custom's field goes.
-                if key == ["sessions", "keep_days"] {
-                    self.settings.keep_custom = false;
-                }
+                self.settings.keep_custom.take_if(|custom| *custom == key);
                 self.set_setting(&key, value);
             }
             SheetAct::EditSetting(key) => {
@@ -792,7 +796,7 @@ impl WeftDesktopApp {
                 if let Some(key) = self.settings.editing.take() {
                     let text = self.settings.field.text().trim().to_string();
                     // A number of days is a number, or nothing: the default.
-                    if key == ["sessions", "keep_days"] {
+                    if crate::sheets::days_of(&key).is_some() {
                         if let Ok(days) = text.parse::<u64>() {
                             self.set_setting(&key, Some(serde_json::json!(days)));
                         } else if text.is_empty() {
@@ -1047,6 +1051,13 @@ impl WeftDesktopApp {
         };
         match a {
             PaneAct::ToggleLayoutMenu(g) => self.toggle(Menu::Layout(g)),
+            PaneAct::ToggleTerminalWaits(g) => self.toggle(Menu::TerminalWaits(g)),
+            PaneAct::ToggleSide(g) | PaneAct::ShowSide(g) => {
+                if let Some(group) = self.state.panes.groups.get_mut(g) {
+                    group.side = !group.side || matches!(a, PaneAct::ShowSide(_));
+                    let _ = self.save_state();
+                }
+            }
             PaneAct::SplitRight(g) => {
                 let done = split_pane_right(&mut self.state.panes, g);
                 layout(self, done)
@@ -1136,17 +1147,29 @@ impl WeftDesktopApp {
             PaneAct::CloseFilePick => self.typing.file_pick.closed = self.typing.file_pick.at,
             // The window opens the system's picker; without one, nothing.
             PaneAct::AttachFile => {}
-            PaneAct::SendMessage => {
+            say @ (PaneAct::SendMessage | PaneAct::HoldMessage) => {
+                let hold = say == PaneAct::HoldMessage;
                 let text = self.message_field().text().to_string();
-                let Some(tab) = self.active_tab().filter(|_| !text.is_empty()) else { return };
+                let Some(tab) = self.active_tab() else { return };
                 let step = self.step_of(&tab.project, tab.pane);
-                let sent = self.client_mut(&tab.project).map(|c| c.say(tab.pane, &text, step));
+                let added = self.added(&tab.project, tab.pane);
+                if text.trim().is_empty() && added.is_empty() {
+                    return;
+                }
+                // It goes once all that was added to it is ready.
+                let files = added.iter().map(|a| a.file.clone()).collect::<Option<Vec<_>>>();
+                let Some(files) = files else { return };
+                let said = |c: &mut ProjectClient| c.say(tab.pane, &text, step, files, hold);
+                let sent = self.client_mut(&tab.project).map(said);
                 match sent {
                     // Kept in the field until it is sent.
                     Some(Err(e)) => self.fail(e.to_string()),
                     _ => {
                         self.message_field().set_text("");
                         self.set_step(&tab.project, tab.pane, None);
+                        if let Some(t) = self.talks.get_mut(&(tab.project, tab.pane)) {
+                            t.added.clear();
+                        }
                     }
                 }
                 self.message_changed();
@@ -1329,7 +1352,7 @@ impl WeftDesktopApp {
             self.bring_to_front(project.to_path_buf(), pane);
             self.settle();
         } else if let Some(key) = key {
-            self.read_past_talk(project, key);
+            self.read_apart(project, crate::store::Apart::Past(key));
             self.places.open(ActiveSheet::SessionDetail {
                 project: project.to_path_buf(),
                 session: session.to_string(),

@@ -37,6 +37,7 @@ use crate::tree_view::Listed;
 
 pub use making::render_making;
 pub use menu::{MenuProps, render_menu_popover};
+pub use settings::days_of;
 pub use updates::behind;
 
 pub struct SheetProps<'a> {
@@ -66,8 +67,8 @@ pub struct SheetProps<'a> {
     /// The step Settings shows, and the app its command is for.
     pub step: Step,
     pub step_app: Option<&'a str>,
-    /// Keep finished sessions shows Custom, whatever the days.
-    pub keep_custom: bool,
+    /// The setting of days that shows Custom, whatever its days.
+    pub keep_custom: Option<&'a Vec<String>>,
     /// Each reader's model and effort are open in Settings › Eval.
     pub each_reader: bool,
     /// What Weft and the person's devices call this machine.

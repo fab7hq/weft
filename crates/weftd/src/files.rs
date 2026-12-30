@@ -58,11 +58,22 @@ fn millis(meta: &std::fs::Metadata) -> i64 {
 }
 
 /// The paths each agent message names, found on the disk, as its refs, each
-/// once per item; a path that is no regular file gives none. Every file found
+/// once per item; a path that is no regular file gives none. A file that was
+/// sent is told as it is now, or as no longer there. Every file found
 /// joins `seen`, the files the pane's devices may open.
 pub fn refs(items: &mut [Item], base: &Base, seen: &mut HashSet<PathBuf>) {
     let mut looked: HashMap<String, Option<(PathBuf, Ref)>> = HashMap::new();
     for item in items {
+        for sent in &mut item.files {
+            sent.now = base.locate(&sent.path).and_then(|file| {
+                let meta = std::fs::metadata(&file).ok()?;
+                let kind = kind_on_disk(&file).unwrap_or(FileKind::Other);
+                // By the path it was sent by: a link to it goes on naming it.
+                let path = sent.path.clone();
+                seen.insert(file);
+                Some(Ref { path, kind, size: meta.len(), modified: millis(&meta) })
+            });
+        }
         for named in std::mem::take(&mut item.mentions) {
             let found = looked
                 .entry(named.clone())
@@ -158,6 +169,7 @@ fn walk(root: &Path, dir: &Path, files: &mut Vec<String>) {
 mod tests {
     use super::*;
     use weft_core::conversation::Kind;
+    use weft_core::files::SentFile;
 
     fn item(mentions: &[&str]) -> Item {
         Item {
@@ -171,6 +183,7 @@ mod tests {
             call: None,
             command: None,
             failed: None,
+            files: Vec::new(),
             refs: Vec::new(),
             mentions: mentions.iter().map(|p| p.to_string()).collect(),
         }
@@ -195,6 +208,22 @@ mod tests {
         std::fs::write(outside.join("board.pdf"), b"%PDF-1.7").unwrap();
         std::fs::write(home.join("Downloads/q2.xlsx"), b"PK").unwrap();
         (t, root, outside, home)
+    }
+
+    #[test]
+    fn a_file_that_was_sent_is_told_as_it_is_now_or_as_gone() {
+        let (_t, root, outside, home) = places();
+        let base = Base { root: &root, home: Some(&home) };
+        let sent = |f: &Path| SentFile { path: f.to_string_lossy().into(), now: None };
+        let (there, gone) = (outside.join("board.pdf"), outside.join("gone.log"));
+        let mut items = vec![Item { files: vec![sent(&there), sent(&gone)], ..item(&[]) }];
+        let mut seen = HashSet::new();
+        refs(&mut items, &base, &mut seen);
+        let now = items[0].files[0].now.as_ref().unwrap();
+        assert_eq!((now.kind, now.size), (FileKind::Pdf, 8));
+        assert_eq!(items[0].files[1].now, None);
+        assert_eq!(seen.len(), 1);
+        assert!(located(&base, &seen, &there.to_string_lossy()).is_some(), "a device may open it");
     }
 
     #[test]

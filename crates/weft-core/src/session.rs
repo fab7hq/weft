@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::eval_line::EvalLine;
-use crate::queue::Message;
+use crate::queue::{Message, State};
 use crate::turns::Turn;
 use crate::words::{fill, word};
 
@@ -55,9 +55,158 @@ pub struct Running {
     /// says nothing.
     pub name: String,
     pub since: i64,
-    /// When a wake comes.
+    /// When a wake comes. None where the app does not say it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
+    /// What a subagent does now, as far as its app tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doing: Option<Doing>,
+    /// The last line a command printed. Empty while it printed none, and
+    /// where its app does not tell.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub printed: String,
+    /// Its app can stop this one alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stops: bool,
+}
+
+impl Running {
+    pub fn new(id: String, kind: Kind, name: String, since: i64) -> Self {
+        Running {
+            id,
+            kind,
+            name,
+            since,
+            at: None,
+            doing: None,
+            printed: String::new(),
+            stops: false,
+        }
+    }
+}
+
+/// The last line with words in it of what a command printed, as a terminal
+/// would show it: without its colours, and of a line written over and over
+/// only the last.
+pub fn last_printed(text: &str) -> String {
+    const FITS: usize = 200;
+    let mut lines = text.rsplit(['\n', '\r']).map(plain).filter(|l| !l.is_empty());
+    lines.next().unwrap_or_default().chars().take(FITS).collect()
+}
+
+/// A line without a terminal's own codes.
+fn plain(line: &str) -> String {
+    let mut chars = line.chars();
+    let mut plain = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' if chars.next() == Some('[') => {
+                chars.by_ref().find(|c| ('@'..='~').contains(c));
+            }
+            c if c.is_control() && c != '\t' => {}
+            c => plain.push(c),
+        }
+    }
+    plain.trim().to_string()
+}
+
+/// A subagent whose work is over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Done {
+    pub id: String,
+    pub name: String,
+    pub since: i64,
+    pub at: i64,
+    /// None where its app says only that it is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<How>,
+    /// The first line of the last it said. Empty when its app told none of it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub said: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    Finished,
+    Stopped,
+    Failed,
+}
+
+/// Why the agent began a turn that nobody prompted: what came or ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Woken {
+    pub at: i64,
+    pub kind: Kind,
+    /// As the app names it. Empty when it says nothing.
+    pub name: String,
+    /// How it ended, where its app says so. None for a timer, which came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<How>,
+}
+
+impl Woken {
+    /// Its mark, what it is, whether that is a command, and what became of
+    /// it: `✓`, `cargo test`, true, `finished`.
+    pub fn line(&self) -> (&'static str, String, bool, &'static str) {
+        let name = first_line(&self.name);
+        let (mark, how) = match (self.kind, self.how) {
+            (Kind::Wake, _) => return ("◆", name, false, word("woken.timer")),
+            (_, Some(How::Finished)) => ("✓", "woken.finished"),
+            (_, Some(How::Failed)) => ("!", "woken.failed"),
+            (_, Some(How::Stopped)) => ("□", "woken.stopped"),
+            (_, None) => ("□", "woken.over"),
+        };
+        let code = self.kind == Kind::Command && !name.is_empty();
+        let none = word(if self.kind == Kind::Command { "side.command" } else { "side.agent" });
+        (mark, if name.is_empty() { none.into() } else { name }, code, word(how))
+    }
+}
+
+/// A step of the agent's own list of what it is to do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    pub text: String,
+    pub is: Is,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Is {
+    ToDo,
+    Now,
+    Done,
+    /// It is not going to be done.
+    Dropped,
+}
+
+impl Is {
+    /// By the code its app gives; none for one that Weft does not know.
+    pub fn of(code: &str) -> Option<Self> {
+        Some(match code {
+            "pending" => Is::ToDo,
+            "in_progress" | "inProgress" => Is::Now,
+            "completed" | "done" => Is::Done,
+            "skipped" | "failed" => Is::Dropped,
+            _ => return None,
+        })
+    }
+}
+
+/// How much of what its model can hold the conversation takes, in tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Context {
+    pub used: u64,
+    pub size: u64,
+}
+
+/// How much is used of what the person's plan allows in a span of time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limit {
+    pub minutes: u32,
+    pub percent: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +296,17 @@ pub struct Session {
     pub turn: Option<bool>,
     /// What runs in it beside its turn.
     pub running: Vec<Running>,
+    /// The subagents that are done since its process began, the last at the end.
+    pub done: Vec<Done>,
+    /// What began each turn that nobody prompted, the last at the end.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub woken: Vec<Woken>,
+    /// Its own list of what it is to do, where it keeps one.
+    pub list: Vec<Listed>,
+    /// None while its app has not said it.
+    pub context: Option<Context>,
+    /// Empty where its app says none.
+    pub limits: Vec<Limit>,
     pub asks: Vec<Ask>,
     /// The model in effect: an id of `models`, or a name not among them.
     pub model: String,
@@ -318,7 +478,7 @@ impl Session {
     }
 
     /// Whether a subagent of it works.
-    fn delegates(&self) -> bool {
+    pub fn delegates(&self) -> bool {
         self.running.iter().any(|r| r.kind == Kind::Agent)
     }
 
@@ -374,12 +534,20 @@ impl Session {
                 None => said(Mark::Unknown, "session.unknown"),
             },
         };
-        match self.inbox.len() {
+        match self.unsent() {
             n if n > 0 && matches!(mark, Mark::Works | Mark::Idle | Mark::Unknown) => {
                 (mark, fill("session.inbox", &[("n", &n.to_string())]))
             }
             _ => (mark, how),
         }
+    }
+}
+
+impl Session {
+    /// How many messages in its inbox wait for the person. One they hold goes
+    /// by itself.
+    pub fn unsent(&self) -> usize {
+        self.inbox.iter().filter(|m| m.state != State::Held).count()
     }
 }
 
@@ -403,8 +571,16 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn the_last_line_a_command_printed_is_as_a_terminal_shows_it() {
+        assert_eq!(last_printed("one\ntwo\n\n"), "two");
+        assert_eq!(last_printed("one\n 10%\r 50%\r 90%"), "90%");
+        assert_eq!(last_printed("\u{1b}[32mok\u{1b}[0m \u{1b}[1mdone\u{1b}[0m\n"), "ok done");
+        assert_eq!(last_printed("\n \n"), "");
+    }
+
     fn running(kind: Kind, name: &str) -> Running {
-        Running { id: name.into(), kind, name: name.into(), since: 1, at: None }
+        Running::new(name.into(), kind, name.into(), 1)
     }
 
     #[test]
@@ -440,6 +616,7 @@ mod tests {
             at: 0,
             state: crate::queue::State::NotSent,
             team: false,
+            files: vec![],
             sent: None,
         };
         let with = |change: fn(&mut Session)| {
@@ -447,6 +624,8 @@ mod tests {
             change(&mut s);
             s
         };
+        let goes = Message { state: State::Held, ..message.clone() };
+        let goes = Session { inbox: vec![goes], turn: Some(true), ..headless.clone() };
         let held = Session { inbox: vec![message], ..headless.clone() };
         let asking = Session { asks: vec![ask], turn: Some(true), ..held.clone() };
         for (s, mark, said) in [
@@ -464,6 +643,7 @@ mod tests {
             (with(|s| s.runs = Runs::Ended), Mark::Ended, "ended"),
             (with(|s| (s.runs, s.stopped) = (Runs::Ended, Some(1))), Mark::Ended, "stopped"),
             (held, Mark::Idle, "1 in its inbox"),
+            (goes, Mark::Works, "working"),
             (asking, Mark::Needs, "asks a question"),
             (with(|s| s.turn = Some(true)), Mark::Works, "working"),
             (

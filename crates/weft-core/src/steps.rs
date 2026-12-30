@@ -3,12 +3,16 @@
 //! commands are each harness file's, the rules fab7's, and the person changes
 //! both in Settings. Their words are never changed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
+use crate::conversation::{Item, Kind};
+use crate::files::SentFile;
 use crate::harness::Harnesses;
+use crate::queue::{named, words_with};
 use crate::words::word;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -206,24 +210,58 @@ impl Stepped {
     }
 }
 
-/// A message that was sent with a step, as Weft keeps it: no app's record
-/// tells the person's words from the rules under them.
+/// A message as Weft keeps it: no app's record tells the person's words from
+/// the rules and the paths under them, nor which file a picture was.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Said {
     pub words: String,
     #[serde(flatten)]
-    pub sent: Stepped,
+    pub sent: Option<Stepped>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<PathBuf>,
+    /// When it went, in milliseconds.
+    #[serde(default)]
+    pub at: i64,
 }
 
 impl Said {
-    /// The one of `said` that an app's record has as `text`: whole, or
-    /// without the command, and its lines perhaps run together.
-    pub fn of<'a>(text: &str, said: &'a [Said]) -> Option<&'a Said> {
+    /// The person's words with the paths that went under them, when an app's
+    /// record that has `text` is of this one: whole, or without the command,
+    /// and its lines perhaps run together.
+    pub fn is(&self, text: &str) -> Option<String> {
         let plain = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
         let text = plain(text);
-        said.iter().rev().find(|s| {
-            text == plain(&s.sent.whole(&s.words)) || text == plain(&s.sent.after_command(&s.words))
+        [true, false].into_iter().map(|p| words_with(&self.words, &self.files, p)).find(|words| {
+            match &self.sent {
+                Some(s) => text == plain(&s.whole(words)) || text == plain(&s.after_command(words)),
+                None => text == plain(words),
+            }
         })
+    }
+
+    /// The person's messages among `items`, each as it was sent. The same
+    /// words may go twice, with other files: a record is of the newest one
+    /// sent before it, and of one no later record is of.
+    pub fn tell(items: &mut [Item], said: &[Said]) {
+        /// A record's time may be a little before the message's.
+        const BEFORE: i64 = 2000;
+        let mut told = HashSet::new();
+        for item in items.iter_mut().rev().filter(|i| i.kind == Kind::Person) {
+            let Some(text) = item.text.as_deref() else { continue };
+            let its = |(_, s): &(usize, &Said)| {
+                item.at.is_none_or(|at| s.at <= at + BEFORE) && s.is(text).is_some()
+            };
+            let all: Vec<_> = said.iter().enumerate().rev().filter(its).collect();
+            let Some((n, one)) = all.iter().find(|(n, _)| !told.contains(n)).or(all.first()) else {
+                continue;
+            };
+            told.insert(*n);
+            let alone = !one.files.is_empty() && one.words == named(&one.files);
+            item.text = Some(if alone { String::new() } else { one.words.clone() });
+            item.sent.clone_from(&one.sent);
+            let path = |f: &PathBuf| SentFile { path: f.to_string_lossy().into(), now: None };
+            item.files = one.files.iter().map(path).collect();
+        }
     }
 }
 
@@ -247,6 +285,59 @@ mod tests {
     }
 
     const APPS: [&str; 4] = ["claude-code", "codex", "grok", "antigravity"];
+
+    fn record(id: &str, at: Option<i64>, text: &str) -> Item {
+        let item = serde_json::json!({"id": id, "kind": "person", "at": at, "text": text});
+        serde_json::from_value(item).unwrap()
+    }
+
+    fn went(at: i64, words: &str, files: &[&str]) -> Said {
+        let files = files.iter().map(PathBuf::from).collect();
+        Said { words: words.into(), sent: None, files, at }
+    }
+
+    /// The same words again, with another file or none, are another message;
+    /// a record's clock may be a little behind, or tell nothing.
+    #[test]
+    fn a_record_shows_the_files_its_own_message_went_with() {
+        let said = [
+            went(10_000, "Still red.", &["/w/a.png"]),
+            went(20_000, "Still red.", &["/w/b.png", "/w/b.log"]),
+            went(30_000, "Still red.", &[]),
+            went(40_000, "[c.png]", &["/w/c.png"]),
+        ];
+        let shown = |times: [Option<i64>; 5]| {
+            let texts =
+                ["Still red.", "Still red.", "Still red.\n\n/w/b.log", "Still red.", "[c.png]"];
+            let all = times.into_iter().zip(texts);
+            let mut items: Vec<_> = all.map(|(at, text)| record("1", at, text)).collect();
+            Said::tell(&mut items, &said);
+            let paths =
+                |i: &Item| i.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>().join(" ");
+            items.iter().map(|i| (i.text.clone().unwrap(), paths(i))).collect::<Vec<_>>()
+        };
+        let red = |files: &str| ("Still red.".to_string(), files.to_string());
+        let theirs = [
+            red("/w/a.png"),
+            red("/w/b.png /w/b.log"),
+            red(""),
+            (String::new(), "/w/c.png".into()),
+        ];
+        let of = [5_000, 9_500, 20_100, 30_000, 40_000].map(Some);
+        assert_eq!(shown(of)[0], red(""), "it was there before any went");
+        assert_eq!(shown(of)[1..], theirs);
+        assert_eq!(shown([None; 5])[1..], theirs, "no app's clock: by their order");
+    }
+
+    #[test]
+    fn what_was_kept_before_files_were_still_reads() {
+        let kept = r#"{"words":"Fix it.","step":"plan","command":"/plan","rules":["Stop."]}"#;
+        let said: Said = serde_json::from_str(kept).unwrap();
+        assert_eq!(said.is("Fix it. Stop.").as_deref(), Some("Fix it."));
+        let plain = went(5, "Why?", &["/w/a.png"]);
+        let text = serde_json::to_string(&plain).unwrap();
+        assert_eq!(serde_json::from_str::<Said>(&text).unwrap(), plain);
+    }
 
     /// The exact text of each step for each app.
     #[test]
@@ -324,12 +415,13 @@ mod tests {
     #[test]
     fn an_apps_record_of_a_step_gives_the_words_back() {
         let sent = sets_of("")[3].sent("claude-code");
-        let said = [Said { words: "The login,\nplease".into(), sent: sent.clone() }];
+        let said = Said { sent: Some(sent.clone()), ..went(0, "The login,\nplease", &[]) };
         let whole = sent.whole("The login,\nplease");
-        let words = |text: &str| Said::of(text, &said).map(|s| s.words.as_str());
-        assert_eq!(words(&whole), Some("The login,\nplease"));
-        assert_eq!(words(whole.strip_prefix("/code-review ").unwrap()), Some("The login,\nplease"));
-        assert_eq!(words(&whole.replace('\n', " ")), Some("The login,\nplease"));
+        let words = |text: &str| said.is(text);
+        let theirs = Some("The login,\nplease".to_string());
+        assert_eq!(words(&whole), theirs);
+        assert_eq!(words(whole.strip_prefix("/code-review ").unwrap()), theirs);
+        assert_eq!(words(&whole.replace('\n', " ")), theirs);
         assert_eq!(words("The login, please"), None, "said again with no step");
     }
 }

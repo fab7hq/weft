@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde_json::json;
 use weft_core::conversation::{Item, Kind};
-use weft_core::files::{FileKind, Ref};
+use weft_core::files::{FileKind, Ref, SentFile};
 
 use super::WeftDesktopApp;
 use crate::action::FileAct;
@@ -32,6 +32,7 @@ fn said(id: &str, kind: Kind, text: Option<&str>, refs: Vec<Ref>) -> Item {
         arg: None,
         call: None,
         failed: None,
+        files: Vec::new(),
         refs,
         mentions: Vec::new(),
     }
@@ -320,4 +321,48 @@ fn a_message_with_many_files_shows_four_then_the_rest_on_asking() {
     assert_eq!(less.all_text(), "Less");
     app.dispatch(less.action.clone().unwrap());
     assert_eq!(chip_names(app.render().find_layer("msg codex").unwrap()).len(), 4, "folded again");
+}
+
+/// Every element drawn as `layer`, in order.
+fn all<'a>(el: &'a Element, layer: &str) -> Vec<&'a Element> {
+    let own = (el.layer_name.as_deref() == Some(layer)).then_some(el);
+    own.into_iter().chain(el.children.iter().flat_map(|c| all(c, layer))).collect()
+}
+
+/// A message of the person's shows the files it went with, under its words or
+/// alone. Each opens its file; one that is no longer there says so.
+#[test]
+fn a_message_shows_the_files_it_went_with() {
+    let (_tmp, mut app, mut wire) = wired_app();
+    let sent = |path: &str, kind: Option<FileKind>| SentFile {
+        path: path.into(),
+        now: kind.map(|k| a_ref(path, k)),
+    };
+    let shot = sent("/w/files/1/screenshot.png", Some(FileKind::Image));
+    let log = sent("/w/files/2/build.log", None);
+    let own = sent("/w/login.log", Some(FileKind::Text));
+    let items = vec![
+        Item {
+            files: vec![shot.clone(), log, own],
+            ..said("0", Kind::Person, Some("Why?"), vec![])
+        },
+        Item { files: vec![shot], ..said("1", Kind::Person, Some(""), vec![]) },
+        Item { at: Some(1_700_000_000_000), ..said("2", Kind::Person, Some("Thanks"), vec![]) },
+    ];
+    app.state.panes.groups.clear();
+    let pane = start(&mut app, &mut wire, "codex");
+    app.store.conversations.insert((weft(), pane), items);
+    let tree = app.render();
+    drawable(&tree);
+    let boxes: Vec<_> = all(&tree, "sent files").iter().map(|b| b.all_text()).collect();
+    assert_eq!(boxes, ["Screenshot build.log · no longer kept login.log", "Screenshot"]);
+    assert!(tree.find_layer("sent file gone").unwrap().action.is_none());
+    let old = all(&tree, "msg you")[2].all_text();
+    assert!(old.contains(" 2023 "), "one of another day has its date: {old}");
+    let open = all(&tree, "sent file")[1].action.clone().unwrap();
+    let crate::action::Action::File(FileAct::Open { file, .. }) = &open else { panic!("{open:?}") };
+    assert_eq!(file.path, "/w/login.log");
+
+    assert_eq!(app.pictures_wanted(), ["/w/files/1/screenshot.png"], "asked for once");
+    assert!(app.pictures_wanted().is_empty());
 }

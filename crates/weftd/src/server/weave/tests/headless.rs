@@ -271,14 +271,22 @@ fn in_turbo_what_an_agent_asks_to_do_is_allowed_at_once() {
     assert_eq!(d.step_is("reported")["reply"], "allowed");
     assert_eq!(d.cards("asks_you"), [] as [Value; 0]);
     // A plan is the person's to approve.
-    d.session(lead as u64, SessionVerb::Prompt { text: "XASKPLAN".into(), step: None }).unwrap();
+    d.session(
+        lead as u64,
+        SessionVerb::Prompt { text: "XASKPLAN".into(), step: None, files: vec![], hold: false },
+    )
+    .unwrap();
     d.wait_for("it asks", |d| d.cards("asks_you").len() == 1);
     d.session(lead as u64, SessionVerb::Cancel).unwrap();
     d.wait_for("stopped", |d| d.cards("asks_you").is_empty());
     // Turned off, an agent that runs already asks its person again.
     let (scope, key) = ("machine".into(), vec!["turbo".into()]);
     d.call(Call::ConfigSet { scope, key, value: Some(json!(false)) }).unwrap();
-    d.session(lead as u64, SessionVerb::Prompt { text: "XASK".into(), step: None }).unwrap();
+    d.session(
+        lead as u64,
+        SessionVerb::Prompt { text: "XASK".into(), step: None, files: vec![], hold: false },
+    )
+    .unwrap();
     d.wait_for("it asks", |d| d.cards("asks_you").len() == 1);
 }
 
@@ -466,7 +474,12 @@ fn an_item_is_reviewed_by_what_it_is_for_and_a_decision_is_of_one_result() {
     d.open();
     let lead = d.start_demo();
     d.wait_for("the lead is at rest", |d| d.state()["lead"]["received"] == true);
-    let prompt = SessionVerb::Prompt { text: "XHOLD Greet them in made.txt.".into(), step: None };
+    let prompt = SessionVerb::Prompt {
+        text: "XHOLD Greet them in made.txt.".into(),
+        step: None,
+        files: vec![],
+        hold: false,
+    };
     d.session(lead.into(), prompt).unwrap();
     d.wait_for("the lead works", |d| d.prompts(lead.into()).len() == 2);
     let ask = |after: Option<String>, text: &str| WeaveVerb::Ask {

@@ -309,6 +309,7 @@ pub enum Then {
         pane: u32,
         text: String,
         step: Option<Step>,
+        files: Vec<PathBuf>,
     },
     /// A message out of the inbox, back to its pane's field.
     Draft {
@@ -1475,13 +1476,25 @@ impl ProjectClient {
     }
 
     /// A message the person wrote, for the agent in this pane.
-    pub fn say(&mut self, pane: u32, text: &str, step: Option<Step>) -> Result<()> {
+    pub fn say(
+        &mut self,
+        pane: u32,
+        text: &str,
+        step: Option<Step>,
+        files: Vec<PathBuf>,
+        hold: bool,
+    ) -> Result<()> {
         if let Some(p) = self.view_mut(pane) {
             p.scroll_to_bottom();
         }
         let text = text.to_string();
-        let verb = weft_proto::SessionVerb::Prompt { text: text.clone(), step };
-        self.tell(Call::Session { pane, verb }, Then::Said { pane, text, step }).map(|_| ())
+        let verb = weft_proto::SessionVerb::Prompt {
+            text: text.clone(),
+            step,
+            files: files.clone(),
+            hold,
+        };
+        self.tell(Call::Session { pane, verb }, Then::Said { pane, text, step, files }).map(|_| ())
     }
 
     pub fn scroll(&mut self, pane: u32, delta: i32) {
@@ -1616,7 +1629,7 @@ impl ProjectClient {
     pub fn conversation(
         &mut self,
         pane: u32,
-        session: Option<String>,
+        whose: Option<crate::store::Apart>,
         before: Option<String>,
         after: Option<String>,
     ) -> Result<()> {
@@ -1625,14 +1638,13 @@ impl ProjectClient {
         if self.owes(&then) {
             return Ok(());
         }
-        let call = Call::Read {
-            what: "conversation".to_string(),
-            pane: session.is_none().then_some(pane),
-            unit: session.unwrap_or_default(),
-            before,
-            after,
-            q: None,
+        use crate::store::Apart;
+        let (what, pane, unit) = match whose {
+            None => ("conversation", Some(pane), String::new()),
+            Some(Apart::Past(key)) => ("conversation", None, key),
+            Some(Apart::Child { pane, id }) => ("child", Some(pane), id),
         };
+        let call = Call::Read { what: what.to_string(), pane, unit, before, after, q: None };
         self.tell(call, then).map(|_| ())
     }
 

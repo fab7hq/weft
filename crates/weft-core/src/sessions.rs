@@ -354,6 +354,15 @@ pub fn day_time(at: i64, now: i64, offset: i64) -> String {
     format!("{} {}", day(at, now, offset), clock(at + offset))
 }
 
+/// A time to come, as short as it can be: its time of day when it is today,
+/// else with its day.
+pub fn next_when(at: i64, now: i64, offset: i64) -> String {
+    match local_day(at, offset) == local_day(now, offset) {
+        true => clock(at + offset),
+        false => next_day_time(at, now, offset),
+    }
+}
+
 /// A time to come with its day: `Today 07:00`, `Tomorrow 07:00`, or its
 /// date, `Dec 26 07:00`.
 pub fn next_day_time(at: i64, now: i64, offset: i64) -> String {
@@ -385,7 +394,7 @@ pub fn day(at: i64, now: i64, offset: i64) -> String {
 }
 
 /// Days since the epoch on the Mac's calendar.
-fn local_day(at: i64, offset: i64) -> i64 {
+pub(crate) fn local_day(at: i64, offset: i64) -> i64 {
     (at + offset).div_euclid(24 * 60 * 60 * 1000)
 }
 

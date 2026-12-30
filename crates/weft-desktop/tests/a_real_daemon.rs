@@ -179,7 +179,7 @@ fn an_agent_with_no_terminal_is_talked_with_through_the_link() {
     until(&mut c, rests);
     assert_eq!(c.view(0).unwrap().turn, Some(Turn::Ready));
 
-    c.say(0, "remove it", None).expect("said");
+    c.say(0, "remove it", None, vec![], false).expect("said");
     until(&mut c, |c, _| c.agent(0).is_some_and(|a| !a.asks.is_empty()));
     assert_eq!(c.view(0).unwrap().turn, Some(Turn::Waiting));
     let ask = c.agent(0).unwrap().asks[0].id;
