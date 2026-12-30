@@ -716,6 +716,7 @@ impl Session {
                 continue;
             }
             let Runs::Headless { process, .. } = &a.runs else { return };
+            // Another step picked is another mode; words alone go on in the plan.
             let works = m.sent.as_ref().is_some_and(|s| s.step != Step::Plan);
             process.prompt(&m.id, &m.whole(), works);
             a.turn = Some(true);
@@ -2068,6 +2069,37 @@ done
             b.next();
         }
         assert_eq!(b.state["turn"], json!(false));
+    }
+
+    /// Words with no step go on in the plan. Any other step picked switches the
+    /// session to it, out of plan mode.
+    #[test]
+    fn a_session_plans_until_another_step_is_picked() {
+        let mut b = Bench::made(true, |_| ());
+        b.start(None);
+        b.until("headless", Some(false));
+        let mut sent = 0;
+        let mut modes = |b: &mut Bench, step| {
+            b.verb(SessionVerb::Prompt { text: "Go on.".into(), step }).unwrap();
+            b.until("headless", Some(true));
+            b.until("headless", Some(false));
+            sent += 1;
+            while b.file("told").matches("\"session/prompt\"").count() < sent {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let told: Vec<Value> =
+                b.file("told").lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+            let mode = |v: &Value| v["params"]["modeId"].as_str().map(str::to_string);
+            told.iter().filter_map(mode).collect::<Vec<_>>()
+        };
+        let mut want = Vec::new();
+        for step in [Step::Brainstorm, Step::Review, Step::Implement] {
+            want.push("plan");
+            assert_eq!(modes(&mut b, Some(Step::Plan)), want);
+            assert_eq!(modes(&mut b, None), want, "words alone stay in the plan");
+            want.push("default");
+            assert_eq!(modes(&mut b, Some(step)), want, "{step:?}");
+        }
     }
 
     /// The step a person picks goes with that one message: its command before
