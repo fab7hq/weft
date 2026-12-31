@@ -61,6 +61,7 @@ impl Session {
             .args(&start.words)
             .current_dir(&start.folder)
             .envs(start.env.iter().map(|(name, value)| (name, value)))
+            .envs(h.env())
             .env(MARK, mark)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

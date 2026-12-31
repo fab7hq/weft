@@ -16,6 +16,8 @@ default = ".grok"
 
 [sign_in]   # its own login, which the person goes through in a terminal
 command = ["login"]
+out = ["logout"]
+who = { command = ["whoami", "--format", "json"], email = "/userInfo/email" }   # who is signed in, in the JSON it prints
 
 [headless]   # how it runs a session with no terminal, and what it speaks there
 speaks = "acp"

@@ -119,9 +119,16 @@ impl Message {
 pub struct Kept {
     pub project: PathBuf,
     pub harness: String,
+    /// The account it runs as, by its id.
+    #[serde(default = "own")]
+    pub account: String,
     pub folder: PathBuf,
     pub session: Option<String>,
     pub messages: Queue,
+}
+
+fn own() -> String {
+    crate::accounts::OWN.into()
 }
 
 /// How long a harness that names a message as it takes it has to do so.

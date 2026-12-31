@@ -8,6 +8,7 @@
 //! The shell that does reach those things lives above: it reads the files,
 //! runs `ringframe`, owns the PTYs, and asks this crate what any of it means.
 
+pub mod accounts;
 pub mod after_seal;
 pub mod ask;
 pub mod asks_first;
@@ -55,6 +56,7 @@ pub mod tree;
 pub mod trust;
 pub mod turns;
 pub mod uses;
+pub mod voice;
 pub mod weave;
 pub mod words;
 pub mod work;

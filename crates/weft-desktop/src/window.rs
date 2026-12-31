@@ -850,6 +850,13 @@ impl GpuiDesktopView {
                 }
                 return;
             }
+            Action::Window(WindowAct::MicSettings) => {
+                #[cfg(target_os = "macos")]
+                cx.open_url(
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+                );
+                return;
+            }
             Action::Pane(crate::action::PaneAct::AttachFile) => {
                 return self.pick_files(cx);
             }
@@ -1180,6 +1187,7 @@ impl GpuiDesktopView {
             line_height: lh,
             color: parse_color(palette::TEXT),
             placeholder: parse_color(palette::DIM),
+            open: parse_color(palette::MUTED),
             caret: parse_color(palette::TEXT),
             selection: parse_color("#388bfd55"),
             max_lines: if el.tag == "input"
@@ -1192,20 +1200,26 @@ impl GpuiDesktopView {
         };
         let snapshot = self.shared.lock().ok().and_then(|mut g| {
             let is_focused = g.app.typing.focus == which;
+            let secret = which == Focus::Setting && g.app.types_a_key();
+            let open = g.app.open_words().filter(|_| which == Focus::Message);
             field(&mut g.app, which).map(|f| {
-                (
-                    is_focused,
-                    f.text().to_string(),
-                    f.selection(),
-                    f.cursor(),
-                    f.marked.clone(),
-                    f.shape(),
-                )
+                let text = f.text().to_string();
+                let all = (f.selection(), f.cursor(), f.marked.clone(), f.shape());
+                (is_focused, secret, open, text, all)
             })
         });
-        let Some((is_focused, text, selection, cursor, marked, shape)) = snapshot else {
+        let Some((is_focused, secret, open, mut text, all)) = snapshot else {
             return d.into_any_element();
         };
+        let (mut selection, mut cursor, mut marked, shape) = all;
+        // A key is drawn as dots, one for each byte of it.
+        let dot = if secret { '•'.len_utf8() } else { 1 };
+        if secret {
+            text = "•".repeat(text.len());
+            selection = selection.start * dot..selection.end * dot;
+            cursor *= dot;
+            marked = None;
+        }
         // Only the focused field's paint is kept for the pointer and the input method.
         let painted = if is_focused { Rc::clone(&self.painted) } else { Rc::default() };
         let element = FieldElement {
@@ -1216,6 +1230,7 @@ impl GpuiDesktopView {
             selection,
             cursor,
             marked,
+            open,
             placeholder: el.placeholder.clone().unwrap_or_default(),
             shape,
             look,
@@ -1233,9 +1248,14 @@ impl GpuiDesktopView {
                     cx.stop_propagation();
                     this.focus_handle.focus(window, cx);
                     let Ok(mut guard) = this.shared.lock() else { return };
+                    // What is spoken into it is not typed over.
+                    if which == Focus::Message && guard.app.speaks_here() {
+                        return;
+                    }
                     let was = guard.app.typing.focus == which;
                     guard.app.typing.focus = which;
                     let at = if was { this.painted.borrow().index_for(e.position) } else { None };
+                    let at = at.map(|at| at / dot);
                     if let Some(f) = field(&mut guard.app, which)
                         && let Some(at) = at
                     {
@@ -1254,7 +1274,7 @@ impl GpuiDesktopView {
                 }
                 let Some(at) = this.painted.borrow().index_for(e.position) else { return };
                 if let Some(f) = field(&mut guard.app, which) {
-                    f.select_to(at);
+                    f.select_to(at / dot);
                 }
                 cx.notify();
             }))
@@ -1690,6 +1710,18 @@ impl GpuiDesktopView {
                 .with_easing(::gpui::pulsating_between(0.35, 1.0));
             let id = ElementId::Name(SharedString::from(format!("pulse:{path}")));
             return d.with_animation(id, pulse, |d, t| d.opacity(t)).into_any_element();
+        }
+        // A bar of the wave, while the person speaks.
+        if let Some(from) = el.styles.iter().find_map(|(k, v)| match k.as_str() {
+            "animation" => v.strip_prefix("wave ")?.parse::<f32>().ok(),
+            _ => None,
+        }) {
+            let rise = Animation::new(Duration::from_millis(2 * WAVE_MS)).repeat();
+            let id = ElementId::Name(SharedString::from(format!("wave:{path}")));
+            let from = from * 10.0 / WAVE_MS as f32;
+            return d
+                .with_animation(id, rise, move |d, t| d.h(px(24.0 * wave(t * 2.0 + from))))
+                .into_any_element();
         }
         // Still working: its stripe runs along the bar, again and again.
         if el.styles.iter().any(|(k, v)| k == "animation" && v == "slide") {
@@ -2620,6 +2652,21 @@ fn picture(el: &Element) -> AnyElement {
         picture = picture.h(px(h));
     }
     picture.into_any_element()
+}
+
+/// How long a bar of the wave takes to rise, and as long to fall.
+const WAVE_MS: u64 = 1100;
+
+/// How tall a bar of the wave stands, of its whole height, `at` so many of
+/// those since it began.
+fn wave(at: f32) -> f32 {
+    const STEPS: [(f32, f32); 4] = [(0.0, 0.15), (0.35, 0.7), (0.6, 0.35), (1.0, 1.0)];
+    let at = at.rem_euclid(2.0);
+    let at = if at > 1.0 { 2.0 - at } else { at };
+    let to = STEPS.iter().position(|(t, _)| at < *t).unwrap_or(STEPS.len() - 1).max(1);
+    let ((t0, h0), (t1, h1)) = (STEPS[to - 1], STEPS[to]);
+    let part = ((at - t0) / (t1 - t0)).clamp(0.0, 1.0);
+    h0 + (h1 - h0) * part * part * (3.0 - 2.0 * part)
 }
 
 /// One of Weft's own pictures turning round its centre, as a spinner does:

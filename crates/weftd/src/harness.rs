@@ -35,8 +35,12 @@ pub trait OnThisMachine {
 }
 
 impl OnThisMachine for Harness {
-    /// Where this harness keeps its configuration, honouring its own variable.
+    /// Where this harness keeps its configuration: its account's folder, else
+    /// its own, honouring its own variable.
     fn config_home(&self) -> PathBuf {
+        if let Some(home) = &self.home {
+            return home.clone();
+        }
         let set = self.config_env.as_ref().and_then(std::env::var_os);
         self.config_home_from(set, home())
     }

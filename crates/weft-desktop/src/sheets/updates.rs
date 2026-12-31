@@ -320,8 +320,12 @@ pub(super) fn render(props: &SheetProps) -> Element {
             "RingFrame",
             &v.configuration,
             v.configuration_mark(),
-            v.configuration_behind
-                .then(|| update("RingFrame", SheetAct::SetupRun("ringframe".into()))),
+            v.configuration_behind.then(|| {
+                update(
+                    "RingFrame",
+                    SheetAct::SetupRun { target: "ringframe".into(), account: String::new() },
+                )
+            }),
         ),
     ]);
 

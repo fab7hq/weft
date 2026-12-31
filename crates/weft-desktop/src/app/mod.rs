@@ -9,10 +9,15 @@ mod notices;
 #[cfg(test)]
 pub(crate) mod seal_tests;
 pub(crate) mod session;
+pub(crate) mod speech;
+#[cfg(test)]
+mod speech_tests;
 mod team;
 #[cfg(test)]
 pub(crate) mod tests;
 // Named `tests.rs`, as every test file is, so it is read as tests.
+#[cfg(test)]
+mod accounts_tests;
 #[cfg(test)]
 mod cases_tests;
 #[cfg(test)]
@@ -142,6 +147,8 @@ pub struct WeftDesktopApp {
     pub unfolded_steps: HashSet<(PathBuf, u32, usize)>,
     /// What the window holds of each agent that runs with no terminal.
     pub(crate) talks: HashMap<(PathBuf, u32), session::Talk>,
+    /// The message being spoken.
+    pub(crate) speech: speech::Speech,
     /// The files added to messages that the window has yet to make ready.
     pub to_make_ready: Vec<(u64, crate::added::Given)>,
     last_added: u64,
@@ -181,6 +188,7 @@ impl WeftDesktopApp {
             acts: Default::default(),
             unfolded_steps: HashSet::new(),
             talks: HashMap::new(),
+            speech: Default::default(),
             to_make_ready: Vec::new(),
             last_added: 0,
             places: Places::default(),
@@ -333,6 +341,20 @@ impl WeftDesktopApp {
         let v = match k[..] {
             // The name starts as what the machine is called now.
             ["name"] => serde_json::json!(self.machine_name()),
+            // What it looks for starts empty; a key is never shown.
+            ["voice", "find" | "key"] => serde_json::Value::Null,
+            ["voice", of] => {
+                let service = self.links().find_map(|c| Some(&c.voice.as_ref()?.service));
+                serde_json::json!(service.map(|s| if of == "address" {
+                    &s.address
+                } else {
+                    &s.model
+                }))
+            }
+            ["accounts", app, id] => {
+                let row = self.setup_view().and_then(|v| v.row(app)?.account(id));
+                serde_json::json!(row.map(|a| &a.name))
+            }
             // The days as they apply now, set or not.
             _ if let Some(of) = crate::sheets::days_of(key) => self
                 .links()
@@ -499,7 +521,7 @@ impl WeftDesktopApp {
         // What is installed is asked once no link knows it: a daemon already
         // running told it only to the projects open when it last looked.
         if self.setup_link().is_none() {
-            let _ = client.setup("look", "", "");
+            let _ = client.setup("look", "", "", "");
         }
         let running: Vec<u32> =
             client.panes.iter().filter(|v| v.running && v.judge.is_none()).map(|v| v.id).collect();
@@ -547,7 +569,7 @@ impl WeftDesktopApp {
 
     /// Weft's own link is made: what is installed is asked at once.
     pub fn integrate_own_link(&mut self, mut client: ProjectClient) {
-        let _ = client.setup("look", "", "");
+        let _ = client.setup("look", "", "", "");
         if let Some(before) = &mut self.store.own_link {
             client.ask_after(before);
         }
@@ -616,6 +638,7 @@ impl WeftDesktopApp {
         for (root, a) in answers {
             self.take_answer(&root, a);
         }
+        changed |= self.hear();
         // Closed, by this window or by another device.
         let closed: Vec<PathBuf> =
             self.store.clients.iter().filter(|c| c.closed).map(|c| c.root.clone()).collect();
@@ -1059,6 +1082,10 @@ impl WeftDesktopApp {
                     }
                     let _ = self.save_state();
                 }
+            }
+            (Then::Listening, answer) => {
+                let given = answer.map(|v| v["listening"].as_u64().unwrap_or_default());
+                self.listens(given.map_err(|_| a.code));
             }
             (Then::SignIn, answer) => {
                 if let Some(c) = self.link_mut(root) {
@@ -1805,6 +1832,7 @@ impl WeftDesktopApp {
                 remote_asked: self.store.remote_asked.is_some(),
                 machine_jobs: self.machine_jobs(),
                 signing_in: self.signing_in(),
+                signs_in: self.links().find(|c| c.sign_in.is_some()).map(|c| &c.signs_in),
                 team: &self.team,
                 eval_head: eval_head.as_ref(),
                 note_failed: self.acts.note_failed.as_ref(),

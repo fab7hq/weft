@@ -10,6 +10,8 @@ repository = "https://github.com/fab7hq/weft"
 # the work is in the crates below.
 [workspace]
 members = ["crates/*"]
+# Taken from elsewhere as it is: not ours to lint or format.
+exclude = ["vendor/tinyasr"]
 # Without this, a bare `cargo test` here runs the binary's own tests and none of
 # the crates', which is fifteen of nearly three hundred and looks like a pass.
 default-members = [".", "crates/*"]
@@ -37,3 +39,7 @@ weft-term = { path = "crates/weft-term" }
 # spent 30 s listing them. Panics still name their file and line.
 [profile.dev]
 debug = false
+
+# Reading speech is arithmetic: too slow to use without this.
+[profile.dev.package.tinyasr]
+opt-level = 3

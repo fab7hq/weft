@@ -57,6 +57,8 @@ pub struct Agents {
 pub struct Agent {
     pub session: String,
     pub harness: String,
+    /// Its app, and its account when that has several.
+    pub called: String,
     pub state: State,
     pub turn: Option<Turn>,
     /// Its latest Ask's title; none reads "no Ask yet".
@@ -172,6 +174,7 @@ fn turn_now(f: &Facts, s: &crate::sessions::Row) -> Option<Turn> {
 fn agent(f: &Facts, s: &crate::sessions::Row) -> Agent {
     let turn = turn_now(f, s);
     Agent {
+        called: s.called(),
         session: s.id.clone(),
         harness: s.harness.clone(),
         state: s.state,
@@ -190,7 +193,7 @@ fn agent(f: &Facts, s: &crate::sessions::Row) -> Agent {
 pub fn agent_matches(a: &Agent, q: &str) -> bool {
     let q = q.to_lowercase();
     let has = |text: &str| text.to_lowercase().contains(&q);
-    has(&a.harness) || has(&a.session) || a.title.as_deref().is_some_and(has)
+    has(&a.called) || has(&a.session) || a.title.as_deref().is_some_and(has)
 }
 
 /// A Seal's decision in the words a person reads (board.md).
@@ -304,7 +307,7 @@ mod tests {
         assert_eq!((&v["agents"]["running"], &v["agents"]["earlier"]), (&3.into(), &12.into()));
         assert_eq!(
             v["agents"]["rows"][1],
-            serde_json::json!({"session": "k1", "harness": "claude", "state": "running",
+            serde_json::json!({"session": "k1", "harness": "claude", "called": "claude", "state": "running",
                 "turn": "waiting", "title": "k1 title", "started": 1129, "at": 1129,
                 "asks": 0, "resumable": true})
         );

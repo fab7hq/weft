@@ -47,7 +47,10 @@ pub const UNVERSIONED: &str = "unversioned";
 fn ask(outside: &dyn Outside, h: &Harness) -> Option<Value> {
     let argv = h.argv(&h.list);
     let args: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let out = outside.run(&h.program, &args, None, crate::outside::ANSWERS_WITHIN).ok()?;
+    let account = h.env();
+    let account = account.as_ref().map(|(name, value)| (*name, value.as_str()));
+    let within = crate::outside::ANSWERS_WITHIN;
+    let out = outside.run_as(account, &h.program, &args, None, within).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -77,6 +80,7 @@ mod tests {
             args: Vec::new(),
             config_env: Some("NOWHERE_HOME".into()),
             config_default: ".nowhere".into(),
+            home: None,
             list: argv(&["plugin", "list", "--json"]),
             add_marketplace: Some(argv(&["x"])),
             install_plugin: Some(argv(&["y"])),

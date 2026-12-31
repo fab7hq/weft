@@ -177,7 +177,8 @@ fn an_update_waits_for_the_last_agent_and_the_daemon_becomes_the_new_version() {
     let (a, b) = (m.versions.join("a/weft"), m.versions.join("b/weft"));
 
     let mut c = Client::open(&m.socket, &project);
-    let start = Call::StartSession { harness: "codex".into(), session: None, folder: None };
+    let start =
+        Call::StartSession { harness: "codex".into(), session: None, folder: None, account: None };
     let pane = c.answer(start);
     assert!(pane.is_ok(), "{pane:?}");
 

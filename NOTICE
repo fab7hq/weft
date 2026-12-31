@@ -1,0 +1,12 @@
+Weft
+https://github.com/fab7hq/weft
+
+Weft includes TinyASR by Telegram (https://github.com/dkaraush/tinyasr), under
+the Apache License 2.0. It is changed: see vendor/tinyasr/README.md.
+
+Voice downloads, when a language is added, files from
+https://huggingface.co/TelegramMessenger/TinyASR:
+- TinyASR's language packs and its language detector, under the Apache License
+  2.0, trained primarily on YODAS v3 by ESPnet
+  (https://huggingface.co/datasets/espnet/yodas3), under CC BY 3.0
+- Silero VAD (https://github.com/snakers4/silero-vad), under the MIT License

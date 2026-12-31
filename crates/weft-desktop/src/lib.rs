@@ -19,6 +19,7 @@ pub mod icons;
 pub mod instance;
 pub mod keys;
 pub mod markdown_view;
+pub mod mic;
 pub mod notices;
 pub mod panes_view;
 pub mod picked;

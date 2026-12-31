@@ -80,7 +80,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev \
               libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev \
-              libzstd-dev libvulkan1
+              libzstd-dev libvulkan1 libasound2-dev
 
       - run: cargo build --release --locked --target "$TARGET" --bin weft --bin ringframe
         env:

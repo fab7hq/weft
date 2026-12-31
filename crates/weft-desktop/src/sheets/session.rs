@@ -57,7 +57,7 @@ pub(super) fn render(props: &SheetProps, project: &Path, session: &str) -> Eleme
     let span = fill("past.span", &[("from", &from), ("to", &to)]);
     let stands = word(if r.state == State::Running { "state.running" } else { "state.ended" });
     let title = r.title.clone().unwrap_or_else(|| short(&r.id).to_string());
-    let of = format!("{} · {span}", r.harness);
+    let of = format!("{} · {span}", r.called());
     let head = page_head(title, (stands.to_string(), palette::DIM), of);
     let foot = match (r.state, r.resumable) {
         // It runs, and not in Weft: one writer to a session.

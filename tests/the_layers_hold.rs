@@ -42,11 +42,14 @@ const ALLOWED: &[(&str, &[&str], &str)] = &[
         &[
             "anyhow",
             "base64ct",
+            "flate2",
             "jiff",
             "libc",
             "portable-pty",
             "ringframe",
             "serde_json",
+            "sha2",
+            "tinyasr",
             "toml",
             "tungstenite",
             "weft-core",
@@ -56,12 +59,14 @@ const ALLOWED: &[(&str, &[&str], &str)] = &[
         "the daemon does: panes, files, processes (libc reads a hook's harness process), \
          records through RingFrame's API, \
          listens to a harness's own stream (tungstenite frames it, base64ct writes a picture into \
-         it), and gives the rules the machine's time zone (jiff)",
+         it), gives the rules the machine's time zone (jiff), and reads speech (tinyasr, its packs \
+         unpacked with flate2 and checked with sha2)",
     ),
     (
         "weft-desktop",
         &[
             "anyhow",
+            "cpal",
             "gpui",
             "gpui_platform",
             "image",
@@ -75,7 +80,7 @@ const ALLOWED: &[(&str, &[&str], &str)] = &[
         "the desktop client draws the Toile screens with GPUI, edits its text fields a whole \
          character at a time, makes a large picture smaller before it goes with a message (image, \
          which GPUI has already), persists UI state, serves the files an agent pointed at from its own \
-         disk to the viewer's page (wry, on macOS only), and asks the daemon for everything else; \
+         disk to the viewer's page (wry, on macOS only), records what the person says (cpal), and asks the daemon for everything else; \
          never weftd",
     ),
     (

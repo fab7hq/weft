@@ -23,6 +23,7 @@ mod team_agent;
 mod team_work;
 mod unit;
 mod updates;
+mod voice;
 mod work;
 
 use std::path::Path;
@@ -35,6 +36,7 @@ use crate::daemon::ProjectClient;
 use crate::gpui::{Element, div, palette};
 use crate::tree_view::Listed;
 
+pub use harnesses::NEW_ACCOUNT;
 pub use making::render_making;
 pub use menu::{MenuProps, render_menu_popover};
 pub use settings::days_of;
@@ -51,6 +53,8 @@ pub struct SheetProps<'a> {
     pub setup: Option<&'a weft_core::onboarding::View>,
     /// The app's own login that runs, and its link's project.
     pub signing_in: Option<(&'a Path, &'a crate::daemon::PaneView)>,
+    /// Whose login that is.
+    pub signs_in: Option<&'a crate::daemon::Whose>,
     /// Why a new agent of a harness is not offered, as a words key.
     pub not_ready: &'a dyn Fn(&str) -> Option<&'static str>,
     pub harnesses: &'a Harnesses,
@@ -119,6 +123,22 @@ impl SheetProps<'_> {
         })
     }
 
+    /// The job that sets up or updates one account of an app.
+    fn account_job(&self, app: &str, account: &str) -> Option<&crate::waiting::Progress> {
+        self.machine_jobs.iter().copied().find(|p| {
+            let on = &p.job.on;
+            p.job.kind == "update"
+                && on.harness.as_deref() == Some(app)
+                && on.account.as_deref() == Some(account)
+        })
+    }
+
+    /// The app's own login that runs is for this account.
+    fn signs_in_to(&self, app: &str, account: &str) -> bool {
+        let runs = self.signing_in.is_some_and(|(_, p)| p.harness == app);
+        runs && self.signs_in.is_some_and(|w| *w == crate::daemon::Whose::Account(account.into()))
+    }
+
     fn listed(&self, root: &Path) -> Option<&Listed> {
         self.projects.iter().find(|p| p.root == root)
     }
@@ -172,8 +192,8 @@ fn sheet_of(props: &SheetProps) -> Element {
         ActiveSheet::SessionDetail { project, session } => session::render(props, project, session),
         ActiveSheet::Updates => updates::render(props),
         ActiveSheet::Remote => remote::render(props),
-        ActiveSheet::Start { project, harness } => {
-            start::render(props, project, harness.as_deref())
+        ActiveSheet::Start { project, harness, account } => {
+            start::render(props, project, harness.as_deref(), account.as_deref())
         }
         ActiveSheet::Settings { tab } => settings::render(props, *tab),
         ActiveSheet::Team { project, weave } => team::render(props, project, weave),

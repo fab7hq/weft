@@ -150,7 +150,8 @@ fn of_evals(client: &ProjectClient, project: &str, teams: &[Team]) -> Vec<Notice
             Some((_, id)) => {
                 let row = client.sessions.iter().find(|r| r.id == id);
                 let title = row.and_then(|r| r.title.as_deref());
-                place([Some(project), row.map(|r| r.harness.as_str()), title])
+                let app = row.map(|r| r.called());
+                place([Some(project), app.as_deref(), title])
             }
             None => project.to_string(),
         };

@@ -334,7 +334,12 @@ fn a_slow_ringframe_holds_up_only_what_waits_on_it() {
     }
 
     // An Eval of what the agent here did.
-    let start = a.call(Call::StartSession { harness: "sh".into(), session: None, folder: None });
+    let start = a.call(Call::StartSession {
+        harness: "sh".into(),
+        session: None,
+        folder: None,
+        account: None,
+    });
     let pane = a.answer(start, Duration::from_secs(10))["pane"].as_u64().unwrap() as u32;
     a.seen_or_wait(|e| match e {
         Event::Session { state } if state["pane"] == pane && state["turn"] == false => Some(()),

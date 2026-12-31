@@ -174,7 +174,7 @@ fn an_agent_with_no_terminal_is_talked_with_through_the_link() {
     let (socket, root) = daemon_with("talk", h);
 
     let mut c = ProjectClient::connect(&socket, &root, 24, 80).expect("connected");
-    c.spawn("app", None).expect("asked");
+    c.spawn("app", None, None).expect("asked");
     let rests = |c: &ProjectClient, _: &[Answered]| c.agent(0).is_some_and(|a| a.may_open());
     until(&mut c, rests);
     assert_eq!(c.view(0).unwrap().turn, Some(Turn::Ready));

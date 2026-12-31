@@ -288,6 +288,9 @@ pub struct Ask {
 pub struct Session {
     pub pane: u32,
     pub harness: String,
+    /// Its account, when its app has more than one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<crate::accounts::Named>,
     pub folder: PathBuf,
     /// Its app's id of it.
     pub session: Option<String>,
@@ -347,6 +350,11 @@ pub enum Mark {
 }
 
 impl Session {
+    /// Its app, and its account when that has several.
+    pub fn called(&self) -> String {
+        crate::accounts::called(&self.harness, self.account.as_ref())
+    }
+
     /// Whether it runs, or stands at its app's question about the folder.
     pub fn here(&self) -> bool {
         !matches!(self.runs, Runs::Ended | Runs::Closed)

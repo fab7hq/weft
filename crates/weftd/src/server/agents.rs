@@ -120,7 +120,7 @@ impl FirstPrompts {
     fn of(
         &mut self,
         root: &Path,
-        harnesses: &weft_core::harness::Harnesses,
+        (harnesses, accounts): (&weft_core::harness::Harnesses, &crate::accounts::Kept),
         sessions: &[(String, String)],
     ) -> std::collections::BTreeMap<String, String> {
         let kept = ringframe::api::workspace(root).map(|ws| self.kept.of(&ws, sessions));
@@ -134,7 +134,10 @@ impl FirstPrompts {
             // A first prompt stays the first.
             let (now, title) = match title {
                 Some(title) => (was, Some(title)),
-                None => Self::recorded(harnesses.find(harness), id, was),
+                None => {
+                    let h = harnesses.find(harness).map(|h| accounts.session(h, id));
+                    Self::recorded(h.as_ref(), id, was)
+                }
             };
             titles.extend(title.clone().map(|t| (id.clone(), t)));
             self.records.insert(id.clone(), (now, title));
@@ -223,8 +226,9 @@ impl Session {
             .into_iter()
             .collect();
         let (tx, root, harnesses) = (self.tx.clone(), p.root.clone(), p.known.harnesses.clone());
+        let accounts = self.accounts.clone();
         std::thread::spawn(move || {
-            let titles = reader.of(&root, &harnesses, &listed);
+            let titles = reader.of(&root, (&harnesses, &accounts), &listed);
             let _ = tx.send(Wake::FirstPrompts { project: at, reader, titles });
         });
     }
@@ -322,6 +326,17 @@ impl Session {
         rows.retain(|r| {
             !p.teams.sessions.contains(&r.id) || r.pane.is_some_and(|n| held.contains(&n))
         });
+        let all = &self.accounts.all;
+        // Until its app names its session, only the agent knows its account.
+        let agents = &p.roster.agents;
+        let account = |r: &weft_core::sessions::Row| {
+            let holds = agents.iter().find(|a| Some(a.pane) == r.pane);
+            holds.map_or(all.session(&r.id), |a| a.account.as_str())
+        };
+        rows.retain(|r| !all.removed(&r.harness, account(r)));
+        for r in &mut rows {
+            r.account = all.shown(&r.harness, account(r));
+        }
         weft_core::sessions::first_prompt_titles(&mut rows, &p.roster.first_prompts.titles);
         let built = Some(from(p));
         let index = &mut p.roster.index;
@@ -810,7 +825,11 @@ impl Session {
             return (Answer::No("bad_request", "that cursor is not one weftd gave".into()), false);
         };
         let p = &self.projects[at];
-        let h = p.known.harnesses.find(harness);
+        let h = match session {
+            Some(session) => self.app_of(at, harness, session),
+            None => p.known.harnesses.find(harness).cloned(),
+        };
+        let h = h.as_ref();
         let Some((h, mapping)) = h.and_then(|h| Some((h, h.conversation.as_ref()?))) else {
             return (Answer::Ok(c::Answer::Unreadable.json()), false);
         };
@@ -1201,6 +1220,7 @@ mod index_tests {
             harness: "claude-code".into(),
             session: Some("s-run".into()),
             folder: None,
+            account: None,
         };
         assert_eq!(d.call(again), Err("running".into()), "one writer per session");
         child.kill().unwrap();

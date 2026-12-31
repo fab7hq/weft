@@ -24,6 +24,7 @@ pub struct Look {
     pub line_height: f32,
     pub color: Rgba,
     pub placeholder: Rgba,
+    pub open: Rgba,
     pub caret: Rgba,
     pub selection: Rgba,
     /// A message grows to this many lines, then scrolls.
@@ -102,6 +103,8 @@ pub struct FieldElement<V: 'static> {
     pub selection: Range<usize>,
     pub cursor: usize,
     pub marked: Option<Range<usize>>,
+    /// Spoken words that may still change: fainter.
+    pub open: Option<Range<usize>>,
     pub placeholder: String,
     pub shape: Shape,
     pub look: Look,
@@ -151,7 +154,13 @@ fn runs<V>(field: &FieldElement<V>, window: &Window) -> (SharedString, Vec<TextR
             runs.push(composing);
             runs.push(run(text.len() - m.end, field.look.color));
         }
-        None => runs.push(run(text.len(), field.look.color)),
+        None => {
+            let whole = text.len()..text.len();
+            let open = field.open.clone().filter(|o| o.end <= text.len()).unwrap_or(whole);
+            runs.push(run(open.start, field.look.color));
+            runs.push(run(open.len(), field.look.open));
+            runs.push(run(text.len() - open.end, field.look.color));
+        }
     }
     runs.retain(|r| r.len > 0);
     (text.into(), runs)
@@ -220,6 +229,7 @@ where
             selection: self.selection.clone(),
             cursor: self.cursor,
             marked: self.marked.clone(),
+            open: self.open.clone(),
             placeholder: self.placeholder.clone(),
             shape: self.shape,
             look: self.look,

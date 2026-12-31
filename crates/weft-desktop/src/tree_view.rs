@@ -595,7 +595,7 @@ fn agent_row(
         (Some(_), false) => palette::MUTED,
         (None, false) => palette::DIM,
     };
-    let name = line(a.title.clone().unwrap_or_else(|| a.harness.clone()))
+    let name = line(a.title.clone().unwrap_or_else(|| a.called.clone()))
         .layer("agent name")
         .font_size(13)
         .style("line-height", "18px")
@@ -604,7 +604,7 @@ fn agent_row(
     let first = div().self_stretch().flex_row().gap(6).items_center().child(name).children(
         (turbo && running).then(|| div().shrink_0().font_size(11).color(palette::AMBER).text("⚡")),
     );
-    let app = a.title.is_some().then(|| a.harness.clone());
+    let app = a.title.is_some().then(|| a.called.clone());
     let about: Vec<String> =
         app.into_iter().chain([stands, time]).filter(|t| !t.is_empty()).collect();
     let about =

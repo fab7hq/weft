@@ -96,7 +96,7 @@ fn serve(socket: &Path, config: &Path) {
 
 /// A session of `codex` started with no terminal, in the project.
 fn start() -> Call {
-    Call::StartSession { harness: "codex".into(), session: None, folder: None }
+    Call::StartSession { harness: "codex".into(), session: None, folder: None, account: None }
 }
 
 fn receipt(config: &Path, root: &Path, session: &str) -> PathBuf {

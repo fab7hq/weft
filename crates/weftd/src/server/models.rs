@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use weft_core::accounts::{Accounts, OWN};
 use weft_core::models::{Model, Models, Offers, Said};
 
 use super::{Out, Session, Wake};
@@ -27,9 +28,20 @@ pub(super) enum Did {
     /// The apps were looked at for the person; or one was changed.
     Looked { changed: bool },
     /// These are on the machine.
-    Here { apps: Vec<Harness>, changed: bool },
+    Here { apps: Vec<App>, changed: bool },
     /// One app's answer and its version; no answer when it could not tell.
-    Said(Box<Harness>, Option<Offers>, Option<String>),
+    Said(Box<App>, Option<Offers>, Option<String>),
+}
+
+/// One app as one of its accounts, by the key its answer is kept under.
+pub(super) struct App {
+    key: String,
+    run: Harness,
+}
+
+/// The app's own account is kept under its name, as an app without accounts.
+fn key(app: &str, account: &str) -> String {
+    if account == OWN { app.into() } else { format!("{app}/{account}") }
 }
 
 fn file(config: &Path) -> PathBuf {
@@ -42,12 +54,19 @@ impl Kept {
         Kept { said: serde_json::from_str(&text).unwrap_or_default(), ..Default::default() }
     }
 
-    pub(super) fn of(&self, harness: &str) -> Option<&Offers> {
-        self.said.get(harness).map(|s| &s.offers)
+    pub(super) fn of(&self, harness: &str, account: &str) -> Option<&Offers> {
+        self.said.get(&key(harness, account)).map(|s| &s.offers)
     }
 
-    pub(super) fn all(&self) -> Models {
-        self.said.iter().map(|(name, s)| (name.clone(), s.offers.clone())).collect()
+    /// What each app offers: its first account's, for what no project says.
+    pub(super) fn all(&self, accounts: &Accounts) -> Models {
+        let apps: BTreeSet<&str> =
+            self.said.keys().map(|k| k.split('/').next().unwrap_or(k)).collect();
+        let of = |app: &str| {
+            let first = accounts.of(app).into_iter().next()?;
+            Some((app.to_string(), self.of(app, &first.id)?.clone()))
+        };
+        apps.into_iter().filter_map(of).collect()
     }
 }
 
@@ -60,24 +79,30 @@ impl Session {
             return;
         }
         let (tx, out, harnesses) = (self.tx.clone(), self.outside.clone(), self.harness_files());
+        let accounts = self.accounts.clone();
         std::thread::spawn(move || {
             let here = |h: &&Harness| out.on_path(&h.program);
-            let apps = harnesses.iter().filter(here).cloned().collect();
+            let each = |h: &Harness| {
+                let name = h.name.clone();
+                let all = accounts.each(h).into_iter();
+                all.map(move |(a, run)| App { key: key(&name, &a.id), run })
+            };
+            let apps = harnesses.iter().filter(here).flat_map(each).collect();
             let _ = tx.send(Wake::Models(Did::Here { apps, changed }));
         });
     }
 
     /// Each on its own: a slow one holds up no other.
-    fn ask_app(&mut self, app: Harness) {
-        self.models.asking.insert(app.name.clone());
+    fn ask_app(&mut self, app: App) {
+        self.models.asking.insert(app.key.clone());
         let (tx, out) = (self.tx.clone(), self.outside.clone());
         // Of Weft's own and empty: nothing of the person's is opened.
         let folder = self.socket.with_file_name("models");
         let kept = Self::agents_kept(&self.config);
         std::thread::spawn(move || {
             let _ = std::fs::create_dir_all(&folder);
-            let offers = out.offers(&app, &folder, &kept);
-            let version = offers.as_ref().and_then(|_| crate::onboarding::version(&*out, &app));
+            let offers = out.offers(&app.run, &folder, &kept);
+            let version = offers.as_ref().and_then(|_| crate::onboarding::version(&*out, &app.run));
             let _ = tx.send(Wake::Models(Did::Said(Box::new(app), offers, version)));
         });
     }
@@ -87,46 +112,46 @@ impl Session {
             Did::Looked { changed } => self.ask_models(changed),
             Did::Here { apps, changed } => {
                 let mut said = self.models.said.clone();
-                said.retain(|name, _| apps.iter().any(|h| h.name == *name));
+                said.retain(|name, _| apps.iter().any(|a| a.key == *name));
                 self.keep_models(said);
                 for app in apps {
-                    if !self.models.asking.contains(&app.name) {
+                    if !self.models.asking.contains(&app.key) {
                         self.ask_app(app);
                     } else if changed {
-                        self.models.again.insert(app.name);
+                        self.models.again.insert(app.key);
                     }
                 }
             }
             Did::Said(app, offers, version) => {
-                self.models.asking.remove(&app.name);
+                self.models.asking.remove(&app.key);
                 // What it said before stands where it cannot tell.
                 if let Some(mut offers) = offers {
                     let mut said = self.models.said.clone();
-                    if let Some(before) = said.get(&app.name).filter(|_| offers.model.is_empty()) {
+                    if let Some(before) = said.get(&app.key).filter(|_| offers.model.is_empty()) {
                         offers.model.clone_from(&before.offers.model);
                         offers.effort.clone_from(&before.offers.effort);
                     }
-                    said.insert(app.name.clone(), Said { version, at: now_millis(), offers });
+                    said.insert(app.key.clone(), Said { version, at: now_millis(), offers });
                     self.keep_models(said);
                 }
-                if self.models.again.remove(&app.name) {
+                if self.models.again.remove(&app.key) {
                     self.ask_app(*app);
                 }
             }
         }
     }
 
-    /// A session of `harness` that starts lists its models too: `listed`,
+    /// A session of this account that starts lists its models too: `listed`,
     /// each with its efforts, where its protocol does so. `on` is what a new
     /// one began on, for an app that does not say it when asked.
     pub(super) fn models_heard(
         &mut self,
-        harness: &str,
+        (harness, account): (&str, &str),
         listed: Option<Vec<Model>>,
         on: Option<&agent::Models>,
     ) {
         let mut said = self.models.said.clone();
-        let Some(s) = said.get_mut(harness) else { return };
+        let Some(s) = said.get_mut(&key(harness, account)) else { return };
         if let Some(models) = listed {
             (s.offers.models, s.at) = (models, now_millis());
         }
@@ -144,9 +169,9 @@ impl Session {
         if let Err(e) = crate::state::write_atomic(&file(&self.config), &text) {
             eprintln!("weft: the apps' models are not kept: {e}");
         }
-        let before = self.models.all();
+        let before = self.models.all(&self.accounts.all);
         self.models.said = said;
-        if self.models.all() != before {
+        if self.models.all(&self.accounts.all) != before {
             self.clients.broadcast_all(&Out::Config { config: self.config_json() });
         }
     }
@@ -200,7 +225,13 @@ mod tests {
 
         fn look(&mut self) {
             let (harness, path) = Default::default();
-            self.call(Call::Setup { act: "look".into(), harness, path, light: false });
+            self.call(Call::Setup {
+                act: "look".into(),
+                harness,
+                path,
+                account: String::new(),
+                light: false,
+            });
         }
     }
 
@@ -240,7 +271,7 @@ mod tests {
         let models = w.models(|m| m.get("gone").is_none() && m["codex"]["model"] == "gpt-1");
         assert_eq!(models, json!({"codex": on("gpt-1"), "grok": on("grok-1")}));
         let kept = Kept::read(&config);
-        assert_eq!(json!(kept.all()), models);
+        assert_eq!(json!(kept.all(&Accounts::default())), models);
         assert!(kept.said["codex"].at > 0 && kept.said["grok"].at == 0, "when each said it");
 
         offers.lock().unwrap().insert("codex".into(), on("gpt-2"));

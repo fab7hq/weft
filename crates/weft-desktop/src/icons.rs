@@ -25,6 +25,7 @@ pub enum Icon {
     Remote,
     Project,
     Update,
+    Mic,
 }
 
 impl Icon {
@@ -69,6 +70,9 @@ impl Icon {
                 r#"<path d="M2.5 6.5a8 8 0 0 1 11 0M4.7 9a4.8 4.8 0 0 1 6.6 0"/><circle cx="8" cy="11.8" r=".8" fill="INK"/>"#
             }
             Icon::Project => r#"<path d="M2 4h4.5l1.3 1.7H14v7H2z"/>"#,
+            Icon::Mic => {
+                r#"<rect x="6" y="1.5" width="4" height="8" rx="2"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5"/>"#
+            }
             Icon::Update => r#"<path d="M8 10.5V3M5 5.8l3-3 3 3M3 13h10"/>"#,
             Icon::Layout => {
                 r#"<rect x="1.5" y="1.5" width="13" height="13" rx="2"/><path d="M8 1.5v13M1.5 8h13"/>"#

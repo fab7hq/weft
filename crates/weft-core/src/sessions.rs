@@ -95,6 +95,9 @@ pub enum State {
 pub struct Row {
     pub id: String,
     pub harness: String,
+    /// Its account, when its app has more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<crate::accounts::Named>,
     pub state: State,
     /// Its latest turn event; none when it has no turn receipt, or ended.
     #[serde(default)]
@@ -121,6 +124,7 @@ impl Row {
         Row {
             id: id.into(),
             harness: harness.into(),
+            account: None,
             state,
             turn,
             started: at,
@@ -178,6 +182,7 @@ pub fn index(
         rows.push(Row {
             id: s.id.clone(),
             harness: s.harness.clone(),
+            account: None,
             state,
             turn: Some(s.latest).filter(|t| *t != Turn::Ended),
             started: s.first,
@@ -244,6 +249,11 @@ pub fn order(a: &Row, b: &Row) -> std::cmp::Ordering {
 }
 
 impl Row {
+    /// Its app, and its account when that has several.
+    pub fn called(&self) -> String {
+        crate::accounts::called(&self.harness, self.account.as_ref())
+    }
+
     /// What names this row from one list to the next: its harness and
     /// session, or, for a pane whose session is not named yet, its pane.
     pub fn key(&self) -> String {
@@ -531,6 +541,7 @@ mod tests {
             [Row {
                 id: "s1".into(),
                 harness: "claude-code".into(),
+                account: None,
                 state: State::Running,
                 turn: Some(Turn::Working),
                 started: NOON,
@@ -613,6 +624,7 @@ mod tests {
             [Row {
                 id: String::new(),
                 harness: "antigravity".into(),
+                account: None,
                 state: State::Running,
                 turn: None,
                 started: NOON - MIN,

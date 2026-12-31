@@ -442,7 +442,7 @@ fn agent_name(client: Option<&ProjectClient>, pane: u32, (project, app): (&str, 
 pub fn tab_name(clients: &[ProjectClient], tab: &SavedPaneTab) -> Option<String> {
     let i = resolve_tab_info(clients, tab)?;
     let client = clients.iter().find(|c| c.root == tab.project);
-    Some(agent_name(client, tab.pane, (&i.project, &i.harness)))
+    Some(agent_name(client, tab.pane, (&i.project, &i.called)))
 }
 
 fn tab_label(
@@ -454,7 +454,7 @@ fn tab_label(
         Some(i) => {
             let stands = client.and_then(|c| c.stands(tab.pane));
             let shape = crate::tree_view::shape(stands.map_or(Mark::Ended, |(mark, _)| mark));
-            let name = agent_name(client, tab.pane, (&i.project, &i.harness));
+            let name = agent_name(client, tab.pane, (&i.project, &i.called));
             (name, Some(shape), i.turbo && i.running)
         }
         // An agent no longer known here has ended, as far as Weft can tell.
@@ -825,7 +825,11 @@ pub fn render_tab_menu(m: &TabMenu, tabs: usize, client: &ProjectClient, pane: u
     let called = |key: &str, name: &str| words::fill(key, &[("harness", name)]);
     let project = || client.root.clone();
 
-    let new = crate::action::TreeAct::StartAgent { project: project(), harness: name.clone() };
+    let new = crate::action::TreeAct::StartAgent {
+        project: project(),
+        harness: name.clone(),
+        account: agent.and_then(|s| Some(s.account.as_ref()?.id.clone())),
+    };
     let runs = agent.filter(|s| s.here() && client.is_connected());
     let first =
         [item("tab menu New session", called("tab.new_session", &name), app.map(|_| new.into()))];
@@ -1718,6 +1722,8 @@ pub(crate) fn file_list(found: &[&str], chosen: usize) -> Element {
 struct TabInfo {
     project: String,
     harness: String,
+    /// Its app, and its account when that has several.
+    called: String,
     turbo: bool,
     running: bool,
 }
@@ -1725,9 +1731,11 @@ struct TabInfo {
 fn resolve_tab_info(clients: &[ProjectClient], tab: &SavedPaneTab) -> Option<TabInfo> {
     let client = clients.iter().find(|c| c.root == tab.project)?;
     if let Some(p) = client.view(tab.pane) {
+        let agent = client.agent(tab.pane);
         return Some(TabInfo {
             project: client.name.clone(),
             harness: p.harness.clone(),
+            called: agent.map_or_else(|| p.harness.clone(), |s| s.called()),
             turbo: false,
             running: p.running,
         });
@@ -1736,6 +1744,7 @@ fn resolve_tab_info(clients: &[ProjectClient], tab: &SavedPaneTab) -> Option<Tab
     Some(TabInfo {
         project: client.name.clone(),
         harness: s.harness.clone(),
+        called: s.called(),
         turbo: client.turbo,
         running: s.state == weft_core::sessions::State::Running,
     })

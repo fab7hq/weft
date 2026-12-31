@@ -34,7 +34,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-              libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libzstd-dev libvulkan1
+              libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libzstd-dev libvulkan1 libasound2-dev
       - name: Identify git
         # The fixtures make commits; a runner has no identity of its own.
         run: |

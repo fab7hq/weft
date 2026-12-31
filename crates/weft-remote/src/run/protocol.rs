@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 use weft_core::steps::Step;
-use weft_proto::{Call, Event, SessionVerb};
+use weft_proto::{Call, Event, SessionVerb, VoiceAct};
 
 use super::{Asked, Carries, Gather, Gathering, PANES, Part, Remote, Whose};
 use crate::agents;
@@ -37,6 +37,7 @@ impl Remote {
             Some("settings") => self.settings(conn, m, &req),
             Some("set") => self.set(conn, m, &req),
             Some("retire") => self.ask(CONTROL, Call::ConfigRetire, conn, &req, Carries::Settings),
+            Some("voice") => self.voice(conn, m, &req),
             Some("skip_add") => match (m["file"].as_str(), m["line"].as_str()) {
                 (Some(file), Some(line)) => {
                     let call = Call::SkipAdd { file: file.into(), line: line.into() };
@@ -152,6 +153,16 @@ impl Remote {
                     }
                     Carries::Settings => ok["settings"] = v,
                     Carries::Answer => ok["answer"] = v,
+                    Carries::Listening => {
+                        let listening = v["listening"].as_u64().unwrap_or_default();
+                        // It left before it was told.
+                        if !self.conns.contains_key(&asked.conn) {
+                            self.call(at, Call::Voice(VoiceAct::Drop { listening }));
+                            return;
+                        }
+                        self.listening.insert(listening, (asked.conn, at));
+                        ok["answer"] = v;
+                    }
                     Carries::Sessions => {
                         let Some(open) = self.projects.get_mut(at).and_then(Option::as_mut) else {
                             return;
@@ -212,11 +223,65 @@ impl Remote {
             }
             Some("act") if act_named.starts_with("weave.") => (CONTROL, Carries::Answer),
             Some("act") if !matches!(act_named, "dismiss" | "close") => (CONTROL, Carries::Acted),
-            Some("session" | "eval" | "skip_add" | "weave") => (CONTROL, Carries::Answer),
+            Some("session" | "eval" | "skip_add" | "weave" | "voice") => (CONTROL, Carries::Answer),
             Some("set" | "retire") => (CONTROL, Carries::Settings),
             _ => (CONTROL, Carries::Nothing),
         };
         self.ask(at, Call::Became { act }, conn, req, carries)
+    }
+
+    /// Voice: what reads speech, set as the desktop sets it, and what the
+    /// person says to the agent named, heard for this device alone.
+    fn voice(&mut self, conn: u64, m: &Value, req: &Value) -> Result<bool, Refusal> {
+        let act = VoiceAct::of(m);
+        let act = act.ok_or(("bad_request", "no such act, or not whole".to_string()))?;
+        match act {
+            VoiceAct::Listen => {
+                let (at, _) = self.agent(m)?;
+                self.unheard(conn);
+                self.ask(at, Call::Voice(act), conn, req, Carries::Listening)
+            }
+            VoiceAct::Sound { listening, .. }
+            | VoiceAct::Stop { listening }
+            | VoiceAct::Drop { listening } => {
+                // One that has ended, or another device's: nothing hears it.
+                let whose = self.listening.get(&listening).copied();
+                let Some((_, at)) = whose.filter(|(of, _)| *of == conn) else { return Ok(false) };
+                if matches!(act, VoiceAct::Drop { .. }) {
+                    self.listening.remove(&listening);
+                }
+                self.ask(at, Call::Voice(act), conn, req, Carries::Nothing)
+            }
+            _ => self.ask(CONTROL, Call::Voice(act), conn, req, Carries::Answer),
+        }
+    }
+
+    /// What was heard, to the device it was said to.
+    pub(super) fn heard(
+        &mut self,
+        listening: u64,
+        text: String,
+        open: String,
+        done: bool,
+        fault: Option<String>,
+    ) {
+        let Some((conn, _)) = self.listening.get(&listening).copied() else { return };
+        if done {
+            self.listening.remove(&listening);
+        }
+        self.send(
+            conn,
+            json!({"type": "heard", "listening": listening, "text": text, "open": open,
+                   "done": done, "fault": fault}),
+        );
+    }
+
+    /// Nobody hears what this device said any more.
+    pub(super) fn unheard(&mut self, conn: u64) {
+        let of: Vec<_> = self.listening.extract_if(|_, (of, _)| *of == conn).collect();
+        for (listening, (_, at)) in of {
+            self.call(at, Call::Voice(VoiceAct::Drop { listening }));
+        }
     }
 
     /// The agent a message names, as a project and a pane.
@@ -475,7 +540,8 @@ impl Remote {
             Some("harnesses") => {
                 let files = serde_json::from_value(self.control.opened["harnesses"].clone())
                     .unwrap_or_default();
-                let supported = agents::supported(&files, &self.control_standing);
+                let open: Vec<_> = self.projects.iter().flatten().map(|o| &o.agents).collect();
+                let supported = agents::supported(&files, &self.control_setup, &open);
                 self.send(conn, json!({"type": "ok", "req": req, "settings": supported}));
                 return Ok(true);
             }
@@ -544,7 +610,7 @@ impl Remote {
                     return Ok(true);
                 }
             },
-            None => agents.start(harness)?,
+            None => agents.start(harness, m["account"].as_str())?,
         };
         self.ask(at, call, conn, req, Carries::Agent)
     }

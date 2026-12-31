@@ -49,6 +49,7 @@ pub const ASKS_FIRST: &[AskFirst] = &[
     ask("end_agent", "desktop.end.title", "desktop.end.what", "desktop.end.yes", Cost::Warn),
     ask("close_project", "desktop.close.ask", "desktop.close.what", "desktop.close.yes", Cost::Go),
     ask("close_running_project", "desktop.close.ask", "desktop.close.stops", "desktop.close.stop_yes", Cost::Danger),
+    ask("remove_account", "accounts.remove_ask", "accounts.remove_what", "accounts.remove_act", Cost::Go),
     ask("remove_device", "desktop.remote.remove_sure", "desktop.remote.remove_what", "act.remove", Cost::Danger),
     ask("remove_machine", "web.machines.remove_sure", "web.machines.remove_what", "act.proceed", Cost::Warn),
     ask("sign_out", "web.settings.sign_out_ask", "web.settings.sign_out_what", "act.proceed", Cost::Go),

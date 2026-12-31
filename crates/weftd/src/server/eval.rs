@@ -78,11 +78,12 @@ impl Session {
         let stage = eval_stages::picked(stage, want.harness.as_deref());
         let stage = eval_stages::on(stage, want.model.as_deref(), want.effort.as_deref());
         let stage = eval_stages::balanced(stage, |harness, model| {
-            let Some(offers) = self.models.of(harness) else { return true };
+            let account = self.reads_as(at, harness, &want.unit);
+            let Some(offers) = self.models.of(harness, &account) else { return true };
             let efforts = offers.efforts(model.unwrap_or(&offers.model));
             efforts.is_none_or(|e| e.iter().any(|e| e.id == eval_stages::BALANCED))
         });
-        if let Some(why) = self.cannot_read(at, &stage) {
+        if let Some(why) = self.cannot_read(at, &want.unit, &stage) {
             return why;
         }
         if self.own.runs(&id) {
@@ -147,13 +148,18 @@ impl Session {
     }
 
     /// Why the harnesses of this stage cannot read here, if one cannot.
-    fn cannot_read(&self, at: usize, stage: &Stage) -> Option<Answer> {
+    fn cannot_read(&self, at: usize, unit: &str, stage: &Stage) -> Option<Answer> {
         let p = &self.projects[at];
         stage.harnesses().into_iter().find_map(|name| {
             let Some(h) = p.known.harnesses.find(name) else {
                 return Some(no("no_harness", format!("{name} is not set up here")));
             };
-            let asks = crate::trust::asks(h, &p.root);
+            let reads = self.account_of_unit(name, unit);
+            let account = match self.account_for(at, h, None, reads.as_deref()) {
+                Ok(account) => account,
+                Err(none) => return Some(none),
+            };
+            let asks = crate::trust::asks(&self.accounts.run(h, &account), &p.root);
             asks.then(|| no("untrusted", format!("this folder is not trusted in {} yet", h.title)))
         })
     }

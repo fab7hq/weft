@@ -126,7 +126,7 @@ fn every_yes_that_waits_says_what_it_does_until_answered() {
     pumped(&mut app, |a| a.working().is_none());
 
     // Start an agent, and resume one.
-    app.dispatch(TreeAct::StartAgent { project: weft(), harness: "codex".into() });
+    app.dispatch(TreeAct::StartAgent { project: weft(), harness: "codex".into(), account: None });
     let id = call_of(&mut wire, |c| matches!(c, Call::StartSession { .. })).0;
     let starting = words::fill("wait.starting", &[("harness", "codex")]);
     assert!(working_bar(&app).unwrap().contains(&starting));
@@ -308,6 +308,7 @@ fn updates_say_checking_and_updating_and_rest_the_others() {
         program: name.into(),
         state,
         version: None,
+        accounts: None,
     };
     let pending = SetupView {
         weft: "0.8.0".into(),
@@ -337,7 +338,7 @@ fn updates_say_checking_and_updating_and_rest_the_others() {
     };
     wire.event(Event::Setup { view: serde_json::to_value(&behind).unwrap() });
     pumped(&mut app, |a| a.setup_view().is_some_and(|v| v.configuration_behind));
-    app.dispatch(SheetAct::SetupRun("ringframe".into()));
+    app.dispatch(SheetAct::SetupRun { target: "ringframe".into(), account: String::new() });
     let (id, _) =
         call_of(&mut wire, |c| matches!(c, Call::Setup { harness, .. } if harness == "ringframe"));
     let sheet = app.render().find_layer("sheet Updates").unwrap().clone();
@@ -354,7 +355,7 @@ fn updates_say_checking_and_updating_and_rest_the_others() {
     assert!(claude.find_layer("working time").is_some(), "{}", claude.all_text());
     app.places.open(ActiveSheet::Updates);
     // Pressed again while it runs, nothing more is asked.
-    app.dispatch(SheetAct::SetupRun("claude".into()));
+    app.dispatch(SheetAct::SetupRun { target: "claude".into(), account: String::new() });
     assert!(wire.calls().iter().all(|(_, c)| !matches!(c, Call::Setup { .. })));
 
     // What is installed, said while it runs, does not end it: the answer does.
@@ -412,6 +413,7 @@ fn a_program_found_is_checked_on_its_row() {
         program: "codex".into(),
         state,
         version: None,
+        accounts: None,
     };
     let view = |state| SetupView { rows: vec![row(state)], ..Default::default() };
     app.store.clients[0].setup = Some(view(SetupState::NotFound));

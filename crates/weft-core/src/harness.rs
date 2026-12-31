@@ -77,6 +77,9 @@ pub struct Harness {
     pub config_env: Option<String>,
     /// Where it lives when that variable is unset, under the person's home.
     pub config_default: String,
+    /// The folder of the account it is run as, when that is not its own.
+    #[serde(skip)]
+    pub home: Option<PathBuf>,
     /// Asks the harness what plugins it has, as JSON.
     pub list: Vec<String>,
     /// Adds the marketplace the `rf` plugin is published in, when the
@@ -151,7 +154,7 @@ pub struct Harness {
 }
 
 /// A harness's own login. Weft never sees what is typed there.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignIn {
     /// The words after the program that open it.
     pub command: Vec<String>,
@@ -159,6 +162,35 @@ pub struct SignIn {
     /// does not say it in its protocol.
     #[serde(default)]
     pub check: Vec<String>,
+    /// How it says who that is.
+    #[serde(default)]
+    pub who: Option<WhoSays>,
+    /// The words that sign out.
+    #[serde(default)]
+    pub out: Vec<String>,
+}
+
+/// Who is signed in, in the JSON of a command of the harness's; without one,
+/// in its protocol's answer about the account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhoSays {
+    #[serde(default)]
+    pub command: Vec<String>,
+    /// Where the email is, as a JSON pointer.
+    pub email: String,
+    /// Where the organisation is, for a harness that has them.
+    #[serde(default)]
+    pub org: Option<String>,
+}
+
+impl WhoSays {
+    pub fn read(&self, said: &Value) -> crate::accounts::Who {
+        let text = |at: &str| {
+            let said = said.pointer(at)?.as_str().map(str::trim)?;
+            (!said.is_empty()).then(|| said.to_string())
+        };
+        crate::accounts::Who { email: text(&self.email), org: self.org.as_deref().and_then(text) }
+    }
 }
 
 /// What an Eval judge in a harness takes, for Settings to offer.
@@ -247,6 +279,7 @@ impl Harness {
             args: argv(&p["args"]).unwrap_or_default(),
             config_env: text(&p["config"]["env"]),
             config_default: text(&p["config"]["default"])?,
+            home: None,
             list: argv(&plugin["list"])?,
             add_marketplace: argv(&plugin["add_marketplace"]),
             install_plugin: argv(&plugin["install"]),
@@ -288,6 +321,23 @@ impl Harness {
             Some(set) if !set.is_empty() => PathBuf::from(set),
             _ => home.join(&self.config_default),
         }
+    }
+
+    /// Whether the person can have several accounts of it: it keeps each in a
+    /// folder it is pointed at, and has a login.
+    pub fn has_accounts(&self) -> bool {
+        self.config_env.is_some() && self.sign_in.is_some()
+    }
+
+    /// It, run as the account whose folder is `home`; none is its own.
+    pub fn at(&self, home: Option<PathBuf>) -> Self {
+        Harness { home: home.filter(|_| self.has_accounts()), ..self.clone() }
+    }
+
+    /// What its processes are given to run as its account.
+    pub fn env(&self) -> Option<(&str, String)> {
+        let home = self.home.as_ref()?.to_string_lossy().into_owned();
+        Some((self.config_env.as_deref()?, home))
     }
 
     /// The words after the program for one of its commands: its `args`, then

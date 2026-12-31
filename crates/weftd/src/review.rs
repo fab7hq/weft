@@ -18,6 +18,8 @@ use crate::units::{Units, prompt_digest};
 #[derive(Default)]
 pub struct Transcripts {
     pub kept: HashMap<String, (Conversation, PathBuf)>,
+    /// The folder of each session that is in another account's.
+    pub homes: HashMap<String, PathBuf>,
     pub told: HashMap<(String, String), Vec<Item>>,
 }
 
@@ -28,7 +30,8 @@ impl Transcripts {
             return Some(told.clone());
         }
         let (harness, session) = of;
-        let (map, home) = self.kept.get(harness)?;
+        let (map, own) = self.kept.get(harness)?;
+        let home = self.homes.get(session).unwrap_or(own);
         let file = crate::conversation::file(map, home, session)?;
         Some(map.read(&std::fs::read(file).ok()?, 0).ok()?.items)
     }

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use weft_core::accounts::OWN;
 use weft_core::headless::Headless;
 use weft_core::models::Offers;
 use weft_core::queue::{Kept, Message, Queue, Says, State, named, words_with};
@@ -25,9 +26,21 @@ use crate::harness::Harness;
 use crate::pane::Pane;
 use crate::turns::now_millis;
 
+/// What an agent starts on, and what for: `judge` is the Eval it reads.
+#[derive(Default)]
+pub(super) struct On {
+    pub picks: Vec<Pick>,
+    pub judge: Option<String>,
+    /// The account it runs as; none is the one used last in the project.
+    pub account: Option<String>,
+}
+
 pub(super) struct Agent {
     pub pane: u32,
     pub harness: String,
+    /// The account it runs as, by its id, and as clients show it.
+    pub account: String,
+    pub named: Option<weft_core::accounts::Named>,
     folder: PathBuf,
     /// When it was started here.
     since: i64,
@@ -195,6 +208,8 @@ impl Agent {
         Some(Agent {
             pane,
             harness: harness.name.clone(),
+            account: OWN.into(),
+            named: None,
             folder,
             since: now_millis(),
             token: new_token()?,
@@ -252,6 +267,7 @@ impl Agent {
         let kept = Kept {
             project: project.into(),
             harness: self.harness.clone(),
+            account: self.account.clone(),
             folder: self.folder.clone(),
             session: self.session.clone().filter(|_| self.begun),
             messages: self.queue.clone(),
@@ -299,6 +315,21 @@ impl Agent {
         Started {
             running: self.here(),
             ..Started::new(self.pane, &self.harness, self.since, session)
+        }
+    }
+
+    /// Whether it runs as this account of `app`.
+    pub(super) fn runs_as(&self, app: &str, account: &str) -> bool {
+        self.harness == app && self.account == account
+    }
+
+    /// Why it cannot be closed now, by its code, if it works.
+    pub(super) fn busy(&self) -> Option<&'static str> {
+        match () {
+            _ if !self.here() => None,
+            _ if self.turn == Some(true) || !self.asks.is_empty() => Some("turn_runs"),
+            _ if !self.running.is_empty() => Some("still_runs"),
+            _ => None,
         }
     }
 
@@ -380,6 +411,7 @@ impl Agent {
         session::Session {
             pane: self.pane,
             harness: self.harness.clone(),
+            account: self.named.clone(),
             folder: self.folder.clone(),
             session: self.session.clone(),
             runs,
@@ -847,6 +879,10 @@ impl Session {
                 .find(&kept.harness)
                 .filter(|_| kept.project == project.root);
             let Some(harness) = here else { continue };
+            // One of an account taken out of Weft waits until that is back.
+            if self.accounts.all.removed(&harness.name, &kept.account) {
+                continue;
+            }
             // A team's next lead is told its mail again: only steps wait here.
             kept.messages.0.retain(|m| !m.team || steps.contains(&m.id));
             if kept.messages.0.is_empty() {
@@ -857,6 +893,8 @@ impl Session {
             let agent = Agent::new(pane, harness, kept.folder, kept.session, &dir);
             let Some(mut agent) = agent else { continue };
             (agent.queue, agent.kept) = (kept.messages, file);
+            agent.named = self.accounts.all.shown(&agent.harness, &kept.account);
+            agent.account = kept.account;
             agent.stops_taking();
             agent.woken = self.own.woken(&agent.harness, agent.session.as_deref());
             project.roster.next_pane += 1;
@@ -962,6 +1000,7 @@ impl Session {
             self.clients.broadcast(at, &Out::Session { state });
         }
         self.record_agent(at, pane);
+        self.account_has(at, pane);
         // The list moves only with what it is made from.
         self.tell_agents(at);
     }
@@ -998,10 +1037,13 @@ impl Session {
         harness: &str,
         session: Option<String>,
         folder: Option<String>,
+        account: Option<String>,
     ) -> Answer {
         let folder = folder.map_or_else(|| self.projects[at].root.clone(), PathBuf::from);
-        match self.agent_start(at, harness, session.clone(), &folder, (Vec::new(), None)) {
+        let on = On { account, ..On::default() };
+        match self.agent_start(at, harness, session.clone(), &folder, on) {
             Ok(pane) => {
+                self.account_used(at, pane);
                 // The session that made a draft makes it again.
                 if let Some(id) = session {
                     self.remake(at, pane, harness, &id);
@@ -1018,12 +1060,13 @@ impl Session {
         at: usize,
         harness: &str,
         (model, effort): (Option<String>, Option<String>),
-        eval_id: String,
+        (eval_id, account): (String, Option<String>),
     ) -> Option<u32> {
         let picks = [model.map(Pick::Model), effort.map(Pick::Effort)];
         let picks = picks.into_iter().flatten().collect();
         let root = self.projects[at].root.clone();
-        let pane = self.agent_start(at, harness, None, &root, (picks, Some(eval_id))).ok()?;
+        let on = On { picks, judge: Some(eval_id), account };
+        let pane = self.agent_start(at, harness, None, &root, on).ok()?;
         if !self.projects[at].seat(pane)?.running {
             self.close_agent(at, pane);
             return None;
@@ -1039,14 +1082,14 @@ impl Session {
         harness: &str,
         session: Option<String>,
         folder: &Path,
-        (picks, judge): (Vec<Pick>, Option<String>),
+        On { picks, judge, account }: On,
     ) -> Result<u32, Answer> {
         let inboxes = Self::inboxes(&self.config);
-        let project = &mut self.projects[at];
-        let Some(h) = project.known.harnesses.find(harness) else {
+        let Some(h) = self.projects[at].known.harnesses.find(harness).cloned() else {
             return Err(Answer::No("unknown_harness", format!("no harness {harness} here")));
         };
-        let h = h.clone();
+        let account = self.account_for(at, &h, session.as_deref(), account.as_deref())?;
+        let project = &mut self.projects[at];
         if let Some(id) = &session {
             if !weft_core::sessions::is_id(id) {
                 return Err(no("no_session", "that is no session's id"));
@@ -1070,9 +1113,11 @@ impl Session {
             return Err(no("not_started", "the system gave no randomness for the agent's token"));
         };
         (agent.picks, agent.judge) = (picks, judge);
+        agent.named = self.accounts.all.shown(harness, &account);
+        agent.account = account;
         // One gone on with runs on what it ran on, which only it can say.
         let known = |o: &&Offers| !agent.begun && !o.model.is_empty();
-        if let Some(offers) = self.models.of(harness).filter(known) {
+        if let Some(offers) = self.models.of(harness, &agent.account).filter(known) {
             agent.starts_on(offers);
         }
         let pane = agent.pane;
@@ -1100,13 +1145,14 @@ impl Session {
         }
     }
 
-    /// The agents of `harness` that were signed out start again, to hear
+    /// The agents of this account that were signed out start again, to hear
     /// whether they still are.
-    pub(super) fn signed_in_again(&mut self, harness: &str) {
+    pub(super) fn signed_in_again(&mut self, harness: &str, account: &str) {
         let mut out = Vec::new();
         for (at, p) in self.projects.iter().enumerate() {
             let runs = |a: &&Agent| matches!(a.runs, Runs::Headless { .. });
-            let agents = p.roster.agents.iter().filter(|a| a.signed_out && a.harness == harness);
+            let theirs = |a: &&Agent| a.signed_out && a.runs_as(harness, account);
+            let agents = p.roster.agents.iter().filter(theirs);
             out.extend(agents.filter(runs).map(|a| (at, a.pane)));
         }
         for (at, pane) in out {
@@ -1181,8 +1227,8 @@ impl Session {
         let resume = a.session.clone().filter(|_| a.begun);
         let start =
             Start { folder: a.folder.clone(), resume, env, words: Vec::new(), only_lists: false };
-        let harness = a.harness.clone();
-        Some((self.projects[at].known.harnesses.find(&harness)?.clone(), start, kept))
+        let (harness, account) = (a.harness.clone(), a.account.clone());
+        Some((self.app_as(at, &harness, &account)?, start, kept))
     }
 
     /// End its process, then do what comes next: one process holds a session
@@ -1243,7 +1289,10 @@ impl Session {
     fn agent_closed(&mut self, at: usize, pane: u32) {
         let Some(a) = self.agent(at, pane) else { return };
         a.runs = Runs::Ended;
-        let empty = a.queue.0.is_empty();
+        let (harness, account) = (a.harness.clone(), a.account.clone());
+        // What an account removed from Weft was not given stays on disk, to be
+        // read again once the account is back.
+        let empty = a.queue.0.is_empty() || self.accounts.all.removed(&harness, &account);
         // A session making a team, closed: the team stays as written, though
         // a message it never took keeps the session listed.
         self.making_exited(at, pane);
@@ -1301,8 +1350,8 @@ impl Session {
             Runs::Headless { process, .. } => process.able(),
             _ => None,
         };
-        let harness = a.harness.clone();
-        self.models_heard(&harness, listed, new.then_some(on));
+        let (harness, account) = (a.harness.clone(), a.account.clone());
+        self.models_heard((&harness, &account), listed, new.then_some(on));
     }
 
     pub(super) fn agent_did(&mut self, at: usize, pane: u32, run: u64, did: Did) {
@@ -1460,7 +1509,8 @@ impl Session {
         }
         // It takes prompts: what it had to ask is answered, or it had nothing.
         if asked && a.turn == Some(false) {
-            if let Some(h) = self.projects[at].known.harnesses.find(&sent.harness).cloned()
+            let account = a.account.clone();
+            if let Some(h) = self.app_as(at, &sent.harness, &account)
                 && let Some(a) = self.agent(at, pane)
             {
                 a.settled.extend(a.unanswered(&h));
@@ -1477,11 +1527,11 @@ impl Session {
         for (at, p) in self.projects.iter().enumerate().filter(|(_, p)| !p.closed) {
             let asking = |a: &&Agent| a.asks_first() && matches!(a.runs, Runs::Terminal { .. });
             for a in p.roster.agents.iter().filter(asking) {
-                let h = p.known.harnesses.find(&a.harness);
+                let h = self.app_as(at, &a.harness, &a.account);
                 let done = |h: &Harness| {
                     (a.works || !crate::trust::asks(h, &a.folder)) && a.unanswered(h).is_empty()
                 };
-                if h.is_some_and(done) {
+                if h.as_ref().is_some_and(done) {
                     answered.push((at, a.pane));
                 }
             }
@@ -1636,8 +1686,8 @@ impl Session {
                     a.picks.retain(|p| effort && matches!(p, Pick::Model(_)));
                     a.picks.push(pick);
                 }
-                let harness = a.harness.clone();
-                if let Some(offers) = self.models.of(&harness).cloned()
+                let (harness, account) = (a.harness.clone(), a.account.clone());
+                if let Some(offers) = self.models.of(&harness, &account).cloned()
                     && let Some(a) = self.agent(at, pane)
                 {
                     a.starts_on(&offers);
@@ -2062,7 +2112,8 @@ echo "headless ends" >> log
 
         fn start(&mut self, session: Option<&str>) -> u32 {
             let session = session.map(str::to_string);
-            let call = Call::StartSession { harness: "app".into(), session, folder: None };
+            let call =
+                Call::StartSession { harness: "app".into(), session, folder: None, account: None };
             self.call(call).unwrap()["pane"].as_u64().unwrap() as u32
         }
 
@@ -3927,7 +3978,7 @@ done
         let login = "echo go to https://x; read code; echo took $code > code; exit 0";
         let mut b = Bench::made(true, |h| {
             let words = ["-c", login].map(String::from).to_vec();
-            h.sign_in = Some(weft_core::harness::SignIn { command: words, check: Vec::new() });
+            h.sign_in = Some(weft_core::harness::SignIn { command: words, ..Default::default() });
         });
         // SAFETY: nextest runs each test in a process of its own.
         unsafe { std::env::set_var("HOME", b.dir.path()) };
@@ -3935,6 +3986,7 @@ done
             act: act.into(),
             harness: harness.into(),
             path: String::new(),
+            account: String::new(),
             light: false,
         };
         assert_eq!(b.call(setup("sign_in", "nobody")), Err("unknown_harness".into()));
@@ -3966,7 +4018,7 @@ done
     fn closing_a_login_ends_it_and_a_phone_opens_none() {
         let mut b = Bench::made(true, |h| {
             let words = ["-c", "echo $$ > login; exec sleep 600"].map(String::from).to_vec();
-            h.sign_in = Some(weft_core::harness::SignIn { command: words, check: Vec::new() });
+            h.sign_in = Some(weft_core::harness::SignIn { command: words, ..Default::default() });
         });
         // SAFETY: nextest runs each test in a process of its own.
         unsafe { std::env::set_var("HOME", b.dir.path()) };
@@ -3974,6 +4026,7 @@ done
             act: act.into(),
             harness: "app".into(),
             path: String::new(),
+            account: String::new(),
             light: false,
         };
         b.calls += 1;

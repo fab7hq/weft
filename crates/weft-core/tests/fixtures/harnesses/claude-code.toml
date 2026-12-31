@@ -26,6 +26,8 @@ default = ".claude"
 [sign_in]   # its own login, which the person goes through in a terminal
 command = ["auth", "login"]
 check = ["auth", "status"]   # exits 0 when someone is signed in
+out = ["auth", "logout"]
+who = { command = ["auth", "status", "--json"], email = "/email", org = "/orgId" }   # who is signed in, in the JSON it prints
 
 [headless]   # how it runs a session with no terminal, and what it speaks there
 speaks = "stream-json"

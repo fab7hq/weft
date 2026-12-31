@@ -19,6 +19,7 @@ use anyhow::Result;
 
 use crate::turns::Turn;
 
+mod accounts;
 mod acts;
 mod agents;
 mod config;
@@ -38,6 +39,7 @@ mod sends;
 mod sign_in;
 mod signals;
 mod sub_agents;
+mod voice;
 mod weave;
 mod weave_make;
 mod weave_setup;
@@ -49,6 +51,7 @@ struct On<'a> {
     /// What the person chose in a Seal's dialog.
     draft: Option<&'a weft_core::ask::Draft>,
 }
+use weft_core::accounts::OWN;
 use weft_proto::{self, Call, Event as Out, Line, Lines, PROTOCOL};
 
 /// The pane a dialog that types nothing names: no pane.
@@ -318,6 +321,7 @@ enum Wake {
     },
     /// About what each agent app offers to run on.
     Models(models::Did),
+    Voice(voice::Did),
     /// Time to look at the ledgers again.
     Tick,
     /// Ten times a second: time to send the jobs that fell due.
@@ -344,6 +348,10 @@ enum Wake {
         run: u64,
         did: sign_in::Did,
     },
+    /// The login of a new account is over.
+    Account(Box<accounts::Added>),
+    /// Who the apps say is signed in.
+    Says(Vec<crate::onboarding::Says>),
     /// A fab7 release was installed: every project reads its harness files again.
     HarnessFiles,
     /// The person said where a harness's program is: every project runs it
@@ -463,6 +471,9 @@ pub struct Session {
     update: Option<Newer>,
     /// What each agent app last said it offers to run on.
     models: models::Kept,
+    accounts: crate::accounts::Kept,
+    voice: voice::Voice,
+    looks: accounts::Looks,
     /// Which notifications were put away.
     notices: notices::Notices,
     sign_ins: sign_in::SignIns,
@@ -576,10 +587,11 @@ fn seal_told(job: &jobs::Handle, p: ringframe::api::SealProgress) {
 fn update_job(
     jobs: &jobs::Jobs,
     asked: Option<(u64, u64)>,
-    row: &str,
+    (row, account): (&str, Option<&str>),
     steps: &[weft_proto::JobStep],
 ) -> jobs::Handle {
-    let on = weft_proto::JobOn { harness: Some(row.to_string()), ..Default::default() };
+    let account = account.map(str::to_string);
+    let on = weft_proto::JobOn { harness: Some(row.into()), account, ..Default::default() };
     let job = jobs.begin("update", on, None, asked, steps.to_vec());
     job.now(0);
     job
@@ -779,6 +791,7 @@ impl Session {
         });
 
         let jobs = jobs::Jobs::new(tx.clone());
+        let voice = voice::Voice::new(config, outside.voices());
         let mut session = Session {
             projects: Vec::new(),
             socket: socket.to_path_buf(),
@@ -797,6 +810,9 @@ impl Session {
             dismissed: None,
             update: None,
             models: models::Kept::read(config),
+            accounts: crate::accounts::Kept::read(config),
+            voice,
+            looks: Default::default(),
             notices: notices::Notices::read(config),
             sign_ins: Default::default(),
             _held: crate::versions::hold_own(),
@@ -905,6 +921,7 @@ impl Session {
                     self.answer(call, answer);
                 }
                 Wake::Tick => {
+                    self.voice.rest();
                     self.follow_the_record();
                     self.answered_now();
                     self.overdue();
@@ -914,7 +931,7 @@ impl Session {
                     let open: Vec<usize> =
                         (0..self.projects.len()).filter(|&at| !self.projects[at].closed).collect();
                     for at in open {
-                        self.setup(Viewer::Project(at), ("look", "", ""), None);
+                        self.setup(Viewer::Project(at), ("look", "", "", ""), None);
                     }
                 }
                 Wake::Readiness { project, harness, state } => {
@@ -934,16 +951,21 @@ impl Session {
                         self.tell_readiness(at);
                     }
                 }
+                Wake::Account(did) => self.account_added(*did),
+                Wake::Says(says) => self.accounts_said(says),
                 // What the machine's apps have is told to every client.
                 Wake::Setup { to: Viewer::Project(_), view } => {
+                    let view = self.setup_told(view);
                     self.behind_noticed(&view);
                     self.clients.broadcast_all(&Out::Setup { view })
                 }
                 Wake::Setup { to: Viewer::Client(id), view } => {
+                    let view = self.setup_told(view);
                     self.behind_noticed(&view);
                     self.clients.send_to(id, &Line::Event(Out::Setup { view }))
                 }
                 Wake::Models(did) => self.models_did(did),
+                Wake::Voice(did) => self.voice_did(did),
                 Wake::SignIn { run, did } => self.sign_in_did(run, did),
                 Wake::HarnessFiles => {
                     let (harnesses, unread) = self.harness_files_read();
@@ -1176,7 +1198,7 @@ impl Session {
     fn setup(
         &mut self,
         to: Viewer,
-        (act, harness, path): (&str, &str, &str),
+        (act, harness, account, path): (&str, &str, &str, &str),
         asked: Option<(u64, u64)>,
     ) -> Answer {
         let tx = self.tx.clone();
@@ -1187,6 +1209,11 @@ impl Session {
         };
         let given = self.harnesses.clone();
         let (act, harness, path) = (act.to_string(), harness.to_string(), path.to_string());
+        let accounts = self.accounts.clone();
+        let account = match account {
+            "" => accounts.all.meant(&harness).unwrap_or_else(|| OWN.into()),
+            id => id.to_string(),
+        };
         let out = self.outside.clone();
         let waits = self.update.as_ref().map(|u| u.version.clone());
         let jobs = self.jobs.clone();
@@ -1214,7 +1241,7 @@ impl Session {
             // Opening the view draws it at once: each harness found reads as
             // being asked, and the release as pending, until they answer.
             if act == "look" {
-                show(&pending(out, &harnesses));
+                show(&pending(out, (&harnesses, &accounts)));
             }
             // Opening the view asks both releases again, at once: Weft's and
             // RingFrame's; the other acts read the kept answers.
@@ -1250,14 +1277,14 @@ impl Session {
                 },
                 "run" | "all" => {
                     // Weft is the person's to update, as they installed it.
-                    let (base, _) = look(out, &harnesses, &check, &weft);
+                    let base = look(out, (&harnesses, &accounts), &check, &weft).view;
                     let sync_it = (act == "all" && base.configuration_behind)
                         || (act == "run" && harness == "ringframe");
                     if sync_it {
                         let job = update_job(
                             &jobs,
                             asked,
-                            "ringframe",
+                            ("ringframe", None),
                             &[
                                 jobs::step("step.finding_release", &[], None),
                                 jobs::step("step.downloading", &[], None),
@@ -1283,7 +1310,7 @@ impl Session {
                         job.end(synced);
                         check = out.release(true);
                     }
-                    let (base, _) = look(out, &harnesses, &check, &weft);
+                    let base = look(out, (&harnesses, &accounts), &check, &weft).view;
                     // A harness is set up, or its plugin updated, from its
                     // own row in Agent apps: Update all is Weft's versions.
                     let todo: Vec<String> = base
@@ -1293,10 +1320,12 @@ impl Session {
                         .map(|r| r.name.clone())
                         .collect();
                     for name in todo {
-                        let h = harnesses.find(&name).cloned().expect("a row is a harness");
+                        let h = harnesses.find(&name).expect("a row is a harness");
+                        let h = accounts.run(h, &account);
                         let (latest, release) = (base.plugin.clone(), base.latest.clone());
                         let step = jobs::step("step.running", &[("command", "")], Some("steps"));
-                        let job = update_job(&jobs, asked, &name, &[step]);
+                        let of = h.has_accounts().then_some(account.as_str());
+                        let job = update_job(&jobs, asked, (&name, of), &[step]);
                         let ran =
                             run(out, &h, latest.as_deref(), release.as_deref(), |state, (i, n)| {
                                 if let weft_core::onboarding::State::Running(line) = &state {
@@ -1304,7 +1333,7 @@ impl Session {
                                     job.arg("command", line.clone());
                                     job.count(i as u64, Some(n as u64));
                                 }
-                                show(&with(base.clone(), &name, state));
+                                show(&with(base.clone(), (&name, &account), state));
                             });
                         if let Some(state) = ran {
                             let why = match &state {
@@ -1322,26 +1351,32 @@ impl Session {
             }
             // Looked at again, whatever was done: the tick is the harness's
             // answer now, never a command's exit code.
-            let (mut v, states) = look_as_they_answer(out, &harnesses, &check, &weft, |v| {
+            let apps = (&harnesses, &accounts);
+            let looked = look_as_they_answer(out, apps, &check, &weft, |v| {
                 let mut v = v.clone();
                 v.note = note.clone();
                 show(&v);
             });
+            let mut v = looked.view;
             v.note = note;
             // A failed step stays on its row until the next look, unless the
             // app says it is ready now: its answer, not a command's, is the tick.
+            let stands = |v: &weft_core::onboarding::View, name: &str| {
+                let r = v.row(name)?;
+                let of = r.accounts.iter().flatten().find(|a| a.id == account);
+                Some(of.map_or(&r.state, |a| &a.state).clone())
+            };
             if let Some((name, state)) = failed
-                && !matches!(
-                    v.row(&name).map(|r| &r.state),
-                    Some(weft_core::onboarding::State::Ready { .. })
-                )
+                && !matches!(stands(&v, &name), Some(weft_core::onboarding::State::Ready { .. }))
             {
-                v = with(v, &name, state);
+                v = with(v, (&name, &account), state);
             }
-            for (harness, state) in states {
+            for (harness, state) in looked.states {
                 let _ = tx.send(Wake::Readiness { project: None, harness, state });
             }
             show(&v);
+            // After the view: an account it finds is told with it.
+            let _ = tx.send(Wake::Says(looked.says));
             if let Some((client, call_id)) = asked {
                 let _ = tx.send(Wake::Answer { client, call_id, answer: Answer::nothing() });
                 let changed = act != "look";
@@ -1360,7 +1395,7 @@ impl Session {
         use weft_core::readiness::Readiness;
         let (tx, name) = (self.tx.clone(), name.to_string());
         let found = self.projects[at].known.harnesses.find(&name).cloned();
-        let out = self.outside.clone();
+        let (out, accounts) = (self.outside.clone(), self.accounts.clone());
         std::thread::spawn(move || {
             let out = out.as_ref();
             let Some(h) = found.as_ref() else {
@@ -1373,13 +1408,20 @@ impl Session {
             };
             // A harness that is starting up can fail to answer once; ask again
             // before settling on "could not tell".
-            let mut state = crate::readiness::check(out, h);
+            // It is ready as soon as one of its accounts is.
+            let check = || {
+                let all = accounts.each(h).into_iter();
+                let mut said = all.map(|(_, h)| crate::readiness::check(out, &h));
+                let first = said.next().unwrap_or(Readiness::Unknown);
+                if first.is_ready() { first } else { said.find(|r| r.is_ready()).unwrap_or(first) }
+            };
+            let mut state = check();
             for _ in 0..2 {
                 if state != Readiness::Unknown {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_secs(2));
-                state = crate::readiness::check(out, h);
+                state = check();
             }
             let _ = tx.send(Wake::Readiness { project: Some(at), harness: name, state });
         });
@@ -1623,6 +1665,7 @@ impl Session {
     /// and a project it leaves with no window and no agent running closes.
     fn left(&mut self, client: u64) {
         self.sign_in_left(client);
+        self.voice_left(client);
         let had = self.clients.watching.remove(&client);
         self.clients.opening.remove(&client);
         self.clients.sinks.remove(&client);
@@ -1799,6 +1842,7 @@ impl Session {
             "notify": self.projects[at].known.notify,
             "turbo": self.projects[at].known.turbo,
             "start_at_login": self.start_at_login(),
+            "voice": self.voice_view(),
             "reopened": self.projects[at].reopened,
             "update": self.update.as_ref().map(|u| &u.version),
             "harnesses": &self.projects[at].known.harnesses,
@@ -1843,6 +1887,7 @@ impl Session {
                                 // shows it before any project is open.
                                 "harnesses": self.harness_files(),
                                 "start_at_login": self.start_at_login(),
+                                "voice": self.voice_view(),
                                 "remote": self.clients.remote.as_ref().map(|(_, v)| v),
                     "notices": self.notices.away,
                                 "update": self.update.as_ref().map(|u| &u.version),
@@ -1916,9 +1961,9 @@ impl Session {
                     self.weave_typed_in(at, pane);
                 }
             }
-            Call::StartSession { harness, session, folder } => {
+            Call::StartSession { harness, session, folder, account } => {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
-                return Ok(self.session_start(at, &harness, session, folder));
+                return Ok(self.session_start(at, &harness, session, folder, account));
             }
             Call::Session { pane, verb } => {
                 self.clients.typed(client);
@@ -2014,14 +2059,29 @@ impl Session {
                 }
                 return Ok(self.read(client, call_id, at, &what, &unit));
             }
-            Call::Setup { act, harness, light, .. } if act == "sign_in" => {
-                return Ok(self.sign_in(client, call_id, &harness, light));
+            Call::Setup { act, harness, account, light, .. } if act == "sign_in" => {
+                let whose = sign_in::Whose::Account(&account);
+                return Ok(self.sign_in((client, call_id), &harness, whose, light));
+            }
+            Call::Setup { act, harness, path, light, .. } if act == "account_add" => {
+                let whose = sign_in::Whose::New(&path);
+                return Ok(self.sign_in((client, call_id), &harness, whose, light));
+            }
+            Call::Setup { act, harness, path, account, .. } if act == "account_rename" => {
+                return Ok(self.rename_account(&harness, &account, &path));
+            }
+            Call::Setup { act, harness, account, .. } if act == "account_remove" => {
+                return Ok(self.remove_account(&harness, &account));
             }
             Call::Setup { act, .. } if act == "sign_in_close" => self.sign_in_left(client),
-            Call::Setup { act, harness, path, .. } => {
+            Call::Setup { act, harness, path, account, .. } => {
                 // What is installed is the machine's: no project is needed.
                 let to = self.project_of(client).map_or(Viewer::Client(client), Viewer::Project);
-                return Ok(self.setup(to, (&act, &harness, &path), Some((client, call_id))));
+                return Ok(self.setup(
+                    to,
+                    (&act, &harness, &account, &path),
+                    Some((client, call_id)),
+                ));
             }
             Call::Available => {
                 let Some(at) = self.project_of(client) else { return Ok(Answer::no_project()) };
@@ -2066,6 +2126,7 @@ impl Session {
             }
             Call::ConfigRetire => return Ok(self.retire_projects()),
             Call::PutAway { notices } => self.put_away(notices),
+            Call::Voice(act) => return Ok(self.voice(client, act)),
             Call::RemoteView { view } => {
                 if !self.clients.named(client, "weft-remote") {
                     return Ok(Answer::No("not_remote", "only weft remote has a view".into()));
@@ -2217,6 +2278,7 @@ mod tests {
             act: "run".into(),
             harness: harness.into(),
             path: String::new(),
+            account: String::new(),
             light: false,
         };
         call(3, run("ringframe"));
@@ -2297,6 +2359,7 @@ mod tests {
                 act: "run".into(),
                 harness: "antigravity".into(),
                 path: String::new(),
+                account: String::new(),
                 light: false,
             };
             weft_proto::send(&mut writer, &Line::Call { id, call }.encode()).unwrap();
@@ -2362,6 +2425,7 @@ mod tests {
             act: "run".into(),
             harness: harness.into(),
             path: String::new(),
+            account: String::new(),
             light: false,
         };
         call(3, run("weft"));
@@ -2501,6 +2565,7 @@ mod tests {
                 act: "look".into(),
                 harness: String::new(),
                 path: String::new(),
+                account: String::new(),
                 light: false,
             },
         );

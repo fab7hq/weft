@@ -40,7 +40,9 @@ impl Terminal {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let unset = h.unset_env.iter().map(|name| (name.as_str(), None));
         let set = start.env.iter().map(|(name, value)| (name.as_str(), Some(value.clone())));
-        let env: Vec<_> = unset.chain(set).chain([(MARK, Some(mark.to_string()))]).collect();
+        let account = h.env().map(|(name, value)| (name, Some(value)));
+        let marked = [(MARK, Some(mark.to_string()))];
+        let env: Vec<_> = unset.chain(set).chain(account).chain(marked).collect();
         let folder = start.folder.to_string_lossy();
         let mut pane = Pane::spawn_args(&h.title, &h.program, &args, &folder, &env, size, light)?;
         let seen = Arc::new(Mutex::new(Seen::new(pane.id().unwrap_or(0), mark, kept)));

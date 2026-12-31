@@ -85,6 +85,7 @@ pub(super) fn render(props: &SheetProps, tab: SettingsTab) -> Element {
     let body = match tab {
         SettingsTab::General => general(props),
         SettingsTab::Steps => super::steps::render(props),
+        SettingsTab::Voice => super::voice::render(props),
         SettingsTab::Eval => eval(props),
         SettingsTab::Apps => super::harnesses::render(props),
     };
@@ -186,9 +187,10 @@ fn what_stops(props: &SheetProps) -> Option<Element> {
 }
 
 /// The sections, in their order: each by its name in a layer, and its word.
-const SECTIONS: [(SettingsTab, &str, &str); 4] = [
+const SECTIONS: [(SettingsTab, &str, &str); 5] = [
     (SettingsTab::General, "General", "settings.general"),
     (SettingsTab::Steps, "Steps", "settings.steps"),
+    (SettingsTab::Voice, "Voice", "settings.voice"),
     (SettingsTab::Eval, "Eval", "settings.eval"),
     (SettingsTab::Apps, "Agent apps", "settings.apps"),
 ];
@@ -331,6 +333,46 @@ fn general(props: &SheetProps) -> Element {
         .child(keep_row(props, "files", "settings.keep_files"))
 }
 
+/// One of a few choices that stand side by side.
+pub(super) struct Segment {
+    pub layer: String,
+    pub name: &'static str,
+    pub on: bool,
+    pub act: Action,
+}
+
+pub(super) fn segments(name: &str, options: impl IntoIterator<Item = Segment>) -> Element {
+    let options = options.into_iter().enumerate().map(|(i, o)| {
+        let opt = div()
+            .layer(o.layer)
+            .role("radio")
+            .aria_selected(o.on)
+            .on_click(o.act)
+            .h(34)
+            .pad(0, 13)
+            .flex_row()
+            .items_center()
+            .font_size(13)
+            .font_weight(if o.on { 600 } else { 400 })
+            .bg(if o.on { palette::SELECTED_BG } else { "transparent" })
+            .color(if o.on { palette::BLUE_BORDER } else { palette::MUTED })
+            .text(o.name);
+        match i {
+            0 => opt,
+            _ => opt.style("border-left", format!("1px solid {}", palette::LINE)),
+        }
+    });
+    div()
+        .role("radiogroup")
+        .aria_label(name)
+        .shrink_0()
+        .flex_row()
+        .style("overflow", "hidden")
+        .bg(palette::SURFACE)
+        .border(palette::LINE)
+        .children(options)
+}
+
 /// Appearance: System, Light or Dark, stored on this device only.
 fn appearance_row(props: &SheetProps) -> Element {
     use weft_core::state::Appearance;
@@ -339,36 +381,13 @@ fn appearance_row(props: &SheetProps) -> Element {
         (Appearance::Light, "settings.appearance.light"),
         (Appearance::Dark, "settings.appearance.dark"),
     ];
-    let mut seg = div()
-        .layer("setting appearance options")
-        .role("radiogroup")
-        .aria_label(word("settings.appearance"))
-        .shrink_0()
-        .flex_row()
-        .style("overflow", "hidden")
-        .bg(palette::SURFACE)
-        .border(palette::LINE);
-    for (i, (choice, key)) in choices.into_iter().enumerate() {
-        let on = props.appearance == choice;
-        let mut opt = div()
-            .layer(format!("appearance {}", word(key)))
-            .role("radio")
-            .aria_selected(on)
-            .on_click(WindowAct::SetAppearance(choice))
-            .h(34)
-            .pad(0, 13)
-            .flex_row()
-            .items_center()
-            .font_size(13)
-            .font_weight(if on { 600 } else { 400 })
-            .bg(if on { palette::SELECTED_BG } else { "transparent" })
-            .color(if on { palette::BLUE_BORDER } else { palette::MUTED })
-            .text(word(key));
-        if i > 0 {
-            opt = opt.style("border-left", format!("1px solid {}", palette::LINE));
-        }
-        seg = seg.child(opt);
-    }
+    let options = choices.map(|(choice, key)| Segment {
+        layer: format!("appearance {}", word(key)),
+        name: word(key),
+        on: props.appearance == choice,
+        act: WindowAct::SetAppearance(choice).into(),
+    });
+    let seg = segments(word("settings.appearance"), options).layer("setting appearance options");
     line_row(
         "setting Appearance",
         word("settings.appearance"),

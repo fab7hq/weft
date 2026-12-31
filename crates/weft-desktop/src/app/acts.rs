@@ -3,19 +3,22 @@
 
 use std::path::{Path, PathBuf};
 
+use weft_core::accounts::OWN;
 use weft_core::state::SavedPaneTab;
 use weft_core::words;
+use weft_proto::VoiceAct;
 
 use super::{ActiveSheet, BottomBarState, SealQuestions, WeftDesktopApp};
 use crate::action::{
     Action, Answer, BarAct, Focus, Menu, PaneAct, SessionAct, SheetAct, TreeAct, WindowAct,
 };
 use crate::acts::Stands;
-use crate::daemon::{Doing, ProjectClient, Then, Working};
+use crate::daemon::{Doing, ProjectClient, Then, Whose, Working};
 use crate::eval_dialog::EvalMenu;
 use crate::gpui::Element;
 use crate::panes_view::{join_all_panes, move_tab_to_next_pane, split_pane_down, split_pane_right};
 use crate::places::{Here, Place};
+use crate::sheets::NEW_ACCOUNT;
 use crate::text_field::TextField;
 use crate::tree_view::TreeSelection;
 
@@ -223,10 +226,10 @@ impl WeftDesktopApp {
             // The window asks the system for the folder, then calls `open_project_path`.
             WindowAct::OpenProject => {}
             // The clipboard is the window's.
-            WindowAct::Copy(_) => {}
+            WindowAct::Copy(_) | WindowAct::MicSettings => {}
             WindowAct::OpenUpdates => {
                 if let Some(c) = self.setup_link_mut() {
-                    let _ = c.setup("look", "", "");
+                    let _ = c.setup("look", "", "", "");
                 }
                 self.open_over(ActiveSheet::Updates);
                 self.page_seen();
@@ -274,9 +277,9 @@ impl WeftDesktopApp {
                 let harnesses = self.harnesses();
                 let mut names = harnesses.iter().map(|h| h.name.as_str());
                 let harness = names.find(|h| self.not_ready(h).is_none()).map(String::from);
-                self.places.open(ActiveSheet::Start { project, harness });
+                self.places.open(ActiveSheet::Start { project, harness, account: None });
             }
-            TreeAct::StartAgent { project, harness } => {
+            TreeAct::StartAgent { project, harness, account } => {
                 // One not ready is offered greyed; were it asked for anyway, it says why.
                 if let Some(why) = self.not_ready(&harness) {
                     let harnesses = self.harnesses();
@@ -288,7 +291,7 @@ impl WeftDesktopApp {
                     ));
                 } else {
                     self.places.close();
-                    self.start_agent_in_project(&project, &harness, None);
+                    self.start_agent_in_project(&project, &harness, account.as_deref(), None);
                 }
             }
             TreeAct::SelectAgent { project, session, pane } => {
@@ -744,7 +747,7 @@ impl WeftDesktopApp {
                 if tab == crate::action::SettingsTab::Apps
                     && let Some(c) = self.setup_link_mut()
                 {
-                    let _ = c.setup("look", "", "");
+                    let _ = c.setup("look", "", "", "");
                 }
                 self.want_settings();
             }
@@ -785,6 +788,19 @@ impl WeftDesktopApp {
                 self.settings.keep_custom.take_if(|custom| *custom == key);
                 self.set_setting(&key, value);
             }
+            SheetAct::VoiceAdd(id) => {
+                self.sheet_act(SheetAct::DropSetting);
+                self.voice_act(VoiceAct::Add(id));
+            }
+            SheetAct::VoiceRemove(id) => self.voice_act(VoiceAct::Remove(id)),
+            SheetAct::VoiceTest => {
+                // The service is tried as it is typed.
+                if self.settings.editing.as_ref().is_some_and(|k| k[0] == "voice") {
+                    self.sheet_act(SheetAct::CommitSetting);
+                }
+                self.voice_act(VoiceAct::Test);
+            }
+            SheetAct::VoiceNoKey => self.voice_act(VoiceAct::Key(None)),
             SheetAct::EditSetting(key) => {
                 let now = self.field_now(&key);
                 self.settings.field.set_text(&now);
@@ -794,6 +810,15 @@ impl WeftDesktopApp {
             SheetAct::CommitSetting => {
                 if let Some(key) = self.settings.editing.take() {
                     let text = self.settings.field.text().trim().to_string();
+                    if let ["accounts", app, of] =
+                        key.iter().map(String::as_str).collect::<Vec<_>>()[..]
+                    {
+                        self.typing.focus = self.rest();
+                        return self.account_named(app, of, &text);
+                    }
+                    if key[0] == "voice" {
+                        return self.voice_typed(key, text);
+                    }
                     // A number of days is a number, or nothing: the default.
                     if crate::sheets::days_of(&key).is_some() {
                         if let Ok(days) = text.parse::<u64>() {
@@ -814,6 +839,11 @@ impl WeftDesktopApp {
                     self.set_setting(&key, value);
                 }
                 self.typing.focus = self.rest();
+            }
+            SheetAct::DropSetting => {
+                if self.settings.editing.take().is_some() {
+                    self.typing.focus = self.rest();
+                }
             }
             SheetAct::Toggle(setting) => {
                 let (key, on) = match setting {
@@ -874,7 +904,7 @@ impl WeftDesktopApp {
                 }
             }
             SheetAct::Resume { project, harness, session } => {
-                if self.start_agent_in_project(&project, &harness, Some(&session)) {
+                if self.start_agent_in_project(&project, &harness, None, Some(&session)) {
                     self.places.close();
                     self.history_of = None;
                 }
@@ -883,22 +913,31 @@ impl WeftDesktopApp {
                 // One update at a time: the others rest until it ends.
                 if self.updating().is_none() {
                     self.forget_machine_failed(|j| j.kind != "remote");
-                    self.setup_machine("all", "");
+                    self.setup_machine("all", "", "");
                 }
             }
-            SheetAct::PickStart(name) => {
-                if let Some(ActiveSheet::Start { harness, .. }) = self.places.page_mut() {
-                    *harness = Some(name);
+            SheetAct::PickStart { app, account: of } => {
+                self.sheet_act(SheetAct::DropSetting);
+                if let Some(ActiveSheet::Start { harness, account, .. }) = self.places.page_mut() {
+                    (*harness, *account) = (Some(app), of);
                 }
             }
-            SheetAct::SignIn(harness) => self.sign_in(&harness),
+            SheetAct::SignIn { app, account } => self.sign_in(&app, Whose::Account(account)),
+            SheetAct::RemoveAccount { app, account } => {
+                let row = self.setup_view().and_then(|v| v.row(&app)?.account(&account));
+                let Some(name) = row.map(|a| a.name.clone()) else { return };
+                let yes = SheetAct::RemoveAccount { app: app.clone(), account: account.clone() };
+                if !self.asks_first("remove_account", &[("account", &name)], yes) {
+                    self.setup_machine("account_remove", &app, &account);
+                }
+            }
             SheetAct::EndSignIn => self.end_sign_in(),
-            SheetAct::SetupRun(target) => {
+            SheetAct::SetupRun { target, account } => {
                 if self.updating().is_none() {
                     self.forget_machine_failed(|j| {
                         j.kind != "remote" && j.on.harness.as_deref() == Some(target.as_str())
                     });
-                    self.setup_machine("run", &target);
+                    self.setup_machine("run", &target, &account);
                 }
             }
             SheetAct::TryAgain { project, then } => self.try_again(&project, then),
@@ -1009,11 +1048,33 @@ impl WeftDesktopApp {
 
     /// A setup act, asked once of the machine; said when it cannot be.
     /// An app's own login, in a terminal under Settings.
-    pub(super) fn sign_in(&mut self, harness: &str) {
+    pub(super) fn sign_in(&mut self, harness: &str, whose: Whose) {
         self.open_over(ActiveSheet::Settings { tab: crate::action::SettingsTab::Apps });
         self.typing.focus = Focus::Terminal;
+        // Its own, or the only one it has.
+        let all = self.setup_view().and_then(|v| v.row(harness)?.accounts.as_ref());
+        let own = all.and_then(|all| all.iter().find(|a| a.id == OWN).or(all.first()));
+        let whose = match own {
+            Some(own) if whose == Whose::default() => Whose::Account(own.id.clone()),
+            _ => whose,
+        };
         let light = self.light;
-        let asked = self.setup_link_mut().map(|c| c.sign_in(harness, light));
+        let asked = self.setup_link_mut().map(|c| c.sign_in(harness, whose, light));
+        if let Some(Err(e)) = asked {
+            self.fail(e.to_string());
+        }
+    }
+
+    /// A name typed for an account: a new one is signed in to, `of` its id is
+    /// called that from now on.
+    fn account_named(&mut self, app: &str, of: &str, name: &str) {
+        if name.is_empty() {
+            return;
+        }
+        if of == NEW_ACCOUNT {
+            return self.sign_in(app, Whose::New(name.to_string()));
+        }
+        let asked = self.setup_link_mut().map(|c| c.setup("account_rename", app, of, name));
         if let Some(Err(e)) = asked {
             self.fail(e.to_string());
         }
@@ -1026,8 +1087,8 @@ impl WeftDesktopApp {
         }
     }
 
-    fn setup_machine(&mut self, act: &str, harness: &str) {
-        let asked = self.setup_link_mut().map(|c| c.setup(act, harness, ""));
+    fn setup_machine(&mut self, act: &str, harness: &str, account: &str) {
+        let asked = self.setup_link_mut().map(|c| c.setup(act, harness, account, ""));
         if let Some(Err(e)) = asked {
             self.fail(e.to_string());
         }
@@ -1037,7 +1098,7 @@ impl WeftDesktopApp {
     pub fn locate(&mut self, harness: &str, path: &Path) {
         let path = path.to_string_lossy();
         if let Some(c) = self.setup_link_mut() {
-            let _ = c.setup("locate", harness, &path);
+            let _ = c.setup("locate", harness, "", &path);
         }
     }
 
@@ -1144,8 +1205,9 @@ impl WeftDesktopApp {
             // The window opens the system's picker; without one, nothing.
             PaneAct::AttachFile => {}
             PaneAct::SendMessage => {
-                // Its question is answered first.
-                if self.front_agent().is_some_and(|(_, s)| !s.asks.is_empty()) {
+                // Its question is answered first, and what is said is read.
+                if self.front_agent().is_some_and(|(_, s)| !s.asks.is_empty()) || self.speaks_here()
+                {
                     return;
                 }
                 let text = self.message_field().text().to_string();
@@ -1174,6 +1236,41 @@ impl WeftDesktopApp {
                 self.message_changed();
             }
         }
+    }
+
+    fn voice_act(&mut self, act: VoiceAct) {
+        let sent =
+            self.machine_link_mut().map(|c| c.tell(weft_proto::Call::Voice(act), Then::Refusal));
+        if let Some(Err(e)) = sent {
+            self.fail(e.to_string());
+        }
+    }
+
+    /// What was typed in Settings › Voice. An address that speech may not be
+    /// sent to is not kept.
+    fn voice_typed(&mut self, key: Vec<String>, text: String) {
+        if key[1] == "find" {
+            // A language is added by its row, not by Enter.
+            self.settings.editing = Some(key);
+            return;
+        }
+        self.typing.focus = self.rest();
+        if key[1] == "key" {
+            self.settings.field.set_text("");
+            if !text.is_empty() {
+                self.voice_act(VoiceAct::Key(Some(text)));
+            }
+            return;
+        }
+        let value = match key[1].as_str() {
+            _ if text.is_empty() => None,
+            "address" => match weft_core::voice::address(&text) {
+                Some(address) => Some(address),
+                None => return self.fail(words::word("voice.fault.not_found")),
+            },
+            _ => Some(text),
+        };
+        self.set_setting(&key, value.map(|v| serde_json::json!(v)));
     }
 
     fn close_tab(&mut self, group: usize, tab: usize) {
@@ -1284,6 +1381,7 @@ impl WeftDesktopApp {
         &mut self,
         project: &Path,
         harness: &str,
+        account: Option<&str>,
         session: Option<&str>,
     ) -> bool {
         let Some(client) = self.client(project) else { return false };
@@ -1307,7 +1405,7 @@ impl WeftDesktopApp {
             self.fail(words::fill("desktop.no_harness", &[("harness", harness)]));
             return false;
         }
-        let asked = self.client_mut(project).map(|c| c.spawn(harness, session));
+        let asked = self.client_mut(project).map(|c| c.spawn(harness, account, session));
         match asked {
             Some(Ok(_)) => true,
             Some(Err(e)) => {

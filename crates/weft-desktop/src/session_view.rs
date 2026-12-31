@@ -10,7 +10,7 @@ use weft_core::session::{Named, Runs, Session, What};
 use weft_core::steps::{STEPS, Step};
 use weft_core::words::{fill, say, word};
 
-use crate::action::{Focus, FootMenu, PaneAct, SessionAct};
+use crate::action::{Focus, FootMenu, PaneAct, SessionAct, WindowAct};
 use crate::added::Added;
 use crate::daemon::ProjectClient;
 use crate::gpui::{
@@ -18,6 +18,7 @@ use crate::gpui::{
     svg_el, terminal_el, textarea_el,
 };
 use crate::icons::{Icon, icon};
+use crate::mic::No;
 use crate::request::{Answering, Need, chooses};
 use crate::ui::{PickRow, Size, Tone, button, pick_rows};
 
@@ -43,6 +44,10 @@ pub struct Foot<'a> {
     pub menu: Option<FootMenu>,
     /// The level the effort's slider is dragged over.
     pub level: Option<usize>,
+    /// Its microphone, once a language or a service is set up.
+    pub speech: Option<Speech>,
+    /// Why the microphone hears nothing, under `FootMenu::NoMic`.
+    pub no_mic: Option<No>,
     pub width: f32,
     pub split: bool,
     /// The team whose coach it is: its page shows no Eval.
@@ -55,6 +60,17 @@ pub struct Foot<'a> {
     pub opening: bool,
     pub now: i64,
     pub zone: i64,
+}
+
+/// What the message field shows of speech.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speech {
+    Ready,
+    /// Another message's last words are still to come.
+    Busy,
+    Listening,
+    /// The person has stopped, and the last words are still to come.
+    Reading,
 }
 
 impl Foot<'_> {
@@ -311,7 +327,7 @@ fn composer(f: &Foot) -> Element {
     let asks = !s.asks.is_empty();
     let to = match f.coach_of {
         Some(team) => format!("{team} · {}", word("team.coach_name")),
-        None => format!("{} · {}", f.name, s.harness),
+        None => format!("{} · {}", f.name, s.called()),
     };
     let model = called(&s.models, &s.model);
     let effort = s.effort.as_deref().filter(|_| !s.efforts.is_empty());
@@ -353,11 +369,14 @@ fn composer(f: &Foot) -> Element {
     let works = s.turn == Some(true) && !s.needs_you();
     let empty = f.draft.trim().is_empty() && f.added.is_empty();
     let ready = f.added.iter().all(|a| a.file.is_some());
-    let send = match (asks || (works && empty)) && f.connected {
+    // What is said is read before it goes; a turn that runs can still be
+    // stopped once the person has.
+    let speaks = matches!(f.speech, Some(Speech::Listening | Speech::Reading));
+    let send = match (asks || (works && empty && !speaks)) && f.connected {
         true => running(word("session.stop_turn"), f.does(SessionAct::Stop)),
         false => {
             let ink = (palette::CANVAS, palette::BLUE, palette::BLUE_BORDER);
-            let act = (f.connected && ready && !asks).then_some(PaneAct::SendMessage);
+            let act = (f.connected && ready && !asks && !speaks).then_some(PaneAct::SendMessage);
             off_unless(key(Icon::Play, word("composer.send"), ink), act)
         }
     };
@@ -403,10 +422,14 @@ fn composer(f: &Foot) -> Element {
     // At about 7.6 px a letter, whether the words fit beside the rest.
     let letters = |t: &str| t.chars().count() as f32 * 7.6;
     let step = f.step.map_or(0.0, |s| letters(s.name()) + 8.0);
-    let beside = f.width - 40.0 - 68.0 - 42.0 - 60.0 - step;
+    let speech = if f.speech.is_some() { 38.0 } else { 0.0 };
+    let beside = f.width - 40.0 - 68.0 - 42.0 - 60.0 - step - speech;
     let room = beside - letters(model).min(230.0) - letters(effort.unwrap_or_default());
-    let tall =
-        f.coach_of.is_some() || room < 260.0 || f.draft.contains('\n') || letters(f.draft) > room;
+    let tall = speaks
+        || f.coach_of.is_some()
+        || room < 260.0
+        || f.draft.contains('\n')
+        || letters(f.draft) > room;
     let field = match asks {
         true => div()
             .layer("message field off")
@@ -432,29 +455,106 @@ fn composer(f: &Foot) -> Element {
         .bg(palette::SURFACE)
         .border(match f.step {
             Some(step) => step_colour(step),
-            None if f.typing => palette::BLUE_BORDER,
+            None if f.typing || speaks => palette::BLUE_BORDER,
             None => palette::LINE_HOVER,
         })
         .panel_corners()
         .children((!f.added.is_empty()).then(|| added(f)));
     let left = div().shrink_0().flex_row().items_center().child(ring_key).children(picked);
     let row = div().self_stretch().flex_row().items_center().gap(4).child(left.child(add));
+    let mic = f.speech.filter(|_| f.connected || speaks).map(|s| microphone(f, s, asks));
     body = if tall {
         let words = div().self_stretch().flex_col().style("padding", "7px 9px 8px");
         body.child(words.child(field))
-            .child(row.child(div().flex_1()).child(told.unwrap_or(picks)).child(send))
+            .child(row.child(div().flex_1()).child(told.unwrap_or(picks)).children(mic).child(send))
     } else {
         let words = div().flex_1().flex_col().style("min-width", "0").pad(0, 6);
         let row = row.child(words.child(field)).child(told.unwrap_or(picks).shrink_0());
-        body.child(row.child(send))
+        body.child(row.children(mic).child(send))
     };
     body = body.children(f.files.clone().filter(|_| !asks));
     body = match f.menu.filter(|_| !asks) {
         Some(FootMenu::Model) => body.child(model_panel(f)),
         Some(FootMenu::Ring) => body.child(ring(f)),
+        Some(FootMenu::NoMic) => body.children(f.no_mic.map(no_mic)),
         _ => body,
     };
     column(div().flex_col().style("padding", "6px 0 14px").child(body))
+}
+
+/// The microphone, and while the person speaks a wave in its place: a press
+/// on it ends what they say.
+fn microphone(f: &Foot, speech: Speech, asks: bool) -> Element {
+    if !matches!(speech, Speech::Listening | Speech::Reading) {
+        let open = f.menu == Some(FootMenu::NoMic);
+        let ink = if open { palette::BLUE_BORDER } else { palette::TEXT };
+        let el = div()
+            .layer("speak")
+            .role("button")
+            .aria_label(word("voice.speak"))
+            .w(34)
+            .h(34)
+            .shrink_0()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .child(icon(Icon::Mic, ink));
+        let speaks = speech == Speech::Ready && !asks;
+        return off_unless(el, speaks.then(|| f.does(SessionAct::Speak)));
+    }
+    // How far into its rise and fall each bar starts, in hundredths of a second.
+    const BARS: [u32; 11] = [90, 30, 130, 60, 180, 110, 10, 150, 70, 200, 40];
+    let listens = speech == Speech::Listening;
+    let bars = BARS.iter().map(|at| {
+        let bar = div().w(2).shrink_0().bg(palette::BLUE_BORDER).style("border-radius", "1px");
+        match listens {
+            true => bar.h(24).style("animation", format!("wave {at}")),
+            false => bar.h(12),
+        }
+    });
+    let el = div()
+        .layer("wave")
+        .role("button")
+        .aria_label(word("voice.stop"))
+        .h(34)
+        .shrink_0()
+        .flex_row()
+        .items_center()
+        .gap(3)
+        .pad(0, 9)
+        .children(bars);
+    off_unless(el, listens.then(|| f.does(SessionAct::Speak)))
+}
+
+/// Why the microphone hears nothing, over the field, and where the person
+/// allows it.
+fn no_mic(why: No) -> Element {
+    let said = word(match why {
+        No::NotAllowed => "voice.not_allowed",
+        No::Gone => "voice.none",
+    });
+    let allow = (why == No::NotAllowed).then(|| {
+        let open = word("voice.open_settings");
+        button("btn Open settings", open, WindowAct::MicSettings, Tone::Plain, Size::Row)
+    });
+    let panel = div()
+        .layer("no microphone")
+        .w(350)
+        .flex_row()
+        .items_center()
+        .gap(10)
+        .style("padding", "10px 10px 10px 14px")
+        .bg(palette::SURFACE)
+        .border(palette::LINE_HOVER)
+        .panel_corners()
+        .child(div().flex_1().font_size(14).style("line-height", "20px").text(said))
+        .children(allow);
+    div()
+        .style("position", "absolute")
+        .style("bottom", "100%")
+        .style("right", "52px")
+        .style("padding-bottom", "8px")
+        .child(panel)
 }
 
 /// What was added to the message, over its words: faint until it is ready.

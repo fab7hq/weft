@@ -85,11 +85,11 @@ pub(super) fn asked(wire: &mut Wire) -> Vec<SessionVerb> {
         .collect()
 }
 
-fn text(tree: &Element, layer: &str) -> String {
+pub(super) fn text(tree: &Element, layer: &str) -> String {
     tree.find_layer(layer).unwrap_or_else(|| panic!("no {layer}")).all_text()
 }
 
-fn act(tree: &Element, layer: &str) -> Action {
+pub(super) fn act(tree: &Element, layer: &str) -> Action {
     let el = tree.find_layer(layer).unwrap_or_else(|| panic!("no {layer}"));
     el.action.clone().unwrap_or_else(|| panic!("{layer} does nothing"))
 }
@@ -1236,7 +1236,7 @@ fn an_agent_signed_out_is_signed_in_with_its_app_s_login_under_settings() {
     assert!(typed);
 
     // An older login's end is not this one's.
-    app.dispatch(SheetAct::SignIn("claude".into()));
+    app.dispatch(SheetAct::SignIn { app: "claude".into(), account: String::new() });
     let (newer, _) = login_asked(&mut wire).unwrap();
     wire.answer(id, json!({}));
     wire.event(Event::Turbo { on: true });
@@ -1260,7 +1260,7 @@ fn an_agent_signed_out_is_signed_in_with_its_app_s_login_under_settings() {
 fn leaving_settings_or_close_ends_the_login() {
     for close in ["btn Close sign-in", "settings back"] {
         let (_tmp, mut app, mut wire) = talking(at_rest());
-        app.dispatch(SheetAct::SignIn("codex".into()));
+        app.dispatch(SheetAct::SignIn { app: "codex".into(), account: String::new() });
         assert!(login_asked(&mut wire).is_some());
         app.dispatch(act(&app.render(), close));
         let ended = wire.calls().into_iter();

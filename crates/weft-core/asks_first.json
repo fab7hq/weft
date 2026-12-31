@@ -59,6 +59,12 @@
     "yes": "act.proceed",
     "cost": "warn"
   },
+  "remove_account": {
+    "question": "accounts.remove_ask",
+    "what": "accounts.remove_what",
+    "yes": "accounts.remove_act",
+    "cost": "go"
+  },
   "remove_device": {
     "question": "desktop.remote.remove_sure",
     "what": "desktop.remote.remove_what",

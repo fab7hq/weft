@@ -25,7 +25,7 @@ fn serve(socket: &Path, config: &Path) {
 
 /// A session of `harness` started with no terminal, in the project.
 fn start(harness: &str) -> Call {
-    Call::StartSession { harness: harness.into(), session: None, folder: None }
+    Call::StartSession { harness: harness.into(), session: None, folder: None, account: None }
 }
 
 /// A prompt the person sends the agent in `pane`.
@@ -748,6 +748,7 @@ fn a_reopened_project_shows_its_sessions_ended_and_resumable() {
         harness: "codex".into(),
         session: Some("s_old".into()),
         folder: None,
+        account: None,
     });
     let cleared = d.wait_until(|e| match e {
         Event::Reopened { since } => Some(since),

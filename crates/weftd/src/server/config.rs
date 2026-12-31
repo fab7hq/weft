@@ -53,7 +53,7 @@ impl Session {
             "retired": read.retired,
             "what_stops": what_stops,
             "unreadable": read.unreadable,
-            "models": self.models.all(),
+            "models": self.models.all(&self.accounts.all),
             "steps": self.steps(),
         })
     }
@@ -235,7 +235,8 @@ impl Session {
         let (was, now) = (tables(was), tables(now));
         let key: Vec<&str> = key.iter().map(String::as_str).collect();
         let reads = now["eval"]["debate"]["harness"].as_str().or(now["routing"]["eval"].as_str());
-        let offers = reads.and_then(|h| self.models.of(h)).filter(|o| !o.models.is_empty());
+        let all = self.models.all(&self.accounts.all);
+        let offers = reads.and_then(|h| all.get(h)).filter(|o| !o.models.is_empty());
         let file = reads.and_then(|h| known.find(h)?.eval.as_ref());
         let efforts = file.map(|e| &e.efforts[..]).unwrap_or_default();
         weft_core::eval_stages::outdated(&was, &now, &key, offers, efforts)
@@ -260,6 +261,7 @@ impl Session {
             }
         }
         self.clients.broadcast_all(&Out::Config { config: self.config_json() });
+        self.voice_moved();
     }
 }
 

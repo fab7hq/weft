@@ -573,9 +573,10 @@ impl Session {
         let bench = &mut self.projects[at].evals.benches[i];
         let launch = launch_of(&bench.hosts, &task);
         bench.seen.insert(task.role.clone(), launch.clone());
-        let eval_id = bench.eval_id.clone();
+        let (eval_id, work) = (bench.eval_id.clone(), bench.work.clone());
         let (harness, model, effort) = launch.clone();
-        let pane = self.start_reader(at, &harness, (model, effort), eval_id);
+        let account = work.and_then(|unit| self.account_of_unit(&harness, &unit));
+        let pane = self.start_reader(at, &harness, (model, effort), (eval_id, account));
         let seat = match pane {
             Some(pane) => Seat::new(pane, launch, task, false),
             // No pane: a seat for no pane, so the task is handed back.

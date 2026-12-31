@@ -14,7 +14,9 @@ pub fn proceed(out: &dyn Outside, steps: &mut [Step], mut show: impl FnMut(&[Ste
         show(steps);
         let step = &mut steps[i];
         let args: Vec<&str> = step.args.iter().map(String::as_str).collect();
-        match out.run(&step.program, &args, None, crate::outside::SETS_UP_WITHIN) {
+        let account = step.account.as_ref().map(|(name, value)| (name.as_str(), value.as_str()));
+        let within = crate::outside::SETS_UP_WITHIN;
+        match out.run_as(account, &step.program, &args, None, within) {
             Ok(o) if o.status.success() => step.mark = Mark::Done,
             Ok(o) => {
                 step.mark = Mark::Failed;

@@ -113,11 +113,17 @@ pub enum Call {
     /// The Updates view: `look` at RingFrame's configuration and
     /// every harness file, `locate` one whose program is at `path`, `run` one's
     /// setup or update, or `all` that is behind. Answered by `Event::Setup`,
-    /// again at every step.
+    /// again at every step. `sign_in` opens its own login, and `sign_in_close`
+    /// ends it. `account_add` does the same for a new account called `path`,
+    /// and answers `{account}` once someone signed in; `account_rename` calls
+    /// one `path`, and `account_remove` takes one out of Weft.
     Setup {
         act: String,
         harness: String,
         path: String,
+        /// The account it is about, by its id. Empty is the app's own, or its
+        /// only one.
+        account: String,
         /// A terminal it opens is drawn on the light sheet.
         light: bool,
     },
@@ -219,23 +225,107 @@ pub enum Call {
         token: Option<String>,
         verb: WeaveVerb,
     },
-    /// Start an agent with no terminal, in the project or in `folder`; or go
-    /// on with `session`, a recorded one. Answers `{pane}`. An app that would
+    /// Start an agent with no terminal, in the project or in `folder`, as
+    /// `account`, else as the one used last there; or go on with `session`, a
+    /// recorded one, as the account it is in. Answers `{pane}`. An app that would
     /// ask for trust in the folder first starts nothing.
     StartSession {
         harness: String,
         session: Option<String>,
         folder: Option<String>,
+        account: Option<String>,
     },
     /// Something for an agent with no terminal, named by its pane.
     Session {
         pane: u32,
         verb: SessionVerb,
     },
+    /// Voice: its languages, its service's key, and what the person says.
+    /// Which of them reads it is a setting (`Call::ConfigSet`, `voice`).
+    /// Answers with the view ([`weft_core::voice::View`]), and `listen` with
+    /// `{"listening": id}`.
+    Voice(VoiceAct),
     /// Leave, without stopping anything.
     Detach,
     /// Stop every agent and end the session.
     Shutdown,
+}
+
+/// What a client asks of Voice.
+#[derive(Clone, PartialEq)]
+pub enum VoiceAct {
+    Look,
+    /// Download this pack, by its id.
+    Add(String),
+    /// Take it off, or stop its download.
+    Remove(String),
+    /// Keep this key for the service, or none.
+    Key(Option<String>),
+    /// Send the service a second of quiet.
+    Test,
+    /// The person speaks: what is heard comes as [`Event::Heard`], to this
+    /// client alone.
+    Listen,
+    /// What they said since, 16-bit mono at 16 kHz.
+    Sound {
+        listening: u64,
+        sound: Vec<u8>,
+    },
+    /// They stopped: the rest is read.
+    Stop {
+        listening: u64,
+    },
+    /// Nothing more of it is wanted.
+    Drop {
+        listening: u64,
+    },
+}
+
+/// A key is never written where a call is.
+impl std::fmt::Debug for VoiceAct {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut shown = self.json();
+        if let Some(key) = shown.get_mut("key").filter(|k| !k.is_null()) {
+            *key = json!("…");
+        }
+        write!(f, "VoiceAct{shown}")
+    }
+}
+
+impl VoiceAct {
+    fn json(&self) -> Value {
+        match self {
+            VoiceAct::Look => json!({"act": "look"}),
+            VoiceAct::Add(pack) => json!({"act": "add", "pack": pack}),
+            VoiceAct::Remove(pack) => json!({"act": "remove", "pack": pack}),
+            VoiceAct::Key(key) => json!({"act": "key", "key": key}),
+            VoiceAct::Test => json!({"act": "test"}),
+            VoiceAct::Listen => json!({"act": "listen"}),
+            VoiceAct::Sound { listening, sound } => {
+                json!({"act": "sound", "listening": listening, "sound": b64(sound)})
+            }
+            VoiceAct::Stop { listening } => json!({"act": "stop", "listening": listening}),
+            VoiceAct::Drop { listening } => json!({"act": "drop", "listening": listening}),
+        }
+    }
+
+    /// The act of what a client sent.
+    pub fn of(p: &Value) -> Option<Self> {
+        let s = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
+        let listening = || p.get("listening").and_then(Value::as_u64);
+        Some(match s("act")?.as_str() {
+            "look" => VoiceAct::Look,
+            "add" => VoiceAct::Add(s("pack")?),
+            "remove" => VoiceAct::Remove(s("pack")?),
+            "key" => VoiceAct::Key(s("key")),
+            "test" => VoiceAct::Test,
+            "listen" => VoiceAct::Listen,
+            "sound" => VoiceAct::Sound { listening: listening()?, sound: un_b64(&s("sound")?)? },
+            "stop" => VoiceAct::Stop { listening: listening()? },
+            "drop" => VoiceAct::Drop { listening: listening()? },
+            _ => return None,
+        })
+    }
 }
 
 /// What a client asks of an agent that runs with no terminal.
@@ -605,6 +695,9 @@ pub struct JobOn {
     pub pane: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// The account of it, by its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// One step of a job, in words a person reads.
@@ -746,6 +839,20 @@ pub enum Event {
         pane: u32,
         said: Value,
     },
+    /// Voice, as it stands: to every client, each time it changes.
+    Voice {
+        view: weft_core::voice::View,
+    },
+    /// What was heard so far of what the person says, to the client they speak
+    /// to: the words that stay, and those that may change. `done` is the last
+    /// of it, with a `fault`'s code when it could not be read.
+    Heard {
+        listening: u64,
+        text: String,
+        open: String,
+        done: bool,
+        fault: Option<String>,
+    },
     /// The project was reopened after an unclean end at `since`
     /// (milliseconds), or no longer only that: someone acted in it.
     Reopened {
@@ -871,6 +978,10 @@ impl Call {
             | Call::StartSession { .. }
             | Call::Session { .. } => true,
             Call::Setup { act, .. } => act != "look",
+            Call::Voice(act) => {
+                use VoiceAct as V;
+                matches!(act, V::Add(_) | V::Remove(_) | V::Key(_) | V::Test)
+            }
             Call::Weave { verb, .. } => {
                 use WeaveVerb as V;
                 !matches!(verb, V::Check { .. } | V::Status { .. } | V::Making)
@@ -924,9 +1035,11 @@ impl Call {
                 json!({"what": what, "unit": unit, "pane": pane, "before": before, "after": after,
                        "q": q}),
             ),
-            Call::Setup { act, harness, path, light } => {
-                ("setup", json!({"act": act, "harness": harness, "path": path, "light": light}))
-            }
+            Call::Setup { act, harness, path, account, light } => (
+                "setup",
+                json!({"act": act, "harness": harness, "path": path, "account": account,
+                       "light": light}),
+            ),
             Call::Available => ("agents.available", json!({})),
             Call::Turbo { on } => ("project.turbo", json!({"on": on})),
             Call::ConfigGet => ("config.get", json!({})),
@@ -954,13 +1067,16 @@ impl Call {
                 p["token"] = json!(token);
                 ("weave", p)
             }
+            Call::Voice(act) => ("voice", act.json()),
             Call::Detach => ("detach", json!({})),
             Call::Dismiss => ("project.dismiss", json!({})),
             Call::CloseProject => ("project.close", json!({})),
             Call::Prepare => ("project.prepare", json!({})),
-            Call::StartSession { harness, session, folder } => {
-                ("session.start", json!({"harness": harness, "session": session, "folder": folder}))
-            }
+            Call::StartSession { harness, session, folder, account } => (
+                "session.start",
+                json!({"harness": harness, "session": session, "folder": folder,
+                       "account": account}),
+            ),
             Call::Session { pane, verb } => {
                 let mut p = verb.json();
                 p["pane"] = json!(pane);
@@ -995,6 +1111,7 @@ impl Call {
                 harness: s("harness")?,
                 session: s("session"),
                 folder: s("folder"),
+                account: s("account"),
             },
             "session" => Call::Session { pane: n("pane")? as u32, verb: SessionVerb::of(p)? },
             "pane.input" => Call::Input { pane: n("pane")? as u32, bytes: bytes("bytes")? },
@@ -1028,6 +1145,7 @@ impl Call {
                 act: s("act")?,
                 harness: s("harness").unwrap_or_default(),
                 path: s("path").unwrap_or_default(),
+                account: s("account").unwrap_or_default(),
                 light: p.get("light").and_then(Value::as_bool).unwrap_or(false),
             },
             "agents.available" => Call::Available,
@@ -1073,6 +1191,7 @@ impl Call {
                 verb: WeaveVerb::of(p)?,
             },
             "act.became" => Call::Became { act: s("act")? },
+            "voice" => Call::Voice(VoiceAct::of(p)?),
             "detach" => Call::Detach,
             "project.dismiss" => Call::Dismiss,
             "project.close" => Call::CloseProject,
@@ -1109,6 +1228,12 @@ impl Event {
             Event::Weave { state } => ("weave.state", state.clone()),
             Event::Session { state } => ("session.state", state.clone()),
             Event::Said { pane, said } => ("session.said", json!({"pane": pane, "said": said})),
+            Event::Voice { view } => ("voice", json!({"view": view})),
+            Event::Heard { listening, text, open, done, fault } => (
+                "heard",
+                json!({"listening": listening, "text": text, "open": open, "done": done,
+                       "fault": fault}),
+            ),
             Event::Update { version } => ("update.waiting", json!({"version": version})),
             Event::Remote { view } => ("remote", json!({"view": view})),
             Event::RemoteAct { act } => ("remote.act", act.clone()),
@@ -1167,6 +1292,14 @@ impl Event {
             "weave.state" => Event::Weave { state: p.clone() },
             "session.state" => Event::Session { state: p.clone() },
             "session.said" => Event::Said { pane: n("pane")? as u32, said: p.get("said")?.clone() },
+            "voice" => Event::Voice { view: serde_json::from_value(p.get("view")?.clone()).ok()? },
+            "heard" => Event::Heard {
+                listening: n("listening")?,
+                text: s("text")?,
+                open: s("open")?,
+                done: p.get("done")?.as_bool()?,
+                fault: s("fault"),
+            },
             "update.waiting" => {
                 Event::Update { version: p.get("version")?.as_str().map(str::to_string) }
             }
@@ -1475,6 +1608,7 @@ mod tests {
                 harness: "grok".into(),
                 session: Some("s1".into()),
                 folder: Some("/w".into()),
+                account: Some("x".into()),
             },
             Call::Session {
                 pane: 3,
@@ -1574,6 +1708,7 @@ mod tests {
                 act: "locate".into(),
                 harness: "codex".into(),
                 path: "/opt/codex".into(),
+                account: "x".into(),
                 light: false,
             },
             Call::Available,
@@ -1581,6 +1716,16 @@ mod tests {
             Call::ConfigGet,
             Call::ConfigRetire,
             Call::PutAway { notices: vec![("eval evl_1".into(), 9)] },
+            Call::Voice(VoiceAct::Look),
+            Call::Voice(VoiceAct::Add("vi".into())),
+            Call::Voice(VoiceAct::Remove("vi".into())),
+            Call::Voice(VoiceAct::Key(Some("sk-1".into()))),
+            Call::Voice(VoiceAct::Key(None)),
+            Call::Voice(VoiceAct::Test),
+            Call::Voice(VoiceAct::Listen),
+            Call::Voice(VoiceAct::Sound { listening: 4, sound: vec![0, 1, 255] }),
+            Call::Voice(VoiceAct::Stop { listening: 4 }),
+            Call::Voice(VoiceAct::Drop { listening: 4 }),
             Call::ConfigSet {
                 scope: "machine".into(),
                 key: vec!["routing".into(), "eval".into()],
@@ -1856,6 +2001,14 @@ mod tests {
             Event::Weave { state: json!({"weave": "demo", "staged": [], "cards": []}) },
             Event::Session { state: json!({"pane": 3, "runs": "headless"}) },
             Event::Said { pane: 3, said: json!({"words": "hi"}) },
+            Event::Voice { view: weft_core::voice::View::default() },
+            Event::Heard {
+                listening: 4,
+                text: "Now show it".into(),
+                open: "on the".into(),
+                done: false,
+                fault: None,
+            },
             Event::Reopened { since: None },
             Event::Closed,
             Event::Update { version: Some("0.2.1".into()) },
@@ -1874,6 +2027,7 @@ mod tests {
                 changed: vec![weft_core::sessions::Row {
                     id: "s1".into(),
                     harness: "claude-code".into(),
+                    account: None,
                     state: weft_core::sessions::State::Quiet,
                     turn: Some(Turn::TurnEnded),
                     started: 1,
@@ -1963,5 +2117,11 @@ mod tests {
     fn a_method_this_daemon_does_not_know_is_not_a_guess() {
         assert_eq!(Line::decode(br#"{"id":1,"method":"unit.teleport","params":{}}"#), None);
         assert_eq!(Line::decode(br#"{"method":"nothing.happened","params":{}}"#), None);
+    }
+
+    #[test]
+    fn a_key_is_not_written_where_a_call_is() {
+        let call = Call::Voice(VoiceAct::Key(Some("sk-secret".into())));
+        assert!(!format!("{call:?}").contains("secret"));
     }
 }

@@ -4,13 +4,16 @@
 //! plugin, each step shown as it runs.
 
 use weft_core::harness::Harness;
-use weft_core::onboarding::{Next, State};
+use weft_core::onboarding::{Account, Next, State};
 use weft_core::words::{fill, word};
 
 use super::SheetProps;
-use crate::action::SheetAct;
-use crate::gpui::{Element, div, palette};
-use crate::ui::{Size, Tone, button};
+use crate::action::{Focus, SheetAct};
+use crate::daemon::Whose;
+use crate::gpui::{Element, div, input_el, palette};
+use crate::icons::Icon;
+use crate::ui::{Size, Tone, button, icon_only};
+use crate::waiting::Progress;
 
 /// How an agent app stands, in the person's words: its mark, the chip's
 /// colours, its word, what to do when it needs something, and whether it
@@ -60,6 +63,43 @@ fn standing(state: Option<&State>) -> Standing {
     }
 }
 
+/// What stands for an account's id while a new one is named.
+pub const NEW_ACCOUNT: &str = "add";
+
+/// The key an account's name is typed under.
+pub(super) fn account_key(app: &str, account: &str) -> Vec<String> {
+    ["accounts", app, account].map(String::from).to_vec()
+}
+
+/// The name of an account while it is typed: its field, and what goes on with
+/// it or leaves it.
+pub(super) fn naming(props: &SheetProps, app: &str, account: &str) -> Option<Element> {
+    props.setting_editing.filter(|k| **k == account_key(app, account))?;
+    let field = div()
+        .layer("account name")
+        .aria_label(word("accounts.name"))
+        .w(260)
+        .style("min-width", "0")
+        .pad(6, 10)
+        .bg(palette::SURFACE_ALT)
+        .border(palette::BLUE_BORDER)
+        .child(input_el(Focus::Setting).text(props.setting_text.to_string()).font_size(15));
+    let go = if account == NEW_ACCOUNT { "settings.apps.sign_in" } else { "team.save" };
+    let go =
+        button("btn Name account", word(go), SheetAct::CommitSetting, Tone::Primary, Size::Bar);
+    let leave = icon_only("drop account name", Icon::Close, word("act.cancel"));
+    Some(
+        div()
+            .self_stretch()
+            .flex_row()
+            .gap(8)
+            .items_center()
+            .child(field)
+            .child(go)
+            .child(leave.on_click(SheetAct::DropSetting)),
+    )
+}
+
 fn state_of(props: &SheetProps, name: &str) -> Option<State> {
     props.setup?.rows.iter().find(|r| r.name == name).map(|r| r.state.clone())
 }
@@ -76,7 +116,21 @@ fn version(props: &SheetProps, h: &Harness) -> Option<String> {
 
 /// How many agent apps need the person, as the list of sections says.
 pub(super) fn needing(props: &SheetProps) -> usize {
-    props.harnesses.iter().filter(|h| standing(state_of(props, &h.name).as_ref()).needs).count()
+    let needs = |h: &&Harness| {
+        let state = state_of(props, &h.name);
+        standing(state.as_ref()).needs || !accounts(props, &h.name).iter().all(rests)
+    };
+    props.harnesses.iter().filter(needs).count()
+}
+
+/// The accounts Weft has of an app that can have several, once it is here.
+fn accounts<'a>(props: &SheetProps<'a>, app: &str) -> &'a [Account] {
+    let row = props.setup.and_then(|v| v.row(app));
+    row.and_then(|r| r.accounts.as_deref()).unwrap_or_default()
+}
+
+fn rests(a: &Account) -> bool {
+    !standing(Some(&a.state)).needs
 }
 
 pub(super) fn render(props: &SheetProps) -> Element {
@@ -84,13 +138,19 @@ pub(super) fn render(props: &SheetProps) -> Element {
     let mut body = div().layer("harnesses").self_stretch().flex_col();
     for h in props.harnesses.iter() {
         let state = state_of(props, &h.name);
+        let row = props.setup.and_then(|v| v.row(&h.name));
+        if row.is_some_and(|r| r.accounts.is_some() && r.state != State::NotFound) {
+            body = body.children(with_accounts(props, h));
+            continue;
+        }
         if props.signing_in.is_some_and(|(_, p)| p.harness == h.name) {
             body = body.child(signing_in(&h.title));
             continue;
         }
+        let job = props.machine_job("update", Some(&h.name));
         // Its setup running, or its program being checked: shown as it goes.
         if let Some(working) = working(props, &h.name, &h.title, state.as_ref()) {
-            body = body.child(working).children(failed(props, &h.name, state.as_ref()));
+            body = body.child(working).children(failed(job, state.as_ref()));
             continue;
         }
         let st = standing(state.as_ref());
@@ -104,10 +164,9 @@ pub(super) fn render(props: &SheetProps) -> Element {
             label =
                 label.child(div().font_size(13).color(palette::MUTED).text(fill(what, &machine)));
         }
-        let (text, line, bg) = st.tone;
         // What it needs is in its line, and its button says what is done.
-        let act = state.as_ref().and_then(|s| act(props, &h.name, s));
-        let chip = !(st.word.is_empty() || st.needs && act.is_some());
+        let act = state.as_ref().and_then(|s| act(props, &h.name, "", s));
+        let said = !(st.word.is_empty() || st.needs && act.is_some());
         let row = div()
             .layer(format!("harness {}", h.title))
             .self_stretch()
@@ -117,41 +176,177 @@ pub(super) fn render(props: &SheetProps) -> Element {
             .items_center()
             .border_bottom(palette::LINE)
             .child(
-                div().w(16).style("text-align", "center").font_size(13).color(text).text(st.mark),
+                div()
+                    .w(16)
+                    .style("text-align", "center")
+                    .font_size(13)
+                    .color(st.tone.0)
+                    .text(st.mark),
             )
             .child(label)
-            .children(chip.then(|| {
-                div()
-                    .layer("harness standing")
-                    .pad(3, 8)
-                    .font_size(13)
-                    .color(text)
-                    .border(line)
-                    .bg(bg)
-                    .panel_corners()
-                    .text(st.word.clone())
-            }))
+            .children(said.then(|| chip(&st)))
             .children(act);
-        body = body.child(row).children(failed(props, &h.name, state.as_ref()));
+        body = body.child(row).children(failed(job, state.as_ref()));
     }
     body
+}
+
+/// An app the person can have several accounts of: how it stands, then each
+/// account with what it needs, its name to change, and taking it out of Weft.
+fn with_accounts(props: &SheetProps, h: &Harness) -> Vec<Element> {
+    let app = h.name.as_str();
+    let state = state_of(props, app);
+    let all = accounts(props, app);
+    let st = standing(state.as_ref());
+    let (mark, (colour, ..)) = match all.iter().all(rests) {
+        true => (st.mark, st.tone),
+        false => ("■", WARN),
+    };
+    let new = props.signs_in.filter(|_| props.signing_in.is_some_and(|(_, p)| p.harness == app));
+    let new = new.and_then(|w| match w {
+        Whose::New(name) => Some(signing_in_to(name)),
+        Whose::Account(_) => None,
+    });
+    let new = new.or_else(|| Some(account_row("new").child(naming(props, app, NEW_ACCOUNT)?)));
+    let add = match &state {
+        _ if new.is_some() => None,
+        Some(s @ State::NoAccount) => act(props, app, "", s),
+        _ => {
+            let add = SheetAct::EditSetting(account_key(app, NEW_ACCOUNT));
+            Some(super::settings::link("add account", add, word("accounts.add")).font_size(13))
+        }
+    };
+    let none = (state == Some(State::NoAccount)).then(|| word("settings.apps.no_account"));
+    let said = |text: String| div().font_size(13).color(palette::MUTED).text(text);
+    let version = version(props, h).map(|v| said(v).font_mono().font_size(12));
+    let head = div()
+        .layer(format!("harness {}", h.title))
+        .self_stretch()
+        .flex_row()
+        .gap(12)
+        .pad(14, 0)
+        .items_center()
+        .border_bottom(palette::LINE)
+        .child(div().w(16).style("text-align", "center").font_size(13).color(colour).text(mark))
+        .child(
+            div()
+                .flex_1()
+                .flex_col()
+                .gap(2)
+                .style("min-width", "0px")
+                .child(div().font_size(16).text(h.title.clone()))
+                .children(version)
+                .children(none.map(|n| said(n.to_string()))),
+        )
+        .children(add);
+    let mut out = vec![head];
+    for a in all {
+        out.push(account(props, app, a));
+        out.extend(failed(props.account_job(app, &a.id), Some(&a.state)));
+    }
+    out.extend(new);
+    out
+}
+
+fn account_row(layer: &str) -> Element {
+    div()
+        .layer(format!("account {layer}"))
+        .self_stretch()
+        .flex_row()
+        .gap(12)
+        .items_center()
+        .style("min-height", "34px")
+        .style("padding", "6px 0 6px 28px")
+        .border_bottom(palette::LINE)
+}
+
+/// An account's name, and under it who it is or what goes on with it.
+fn account_said(name: &str, said: Option<String>) -> Element {
+    let said = said.map(|said| {
+        let line = div().font_size(13).color(palette::MUTED).style("overflow", "hidden");
+        line.style("text-overflow", "ellipsis").style("white-space", "nowrap").text(said)
+    });
+    let name = div().font_size(15).text(name.to_string());
+    div().flex_1().flex_col().style("min-width", "0px").child(name).children(said)
+}
+
+/// An account whose login runs in the terminal under the page.
+fn signing_in_to(name: &str) -> Element {
+    account_row(name)
+        .child(account_said(name, Some(word("settings.apps.signing_in").to_string())))
+        .child(close_login())
+}
+
+fn account(props: &SheetProps, app: &str, a: &Account) -> Element {
+    if props.signs_in_to(app, &a.id) {
+        return signing_in_to(&a.name);
+    }
+    if let Some(field) = naming(props, app, &a.id) {
+        return account_row(&a.name).child(field);
+    }
+    let row = account_row(&a.name);
+    let runs = props.account_job(app, &a.id).filter(|p| p.running());
+    let step = runs.map(|p| {
+        let step = p.now_step().map(|s| crate::waiting::step_said(s).to_string());
+        p.place().into_iter().chain(step).collect::<Vec<_>>().join(" · ")
+    });
+    let step = step.or_else(|| matches!(a.state, State::Running(_)).then(|| a.state.words()));
+    if let Some(step) = step {
+        return row.child(account_said(&a.name, Some(step))).child(crate::waiting::dot());
+    }
+    let st = standing(Some(&a.state));
+    let machine = [("machine", props.machine)];
+    let what = st.what.map(|w| fill(w, &machine).trim_end_matches('.').to_string());
+    let said: Vec<String> = a.email.iter().cloned().chain(what).collect();
+    let act = act(props, app, &a.id, &a.state);
+    let chip = act.is_none().then(|| chip(&st));
+    let bare = |layer: &str, icon, key: &str| {
+        icon_only(format!("{layer} {}", a.name), icon, &fill(key, &[("account", &a.name)]))
+    };
+    let rename = SheetAct::EditSetting(account_key(app, &a.id));
+    let remove = SheetAct::RemoveAccount { app: app.into(), account: a.id.clone() };
+    row.child(account_said(&a.name, (!said.is_empty()).then(|| said.join(" · "))))
+        .children(chip)
+        .children(act)
+        .child(bare("rename", Icon::Edit, "accounts.rename").on_click(rename))
+        .child(bare("remove", Icon::Close, "accounts.remove").on_click(remove))
+}
+
+/// How it stands, in a word.
+fn chip(st: &Standing) -> Element {
+    let (text, line, bg) = st.tone;
+    div()
+        .layer("harness standing")
+        .pad(3, 8)
+        .font_size(13)
+        .color(text)
+        .border(line)
+        .bg(bg)
+        .panel_corners()
+        .text(st.word.clone())
 }
 
 /// What its row offers to do: find its program, set Weft's plugin up in it,
 /// or update the plugin. Setting up and updating rest while another update
 /// runs.
-fn act(props: &SheetProps, name: &str, state: &State) -> Option<Element> {
+fn act(props: &SheetProps, name: &str, account: &str, state: &State) -> Option<Element> {
     let next = state.next()?;
+    let (app, account) = (name.to_string(), account.to_string());
     let (label, act) = match next {
-        Next::Locate => ("desktop.updates.locate", SheetAct::Locate(name.to_string())),
-        Next::SetUp => ("desktop.updates.set_up", SheetAct::SetupRun(name.to_string())),
-        Next::Update => ("desktop.updates.update", SheetAct::SetupRun(name.to_string())),
-        Next::SignIn => ("settings.apps.sign_in", SheetAct::SignIn(name.to_string())),
+        Next::Locate => ("desktop.updates.locate", SheetAct::Locate(app)),
+        Next::SetUp => ("desktop.updates.set_up", SheetAct::SetupRun { target: app, account }),
+        Next::Update => ("desktop.updates.update", SheetAct::SetupRun { target: app, account }),
+        Next::SignIn => ("settings.apps.sign_in", SheetAct::SignIn { app, account }),
+        Next::AddAccount => {
+            ("accounts.add_first", SheetAct::EditSetting(account_key(name, NEW_ACCOUNT)))
+        }
     };
-    let tone = if next == Next::SignIn { Tone::Primary } else { Tone::Plain };
+    let waits = matches!(next, Next::SetUp | Next::Update);
+    let go = matches!(next, Next::SignIn | Next::AddAccount);
+    let tone = if go { Tone::Primary } else { Tone::Plain };
     let b = button(format!("btn {} {name}", word(label)), word(label), act, tone, Size::Bar);
-    Some(match (next, props.setup) {
-        (Next::Locate | Next::SignIn, _) | (_, None) => b,
+    Some(match (waits, props.setup) {
+        (false, _) | (_, None) => b,
         (_, Some(v)) => super::updates::resting_while_updating(props, v, b),
     })
 }
@@ -172,13 +367,11 @@ fn signing_in(title: &str) -> Element {
         .child(div().flex_1().flex_col().gap(2).child(div().font_size(16).text(title)).child(
             div().font_size(13).color(palette::MUTED).text(word("settings.apps.signing_in")),
         ))
-        .child(button(
-            "btn Close sign-in",
-            word("act.close"),
-            SheetAct::EndSignIn,
-            Tone::Plain,
-            Size::Bar,
-        ))
+        .child(close_login())
+}
+
+fn close_login() -> Element {
+    button("btn Close sign-in", word("act.close"), SheetAct::EndSignIn, Tone::Plain, Size::Bar)
 }
 
 /// The app's own login, in a terminal under the page. Weft never reads it.
@@ -214,7 +407,7 @@ fn working(props: &SheetProps, name: &str, title: &str, state: Option<&State>) -
 
 /// A step that failed, under its row: what it printed last, as it printed
 /// it, or why its update failed, until it is run again or the app is ready.
-fn failed(props: &SheetProps, name: &str, state: Option<&State>) -> Option<Element> {
+fn failed(job: Option<&Progress>, state: Option<&State>) -> Option<Element> {
     let under = |e: Element| {
         div()
             .self_stretch()
@@ -237,6 +430,6 @@ fn failed(props: &SheetProps, name: &str, state: Option<&State>) -> Option<Eleme
                 .text(said.clone()),
         )),
         Some(State::Ready { .. }) => None,
-        _ => props.machine_job("update", Some(name)).and_then(super::updates::job_failed),
+        _ => job.and_then(super::updates::job_failed),
     }
 }

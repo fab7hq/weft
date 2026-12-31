@@ -67,7 +67,7 @@ pub fn render(p: &HistoryProps) -> Element {
                 pane: r.pane,
             };
             let said = span(word("state.ended")).color(palette::MUTED);
-            one(title, &r.harness, &when(r.last), vec![said], open).on_click(to)
+            one(title, &r.called(), &when(r.last), vec![said], open).on_click(to)
         })
         .collect();
     let mut any = !rows.is_empty();

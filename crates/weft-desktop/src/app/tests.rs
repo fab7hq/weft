@@ -120,7 +120,7 @@ pub(crate) fn pumped(app: &mut WeftDesktopApp, done: impl Fn(&WeftDesktopApp) ->
 /// its session told, then its pane's id. Its pane.
 pub(crate) fn start(app: &mut WeftDesktopApp, wire: &mut Wire, harness: &str) -> u32 {
     let root = app.store.clients[0].root.clone();
-    app.dispatch(TreeAct::StartAgent { project: root, harness: harness.into() });
+    app.dispatch(TreeAct::StartAgent { project: root, harness: harness.into(), account: None });
     // What an agent started before it asked meanwhile is not this start.
     let (id, h) = loop {
         if let (id, Call::StartSession { harness, .. }) = wire.call() {
@@ -159,6 +159,7 @@ fn sample_harnesses() -> Harnesses {
         args: Vec::new(),
         config_env: None,
         config_default: format!(".{name}"),
+        home: None,
         list: vec!["list".into()],
         add_marketplace: None,
         install_plugin: None,
@@ -183,7 +184,7 @@ fn sample_harnesses() -> Harnesses {
         .expect("headless"),
         sign_in: Some(weft_core::harness::SignIn {
             command: vec!["login".into()],
-            check: Vec::new(),
+            ..Default::default()
         }),
         conversation: None,
         eval: None,
@@ -212,6 +213,7 @@ pub(crate) fn all_ready(harnesses: &Harnesses) -> SetupView {
             program: h.program.clone(),
             state: SetupState::Ready { version: None },
             version: None,
+            accounts: None,
         })
         .collect();
     SetupView { rows, ..Default::default() }
@@ -475,6 +477,7 @@ fn a_harness_not_ready_is_greyed_on_the_start_page_and_starts_nothing() {
         program: name.into(),
         state,
         version: None,
+        accounts: None,
     };
     app.store.clients[0].setup = Some(SetupView {
         rows: vec![
@@ -504,11 +507,15 @@ fn a_harness_not_ready_is_greyed_on_the_start_page_and_starts_nothing() {
     let bg = row("claude").styles.iter().find(|(k, _)| k == "background").map(|(_, v)| v.as_str());
     assert_eq!(bg, Some(palette::SELECTED_BG), "the first that can start");
     let start = page.find_layer("btn Start").unwrap().action.clone().unwrap();
-    let claude = TreeAct::StartAgent { project: weft(), harness: "claude".into() };
+    let claude = TreeAct::StartAgent { project: weft(), harness: "claude".into(), account: None };
     assert_eq!(start, claude.into());
 
     // Asked for anyway, it says why and asks the daemon nothing.
-    app.dispatch(TreeAct::StartAgent { project: weft(), harness: "antigravity".into() });
+    app.dispatch(TreeAct::StartAgent {
+        project: weft(),
+        harness: "antigravity".into(),
+        account: None,
+    });
     assert!(wire.calls().is_empty(), "no StartSession");
     let sentence = app.acts.failed.clone().expect("why not");
     assert!(sentence.contains("Antigravity is not ready to start: not installed"), "{sentence}");
@@ -526,7 +533,7 @@ fn an_agent_starts_from_the_plus_and_its_tab_opens_when_the_daemon_gives_its_pan
         assert!(page.find_layer(&format!("start {h}")).is_some(), "{h}");
     }
 
-    app.dispatch(SheetAct::PickStart("antigravity".into()));
+    app.dispatch(SheetAct::PickStart { app: "antigravity".into(), account: None });
     let start = app.render().find_layer("btn Start").unwrap().action.clone().unwrap();
     app.dispatch(start);
     assert!(app.places.page().is_none(), "the page closes on start");
@@ -939,6 +946,7 @@ fn updates_with_no_project_shows_what_weft_s_own_link_was_told() {
             program: "claude".into(),
             state: SetupState::NotSetUp,
             version: Some("2.1.316".into()),
+            accounts: None,
         }],
         ..Default::default()
     });
@@ -999,7 +1007,7 @@ fn set_up_is_asked_of_the_machine_once_however_many_projects_are_open() {
     }
     let shown = app.store.clients.iter_mut().find(|c| c.name == "p1").unwrap();
     shown.setup = Some(weft_core::onboarding::View::default());
-    app.dispatch(SheetAct::SetupRun("antigravity".into()));
+    app.dispatch(SheetAct::SetupRun { target: "antigravity".into(), account: String::new() });
     let asked: Vec<usize> = wires
         .iter_mut()
         .map(|w| w.calls().into_iter().filter(|(_, c)| matches!(c, Call::Setup { .. })).count())
@@ -1057,6 +1065,7 @@ fn updates_says_each_state_with_cores_own_mark_and_words() {
         program: name.into(),
         state,
         version: None,
+        accounts: None,
     };
     app.store.clients[0].setup = Some(SetupView {
         weft: "0.4.3 → 0.4.4".into(),
@@ -1256,7 +1265,7 @@ fn a_picked_folder_is_asked_to_be_made_ready_and_one_opened_otherwise_is_not() {
 #[test]
 fn nothing_is_asked_of_a_daemon_not_connected_and_the_bar_says_so() {
     let (_tmp, mut app) = sample_app(false);
-    app.dispatch(TreeAct::StartAgent { project: weft(), harness: "claude".into() });
+    app.dispatch(TreeAct::StartAgent { project: weft(), harness: "claude".into(), account: None });
     assert_eq!(app.acts.failed.as_deref(), Some(words::word("desktop.not_connected")));
     assert!(app.store.clients[0].panes.is_empty(), "no pane made up");
 }
@@ -1273,7 +1282,7 @@ fn a_lost_daemon_is_noticed_and_the_project_is_connected_again() {
 #[test]
 fn answers_are_taken_once_and_none_is_kept() {
     let (_tmp, mut app, mut wire) = wired_app();
-    app.dispatch(TreeAct::StartAgent { project: weft(), harness: "claude".into() });
+    app.dispatch(TreeAct::StartAgent { project: weft(), harness: "claude".into(), account: None });
     let (id, _) = wire.call();
     // An answer nothing waits for is dropped.
     wire.answer(id + 1000, json!({"pane": 3}));
@@ -1302,6 +1311,7 @@ fn two_projects_of_the_same_folder_name_stay_two() {
     app.dispatch(TreeAct::StartAgent {
         project: PathBuf::from("/b/app:x"),
         harness: "codex".into(),
+        account: None,
     });
     let (_, call) = wire.call();
     assert!(matches!(call, Call::StartSession { ref harness, .. } if harness == "codex"));
@@ -2561,6 +2571,7 @@ fn a_failed_step_shows_its_own_last_lines_under_its_row() {
                 said: said.into(),
             },
             version: None,
+            accounts: None,
         }],
         ..Default::default()
     });
@@ -2581,6 +2592,7 @@ fn agent_apps_opens_by_itself_once_when_nothing_is_set_up_and_something_could_be
         program: "claude".into(),
         state,
         version: None,
+        accounts: None,
     };
     let view = |state| SetupView { rows: vec![row(state)], ..Default::default() };
     // Ready: nothing opens.
@@ -2881,6 +2893,7 @@ fn updates_does_not_open_on_a_view_still_being_asked() {
         program: name.into(),
         state,
         version: None,
+        accounts: None,
     };
     // The first look: one harness still answering, one not on this machine.
     let asking = SetupView {
@@ -3557,10 +3570,16 @@ fn a_button_waits_for_its_own_act_and_no_other() {
     let (_tmp, mut app) = sample_app(true);
     let mut wire = Wire::on(&mut app.store.clients[0]);
     let root = app.store.clients[0].root.clone();
-    let start =
-        Action::from(TreeAct::StartAgent { project: root.clone(), harness: "codex".into() });
-    let other =
-        Action::from(TreeAct::StartAgent { project: root.clone(), harness: "claude".into() });
+    let start = Action::from(TreeAct::StartAgent {
+        project: root.clone(),
+        harness: "codex".into(),
+        account: None,
+    });
+    let other = Action::from(TreeAct::StartAgent {
+        project: root.clone(),
+        harness: "claude".into(),
+        account: None,
+    });
     let drawn = |app: &WeftDesktopApp, act: &Action, late: Duration| {
         let mut el =
             crate::ui::button("b", "Go", act.clone(), crate::ui::Tone::Plain, crate::ui::Size::Row);

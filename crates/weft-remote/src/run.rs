@@ -157,6 +157,8 @@ enum Carries {
     Files(String),
     /// What a followed conversation grew by, for this device.
     Follow(u64, Whose),
+    /// The number of the recording a device began.
+    Listening,
     /// The machine's settings, as `config.get` answers them.
     Settings,
     /// What the daemon answered a read, whole, under the read's name.
@@ -253,9 +255,14 @@ struct Remote {
     conns: HashMap<u64, Conn>,
     control: daemon::Project,
     /// How each harness stands, as the machine's own link was last told.
-    control_standing: Value,
+    control_setup: Value,
     /// Which of the bell's notifications were put away, as the daemon says.
     away_notices: Value,
+    /// What reads speech, as the daemon says; null from one that reads none.
+    voice: Value,
+    /// Whose each recording is, by the daemon's number of it, and the project
+    /// it is heard through.
+    listening: HashMap<u64, (u64, usize)>,
     projects: Vec<Option<Open>>,
     view: View,
     shown: Value,
@@ -376,8 +383,10 @@ impl Remote {
             asking: None,
             conns: HashMap::new(),
             away_notices: control.opened["notices"].clone(),
+            voice: control.opened["voice"].clone(),
+            listening: HashMap::new(),
             control,
-            control_standing: Value::Null,
+            control_setup: Value::Null,
             projects: Vec::new(),
             view,
             shown: Value::Null,
@@ -408,6 +417,7 @@ impl Remote {
             act: "look".into(),
             harness: String::new(),
             path: String::new(),
+            account: String::new(),
             light: false,
         };
         let _ = remote.control.call(look);
@@ -541,9 +551,7 @@ impl Remote {
                 self.tell_agents();
             }
             Heard::Event(CONTROL, Event::RemoteAct { act }) => return self.act(&act),
-            Heard::Event(CONTROL, Event::Setup { view }) => {
-                self.control_standing = view["rows"].clone()
-            }
+            Heard::Event(CONTROL, Event::Setup { view }) => self.control_setup = view.clone(),
             // Every link is told of the machine's settings; its own tells
             // the devices, once.
             Heard::Event(CONTROL, Event::Config { config }) => {
@@ -555,6 +563,14 @@ impl Remote {
                 self.to_devices(&json!({"type": "notices", "away": self.away_notices}));
             }
             Heard::Event(_, Event::Notices { .. }) => {}
+            Heard::Event(CONTROL, Event::Voice { view }) => {
+                self.voice = json!(view);
+                self.to_devices(&json!({"type": "voice", "voice": self.voice}));
+            }
+            Heard::Event(_, Event::Voice { .. }) => {}
+            Heard::Event(_, Event::Heard { listening, text, open, done, fault }) => {
+                self.heard(listening, text, open, done, fault);
+            }
             Heard::Event(_, Event::Update { version }) => {
                 if version != self.update {
                     self.update = version;
@@ -1090,6 +1106,7 @@ impl Remote {
             }
             Socket::Closed(id) => {
                 self.conns.remove(&id);
+                self.unheard(id);
                 if self.asking.as_ref().is_some_and(|a| a.conn == id) {
                     self.asking = None;
                 }
@@ -1167,6 +1184,7 @@ impl Remote {
                    "tree": self.tree(),
                    "harnesses": self.harnesses(), "pendings": pendings,
                    "update": self.update_json(), "notices": self.away_notices,
+                   "voice": self.voice,
                    "panes": PANES, "message": ["files"]}),
         );
         // Each open project's jobs, so a device that connects while one

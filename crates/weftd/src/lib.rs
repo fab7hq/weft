@@ -5,6 +5,7 @@
 //! holds what is waiting on a person. Every rule it applies comes from
 //! [`weft_core`]; nothing is decided twice.
 
+pub mod accounts;
 pub mod acts;
 pub mod agent;
 pub mod conversation;
@@ -37,4 +38,5 @@ pub mod trust;
 pub mod turns;
 pub mod units;
 pub mod versions;
+pub mod voice;
 pub mod weave;

@@ -10,6 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.104"
+# The microphone.
+cpal = "0.18.2"
 # Zed's weekly GPUI snapshot, pinned: a newer one is a deliberate bump of both.
 gpui = { package = "gpui-pre", version = "=0.3.9" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.9", features = ["font-kit", "runtime_shaders"] }
@@ -30,6 +32,10 @@ wry = { version = "=0.57.3", default-features = false }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSAppearance", "NSApplication"] }
 raw-window-handle = "0.6"
+# Whether the person allows the microphone.
+block2 = "0.6.2"
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
 
 
 [target.'cfg(target_os = "linux")'.dependencies]

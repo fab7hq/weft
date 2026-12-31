@@ -15,10 +15,12 @@ pub enum Place {
 /// Right-pane sheet overlay or modal view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveSheet {
-    /// Start an agent in a project, and the agent app picked.
+    /// Start an agent in a project, the agent app picked, and which of its
+    /// accounts: none is the one used last.
     Start {
         project: PathBuf,
         harness: Option<String>,
+        account: Option<String>,
     },
     /// Settings, on one of its sections.
     Settings {

@@ -74,7 +74,7 @@ impl Session {
         let made = change.as_deref().and_then(|n| draft_session(&root, n));
         let resumable = |(h, id): &(String, String)| self.projects[at].roster.index.goes_on(h, id);
         if let (Some((h, id)), Some(name)) = (made.filter(resumable), &change) {
-            let pane = match self.agent_start(at, &h, Some(id.clone()), &root, (Vec::new(), None)) {
+            let pane = match self.agent_start(at, &h, Some(id.clone()), &root, Default::default()) {
                 Ok(pane) => pane,
                 Err(no) => return no,
             };
@@ -96,7 +96,7 @@ impl Session {
                 (n, files)
             })
             .collect();
-        let pane = match self.agent_start(at, harness, None, &root, (Vec::new(), None)) {
+        let pane = match self.agent_start(at, harness, None, &root, Default::default()) {
             Ok(pane) => pane,
             Err(no) => return no,
         };

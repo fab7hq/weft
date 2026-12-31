@@ -25,7 +25,7 @@ pub use weft_core::session::{
     Choice, Context, Doing, Done, How, Is, Kind, Limit, Listed, Named, Question, Running,
 };
 
-pub use account::{sign_in, signed_in};
+pub use account::{sign_in, sign_out, signed_in};
 pub use left::end_all;
 pub use offers::offers;
 pub use past::{Past, past};

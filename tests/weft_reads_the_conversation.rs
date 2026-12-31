@@ -123,7 +123,12 @@ fn an_agent_reads_its_sessions_transcript_and_nothing_else() {
         let _ = server::Session::serve_with(&listening, &at, Some(harnesses));
     });
     let mut c = Client::attach(&socket, &root);
-    c.answer(Call::StartSession { harness: "grok".into(), session: None, folder: None });
+    c.answer(Call::StartSession {
+        harness: "grok".into(),
+        session: None,
+        folder: None,
+        account: None,
+    });
     c.runs("headless");
 
     let token = support::token_of(&agents, 0);

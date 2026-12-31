@@ -9,12 +9,18 @@ license = "Apache-2.0"
 [dependencies]
 anyhow = "1.0.104"
 base64ct = { version = "1.8.3", features = ["alloc"] }
+# A pack of a language comes gzipped.
+flate2 = "1"
 jiff = "1.1.1"
 libc = "0.2.189"
 portable-pty = "0.9.0"
 # RingFrame, called through `ringframe::api` for every record it offers.
 ringframe = { path = "../ringframe" }
 serde_json = "1.0.151"
+# What came is what was meant to.
+sha2 = "0.11.0"
+# Speech, read on this machine.
+tinyasr = { path = "../../vendor/tinyasr" }
 toml = "1.1.6"
 # A harness's own event stream: blocking, one thread per stream.
 tungstenite = "0.30.0"
@@ -25,4 +31,3 @@ weft-term = { path = "../weft-term" }
 [dev-dependencies]
 weft-core = { path = "../weft-core", features = ["fixtures"] }
 tempfile = "3"
-sha2 = "0.11.0"

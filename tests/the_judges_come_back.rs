@@ -295,7 +295,8 @@ fn a_restarted_weft_finishes_an_open_eval() {
     // answered.
     let (socket, dir) = daemon("weft-judges-back-1", &app_home, &root);
     let mut c = opened(&socket, &root);
-    let start = Call::StartSession { harness: "sh".into(), session: None, folder: None };
+    let start =
+        Call::StartSession { harness: "sh".into(), session: None, folder: None, account: None };
     let work = c.ask(start)["pane"].as_u64().unwrap() as u32;
     c.until("the work's session is ready", |c| {
         c.states

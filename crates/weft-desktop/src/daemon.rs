@@ -311,6 +311,8 @@ pub enum Then {
         step: Option<Step>,
         files: Vec<PathBuf>,
     },
+    /// A recording begun: its number, which its sound goes with.
+    Listening,
     /// The answer to what the agent in this pane asks: refused, it asks still.
     Answered {
         pane: u32,
@@ -539,6 +541,20 @@ struct Owed {
     act: Option<String>,
 }
 
+/// Whose login runs: an account's, by its id and with none the app's own, or
+/// that of a new one of this name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Whose {
+    Account(String),
+    New(String),
+}
+
+impl Default for Whose {
+    fn default() -> Self {
+        Whose::Account(String::new())
+    }
+}
+
 /// One opened project, as the daemon last said it.
 pub struct ProjectClient {
     pub root: PathBuf,
@@ -562,6 +578,8 @@ pub struct ProjectClient {
     told: HashMap<u32, (u16, u16)>,
     /// The app's own login that runs, when this window opened one.
     pub sign_in: Option<PaneView>,
+    /// Whose login that is.
+    pub signs_in: Whose,
     pub panes: Vec<PaneView>,
     pub units: Vec<Unit>,
     pub readiness: Value,
@@ -572,6 +590,10 @@ pub struct ProjectClient {
     pub remote: Option<Value>,
     /// Which of the bell's notifications were put away, on any device.
     pub away: weft_core::notice::Away,
+    /// What reads the person's speech here; none from a daemon without it.
+    pub voice: Option<weft_core::voice::View>,
+    /// What was heard, not taken by the window yet.
+    pub heard: Vec<Heard>,
     pub records: Value,
     pub work: Work,
     /// The daemon has said which panes the project has: a tab of any other is
@@ -653,6 +675,21 @@ fn away_of(said: &Value) -> weft_core::notice::Away {
     serde_json::from_value(said["notices"].clone()).unwrap_or_default()
 }
 
+fn voice_of(said: &Value) -> Option<weft_core::voice::View> {
+    serde_json::from_value(said.get("voice")?.clone()).ok()
+}
+
+/// What the daemon heard so far in a recording of this window's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Heard {
+    pub listening: u64,
+    pub words: weft_core::voice::Heard,
+    /// It is all that was said.
+    pub done: bool,
+    /// Why not all of it was read, by its code.
+    pub fault: Option<String>,
+}
+
 impl ProjectClient {
     /// A project not connected to the daemon (yet, or any more): it shows what
     /// it last knew, and every call is refused until it is connected.
@@ -669,6 +706,7 @@ impl ProjectClient {
             remotes: 0,
             told: HashMap::new(),
             sign_in: None,
+            signs_in: Whose::default(),
             panes: Vec::new(),
             units: Vec::new(),
             readiness: serde_json::json!({}),
@@ -676,6 +714,8 @@ impl ProjectClient {
             settled: HashMap::new(),
             remote: None,
             away: Default::default(),
+            voice: None,
+            heard: Vec::new(),
             records: serde_json::json!({}),
             work: Default::default(),
             opened: false,
@@ -758,6 +798,7 @@ impl ProjectClient {
                 client.start_at_login = said["start_at_login"].as_bool().unwrap_or(false);
                 client.remote = said.get("remote").filter(|v| !v.is_null()).cloned();
                 client.away = away_of(&said);
+                client.voice = voice_of(&said);
                 client.update = said["update"].as_str().map(str::to_string);
                 let config = client.send(Call::ConfigGet)?;
                 client.config = client.wait(config)?.ok();
@@ -890,6 +931,7 @@ impl ProjectClient {
             opened.get("setup").and_then(|v| serde_json::from_value(v.clone()).ok()).flatten();
         self.remote = opened.get("remote").filter(|v| !v.is_null()).cloned();
         self.away = away_of(opened);
+        self.voice = voice_of(opened);
         if let Some(r) = opened.get("routing") {
             self.routing = Routing::opened(r);
         }
@@ -1143,7 +1185,7 @@ impl ProjectClient {
     }
 
     /// Write `call` to the daemon; its answer is taken by [`ProjectClient::pump`].
-    fn send(&mut self, call: Call) -> Result<u64> {
+    pub(crate) fn send(&mut self, call: Call) -> Result<u64> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let link = self.link.as_ref().ok_or_else(|| anyhow!("{}", not_connected()))?;
@@ -1321,7 +1363,9 @@ impl ProjectClient {
                     // What an agent says comes in pieces, and is read whole.
                     if !matches!(&line, Line::Event(Event::Said { .. })) {
                         p.changed = true;
-                        p.moved |= matches!(&line, Line::Event(_));
+                        let voice =
+                            matches!(&line, Line::Event(Event::Voice { .. } | Event::Heard { .. }));
+                        p.moved |= matches!(&line, Line::Event(_)) && !voice;
                     }
                     if let Some(a) = self.take(line) {
                         p.answered.push(a);
@@ -1416,6 +1460,11 @@ impl ProjectClient {
             Event::Update { version } => self.update = version,
             Event::Notices { away } => self.away = away,
             Event::Presence { .. } | Event::RemoteAct { .. } | Event::Signal(_) => {}
+            Event::Voice { view } => self.voice = Some(view),
+            Event::Heard { listening, text, open, done, fault } => {
+                let words = weft_core::voice::Heard { text, open };
+                self.heard.push(Heard { listening, words, done, fault });
+            }
             Event::Remote { view } => {
                 self.remote = Some(view);
                 self.remotes += 1;
@@ -1464,9 +1513,15 @@ impl ProjectClient {
     }
 
     /// Start a new agent (or resume `session`); its pane comes in the answer.
-    pub fn spawn(&mut self, harness: &str, session: Option<&str>) -> Result<u64> {
+    pub fn spawn(
+        &mut self,
+        harness: &str,
+        account: Option<&str>,
+        session: Option<&str>,
+    ) -> Result<u64> {
         let (name, session_id) = (harness.to_string(), session.map(str::to_string));
-        let call = Call::StartSession { harness: name, session: session_id, folder: None };
+        let account = account.map(str::to_string);
+        let call = Call::StartSession { harness: name, session: session_id, folder: None, account };
         let then =
             Then::Started { harness: harness.to_string(), session: session.map(str::to_string) };
         self.tell(call, then)
@@ -1669,35 +1724,47 @@ impl ProjectClient {
         self.tell(call, then)
     }
 
-    pub fn setup(&mut self, act: &str, harness: &str, path: &str) -> Result<()> {
+    pub fn setup(&mut self, act: &str, harness: &str, account: &str, path: &str) -> Result<()> {
         let call = Call::Setup {
             act: act.to_string(),
             harness: harness.to_string(),
             path: path.to_string(),
+            account: account.to_string(),
             light: false,
         };
-        let then = Then::Setup { act: act.to_string(), target: harness.to_string() };
+        // An account's name or its leaving is no update.
+        let then = match act {
+            "account_rename" | "account_remove" => Then::Refusal,
+            _ => Then::Setup { act: act.to_string(), target: harness.to_string() },
+        };
         self.tell(call, then).map(|_| ())
     }
 
     /// Open `harness`'s own login: what it prints, and what the person types,
     /// go through a pane of its own, on the light sheet when `light`.
-    pub fn sign_in(&mut self, harness: &str, light: bool) -> Result<()> {
-        let call = Call::Setup {
-            act: "sign_in".to_string(),
-            harness: harness.to_string(),
-            path: String::new(),
-            light,
+    pub fn sign_in(&mut self, harness: &str, whose: Whose, light: bool) -> Result<()> {
+        let (act, account, path) = match &whose {
+            Whose::Account(id) => ("sign_in", id.clone(), String::new()),
+            Whose::New(name) => ("account_add", String::new(), name.clone()),
         };
+        let (act, harness_name) = (act.to_string(), harness.to_string());
+        let call = Call::Setup { act, harness: harness_name, path, account, light };
         self.told.remove(&SIGN_IN);
         self.tell(call, Then::SignIn)?;
         self.sign_in = Some(PaneView::new(SIGN_IN, harness.to_string()));
+        self.signs_in = whose;
         Ok(())
     }
 
     pub fn end_sign_in(&mut self) -> Result<()> {
         let act = "sign_in_close".to_string();
-        let call = Call::Setup { act, harness: String::new(), path: String::new(), light: false };
+        let call = Call::Setup {
+            act,
+            harness: String::new(),
+            path: String::new(),
+            account: String::new(),
+            light: false,
+        };
         self.sign_in = None;
         self.tell(call, Then::Refusal).map(|_| ())
     }

@@ -716,11 +716,15 @@ impl Session {
         session: Option<String>,
         folder: &Path,
     ) -> Option<u32> {
+        use super::headless::On;
         use crate::agent::Pick;
         let e = &agent.execution;
         let picks = [e.model.clone().map(Pick::Model), e.effort.clone().map(Pick::Effort)];
-        let picks = picks.into_iter().flatten().collect();
-        let pane = self.agent_start(at, &e.harness, session, folder, (picks, None)).ok()?;
+        let on = On { picks: picks.into_iter().flatten().collect(), ..On::default() };
+        // One of an account that is gone from Weft is not gone on with.
+        let all = &self.accounts.all;
+        let session = session.filter(|s| !all.removed(&e.harness, all.session(s)));
+        let pane = self.agent_start(at, &e.harness, session, folder, on).ok()?;
         if !self.projects[at].seat(pane)?.running {
             self.close_agent(at, pane);
             return None;
@@ -7098,6 +7102,7 @@ done
             harness: "claude-code".into(),
             session: None,
             folder: None,
+            account: None,
         });
         let pane = started.unwrap()["pane"].as_u64().unwrap() as u32;
         let token = d.token(pane);
@@ -7368,7 +7373,12 @@ done
         d.call(Call::Open { path, rows: 24, cols: 80, raw: false }).unwrap();
         let lead = d.start_demo();
         let folder = None;
-        let call = Call::StartSession { harness: "claude-code".into(), session: None, folder };
+        let call = Call::StartSession {
+            harness: "claude-code".into(),
+            session: None,
+            folder,
+            account: None,
+        };
         let own = d.call(call).unwrap()["pane"].as_u64().unwrap() as u32;
         let ask = WeaveVerb::Ask {
             agent: "helper".into(),
@@ -13565,6 +13575,7 @@ done
             harness: "claude-code".into(),
             session: Some(made.clone()),
             folder: None,
+            account: None,
         };
         let third = d.call(resume).unwrap()["pane"].as_u64().unwrap() as u32;
         w.told_of("research", "its panel", |v| v["making"]["pane"] == third);

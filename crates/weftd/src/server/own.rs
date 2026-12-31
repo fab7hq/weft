@@ -160,6 +160,7 @@ pub(super) struct Reads {
     /// The project whose units it reads, and no other's.
     project: PathBuf,
     harnesses: weft_core::harness::Harnesses,
+    accounts: crate::accounts::Kept,
     /// The pasts of the sessions that run here, by harness and session.
     running: Vec<((String, String), Past)>,
     /// Where the processes of its agents are kept.
@@ -172,7 +173,8 @@ impl Reads {
     pub fn files(&self) -> Transcripts {
         let of = |h: &Harness| Some((h.name.clone(), (h.conversation.clone()?, h.config_home())));
         let all = self.harnesses.iter().filter(|h| h.headless.replay.is_none());
-        Transcripts { kept: all.filter_map(of).collect(), ..Default::default() }
+        let kept = all.filter_map(of).collect();
+        Transcripts { kept, homes: self.accounts.homes(), ..Default::default() }
     }
 
     /// Those, and the past of each session of `unit` that its harness tells
@@ -206,7 +208,8 @@ impl Reads {
             Some((_, past)) => past.read(),
             None => {
                 let mark = format!("past-{session}-{}", std::process::id());
-                crate::agent::past(h, session, folder, &mark, &self.agents)
+                let h = self.accounts.session(h, session);
+                crate::agent::past(&h, session, folder, &mark, &self.agents)
             }
         };
         Some((read, said?))
@@ -522,6 +525,7 @@ impl Session {
         Reads {
             project: p.root.clone(),
             harnesses: p.known.harnesses.clone(),
+            accounts: self.accounts.clone(),
             running: p.roster.agents.iter().filter_map(|a| a.past()).collect(),
             agents: Self::agents_kept(&self.config),
         }

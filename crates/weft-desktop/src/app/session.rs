@@ -127,17 +127,7 @@ impl WeftDesktopApp {
     /// Where the keyboard rests: the message field of the agent in front, or
     /// its terminal where that is what shows.
     pub(super) fn rest(&self) -> Focus {
-        match self.front_agent() {
-            Some((_, s))
-                if self.front_shows()
-                    && !self.sub_agent_in_front()
-                    && matches!(s.runs, Runs::Starting | Runs::Headless) =>
-            {
-                // What it asks is answered first: its field takes no words.
-                if s.signed_out || !s.asks.is_empty() { Focus::Terminal } else { Focus::Message }
-            }
-            _ => Focus::Terminal,
-        }
+        if self.takes_words() && !self.speaks_here() { Focus::Message } else { Focus::Terminal }
     }
 
     /// Each agent's request as it stands, and the keyboard where there is
@@ -213,6 +203,8 @@ impl WeftDesktopApp {
                 _ => None,
             },
             level,
+            speech: self.speech_shown(),
+            no_mic: self.speech.no,
             width: self.panes_width(),
             split: self.state.panes.groups.len() > 1,
             coach_of: coach.as_deref(),
@@ -272,6 +264,7 @@ impl WeftDesktopApp {
                 self.toggle(Menu::Foot(menu));
                 return;
             }
+            SessionAct::Speak => return self.speak(&project, pane),
             // The ring stays, for another look or another pick.
             SessionAct::Step(step) => {
                 let picked = self.step_of(&project, pane) == Some(step);
@@ -372,7 +365,8 @@ impl WeftDesktopApp {
         let answering = self.talks.get(&key).and_then(|t| t.answering.clone());
         let Some(a) = answering.filter(|a| !a.sent) else { return };
         if a.need == Need::SignedOut {
-            return self.sign_in(&s.harness);
+            let account = s.account.as_ref().map(|a| a.id.clone()).unwrap_or_default();
+            return self.sign_in(&s.harness, crate::daemon::Whose::Account(account));
         }
         if !matches!(a.need, Need::Ask(_)) {
             let verb = self.terminal_of(project, s.pane);
@@ -427,6 +421,7 @@ impl WeftDesktopApp {
             self.set_step(project, pane, step);
         }
         self.add(project, pane, files.into_iter().map(Given::File).collect());
+        self.put_before_speech(project, pane, words);
         let field = self.field_of(project, pane);
         let held = field.text().to_string();
         let all = if held.is_empty() { words.to_string() } else { format!("{words}\n{held}") };

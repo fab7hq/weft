@@ -153,6 +153,9 @@ pub fn allowed(call: &Call) -> bool {
         Call::ConfigGet | Call::ConfigRetire => true,
         // Notifications the person opened or cleared there.
         Call::PutAway { .. } => true,
+        // What the person says there, and the languages and the service that
+        // read it.
+        Call::Voice(_) => true,
         Call::ConfigSet { scope, key, .. } => {
             let first = key.first().map(String::as_str);
             scope == "machine" && !matches!(first, Some("harnesses" | "remote" | "projects"))
@@ -283,6 +286,7 @@ mod tests {
                 act: "run".into(),
                 harness: String::new(),
                 path: String::new(),
+                account: String::new(),
                 light: false,
             },
             Call::Turbo { on: true },
@@ -330,7 +334,12 @@ mod tests {
                 verb: SessionVerb::Terminal { rows: 24, cols: 80, light: false },
             },
             Call::Session { pane: 0, verb: SessionVerb::Back },
-            Call::StartSession { harness: "sh".into(), session: None, folder: Some("/".into()) },
+            Call::StartSession {
+                harness: "sh".into(),
+                session: None,
+                folder: Some("/".into()),
+                account: None,
+            },
             Call::Act { act: "ask".into(), unit: None, text: None, eval: None, draft: None },
             set("project", &["routing", "eval"]),
             set("machine", &["projects", "/p", "routing", "eval"]),
@@ -387,7 +396,7 @@ mod tests {
                 verb: SessionVerb::Prompt { text: "hi".into(), step: None, files: vec![] },
             },
             Call::Session { pane: 0, verb: SessionVerb::Resume },
-            Call::StartSession { harness: "sh".into(), session: None, folder: None },
+            Call::StartSession { harness: "sh".into(), session: None, folder: None, account: None },
             Call::EvalOpen {
                 unit: "session:s".into(),
                 request: "r".into(),
@@ -420,7 +429,12 @@ mod tests {
                 q: None,
             },
             Call::Resolve { pending: "pnd_1".into(), yes: true },
-            Call::StartSession { harness: "sh".into(), session: Some("s".into()), folder: None },
+            Call::StartSession {
+                harness: "sh".into(),
+                session: Some("s".into()),
+                folder: None,
+                account: None,
+            },
             Call::Available,
             Call::Dismiss,
             Call::CloseProject,

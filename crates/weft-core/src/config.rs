@@ -14,6 +14,7 @@ use serde_json::{Map, Value};
 use crate::eval_stages::DEBATE_ROLES;
 use crate::routing::{ACTS, Routing};
 use crate::steps::{Changed, Rule, Step};
+use crate::voice::By;
 
 /// What `weft --serve` writes when there is no file, and never again.
 pub const STARTING: &str = r#"# Weft: where each RingFrame act goes, how an Eval is split, and RingFrame
@@ -55,6 +56,11 @@ pub const STARTING: &str = r#"# Weft: where each RingFrame act goes, how an Eval
 # harness = "<harness>"        # where every role runs, unless it names its own
 # read     = { harness = "<harness>", model = "<model>", effort = "medium" }
 # question = { model = "<model>", effort = "medium" }
+
+# [voice]                      # who reads what you say: set in Settings
+# by = "service"               # this computer, unless set
+# address = "https://api.openai.com/v1"
+# model = "gpt-transcribe"     # its key is kept apart, in voice/key
 
 # [steps.plan]                 # a step of the message field's ring: brainstorm,
 #                              # plan, implement or review. Set in Settings
@@ -133,6 +139,8 @@ pub struct Config {
     keep_files_days: Option<u64>,
     /// `[steps.<step>]`.
     steps: BTreeMap<Step, Changed>,
+    /// `[voice]`.
+    voice: crate::voice::Set,
 }
 
 /// How many days an ended session is kept listed, and a file that was sent
@@ -299,6 +307,11 @@ impl Config {
     /// Whether Weft's own service starts it at login.
     pub fn start_at_login(&self) -> bool {
         self.start_at_login
+    }
+
+    /// Who reads what the person says, and where the service is.
+    pub fn voice(&self) -> &crate::voice::Set {
+        &self.voice
     }
 
     /// How many days an ended, quiet session stays listed before it is
@@ -565,6 +578,20 @@ impl Config {
                     for (k, v) in t {
                         match (k.as_str(), v.as_u64()) {
                             ("keep_days", Some(days)) => self.keep_files_days = Some(days),
+                            _ => self.ignored.push(format!("{here}.{k}")),
+                        }
+                    }
+                }
+                ("voice", Value::Object(t)) => {
+                    for (k, v) in t {
+                        let said = v.as_str().map(str::trim).filter(|v| !v.is_empty());
+                        match (k.as_str(), said) {
+                            ("by", Some("computer")) => self.voice.by = By::Computer,
+                            ("by", Some("service")) => self.voice.by = By::Service,
+                            ("model", Some(m)) => self.voice.model = m.into(),
+                            ("address", Some(a)) if crate::voice::address(a).is_some() => {
+                                self.voice.address = crate::voice::address(a).unwrap_or_default()
+                            }
                             _ => self.ignored.push(format!("{here}.{k}")),
                         }
                     }

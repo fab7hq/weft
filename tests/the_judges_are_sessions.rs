@@ -336,7 +336,8 @@ fn the_judges_of_an_eval_are_sessions_weft_starts() {
     c.ask(Call::Open { rows: 24, cols: 80, path: path.clone(), raw: true });
 
     // The work's own session, which nothing of the Eval's must be sent to.
-    let start = Call::StartSession { harness: "sh".into(), session: None, folder: None };
+    let start =
+        Call::StartSession { harness: "sh".into(), session: None, folder: None, account: None };
     let work = c.ask(start)["pane"].as_u64().unwrap() as u32;
     c.until("the work's session is ready", |c| {
         c.states

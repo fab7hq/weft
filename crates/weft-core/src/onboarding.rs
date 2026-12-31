@@ -24,6 +24,8 @@ pub enum State {
     Behind { have: String, latest: String },
     /// The plugin is in it, and nobody is signed in to it.
     SignedOut,
+    /// The person took every account of it out of Weft.
+    NoAccount,
     /// Its program is not on `PATH` and not where the person said.
     NotFound,
     /// It runs; the plugin is not in it, and its file says how to put it there.
@@ -46,7 +48,7 @@ impl State {
         match self {
             State::Ready { .. } => "✓",
             State::Behind { .. } => "↑",
-            State::SignedOut => "■",
+            State::SignedOut | State::NoAccount => "■",
             State::NotFound | State::NotSetUp | State::CannotInstall => "✗",
             State::Unknown => "?",
             State::Running(_) | State::Checking => "…",
@@ -69,6 +71,7 @@ impl State {
             State::Ready { .. } => "Ready",
             State::Behind { .. } => "Plugin behind",
             State::SignedOut => "Signed out",
+            State::NoAccount => "No account",
             State::NotFound => "Not found",
             State::NotSetUp => "Not set up",
             State::CannotInstall => "Set up by hand",
@@ -85,6 +88,7 @@ impl State {
             State::Ready { version: None } => "ready".into(),
             State::Behind { have, latest } => format!("plugin {have} → {latest}"),
             State::SignedOut => "signed out".into(),
+            State::NoAccount => "no account".into(),
             State::NotFound => "not found".into(),
             State::NotSetUp => "not set up".into(),
             State::CannotInstall => "Weft cannot do this one: its setup page says how".into(),
@@ -104,6 +108,7 @@ impl State {
         match self {
             State::Ready { .. } | State::Behind { .. } => None,
             State::SignedOut => Some("settings.apps.signed_out"),
+            State::NoAccount => Some("settings.apps.no_account"),
             State::NotFound => Some("settings.apps.missing"),
             State::NotSetUp | State::CannotInstall | State::Failed { .. } => {
                 Some("settings.apps.setup")
@@ -121,6 +126,7 @@ impl State {
             State::NotSetUp | State::Failed { .. } => Some(Next::SetUp),
             State::Behind { .. } => Some(Next::Update),
             State::SignedOut => Some(Next::SignIn),
+            State::NoAccount => Some(Next::AddAccount),
             _ => None,
         }
     }
@@ -136,6 +142,8 @@ pub enum Next {
     Update,
     /// Open its own login.
     SignIn,
+    /// The same, for a new account.
+    AddAccount,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +157,26 @@ pub struct Row {
     /// The program's own version, as its `--version` says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// The person's accounts of it and how each stands, for an app that can
+    /// have several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accounts: Option<Vec<Account>>,
+}
+
+/// One account of an app, as Settings and Start show it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    pub state: State,
+}
+
+impl Account {
+    pub fn new(a: &crate::accounts::Account, state: State) -> Self {
+        Account { id: a.id.clone(), name: a.name.clone(), email: a.who.email.clone(), state }
+    }
 }
 
 /// The first version number a program's `--version` says: digits with at
@@ -168,6 +196,40 @@ impl Row {
             self.state = State::SignedOut;
         }
         self
+    }
+
+    /// With its accounts, standing as the best of them does: it can be used as
+    /// soon as one can.
+    pub fn over(mut self, accounts: Vec<Account>) -> Self {
+        let rank = |s: &State| match s {
+            State::Ready { .. } => 0,
+            State::Behind { .. } => 1,
+            State::Checking | State::Running(_) => 2,
+            State::SignedOut => 3,
+            State::NotSetUp | State::Failed { .. } => 4,
+            _ => 5,
+        };
+        let best = accounts.iter().map(|a| &a.state).min_by_key(|s| rank(s));
+        self.state = best.cloned().unwrap_or(State::NoAccount);
+        self.accounts = Some(accounts);
+        self
+    }
+
+    /// The account a new agent takes unless the person picks another: the one
+    /// used `last`, else the first that can start.
+    pub fn picked(&self, last: Option<&str>) -> Option<&Account> {
+        let mut can = self.accounts.iter().flatten().filter(|a| a.state.not_ready().is_none());
+        let used = can.clone().find(|a| Some(a.id.as_str()) == last);
+        used.or_else(|| can.next())
+    }
+
+    pub fn account(&self, id: &str) -> Option<&Account> {
+        self.accounts.iter().flatten().find(|a| a.id == id)
+    }
+
+    /// How it stands, and each of its accounts.
+    fn states(&self) -> impl Iterator<Item = &State> {
+        std::iter::once(&self.state).chain(self.accounts.iter().flatten().map(|a| &a.state))
     }
 
     /// The row as the view prints it: the mark, the name, and what it needs.
@@ -206,6 +268,9 @@ pub struct View {
     pub pending_release: bool,
     /// Every harness, by title.
     pub rows: Vec<Row>,
+    /// The account used last of each app, by project.
+    #[serde(default, skip_serializing_if = "crate::accounts::Last::is_empty")]
+    pub last: crate::accounts::Last,
     /// What the last thing the person did came to, when it did not work: a
     /// path that is not a program, a config.toml that could not be edited, a
     /// configuration sync that failed.
@@ -241,9 +306,11 @@ impl View {
     pub fn needs_anything(&self) -> bool {
         self.weft_behind
             || self.configuration_behind
-            || self.rows.iter().any(|r| {
-                matches!(r.state, State::Behind { .. } | State::NotSetUp | State::Failed { .. })
-            })
+            || self
+                .rows
+                .iter()
+                .flat_map(Row::states)
+                .any(|s| matches!(s, State::Behind { .. } | State::NotSetUp | State::Failed { .. }))
     }
 
     /// The mark of Weft's own row: behind, installed and waiting, not asked
@@ -275,7 +342,7 @@ impl View {
             && !self.weft_behind
             && !self.weft_waiting
             && !self.configuration_behind
-            && !self.rows.iter().any(|r| matches!(r.state, State::Behind { .. }))
+            && !self.rows.iter().flat_map(Row::states).any(|s| matches!(s, State::Behind { .. }))
     }
 
     /// Whether Update all has anything to run: RingFrame's configuration.
@@ -283,6 +350,12 @@ impl View {
     /// its plugin updated, from its own row in Settings › Agent apps.
     pub fn proceeds(&self) -> bool {
         self.configuration_behind
+    }
+
+    /// The account a new agent of `app` takes in `project`.
+    pub fn picked(&self, project: &str, app: &str) -> Option<&Account> {
+        let last = self.last.get(project).and_then(|p| p.get(app));
+        self.row(app)?.picked(last.map(String::as_str))
     }
 
     pub fn row(&self, name: &str) -> Option<&Row> {
@@ -308,7 +381,8 @@ pub fn steps(
     let at = |cmd: &[String]| {
         let words: Vec<String> =
             h.argv(cmd).into_iter().map(|w| w.replace("{release}", release)).collect();
-        Step::new(&h.program, &words)
+        let account = h.env().map(|(name, value)| (name.to_string(), value));
+        Step { account, ..Step::new(&h.program, &words) }
     };
     let mut out = Vec::new();
     let missing = matches!(state, Readiness::Missing(Gap::Marketplace | Gap::Plugin));
@@ -359,6 +433,7 @@ pub fn checking(h: &Harness) -> Row {
         program: h.program.clone(),
         state: State::Checking,
         version: None,
+        accounts: None,
     }
 }
 
@@ -388,6 +463,7 @@ pub fn row(h: &Harness, found: Option<(Readiness, Option<String>)>, latest: Opti
         program: h.program.clone(),
         state,
         version: None,
+        accounts: None,
     }
 }
 
@@ -418,6 +494,7 @@ mod tests {
             program: name.into(),
             state,
             version: None,
+            accounts: None,
         };
         let view = View {
             rows: vec![
@@ -687,7 +764,29 @@ mod tests {
             program: "c".into(),
             state: State::Behind { have: "0.1.0".into(), latest: "0.2.0".into() },
             version: None,
+            accounts: None,
         });
         assert!(!v.up_to_date());
+    }
+
+    #[test]
+    fn a_new_agent_takes_the_account_used_last_that_can_start() {
+        let account =
+            |id: &str, state| Account { id: id.into(), name: id.into(), email: None, state };
+        let ready = || State::Ready { version: None };
+        let all = vec![
+            account("out", State::SignedOut),
+            account("home", ready()),
+            account("work", ready()),
+        ];
+        let mut view =
+            View { rows: vec![checking(&harness("codex")).over(all)], ..View::default() };
+        let picked = |v: &View| v.picked("/p", "codex").map(|a| a.id.clone());
+        assert_eq!(picked(&view).as_deref(), Some("home"));
+        for (last, takes) in [("work", "work"), ("out", "home"), ("gone", "home")] {
+            view.last = [("/p".into(), [("codex".into(), last.into())].into())].into();
+            assert_eq!(picked(&view).as_deref(), Some(takes));
+        }
+        assert_eq!(view.picked("/p", "grok"), None);
     }
 }

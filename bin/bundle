@@ -35,6 +35,7 @@ sed -e "s/VERSION/$version/g" \
     -e "s|<string>com.getfab7.weft</string>|<string>$bundle_id</string>|" \
     "$root/assets/macos/Info.plist" > "$app/Contents/Info.plist"
 cp "$root/assets/weft.icns" "$app/Contents/Resources/weft.icns"
+cp "$root/LICENSE" "$root/NOTICE" "$app/Contents/Resources/"
 "$root/bin/fab7-files" "$fab7" "$app/Contents/Resources/fab7"
 
 # Its tools first, then the bundle, as codesign wants. The hardened runtime
@@ -42,11 +43,14 @@ cp "$root/assets/weft.icns" "$app/Contents/Resources/weft.icns"
 identity=${WEFT_SIGN_IDENTITY:--}
 hardened=
 [ "$identity" = - ] || hardened="--options runtime"
-for name in weft ringframe weft-desktop; do
+for name in weft ringframe; do
     # shellcheck disable=SC2086 # empty, or two words
     codesign --force $hardened --timestamp=none -s "$identity" "$app/Contents/MacOS/$name"
 done
+# The app alone may use the microphone, which the hardened runtime refuses
+# without this.
 # shellcheck disable=SC2086
-codesign --force $hardened --timestamp=none -s "$identity" "$app"
+codesign --force $hardened --timestamp=none --entitlements "$root/assets/macos/weft.entitlements" \
+    -s "$identity" "$app"
 codesign --verify --deep --strict "$app"
 printf 'Made %s (weft %s), signed %s\n' "$app" "$version" "$([ "$identity" = - ] && echo 'ad hoc' || echo "as $identity")"

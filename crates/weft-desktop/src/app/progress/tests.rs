@@ -224,7 +224,14 @@ fn the_eval_view_shows_its_readers_steps_counted() {
 }
 
 fn setup_row(name: &str, title: &str, state: SetupState) -> SetupRow {
-    SetupRow { name: name.into(), title: title.into(), program: name.into(), state, version: None }
+    SetupRow {
+        name: name.into(),
+        title: title.into(),
+        program: name.into(),
+        state,
+        version: None,
+        accounts: None,
+    }
 }
 
 /// An agent app's failed update says why under its row while the app is not
@@ -323,7 +330,7 @@ fn updates_show_each_updates_steps_and_count() {
     let sheet = app.render().find_layer("sheet Updates").unwrap().clone();
     let why = sheet.find_layer("job failed").expect("why").all_text();
     assert!(why.contains("the release could not be read"), "{why}");
-    app.dispatch(SheetAct::SetupRun("ringframe".into()));
+    app.dispatch(SheetAct::SetupRun { target: "ringframe".into(), account: String::new() });
     call_of(&mut wire, |c| matches!(c, Call::Setup { .. }));
     assert!(app.store.clients[0].jobs.is_empty(), "run again");
 }

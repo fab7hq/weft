@@ -354,6 +354,8 @@ impl Project {
                     "agent": agent_id(&self.key, p.pane),
                     "project": self.name,
                     "harness": harness,
+                    "called": self.live.get(&p.pane).map(Session::called),
+                    "account": self.live.get(&p.pane).and_then(|s| Some(&s.account.as_ref()?.id)),
                     "title": title,
                     "turn": turn,
                     "running": p.running,
@@ -398,6 +400,7 @@ impl Project {
             let row = e.unit.strip_prefix("session:").and_then(|id| self.session_row(id));
             let mut told = json!(e);
             told["harness"] = row.map(|r| r.harness.clone()).into();
+            told["called"] = row.map(|r| r.called()).into();
             told["session"] = row.and_then(|r| r.title.clone()).into();
             told
         });
@@ -420,10 +423,23 @@ impl Project {
 }
 
 /// Each harness Weft has a file for, and how it stands as the machine's
-/// setup view said: what Settings lists, with or without a project open.
-pub fn supported(files: &Harnesses, standing: &Value) -> Value {
-    use weft_core::onboarding::State;
-    let rows = standing.as_array().map(Vec::as_slice).unwrap_or_default();
+/// setup view said: what Settings lists, with or without a project open. The
+/// person's accounts of it go by name alone, with the one an agent started in
+/// each of `projects` takes unless they pick another.
+pub fn supported(files: &Harnesses, setup: &Value, projects: &[&Project]) -> Value {
+    use weft_core::onboarding::{Account, Row, State};
+    let rows = setup["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let of = |a: &Account| json!({"id": a.id, "name": a.name, "state": a.state.code(), "not_ready": a.state.not_ready()});
+    let last = |p: &Project, app: &str| {
+        let mut all = setup["last"].as_object().into_iter().flatten();
+        let (_, apps) = all.find(|(root, _)| project_key(Path::new(root)) == p.key)?;
+        apps[app].as_str().map(str::to_string)
+    };
+    let picks = |r: &Row| -> serde_json::Map<String, Value> {
+        let pick =
+            |p: &&Project| Some((p.name.clone(), json!(r.picked(last(p, &r.name).as_deref())?.id)));
+        projects.iter().filter_map(pick).collect()
+    };
     files
         .0
         .iter()
@@ -431,6 +447,8 @@ pub fn supported(files: &Harnesses, standing: &Value) -> Value {
             let row = rows.iter().find(|r| r["name"] == h.name.as_str());
             let state = row.and_then(|r| serde_json::from_value(r["state"].clone()).ok());
             let state: State = state.unwrap_or(State::Unknown);
+            let full = row.and_then(|r| serde_json::from_value::<Row>(r.clone()).ok());
+            let accounts = full.as_ref().and_then(|r| r.accounts.as_ref());
             json!({
                 "harness": h.name, "title": h.title,
                 "version": row.and_then(|r| r["version"].as_str()),
@@ -438,6 +456,8 @@ pub fn supported(files: &Harnesses, standing: &Value) -> Value {
                 "state": state.code(),
                 "not_ready": state.not_ready(),
                 "eval": h.eval,
+                "accounts": accounts.map(|all| all.iter().map(of).collect::<Vec<_>>()),
+                "picks": full.as_ref().filter(|_| accounts.is_some()).map(picks),
             })
         })
         .collect()
@@ -482,7 +502,8 @@ impl Project {
 
     /// A session as AGENTS sends it (remote.md §6 `Agent`).
     fn agent_json(&self, r: &weft_core::sessions::Row) -> Value {
-        json!({"session": r.id, "harness": r.harness, "state": r.state, "turn": r.turn,
+        json!({"session": r.id, "harness": r.harness, "called": r.called(),
+               "state": r.state, "turn": r.turn,
                "title": r.title, "started": r.started, "at": r.last, "asks": r.asks,
                "resumable": r.resumable, "agent": r.pane.map(|p| agent_id(&self.key, p))})
     }
@@ -501,16 +522,16 @@ impl Project {
             let agent = row.pane.map(|p| agent_id(&self.key, p));
             return Err((("running", format!("{id} is running")), agent));
         }
-        Ok(starting(harness, Some(id.into())))
+        Ok(starting(harness, Some(id.into()), None))
     }
 
     /// The call that starts a fresh agent of `harness` here, one the daemon
-    /// offered.
-    pub fn start(&self, harness: &str) -> Result<Call, Refusal> {
+    /// offered, as the account named or the one used last.
+    pub fn start(&self, harness: &str, account: Option<&str>) -> Result<Call, Refusal> {
         if !self.starts.iter().any(|h| h == harness) {
             return Err(("no_harness", format!("{harness} cannot be started in {}", self.name)));
         }
-        Ok(starting(harness, None))
+        Ok(starting(harness, None, account))
     }
 
     /// The Ask with this id, if it is on this project's board.
@@ -524,6 +545,7 @@ impl Project {
         let agent = session.map(|r| weft_core::tree::Agent {
             session: r.id.clone(),
             harness: r.harness.clone(),
+            called: r.called(),
             state: r.state,
             turn: r.turn,
             title: r.title.clone(),
@@ -600,8 +622,9 @@ impl Project {
 }
 
 /// The call that starts `harness`, fresh or on `session`.
-fn starting(harness: &str, session: Option<String>) -> Call {
-    Call::StartSession { harness: harness.to_string(), session, folder: None }
+fn starting(harness: &str, session: Option<String>, account: Option<&str>) -> Call {
+    let account = account.map(str::to_string);
+    Call::StartSession { harness: harness.to_string(), session, folder: None, account }
 }
 
 /// What a device's act on an Eval asks the daemon (remote.md §6): stop it,
@@ -954,7 +977,7 @@ mod tests {
         codex["eval"] = Value::Null;
         let claude = serde_json::to_value(files.find("claude-code").unwrap()).unwrap();
         let files = serde_json::from_value(json!([claude, codex])).unwrap();
-        let rows = supported(&files, &Value::Null);
+        let rows = supported(&files, &Value::Null, &[]);
         assert_eq!(rows[0]["eval"]["effort"], "model");
         assert_eq!(rows[0]["eval"]["default"]["read"], "medium");
         assert_eq!(rows[1]["eval"], Value::Null);
@@ -965,18 +988,48 @@ mod tests {
     #[test]
     fn how_a_harness_stands_goes_as_a_code() {
         let files = weft_core::harness::fixture::harnesses();
-        let standing = json!([
+        let standing = json!({"rows": [
             {"name": "claude-code", "state": {"ready": {"version": null}}},
-            {"name": "codex", "state": "signed_out"}]);
-        let rows = supported(&files, &standing);
+            {"name": "codex", "state": "signed_out"}]});
+        let rows = supported(&files, &standing, &[]);
         let of = |name: &str| {
             let row = rows.as_array().unwrap().iter().find(|r| r["harness"] == name).unwrap();
             (row["state"].clone(), row["not_ready"].clone())
         };
         assert_eq!(of("claude-code"), (json!("ready"), Value::Null));
         assert_eq!(of("codex"), (json!("signed_out"), json!("settings.apps.signed_out")));
-        let unsaid = supported(&files, &Value::Null);
+        let unsaid = supported(&files, &Value::Null, &[]);
         assert_eq!(unsaid[0]["state"], "unknown", "an app not asked yet is not known to stand");
+    }
+
+    /// A person's accounts go by name, never by their email, with the one that
+    /// is picked in each project: the last used there, else the first ready.
+    #[test]
+    fn an_apps_accounts_go_by_name_with_the_one_each_project_takes() {
+        let files = weft_core::harness::fixture::harnesses();
+        let ready = json!({"ready": {"version": null}});
+        let (a, b) = (Path::new("/work/shop"), Path::new("/work/site"));
+        let setup = json!({
+            "last": {"/work/shop": {"claude-code": "x"}},
+            "rows": [
+                {"name": "claude-code", "title": "Claude Code", "program": "claude", "state": ready,
+                 "accounts": [
+                    {"id": "own", "name": "Personal", "email": "ada@home.com", "state": ready},
+                    {"id": "x", "name": "Work", "email": "ada@studio.com", "state": ready},
+                    {"id": "y", "name": "Old", "state": "signed_out"}]},
+                {"name": "codex", "title": "Codex", "program": "codex", "state": ready}],
+        });
+        let (a, b) = (Project::opened(a, &json!({})), Project::opened(b, &json!({})));
+        let rows = supported(&files, &setup, &[&a, &b]);
+        assert!(!rows.to_string().contains("ada@"));
+        let claude = &rows[0];
+        assert_eq!(
+            claude["accounts"][1],
+            json!({"id": "x", "name": "Work", "state": "ready", "not_ready": null})
+        );
+        assert_eq!(claude["accounts"][2]["not_ready"], "settings.apps.signed_out");
+        assert_eq!(claude["picks"], json!({"shop": "x", "site": "own"}));
+        assert_eq!((&rows[1]["accounts"], &rows[1]["picks"]), (&Value::Null, &Value::Null));
     }
 
     /// A Git note is asked for with one Seal, and never said of the next.
@@ -1023,9 +1076,10 @@ mod tests {
             harness: "codex".into(),
             session: id.map(str::to_string),
             folder: None,
+            account: None,
         };
-        assert_eq!(p.start("codex"), Ok(session(None)));
-        assert_eq!(p.start("sh").unwrap_err().0, "no_harness");
+        assert_eq!(p.start("codex", None), Ok(session(None)));
+        assert_eq!(p.start("sh", None).unwrap_err().0, "no_harness");
         let ended = weft_core::sessions::State::Ended;
         p.sessions.push(weft_core::sessions::Row::of("codex", "s_old", ended, None, 5));
         assert_eq!(p.resume("codex", "s_old"), Ok(session(Some("s_old"))));
@@ -1108,7 +1162,8 @@ mod tests {
             Ok(Call::StartSession {
                 harness: "claude".into(),
                 session: Some("s_old".into()),
-                folder: None
+                folder: None,
+                account: None
             })
         );
         let refused = |id: &str| p.resume("claude", id).unwrap_err();
@@ -1169,7 +1224,7 @@ mod tests {
         );
         assert_eq!(
             page["rows"][0],
-            json!({"session": "s008", "harness": "claude", "state": "ended", "turn": null,
+            json!({"session": "s008", "harness": "claude", "called": "claude", "state": "ended", "turn": null,
                    "title": "work number 8", "started": 9_992, "at": 9_992, "asks": 0,
                    "resumable": true, "agent": null})
         );

@@ -20,6 +20,8 @@ default = ".codex"
 
 [sign_in]   # its own login, which the person goes through in a terminal
 command = ["login"]
+out = ["logout"]
+who = { email = "/account/email", org = "/account/workspaceName" }   # who is signed in, in its answer about the account
 
 [headless]   # how it runs a session with no terminal, and what it speaks there
 speaks = "app-server"

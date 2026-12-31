@@ -33,7 +33,7 @@ fn start_agent(socket: &Path, project: &Path) -> std::os::unix::net::UnixStream 
     let calls = [
         Call::Hello { client: "weft-desktop/test".into(), protocol: PROTOCOL },
         Call::Open { path: project.to_string_lossy().into_owned(), rows: 24, cols: 80, raw: true },
-        Call::StartSession { harness: "app".into(), session: None, folder: None },
+        Call::StartSession { harness: "app".into(), session: None, folder: None, account: None },
     ];
     for (id, call) in calls.into_iter().enumerate() {
         s.write_all(&Line::Call { id: id as u64, call }.encode()).unwrap();

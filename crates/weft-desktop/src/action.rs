@@ -59,6 +59,8 @@ pub enum WindowAct {
     /// Every notification that asks nothing, put away.
     ClearNotices,
     RequestQuit,
+    /// The system's own page of which apps may use the microphone.
+    MicSettings,
     /// These words, to the clipboard.
     Copy(String),
     Focus(Focus),
@@ -90,6 +92,7 @@ pub enum Notified {
 pub enum SettingsTab {
     General,
     Steps,
+    Voice,
     Eval,
     Apps,
 }
@@ -114,6 +117,8 @@ pub enum TreeAct {
     StartAgent {
         project: PathBuf,
         harness: String,
+        /// None is the one used last.
+        account: Option<String>,
     },
     /// An agent, by its session, and its pane while one shows it.
     SelectAgent {
@@ -235,11 +240,26 @@ pub enum SheetAct {
         project: PathBuf,
         eval: String,
     },
-    /// The agent app to start.
-    PickStart(String),
-    /// Open an app's own login in a terminal, or end the one that runs.
-    SignIn(String),
+    /// The agent app to start, and as which of its accounts: none is the one
+    /// used last.
+    PickStart {
+        app: String,
+        account: Option<String>,
+    },
+    /// Open an app's own login in a terminal, for one of its accounts or, with
+    /// none named, its own; or end the one that runs.
+    SignIn {
+        app: String,
+        account: String,
+    },
     EndSignIn,
+    /// Take an account out of Weft: asked first, then done.
+    RemoveAccount {
+        app: String,
+        account: String,
+    },
+    /// Leave the setting being typed as it was.
+    DropSetting,
     /// Settings shows another of its sections.
     SettingsTab(SettingsTab),
     /// Each reader's model and effort opened in Settings › Eval, or folded.
@@ -253,6 +273,12 @@ pub enum SheetAct {
     Toggle(Setting),
     /// A setting's choices shown, or hidden again, by its key.
     OpenChoice(Vec<String>),
+    /// Settings › Voice: a language's pack added or removed, by its id; the
+    /// service tried, and its key removed.
+    VoiceAdd(String),
+    VoiceRemove(String),
+    VoiceTest,
+    VoiceNoKey,
     /// The step Settings shows, and the app its command is for.
     StepShown(Step),
     StepApp(String),
@@ -310,7 +336,10 @@ pub enum SheetAct {
         session: String,
     },
     SetupAll,
-    SetupRun(String),
+    SetupRun {
+        target: String,
+        account: String,
+    },
     Locate(String),
     RemoteOn,
     RemoteOff,
@@ -455,6 +484,7 @@ impl Menu {
             Menu::Tab(_) => "tab menu".into(),
             Menu::Foot(FootMenu::Ring) => "ring".into(),
             Menu::Foot(FootMenu::Model) => "model panel".into(),
+            Menu::Foot(FootMenu::NoMic) => "no microphone".into(),
             Menu::Reader(_) => "pick list".into(),
             Menu::Choice(key) => format!("choices {key}"),
         }
@@ -468,6 +498,8 @@ pub enum FootMenu {
     Model,
     /// The steps' ring.
     Ring,
+    /// Why the microphone hears nothing.
+    NoMic,
 }
 
 /// What a session's conversation and its foot ask.
@@ -481,6 +513,8 @@ pub enum SessionAct {
     Step(Step),
     /// A file added to the message in the field, taken off again.
     TakeOff(u64),
+    /// Speak the message, or stop: what was said is in the field.
+    Speak,
     /// End the turn that runs.
     Stop,
     /// Stop one thing it has running, by its app's id of it.

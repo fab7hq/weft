@@ -173,7 +173,7 @@ fn every_session_is_kept_and_a_resume_names_exactly_its_id() {
     // An id that is flag-shaped is no session's.
     let resume = |c: &mut Client, id: &str| {
         let session = Some(id.into());
-        c.call(Call::StartSession { harness: "codex".into(), session, folder: None })
+        c.call(Call::StartSession { harness: "codex".into(), session, folder: None, account: None })
     };
     assert_eq!(resume(&mut c, "--last"), Err("no_session".into()), "flag-shaped");
 

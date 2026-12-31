@@ -19,6 +19,9 @@ pub enum Mark {
 pub struct Step {
     pub program: String,
     pub args: Vec<String>,
+    /// The account it is done for: a variable and its value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<(String, String)>,
     pub mark: Mark,
     /// The last lines a failed command printed.
     #[serde(default)]
@@ -35,6 +38,7 @@ impl Step {
         Step {
             program: program.into(),
             args: args.iter().map(|a| a.as_ref().to_string()).collect(),
+            account: None,
             mark: Mark::Waiting,
             said: String::new(),
             may_fail: false,

@@ -619,8 +619,12 @@ impl Harness {
         let mut app = App::connect(&self.socket);
         let path = project.to_string_lossy().into_owned();
         app.ask(Call::Open { path, rows: 24, cols: 80, raw: false });
-        let started =
-            app.ask(Call::StartSession { harness: "app".into(), session: None, folder: None });
+        let started = app.ask(Call::StartSession {
+            harness: "app".into(),
+            session: None,
+            folder: None,
+            account: None,
+        });
         assert!(started["pane"].is_number(), "{started}");
         Shell { app, project }
     }

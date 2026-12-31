@@ -15,6 +15,8 @@ use std::process::{Command, ExitStatus, Output};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use weft_core::accounts::Who;
+
 use crate::harness::runnable;
 
 /// How long a program has to answer a question (its `--version`, its
@@ -36,12 +38,25 @@ pub trait Outside: Send + Sync {
         args: &[&str],
         cwd: Option<&Path>,
         within: Duration,
+    ) -> std::io::Result<Output> {
+        self.run_as(None, program, args, cwd, within)
+    }
+    /// The same with one variable set: the account an app runs as.
+    fn run_as(
+        &self,
+        account: Option<(&str, &str)>,
+        program: &str,
+        args: &[&str],
+        cwd: Option<&Path>,
+        within: Duration,
     ) -> std::io::Result<Output>;
     /// Run a program with `input` on its stdin, to its end.
     fn run_input(&self, program: &str, args: &[&str], input: &[u8]) -> std::io::Result<Output>;
-    /// Whether the person is signed in to it, by its own answer; none when it
-    /// does not say.
-    fn signed_in(&self, h: &crate::harness::Harness) -> Option<bool>;
+    /// Whether the person is signed in to it, by its own answer, and who that
+    /// is; none of each when it does not say.
+    fn signed_in(&self, h: &crate::harness::Harness) -> (Option<bool>, Option<Who>);
+    /// Sign out of the account it runs as; whether it did.
+    fn sign_out(&self, h: &crate::harness::Harness) -> bool;
     /// The models `h` offers, asked of it in `folder` with no session opened,
     /// its processes kept under `kept`; none when it does not say.
     fn offers(
@@ -67,6 +82,22 @@ pub trait Outside: Send + Sync {
     /// The text of the newest file at `pattern`, where a `*` folder stands
     /// for any one folder: a harness's installed `plugin.json`.
     fn newest(&self, pattern: &Path) -> Option<String>;
+    /// Download `url` to `to`, telling how much came, until `stop` is set.
+    fn fetch(
+        &self,
+        url: &str,
+        to: &Path,
+        told: &dyn Fn(u64),
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String>;
+    /// Where the languages of Voice come from, and which there are.
+    fn voices(&self) -> crate::voice::packs::Source {
+        Default::default()
+    }
+    /// What reads speech in place of what the person set, in a test's world.
+    fn reads(&self) -> Option<Arc<dyn crate::voice::Reads>> {
+        None
+    }
     /// Run `weft remote` until it ends (remote.md D10).
     fn remote(&self) -> std::io::Result<ExitStatus>;
     /// Weft's own service on this machine, "Start at login",
@@ -94,8 +125,9 @@ pub fn started_as() -> std::io::Result<std::path::PathBuf> {
 }
 
 impl Outside for Machine {
-    fn run(
+    fn run_as(
         &self,
+        account: Option<(&str, &str)>,
         program: &str,
         args: &[&str],
         cwd: Option<&Path>,
@@ -106,7 +138,7 @@ impl Outside for Machine {
         let mut command = Command::new(program);
         command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // Its own group, so stopping it stops whatever it started too.
-        command.process_group(0);
+        command.process_group(0).envs(account);
         if let Some(dir) = cwd {
             command.current_dir(dir);
         }
@@ -157,8 +189,12 @@ impl Outside for Machine {
         written.map(|_| out)
     }
 
-    fn signed_in(&self, h: &crate::harness::Harness) -> Option<bool> {
+    fn signed_in(&self, h: &crate::harness::Harness) -> (Option<bool>, Option<Who>) {
         crate::agent::signed_in(h)
+    }
+
+    fn sign_out(&self, h: &crate::harness::Harness) -> bool {
+        crate::agent::sign_out(h)
     }
 
     fn offers(
@@ -219,6 +255,43 @@ impl Outside for Machine {
         std::fs::read_to_string(newest).ok()
     }
 
+    fn fetch(
+        &self,
+        url: &str,
+        to: &Path,
+        told: &dyn Fn(u64),
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String> {
+        use std::os::unix::process::CommandExt as _;
+        use std::process::Stdio;
+        let mut child = Command::new("curl")
+            .args(["-fsSL", "--proto", "=https", "--connect-timeout", "20"])
+            // Given up on after a minute with nothing.
+            .args(["--speed-limit", "1", "--speed-time", "60", "-o"])
+            .arg(to)
+            .arg("--")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let _waited = crate::process::waits_for(child.id());
+        loop {
+            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                return status.success().then_some(()).ok_or(format!("curl ended with {status}"));
+            }
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                crate::process::end_group(child.id());
+                let _ = child.wait();
+                return Err("stopped".into());
+            }
+            told(std::fs::metadata(to).map_or(0, |m| m.len()));
+            std::thread::sleep(Duration::from_millis(400));
+        }
+    }
+
     /// This same program, as `weft remote`: the daemon is `weft --serve`.
     /// Its own version's file, as it was when the daemon started, so a
     /// `weft` pointed at a newer version since is not it.
@@ -234,6 +307,9 @@ impl Outside for Machine {
         crate::service::Service::here()
     }
 }
+
+/// Who is signed in to each account of a described world.
+pub type People = Arc<std::sync::Mutex<std::collections::HashMap<Option<PathBuf>, Who>>>;
 
 /// A world a test describes: the programs in it and what each answers.
 /// Nothing else exists, so nothing from the machine running the test reaches
@@ -257,9 +333,17 @@ pub struct Fixed {
     changes: Vec<Change>,
     /// The programs nobody is signed in to, when this world says it.
     signed_out: Option<Arc<std::sync::Mutex<Vec<String>>>>,
+    /// Who is signed in to each account, by its folder, when this world says
+    /// it: none is an app's own.
+    people: Option<People>,
     /// What the harnesses that say it offer to run on.
     offers: Arc<std::sync::Mutex<weft_core::models::Models>>,
     silent: Vec<String>,
+    /// The folder downloads come from, and the languages there.
+    voices: crate::voice::packs::Source,
+    /// Held while a download waits half way.
+    slow: Option<Arc<std::sync::Mutex<()>>>,
+    reads: Option<Arc<dyn crate::voice::Reads>>,
     /// Every call made in this world, as `program word word…`.
     calls: Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -289,8 +373,12 @@ impl Default for Fixed {
             installs: Vec::new(),
             changes: Vec::new(),
             signed_out: None,
+            people: None,
             offers: Arc::default(),
             silent: Vec::new(),
+            voices: Default::default(),
+            slow: None,
+            reads: None,
             calls: Arc::default(),
         }
     }
@@ -382,6 +470,18 @@ impl Fixed {
         self
     }
 
+    /// Languages from a folder, each download waiting half way while `slow`
+    /// is held; and what reads speech.
+    pub fn with_voice(
+        mut self,
+        voices: crate::voice::packs::Source,
+        slow: Arc<std::sync::Mutex<()>>,
+        reads: Arc<dyn crate::voice::Reads>,
+    ) -> Self {
+        (self.voices, self.slow, self.reads) = (voices, Some(slow), Some(reads));
+        self
+    }
+
     /// The latest Weft release in this world.
     pub fn with_weft(mut self, latest: Option<&str>) -> Self {
         self.weft = latest.map(str::to_string);
@@ -398,6 +498,12 @@ impl Fixed {
     /// When `weft remote` was started in this world, as it runs.
     pub fn remote_runs(&self) -> Arc<std::sync::Mutex<Vec<std::time::Instant>>> {
         Arc::clone(&self.remote_runs)
+    }
+
+    /// Who is signed in to each account here, from now on.
+    pub fn with_people(mut self, people: People) -> Self {
+        self.people = Some(people);
+        self
     }
 
     /// This world's "Start at login" service.
@@ -418,8 +524,9 @@ fn holds(args: &[&str], words: &[String]) -> bool {
 }
 
 impl Outside for Fixed {
-    fn run(
+    fn run_as(
         &self,
+        account: Option<(&str, &str)>,
         program: &str,
         args: &[&str],
         _cwd: Option<&Path>,
@@ -429,9 +536,9 @@ impl Outside for Fixed {
             return Err(std::io::Error::new(std::io::ErrorKind::NotFound, program.to_string()));
         };
         if let Ok(mut calls) = self.calls.lock() {
-            calls.push(
-                std::iter::once(program).chain(args.iter().copied()).collect::<Vec<_>>().join(" "),
-            );
+            let set = account.map(|(name, value)| format!("{name}={value}"));
+            let said = set.as_deref().into_iter().chain([program]).chain(args.iter().copied());
+            calls.push(said.collect::<Vec<_>>().join(" "));
         }
         let ok = |stdout: String| Output {
             status: ExitStatus::from_raw(0),
@@ -464,9 +571,18 @@ impl Outside for Fixed {
         self.run(program, args, None, ANSWERS_WITHIN)
     }
 
-    fn signed_in(&self, h: &crate::harness::Harness) -> Option<bool> {
-        let out = self.signed_out.as_ref()?.lock().expect("signed out");
-        Some(!out.contains(&h.program))
+    fn signed_in(&self, h: &crate::harness::Harness) -> (Option<bool>, Option<Who>) {
+        if let Some(people) = &self.people {
+            let who = people.lock().expect("people").get(&h.home).cloned();
+            return (Some(who.is_some()), who);
+        }
+        let out = self.signed_out.as_ref().map(|out| out.lock().expect("signed out"));
+        (out.map(|out| !out.contains(&h.program)), None)
+    }
+
+    fn sign_out(&self, h: &crate::harness::Harness) -> bool {
+        let people = self.people.as_ref();
+        people.is_some_and(|p| p.lock().expect("people").remove(&h.home).is_some())
     }
 
     fn offers(
@@ -522,6 +638,34 @@ impl Outside for Fixed {
             let tail = asked.get(asked.len().checked_sub(have.len())?..)?;
             tail.iter().zip(&have).all(|(a, h)| a == "*" || a == h).then(|| text.clone())
         })
+    }
+
+    fn fetch(
+        &self,
+        url: &str,
+        to: &Path,
+        told: &dyn Fn(u64),
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String> {
+        let all = std::fs::read(url).map_err(|e| e.to_string())?;
+        told(all.len() as u64 / 2);
+        if let Some(slow) = &self.slow {
+            while slow.try_lock().is_err() && !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("stopped".into());
+        }
+        std::fs::write(to, all).map_err(|e| e.to_string())
+    }
+
+    fn voices(&self) -> crate::voice::packs::Source {
+        self.voices.clone()
+    }
+
+    fn reads(&self) -> Option<Arc<dyn crate::voice::Reads>> {
+        self.reads.clone()
     }
 
     fn remote(&self) -> std::io::Result<ExitStatus> {

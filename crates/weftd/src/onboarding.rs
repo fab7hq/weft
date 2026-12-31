@@ -1,13 +1,17 @@
 //! Setting up a harness from Weft: what only the machine can answer. What a
 //! row means lives in [`weft_core::onboarding`].
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use weft_core::onboarding::{Row, State, View, checking, row, steps};
+use weft_core::accounts::Who;
+use weft_core::onboarding::{Account, Row, State, View, checking, row, steps};
+use weft_core::readiness::Readiness;
 use weft_core::sync::{Mark, Step};
 
+use crate::accounts::Kept;
 use crate::harness::{Harness, Harnesses};
 use crate::outside::Outside;
 
@@ -98,39 +102,60 @@ pub fn weft_check(out: &dyn Outside, fresh: bool, waits: Option<&str>) -> WeftCh
     WeftCheck { latest, waiting }
 }
 
+/// Who one account of an app says is signed in to it: the app, the account,
+/// whether anyone is, and who.
+pub type Says = (String, String, Option<bool>, Option<Who>);
+
+/// What a look at the machine came to: the view; each harness's readiness,
+/// for the clients; and who is signed in to each account.
+#[derive(Default)]
+pub struct Looked {
+    pub view: View,
+    pub states: Vec<(String, Readiness)>,
+    pub says: Vec<Says>,
+}
+
 /// The view: RingFrame's configuration against the latest release (`check`),
-/// and every harness file's row, found or not, current or behind; and, for
-/// each harness found, its readiness, to tell the clients.
+/// and every harness file's row, found or not, current or behind.
 pub fn look(
     out: &dyn Outside,
-    harnesses: &Harnesses,
+    apps: (&Harnesses, &Kept),
     check: &Result<serde_json::Value, String>,
     weft: &WeftCheck,
-) -> (View, Vec<(String, weft_core::readiness::Readiness)>) {
-    look_as_they_answer(out, harnesses, check, weft, |_| {})
+) -> Looked {
+    look_as_they_answer(out, apps, check, weft, |_| {})
 }
 
 /// The view before anything has answered: every harness found on this machine
 /// being asked, the others not found, and the latest release still pending.
 /// Finding a program is a look at `PATH`, so this costs no process.
-pub fn pending(out: &dyn Outside, harnesses: &Harnesses) -> View {
-    let rows = harnesses
-        .iter()
-        .map(|h| if out.on_path(&h.program) { checking(h) } else { row(h, None, None) })
-        .collect();
+pub fn pending(out: &dyn Outside, (harnesses, accounts): (&Harnesses, &Kept)) -> View {
+    let rows = harnesses.iter().map(|h| unanswered(out, h, accounts)).collect();
     View { pending_release: true, rows, ..View::default() }
 }
 
-/// [`look`], asking every harness found at once rather than one after another,
-/// and handing `shown` the view again as each one answers: a slow harness keeps
-/// only its own row waiting.
+/// A harness's row before it answers.
+fn unanswered(out: &dyn Outside, h: &Harness, accounts: &Kept) -> Row {
+    if !out.on_path(&h.program) {
+        return row(h, None, None);
+    }
+    if !h.has_accounts() {
+        return checking(h);
+    }
+    let all = accounts.each(h).into_iter().map(|(a, _)| Account::new(&a, State::Checking));
+    checking(h).over(all.collect())
+}
+
+/// [`look`], asking every harness found, in each of its accounts, at once
+/// rather than one after another, and handing `shown` the view again as each
+/// one answers: a slow harness keeps only its own row waiting.
 pub fn look_as_they_answer(
     out: &dyn Outside,
-    harnesses: &Harnesses,
+    (harnesses, accounts): (&Harnesses, &Kept),
     check: &Result<serde_json::Value, String>,
     weft: &WeftCheck,
     mut shown: impl FnMut(&View),
-) -> (View, Vec<(String, weft_core::readiness::Readiness)>) {
+) -> Looked {
     let known = check.as_ref().ok();
     let text = |k: &str| known.and_then(|c| c[k].as_str()).map(str::to_string);
     let (latest, plugin) = (text("latest"), text("plugin"));
@@ -138,16 +163,11 @@ pub fn look_as_they_answer(
     if let Err(why) = check {
         configuration = format!("{configuration}: {why}");
     }
-    let found: Vec<bool> = harnesses.iter().map(|h| out.on_path(&h.program)).collect();
     let mut view = View {
         latest,
         configuration,
         configuration_behind: step.is_some(),
-        rows: harnesses
-            .iter()
-            .zip(&found)
-            .map(|(h, &on)| if on { checking(h) } else { row(h, None, plugin.as_deref()) })
-            .collect(),
+        rows: harnesses.iter().map(|h| unanswered(out, h, accounts)).collect(),
         plugin,
         ..View::default()
     };
@@ -159,28 +179,61 @@ pub fn look_as_they_answer(
             .latest
             .as_deref()
             .is_some_and(|l| weft_core::sync::older(env!("CARGO_PKG_VERSION"), l));
-    let mut states = Vec::new();
+    let (mut states, mut says) = (HashMap::<usize, Readiness>::new(), Vec::new());
+    enum Told {
+        Version(Option<String>),
+        Account(usize, (Readiness, Option<String>), (Option<bool>, Option<Who>)),
+    }
     std::thread::scope(|scope| {
         let (tx, rx) = std::sync::mpsc::channel();
-        for (at, h) in harnesses.iter().enumerate().filter(|(at, _)| found[*at]) {
-            let tx = tx.clone();
-            scope.spawn(move || {
-                let answer = crate::readiness::look(out, h);
-                let _ = tx.send((at, answer, version(out, h), out.signed_in(h)));
-            });
+        let found = |at: &usize| view.rows[*at].state != State::NotFound;
+        for (at, h) in harnesses.iter().enumerate().filter(|(at, _)| found(at)) {
+            let told = tx.clone();
+            scope.spawn(move || told.send((at, Told::Version(version(out, h)))));
+            for (n, (_, h)) in accounts.each(h).into_iter().enumerate() {
+                let told = tx.clone();
+                scope.spawn(move || {
+                    let answer = crate::readiness::look(out, &h);
+                    told.send((at, Told::Account(n, answer, out.signed_in(&h))))
+                });
+            }
         }
         drop(tx);
-        for (at, answer, version, signed_in) in rx {
+        for (at, told) in rx {
             let h = &harnesses.0[at];
-            states.push((h.name.clone(), answer.0));
-            let row = row(h, Some(answer), view.plugin.as_deref()).signed_in(signed_in);
-            view.rows[at] = weft_core::onboarding::Row { version, ..row };
+            let (n, answer, (is, who)) = match told {
+                Told::Version(version) => {
+                    view.rows[at].version = version;
+                    continue;
+                }
+                Told::Account(n, answer, signed_in) => (n, answer, signed_in),
+            };
+            // One that is ready makes its app so, whichever answered first.
+            let best = states.entry(at).or_insert(answer.0);
+            if answer.0.is_ready() {
+                *best = answer.0;
+            }
+            let said = row(h, Some(answer), view.plugin.as_deref()).signed_in(is);
+            let before = view.rows[at].clone();
+            view.rows[at] = match before.accounts {
+                None => Row { version: before.version, ..said },
+                Some(mut all) => {
+                    let a = &mut all[n];
+                    a.state = said.state;
+                    if let Some(who) = &who {
+                        a.email.clone_from(&who.email);
+                    }
+                    says.push((h.name.clone(), a.id.clone(), is, who));
+                    Row { version: before.version, ..checking(h) }.over(all)
+                }
+            };
             shown(&view);
         }
     });
     // By the harnesses' order, as the rows are, whatever order they answered in.
-    states.sort_by_key(|(name, _)| harnesses.iter().position(|h| &h.name == name));
-    (view, states)
+    let named = harnesses.iter().enumerate();
+    let states = named.filter_map(|(at, h)| Some((h.name.clone(), *states.get(&at)?))).collect();
+    Looked { view, states, says }
 }
 
 /// The program's own version, as its `--version` says it.
@@ -267,10 +320,16 @@ pub fn proceed(
         .map(|s| State::Failed { step: s.line(), said: s.said.clone() })
 }
 
-/// A view with one row's state set.
-pub fn with(mut view: View, name: &str, state: State) -> View {
+/// A view with the state of one row set, or that of one of its accounts.
+pub fn with(mut view: View, (name, account): (&str, &str), state: State) -> View {
     if let Some(r) = view.rows.iter_mut().find(|r: &&mut Row| r.name == name) {
-        r.state = state;
+        match r.accounts.take() {
+            None => r.state = state,
+            Some(mut all) => {
+                all.iter_mut().filter(|a| a.id == account).for_each(|a| a.state = state.clone());
+                *r = r.clone().over(all);
+            }
+        }
     }
     view
 }
@@ -326,14 +385,14 @@ mod tests {
         }
         let (harnesses, unread) = Harnesses::read(files);
         assert!(unread.is_empty(), "{unread:?}");
-        let opened = pending(&Machine, &harnesses);
+        let opened = pending(&Machine, (&harnesses, &Kept::default()));
         assert!(opened.pending_release);
         assert!(opened.rows.iter().all(|r| r.state == State::Checking), "{:?}", opened.rows);
 
         let mut seen = Vec::new();
-        let (view, states) = look_as_they_answer(
+        let Looked { view, states, .. } = look_as_they_answer(
             &Machine,
-            &harnesses,
+            (&harnesses, &Kept::default()),
             &Ok(serde_json::json!({})),
             &WeftCheck::default(),
             |v| {
@@ -385,8 +444,12 @@ mod tests {
     fn the_look_says_each_harness_s_own_version() {
         let dir = std::env::temp_dir().join(format!("weft-setup-version-{}", std::process::id()));
         let harnesses = Harnesses(vec![stub(&dir)]);
-        let (view, _) =
-            look(&Machine, &harnesses, &Ok(serde_json::json!({})), &WeftCheck::default());
+        let Looked { view, .. } = look(
+            &Machine,
+            (&harnesses, &Kept::default()),
+            &Ok(serde_json::json!({})),
+            &WeftCheck::default(),
+        );
         assert_eq!(view.rows[0].version.as_deref(), Some("3.2.1"), "{:?}", view.rows);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -397,7 +460,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let h = stub(&dir);
         let harnesses = Harnesses(vec![h.clone()]);
-        let (v, _) = look(&Machine, &harnesses, &Err("offline".into()), &WeftCheck::default());
+        let Looked { view: v, .. } = look(
+            &Machine,
+            (&harnesses, &Kept::default()),
+            &Err("offline".into()),
+            &WeftCheck::default(),
+        );
         assert_eq!(v.rows[0].state, State::NotSetUp);
         let mut seen = Vec::new();
         assert_eq!(
@@ -406,13 +474,22 @@ mod tests {
             "no step failed"
         );
         assert_eq!(seen, [(State::Running(format!("{} install", h.program)), (1, 1))]);
-        let (v, states) = look(&Machine, &harnesses, &Err("offline".into()), &WeftCheck::default());
+        let Looked { view: v, states, .. } = look(
+            &Machine,
+            (&harnesses, &Kept::default()),
+            &Err("offline".into()),
+            &WeftCheck::default(),
+        );
         assert_eq!(v.rows[0].state, State::Ready { version: None });
         assert_eq!(states, [("stub".to_string(), weft_core::readiness::Readiness::Ready)]);
         let mut gone = h.clone();
         gone.program = dir.join("nothing-here").display().to_string();
-        let (v, _) =
-            look(&Machine, &Harnesses(vec![gone]), &Err("offline".into()), &WeftCheck::default());
+        let Looked { view: v, .. } = look(
+            &Machine,
+            (&Harnesses(vec![gone]), &Kept::default()),
+            &Err("offline".into()),
+            &WeftCheck::default(),
+        );
         assert_eq!(v.rows[0].state, State::NotFound);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -437,7 +514,7 @@ mod tests {
         let look = |latest: Option<&str>, waiting: bool| {
             let weft = WeftCheck { latest: latest.map(str::to_string), waiting };
             let check = Ok(serde_json::json!({}));
-            look(out.as_ref(), &Harnesses::default(), &check, &weft).0
+            look(out.as_ref(), (&Harnesses::default(), &Kept::default()), &check, &weft).view
         };
         let now = env!("CARGO_PKG_VERSION");
         let behind = look(Some("99.0.0"), false);
@@ -463,9 +540,9 @@ mod tests {
             .answers("claude", &["plugin", "list"], 0, installed)
             .with_signed_out(out.clone());
         let state = || {
-            let (view, _) = look(
+            let Looked { view, .. } = look(
                 &world,
-                &harnesses,
+                (&harnesses, &Kept::default()),
                 &Ok(serde_json::json!({})),
                 &WeftCheck { latest: None, waiting: false },
             );
@@ -476,5 +553,55 @@ mod tests {
         assert_eq!(state().not_ready(), Some("settings.apps.signed_out"));
         out.lock().unwrap().clear();
         assert!(matches!(state(), State::Ready { .. }), "{:?}", state());
+    }
+
+    /// Each account of an app is asked for itself, and the app can be used as
+    /// soon as one of them can.
+    #[test]
+    fn each_account_stands_for_itself() {
+        use weft_core::accounts::OWN;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut accounts = Kept::read(&tmp.path().join("config.toml"));
+        accounts.change(|a| a.signed_in("claude-code", OWN, None));
+        accounts.change(|a| a.joined("claude-code", "x", "Work", Who::default()));
+        let harnesses = weft_core::harness::fixture::harnesses();
+        let ada = Who { email: Some("ada@home.com".into()), org: None };
+        let people = crate::outside::People::default();
+        people.lock().unwrap().insert(None, ada.clone());
+        let installed = r#"{"installed": [{"id": "rf@fab7", "enabled": true}], "available": []}"#;
+        let world = crate::outside::Fixed::new()
+            .answers("claude", &["plugin", "list"], 0, installed)
+            .with_people(people);
+        let check = Ok(serde_json::json!({}));
+        let looked =
+            |accounts: &Kept| look(&world, (&harnesses, accounts), &check, &WeftCheck::default());
+        let Looked { view, says, .. } = looked(&accounts);
+        let row = view.row("claude-code").unwrap();
+        assert!(matches!(row.state, State::Ready { .. }), "one of them is: {row:?}");
+        let all = row.accounts.as_ref().unwrap();
+        let stands: Vec<_> =
+            all.iter().map(|a| (a.name.as_str(), a.email.as_deref(), a.state.code())).collect();
+        let ready = ("Personal", Some("ada@home.com"), "ready".to_string());
+        assert_eq!(stands, [ready, ("Work", None, "signed_out".to_string())]);
+        assert!(says.contains(&("claude-code".into(), OWN.into(), Some(true), Some(ada))));
+        let home = tmp.path().join("accounts/claude-code/x").display().to_string();
+        let asked = world.calls().lock().unwrap().clone();
+        let listed = |c: &&String| c.ends_with(" --json");
+        let listed: Vec<_> = asked.iter().filter(listed).collect();
+        assert_eq!(listed.len(), 2, "{asked:?}");
+        let theirs = format!("CLAUDE_CONFIG_DIR={home} claude ");
+        assert_eq!(listed.iter().filter(|c| c.starts_with(&theirs)).count(), 1, "{asked:?}");
+
+        // Its commands run as the account that is set up.
+        let work = accounts.run(harnesses.find("claude-code").unwrap(), "x");
+        run(&world, &work, Some("99.0.0"), None, |_, _| {});
+        let asked = world.calls().lock().unwrap().split_off(asked.len());
+        assert!(!asked.is_empty() && asked.iter().all(|c| c.starts_with(&theirs)), "{asked:?}");
+
+        // With none left, the app is not ready, and says what is missing.
+        accounts.change(|a| (a.remove("claude-code", OWN), a.remove("claude-code", "x")));
+        let view = looked(&accounts).view;
+        assert_eq!(view.row("claude-code").unwrap().state, State::NoAccount);
+        assert_eq!(view.not_ready("claude-code"), Some("settings.apps.no_account"));
     }
 }

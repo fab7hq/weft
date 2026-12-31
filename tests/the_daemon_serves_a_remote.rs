@@ -142,7 +142,8 @@ fn daemon_with_app(name: &str) -> (PathBuf, PathBuf) {
 
 /// A session of `sh`, once it is ready: its pane.
 fn session(c: &mut Client) -> u32 {
-    let start = Call::StartSession { harness: "sh".into(), session: None, folder: None };
+    let start =
+        Call::StartSession { harness: "sh".into(), session: None, folder: None, account: None };
     let pane = c.answer(start).unwrap()["pane"].as_u64().unwrap() as u32;
     c.wait_for(|e| match e {
         Event::Session { state } if state["pane"] == pane && state["turn"] == false => Some(()),
